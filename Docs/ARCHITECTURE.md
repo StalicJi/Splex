@@ -119,7 +119,10 @@ cmux 授權為 **GPL-3.0-or-later**（部分伺服器元件為 BUSL-1.1），Dev
 App（AppDelegate、main.swift）
   │ 組裝相依性：建立 GhosttyTerminalEngine，交給 UI
   ▼
-UI（TerminalWindowController、MainMenu）
+UI（MainWindowController、Sidebar、內容區、MainMenu）
+  │ 只依賴 WorkspaceManager 與 TerminalSession 協定
+  ▼
+Workspace（WorkspaceManager、TerminalSessionManager、模型、持久化）— 詳見 WORKSPACE_ARCHITECTURE.md
   │ 只依賴 TerminalEngine / TerminalSession 協定
   ▼
 Terminal（抽象層）── TerminalEngine、TerminalSession、TerminalSessionDelegate、TerminalSessionConfiguration
@@ -143,7 +146,8 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 | `Terminal/Ghostty/GhosttySurfaceView.swift` | AppKit 整合：鍵盤（含 IME / `NSTextInputClient`）、滑鼠、捲動、尺寸與縮放、焦點、編輯選單 |
 | `Terminal/Ghostty/GhosttyInput.swift` | NSEvent → libghostty 輸入結構的純函式轉換（可單元測試） |
 | `Terminal/Ghostty/GhosttyClipboard.swift` | NSPasteboard 與 libghostty 剪貼簿 C 結構的轉換；目前只支援 `text/plain` |
-| `UI/TerminalWindowController.swift` | 單一 Session 的視窗；關閉前確認、依 Shell 標題更新視窗標題 |
+| `Terminal/PaneNavigation.swift` | 引擎中立的版面型別（`SplitPlacement`、`PaneFocusTarget`） |
+| `UI/MainWindowController.swift` 等 | 主視窗、Sidebar、內容區、終端機區域；詳見 `WORKSPACE_ARCHITECTURE.md` |
 | `UI/MainMenu.swift` | 以程式碼建立主選單（不使用 Storyboard） |
 
 ### 物件生命週期與記憶體管理
@@ -152,15 +156,16 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 |---|---|---|---|
 | `ghostty_init` 全域狀態 | 第一次建立 `GhosttyRuntime` | 行程結束 | 以靜態旗標確保只呼叫一次 |
 | `ghostty_config_t`、`ghostty_app_t` | `GhosttyRuntime.init` | `GhosttyRuntime.shutdown()`（`applicationWillTerminate`） | 必須在所有 surface 釋放後才釋放 |
-| `ghostty_surface_t` | `GhosttyTerminalSession.init` | `GhosttyTerminalSession.close()`（視窗 `windowWillClose`） | `close()` 可重複呼叫；`deinit` 只作為漏關時的保險 |
+| `ghostty_surface_t` | `GhosttyTerminalSession.init` | `GhosttyTerminalSession.close()`（由 `TerminalSessionManager.terminate` 呼叫） | `close()` 可重複呼叫；`deinit` 只作為漏關時的保險 |
 
 指標與參照：
 
 - surface 的 userdata 是 Session 的**未保留**指標。surface 一定在 Session 釋放前被釋放，所以回呼不會拿到懸空指標。
 - wakeup 回呼可能來自任何執行緒，透過 `GhosttyRuntime.current`（weak）在主執行緒找回 runtime，runtime 釋放後的 wakeup 會被安全忽略。
-- `TerminalWindowController` 強參照 Session；Session 只以 weak 參照 delegate（視窗控制器），沒有循環參照。
+- `TerminalSessionManager` 強參照執行中的 Session；Session 只以 weak 參照 delegate（`WorkspaceManager`），沒有循環參照。
+- libghostty 的 close 回呼延到下一輪 run loop 才通知上層，避免在回呼期間釋放 surface（use-after-free）。
 
-結束 App 的順序：`applicationWillTerminate` → 關閉視窗 → `session.close()`（釋放 surface、結束 Shell）→ `engine.shutdown()`（釋放 app 與 config）。
+結束 App 的順序：`applicationWillTerminate` → `WorkspaceManager.prepareForTermination()`（標記狀態、同步存檔）→ 所有 `session.close()`（釋放 surface、結束 Shell）→ `engine.shutdown()`（釋放 app 與 config）。
 
 ### 執行緒模型
 

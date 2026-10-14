@@ -1,9 +1,13 @@
 import AppKit
+import OSLog
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DevMux", category: "App")
+
     private let terminalEngine: TerminalEngine
-    private var windowController: TerminalWindowController?
+    private var workspaceManager: WorkspaceManager?
+    private var windowController: MainWindowController?
 
     init(terminalEngine: TerminalEngine) {
         self.terminalEngine = terminalEngine
@@ -13,10 +17,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = MainMenu.make()
 
-        // 作為單元測試的 Host App 時不開啟終端機，測試會自行建立需要的 Session。
+        // 作為單元測試的 Host App 時不開啟視窗，測試會自行建立需要的物件。
         guard !Self.isRunningUnitTests else { return }
-        openTerminalWindow()
+
+        let (manager, loadProblem) = makeWorkspaceManager()
+        workspaceManager = manager
+        if manager.workspaces.isEmpty {
+            createDefaultWorkspace(in: manager)
+        }
+
+        let controller = MainWindowController(manager: manager)
+        controller.showWindow(nil)
+        windowController = controller
         NSApp.activate(ignoringOtherApps: true)
+
+        if let loadProblem, let window = controller.window {
+            presentLoadProblem(loadProblem, on: window)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -27,39 +44,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard terminalEngine.needsQuitConfirmation else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "要結束 DevMux 嗎？"
-        alert.informativeText = "終端機中仍有程序在執行，結束後程序會被終止。"
+        alert.informativeText = "終端機中仍有程序在執行，結束後程序會被終止。Workspace 與版面會保留，下次開啟可以重新啟動。"
         alert.addButton(withTitle: "結束")
         alert.addButton(withTitle: "取消")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
     }
 
+    /// 先存檔並結束所有 Session（釋放 surface），最後才釋放引擎全域資源。
     func applicationWillTerminate(_ notification: Notification) {
-        // 先關閉視窗以釋放 surface（結束 Shell），再釋放引擎全域資源。
-        windowController?.close()
-        windowController = nil
-        terminalEngine.shutdown()
-    }
-
-    private func openTerminalWindow() {
-        do {
-            let session = try terminalEngine.makeSession(configuration: TerminalSessionConfiguration())
-            let controller = TerminalWindowController(session: session)
-            controller.showWindow(nil)
-            controller.window?.makeFirstResponder(session.view)
-            windowController = controller
-        } catch {
-            presentFatalError(error)
+        if let workspaceManager {
+            workspaceManager.prepareForTermination()
+        } else {
+            terminalEngine.shutdown()
         }
     }
 
-    private func presentFatalError(_ error: Error) {
+    // MARK: - Workspace 初始化
+
+    private func makeWorkspaceManager() -> (WorkspaceManager, loadProblem: String?) {
+        let sessions = TerminalSessionManager(engine: terminalEngine)
+        let repository: WorkspaceRepository
+        do {
+            repository = WorkspaceRepository(fileURL: try WorkspaceRepository.defaultFileURL())
+        } catch {
+            Self.logger.error("無法建立設定檔目錄：\(error.localizedDescription, privacy: .public)")
+            let manager = WorkspaceManager(document: WorkspaceDocument(), sessions: sessions, autosaver: nil)
+            return (manager, "無法建立設定檔目錄，這次的 Workspace 變更不會被保存。\n\(error.localizedDescription)")
+        }
+
+        let document: WorkspaceDocument
+        var loadProblem: String?
+        switch repository.load() {
+        case .empty:
+            document = WorkspaceDocument()
+        case .loaded(let loaded):
+            document = loaded
+        case .recovered(let reason, let backupURL):
+            document = WorkspaceDocument()
+            let backupNote = backupURL.map { "原檔已備份為：\($0.path)" } ?? "原檔無法備份。"
+            loadProblem = "Workspace 設定檔無法讀取，已改用空白設定。\n原因：\(reason)\n\(backupNote)"
+        }
+        let manager = WorkspaceManager(
+            document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository))
+        return (manager, loadProblem)
+    }
+
+    private func createDefaultWorkspace(in manager: WorkspaceManager) {
+        do {
+            try manager.createWorkspace(name: "", workingDirectory: NSHomeDirectory(), linkToProject: false)
+        } catch {
+            Self.logger.error("無法建立預設 Workspace：\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func presentLoadProblem(_ message: String, on window: NSWindow) {
         let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = "無法啟動終端機"
-        alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "結束")
-        alert.runModal()
-        NSApp.terminate(nil)
+        alert.alertStyle = .warning
+        alert.messageText = "Workspace 設定未能還原"
+        alert.informativeText = message
+        alert.beginSheetModal(for: window)
     }
 
     private static var isRunningUnitTests: Bool {

@@ -17,14 +17,17 @@
 
 ## Phase 2：工作區與多終端機
 
-- Workspace 模型：一個視窗內管理多個 TerminalSession
-- Tabs
-- 水平 / 垂直 Split（處理 libghostty 的 `NEW_SPLIT`、`GOTO_SPLIT`、`RESIZE_SPLIT` 等 action）
-- Sidebar（工作區與 Session 清單）
-- 快捷鍵系統與設定
-- 新視窗（`NEW_WINDOW` action）
+| 項目 | 狀態 |
+|---|---|
+| Workspace 模型、Project 參照、持久化與還原 | 完成 |
+| Tabs | 完成 |
+| 水平 / 垂直 Split（`NEW_SPLIT`、`GOTO_SPLIT` previous / next） | 完成 |
+| Sidebar | 完成 |
+| 內建快捷鍵 | 完成（自訂快捷鍵介面延後） |
+| 依方向切換、`RESIZE_SPLIT`、`EQUALIZE_SPLITS`、zoom | 未完成 |
+| 新視窗（`NEW_WINDOW`） | 延後（目前為單一主視窗） |
 
-架構準備：`GhosttyTerminalSession.handle(action:)` 目前把這些 action 交回 libghostty 預設處理，屆時改為透過 delegate 交給 Workspace 層。
+Workspace 的後續規劃見 [WORKSPACE_ROADMAP.md](WORKSPACE_ROADMAP.md)。
 
 ## Phase 3：AI 開發工作流程
 

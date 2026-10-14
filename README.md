@@ -2,9 +2,19 @@
 
 DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端機引擎使用 [Ghostty](https://github.com/ghostty-org/ghostty) 的 libghostty（GhosttyKit）。
 
-長期目標是成為整合 Claude Code、Codex、Git Worktree 與 AI Agent 管理的開發工作環境。目前處於**第一階段：Terminal MVP**，只提供單一視窗、單一終端機。
+長期目標是管理完整的開發工作情境，並整合 Claude Code、Codex、Git Worktree 與 AI Agent 管理。目前已完成 Terminal MVP 與 **Workspace Management System**。
 
-## 目前功能（第一階段）
+## 目前功能
+
+**Workspace**（詳見 [Docs/WORKSPACE_ARCHITECTURE.md](Docs/WORKSPACE_ARCHITECTURE.md)）
+
+- 多個 Workspace（獨立的工作環境），左側 Sidebar 切換；切換時其他 Workspace 的程序持續執行
+- 每個 Workspace 可有多個 Tab，Tab 內可水平 / 垂直分割，分隔線可拖曳
+- Workspace 可關聯 Project（同一目錄共用），標頭顯示目錄、Git branch、執行中數量
+- 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
+- Workspace 設定自動保存；重新開啟 App 時還原版面，經使用者同意才重新啟動終端機
+
+**終端機**
 
 - 原生 AppKit 視窗，內嵌 libghostty 終端機（Metal 繪製）
 - 啟動使用者預設的登入 Shell，沿用使用者的 Shell 設定與 PATH
@@ -12,10 +22,24 @@ DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終�
 - 滑鼠選取、捲動；複製（⌘C）、貼上（⌘V）、全選（⌘A）
 - 不安全貼上確認（例如內容含換行時）
 - 視窗縮放時同步調整終端機欄列數
-- Shell 結束時自動關閉視窗；結束 App 時釋放所有終端機資源
+- Shell 結束時自動關閉該窗格；結束 App 時釋放所有終端機資源
 - 讀取使用者的 Ghostty 設定檔（`~/.config/ghostty/config`），字型、配色等設定與 Ghostty 共用
 
-尚未提供分頁、分割視窗、側邊欄等功能，請見 [Docs/ROADMAP.md](Docs/ROADMAP.md)。
+後續規劃見 [Docs/ROADMAP.md](Docs/ROADMAP.md) 與 [Docs/WORKSPACE_ROADMAP.md](Docs/WORKSPACE_ROADMAP.md)。
+
+## 常用快捷鍵
+
+| 功能 | 快捷鍵 |
+|---|---|
+| 新增 Workspace / 切換到第 N 個 | ⌘N / ⌘1~⌘9 |
+| 上一個 / 下一個 Workspace | ⌃⌘[ / ⌃⌘] |
+| 重新命名 / 關閉 Workspace | ⌘⇧R / ⌘⇧W |
+| 新增 / 關閉 Tab、切換 Tab | ⌘T / ⌥⌘W、⌘⇧[ / ⌘⇧] |
+| 向右 / 向下分割、切換窗格 | ⌘D / ⌘⇧D、⌘[ / ⌘] |
+| 關閉窗格 | ⌘W |
+| 顯示或隱藏 Sidebar | ⌃⌘S |
+
+完整說明與 Ghostty 預設快捷鍵的差異見 [Docs/WORKSPACE_ARCHITECTURE.md](Docs/WORKSPACE_ARCHITECTURE.md) 第 7 節。
 
 ## 系統需求
 
@@ -72,12 +96,15 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 ## 測試
 
-`./Scripts/dev.sh test` 包含兩類測試：
+`./Scripts/dev.sh test` 包含以下測試：
 
 - **單元測試**（`GhosttyInputTests`）：鍵盤修飾鍵、滑鼠按鍵等 NSEvent → libghostty 的轉換規則。
 - **整合測試**（`GhosttyTerminalIntegrationTests`）：以 DevMux.app 為 Test Host，實際啟動 Shell 並驗證
   `echo`、`pwd`、`ls`、`git --version`、`claude --version`（未安裝時略過）、視窗縮放後的欄列數與 `stty size`、
   剪貼簿複製貼上、Shell `exit` 後的關閉通知。
+
+- **Workspace 單元測試**（`SplitTreeTests`、`WorkspaceRepositoryTests`、`WorkspaceManagerTests`）：分割樹操作、JSON 存讀與損毀處理、Workspace 建立／切換／改名／刪除／還原／目錄消失等規則（使用假引擎，不啟動 Shell）。
+- **Workspace 整合測試**（`WorkspaceIntegrationTests`）：以真實 Shell 驗證切換 Workspace 不中斷程序、只顯示選取的 Workspace、分割與關閉窗格、存檔後還原並在原目錄重新啟動。
 
 整合測試會短暫使用系統剪貼簿，測試結束後會還原原本的文字內容。
 
@@ -88,7 +115,8 @@ DevMux/
 ├── App/                     App 進入點與 AppDelegate
 ├── Terminal/                終端機抽象層（TerminalEngine / TerminalSession）
 │   └── Ghostty/             libghostty 實作（Runtime、Session、SurfaceView、輸入、剪貼簿）
-├── UI/                      視窗與主選單
+├── Workspace/               Workspace 模型、SplitTree、WorkspaceManager、Session 管理、JSON 持久化
+├── UI/                      主視窗、Sidebar、內容區、Tab 列、分割版面、主選單
 ├── Tests/DevMuxTests/       單元測試與整合測試
 ├── Scripts/                 建置腳本
 ├── Docs/                    架構、路線圖、已知問題

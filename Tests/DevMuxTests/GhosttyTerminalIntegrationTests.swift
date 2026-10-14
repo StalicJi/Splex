@@ -132,46 +132,6 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         return session
     }
 
-    private func run(_ command: String, in session: GhosttyTerminalSession) {
-        session.sendText(command)
-        session.sendReturnKey()
-    }
-
-    private func waitForLine(
-        in session: GhosttyTerminalSession,
-        timeout: TimeInterval = 10,
-        description: String,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        matching predicate: (String) -> Bool
-    ) {
-        waitUntil(description, timeout: timeout, file: file, line: line) {
-            session.visibleText()
-                .split(whereSeparator: \.isNewline)
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .contains(where: predicate)
-        } onTimeout: {
-            "目前畫面內容：\n\(session.visibleText())"
-        }
-    }
-
-    /// 持續執行主執行緒的 RunLoop，讓 libghostty 的 wakeup → tick 能被處理。
-    private func waitUntil(
-        _ description: String,
-        timeout: TimeInterval = 10,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        condition: () -> Bool,
-        onTimeout: () -> String = { "" }
-    ) {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        }
-        XCTFail("逾時（\(timeout) 秒）：\(description)\n\(onTimeout())", file: file, line: line)
-    }
-
     private func restoreClipboard(_ string: String?) {
         NSPasteboard.general.clearContents()
         if let string {
@@ -186,7 +146,7 @@ private final class CloseRecordingDelegate: TerminalSessionDelegate {
 
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String) {}
 
-    func terminalSessionDidRequestClose(_ session: TerminalSession) {
+    func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool) {
         closeRequestCount += 1
     }
 }

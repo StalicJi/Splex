@@ -1,0 +1,28 @@
+# Workspace 路線圖
+
+## 已完成（Workspace Management System 第一版）
+
+- 多個 Workspace：建立、切換、重新命名、關閉（結束終端機但保留版面）、刪除（有執行中終端機時警告）
+- Project 參照（同目錄的 Workspace 共用同一個 Project）
+- Tab 與水平 / 垂直分割，分隔線可拖曳
+- Sidebar：清單、右鍵選單、鍵盤操作；標頭顯示目錄、Git branch、執行中數量
+- Session 生命週期狀態（created / starting / running / exited / failed / terminated）
+- JSON 持久化：原子寫入、損毀檔備份、版本號與遷移機制
+- 重新開啟 App 還原版面，經使用者同意才重新啟動 Session；目錄消失時自動改用替代目錄
+- 快捷鍵與選單
+
+## 下一步（建議順序）
+
+1. **補齊人工驗收項目**（見 `KNOWN_ISSUES.md`）：快捷鍵、右鍵選單、拖曳分隔線、Tab 列的實際操作。
+2. **「需要注意」提示**：bell / 桌面通知（OSC 9 / 777）→ Sidebar 標示 ●，⌘⇧U 跳到需要注意的終端機。這是多線程開發管理的核心需求。
+3. **版面操作補強**：依方向移動焦點（`goto_split` 上下左右）、`resize_split`、`equalize_splits`、`toggle_split_zoom`、非作用中 Pane 變暗（`unfocused-split-opacity`）。
+4. **編輯 Workspace / Project 設定**：預設指令、環境變數（目前只能直接修改 JSON）。
+5. **Sidebar 拖曳排序、Tab 改名**。
+
+## Phase 3 以後
+
+- **Mission Control**：Workspace 下的 Mission（AI Agent + Git Worktree + Sessions + Task State）。設計原則見 `WORKSPACE_ARCHITECTURE.md` 第 8 節。
+- **Git Worktree Manager**：從 Workspace 建立 worktree，並自動開啟對應的終端機。
+- **Claude Code Session 偵測與 Agent 狀態**：利用前景程序、終端機標題、`COMMAND_FINISHED` 事件。
+- **CLI / Unix Socket API**：以 `WorkspaceID` / `SessionID` 定址，建立 Workspace、送出指令、讀取輸出。
+- **Session Reattach**：tmux 整合或 Persistent Session Host（見 `WORKSPACE_LIFECYCLE.md` 第 6 節）。

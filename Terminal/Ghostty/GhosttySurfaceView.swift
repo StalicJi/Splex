@@ -15,6 +15,9 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     private var cursor: NSCursor = .iBeam
     private var screenObserver: NSObjectProtocol?
 
+    /// 取得鍵盤焦點時呼叫，讓 Session 通知上層更新目前作用中的 Pane。
+    var onBecomeFirstResponder: (() -> Void)?
+
     /// 非 nil 表示正在 keyDown 中；interpretKeyEvents 產生的文字先累積在這裡，再隨按鍵事件一起送出。
     private var keyTextAccumulator: [String]?
     /// IME 組字中的文字（例如注音、日文輸入法的候選字）。
@@ -99,6 +102,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         let accepted = super.becomeFirstResponder()
         if accepted, let surface {
             ghostty_surface_set_focus(surface, true)
+            onBecomeFirstResponder?()
         }
         return accepted
     }

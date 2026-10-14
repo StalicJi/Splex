@@ -1,0 +1,105 @@
+import Foundation
+
+// 這個檔案只放可序列化的資料模型，不含任何 View、程序控制代碼或 libghostty 指標。
+// 執行中的 TerminalSession 由 TerminalSessionManager 另外管理，兩者以 SessionID 對應。
+
+/// 實際的開發專案或工作目錄。同一個 Project 可以被多個 Workspace 參照。
+struct ProjectModel: Codable, Equatable, Identifiable, Sendable {
+    let id: ProjectID
+    var name: String
+    var rootDirectory: String
+    /// 這個專案的 Session 都會帶入的環境變數。
+    var environment: [String: String] = [:]
+}
+
+/// Workspace 層級的設定。
+struct WorkspaceSettings: Codable, Equatable, Sendable {
+    /// 新 Session 預設執行的指令；nil 表示使用者的登入 Shell。
+    var defaultCommand: String?
+    /// 新 Session 額外帶入的環境變數，優先於 Project 的設定。
+    var environment: [String: String] = [:]
+}
+
+/// Session 的生命週期狀態，來源是實際的程序事件，而不是 View 是否存在。
+enum SessionState: String, Codable, Sendable {
+    /// 已有設定，尚未啟動（例如重新開啟 App 後還原的 Session）。
+    case created
+    /// 正在建立終端機與 Shell。
+    case starting
+    /// Shell 程序執行中。
+    case running
+    /// Shell 程序自行結束。
+    case exited
+    /// 啟動失敗。
+    case failed
+    /// 被 DevMux 結束（使用者關閉、關閉 Workspace 或結束 App）。
+    case terminated
+
+    var isAlive: Bool { self == .starting || self == .running }
+}
+
+/// 一個終端機 Session 的描述資料。可以持久化，不代表程序仍然存在。
+struct SessionMetadata: Codable, Equatable, Sendable {
+    let id: SessionID
+    let workspaceID: WorkspaceID
+    /// 啟動時使用的設定（目錄、指令、環境變數）。
+    var configuration: TerminalSessionConfiguration
+    /// Shell 最後回報的工作目錄，重新啟動時優先使用。
+    var lastWorkingDirectory: String?
+    var lastTitle: String?
+    var state: SessionState
+    /// 啟動失敗時的原因。
+    var failureReason: String?
+    let createdAt: Date
+    var lastActivityAt: Date
+}
+
+/// 一個 Tab：一組分割版面，每個 Pane 對應一個 Session。
+struct TerminalTabModel: Codable, Equatable, Identifiable, Sendable {
+    let id: TabID
+    var layout: SplitTree
+    var activePaneID: PaneID
+    /// Pane（畫面位置）與 Session（程序）分開：重新啟動 Session 時 Pane 不變、Session ID 會換新。
+    var paneSessions: [PaneID: SessionID]
+}
+
+/// 一套獨立的工作環境。以 `id` 識別，名稱與目錄都可以變動。
+struct WorkspaceModel: Codable, Equatable, Identifiable, Sendable {
+    let id: WorkspaceID
+    var name: String
+    var projectID: ProjectID?
+    var workingDirectory: String
+    var settings = WorkspaceSettings()
+    var tabs: [TerminalTabModel] = []
+    var selectedTabID: TabID?
+    var sessions: [SessionID: SessionMetadata] = [:]
+    let createdAt: Date
+    var updatedAt: Date
+
+    var selectedTab: TerminalTabModel? {
+        tabs.first { $0.id == selectedTabID } ?? tabs.first
+    }
+
+    func tabIndex(containing pane: PaneID) -> Int? {
+        tabs.firstIndex { $0.paneSessions[pane] != nil }
+    }
+
+    func pane(for session: SessionID) -> (tabIndex: Int, pane: PaneID)? {
+        for (index, tab) in tabs.enumerated() {
+            if let pane = tab.paneSessions.first(where: { $0.value == session })?.key {
+                return (index, pane)
+            }
+        }
+        return nil
+    }
+}
+
+/// 持久化的根文件。`schemaVersion` 用來判斷是否需要遷移。
+struct WorkspaceDocument: Codable, Equatable, Sendable {
+    static let currentSchemaVersion = 1
+
+    var schemaVersion = WorkspaceDocument.currentSchemaVersion
+    var projects: [ProjectModel] = []
+    var workspaces: [WorkspaceModel] = []
+    var selectedWorkspaceID: WorkspaceID?
+}

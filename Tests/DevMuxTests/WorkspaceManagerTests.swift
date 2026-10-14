@@ -1,0 +1,277 @@
+import XCTest
+@testable import DevMux
+
+/// 以假引擎驗證 Workspace 與 Session 生命週期規則，不啟動真正的 Shell。
+@MainActor
+final class WorkspaceManagerTests: XCTestCase {
+    private let existingDirectories: Set<String> = ["/work/a", "/work/b", "/work/a/src"]
+    private var engine = FakeTerminalEngine()
+
+    private func makeManager(document: WorkspaceDocument = WorkspaceDocument()) -> WorkspaceManager {
+        let directories = existingDirectories
+        return WorkspaceManager(
+            document: document,
+            sessions: TerminalSessionManager(engine: engine),
+            autosaver: nil,
+            directoryExists: { directories.contains($0) })
+    }
+
+    // 情境 1~5：建立兩個 Workspace，切換時原本的 Session 持續執行。
+    func testSwitchingWorkspaceKeepsSessionsRunning() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let sessionA = try XCTUnwrap(engine.createdSessions.first)
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, b)
+        manager.selectWorkspace(a)
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, a)
+        XCTAssertFalse(sessionA.isClosed, "切換 Workspace 不應結束 Session")
+        XCTAssertEqual(engine.createdSessions.count, 2, "切換 Workspace 不應重新啟動 Session")
+        XCTAssertEqual(manager.runningSessionCount(in: a), 1)
+        XCTAssertEqual(sessionA.configuration.workingDirectory, "/work/a")
+    }
+
+    // 情境 6：重新命名不影響 ID 與 Session。
+    func testRenameKeepsIdentityAndSessions() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: true)
+        let before = try XCTUnwrap(manager.workspace(id))
+
+        manager.renameWorkspace(id, to: "  Bug Fixing  ")
+
+        let after = try XCTUnwrap(manager.workspace(id))
+        XCTAssertEqual(after.name, "Bug Fixing")
+        XCTAssertEqual(after.id, before.id)
+        XCTAssertEqual(after.projectID, before.projectID)
+        XCTAssertEqual(Set(after.sessions.keys), Set(before.sessions.keys))
+        XCTAssertFalse(engine.createdSessions[0].isClosed)
+    }
+
+    func testRenameToBlankIsIgnored() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        manager.renameWorkspace(id, to: "   ")
+        XCTAssertEqual(manager.workspace(id)?.name, "A")
+    }
+
+    // 情境 7：刪除前可以得知執行中的 Session 數量，刪除時才結束程序。
+    func testDeleteReportsRunningSessionsThenTerminatesThem() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        engine.createdSessions[0].needsCloseConfirmation = true
+
+        XCTAssertEqual(manager.runningSessionCount(in: a), 1)
+        XCTAssertTrue(manager.needsConfirmationToTerminateSessions(in: a))
+        XCTAssertFalse(engine.createdSessions[0].isClosed, "查詢不應結束程序")
+
+        manager.deleteWorkspace(a)
+
+        XCTAssertNil(manager.workspace(a))
+        XCTAssertTrue(engine.createdSessions[0].isClosed)
+        XCTAssertFalse(engine.createdSessions[1].isClosed, "不應影響其他 Workspace")
+        XCTAssertEqual(manager.selectedWorkspace?.id, b)
+    }
+
+    func testTerminateSessionsKeepsWorkspaceAndLayout() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let layoutBefore = manager.workspace(id)?.tabs
+
+        manager.terminateSessions(in: id)
+
+        XCTAssertTrue(engine.createdSessions[0].isClosed)
+        XCTAssertEqual(manager.workspace(id)?.tabs, layoutBefore, "版面應保留")
+        XCTAssertEqual(manager.workspace(id)?.sessions.values.first?.state, .terminated)
+        XCTAssertEqual(manager.runningSessionCount(in: id), 0)
+    }
+
+    // 情境 8~9：存檔後重新載入，版面還原，但不會自動啟動 Session。
+    func testRestoreFromSavedDocumentRestoresLayoutWithoutStartingSessions() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let pane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        manager.split(pane, placement: .right, in: id)
+        let saved = manager.document
+
+        engine = FakeTerminalEngine()
+        let restored = makeManager(document: saved)
+
+        XCTAssertEqual(restored.workspace(id)?.tabs, saved.workspaces[0].tabs)
+        XCTAssertEqual(restored.selectedWorkspace?.id, id)
+        XCTAssertTrue(engine.createdSessions.isEmpty, "還原時不應自動啟動 Session")
+        XCTAssertTrue(restored.workspace(id)?.sessions.values.allSatisfy { $0.state == .terminated } ?? false)
+    }
+
+    func testRestartSessionUsesLastWorkingDirectoryAndKeepsPane() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        engine.createdSessions[0].simulateWorkingDirectoryChange("/work/a/src")
+        manager.terminateSessions(in: id)
+        let pane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+
+        manager.restartSession(in: pane, workspaceID: id)
+
+        XCTAssertEqual(engine.createdSessions.last?.configuration.workingDirectory, "/work/a/src")
+        XCTAssertEqual(manager.workspace(id)?.selectedTab?.activePaneID, pane, "Pane 不變")
+        XCTAssertEqual(manager.workspace(id)?.sessions.count, 1, "舊的 Session 資料應被取代")
+        XCTAssertEqual(manager.runningSessionCount(in: id), 1)
+    }
+
+    // 情境 10：原本的工作目錄消失時不會崩潰，改用 Workspace 目錄或家目錄。
+    func testRestartFallsBackWhenDirectoriesAreMissing() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        engine.createdSessions[0].simulateWorkingDirectoryChange("/deleted/folder")
+        manager.terminateSessions(in: id)
+        let pane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+
+        manager.restartSession(in: pane, workspaceID: id)
+
+        XCTAssertEqual(engine.createdSessions.last?.configuration.workingDirectory, "/work/a")
+    }
+
+    func testRestoredWorkspaceWithMissingDirectoryStartsInHome() throws {
+        var document = WorkspaceRepositoryTests.sampleDocument()
+        document.workspaces[0].workingDirectory = "/no/such/dir"
+        let manager = makeManager(document: document)
+        let workspace = try XCTUnwrap(manager.workspaces.first)
+
+        manager.restartStoppedSessions(in: workspace.id)
+
+        XCTAssertEqual(engine.createdSessions.last?.configuration.workingDirectory, NSHomeDirectory())
+    }
+
+    func testCreateWorkspaceWithMissingDirectoryThrows() {
+        let manager = makeManager()
+        XCTAssertThrowsError(try manager.createWorkspace(name: "X", workingDirectory: "/missing", linkToProject: false))
+        XCTAssertTrue(manager.workspaces.isEmpty)
+    }
+
+    func testLinkToProjectReusesProjectForSameDirectory() throws {
+        let manager = makeManager()
+        let first = try manager.createWorkspace(name: "Dev", workingDirectory: "/work/a", linkToProject: true)
+        let second = try manager.createWorkspace(name: "Release", workingDirectory: "/work/a", linkToProject: true)
+
+        XCTAssertEqual(manager.document.projects.count, 1)
+        XCTAssertEqual(manager.workspace(first)?.projectID, manager.workspace(second)?.projectID)
+    }
+
+    func testProjectEnvironmentIsPassedToSessions() throws {
+        var document = WorkspaceRepositoryTests.sampleDocument()
+        document.workspaces[0].workingDirectory = "/work/a"
+        document.workspaces[0].settings.environment = ["B": "2"]
+        let manager = makeManager(document: document)
+
+        manager.restartStoppedSessions(in: document.workspaces[0].id)
+
+        XCTAssertEqual(engine.createdSessions.last?.configuration.environment, ["A": "1", "B": "2"])
+    }
+
+    // MARK: - Tab / Pane
+
+    func testSplitInheritsWorkingDirectoryAndBecomesActive() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        engine.createdSessions[0].simulateWorkingDirectoryChange("/work/a/src")
+        let pane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+
+        manager.split(pane, placement: .down, in: id)
+
+        let tab = try XCTUnwrap(manager.workspace(id)?.selectedTab)
+        XCTAssertEqual(tab.layout.paneIDs.count, 2)
+        XCTAssertNotEqual(tab.activePaneID, pane)
+        XCTAssertEqual(engine.createdSessions.last?.configuration.workingDirectory, "/work/a/src")
+    }
+
+    func testClosingLastPaneRemovesTabButKeepsWorkspace() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let pane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+
+        manager.closePane(pane, in: id)
+
+        XCTAssertNotNil(manager.workspace(id), "Workspace 是持續存在的工作情境，不應因終端機關閉而消失")
+        XCTAssertTrue(manager.workspace(id)?.tabs.isEmpty ?? false)
+        XCTAssertTrue(engine.createdSessions[0].isClosed)
+        XCTAssertTrue(manager.workspace(id)?.sessions.isEmpty ?? false)
+    }
+
+    func testShellExitClosesOnlyThatPane() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let first = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        manager.split(first, placement: .right, in: id)
+
+        engine.createdSessions[1].simulateProcessExit()
+
+        let tab = try XCTUnwrap(manager.workspace(id)?.selectedTab)
+        XCTAssertEqual(tab.layout.paneIDs, [first])
+        XCTAssertEqual(tab.activePaneID, first)
+        XCTAssertFalse(engine.createdSessions[0].isClosed)
+    }
+
+    func testNewTabAndCloseTabSelectNeighbor() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let firstTab = try XCTUnwrap(manager.workspace(id)?.selectedTabID)
+        manager.newTab(in: id)
+        let secondTab = try XCTUnwrap(manager.workspace(id)?.selectedTabID)
+        XCTAssertNotEqual(firstTab, secondTab)
+
+        manager.selectAdjacentTab(offset: 1, in: id)
+        XCTAssertEqual(manager.workspace(id)?.selectedTabID, firstTab, "循環到第一個 Tab")
+
+        manager.closeTab(firstTab, in: id)
+        XCTAssertEqual(manager.workspace(id)?.selectedTabID, secondTab)
+        XCTAssertTrue(engine.createdSessions[0].isClosed)
+        XCTAssertFalse(engine.createdSessions[1].isClosed)
+    }
+
+    func testFailedSessionIsRecordedWithReason() throws {
+        let manager = makeManager()
+        engine.failNextSession = true
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+
+        let metadata = try XCTUnwrap(manager.workspace(id)?.sessions.values.first)
+        XCTAssertEqual(metadata.state, .failed)
+        XCTAssertNotNil(metadata.failureReason)
+    }
+
+    func testTerminalRequestsAreRoutedToLayout() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = engine.createdSessions[0]
+
+        XCTAssertTrue(manager.terminalSession(session, didRequest: .newSplit(.right)))
+        XCTAssertEqual(manager.workspace(id)?.selectedTab?.layout.paneIDs.count, 2)
+        XCTAssertTrue(manager.terminalSession(session, didRequest: .newTab))
+        XCTAssertEqual(manager.workspace(id)?.tabs.count, 2)
+    }
+
+    func testPrepareForTerminationMarksSessionsTerminatedAndShutsDownEngine() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+
+        manager.prepareForTermination()
+
+        XCTAssertEqual(manager.workspace(id)?.sessions.values.first?.state, .terminated)
+        XCTAssertTrue(engine.createdSessions[0].isClosed)
+        XCTAssertTrue(engine.isShutDown)
+    }
+
+    func testSelectWorkspaceByIndexAndAdjacent() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+
+        manager.selectWorkspace(atIndex: 0)
+        XCTAssertEqual(manager.selectedWorkspace?.id, a)
+        manager.selectAdjacentWorkspace(offset: -1)
+        XCTAssertEqual(manager.selectedWorkspace?.id, b, "往前循環到最後一個")
+        manager.selectWorkspace(atIndex: 5)
+        XCTAssertEqual(manager.selectedWorkspace?.id, b, "超出範圍不應改變")
+    }
+}

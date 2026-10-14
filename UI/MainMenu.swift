@@ -1,12 +1,19 @@
 import AppKit
 
 /// 以程式碼建立主選單（不使用 Storyboard / XIB）。
+///
+/// Workspace、終端機選單的 action 送往 responder chain，由 `MainWindowController` 處理。
+/// ⌘ 組合鍵會先由選單處理，所以這裡的快捷鍵優先於 Ghostty 設定檔中的同名 keybind；
+/// 選單沒有綁定的組合鍵仍會送進終端機，由 libghostty 處理（例如 ⌘K 清除畫面）。
 enum MainMenu {
     @MainActor
     static func make() -> NSMenu {
         let mainMenu = NSMenu()
         mainMenu.addItem(submenuItem(makeApplicationMenu()))
+        mainMenu.addItem(submenuItem(makeWorkspaceMenu()))
         mainMenu.addItem(submenuItem(makeEditMenu()))
+        mainMenu.addItem(submenuItem(makeTerminalMenu()))
+        mainMenu.addItem(submenuItem(makeViewMenu()))
         let windowMenu = makeWindowMenu()
         mainMenu.addItem(submenuItem(windowMenu))
         NSApp.windowsMenu = windowMenu
@@ -21,9 +28,7 @@ enum MainMenu {
                      action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "隱藏 \(appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthers = menu.addItem(withTitle: "隱藏其他",
-                                      action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
-        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(item("隱藏其他", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
         menu.addItem(withTitle: "顯示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "結束 \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -31,8 +36,32 @@ enum MainMenu {
     }
 
     @MainActor
+    private static func makeWorkspaceMenu() -> NSMenu {
+        let menu = NSMenu(title: "Workspace")
+        menu.addItem(item("新增 Workspace…", #selector(MainWindowController.newWorkspace(_:)), "n"))
+        menu.addItem(item("重新命名…", #selector(MainWindowController.renameWorkspace(_:)), "r", [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(item("上一個 Workspace", #selector(MainWindowController.selectPreviousWorkspace(_:)), "[",
+                          [.command, .control]))
+        menu.addItem(item("下一個 Workspace", #selector(MainWindowController.selectNextWorkspace(_:)), "]",
+                          [.command, .control]))
+        for number in 1...9 {
+            let switchItem = item("切換到 Workspace \(number)",
+                                  #selector(MainWindowController.selectWorkspaceByNumber(_:)), "\(number)")
+            switchItem.tag = number
+            menu.addItem(switchItem)
+        }
+        menu.addItem(.separator())
+        menu.addItem(item("重新啟動已結束的終端機", #selector(MainWindowController.restartStoppedSessions(_:)), ""))
+        menu.addItem(item("關閉 Workspace（結束其中的終端機）",
+                          #selector(MainWindowController.closeWorkspace(_:)), "w", [.command, .shift]))
+        menu.addItem(item("刪除 Workspace…", #selector(MainWindowController.deleteWorkspace(_:)), ""))
+        return menu
+    }
+
+    @MainActor
     private static func makeEditMenu() -> NSMenu {
-        // action 送往 first responder（GhosttySurfaceView），由它轉成 libghostty 的 binding action。
+        // action 送往 first responder（終端機 View），由它轉成 libghostty 的 binding action。
         let menu = NSMenu(title: "編輯")
         menu.addItem(withTitle: "拷貝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         menu.addItem(withTitle: "貼上", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
@@ -41,18 +70,51 @@ enum MainMenu {
     }
 
     @MainActor
+    private static func makeTerminalMenu() -> NSMenu {
+        let menu = NSMenu(title: "終端機")
+        menu.addItem(item("新增 Tab", #selector(MainWindowController.newTab(_:)), "t"))
+        menu.addItem(item("上一個 Tab", #selector(MainWindowController.selectPreviousTab(_:)), "[", [.command, .shift]))
+        menu.addItem(item("下一個 Tab", #selector(MainWindowController.selectNextTab(_:)), "]", [.command, .shift]))
+        menu.addItem(item("關閉 Tab", #selector(MainWindowController.closeTab(_:)), "w", [.command, .option]))
+        menu.addItem(.separator())
+        menu.addItem(item("向右分割", #selector(MainWindowController.splitRight(_:)), "d"))
+        menu.addItem(item("向下分割", #selector(MainWindowController.splitDown(_:)), "d", [.command, .shift]))
+        menu.addItem(item("上一個窗格", #selector(MainWindowController.focusPreviousPane(_:)), "["))
+        menu.addItem(item("下一個窗格", #selector(MainWindowController.focusNextPane(_:)), "]"))
+        menu.addItem(.separator())
+        menu.addItem(item("關閉窗格", #selector(MainWindowController.closePane(_:)), "w"))
+        return menu
+    }
+
+    @MainActor
+    private static func makeViewMenu() -> NSMenu {
+        let menu = NSMenu(title: "顯示方式")
+        menu.addItem(item("顯示或隱藏 Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s",
+                          [.command, .control]))
+        return menu
+    }
+
+    @MainActor
     private static func makeWindowMenu() -> NSMenu {
         let menu = NSMenu(title: "視窗")
-        menu.addItem(withTitle: "關閉", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         menu.addItem(withTitle: "縮到最小", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         menu.addItem(withTitle: "縮放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         return menu
     }
 
     @MainActor
+    private static func item(
+        _ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command
+    ) -> NSMenuItem {
+        let menuItem = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        menuItem.keyEquivalentModifierMask = modifiers
+        return menuItem
+    }
+
+    @MainActor
     private static func submenuItem(_ submenu: NSMenu) -> NSMenuItem {
-        let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
-        item.submenu = submenu
-        return item
+        let menuItem = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+        menuItem.submenu = submenu
+        return menuItem
     }
 }

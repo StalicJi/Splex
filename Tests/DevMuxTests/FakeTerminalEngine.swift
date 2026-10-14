@@ -1,0 +1,59 @@
+import AppKit
+@testable import DevMux
+
+/// 不啟動真正 Shell 的測試用引擎，用來驗證 Workspace 層的 Session 生命週期邏輯。
+@MainActor
+final class FakeTerminalEngine: TerminalEngine {
+    private(set) var createdSessions: [FakeTerminalSession] = []
+    private(set) var isShutDown = false
+    var failNextSession = false
+
+    func makeSession(configuration: TerminalSessionConfiguration) throws -> TerminalSession {
+        if failNextSession {
+            failNextSession = false
+            throw GhosttyError.surfaceCreationFailed
+        }
+        let session = FakeTerminalSession(configuration: configuration)
+        createdSessions.append(session)
+        return session
+    }
+
+    var needsQuitConfirmation: Bool { false }
+
+    func shutdown() {
+        isShutDown = true
+    }
+}
+
+@MainActor
+final class FakeTerminalSession: TerminalSession {
+    let configuration: TerminalSessionConfiguration
+    let view = NSView()
+    var title = "zsh"
+    var workingDirectory: String?
+    weak var delegate: TerminalSessionDelegate?
+    var needsCloseConfirmation = false
+    var isVisible = true
+    private(set) var closeCount = 0
+
+    var isClosed: Bool { closeCount > 0 }
+
+    init(configuration: TerminalSessionConfiguration) {
+        self.configuration = configuration
+    }
+
+    func close() {
+        closeCount += 1
+    }
+
+    /// 模擬 Shell 回報目前目錄（OSC 7）。
+    func simulateWorkingDirectoryChange(_ path: String) {
+        workingDirectory = path
+        delegate?.terminalSession(self, didChangeWorkingDirectory: path)
+    }
+
+    /// 模擬 Shell 自行結束（使用者輸入 exit）。
+    func simulateProcessExit() {
+        delegate?.terminalSessionDidRequestClose(self, processAlive: false)
+    }
+}

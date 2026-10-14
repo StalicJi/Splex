@@ -1,7 +1,7 @@
 import AppKit
 
 /// 建立終端機 Session 時的參數。所有欄位為 nil 或空值時，使用引擎與使用者設定的預設值。
-struct TerminalSessionConfiguration: Equatable, Sendable {
+struct TerminalSessionConfiguration: Equatable, Sendable, Codable {
     /// Shell 的起始目錄；nil 表示使用者家目錄。
     var workingDirectory: String?
 
@@ -13,15 +13,44 @@ struct TerminalSessionConfiguration: Equatable, Sendable {
     var environment: [String: String] = [:]
 }
 
+/// 終端機內部（例如使用者在 Ghostty 設定檔自訂的 keybind）要求上層執行的版面操作。
+/// 引擎只負責回報，實際的 Tab / Split 由 Workspace 層處理。
+enum TerminalSessionRequest: Equatable {
+    case newTab
+    case newSplit(SplitPlacement)
+    case focusPane(PaneFocusTarget)
+    case closeTab
+}
+
 @MainActor
 protocol TerminalSessionDelegate: AnyObject {
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String)
 
-    /// Shell 程序已結束，或引擎要求關閉此 Session。
-    func terminalSessionDidRequestClose(_ session: TerminalSession)
+    /// Shell 回報目前工作目錄（需要 shell integration / OSC 7）。
+    func terminalSession(_ session: TerminalSession, didChangeWorkingDirectory path: String)
+
+    /// 終端機 View 取得鍵盤焦點。
+    func terminalSessionDidBecomeFocused(_ session: TerminalSession)
+
+    /// 回傳 false 表示上層不處理，交回引擎預設行為。
+    func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool
+
+    /// 引擎要求關閉此 Session。processAlive 為 false 表示 Shell 程序已經結束。
+    /// 一律在下一輪 run loop 才呼叫，接收端可以安全地在這裡呼叫 `close()`。
+    func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool)
+}
+
+extension TerminalSessionDelegate {
+    func terminalSession(_ session: TerminalSession, didChangeTitle title: String) {}
+    func terminalSession(_ session: TerminalSession, didChangeWorkingDirectory path: String) {}
+    func terminalSessionDidBecomeFocused(_ session: TerminalSession) {}
+    func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool { false }
 }
 
 /// 單一終端機 Session：一個 Shell 程序與其顯示用的 AppKit View。
+///
+/// Session 的生命週期與 View 是否顯示無關：View 被隱藏或移出畫面時，Shell 仍持續執行，
+/// 只有呼叫 `close()` 才會結束程序。
 @MainActor
 protocol TerminalSession: AnyObject {
     /// 放入視窗中的終端機 View，負責輸入、繪製與尺寸調整。
@@ -29,10 +58,16 @@ protocol TerminalSession: AnyObject {
 
     var title: String { get }
 
+    /// Shell 最後回報的工作目錄；尚未回報時為 nil。
+    var workingDirectory: String? { get }
+
     var delegate: TerminalSessionDelegate? { get set }
 
     /// 關閉前是否需要向使用者確認（例如前景仍有程序在執行）。
     var needsCloseConfirmation: Bool { get }
+
+    /// 是否在畫面上可見。不可見時引擎可以暫停繪製以節省資源，但程序照常執行。
+    var isVisible: Bool { get set }
 
     /// 結束 Shell 並釋放所有資源。可重複呼叫。
     func close()

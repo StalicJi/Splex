@@ -11,6 +11,7 @@ import GhosttyKit
 final class GhosttyTerminalSession: TerminalSession {
     weak var delegate: TerminalSessionDelegate?
     private(set) var title = "DevMux"
+    private(set) var workingDirectory: String?
 
     private let surfaceView: GhosttySurfaceView
 
@@ -24,6 +25,10 @@ final class GhosttyTerminalSession: TerminalSession {
             app: app, view: surfaceView, userdata: userdata, configuration: configuration)
         self.surface = surface
         surfaceView.attach(surface)
+        surfaceView.onBecomeFirstResponder = { [weak self] in
+            guard let self else { return }
+            self.delegate?.terminalSessionDidBecomeFocused(self)
+        }
     }
 
     deinit {
@@ -46,6 +51,13 @@ final class GhosttyTerminalSession: TerminalSession {
     var needsCloseConfirmation: Bool {
         guard let surface else { return false }
         return ghostty_surface_needs_confirm_quit(surface)
+    }
+
+    var isVisible = true {
+        didSet {
+            guard isVisible != oldValue, let surface else { return }
+            ghostty_surface_set_occlusion(surface, isVisible)
+        }
     }
 
     func close() {
@@ -113,21 +125,62 @@ final class GhosttyTerminalSession: TerminalSession {
             surfaceView.setCursorShape(action.action.mouse_shape)
             return true
 
+        case GHOSTTY_ACTION_PWD:
+            guard let rawPath = action.action.pwd.pwd else { return false }
+            workingDirectory = String(cString: rawPath)
+            delegate?.terminalSession(self, didChangeWorkingDirectory: String(cString: rawPath))
+            return true
+
         case GHOSTTY_ACTION_CLOSE_WINDOW:
-            delegate?.terminalSessionDidRequestClose(self)
+            // DevMux 只有單一主視窗，關閉「視窗」視為關閉這個終端機。
+            handleCloseRequest(processAlive: true)
             return true
 
         case GHOSTTY_ACTION_OPEN_URL:
             return openURL(action.action.open_url)
 
         default:
-            // Tab、Split、新視窗等功能屬於第二階段，交回 libghostty 預設處理。
-            return false
+            // Tab / Split 相關 action 交給 Workspace 層；不支援的交回 libghostty 預設處理。
+            guard let request = Self.layoutRequest(from: action) else { return false }
+            return delegate?.terminalSession(self, didRequest: request) ?? false
         }
     }
 
+    /// 由 libghostty 的 close_surface 回呼觸發。回呼期間 libghostty 可能還在使用這個 surface，
+    /// 因此延到下一輪 run loop 才通知上層，避免上層在回呼中直接釋放 surface（use-after-free）。
     func handleCloseRequest(processAlive: Bool) {
-        delegate?.terminalSessionDidRequestClose(self)
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.surface != nil else { return }
+                self.delegate?.terminalSessionDidRequestClose(self, processAlive: processAlive)
+            }
+        }
+    }
+
+    private static func layoutRequest(from action: ghostty_action_s) -> TerminalSessionRequest? {
+        switch action.tag {
+        case GHOSTTY_ACTION_NEW_TAB:
+            return .newTab
+        case GHOSTTY_ACTION_NEW_SPLIT:
+            switch action.action.new_split {
+            case GHOSTTY_SPLIT_DIRECTION_RIGHT: return .newSplit(.right)
+            case GHOSTTY_SPLIT_DIRECTION_DOWN: return .newSplit(.down)
+            case GHOSTTY_SPLIT_DIRECTION_LEFT: return .newSplit(.left)
+            case GHOSTTY_SPLIT_DIRECTION_UP: return .newSplit(.up)
+            default: return nil
+            }
+        case GHOSTTY_ACTION_GOTO_SPLIT:
+            // 依方向移動焦點（上下左右）尚未支援，只處理前後順序。
+            switch action.action.goto_split {
+            case GHOSTTY_GOTO_SPLIT_PREVIOUS: return .focusPane(.previous)
+            case GHOSTTY_GOTO_SPLIT_NEXT: return .focusPane(.next)
+            default: return nil
+            }
+        case GHOSTTY_ACTION_CLOSE_TAB:
+            return action.action.close_tab_mode == GHOSTTY_ACTION_CLOSE_TAB_MODE_THIS ? .closeTab : nil
+        default:
+            return nil
+        }
     }
 
     func readClipboard(

@@ -42,6 +42,11 @@
 			path = UI;
 			sourceTree = "<group>";
 		};
+		D0E100000000000000000024 /* Workspace */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Workspace;
+			sourceTree = "<group>";
+		};
 		D0E100000000000000000023 /* DevMuxTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Tests/DevMuxTests;
@@ -74,6 +79,7 @@
 				D0E100000000000000000020 /* App */,
 				D0E100000000000000000021 /* Terminal */,
 				D0E100000000000000000022 /* UI */,
+				D0E100000000000000000024 /* Workspace */,
 				D0E100000000000000000023 /* DevMuxTests */,
 				D0E100000000000000000011 /* Frameworks */,
 				D0E100000000000000000012 /* Products */,
@@ -117,6 +123,7 @@
 				D0E100000000000000000020 /* App */,
 				D0E100000000000000000021 /* Terminal */,
 				D0E100000000000000000022 /* UI */,
+				D0E100000000000000000024 /* Workspace */,
 			);
 			name = DevMux;
 			productName = DevMux;
@@ -343,6 +350,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.devmux.DevMuxTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DevMux.app/Contents/MacOS/DevMux";
@@ -354,6 +362,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.devmux.DevMuxTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DevMux.app/Contents/MacOS/DevMux";

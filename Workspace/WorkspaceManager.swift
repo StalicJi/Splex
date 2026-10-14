@@ -1,0 +1,536 @@
+import Foundation
+import OSLog
+
+/// Workspace 資料變更的通知種類，UI 依此決定要重繪哪個部分。
+enum WorkspaceChange: Equatable {
+    /// Workspace 清單、名稱或選取狀態改變。
+    case list
+    /// 某個 Workspace 的 Tab、Pane 或 Session 狀態改變。
+    case content(WorkspaceID)
+}
+
+enum WorkspaceManagerError: LocalizedError, Equatable {
+    case directoryNotFound(String)
+    case workspaceNotFound
+
+    var errorDescription: String? {
+        switch self {
+        case .directoryNotFound(let path): "找不到工作目錄：\(path)"
+        case .workspaceNotFound: "找不到指定的 Workspace。"
+        }
+    }
+}
+
+/// Workspace 系統的唯一變更入口：選單、Sidebar、libghostty 的 keybind 都透過這裡操作。
+///
+/// 職責分工：
+/// - 這裡管理可序列化的模型（`WorkspaceDocument`）與 Session 的狀態轉換。
+/// - 實際的 Shell 程序由 `TerminalSessionManager` 管理，以 `SessionID` 對應。
+/// - 切換 Workspace、Tab 只改變選取狀態，不會結束或重新啟動任何 Session。
+@MainActor
+final class WorkspaceManager {
+    private nonisolated static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DevMux", category: "Workspace")
+
+    private(set) var document: WorkspaceDocument
+    /// 資料變更通知（目前只有主視窗訂閱）。
+    var onChange: ((WorkspaceChange) -> Void)?
+
+    private let sessions: TerminalSessionManager
+    private let autosaver: WorkspaceAutosaver?
+    private let directoryExists: (String) -> Bool
+
+    init(
+        document: WorkspaceDocument,
+        sessions: TerminalSessionManager,
+        autosaver: WorkspaceAutosaver?,
+        directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory
+    ) {
+        self.document = Self.normalizedForLaunch(document)
+        self.sessions = sessions
+        self.autosaver = autosaver
+        self.directoryExists = directoryExists
+    }
+
+    // MARK: - 查詢
+
+    var workspaces: [WorkspaceModel] { document.workspaces }
+
+    var selectedWorkspace: WorkspaceModel? {
+        document.workspaces.first { $0.id == document.selectedWorkspaceID }
+    }
+
+    func workspace(_ id: WorkspaceID) -> WorkspaceModel? {
+        document.workspaces.first { $0.id == id }
+    }
+
+    func project(_ id: ProjectID?) -> ProjectModel? {
+        guard let id else { return nil }
+        return document.projects.first { $0.id == id }
+    }
+
+    /// 執行中的終端機（供 UI 取得 View）；Session 尚未啟動或已結束時為 nil。
+    func liveSession(_ id: SessionID) -> TerminalSession? {
+        sessions.session(for: id)
+    }
+
+    func runningSessionCount(in workspaceID: WorkspaceID) -> Int {
+        workspace(workspaceID)?.sessions.keys.filter(sessions.isLive).count ?? 0
+    }
+
+    /// 結束這個 Workspace 的 Session 前，是否有前景程序需要使用者確認。
+    func needsConfirmationToTerminateSessions(in workspaceID: WorkspaceID) -> Bool {
+        guard let workspace = workspace(workspaceID) else { return false }
+        return sessions.needsCloseConfirmation(workspace.sessions.keys)
+    }
+
+    func needsConfirmationToClosePane(_ pane: PaneID, in workspaceID: WorkspaceID) -> Bool {
+        guard let sessionID = sessionID(for: pane, in: workspaceID) else { return false }
+        return sessions.needsCloseConfirmation([sessionID])
+    }
+
+    func needsConfirmationToCloseTab(_ tabID: TabID, in workspaceID: WorkspaceID) -> Bool {
+        guard let tab = workspace(workspaceID)?.tabs.first(where: { $0.id == tabID }) else { return false }
+        return sessions.needsCloseConfirmation(tab.paneSessions.values)
+    }
+
+    func sessionID(for pane: PaneID, in workspaceID: WorkspaceID) -> SessionID? {
+        guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane) else {
+            return nil
+        }
+        return workspace.tabs[tabIndex].paneSessions[pane]
+    }
+
+    // MARK: - Workspace 操作
+
+    /// 建立 Workspace，並在其中開啟一個終端機。
+    @discardableResult
+    func createWorkspace(name: String, workingDirectory: String, linkToProject: Bool) throws -> WorkspaceID {
+        let directory = (workingDirectory as NSString).standardizingPath
+        guard directoryExists(directory) else { throw WorkspaceManagerError.directoryNotFound(directory) }
+
+        let now = Date()
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspace = WorkspaceModel(
+            id: WorkspaceID(),
+            name: trimmedName.isEmpty ? (directory as NSString).lastPathComponent : trimmedName,
+            projectID: linkToProject ? projectID(forDirectory: directory) : nil,
+            workingDirectory: directory,
+            createdAt: now,
+            updatedAt: now)
+        document.workspaces.append(workspace)
+        document.selectedWorkspaceID = workspace.id
+        addTab(to: workspace.id, workingDirectory: directory)
+        commit([.list, .content(workspace.id)])
+        return workspace.id
+    }
+
+    func selectWorkspace(_ id: WorkspaceID) {
+        guard document.selectedWorkspaceID != id, workspace(id) != nil else { return }
+        document.selectedWorkspaceID = id
+        commit([.list, .content(id)])
+    }
+
+    /// 依 Sidebar 順序選取（0 起算）。超出範圍時不動作。
+    func selectWorkspace(atIndex index: Int) {
+        guard document.workspaces.indices.contains(index) else { return }
+        selectWorkspace(document.workspaces[index].id)
+    }
+
+    /// 選取上一個（-1）或下一個（+1）Workspace，頭尾循環。
+    func selectAdjacentWorkspace(offset: Int) {
+        let list = document.workspaces
+        guard list.count > 1, let index = list.firstIndex(where: { $0.id == document.selectedWorkspaceID }) else {
+            return
+        }
+        selectWorkspace(list[(index + offset + list.count) % list.count].id)
+    }
+
+    /// 重新命名只改顯示名稱，不影響任何 ID、Session 或 Project。
+    func renameWorkspace(_ id: WorkspaceID, to newName: String) {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        mutateWorkspace(id) { $0.name = name }
+        commit([.list, .content(id)])
+    }
+
+    /// 結束 Workspace 內所有 Session，但保留 Workspace 與版面，之後可以重新啟動。
+    func terminateSessions(in id: WorkspaceID) {
+        guard let workspace = workspace(id) else { return }
+        for sessionID in workspace.sessions.keys where sessions.isLive(sessionID) {
+            sessions.terminate(sessionID)
+            mutateSession(sessionID, in: id) { $0.state = .terminated }
+        }
+        commit([.list, .content(id)])
+    }
+
+    /// 刪除 Workspace 設定。執行中的 Session 會一併結束，呼叫前應先向使用者確認。
+    /// 不會刪除任何檔案，也不會刪除 Project（可能被其他 Workspace 使用）。
+    func deleteWorkspace(_ id: WorkspaceID) {
+        guard let index = document.workspaces.firstIndex(where: { $0.id == id }) else { return }
+        document.workspaces[index].sessions.keys.forEach(sessions.terminate)
+        document.workspaces.remove(at: index)
+        if document.selectedWorkspaceID == id {
+            let neighbor = document.workspaces.indices.contains(index) ? index : document.workspaces.count - 1
+            document.selectedWorkspaceID = neighbor >= 0 ? document.workspaces[neighbor].id : nil
+        }
+        var changes: [WorkspaceChange] = [.list]
+        if let selected = document.selectedWorkspaceID {
+            changes.append(.content(selected))
+        }
+        commit(changes)
+    }
+
+    // MARK: - Tab 操作
+
+    func newTab(in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID) else { return }
+        let directory = activeWorkingDirectory(in: workspace) ?? workspace.workingDirectory
+        addTab(to: workspaceID, workingDirectory: directory)
+        commit([.content(workspaceID)])
+    }
+
+    func selectTab(_ tabID: TabID, in workspaceID: WorkspaceID) {
+        guard workspace(workspaceID)?.selectedTabID != tabID else { return }
+        mutateWorkspace(workspaceID) { $0.selectedTabID = tabID }
+        commit([.content(workspaceID)])
+    }
+
+    func selectAdjacentTab(offset: Int, in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID), workspace.tabs.count > 1,
+              let current = workspace.selectedTab,
+              let index = workspace.tabs.firstIndex(where: { $0.id == current.id })
+        else { return }
+        let count = workspace.tabs.count
+        selectTab(workspace.tabs[(index + offset + count) % count].id, in: workspaceID)
+    }
+
+    /// 關閉 Tab 並結束其中所有 Session。
+    func closeTab(_ tabID: TabID, in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID),
+              let index = workspace.tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        let sessionIDs = Array(workspace.tabs[index].paneSessions.values)
+        sessionIDs.forEach(sessions.terminate)
+        mutateWorkspace(workspaceID) { workspace in
+            workspace.tabs.remove(at: index)
+            sessionIDs.forEach { workspace.sessions.removeValue(forKey: $0) }
+            if workspace.selectedTabID == tabID {
+                let neighbor = min(index, workspace.tabs.count - 1)
+                workspace.selectedTabID = neighbor >= 0 ? workspace.tabs[neighbor].id : nil
+            }
+        }
+        commit([.list, .content(workspaceID)])
+    }
+
+    // MARK: - Pane 操作
+
+    /// 在指定 Pane 旁邊開新的終端機，沿用原 Pane 目前的工作目錄。
+    func split(_ pane: PaneID, placement: SplitPlacement, in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane) else {
+            return
+        }
+        let directory = workingDirectory(ofPane: pane, in: workspace) ?? workspace.workingDirectory
+        let newPane = PaneID()
+        let sessionID = makeSessionMetadata(in: workspaceID, workingDirectory: directory)
+        mutateWorkspace(workspaceID) { workspace in
+            workspace.tabs[tabIndex].layout = workspace.tabs[tabIndex].layout
+                .inserting(newPane, beside: pane, at: placement)
+            workspace.tabs[tabIndex].paneSessions[newPane] = sessionID
+            workspace.tabs[tabIndex].activePaneID = newPane
+        }
+        startSession(sessionID, in: workspaceID)
+        commit([.list, .content(workspaceID)])
+    }
+
+    /// 關閉 Pane 並結束其 Session；Tab 的最後一個 Pane 關閉時，Tab 也一併關閉。
+    /// Workspace 沒有任何 Tab 時仍然保留（Workspace 是持續存在的工作情境）。
+    func closePane(_ pane: PaneID, in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane) else {
+            return
+        }
+        let tab = workspace.tabs[tabIndex]
+        guard let remainingLayout = tab.layout.removing(pane) else {
+            closeTab(tab.id, in: workspaceID)
+            return
+        }
+        if let sessionID = tab.paneSessions[pane] {
+            sessions.terminate(sessionID)
+        }
+        mutateWorkspace(workspaceID) { workspace in
+            if let sessionID = workspace.tabs[tabIndex].paneSessions.removeValue(forKey: pane) {
+                workspace.sessions.removeValue(forKey: sessionID)
+            }
+            if workspace.tabs[tabIndex].activePaneID == pane {
+                workspace.tabs[tabIndex].activePaneID = tab.layout.neighbor(of: pane, .previous)
+                    ?? remainingLayout.paneIDs.first ?? pane
+            }
+            workspace.tabs[tabIndex].layout = remainingLayout
+        }
+        commit([.list, .content(workspaceID)])
+    }
+
+    /// 由終端機取得焦點時呼叫；已是作用中的 Pane 時不會發出通知，避免焦點更新循環。
+    func setActivePane(_ pane: PaneID, in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane),
+              workspace.tabs[tabIndex].activePaneID != pane || workspace.selectedTabID != workspace.tabs[tabIndex].id
+        else { return }
+        mutateWorkspace(workspaceID) { workspace in
+            workspace.tabs[tabIndex].activePaneID = pane
+            workspace.selectedTabID = workspace.tabs[tabIndex].id
+        }
+        commit([.content(workspaceID)])
+    }
+
+    func focusAdjacentPane(_ target: PaneFocusTarget, in workspaceID: WorkspaceID) {
+        guard let tab = workspace(workspaceID)?.selectedTab,
+              let neighbor = tab.layout.neighbor(of: tab.activePaneID, target) else { return }
+        setActivePane(neighbor, in: workspaceID)
+    }
+
+    func setSplitRatio(_ ratio: Double, at path: SplitTree.Path, tab tabID: TabID, in workspaceID: WorkspaceID) {
+        guard let tabIndex = workspace(workspaceID)?.tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        mutateWorkspace(workspaceID) { workspace in
+            workspace.tabs[tabIndex].layout = workspace.tabs[tabIndex].layout.settingRatio(ratio, at: path)
+        }
+        commit([.content(workspaceID)])
+    }
+
+    // MARK: - Session 生命週期
+
+    /// 重新啟動已結束的 Session（需由使用者觸發）。Pane 不變，Session 換新 ID，
+    /// 優先在上次的工作目錄啟動；目錄已不存在時改用 Workspace 目錄或家目錄。
+    func restartSession(in pane: PaneID, workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane),
+              let oldSessionID = workspace.tabs[tabIndex].paneSessions[pane],
+              !sessions.isLive(oldSessionID)
+        else { return }
+        let previous = workspace.sessions[oldSessionID]
+        let directory = previous?.lastWorkingDirectory ?? previous?.configuration.workingDirectory
+        let newSessionID = makeSessionMetadata(
+            in: workspaceID,
+            workingDirectory: directory ?? workspace.workingDirectory,
+            command: previous?.configuration.command)
+        mutateWorkspace(workspaceID) { workspace in
+            workspace.sessions.removeValue(forKey: oldSessionID)
+            workspace.tabs[tabIndex].paneSessions[pane] = newSessionID
+        }
+        startSession(newSessionID, in: workspaceID)
+        commit([.list, .content(workspaceID)])
+    }
+
+    /// 重新啟動 Workspace 內所有已結束的 Session。
+    func restartStoppedSessions(in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID) else { return }
+        let stoppedPanes = workspace.tabs.flatMap { tab in
+            tab.paneSessions.filter { !sessions.isLive($0.value) }.map(\.key)
+        }
+        stoppedPanes.forEach { restartSession(in: $0, workspaceID: workspaceID) }
+    }
+
+    /// 結束 App 前呼叫：標記所有執行中的 Session 為 terminated、立即存檔，再結束所有程序。
+    /// 重新開啟 App 時會還原版面，但不會自動重新啟動 Session。
+    func prepareForTermination() {
+        for workspace in document.workspaces {
+            for sessionID in workspace.sessions.keys where sessions.isLive(sessionID) {
+                mutateSession(sessionID, in: workspace.id) { $0.state = .terminated }
+            }
+        }
+        autosaver?.saveNow(document)
+        sessions.shutdown()
+    }
+
+    // MARK: - 私有輔助
+
+    private func commit(_ changes: [WorkspaceChange]) {
+        autosaver?.scheduleSave(document)
+        changes.forEach { onChange?($0) }
+    }
+
+    private func mutateWorkspace(_ id: WorkspaceID, _ body: (inout WorkspaceModel) -> Void) {
+        guard let index = document.workspaces.firstIndex(where: { $0.id == id }) else { return }
+        body(&document.workspaces[index])
+        document.workspaces[index].updatedAt = Date()
+    }
+
+    private func mutateSession(_ id: SessionID, in workspaceID: WorkspaceID, _ body: (inout SessionMetadata) -> Void) {
+        guard let index = document.workspaces.firstIndex(where: { $0.id == workspaceID }),
+              var metadata = document.workspaces[index].sessions[id] else { return }
+        body(&metadata)
+        document.workspaces[index].sessions[id] = metadata
+    }
+
+    private func addTab(to workspaceID: WorkspaceID, workingDirectory: String) {
+        let pane = PaneID()
+        let sessionID = makeSessionMetadata(in: workspaceID, workingDirectory: workingDirectory)
+        let tab = TerminalTabModel(
+            id: TabID(), layout: SplitTree(pane: pane), activePaneID: pane, paneSessions: [pane: sessionID])
+        mutateWorkspace(workspaceID) { workspace in
+            workspace.tabs.append(tab)
+            workspace.selectedTabID = tab.id
+        }
+        startSession(sessionID, in: workspaceID)
+    }
+
+    private func makeSessionMetadata(
+        in workspaceID: WorkspaceID, workingDirectory: String, command: String? = nil
+    ) -> SessionID {
+        let now = Date()
+        let metadata = SessionMetadata(
+            id: SessionID(),
+            workspaceID: workspaceID,
+            configuration: TerminalSessionConfiguration(workingDirectory: workingDirectory, command: command),
+            state: .created,
+            createdAt: now,
+            lastActivityAt: now)
+        mutateWorkspace(workspaceID) { $0.sessions[metadata.id] = metadata }
+        return metadata.id
+    }
+
+    /// created → starting → running / failed。
+    private func startSession(_ sessionID: SessionID, in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID), let metadata = workspace.sessions[sessionID] else { return }
+        mutateSession(sessionID, in: workspaceID) { $0.state = .starting }
+
+        var configuration = metadata.configuration
+        configuration.workingDirectory = resolvedDirectory(
+            [metadata.lastWorkingDirectory, metadata.configuration.workingDirectory, workspace.workingDirectory])
+        configuration.command = configuration.command ?? workspace.settings.defaultCommand
+        configuration.environment = (project(workspace.projectID)?.environment ?? [:])
+            .merging(workspace.settings.environment) { $1 }
+            .merging(metadata.configuration.environment) { $1 }
+
+        do {
+            _ = try sessions.start(sessionID, configuration: configuration, delegate: self)
+            mutateSession(sessionID, in: workspaceID) {
+                $0.state = .running
+                $0.failureReason = nil
+                $0.lastActivityAt = Date()
+            }
+        } catch {
+            Self.logger.error("Session 啟動失敗：\(error.localizedDescription, privacy: .public)")
+            mutateSession(sessionID, in: workspaceID) {
+                $0.state = .failed
+                $0.failureReason = error.localizedDescription
+            }
+        }
+    }
+
+    /// 依序使用第一個仍存在的目錄，全部不存在時使用家目錄。
+    private func resolvedDirectory(_ candidates: [String?]) -> String {
+        candidates.compactMap { $0 }.first(where: directoryExists) ?? NSHomeDirectory()
+    }
+
+    private func projectID(forDirectory directory: String) -> ProjectID {
+        if let existing = document.projects.first(where: { $0.rootDirectory == directory }) {
+            return existing.id
+        }
+        let project = ProjectModel(
+            id: ProjectID(), name: (directory as NSString).lastPathComponent, rootDirectory: directory)
+        document.projects.append(project)
+        return project.id
+    }
+
+    private func activeWorkingDirectory(in workspace: WorkspaceModel) -> String? {
+        guard let tab = workspace.selectedTab else { return nil }
+        return workingDirectory(ofPane: tab.activePaneID, in: workspace)
+    }
+
+    private func workingDirectory(ofPane pane: PaneID, in workspace: WorkspaceModel) -> String? {
+        guard let tabIndex = workspace.tabIndex(containing: pane),
+              let sessionID = workspace.tabs[tabIndex].paneSessions[pane] else { return nil }
+        if let live = sessions.session(for: sessionID)?.workingDirectory {
+            return live
+        }
+        let metadata = workspace.sessions[sessionID]
+        return metadata?.lastWorkingDirectory ?? metadata?.configuration.workingDirectory
+    }
+
+    private func location(of session: TerminalSession) -> (workspaceID: WorkspaceID, sessionID: SessionID)? {
+        guard let sessionID = sessions.sessionID(of: session),
+              let workspace = document.workspaces.first(where: { $0.sessions[sessionID] != nil })
+        else { return nil }
+        return (workspace.id, sessionID)
+    }
+
+    private func pane(of sessionID: SessionID, in workspaceID: WorkspaceID) -> PaneID? {
+        workspace(workspaceID)?.pane(for: sessionID)?.pane
+    }
+
+    /// 上次 App 結束時仍在執行的 Session，重新開啟時已不存在：標記為 terminated。
+    private static func normalizedForLaunch(_ document: WorkspaceDocument) -> WorkspaceDocument {
+        var document = document
+        for workspaceIndex in document.workspaces.indices {
+            for (sessionID, metadata) in document.workspaces[workspaceIndex].sessions where metadata.state.isAlive {
+                document.workspaces[workspaceIndex].sessions[sessionID]?.state = .terminated
+            }
+        }
+        if !document.workspaces.contains(where: { $0.id == document.selectedWorkspaceID }) {
+            document.selectedWorkspaceID = document.workspaces.first?.id
+        }
+        return document
+    }
+
+    nonisolated static func isExistingDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+}
+
+// MARK: - 終端機事件
+
+extension WorkspaceManager: TerminalSessionDelegate {
+    func terminalSession(_ session: TerminalSession, didChangeTitle title: String) {
+        guard let (workspaceID, sessionID) = location(of: session) else { return }
+        mutateSession(sessionID, in: workspaceID) {
+            $0.lastTitle = title
+            $0.lastActivityAt = Date()
+        }
+        onChange?(.content(workspaceID))
+    }
+
+    func terminalSession(_ session: TerminalSession, didChangeWorkingDirectory path: String) {
+        guard let (workspaceID, sessionID) = location(of: session) else { return }
+        mutateSession(sessionID, in: workspaceID) {
+            $0.lastWorkingDirectory = path
+            $0.lastActivityAt = Date()
+        }
+        commit([.content(workspaceID)])
+    }
+
+    func terminalSessionDidBecomeFocused(_ session: TerminalSession) {
+        guard let (workspaceID, sessionID) = location(of: session),
+              let pane = pane(of: sessionID, in: workspaceID) else { return }
+        setActivePane(pane, in: workspaceID)
+    }
+
+    func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool {
+        guard let (workspaceID, sessionID) = location(of: session),
+              let pane = pane(of: sessionID, in: workspaceID) else { return false }
+        switch request {
+        case .newTab:
+            newTab(in: workspaceID)
+        case .newSplit(let placement):
+            split(pane, placement: placement, in: workspaceID)
+        case .focusPane(let target):
+            setActivePane(pane, in: workspaceID)
+            focusAdjacentPane(target, in: workspaceID)
+        case .closeTab:
+            guard let tabIndex = workspace(workspaceID)?.tabIndex(containing: pane),
+                  let tabID = workspace(workspaceID)?.tabs[tabIndex].id else { return false }
+            closeTab(tabID, in: workspaceID)
+        }
+        return true
+    }
+
+    /// Shell 自行結束（exit）時移除 Pane；libghostty 要求關閉時（processAlive 為 true）同樣關閉 Pane。
+    func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool) {
+        guard let (workspaceID, sessionID) = location(of: session),
+              let pane = pane(of: sessionID, in: workspaceID) else {
+            session.close()
+            return
+        }
+        if !processAlive {
+            mutateSession(sessionID, in: workspaceID) { $0.state = .exited }
+        }
+        closePane(pane, in: workspaceID)
+    }
+}

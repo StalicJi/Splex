@@ -1,0 +1,85 @@
+# Workspace 與 Session 生命週期
+
+## 1. Session 狀態
+
+Session 狀態來自實際的程序事件，不依賴 View 是否存在或可見。
+
+| 狀態 | 意義 | 進入時機 |
+|---|---|---|
+| `created` | 已有設定，尚未啟動 | 建立 Pane 時；重新啟動前的新 Session |
+| `starting` | 正在建立終端機與 Shell | 呼叫引擎 `makeSession` 期間 |
+| `running` | Shell 程序執行中 | 引擎成功建立 Session |
+| `exited` | Shell 程序自行結束 | 使用者輸入 `exit` 等，libghostty 回報 `processAlive = false` |
+| `failed` | 啟動失敗 | 引擎拋出錯誤（原因記錄在 `failureReason`） |
+| `terminated` | 被 DevMux 結束 | 關閉 Pane / Tab、關閉或刪除 Workspace、結束 App |
+
+```
+created ──► starting ──► running ──► exited
+                │            │
+                ▼            └──────► terminated
+              failed
+```
+
+補充：
+
+- `exited` 的 Session 會連同 Pane 一起移除，與 Ghostty 的行為一致：輸入 `exit` 就關閉那個終端機。
+- `terminated` 與 `failed` 的 Pane 會保留在版面上，顯示提示與「重新啟動」按鈕。
+- 重新啟動會建立新的 `SessionID`，並沿用同一個 Pane。
+
+## 2. 各種操作對程序的影響
+
+| 操作 | 終端機 View | Shell 程序 | 模型 |
+|---|---|---|---|
+| 切換 Workspace / Tab | 隱藏，暫停繪製 | **繼續執行** | 只改選取狀態 |
+| 視窗縮到最小、App 隱藏 | 不顯示 | **繼續執行** | 不變 |
+| 重新命名 Workspace | 不變 | 不變 | 只改 `name`，ID 不變 |
+| 關閉窗格（⌘W） | 移除 | 結束（前景有程序時先確認） | 移除 Pane 與 Session |
+| 關閉 Tab（⌥⌘W） | 移除 | 結束（同上） | 移除 Tab |
+| 關閉 Workspace（⌘⇧W） | 改顯示「未執行」 | 全部結束（同上） | 版面保留，Session 標記為 `terminated` |
+| 刪除 Workspace | 移除 | 全部結束（有執行中的終端機時明確警告） | 移除 Workspace，不刪除任何檔案，也不刪除 Project |
+| Shell 自行結束 | 移除 | 已結束 | 移除 Pane；Tab 空了就移除 Tab，Workspace 保留 |
+| 結束 App（⌘Q） | — | 全部結束（前景有程序時先確認） | 標記 `terminated`、立即存檔 |
+
+Workspace 是持續存在的工作情境：最後一個終端機關閉後，Workspace 仍然保留，並顯示「開啟終端機」。
+
+## 3. App 結束與重新開啟
+
+**經查證的限制**：libghostty 在 macOS 上以 `/usr/bin/login` 包裝 Shell，PTY 由 DevMux 行程持有。App 結束時這些程序一定會結束，無法保留（見 `Docs/ARCHITECTURE.md` 第 6 節）。
+
+因此要明確區分三件事：
+
+| 名稱 | 意義 | 第一版是否支援 |
+|---|---|---|
+| Restore Layout | 還原 Workspace、Tab、分割版面、選取狀態、Session 資料 | **支援** |
+| Restart Session | 依保存的設定，在原目錄啟動新的 Shell | **支援**，需使用者觸發 |
+| Reattach Existing Session | 重新接回 App 結束前仍在執行的程序 | **不支援**（需要 tmux 整合或獨立的 Session Host） |
+
+重新開啟 App 的流程：
+
+1. `WorkspaceRepository.load()` 讀取設定檔；失敗時備份原檔、改用空白設定並提示使用者。
+2. `WorkspaceManager` 初始化時，把上次仍為 `starting` / `running` 的 Session 改為 `terminated`；如果選取的 Workspace 已不存在，改選第一個。
+3. 版面完整還原，每個 Pane 顯示「終端機未執行」與上次目錄，**不會自動啟動任何程序**。
+4. 使用者按 Pane 上的「重新啟動」，或標頭的「重新啟動已結束的終端機」，才啟動 Session。
+
+## 4. 工作目錄的決定規則
+
+啟動或重新啟動 Session 時，依序使用第一個**仍存在**的目錄：
+
+1. Session 最後回報的目錄（`lastWorkingDirectory`，需要 shell integration / OSC 7）
+2. Session 啟動時的目錄（`configuration.workingDirectory`）
+3. Workspace 目錄（`workingDirectory`）
+4. 使用者家目錄
+
+所以原本的目錄被刪除時不會崩潰，Pane 也會事先提示「這個目錄已不存在」。新 Tab 與新分割沿用目前作用中終端機的目錄。
+
+## 5. 資源清理
+
+- 關閉終端機時，`TerminalSessionManager.terminate` 會呼叫 `TerminalSession.close()`，釋放 libghostty surface 並結束 Shell；`TerminalAreaView` 下次重繪時移除該 View。
+- libghostty 的 close 回呼可能發生在它仍在使用 surface 的期間，因此 `GhosttyTerminalSession` 會延到下一輪 run loop 才通知上層，避免 use-after-free。
+- 結束 App 的順序：`WorkspaceManager.prepareForTermination()` → 標記狀態並同步存檔 → `TerminalSessionManager.shutdown()` 結束所有 Session → 釋放引擎全域資源。
+
+## 6. 未來研究方向（目前不實作）
+
+- **tmux 整合**：Session 改在 tmux 內執行，App 結束後由 tmux server 保留程序，重新開啟時 attach。
+- **Persistent Session Host**：由獨立的背景程序持有 PTY，DevMux 透過 socket 連線。由於 libghostty 自己管理 PTY，這條路可能需要改用 `libghostty-vt`。
+- **Reattach**：在 `SessionMetadata` 增加可以重新連線的識別資訊，例如 tmux session 名稱。

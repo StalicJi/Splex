@@ -19,11 +19,22 @@
 
 ## 功能限制（第一階段刻意不做）
 
-- 沒有 Tabs、Split、Sidebar、多視窗；關閉唯一的視窗會結束 App。
+- 只有單一主視窗；關閉主視窗會結束 App（Workspace 會保存，下次開啟可還原）。
 - 剪貼簿只支援純文字（`text/plain`），不支援圖片等其他格式；從 Finder 拷貝的檔案無法貼上成路徑。
-- 沒有右鍵選單、搜尋、Terminal Inspector、設定介面（設定沿用 `~/.config/ghostty/config`）。
+- 終端機區域沒有右鍵選單；沒有搜尋、Terminal Inspector、設定介面（設定沿用 `~/.config/ghostty/config`）。
 - 沒有 App 圖示與 About 視窗的客製內容。
-- Ghostty 設定檔中的分頁、分割、新視窗等快捷鍵目前不會有作用（action 交回 libghostty 預設處理）。
+- Ghostty 設定檔中的 `new_tab`、`new_split`、`goto_split`（previous / next）、`close_tab` 會轉給 Workspace 處理；`goto_split` 的上下左右、`resize_split`、`equalize_splits`、`toggle_split_zoom`、`new_window`、`goto_tab` 尚未支援。
+
+## Workspace 系統的限制
+
+- App 結束後終端機程序一定會結束，重新開啟只能還原版面並重新啟動 Session，無法接回原本的程序（見 `WORKSPACE_LIFECYCLE.md`）。
+- Shell 自行結束（`exit`）時窗格直接移除，所以 `exited` 狀態不會保留在版面上。
+- 只標示作用中窗格的外框；非作用中窗格變暗（`unfocused-split-opacity`）尚未實作。
+- 沒有「需要注意」提示（bell / 桌面通知 → Sidebar 標示）；bell 目前只會發出系統提示音。
+- Workspace 設定（預設指令、環境變數）與 Project 環境變數沒有編輯介面，只能直接修改 `workspaces.json`。
+- 刪除 Workspace 不會刪除它參照的 Project；沒有任何 Workspace 參照的 Project 目前會留在設定檔中。
+- `lastActivityAt` 只在終端機標題或目錄改變時更新，不代表真正的輸出活動。
+- 選單指令需要 DevMux 是作用中的 App（有 key window）才會生效。這是 macOS 的標準行為；從背景送出按鍵的自動化工具會無效。
 - 單元測試以 Test Host 方式執行，測試期間 DevMux.app 會啟動但不開視窗；整合測試會建立不顯示的視窗。
 
 ## 行為說明（libghostty 既有行為，非 DevMux 錯誤）
@@ -36,10 +47,12 @@
 
 以下項目已實作，但自動化測試與本次實機驗證都沒有涵蓋，需要人工測試：
 
+- Workspace：以鍵盤按 ⌘N、⌘1~9、⌃⌘[ / ⌃⌘] 切換（已驗證以選單、Sidebar 按鈕、⌘⇧R、⌘D、⌘Q 操作）
+- Sidebar 右鍵選單、方向鍵切換後按 Return 回到終端機
+- 拖曳分隔線調整比例；Tab 列的切換、關閉與「＋」按鈕
+- 關閉有前景程序的窗格 / Tab 時的確認對話框
 - 輸入法組字（注音、日文、韓文）：候選字視窗位置、組字中按 Backspace / Esc
 - 滑鼠拖曳選取文字後 ⌘C；雙擊、三擊選取
 - 觸控板慣性捲動、`vim` / `less` 等全螢幕程式的捲動與滑鼠模式
 - 貼上含換行的文字時的確認對話框
 - 視窗在不同 DPI 的外接螢幕間移動
-- 關閉仍有前景程序（例如執行中的 `vim`）的視窗時的確認對話框
-- 執行中程序時按 ⌘Q 的確認對話框
