@@ -1,0 +1,266 @@
+import AppKit
+import Carbon.HIToolbox
+import GhosttyKit
+
+/// 以 libghostty surface 實作的終端機 Session。
+///
+/// 職責：建立與釋放 `ghostty_surface_t`（包含 Shell 程序與 PTY）、處理 libghostty 送來的
+/// surface 事件（標題、游標、剪貼簿、關閉要求），並轉成 `TerminalSessionDelegate` 呼叫。
+/// 鍵盤、滑鼠、尺寸與焦點等 AppKit 事件由 `GhosttySurfaceView` 處理。
+@MainActor
+final class GhosttyTerminalSession: TerminalSession {
+    weak var delegate: TerminalSessionDelegate?
+    private(set) var title = "DevMux"
+
+    private let surfaceView: GhosttySurfaceView
+
+    /// 正常情況下由 `close()` 釋放；deinit 只作為漏關時的保險，因此需要 nonisolated 存取。
+    private nonisolated(unsafe) var surface: ghostty_surface_t?
+
+    init(app: ghostty_app_t, configuration: TerminalSessionConfiguration) throws {
+        surfaceView = GhosttySurfaceView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let userdata = Unmanaged.passUnretained(self).toOpaque()
+        let surface = try Self.makeSurface(
+            app: app, view: surfaceView, userdata: userdata, configuration: configuration)
+        self.surface = surface
+        surfaceView.attach(surface)
+    }
+
+    deinit {
+        if let surface {
+            ghostty_surface_free(surface)
+        }
+    }
+
+    /// 從 surface 的 userdata 找回 Session。userdata 為未保留（unretained）的指標，
+    /// surface 一定在 Session 釋放前被釋放，因此不會懸空。
+    static func session(from userdata: UnsafeMutableRawPointer?) -> GhosttyTerminalSession? {
+        guard let userdata else { return nil }
+        return Unmanaged<GhosttyTerminalSession>.fromOpaque(userdata).takeUnretainedValue()
+    }
+
+    // MARK: - TerminalSession
+
+    var view: NSView { surfaceView }
+
+    var needsCloseConfirmation: Bool {
+        guard let surface else { return false }
+        return ghostty_surface_needs_confirm_quit(surface)
+    }
+
+    func close() {
+        guard let surface else { return }
+        surfaceView.detachSurface()
+        ghostty_surface_free(surface)
+        self.surface = nil
+    }
+
+    // MARK: - 程式化輸入與讀取（自動化測試使用，也是未來 CLI / Socket API 的基礎）
+
+    /// 以貼上的方式送出文字（遵循 bracketed paste，不會自動執行）。
+    func sendText(_ text: String) {
+        guard let surface else { return }
+        let length = text.utf8.count
+        text.withCString { ghostty_surface_text(surface, $0, UInt(length)) }
+    }
+
+    /// 模擬按下並放開 Return 鍵，讓 Shell 執行目前輸入的指令。
+    func sendReturnKey() {
+        guard let surface else { return }
+        for action in [GHOSTTY_ACTION_PRESS, GHOSTTY_ACTION_RELEASE] {
+            var keyEvent = ghostty_input_key_s()
+            keyEvent.action = action
+            keyEvent.keycode = UInt32(kVK_Return)
+            keyEvent.mods = GHOSTTY_MODS_NONE
+            keyEvent.consumed_mods = GHOSTTY_MODS_NONE
+            keyEvent.unshifted_codepoint = 0x0D
+            _ = ghostty_surface_key(surface, keyEvent)
+        }
+    }
+
+    /// 目前畫面（viewport）上的文字。
+    func visibleText() -> String {
+        guard let surface else { return "" }
+        let selection = ghostty_selection_s(
+            top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+            bottom_right: ghostty_point_s(
+                tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
+            rectangle: false)
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, selection, &text) else { return "" }
+        defer { ghostty_surface_free_text(surface, &text) }
+        guard let pointer = text.text else { return "" }
+        return String(cString: pointer)
+    }
+
+    var gridSize: (columns: Int, rows: Int) {
+        guard let surface else { return (0, 0) }
+        let size = ghostty_surface_size(surface)
+        return (Int(size.columns), Int(size.rows))
+    }
+
+    // MARK: - libghostty 事件（由 GhosttyRuntime 轉送）
+
+    func handle(action: ghostty_action_s) -> Bool {
+        switch action.tag {
+        case GHOSTTY_ACTION_SET_TITLE:
+            guard let rawTitle = action.action.set_title.title else { return false }
+            title = String(cString: rawTitle)
+            delegate?.terminalSession(self, didChangeTitle: title)
+            return true
+
+        case GHOSTTY_ACTION_MOUSE_SHAPE:
+            surfaceView.setCursorShape(action.action.mouse_shape)
+            return true
+
+        case GHOSTTY_ACTION_CLOSE_WINDOW:
+            delegate?.terminalSessionDidRequestClose(self)
+            return true
+
+        case GHOSTTY_ACTION_OPEN_URL:
+            return openURL(action.action.open_url)
+
+        default:
+            // Tab、Split、新視窗等功能屬於第二階段，交回 libghostty 預設處理。
+            return false
+        }
+    }
+
+    func handleCloseRequest(processAlive: Bool) {
+        delegate?.terminalSessionDidRequestClose(self)
+    }
+
+    func readClipboard(
+        location: ghostty_clipboard_e,
+        requestedMimes: [String],
+        wantsList: Bool,
+        state: UnsafeMutableRawPointer?
+    ) -> ghostty_clipboard_read_result_e {
+        guard let surface, let pasteboard = GhosttyClipboard.pasteboard(for: location) else {
+            return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
+        }
+        let items = GhosttyClipboard.readItems(from: pasteboard, requestedMimes: requestedMimes)
+        let available = wantsList ? GhosttyClipboard.availableMimes(in: pasteboard) : []
+        if items.isEmpty && !wantsList {
+            return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
+        }
+        GhosttyClipboard.complete(
+            surface: surface, items: items, availableMimes: available, state: state, confirmed: false)
+        return GHOSTTY_CLIPBOARD_READ_STARTED
+    }
+
+    /// 不安全的貼上（例如含換行）或程式透過 OSC 52 讀取剪貼簿時，libghostty 要求使用者確認。
+    func confirmReadClipboard(
+        confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
+        state: UnsafeMutableRawPointer?,
+        request: ghostty_clipboard_request_e
+    ) {
+        guard let surface else { return }
+        guard let confirm else {
+            ghostty_surface_deny_clipboard_request(surface, state)
+            return
+        }
+        // 確認是非同步的，先把借用的 C 資料複製出來。
+        let items = GhosttyClipboard.items(from: confirm.pointee.contents, count: confirm.pointee.contents_len)
+        let available = (0..<confirm.pointee.available_len).compactMap { index in
+            confirm.pointee.available?[index].map { String(cString: $0) }
+        }
+        let preview = items.first(where: { $0.mime == GhosttyClipboardItem.plainTextMime })?.text ?? ""
+
+        let message = request == GHOSTTY_CLIPBOARD_REQUEST_PASTE
+            ? "貼上的內容可能不安全（例如包含換行，貼上後可能立即執行指令）。確定要貼上嗎？"
+            : "終端機中的程式要求讀取剪貼簿內容，是否允許？"
+        presentConfirmation(message: message, detail: preview) { [weak self] confirmed in
+            guard let surface = self?.surface else { return }
+            if confirmed {
+                GhosttyClipboard.complete(
+                    surface: surface, items: items, availableMimes: available, state: state, confirmed: true)
+            } else {
+                ghostty_surface_deny_clipboard_request(surface, state)
+            }
+        }
+    }
+
+    func writeClipboard(location: ghostty_clipboard_e, items: [GhosttyClipboardItem], needsConfirmation: Bool) {
+        guard let pasteboard = GhosttyClipboard.pasteboard(for: location), !items.isEmpty else { return }
+        guard needsConfirmation else {
+            GhosttyClipboard.write(items, to: pasteboard)
+            return
+        }
+        let preview = items.first(where: { $0.mime == GhosttyClipboardItem.plainTextMime })?.text ?? ""
+        presentConfirmation(message: "終端機中的程式要求寫入剪貼簿，是否允許？", detail: preview) { confirmed in
+            if confirmed {
+                GhosttyClipboard.write(items, to: pasteboard)
+            }
+        }
+    }
+
+    // MARK: - 私有輔助
+
+    private static func makeSurface(
+        app: ghostty_app_t,
+        view: NSView,
+        userdata: UnsafeMutableRawPointer,
+        configuration: TerminalSessionConfiguration
+    ) throws -> ghostty_surface_t {
+        // libghostty 會在 ghostty_surface_new 期間複製字串，因此只需在呼叫期間保持有效。
+        var allocations: [UnsafeMutablePointer<CChar>] = []
+        defer { allocations.forEach { free($0) } }
+        func duplicate(_ string: String?) -> UnsafePointer<CChar>? {
+            guard let string, let pointer = strdup(string) else { return nil }
+            allocations.append(pointer)
+            return UnsafePointer(pointer)
+        }
+
+        var surfaceConfig = ghostty_surface_config_new()
+        surfaceConfig.platform_tag = GHOSTTY_PLATFORM_MACOS
+        surfaceConfig.platform = ghostty_platform_u(
+            macos: ghostty_platform_macos_s(nsview: Unmanaged.passUnretained(view).toOpaque()))
+        surfaceConfig.userdata = userdata
+        surfaceConfig.scale_factor = Double(NSScreen.main?.backingScaleFactor ?? 2)
+        surfaceConfig.context = GHOSTTY_SURFACE_CONTEXT_WINDOW
+        // 從 Finder 啟動時行程的工作目錄是 /，因此預設明確使用家目錄。
+        surfaceConfig.working_directory = duplicate(configuration.workingDirectory ?? NSHomeDirectory())
+        surfaceConfig.command = duplicate(configuration.command)
+
+        var environment = configuration.environment
+            .sorted { $0.key < $1.key }
+            .map { ghostty_env_var_s(key: duplicate($0.key), value: duplicate($0.value)) }
+
+        return try environment.withUnsafeMutableBufferPointer { buffer in
+            surfaceConfig.env_vars = buffer.baseAddress
+            surfaceConfig.env_var_count = buffer.count
+            guard let surface = ghostty_surface_new(app, &surfaceConfig) else {
+                throw GhosttyError.surfaceCreationFailed
+            }
+            return surface
+        }
+    }
+
+    private func openURL(_ openURL: ghostty_action_open_url_s) -> Bool {
+        guard let rawURL = openURL.url else { return false }
+        let bytes = UnsafeRawBufferPointer(start: rawURL, count: Int(openURL.len))
+        guard let string = String(bytes: bytes, encoding: .utf8) else { return false }
+        let url = URL(string: string).flatMap { $0.scheme == nil ? nil : $0 }
+            ?? URL(fileURLWithPath: (string as NSString).expandingTildeInPath)
+        NSWorkspace.shared.open(url)
+        return true
+    }
+
+    private func presentConfirmation(message: String, detail: String, completion: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = message
+        alert.informativeText = String(detail.prefix(500))
+        alert.addButton(withTitle: "允許")
+        alert.addButton(withTitle: "取消")
+
+        guard let window = surfaceView.window else {
+            completion(alert.runModal() == .alertFirstButtonReturn)
+            return
+        }
+        alert.beginSheetModal(for: window) { response in
+            completion(response == .alertFirstButtonReturn)
+        }
+    }
+}

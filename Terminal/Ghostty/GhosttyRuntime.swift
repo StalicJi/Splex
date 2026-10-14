@@ -1,0 +1,263 @@
+import AppKit
+import GhosttyKit
+import OSLog
+
+enum GhosttyError: LocalizedError {
+    case globalInitializationFailed(code: Int32)
+    case configCreationFailed
+    case appCreationFailed
+    case surfaceCreationFailed
+    case runtimeShutDown
+
+    var errorDescription: String? {
+        switch self {
+        case .globalInitializationFailed(let code):
+            "libghostty 全域初始化失敗（ghostty_init 回傳 \(code)）。"
+        case .configCreationFailed:
+            "無法建立 Ghostty 設定（ghostty_config_new 失敗）。"
+        case .appCreationFailed:
+            "無法建立 Ghostty App 實例（ghostty_app_new 失敗）。"
+        case .surfaceCreationFailed:
+            "無法建立終端機 Surface，Shell 未啟動（ghostty_surface_new 失敗）。"
+        case .runtimeShutDown:
+            "Ghostty 引擎已關閉，無法建立新的 Session。"
+        }
+    }
+}
+
+/// 持有整個行程共用的 `ghostty_app_t` 與設定，並把 libghostty 的 C 回呼轉送到對應的 Session。
+///
+/// libghostty 的生命週期：`ghostty_init`（每個行程一次）→ `ghostty_config_*` → `ghostty_app_new`
+/// → 每個終端機一個 `ghostty_surface_new`。釋放時順序相反：先釋放所有 surface，再釋放 app 與 config。
+@MainActor
+final class GhosttyRuntime {
+    static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DevMux", category: "Ghostty")
+
+    /// wakeup 回呼可能來自任何執行緒；透過這個弱參照在主執行緒找回 runtime，
+    /// 避免在 runtime 釋放後使用懸空指標。
+    private static weak var current: GhosttyRuntime?
+    private static var isGlobalStateInitialized = false
+
+    private(set) var app: ghostty_app_t?
+    private var config: ghostty_config_t?
+    private var notificationObservers: [NSObjectProtocol] = []
+
+    init() throws {
+        try Self.initializeGlobalStateIfNeeded()
+
+        guard let config = ghostty_config_new() else { throw GhosttyError.configCreationFailed }
+        // 讀取使用者的 Ghostty 設定檔（~/.config/ghostty/config 等），字型、配色等設定與 Ghostty 共用。
+        ghostty_config_load_default_files(config)
+        ghostty_config_load_recursive_files(config)
+        ghostty_config_finalize(config)
+        Self.logDiagnostics(of: config)
+
+        var runtimeConfig = Self.makeRuntimeConfig(userdata: nil)
+        guard let app = ghostty_app_new(&runtimeConfig, config) else {
+            ghostty_config_free(config)
+            throw GhosttyError.appCreationFailed
+        }
+
+        self.config = config
+        self.app = app
+        Self.current = self
+        ghostty_app_set_focus(app, NSApp.isActive)
+        observeApplicationActivation()
+    }
+
+    var needsQuitConfirmation: Bool {
+        guard let app else { return false }
+        return ghostty_app_needs_confirm_quit(app)
+    }
+
+    func tick() {
+        guard let app else { return }
+        ghostty_app_tick(app)
+    }
+
+    /// 釋放 app 與 config。呼叫前所有 surface 必須已經釋放。
+    func shutdown() {
+        notificationObservers.forEach(NotificationCenter.default.removeObserver)
+        notificationObservers.removeAll()
+        if let app {
+            ghostty_app_free(app)
+            self.app = nil
+        }
+        if let config {
+            ghostty_config_free(config)
+            self.config = nil
+        }
+        if Self.current === self {
+            Self.current = nil
+        }
+    }
+
+    // MARK: - 初始化輔助
+
+    private static func initializeGlobalStateIfNeeded() throws {
+        guard !isGlobalStateInitialized else { return }
+        let result = ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv)
+        guard result == GHOSTTY_SUCCESS else {
+            throw GhosttyError.globalInitializationFailed(code: result)
+        }
+        isGlobalStateInitialized = true
+    }
+
+    private static func logDiagnostics(of config: ghostty_config_t) {
+        let count = ghostty_config_diagnostics_count(config)
+        for index in 0..<count {
+            let diagnostic = ghostty_config_get_diagnostic(config, index)
+            guard let message = diagnostic.message else { continue }
+            logger.warning("Ghostty 設定警告：\(String(cString: message), privacy: .public)")
+        }
+    }
+
+    private func observeApplicationActivation() {
+        let center = NotificationCenter.default
+        let pairs: [(Notification.Name, Bool)] = [
+            (NSApplication.didBecomeActiveNotification, true),
+            (NSApplication.didResignActiveNotification, false),
+        ]
+        notificationObservers = pairs.map { name, isActive in
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    guard let app = GhosttyRuntime.current?.app else { return }
+                    ghostty_app_set_focus(app, isActive)
+                }
+            }
+        }
+    }
+
+    // MARK: - C 回呼
+    //
+    // 除了 wakeup 之外，libghostty 都在主執行緒（ghostty_app_tick 或輸入事件處理期間）呼叫這些回呼，
+    // 這也是 Ghostty 官方 macOS App 的假設，因此使用 MainActor.assumeIsolated。
+    // C 傳入的原始指標不是 Sendable；由於回呼本身就在主執行緒同步執行，指標不會跨執行緒使用，
+    // 以 nonisolated(unsafe) 區域常數明確標示後再帶入 MainActor 閉包。
+
+    private nonisolated static func makeRuntimeConfig(userdata: UnsafeMutableRawPointer?) -> ghostty_runtime_config_s {
+        ghostty_runtime_config_s(
+            userdata: userdata,
+            supports_selection_clipboard: false,
+            wakeup_cb: { _ in GhosttyRuntime.handleWakeup() },
+            action_cb: { app, target, action in
+                GhosttyRuntime.handleAction(app: app, target: target, action: action)
+            },
+            read_clipboard_cb: { userdata, location, state, mimes, mimeCount, wantsList in
+                GhosttyRuntime.handleReadClipboard(
+                    surfaceUserdata: userdata, location: location, state: state,
+                    mimes: mimes, mimeCount: mimeCount, wantsList: wantsList)
+            },
+            confirm_read_clipboard_cb: { userdata, confirm, state, request in
+                GhosttyRuntime.handleConfirmReadClipboard(
+                    surfaceUserdata: userdata, confirm: confirm, state: state, request: request)
+            },
+            write_clipboard_cb: { userdata, location, contents, count, needsConfirmation in
+                GhosttyRuntime.handleWriteClipboard(
+                    surfaceUserdata: userdata, location: location, contents: contents,
+                    count: count, needsConfirmation: needsConfirmation)
+            },
+            close_surface_cb: { userdata, processAlive in
+                GhosttyRuntime.handleCloseSurface(surfaceUserdata: userdata, processAlive: processAlive)
+            }
+        )
+    }
+
+    private nonisolated static func handleWakeup() {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                GhosttyRuntime.current?.tick()
+            }
+        }
+    }
+
+    private nonisolated static func handleAction(
+        app: ghostty_app_t?,
+        target: ghostty_target_s,
+        action: ghostty_action_s
+    ) -> Bool {
+        MainActor.assumeIsolated {
+            switch action.tag {
+            case GHOSTTY_ACTION_QUIT:
+                NSApp.terminate(nil)
+                return true
+            case GHOSTTY_ACTION_RING_BELL:
+                NSSound.beep()
+                return true
+            default:
+                break
+            }
+
+            // 其餘 action 只處理指向特定 surface 的部分；未處理的回傳 false，讓 libghostty 採用預設行為。
+            guard target.tag == GHOSTTY_TARGET_SURFACE,
+                  let surface = target.target.surface,
+                  let session = GhosttyTerminalSession.session(from: ghostty_surface_userdata(surface))
+            else { return false }
+            return session.handle(action: action)
+        }
+    }
+
+    private nonisolated static func handleReadClipboard(
+        surfaceUserdata: UnsafeMutableRawPointer?,
+        location: ghostty_clipboard_e,
+        state: UnsafeMutableRawPointer?,
+        mimes: UnsafePointer<UnsafePointer<CChar>?>?,
+        mimeCount: Int,
+        wantsList: Bool
+    ) -> ghostty_clipboard_read_result_e {
+        nonisolated(unsafe) let surfaceUserdata = surfaceUserdata
+        nonisolated(unsafe) let state = state
+        nonisolated(unsafe) let mimes = mimes
+        return MainActor.assumeIsolated {
+            guard let session = GhosttyTerminalSession.session(from: surfaceUserdata) else {
+                return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
+            }
+            let requestedMimes = (0..<mimeCount).compactMap { index in
+                mimes?[index].map { String(cString: $0) }
+            }
+            return session.readClipboard(
+                location: location, requestedMimes: requestedMimes, wantsList: wantsList, state: state)
+        }
+    }
+
+    private nonisolated static func handleConfirmReadClipboard(
+        surfaceUserdata: UnsafeMutableRawPointer?,
+        confirm: UnsafePointer<ghostty_clipboard_confirm_s>?,
+        state: UnsafeMutableRawPointer?,
+        request: ghostty_clipboard_request_e
+    ) {
+        nonisolated(unsafe) let surfaceUserdata = surfaceUserdata
+        nonisolated(unsafe) let confirm = confirm
+        nonisolated(unsafe) let state = state
+        MainActor.assumeIsolated {
+            guard let session = GhosttyTerminalSession.session(from: surfaceUserdata) else { return }
+            session.confirmReadClipboard(confirm: confirm, state: state, request: request)
+        }
+    }
+
+    private nonisolated static func handleWriteClipboard(
+        surfaceUserdata: UnsafeMutableRawPointer?,
+        location: ghostty_clipboard_e,
+        contents: UnsafePointer<ghostty_clipboard_content_s>?,
+        count: Int,
+        needsConfirmation: Bool
+    ) {
+        nonisolated(unsafe) let surfaceUserdata = surfaceUserdata
+        nonisolated(unsafe) let contents = contents
+        MainActor.assumeIsolated {
+            guard let session = GhosttyTerminalSession.session(from: surfaceUserdata) else { return }
+            let items = GhosttyClipboard.items(from: contents, count: count)
+            session.writeClipboard(location: location, items: items, needsConfirmation: needsConfirmation)
+        }
+    }
+
+    private nonisolated static func handleCloseSurface(
+        surfaceUserdata: UnsafeMutableRawPointer?,
+        processAlive: Bool
+    ) {
+        nonisolated(unsafe) let surfaceUserdata = surfaceUserdata
+        MainActor.assumeIsolated {
+            GhosttyTerminalSession.session(from: surfaceUserdata)?.handleCloseRequest(processAlive: processAlive)
+        }
+    }
+}

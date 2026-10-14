@@ -1,0 +1,16 @@
+# macOS
+.DS_Store
+
+# Xcode
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# 專案內工具鏈（Scripts/bootstrap-zig.sh 下載）
+.tools/
+
+# GhosttyKit 建置產物（Scripts/build-ghosttykit.sh 產生）
+Vendor/GhosttyKit.xcframework/
+Vendor/GhosttyResources/
+Vendor/.ghosttykit-build-key

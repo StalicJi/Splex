@@ -1,0 +1,188 @@
+# DevMux 架構
+
+本文件分兩部分：第一部分是 Ghostty / cmux 整合方式的技術調查結果，第二部分是 DevMux 的架構與模組職責。
+
+調查日期：2026-10-14。Ghostty 固定在 `291fd050b9e9c293c8adb6a140742649b7e42d3a`（main 分支，版本字串 `1.3.2-HEAD`）。
+
+---
+
+## 第一部分：技術調查
+
+### 1. libghostty 的公開狀態
+
+Ghostty 提供兩套 C API：
+
+| API | 內容 | 官方定位 |
+|---|---|---|
+| `include/ghostty.h`（libghostty-internal，即 GhosttyKit） | 完整終端機：PTY 與 Shell 管理、Metal 繪製、字型、輸入編碼、剪貼簿、設定檔 | header 開頭明確說明：**唯一的使用者是 Ghostty 自家 macOS App，不是為外部使用設計**，多數函式沒有文件 |
+| `include/ghostty/vt.h`（libghostty-vt） | 只有終端機狀態與跳脫序列解析、輸入編碼、render state | 官方建議外部嵌入者使用，但標註 **work-in-progress、API 不穩定** |
+
+**DevMux 的選擇：使用 libghostty-internal（GhosttyKit）。** cmux 也採用同樣做法。
+
+| 考量 | libghostty-internal | libghostty-vt |
+|---|---|---|
+| 第一階段要自己實作的範圍 | 只有 AppKit 事件轉接 | 需自行實作 PTY / Shell 啟動、Metal 或 CoreText 繪製、字型 fallback、游標、選取、捲動 |
+| API 穩定性 | 不保證，隨 Ghostty macOS App 需求變動 | 明確標註不穩定 |
+| 與 Ghostty 行為一致 | 完全一致（同一套核心） | 只有核心解析一致，繪製與互動需自行對齊 |
+
+主要風險是官方不支援外部使用：升級 Ghostty 時可能遇到 API 破壞性變更。DevMux 的對策是固定 commit，並把所有 `ghostty_*` 呼叫限制在 `Terminal/Ghostty/` 目錄內（見第二部分）。若未來要改用 libghostty-vt，只需新增一個 `TerminalEngine` 實作，UI 不必修改。
+
+其他事實：
+
+| 項目 | 結論 |
+|---|---|
+| Swift Package / 預編譯套件 | **沒有**官方 SPM 套件或官方預編譯 xcframework |
+| 嵌入方式 | 以 `zig build -Demit-xcframework=true` 建出 `GhosttyKit.xcframework`（靜態函式庫 + `ghostty.h` + `module.modulemap`），與 Ghostty 自家 macOS App 相同 |
+| API 變動實例 | v1.3.1 與 main 之間，剪貼簿回呼從「單一字串」改為「MIME 陣列」，`ghostty_runtime_read_clipboard_cb` 的簽章完全不同。升級 Ghostty 時必須重新對照 header |
+
+### 2. GhosttyKit 建置方式
+
+```
+zig build -Demit-macos-app=false -Demit-xcframework=true \
+          -Dxcframework-target=native -Dsentry=false -Di18n=false -Doptimize=ReleaseFast
+```
+
+| 參數 | 用途 |
+|---|---|
+| `-Demit-macos-app=false` | 不建 Ghostty.app，只建函式庫 |
+| `-Demit-xcframework=true` | 輸出 `macos/GhosttyKit.xcframework` |
+| `-Dxcframework-target=native` | 只建本機架構（arm64）；`universal` 會包含 macOS universal + iOS，建置時間長很多 |
+| `-Dsentry=false` | 不連結 Ghostty 內建的 crash reporter |
+| `-Di18n=false` | 不需要 gettext |
+
+建置期依賴：
+
+| 依賴 | 原因 | DevMux 的取得方式 |
+|---|---|---|
+| Zig（major.minor 必須完全相符） | `build.zig` 的 `requireZig` 檢查 | `Scripts/bootstrap-zig.sh` 下載官方 tarball 到 `.tools/`，驗證 SHA256 |
+| Xcode macOS SDK | 連結系統框架 | Xcode 27.0 |
+| Metal Toolchain（`xcrun metal`） | 建置時編譯 Metal shader（`src/build/MetallibStep.zig`） | `xcodebuild -downloadComponent MetalToolchain` |
+
+建置結果另外產出 `zig-out/share/terminfo` 與 `zig-out/share/ghostty`，執行期需要（見第 5 節）。
+
+### 3. Zig 版本與 macOS 27 的相容性問題（影響版本選擇）
+
+原本計畫固定在最新正式版 v1.3.1（需要 Zig 0.15.x），實測失敗：
+
+- 現象：Zig 0.15.2 在 macOS 27.0.1 上連 build runner 都無法連結，出現大量 `undefined symbol: _free`、`_getenv` 等 libSystem 符號錯誤。
+- 驗證：用最小 Zig 程式測試，原生目標（`aarch64-macos.27.0.1`）失敗；指定 `-target aarch64-macos.15.0` 成功（此時 Zig 使用內建 libSystem stub，而非 SDK）。改用 SDK 26.5 仍然失敗，因此不是 SDK tbd 格式問題，而是 Zig 0.15.2 的 Mach-O 連結器不支援 macOS 27 原生目標。
+- 結論：Zig 0.16.0 在相同環境可正常連結。由於 v1.3.1 綁定 Zig 0.15.x，改用 **Ghostty main 固定 commit + Zig 0.16.0**（使用者已同意此方案）。
+
+### 4. cmux 的整合方式（僅參考，未複製程式碼）
+
+cmux 授權為 **GPL-3.0-or-later**（部分伺服器元件為 BUSL-1.1），DevMux 為 MIT，因此只閱讀其流程概念，沒有複製任何程式碼。
+
+| cmux 的做法 | DevMux 的選擇 |
+|---|---|
+| submodule 引用自家 fork `manaflow-ai/ghostty` | 直接引用官方 `ghostty-org/ghostty`，避免依賴第三方 patch |
+| 優先下載自家 GitHub Release 的預編譯 xcframework，失敗再本機建置 | 一律本機從原始碼建置，可完全重現；以「Ghostty commit + target + optimize + Zig 版本」作為快取鍵 |
+| 以 `~/.cache/cmux/ghosttykit` 做跨專案快取 | 產物放在專案內 `Vendor/`（gitignore），不寫入家目錄 |
+| 建置參數 `-Dsentry=false -Di18n=false -Demit-macos-app=false` | 採用相同參數（這些是 Ghostty 的公開建置選項） |
+
+### 5. Swift 橋接與執行期整合
+
+| 項目 | 做法 |
+|---|---|
+| Swift 匯入 | xcframework 內含 `module GhosttyKit { umbrella header "ghostty.h" }`，Swift 直接 `import GhosttyKit` |
+| 連結 | Xcode 連結 `GhosttyKit.xcframework`，另加 `-lc++ -framework Carbon`（與 Ghostty 官方 Xcode 專案一致），其餘系統框架由 Swift autolink 處理 |
+| 繪製 | 把 `NSView` 指標放進 `ghostty_surface_config_s.platform.macos.nsview`；libghostty 的 Metal renderer 會自行設定該 View 的 `layer` 與 `wantsLayer` |
+| Resources | libghostty 從執行檔往上尋找 `Contents/Resources/terminfo/78/xterm-ghostty` 定位 resources。DevMux 的 Run Script（`Scripts/copy-ghostty-resources.sh`）把 `terminfo/` 與 `ghostty/` 複製進 App bundle。少了它，`TERM` 會退回 `xterm-256color`，shell integration 也無法載入 |
+| 部署版本 | libghostty 最低 macOS 13.0，DevMux 的 `MACOSX_DEPLOYMENT_TARGET` 也設為 13.0 |
+
+### 6. Shell 啟動、環境變數與 PATH
+
+經原始碼（`src/termio/Exec.zig`）查證並實測：
+
+- libghostty 在 macOS 上以 `/usr/bin/login -flp <user> ...` 包裝 Shell，所以 Shell 是**登入 Shell**，會讀取 `/etc/zprofile`（`path_helper`）、`~/.zprofile`、`~/.zshrc`。
+  即使 DevMux 從 Finder 啟動（行程環境只有極少的 PATH），使用者的 PATH 也能正確建立。實測 `claude --version` 可以找到使用者安裝的 `claude`。
+- 子程序會繼承 DevMux 行程的環境，再由 libghostty 加上 `TERM=xterm-ghostty`、`COLORTERM=truecolor`、`TERMINFO`、`GHOSTTY_RESOURCES_DIR`、`TERM_PROGRAM=ghostty`、`TERM_PROGRAM_VERSION`。
+- `TerminalSessionConfiguration.environment` 透過 `env_vars` 傳入，libghostty 會**最後套用**並覆蓋同名變數。
+- 工作目錄：從 Finder 啟動時行程 cwd 是 `/`，DevMux 預設明確傳入家目錄。
+- 指定 `command` 時，libghostty 會強制開啟 `wait-after-command`：指令結束後保留畫面，按任意鍵才關閉。
+- 執行不到 `abnormal-command-exit-runtime`（預設 250ms）就結束的程序，會被視為異常結束：只顯示錯誤訊息，不會關閉。
+
+### 7. 授權
+
+| 元件 | 授權 | 對 DevMux 的影響 |
+|---|---|---|
+| Ghostty | MIT | 可使用、修改、靜態連結；需保留版權與授權聲明（見 `THIRD_PARTY_NOTICES.md`） |
+| libghostty 靜態連結的 `pkg/` 相依套件 | 各自不同（FreeType、HarfBuzz、Oniguruma、zlib 等） | **對外發佈前需逐一審查**，目前尚未完成 |
+| cmux | GPL-3.0-or-later | 未複製任何程式碼 |
+
+---
+
+## 第二部分：DevMux 架構
+
+### 分層
+
+```
+App（AppDelegate、main.swift）
+  │ 組裝相依性：建立 GhosttyTerminalEngine，交給 UI
+  ▼
+UI（TerminalWindowController、MainMenu）
+  │ 只依賴 TerminalEngine / TerminalSession 協定
+  ▼
+Terminal（抽象層）── TerminalEngine、TerminalSession、TerminalSessionDelegate、TerminalSessionConfiguration
+  ▲ 實作
+Terminal/Ghostty（libghostty 實作）
+  GhosttyTerminalEngine → GhosttyRuntime（ghostty_app_t）→ GhosttyTerminalSession（ghostty_surface_t）
+                                                          └→ GhosttySurfaceView（NSView）
+```
+
+UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎時只需新增 `TerminalEngine` 實作。
+
+### 模組職責
+
+| 檔案 | 職責 |
+|---|---|
+| `Terminal/TerminalEngine.swift` | 引擎協定：建立 Session、結束前是否需要確認、釋放全域資源 |
+| `Terminal/TerminalSession.swift` | Session 協定與設定值：提供 View、標題、關閉；透過 delegate 回報標題變更與關閉要求 |
+| `Terminal/Ghostty/GhosttyTerminalEngine.swift` | 第一次建立 Session 時才初始化 libghostty（延遲初始化） |
+| `Terminal/Ghostty/GhosttyRuntime.swift` | 每個行程一個：`ghostty_init`、讀取使用者 Ghostty 設定、`ghostty_app_t`、所有 C 回呼的轉送、App 焦點同步 |
+| `Terminal/Ghostty/GhosttyTerminalSession.swift` | 一個 surface（Shell + PTY）的生命週期；處理標題、游標、開啟 URL、剪貼簿讀寫與確認、關閉要求 |
+| `Terminal/Ghostty/GhosttySurfaceView.swift` | AppKit 整合：鍵盤（含 IME / `NSTextInputClient`）、滑鼠、捲動、尺寸與縮放、焦點、編輯選單 |
+| `Terminal/Ghostty/GhosttyInput.swift` | NSEvent → libghostty 輸入結構的純函式轉換（可單元測試） |
+| `Terminal/Ghostty/GhosttyClipboard.swift` | NSPasteboard 與 libghostty 剪貼簿 C 結構的轉換；目前只支援 `text/plain` |
+| `UI/TerminalWindowController.swift` | 單一 Session 的視窗；關閉前確認、依 Shell 標題更新視窗標題 |
+| `UI/MainMenu.swift` | 以程式碼建立主選單（不使用 Storyboard） |
+
+### 物件生命週期與記憶體管理
+
+| 物件 | 建立 | 釋放 | 說明 |
+|---|---|---|---|
+| `ghostty_init` 全域狀態 | 第一次建立 `GhosttyRuntime` | 行程結束 | 以靜態旗標確保只呼叫一次 |
+| `ghostty_config_t`、`ghostty_app_t` | `GhosttyRuntime.init` | `GhosttyRuntime.shutdown()`（`applicationWillTerminate`） | 必須在所有 surface 釋放後才釋放 |
+| `ghostty_surface_t` | `GhosttyTerminalSession.init` | `GhosttyTerminalSession.close()`（視窗 `windowWillClose`） | `close()` 可重複呼叫；`deinit` 只作為漏關時的保險 |
+
+指標與參照：
+
+- surface 的 userdata 是 Session 的**未保留**指標。surface 一定在 Session 釋放前被釋放，所以回呼不會拿到懸空指標。
+- wakeup 回呼可能來自任何執行緒，透過 `GhosttyRuntime.current`（weak）在主執行緒找回 runtime，runtime 釋放後的 wakeup 會被安全忽略。
+- `TerminalWindowController` 強參照 Session；Session 只以 weak 參照 delegate（視窗控制器），沒有循環參照。
+
+結束 App 的順序：`applicationWillTerminate` → 關閉視窗 → `session.close()`（釋放 surface、結束 Shell）→ `engine.shutdown()`（釋放 app 與 config）。
+
+### 執行緒模型
+
+- 所有 UI 與 libghostty API 呼叫都在主執行緒（型別標註 `@MainActor`，Swift 6 嚴格並行檢查）。
+- libghostty 內部的 IO 執行緒（PTY 讀寫）與繪製執行緒由 libghostty 自行管理。
+- `wakeup_cb` 從任意執行緒觸發，DevMux 以 `DispatchQueue.main.async` 排程 `ghostty_app_tick`。
+- 其餘回呼（action、剪貼簿、關閉）由 libghostty 在主執行緒同步呼叫（與 Ghostty 官方 App 的假設相同），以 `MainActor.assumeIsolated` 進入主執行緒隔離區。
+
+### 鍵盤輸入流程
+
+1. `performKeyEquivalent`：Command 組合鍵先交給主選單（⌘C、⌘V、⌘Q 等）；只有 Ctrl+Return、Ctrl+/ 直接送進終端機（避免被 AppKit 攔截）。
+2. 選單沒有處理的組合鍵，由 AppKit 送到 `keyDown`。
+3. `keyDown` 依 libghostty 設定（例如 `macos-option-as-alt`）調整轉換用的修飾鍵，再呼叫 `interpretKeyEvents` 交給 macOS 輸入法。
+4. 輸入法完成的文字透過 `insertText` 累積，與按鍵事件一起以 `ghostty_surface_key` 送出；組字中的文字以 `ghostty_surface_preedit` 顯示。
+5. 控制字元（例如 Ctrl+C）不附文字，由 libghostty 自行編碼。
+
+### 擴充點（後續階段，目前未實作）
+
+| 階段 | 功能 | 預計擴充位置 |
+|---|---|---|
+| Phase 2 | Tabs、Split | `GhosttyTerminalSession.handle(action:)` 目前把 `NEW_TAB`、`NEW_SPLIT` 等 action 交回 libghostty；屆時在 UI 層新增 Workspace / Pane 模型，由 delegate 接收這些要求 |
+| Phase 2 | Sidebar、快捷鍵 | `MainMenu` 與新的 Workspace 視窗控制器 |
+| Phase 3 | Claude Code 偵測、Agent 狀態 | `GhosttyTerminalSession.visibleText()`、`ghostty_surface_foreground_pid`、`PWD` / `SET_TITLE` / `COMMAND_FINISHED` action |
+| Phase 3 | CLI / Unix Socket API | `GhosttyTerminalSession.sendText(_:)`、`sendReturnKey()` 已提供程式化輸入（目前供整合測試使用） |
+| Phase 4 | Session Restore | `TerminalSessionConfiguration`（工作目錄、指令、環境變數）已可序列化 |
