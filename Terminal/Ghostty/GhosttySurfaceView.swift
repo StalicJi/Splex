@@ -38,6 +38,9 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     func attach(_ surface: ghostty_surface_t) {
         self.surface = surface
+        // libghostty 的 layer 以 top-left 對齊、不縮放內容；新尺寸的畫面還沒畫好前，舊畫面可能比 View 大。
+        // 裁切在 View 範圍內，避免畫到分隔線與相鄰窗格上。
+        layer?.masksToBounds = true
         updateSurfaceSize()
     }
 

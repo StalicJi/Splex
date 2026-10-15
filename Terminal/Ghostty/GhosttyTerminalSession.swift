@@ -115,6 +115,19 @@ final class GhosttyTerminalSession: TerminalSession {
         return (Int(size.columns), Int(size.rows))
     }
 
+    /// 終端機格線實際占用的寬度（像素），不含左右 padding。
+    var gridWidthInPixels: Int {
+        guard let surface else { return 0 }
+        let size = ghostty_surface_size(surface)
+        return Int(size.columns) * Int(size.cell_width_px)
+    }
+
+    /// libghostty 認定的畫面寬度（像素）。
+    var surfaceWidthInPixels: Int {
+        guard let surface else { return 0 }
+        return Int(ghostty_surface_size(surface).width_px)
+    }
+
     // MARK: - libghostty 事件（由 GhosttyRuntime 轉送）
 
     func handle(action: ghostty_action_s) -> Bool {

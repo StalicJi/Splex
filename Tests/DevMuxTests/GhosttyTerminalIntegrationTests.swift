@@ -166,6 +166,40 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         }
     }
 
+    /// 右側窗格被拖到最窄（10%）時，終端機畫面要裁切在窗格內，格線也不能比窗格寬。
+    func testNarrowSplitPaneKeepsTerminalWithinPaneBounds() throws {
+        let session = try startSession(Self.isolatedShell)
+        let window = try XCTUnwrap(session.view.window)
+        let terminalArea = TerminalAreaView(frame: NSRect(x: 0, y: 0, width: 1200, height: 500))
+        window.contentView = terminalArea
+        window.setContentSize(terminalArea.frame.size)
+
+        let leftPane = PaneID()
+        let rightPane = PaneID()
+        let layout = SplitTree(root: .split(
+            axis: .horizontal, ratio: SplitTree.maximumRatio,
+            first: .pane(id: leftPane), second: .pane(id: rightPane)))
+        let sessionID = SessionID()
+        terminalArea.display(
+            layout: layout,
+            panes: [leftPane: .stopped(nil), rightPane: .live(sessionID, session)],
+            activePane: rightPane,
+            isLive: { $0 == sessionID })
+
+        let paneFrame = session.view.frame
+        XCTAssertEqual(paneFrame.maxX, terminalArea.bounds.maxX, "右側窗格應貼齊容器右緣，不超出")
+        XCTAssertEqual(session.view.layer?.masksToBounds, true, "終端機 layer 應裁切在窗格範圍內")
+
+        let paneWidthInPixels = Int(session.view.convertToBacking(session.view.bounds.size).width)
+        XCTAssertEqual(session.surfaceWidthInPixels, paneWidthInPixels, "libghostty 的畫面寬度應等於窗格寬度")
+        XCTAssertLessThanOrEqual(session.gridWidthInPixels, paneWidthInPixels, "格線寬度不能超出窗格")
+
+        // Shell 端的欄數也要跟著窄窗格更新，提示字元才會在窗格內換行。
+        let grid = session.gridSize
+        run("stty size", in: session)
+        waitForLine(in: session, description: "窄窗格的 stty size") { $0 == "\(grid.rows) \(grid.columns)" }
+    }
+
     // MARK: - 輔助
 
     private func startSession(_ configuration: TerminalSessionConfiguration) throws -> GhosttyTerminalSession {
