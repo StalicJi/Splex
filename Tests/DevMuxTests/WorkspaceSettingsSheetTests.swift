@@ -1,0 +1,83 @@
+import AppKit
+import XCTest
+@testable import DevMux
+
+/// 設定 sheet 的實際操作：格式錯誤留在 sheet 內顯示，儲存後關閉並套用設定。
+/// 使用假引擎，不啟動 Shell；透過 View 階層找到表單元件來操作。
+@MainActor
+final class WorkspaceSettingsSheetTests: XCTestCase {
+    private var controller: MainWindowController?
+
+    override func tearDown() async throws {
+        if let window = controller?.window {
+            window.attachedSheet.map(window.endSheet)
+            window.orderOut(nil)
+        }
+        controller = nil
+        try await super.tearDown()
+    }
+
+    func testInvalidEnvironmentKeepsSheetOpenAndValidInputIsSaved() throws {
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(),
+            sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
+            autosaver: nil,
+            directoryExists: { $0 == "/work/a" })
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let controller = MainWindowController(manager: manager)
+        self.controller = controller
+        let window = try XCTUnwrap(controller.window)
+
+        controller.editWorkspaceSettings(nil)
+        let sheet = try XCTUnwrap(window.attachedSheet, "應以 sheet 顯示設定")
+        XCTAssertGreaterThan(sheet.frame.width, 400, "sheet 大小應依內容計算")
+        XCTAssertGreaterThan(sheet.frame.height, 300)
+
+        controller.editWorkspaceSettings(nil)
+        XCTAssertTrue(window.attachedSheet === sheet, "已開啟時不會重複開啟")
+
+        // 取得焦點的文字欄位會把 field editor（也是 NSTextView）放進 View 階層，要排除。
+        let environmentEditor = try XCTUnwrap(
+            descendants(of: NSTextView.self, in: sheet.contentView).first { !$0.isFieldEditor })
+        environmentEditor.string = "API_URL=https://example.com\nBROKEN"
+        try button("儲存", in: sheet).performClick(nil)
+
+        XCTAssertTrue(window.attachedSheet === sheet, "格式錯誤時不關閉")
+        XCTAssertTrue(labels(in: sheet).contains { !$0.isHidden && $0.stringValue.contains("第 2 行") },
+                      "顯示含行號的錯誤訊息")
+        XCTAssertEqual(manager.workspace(id)?.settings.environment, [:], "格式錯誤時不套用任何設定")
+
+        environmentEditor.string = "API_URL=https://example.com"
+        sheet.makeFirstResponder(environmentEditor)
+        XCTAssertFalse(sheet.performKeyEquivalent(with: try returnKeyEvent(in: sheet)), "在環境變數區按 Return 是換行")
+        XCTAssertTrue(window.attachedSheet === sheet)
+
+        try button("儲存", in: sheet).performClick(nil)
+
+        XCTAssertNil(window.attachedSheet, "儲存成功後關閉")
+        XCTAssertEqual(manager.workspace(id)?.settings.environment, ["API_URL": "https://example.com"])
+    }
+
+    // MARK: - 輔助
+
+    private func returnKeyEvent(in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+
+    private func button(_ title: String, in sheet: NSWindow) throws -> NSButton {
+        try XCTUnwrap(descendants(of: NSButton.self, in: sheet.contentView).first { $0.title == title })
+    }
+
+    private func labels(in sheet: NSWindow) -> [NSTextField] {
+        descendants(of: NSTextField.self, in: sheet.contentView).filter { !$0.isEditable }
+    }
+}

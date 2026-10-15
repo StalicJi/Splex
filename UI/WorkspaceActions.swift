@@ -45,6 +45,10 @@ enum WorkspaceActions {
         }
     }
 
+    static func editSettings(_ id: WorkspaceID, manager: WorkspaceManager, window: NSWindow) {
+        WorkspaceSettingsSheet.present(for: id, manager: manager, window: window)
+    }
+
     /// 關閉 Workspace：結束其中所有終端機，但保留 Workspace 與版面，之後可以重新啟動。
     static func closeWorkspaceSessions(_ id: WorkspaceID, manager: WorkspaceManager, window: NSWindow) {
         guard let workspace = manager.workspace(id) else { return }

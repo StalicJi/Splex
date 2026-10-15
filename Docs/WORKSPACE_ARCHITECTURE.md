@@ -105,6 +105,13 @@ struct SessionMetadata: Codable {
 
 **環境變數的優先順序**（後者覆蓋前者）：Project → Workspace settings → Session configuration。
 
+**編輯設定**：設定畫面（`UI/WorkspaceSettingsSheet.swift`）只處理 `WorkspaceSettingsDraft`，由 `WorkspaceManager.settingsDraft(for:)` 產生、`applySettings(_:to:)` 一次套用，畫面不直接修改模型。規則：
+
+- 只影響之後啟動的終端機；執行中的程序不中斷。
+- 名稱空白時保留原名；預設指令空白表示登入 Shell；工作目錄必須存在。
+- 已關聯 Project 的 Workspace 改工作目錄時維持原本的 Project（Workspace 可以指向 Project 的子目錄）；新關聯時沿用同目錄的既有 Project。解除關聯不刪除 Project。
+- 環境變數以 `EnvironmentText` 解析多行 `KEY=VALUE`；名稱不合法、缺少 `=`、重複定義時拒絕儲存並顯示行號。存檔後註解與空行不保留。
+
 ## 4. 狀態管理
 
 - `WorkspaceManager` 持有 `WorkspaceDocument`（值型別），所有變更都經過它的方法，修改後呼叫 `commit`：
@@ -143,6 +150,7 @@ struct SessionMetadata: Codable {
 | 切換到 Workspace 1~9 | ⌘1~⌘9 | 覆蓋 `goto_tab`（Tab 改用 ⌘⇧[ / ⌘⇧]） |
 | 上一個 / 下一個 Workspace | ⌃⌘[ / ⌃⌘] | macOS 上無衝突 |
 | 重新命名 Workspace | ⌘⇧R | 無衝突 |
+| Workspace 設定 | ⌘I | Ghostty 預設未使用 |
 | 關閉 Workspace（結束其中的終端機） | ⌘⇧W | 覆蓋 `close_window`，語意相近 |
 | 新增 / 關閉 Tab | ⌘T / ⌥⌘W | 與 Ghostty 相同 |
 | 上一個 / 下一個 Tab | ⌘⇧[ / ⌘⇧] | 與 Ghostty 相同 |

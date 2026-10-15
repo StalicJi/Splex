@@ -111,6 +111,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "重新命名…", action: #selector(renameClickedWorkspace), keyEquivalent: "")
+        menu.addItem(withTitle: "設定…", action: #selector(editClickedWorkspaceSettings), keyEquivalent: "")
         menu.addItem(withTitle: "關閉（結束其中的終端機）", action: #selector(closeClickedWorkspace), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "刪除 Workspace…", action: #selector(deleteClickedWorkspace), keyEquivalent: "")
@@ -130,6 +131,11 @@ final class WorkspaceSidebarViewController: NSViewController {
     @objc private func renameClickedWorkspace() {
         guard let id = clickedWorkspaceID, let window = view.window else { return }
         WorkspaceActions.renameWorkspace(id, manager: manager, window: window)
+    }
+
+    @objc private func editClickedWorkspaceSettings() {
+        guard let id = clickedWorkspaceID, let window = view.window else { return }
+        WorkspaceActions.editSettings(id, manager: manager, window: window)
     }
 
     @objc private func closeClickedWorkspace() {

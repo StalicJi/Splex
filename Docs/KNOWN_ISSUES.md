@@ -33,7 +33,9 @@
 - 放大窗格時沒有其他窗格的縮圖或數量提示，只在內容區標頭顯示「已放大窗格」。
 - 「需要注意」提示只存在執行期間，不寫入 `workspaces.json`；DevMux 不發送 macOS 系統通知，只標示在 Sidebar、Tab 列與 Dock。
 - 正在看的終端機（作用中 App、選取的 Workspace 與 Tab 的作用中窗格）響鈴時不標示，只發出系統提示音。
-- Workspace 設定（預設指令、環境變數）與 Project 環境變數沒有編輯介面，只能直接修改 `workspaces.json`。
+- 環境變數以明文存在 `workspaces.json`，不適合放密碼或 token；之後可考慮改存 Keychain。
+- 環境變數存檔後，註解與空行不會保留（內部以 dictionary 儲存）。
+- 沒有獨立的 Project 管理畫面；Project 只能從關聯它的 Workspace 設定中編輯。
 - 刪除 Workspace 不會刪除它參照的 Project；沒有任何 Workspace 參照的 Project 目前會留在設定檔中。
 - `lastActivityAt` 只在終端機標題或目錄改變時更新，不代表真正的輸出活動。
 - 選單指令需要 DevMux 是作用中的 App（有 key window）才會生效。這是 macOS 的標準行為；從背景送出按鍵的自動化工具會無效。
@@ -58,5 +60,6 @@
 - 觸控板慣性捲動、`vim` / `less` 等全螢幕程式的捲動與滑鼠模式
 - 貼上含換行的文字時的確認對話框
 - 視窗在不同 DPI 的外接螢幕間移動
+- Workspace 設定 sheet：實際的版面外觀、Tab 鍵在欄位間移動、「選擇…」目錄面板、勾選／取消關聯 Project（儲存與格式錯誤流程已有 UI 整合測試）
 - 版面操作：⌘⌥ / ⌘⌃ + 方向鍵、⌘⌃=、⌘⇧↩ 的實際按鍵操作與非作用中窗格變暗的視覺效果（規則已有單元測試，變暗與放大的 View 狀態已有整合測試）
 - 「需要注意」：實際由 Claude Code 觸發通知、Sidebar ● 與通知內容顯示、Dock 數量與跳動、⌘⇧U 跳轉（規則已有單元測試，BEL / OSC 9 轉換已有整合測試）

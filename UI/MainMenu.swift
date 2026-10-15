@@ -40,6 +40,7 @@ enum MainMenu {
         let menu = NSMenu(title: "Workspace")
         menu.addItem(item("新增 Workspace…", #selector(MainWindowController.newWorkspace(_:)), "n"))
         menu.addItem(item("重新命名…", #selector(MainWindowController.renameWorkspace(_:)), "r", [.command, .shift]))
+        menu.addItem(item("Workspace 設定…", #selector(MainWindowController.editWorkspaceSettings(_:)), "i"))
         menu.addItem(.separator())
         menu.addItem(item("上一個 Workspace", #selector(MainWindowController.selectPreviousWorkspace(_:)), "[",
                           [.command, .control]))

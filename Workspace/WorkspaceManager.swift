@@ -161,6 +161,69 @@ final class WorkspaceManager {
         commit([.list, .content(id)])
     }
 
+    // MARK: - 設定
+
+    func settingsDraft(for id: WorkspaceID) -> WorkspaceSettingsDraft? {
+        guard let workspace = workspace(id) else { return nil }
+        return WorkspaceSettingsDraft(
+            name: workspace.name,
+            workingDirectory: workspace.workingDirectory,
+            defaultCommand: workspace.settings.defaultCommand ?? "",
+            environment: workspace.settings.environment,
+            project: project(workspace.projectID).map {
+                ProjectSettingsDraft(name: $0.name, environment: $0.environment)
+            })
+    }
+
+    /// 勾選「關聯 Project」時要帶入的內容：沿用已關聯的 Project，其次是同目錄的既有 Project，
+    /// 都沒有時以資料夾名稱作為新 Project 的名稱。
+    func projectDraft(forLinking id: WorkspaceID, directory: String) -> ProjectSettingsDraft {
+        let standardized = (directory as NSString).standardizingPath
+        let existing = project(workspace(id)?.projectID)
+            ?? document.projects.first { $0.rootDirectory == standardized }
+        return existing.map { ProjectSettingsDraft(name: $0.name, environment: $0.environment) }
+            ?? ProjectSettingsDraft(name: (standardized as NSString).lastPathComponent, environment: [:])
+    }
+
+    /// 與這個 Workspace 關聯同一個 Project 的其他 Workspace 名稱，修改 Project 設定時會一併影響它們。
+    func otherWorkspaceNames(sharingProjectWith id: WorkspaceID) -> [String] {
+        guard let projectID = workspace(id)?.projectID else { return [] }
+        return document.workspaces.filter { $0.id != id && $0.projectID == projectID }.map(\.name)
+    }
+
+    /// 套用設定。只影響之後啟動的終端機，執行中的程序不會被中斷。
+    ///
+    /// - 名稱空白時保留原名；指令空白表示使用登入 Shell。
+    /// - 已關聯的 Workspace 改目錄時維持原本的 Project（Workspace 可以指向 Project 的子目錄）；
+    ///   新關聯時沿用同目錄的既有 Project。解除關聯不刪除 Project。
+    func applySettings(_ draft: WorkspaceSettingsDraft, to id: WorkspaceID) throws {
+        guard let workspace = workspace(id) else { throw WorkspaceManagerError.workspaceNotFound }
+        let directory = (draft.workingDirectory as NSString).standardizingPath
+        guard directoryExists(directory) else { throw WorkspaceManagerError.directoryNotFound(directory) }
+
+        let projectID = draft.project.map { _ in workspace.projectID ?? projectID(forDirectory: directory) }
+        if let projectID, let projectDraft = draft.project,
+           let index = document.projects.firstIndex(where: { $0.id == projectID }) {
+            let name = projectDraft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            document.projects[index].name = name.isEmpty
+                ? (document.projects[index].rootDirectory as NSString).lastPathComponent : name
+            document.projects[index].environment = projectDraft.environment
+        }
+
+        let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = draft.defaultCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        mutateWorkspace(id) { workspace in
+            if !name.isEmpty {
+                workspace.name = name
+            }
+            workspace.workingDirectory = directory
+            workspace.settings.defaultCommand = command.isEmpty ? nil : command
+            workspace.settings.environment = draft.environment
+            workspace.projectID = projectID
+        }
+        commit([.list, .content(id)])
+    }
+
     /// 結束 Workspace 內所有 Session，但保留 Workspace 與版面，之後可以重新啟動。
     func terminateSessions(in id: WorkspaceID) {
         guard let workspace = workspace(id) else { return }

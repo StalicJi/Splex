@@ -119,6 +119,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         WorkspaceActions.renameWorkspace(id, manager: manager, window: window)
     }
 
+    @objc func editWorkspaceSettings(_ sender: Any?) {
+        guard let window, let id = manager.selectedWorkspace?.id else { return }
+        WorkspaceActions.editSettings(id, manager: manager, window: window)
+    }
+
     @objc func closeWorkspace(_ sender: Any?) {
         guard let window, let id = manager.selectedWorkspace?.id else { return }
         WorkspaceActions.closeWorkspaceSessions(id, manager: manager, window: window)
@@ -245,7 +250,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let workspace = manager.selectedWorkspace
         let tab = workspace?.selectedTab
         switch menuItem.action {
-        case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)):
+        case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)),
+             #selector(editWorkspaceSettings(_:)):
             return workspace != nil
         case #selector(closeWorkspace(_:)):
             return workspace.map { manager.runningSessionCount(in: $0.id) > 0 } ?? false
