@@ -52,8 +52,9 @@ DevMux Application
 | `Workspace/GitBranchReader.swift` | 讀 `.git/HEAD` 取得 branch（支援 worktree），在背景執行 |
 | `UI/MainWindowController.swift` | 主視窗組裝（Sidebar／內容／Inspector 三欄）、工具列、Focus Mode、所有選單指令與啟用狀態 |
 | `UI/WorkspaceSidebarViewController.swift` | Workspace 清單、右鍵選單、鍵盤操作、Quick Access（Projects / Worktrees 選單） |
-| `UI/WorkspaceContentViewController.swift` | 標頭（名稱、branch、路徑）、Tab 列、終端機區域、底部狀態列 |
-| `UI/InspectorViewController.swift` | 右側 Inspector（預設收起）：Workspace、Project、終端機數量、需要注意、Agent 狀態（佔位） |
+| `UI/WorkspaceContentViewController.swift` | Tab 列、終端機區域、底部狀態列（作用中終端機、branch、目錄）；沒有獨立標頭，Workspace 名稱在工具列副標題 |
+| `UI/DesignTokens.swift` | 共用間距（4pt 基準，三欄左側起點統一為 12pt）與字級（區段標題 / 說明 / 內文 / 列名稱 / 數字指標） |
+| `UI/InspectorViewController.swift` | 右側 Inspector（預設收起，側欄材質）：Workspace、Project、執行中的終端機數量（大字指標）、需要注意（沒有時隱藏） |
 | `Workspace/GitWorktree.swift` | 執行並解析 `git worktree list --porcelain` |
 | `UI/TerminalAreaView.swift` | 扁平排版所有 Pane 與分隔線，控制可見度 |
 | `UI/WorkspaceActions.swift` | 需要確認的操作（關閉、刪除）與對話框，選單、Sidebar、內容區共用 |

@@ -37,7 +37,7 @@
 - 環境變數存檔後，註解與空行不會保留（內部以 dictionary 儲存）。
 - 沒有獨立的 Project 管理畫面；Project 只能從關聯它的 Workspace 設定中編輯。
 - Quick Access 的 Worktrees 只能開啟既有的 worktree，不能建立或刪除；需要系統有 `/usr/bin/git`。
-- Inspector 的 Agent 狀態尚未實作，只顯示「尚未支援」。
+- Inspector 尚未顯示 Agent 狀態；之後以新的區段加入。
 - Focus Mode 與 Inspector 的展開狀態不會保存，重新開啟 App 時回到預設（Inspector 收起）。
 - 整合測試在系統忙碌時偶爾會等待逾時而失敗（曾出現一次 2 個失敗、耗時 52 秒，重跑即通過）。
 - 刪除 Workspace 不會刪除它參照的 Project；沒有任何 Workspace 參照的 Project 目前會留在設定檔中。
@@ -64,7 +64,8 @@
 - 觸控板慣性捲動、`vim` / `less` 等全螢幕程式的捲動與滑鼠模式
 - 貼上含換行的文字時的確認對話框
 - 視窗在不同 DPI 的外接螢幕間移動
-- 新版主畫面：工具列按鈕、Sidebar 每列的圖示與對齊、Quick Access 選單位置、Inspector 寬度、Focus Mode 的動畫與焦點（狀態切換已有 UI 整合測試）
+- 新版主畫面：三欄左側 12pt 起點是否對齊（source list 列內縮以約 10pt 推算）、Sidebar 選取列的反白配色、Tab 關閉按鈕滑鼠移入顯示、Inspector 側欄材質、Focus Mode 的動畫與焦點（狀態切換已有 UI 整合測試）
+- 版面視覺檢查：`impeccable detect` 不支援原生 Swift，無法自動檢查間距與字級，只能人工或以 View Debugger 確認
 - Workspace 設定 sheet：實際的版面外觀、Tab 鍵在欄位間移動、「選擇…」目錄面板、勾選／取消關聯 Project（儲存與格式錯誤流程已有 UI 整合測試）
 - 版面操作：⌘⌥ / ⌘⌃ + 方向鍵、⌘⌃=、⌘⇧↩ 的實際按鍵操作與非作用中窗格變暗的視覺效果（規則已有單元測試，變暗與放大的 View 狀態已有整合測試）
 - 「需要注意」：實際由 Claude Code 觸發通知、Sidebar ● 與通知內容顯示、Dock 數量與跳動、⌘⇧U 跳轉（規則已有單元測試，BEL / OSC 9 轉換已有整合測試）

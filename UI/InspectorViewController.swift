@@ -1,18 +1,20 @@
 import AppKit
 
-/// 右側 Inspector：目前 Workspace 的摘要資訊。預設收起，需要時再展開（⌃⌘I）。
+/// 右側 Inspector：目前 Workspace 的摘要。預設收起，需要時再展開（⌃⌘I）。
 ///
-/// 第一版只顯示已有的資料（Workspace、Project、終端機數量、需要注意的提示）；
-/// Agent 狀態、Mission、Git diff 等之後再擴充，先保留位置。
+/// 層次：區段名稱（11pt medium）→ 值（12pt）；終端機數量是唯一的數字指標，用大字讓人一眼看到。
+/// 只列出有內容的資訊，沒有需要注意的提示時整段隱藏。之後的 Agent 狀態也會以新的區段加在這裡。
 @MainActor
 final class InspectorViewController: NSViewController {
     private let manager: WorkspaceManager
-    private let workspaceValue = InspectorViewController.valueLabel()
-    private let directoryValue = InspectorViewController.valueLabel()
-    private let projectValue = InspectorViewController.valueLabel()
-    private let sessionsValue = InspectorViewController.valueLabel()
-    private let attentionValue = InspectorViewController.valueLabel()
-    private let agentValue = InspectorViewController.valueLabel()
+
+    private let workspaceName = InspectorViewController.valueLabel()
+    private let workspaceDirectory = InspectorViewController.valueLabel(secondary: true)
+    private let projectName = InspectorViewController.valueLabel()
+    private let runningCount = NSTextField(labelWithString: "")
+    private let sessionsDetail = InspectorViewController.valueLabel(secondary: true)
+    private let attentionSummary = InspectorViewController.valueLabel()
+    private var attentionSection = NSView()
 
     init(manager: WorkspaceManager) {
         self.manager = manager
@@ -25,85 +27,105 @@ final class InspectorViewController: NSViewController {
     }
 
     override func loadView() {
-        let header = NSTextField(labelWithString: "INSPECTOR")
-        header.font = .systemFont(ofSize: 11, weight: .semibold)
-        header.textColor = .secondaryLabelColor
-
-        let future = NSTextField(wrappingLabelWithString: "之後會加入：Mission、Git diff、測試結果")
-        future.font = .systemFont(ofSize: 11)
-        future.textColor = .tertiaryLabelColor
+        runningCount.font = Typography.metric
+        runningCount.textColor = .labelColor
+        attentionSummary.lineBreakMode = .byTruncatingTail
+        workspaceDirectory.lineBreakMode = .byTruncatingMiddle
+        attentionSection = section("需要注意", attentionSummary)
 
         let stack = NSStackView(views: [
-            header,
-            section("Workspace", workspaceValue, directoryValue),
-            section("Project", projectValue),
-            section("終端機", sessionsValue),
-            section("需要注意", attentionValue),
-            separator(),
-            section("Agent 狀態", agentValue),
-            separator(),
-            future,
+            Typography.sectionHeader("INSPECTOR"),
+            section("Workspace", workspaceName, workspaceDirectory),
+            section("Project", projectName),
+            section("執行中的終端機", runningCount, sessionsDetail),
+            attentionSection,
         ])
         stack.orientation = .vertical
         stack.alignment = .width
-        stack.spacing = 12
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        stack.spacing = Spacing.section
+        stack.setCustomSpacing(Spacing.gutter, after: stack.arrangedSubviews[0])
+        stack.edgeInsets = NSEdgeInsets(
+            top: Spacing.gutter, left: Spacing.gutter, bottom: Spacing.gutter, right: Spacing.gutter)
 
-        let container = NSView()
+        // 與 Sidebar 相同的側欄材質，左右兩側欄看起來是同一套。
+        let background = NSVisualEffectView()
+        background.material = .sidebar
+        background.blendingMode = .behindWindow
+        background.state = .followsWindowActiveState
         stack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(stack)
+        background.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: container.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor),
+            stack.topAnchor.constraint(equalTo: background.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: background.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: background.trailingAnchor),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: background.bottomAnchor),
         ])
-        view = container
+        view = background
         view.setAccessibilityLabel("Inspector")
     }
 
     func reload() {
         guard isViewLoaded else { return }
         guard let workspace = manager.selectedWorkspace else {
-            [workspaceValue, directoryValue, projectValue, sessionsValue, attentionValue, agentValue]
-                .forEach { $0.stringValue = "—" }
+            set(workspaceName, "—")
+            set(workspaceDirectory, "")
+            set(projectName, "—")
+            runningCount.stringValue = "0"
+            set(sessionsDetail, "")
+            attentionSection.isHidden = true
             return
         }
-        workspaceValue.stringValue = workspace.name
-        directoryValue.stringValue = (manager.currentDirectory(in: workspace.id).map {
+        set(workspaceName, workspace.name)
+        set(workspaceDirectory, manager.currentDirectory(in: workspace.id).map {
             ($0 as NSString).abbreviatingWithTildeInPath
-        }) ?? "—"
-        projectValue.stringValue = manager.project(workspace.projectID)?.name ?? "未關聯"
+        } ?? "")
+        set(projectName, manager.project(workspace.projectID)?.name ?? "未關聯")
+
         let total = workspace.tabs.reduce(0) { $0 + $1.paneSessions.count }
         let running = manager.runningSessionCount(in: workspace.id)
-        sessionsValue.stringValue = "\(running)／\(total) 執行中，\(workspace.tabs.count) 個 Tab"
-        attentionValue.stringValue = manager.latestAttention(in: workspace.id)?.attention.summary ?? "沒有"
-        agentValue.stringValue = "尚未支援（之後偵測 Claude Code 等 Agent）"
+        runningCount.stringValue = "\(running)"
+        var detail = "共 \(total) 個，\(workspace.tabs.count) 個 Tab"
+        if running < total {
+            detail += "，\(total - running) 個已結束"
+        }
+        set(sessionsDetail, detail)
+        runningCount.setAccessibilityLabel("\(running) 個執行中，\(detail)")
+
+        let attention = manager.latestAttention(in: workspace.id)?.attention.summary
+        attentionSection.isHidden = attention == nil
+        set(attentionSummary, attention ?? "")
     }
 
     // MARK: - 版面輔助
 
-    private func section(_ title: String, _ values: NSTextField...) -> NSView {
+    /// 值只顯示一行，過長時截斷；完整內容放在 tooltip。
+    private func set(_ label: NSTextField, _ value: String) {
+        label.stringValue = value
+        label.toolTip = value.isEmpty ? nil : value
+    }
+
+    /// 區段名稱與值為一組，VoiceOver 以區段名稱念出整組，不會逐行念到失去對應。
+    private func section(_ title: String, _ values: NSView...) -> NSView {
         let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        titleLabel.font = Typography.label
+        titleLabel.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [titleLabel] + values)
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 2
+        stack.spacing = Spacing.hairline
+        stack.setCustomSpacing(Spacing.tight, after: titleLabel)
+        stack.setAccessibilityElement(true)
+        stack.setAccessibilityRole(.group)
+        stack.setAccessibilityLabel(title)
         return stack
     }
 
-    private func separator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        return box
-    }
-
-    private static func valueLabel() -> NSTextField {
-        let label = NSTextField(wrappingLabelWithString: "—")
-        label.font = .systemFont(ofSize: 11)
-        label.textColor = .secondaryLabelColor
-        label.preferredMaxLayoutWidth = 200
+    private static func valueLabel(secondary: Bool = false) -> NSTextField {
+        let label = NSTextField(labelWithString: "—")
+        label.font = secondary ? Typography.caption : Typography.body
+        label.textColor = secondary ? .secondaryLabelColor : .labelColor
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         return label
     }
 }

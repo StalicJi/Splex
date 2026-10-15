@@ -13,8 +13,8 @@ DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終�
 - Workspace 可關聯 Project（同一目錄共用），標頭顯示目錄、Git branch、執行中數量
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
 - Workspace 設定自動保存；重新開啟 App 時還原版面，經使用者同意才重新啟動終端機
-- 畫面分為五區：左側 Workspace Sidebar（含 Quick Access）、Workspace 標頭（名稱、branch、路徑）、Tab 列、終端機區域與底部狀態列、右側 Inspector（預設收起）
-- Focus Mode（⌥⌘F）：收起 Sidebar、Inspector、標頭與狀態列，只留終端機；再按一次還原
+- 畫面以終端機為主角：工具列（DevMux 與目前 Workspace）、左側 Workspace Sidebar（含 Quick Access）、Tab 列、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
+- Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
 - Quick Access：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
 - 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；⌘⇧U 依新到舊跳到需要注意的終端機
@@ -118,7 +118,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 
 - **Workspace 單元測試**（`SplitTreeTests`、`WorkspaceRepositoryTests`、`WorkspaceManagerTests`、`WorkspaceAttentionTests`、`PaneLayoutTests`、`WorkspaceSettingsTests`、`EnvironmentTextTests`、`QuickAccessTests`）：分割樹操作（含依方向尋找、調整大小、平均分配）、放大窗格、JSON 存讀與損毀處理、Workspace 建立／切換／改名／刪除／還原／目錄消失等規則、「需要注意」的標示／清除／⌘⇧U 跳轉順序、設定編輯與 Project 關聯規則、環境變數文字格式、git worktree 清單解析與從 Project / Worktree 開啟 Workspace（使用假引擎，不啟動 Shell）。
 - **Workspace 整合測試**（`WorkspaceIntegrationTests`）：以真實 Shell 驗證切換 Workspace 不中斷程序、只顯示選取的 Workspace、分割與關閉窗格、非作用中窗格變暗與放大窗格、存檔後還原並在原目錄重新啟動。
-- **主視窗版面測試**（`MainWindowLayoutTests`）：標題與工具列、標頭與狀態列內容、單一 Tab 時仍顯示 Tab 列、Inspector 預設收起與切換、Focus Mode 進出與還原、Quick Access 選單。
+- **主視窗版面測試**（`MainWindowLayoutTests`）：標題與工具列、狀態列內容、單一 Tab 時仍顯示 Tab 列、Inspector 預設收起與切換、Focus Mode 進出與還原、Quick Access 選單、Tab 列的 VoiceOver 標籤與關閉按鈕顯示規則。
 - **設定畫面測試**（`WorkspaceSettingsSheetTests`）：實際開啟設定 sheet，驗證格式錯誤時在 sheet 內顯示行號且不套用、在環境變數區按 Return 是換行、儲存後關閉並套用。
 
 整合測試會短暫使用系統剪貼簿，測試結束後會還原原本的文字內容。
@@ -131,7 +131,7 @@ DevMux/
 ├── Terminal/                終端機抽象層（TerminalEngine / TerminalSession）
 │   └── Ghostty/             libghostty 實作（Runtime、Session、SurfaceView、輸入、剪貼簿）
 ├── Workspace/               Workspace 模型、SplitTree、WorkspaceManager、Session 管理、JSON 持久化
-├── UI/                      主視窗與工具列、Sidebar（含 Quick Access）、內容區、Inspector、Tab 列、分割版面、主選單
+├── UI/                      主視窗與工具列、Sidebar（含 Quick Access）、內容區、Inspector、Tab 列、分割版面、主選單、間距與字級（DesignTokens）
 ├── Tests/DevMuxTests/       單元測試與整合測試
 ├── Scripts/                 建置腳本
 ├── Docs/                    架構、路線圖、已知問題

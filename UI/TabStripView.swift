@@ -1,6 +1,8 @@
 import AppKit
 
-/// Workspace 內的 Tab 列。只有兩個以上 Tab 時由上層顯示。
+/// Workspace 內的 Tab 列，一律顯示（Focus Mode 下只有一個 Tab 時由上層隱藏）。
+///
+/// 需要注意的 Tab 前面有橘色圓點；關閉按鈕只在選取中或滑鼠移到 Tab 上時出現，Tab 多時畫面才不會太雜。
 @MainActor
 final class TabStripView: NSView {
     struct Item: Equatable {
@@ -20,8 +22,11 @@ final class TabStripView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         stack.orientation = .horizontal
-        stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+        stack.spacing = Spacing.tight
+        // accessoryBarAction 按鈕自帶約 2pt 內距，左右 10 讓文字落在與其他欄位相同的 12pt 起點。
+        stack.edgeInsets = NSEdgeInsets(
+            top: Spacing.tight, left: Spacing.gutter - Spacing.hairline,
+            bottom: Spacing.tight, right: Spacing.gutter - Spacing.hairline)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -49,14 +54,22 @@ final class TabStripView: NSView {
             image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Tab") ?? NSImage(),
             target: self, action: #selector(newTab))
         addButton.bezelStyle = .accessoryBarAction
+        addButton.contentTintColor = .secondaryLabelColor
         addButton.toolTip = "新增 Tab（⌘T）"
         stack.addArrangedSubview(addButton)
     }
 
     private func makeTabButton(for item: Item, isSelected: Bool) -> NSView {
-        let title = item.needsAttention ? "● \(item.title)" : item.title
-        let selectButton = NSButton(title: title, target: self, action: #selector(selectTab(_:)))
+        let selectButton = NSButton(title: item.title, target: self, action: #selector(selectTab(_:)))
         selectButton.bezelStyle = .accessoryBarAction
+        if item.needsAttention {
+            selectButton.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(
+                    NSImage.SymbolConfiguration(pointSize: 6, weight: .regular)
+                        .applying(NSImage.SymbolConfiguration(paletteColors: [.systemOrange])))
+            selectButton.imagePosition = .imageLeading
+        }
+        selectButton.setAccessibilityLabel(item.needsAttention ? "\(item.title)，需要注意" : item.title)
         selectButton.setButtonType(.pushOnPushOff)
         selectButton.state = isSelected ? .on : .off
         selectButton.lineBreakMode = .byTruncatingMiddle
@@ -68,11 +81,15 @@ final class TabStripView: NSView {
             target: self, action: #selector(closeTab(_:)))
         closeButton.bezelStyle = .accessoryBarAction
         closeButton.isBordered = false
+        closeButton.contentTintColor = .secondaryLabelColor
         closeButton.toolTip = "關閉 Tab（⌥⌘W）"
+        closeButton.setAccessibilityLabel("關閉 Tab：\(item.title)")
         closeButton.identifier = selectButton.identifier
 
-        let container = NSStackView(views: [selectButton, closeButton])
+        let container = HoverRevealStackView(views: [selectButton, closeButton])
         container.spacing = 0
+        container.revealedView = closeButton
+        container.isAlwaysRevealed = isSelected
         return container
     }
 
@@ -93,5 +110,36 @@ final class TabStripView: NSView {
 
     @objc private func newTab() {
         onNewTab?()
+    }
+}
+
+/// 滑鼠移入時顯示指定的子 View（以透明度切換，不影響排版，也仍可用鍵盤與 VoiceOver 操作）。
+private final class HoverRevealStackView: NSStackView {
+    weak var revealedView: NSView? {
+        didSet { updateReveal(isHovering: false) }
+    }
+
+    var isAlwaysRevealed = false {
+        didSet { updateReveal(isHovering: false) }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        updateReveal(isHovering: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        updateReveal(isHovering: false)
+    }
+
+    private func updateReveal(isHovering: Bool) {
+        revealedView?.alphaValue = isAlwaysRevealed || isHovering ? 1 : 0
     }
 }

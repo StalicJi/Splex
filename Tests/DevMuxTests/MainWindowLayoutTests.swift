@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import DevMux
 
-/// 主視窗新版面：工具列與標題、Tab 列一律顯示、狀態列、Inspector、Focus Mode、Quick Access 選單。
+/// 主視窗版面：工具列與標題、Tab 列一律顯示、狀態列、Inspector、Focus Mode、Quick Access 選單與無障礙標籤。
 /// 使用假引擎，不啟動 Shell；透過 View 階層確認畫面上的狀態。
 @MainActor
 final class MainWindowLayoutTests: XCTestCase {
@@ -35,7 +35,7 @@ final class MainWindowLayoutTests: XCTestCase {
             .map(\.stringValue)
     }
 
-    func testTitleToolbarHeaderAndStatusBar() throws {
+    func testTitleToolbarAndStatusBarWithoutSeparateHeader() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: true)
         let (_, window) = try makeController(manager)
@@ -46,10 +46,10 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(toolbarItems.contains("DevMux.split") && toolbarItems.contains("DevMux.inspector"))
 
         let texts = visibleTexts(in: window)
-        XCTAssertTrue(texts.contains("No Git"), "不在 Git repository 時標頭顯示 No Git")
-        XCTAssertTrue(texts.contains { $0.hasPrefix("/work/app") && $0.contains("Project：app") }, "第二列是路徑與 Project")
-        XCTAssertTrue(texts.contains("1 個終端機"), "狀態列與 Sidebar 顯示終端機數量")
-        XCTAssertTrue(texts.contains { $0.hasSuffix("執行中") }, "狀態列顯示作用中終端機的狀態")
+        XCTAssertTrue(texts.contains("/work/app"), "狀態列右側顯示目錄")
+        XCTAssertFalse(texts.contains { $0.contains("No Git") }, "不在 Git repository 時不顯示 branch")
+        XCTAssertFalse(texts.contains { $0.contains("個終端機") }, "終端機數量只在 Sidebar 與 Inspector")
+        XCTAssertTrue(texts.contains { $0.hasSuffix("執行中") }, "狀態列左側顯示作用中終端機的狀態")
 
         let addTabButton = descendants(of: NSButton.self, in: window.contentView)
             .first { $0.toolTip == "新增 Tab（⌘T）" }
@@ -68,8 +68,10 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(controller.isInspectorVisible)
         let texts = visibleTexts(in: window)
         XCTAssertTrue(texts.contains("INSPECTOR"))
-        XCTAssertTrue(texts.contains("1／1 執行中，1 個 Tab"))
+        XCTAssertTrue(texts.contains("共 1 個，1 個 Tab"))
         XCTAssertTrue(texts.contains("未關聯"))
+        XCTAssertFalse(texts.contains("需要注意"), "沒有提示時整段隱藏")
+        XCTAssertFalse(texts.contains { $0.contains("尚未支援") }, "不顯示開發中的佔位文字")
     }
 
     func testFocusModeHidesEverythingButTerminalAndRestoresPreviousState() throws {
@@ -84,15 +86,34 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(controller.isFocusModeOn)
         XCTAssertFalse(controller.isSidebarVisible)
         XCTAssertFalse(controller.isInspectorVisible)
-        XCTAssertFalse(visibleTexts(in: window).contains("No Git"), "Focus Mode 隱藏標頭")
-        XCTAssertFalse(visibleTexts(in: window).contains("1 個終端機"), "Focus Mode 隱藏狀態列")
+        XCTAssertFalse(visibleTexts(in: window).contains("/work/app"), "Focus Mode 隱藏狀態列")
 
         controller.toggleFocusMode(nil)
         waitForLayout()
         XCTAssertFalse(controller.isFocusModeOn)
         XCTAssertTrue(controller.isSidebarVisible)
         XCTAssertTrue(controller.isInspectorVisible, "還原進入前的狀態")
-        XCTAssertTrue(visibleTexts(in: window).contains("No Git"))
+        XCTAssertTrue(visibleTexts(in: window).contains("/work/app"))
+    }
+
+    // MARK: - 無障礙
+
+    func testTabStripAnnouncesAttentionAndWhichTabCloses() throws {
+        let strip = TabStripView()
+        let first = TabID()
+        strip.update(items: [
+            TabStripView.Item(id: first, title: "Backend", needsAttention: true),
+            TabStripView.Item(id: TabID(), title: "Frontend", needsAttention: false),
+        ], selectedID: first)
+        let buttons = descendants(of: NSButton.self, in: strip)
+
+        XCTAssertTrue(buttons.contains { $0.title == "Backend" && $0.accessibilityLabel() == "Backend，需要注意" },
+                      "需要注意以語音標籤表達，不把符號寫進標題")
+        XCTAssertTrue(buttons.contains { $0.accessibilityLabel() == "關閉 Tab：Frontend" })
+        let closeBackend = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == "關閉 Tab：Backend" })
+        let closeFrontend = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == "關閉 Tab：Frontend" })
+        XCTAssertEqual(closeBackend.alphaValue, 1, "選取中的 Tab 一律顯示關閉按鈕")
+        XCTAssertEqual(closeFrontend.alphaValue, 0, "其他 Tab 滑鼠移入才顯示")
     }
 
     // MARK: - Quick Access

@@ -15,13 +15,17 @@ final class WorkspaceSidebarViewController: NSViewController {
     private let tableView = SidebarTableView()
     private var rows: [Row] = []
     private var isApplyingSelection = false
+    /// 目錄是否在 Git repository 內，決定列的圖示。只在第一次遇到某個目錄時讀檔。
+    private var gitRepositoryCache: [String: Bool] = [:]
 
-    private struct Row: Equatable {
+    fileprivate struct Row: Equatable {
         let id: WorkspaceID
         let name: String
         let subtitle: String
-        let shortcut: String?
+        /// 1~9 對應 ⌘1~⌘9；第 10 個以後沒有快捷鍵。
+        let shortcutNumber: Int?
         let needsAttention: Bool
+        let isGitRepository: Bool
     }
 
     init(manager: WorkspaceManager) {
@@ -39,7 +43,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.addTableColumn(column)
         tableView.headerView = nil
         tableView.style = .sourceList
-        tableView.rowHeight = 40
+        tableView.rowHeight = 44
         tableView.dataSource = self
         tableView.delegate = self
         tableView.menu = makeContextMenu()
@@ -51,17 +55,17 @@ final class WorkspaceSidebarViewController: NSViewController {
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
 
-        let header = NSTextField(labelWithString: "WORKSPACES")
-        header.font = .systemFont(ofSize: 11, weight: .semibold)
-        header.textColor = .secondaryLabelColor
+        let header = Typography.sectionHeader("WORKSPACES")
         let addButton = NSButton(
             image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Workspace") ?? NSImage(),
             target: self, action: #selector(createWorkspace))
         addButton.bezelStyle = .accessoryBarAction
         addButton.isBordered = false
         addButton.toolTip = "新增 Workspace（⌘N）"
+        addButton.contentTintColor = .secondaryLabelColor
         let headerRow = NSStackView(views: [header, NSView(), addButton])
-        headerRow.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 4, right: 8)
+        headerRow.edgeInsets = NSEdgeInsets(
+            top: Spacing.gutter, left: Spacing.gutter, bottom: Spacing.tight, right: Spacing.small)
 
         let root = NSStackView(views: [headerRow, scrollView, makeQuickAccess()])
         root.orientation = .vertical
@@ -78,8 +82,9 @@ final class WorkspaceSidebarViewController: NSViewController {
                 id: workspace.id,
                 name: workspace.name,
                 subtitle: attention?.attention.summary ?? subtitle(for: workspace),
-                shortcut: index < 9 ? "⌘\(index + 1)" : nil,
-                needsAttention: attention != nil)
+                shortcutNumber: index < 9 ? index + 1 : nil,
+                needsAttention: attention != nil,
+                isGitRepository: isGitRepository(workspace.workingDirectory))
         }
         if newRows != rows {
             rows = newRows
@@ -88,25 +93,42 @@ final class WorkspaceSidebarViewController: NSViewController {
         applySelection()
     }
 
+    private func isGitRepository(_ directory: String) -> Bool {
+        if let cached = gitRepositoryCache[directory] {
+            return cached
+        }
+        let isRepository = GitBranchReader.branch(at: directory) != nil
+        gitRepositoryCache[directory] = isRepository
+        return isRepository
+    }
+
+    /// 選取列的名稱用粗體；其他列一般字重，層次才分得出來。
+    private func refreshSelectionStyle() {
+        tableView.enumerateAvailableRowViews { rowView, row in
+            (rowView.view(atColumn: 0) as? WorkspaceRowView)?.isSelectedRow = row == tableView.selectedRow
+        }
+    }
+
     // MARK: - Quick Access
 
     private lazy var projectsButton = quickAccessButton(
         title: "Projects", symbol: "folder", action: #selector(showProjectsMenu(_:)))
     private lazy var worktreesButton = quickAccessButton(
-        title: "Worktrees", symbol: "arrow.triangle.branch", action: #selector(showWorktreesMenu(_:)))
+        title: "Worktrees", symbol: "square.stack.3d.up", action: #selector(showWorktreesMenu(_:)))
 
     private func makeQuickAccess() -> NSView {
         let separator = NSBox()
         separator.boxType = .separator
-        let header = NSTextField(labelWithString: "QUICK ACCESS")
-        header.font = .systemFont(ofSize: 11, weight: .semibold)
-        header.textColor = .secondaryLabelColor
+        let header = Typography.sectionHeader("QUICK ACCESS")
         let stack = NSStackView(views: [separator, header, projectsButton, worktreesButton])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 10, right: 8)
-        separator.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
+        stack.spacing = Spacing.tight
+        stack.setCustomSpacing(Spacing.gutter, after: separator)
+        stack.setCustomSpacing(Spacing.small, after: header)
+        stack.edgeInsets = NSEdgeInsets(
+            top: Spacing.small, left: Spacing.gutter, bottom: Spacing.gutter, right: Spacing.gutter)
+        separator.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -Spacing.gutter * 2).isActive = true
         return stack
     }
 
@@ -117,7 +139,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         button.isBordered = false
         button.imagePosition = .imageLeading
         button.contentTintColor = .secondaryLabelColor
-        button.font = .systemFont(ofSize: 12)
+        button.font = Typography.body
+        button.toolTip = "從 \(title) 開啟 Workspace"
         return button
     }
 
@@ -283,13 +306,13 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         let identifier = NSUserInterfaceItemIdentifier("WorkspaceRow")
         let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? WorkspaceRowView
             ?? WorkspaceRowView(identifier: identifier)
-        let item = rows[row]
-        cell.configure(
-            name: item.name, subtitle: item.subtitle, shortcut: item.shortcut, needsAttention: item.needsAttention)
+        cell.configure(rows[row])
+        cell.isSelectedRow = row == tableView.selectedRow
         return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        refreshSelectionStyle()
         guard !isApplyingSelection, rows.indices.contains(tableView.selectedRow) else { return }
         manager.selectWorkspace(rows[tableView.selectedRow].id)
     }
@@ -308,49 +331,56 @@ private final class SidebarTableView: NSTableView {
     }
 }
 
-/// Sidebar 的一列：圖示、名稱、快捷鍵提示；第二行是終端機數量，需要注意時改為 ● 與通知內容。
+/// Sidebar 的一列：圖示、名稱、快捷鍵提示；第二行是終端機數量，需要注意時改為圓點與通知內容。
+///
+/// 選取列在作用中視窗是強調色背景，文字與圖示改用反白色；橘色圓點也改成白色，否則對比不足。
 private final class WorkspaceRowView: NSTableCellView {
-    private let iconView = NSImageView(
-        image: NSImage(systemSymbolName: "folder", accessibilityDescription: nil) ?? NSImage())
-    private let attentionDot = NSTextField(labelWithString: "●")
+    private let iconView = NSImageView()
+    private let attentionDot = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let shortcutLabel = NSTextField(labelWithString: "")
+    private var needsAttention = false
+
+    var isSelectedRow = false {
+        didSet { nameLabel.font = isSelectedRow ? Typography.rowTitleSelected : Typography.rowTitle }
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { applyColors() }
+    }
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
-        nameLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        nameLabel.font = Typography.rowTitle
         nameLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.font = .systemFont(ofSize: 11)
-        subtitleLabel.textColor = .secondaryLabelColor
-        subtitleLabel.lineBreakMode = .byTruncatingMiddle
-        shortcutLabel.font = .systemFont(ofSize: 11)
-        shortcutLabel.textColor = .tertiaryLabelColor
-        // 選取列的背景是強調色，用橘色才分得出來。
-        attentionDot.font = .systemFont(ofSize: 9)
-        attentionDot.textColor = .systemOrange
+        subtitleLabel.font = Typography.caption
+        shortcutLabel.font = Typography.caption
+        attentionDot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
+        attentionDot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 6, weight: .regular)
         attentionDot.setAccessibilityElement(false)
-
-        iconView.contentTintColor = .secondaryLabelColor
-        iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
         iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setAccessibilityElement(false)
+        shortcutLabel.setAccessibilityElement(false)
 
         let subtitleRow = NSStackView(views: [attentionDot, subtitleLabel])
-        subtitleRow.spacing = 3
+        subtitleRow.spacing = Spacing.tight
         let texts = NSStackView(views: [nameLabel, subtitleRow])
         texts.orientation = .vertical
         texts.alignment = .leading
-        texts.spacing = 1
+        texts.spacing = Spacing.hairline
         texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let row = NSStackView(views: [iconView, texts, NSView(), shortcutLabel])
         row.alignment = .firstBaseline
-        row.spacing = 6
+        row.spacing = Spacing.small
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
+        // source list 的列本身已內縮約 10pt，再加 2pt 讓圖示落在與標題列相同的 12pt 起點。
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.hairline),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
             row.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -360,14 +390,31 @@ private final class WorkspaceRowView: NSTableCellView {
         fatalError("WorkspaceRowView 不支援從 Interface Builder 建立")
     }
 
-    func configure(name: String, subtitle: String, shortcut: String?, needsAttention: Bool) {
-        attentionDot.isHidden = !needsAttention
-        nameLabel.stringValue = name
-        subtitleLabel.stringValue = subtitle
-        subtitleLabel.textColor = needsAttention ? .labelColor : .secondaryLabelColor
-        subtitleLabel.lineBreakMode = needsAttention ? .byTruncatingTail : .byTruncatingMiddle
-        shortcutLabel.stringValue = shortcut ?? ""
-        let state = needsAttention ? "，需要注意" : ""
-        setAccessibilityLabel("\(name)\(state)，\(subtitle)")
+    fileprivate func configure(_ row: WorkspaceSidebarViewController.Row) {
+        needsAttention = row.needsAttention
+        iconView.image = NSImage(
+            systemSymbolName: row.isGitRepository ? "arrow.triangle.branch" : "folder", accessibilityDescription: nil)
+        attentionDot.isHidden = !row.needsAttention
+        nameLabel.stringValue = row.name
+        subtitleLabel.stringValue = row.subtitle
+        subtitleLabel.lineBreakMode = row.needsAttention ? .byTruncatingTail : .byTruncatingMiddle
+        shortcutLabel.stringValue = row.shortcutNumber.map { "⌘\($0)" } ?? ""
+        applyColors()
+
+        let state = row.needsAttention ? "，需要注意" : ""
+        let shortcut = row.shortcutNumber.map { "，快捷鍵 Command \($0)" } ?? ""
+        setAccessibilityLabel("\(row.name)\(state)，\(row.subtitle)\(shortcut)")
+    }
+
+    private func applyColors() {
+        let emphasized = backgroundStyle == .emphasized
+        let onAccent = NSColor.alternateSelectedControlTextColor
+        nameLabel.textColor = emphasized ? onAccent : .labelColor
+        subtitleLabel.textColor = emphasized
+            ? onAccent.withAlphaComponent(needsAttention ? 1 : 0.8)
+            : (needsAttention ? .labelColor : .secondaryLabelColor)
+        shortcutLabel.textColor = emphasized ? onAccent.withAlphaComponent(0.7) : .tertiaryLabelColor
+        iconView.contentTintColor = emphasized ? onAccent : .secondaryLabelColor
+        attentionDot.contentTintColor = emphasized ? onAccent : .systemOrange
     }
 }
