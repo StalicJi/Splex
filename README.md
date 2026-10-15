@@ -26,6 +26,7 @@ DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終�
 - 鍵盤輸入，包含輸入法組字（注音、日文等）與 Ctrl 組合鍵
 - 滑鼠選取、捲動；複製（⌘C）、貼上（⌘V）、全選（⌘A）
 - 不安全貼上確認（例如內容含換行時）
+- 拖放：把檔案拖進終端機會輸入跳脫後的路徑（多個檔案以空白分隔，例如把圖片拖給 Claude Code），網址與文字直接輸入；不會自動執行
 - 視窗縮放時同步調整終端機欄列數
 - Shell 結束時自動關閉該窗格；結束 App 時釋放所有終端機資源
 - 讀取使用者的 Ghostty 設定檔（`~/.config/ghostty/config`），字型、配色等設定與 Ghostty 共用
@@ -49,6 +50,8 @@ DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終�
 | 關閉窗格 | ⌘W |
 | 顯示或隱藏 Sidebar / Inspector | ⌃⌘S / ⌃⌘I |
 | Focus Mode（只顯示終端機） | ⌥⌘F |
+| 從 Project / Worktree 開啟 Workspace | ⇧⌘O / ⌥⌘O |
+| 把鍵盤焦點移到 Workspace 清單 | ⇧⌘L（方向鍵切換，Return 回到終端機） |
 | 跳到需要注意的終端機 | ⌘⇧U |
 
 完整說明與 Ghostty 預設快捷鍵的差異見 [Docs/WORKSPACE_ARCHITECTURE.md](Docs/WORKSPACE_ARCHITECTURE.md) 第 7 節。
@@ -114,7 +117,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 - **單元測試**（`GhosttyInputTests`）：鍵盤修飾鍵、滑鼠按鍵等 NSEvent → libghostty 的轉換規則。
 - **整合測試**（`GhosttyTerminalIntegrationTests`）：以 DevMux.app 為 Test Host，實際啟動 Shell 並驗證
   `echo`、`pwd`、`ls`、`git --version`、`claude --version`（未安裝時略過）、視窗縮放後的欄列數與 `stty size`、
-  剪貼簿複製貼上、Shell `exit` 後的關閉通知、BEL 與 OSC 9 通知轉成「需要注意」事件。
+  剪貼簿複製貼上、拖放檔案（含空白與特殊字元的路徑）與文字、Shell `exit` 後的關閉通知、BEL 與 OSC 9 通知轉成「需要注意」事件。
 
 - **Workspace 單元測試**（`SplitTreeTests`、`WorkspaceRepositoryTests`、`WorkspaceManagerTests`、`WorkspaceAttentionTests`、`PaneLayoutTests`、`WorkspaceSettingsTests`、`EnvironmentTextTests`、`QuickAccessTests`）：分割樹操作（含依方向尋找、調整大小、平均分配）、放大窗格、JSON 存讀與損毀處理、Workspace 建立／切換／改名／刪除／還原／目錄消失等規則、「需要注意」的標示／清除／⌘⇧U 跳轉順序、設定編輯與 Project 關聯規則、環境變數文字格式、git worktree 清單解析與從 Project / Worktree 開啟 Workspace（使用假引擎，不啟動 Shell）。
 - **Workspace 整合測試**（`WorkspaceIntegrationTests`）：以真實 Shell 驗證切換 Workspace 不中斷程序、只顯示選取的 Workspace、分割與關閉窗格、非作用中窗格變暗與放大窗格、存檔後還原並在原目錄重新啟動。

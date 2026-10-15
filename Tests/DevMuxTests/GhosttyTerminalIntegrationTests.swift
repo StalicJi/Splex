@@ -122,6 +122,37 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         }
     }
 
+    /// 把含空白與括號的檔案拖進終端機：Shell 收到的是跳脫後的路徑，指令能正確找到檔案；文字則原樣輸入。
+    func testDroppedFilePathAndTextReachShell() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevMuxDrop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("My Shot (1) & $HOME.png")
+        try Data().write(to: file)
+
+        let session = try startSession(Self.isolatedShell)
+        let surfaceView = try XCTUnwrap(session.view as? GhosttySurfaceView)
+        XCTAssertTrue(surfaceView.registeredDraggedTypes.contains(.fileURL), "終端機要登記接收檔案拖放")
+        run("echo ready", in: session)
+        waitForLine(in: session, description: "Shell 就緒") { $0 == "ready" }
+
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("DevMuxTests.drop.\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([file as NSURL])
+        session.sendText("ls ")
+        XCTAssertTrue(surfaceView.insertDroppedContent(from: pasteboard))
+        session.sendReturnKey()
+        waitForLine(in: session, description: "ls 找到拖進來的檔案") { $0.hasSuffix("My Shot (1) & $HOME.png") }
+
+        pasteboard.clearContents()
+        pasteboard.setString("echo dropped-text", forType: .string)
+        XCTAssertTrue(surfaceView.insertDroppedContent(from: pasteboard))
+        session.sendReturnKey()
+        waitForLine(in: session, description: "拖進來的文字原樣輸入") { $0 == "dropped-text" }
+    }
+
     /// 使用者預設的登入 Shell（含個人設定與 PATH）。claude 未安裝時只驗證 Shell 可用。
     func testDefaultLoginShellHasUserPath() throws {
         let session = try startSession(TerminalSessionConfiguration())

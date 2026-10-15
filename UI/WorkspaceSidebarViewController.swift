@@ -5,8 +5,9 @@ import AppKit
 /// - 點選或方向鍵切換 Workspace，按 Return 把焦點交回終端機。
 /// - 右鍵選單：重新命名、關閉（結束終端機）、刪除。
 /// - 清單順序固定，不因狀態改變重新排序，⌘1~9 的對應才不會跑掉。
-/// - 每列顯示名稱、⌘N 快捷鍵與終端機數量；有終端機需要注意時，第二行改為 ● 與最新一筆通知的內容。
+/// - 每列顯示名稱、⌘N 快捷鍵與終端機數量；有終端機需要注意時，第二行改為橘色圓點與最新一筆通知的內容。
 /// - 下方 Quick Access：從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）。
+///   也可以用選單指令 ⇧⌘O / ⌥⌘O 開啟同樣的選單，⇧⌘L 把鍵盤焦點移到清單。
 @MainActor
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
@@ -15,6 +16,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     private let tableView = SidebarTableView()
     private var rows: [Row] = []
     private var isApplyingSelection = false
+    /// Sidebar 內容的左側起點。source list 的列本身從 16pt 開始，標題與 Quick Access 對齊到同一條線。
+    fileprivate static let contentLeading: CGFloat = 16
     /// 目錄是否在 Git repository 內，決定列的圖示。只在第一次遇到某個目錄時讀檔。
     private var gitRepositoryCache: [String: Bool] = [:]
 
@@ -65,12 +68,19 @@ final class WorkspaceSidebarViewController: NSViewController {
         addButton.contentTintColor = .secondaryLabelColor
         let headerRow = NSStackView(views: [header, NSView(), addButton])
         headerRow.edgeInsets = NSEdgeInsets(
-            top: Spacing.gutter, left: Spacing.gutter, bottom: Spacing.tight, right: Spacing.small)
+            top: Spacing.gutter, left: Self.contentLeading, bottom: Spacing.tight, right: Spacing.small)
 
         let root = NSStackView(views: [headerRow, scrollView, makeQuickAccess()])
         root.orientation = .vertical
         root.alignment = .width
         root.spacing = 0
+        // 垂直 NSStackView 的 .width 只讓子 View 彼此等寬，不保證撐滿；明確讓每一段與 Sidebar 同寬，
+        // 否則 Quick Access 會縮成內容寬度並被推到右側。
+        for section in root.arrangedSubviews {
+            section.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        }
+        // 多出的高度交給 Workspace 清單，Quick Access 維持內容高度。
+        scrollView.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
         view = root
         view.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
     }
@@ -127,8 +137,9 @@ final class WorkspaceSidebarViewController: NSViewController {
         stack.setCustomSpacing(Spacing.gutter, after: separator)
         stack.setCustomSpacing(Spacing.small, after: header)
         stack.edgeInsets = NSEdgeInsets(
-            top: Spacing.small, left: Spacing.gutter, bottom: Spacing.gutter, right: Spacing.gutter)
-        separator.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -Spacing.gutter * 2).isActive = true
+            top: Spacing.small, left: Self.contentLeading, bottom: Spacing.gutter, right: Self.contentLeading)
+        stack.setContentHuggingPriority(.required, for: .vertical)
+        separator.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -Self.contentLeading * 2).isActive = true
         return stack
     }
 
@@ -188,27 +199,46 @@ final class WorkspaceSidebarViewController: NSViewController {
         return item
     }
 
-    @objc private func showProjectsMenu(_ sender: NSButton) {
-        popUp(makeProjectsMenu(), below: sender)
+    /// 把鍵盤焦點移到 Workspace 清單；之後可用方向鍵切換，按 Return 回到終端機。
+    func focusWorkspaceList() {
+        view.window?.makeFirstResponder(tableView)
+    }
+
+    func presentProjectsMenu() {
+        present(makeProjectsMenu(), anchoredTo: projectsButton)
     }
 
     /// `git worktree list` 會啟動子程序，在背景執行完再顯示選單。
-    @objc private func showWorktreesMenu(_ sender: NSButton) {
+    func presentWorktreesMenu() {
         guard let id = manager.selectedWorkspace?.id, let directory = manager.currentDirectory(in: id) else {
-            popUp(makeWorktreesMenu([]), below: sender)
+            present(makeWorktreesMenu([]), anchoredTo: worktreesButton)
             return
         }
         Task.detached(priority: .userInitiated) { [weak self] in
             let worktrees = GitWorktree.list(at: directory)
             await MainActor.run {
                 guard let self else { return }
-                self.popUp(self.makeWorktreesMenu(worktrees), below: sender)
+                self.present(self.makeWorktreesMenu(worktrees), anchoredTo: self.worktreesButton)
             }
         }
     }
 
-    private func popUp(_ menu: NSMenu, below button: NSButton) {
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+    @objc private func showProjectsMenu(_ sender: NSButton) {
+        presentProjectsMenu()
+    }
+
+    @objc private func showWorktreesMenu(_ sender: NSButton) {
+        presentWorktreesMenu()
+    }
+
+    /// Sidebar 顯示時在按鈕下方彈出；Sidebar 收起（例如 Focus Mode）時改在視窗中央彈出。
+    private func present(_ menu: NSMenu, anchoredTo button: NSButton) {
+        if button.window != nil && !button.isHiddenOrHasHiddenAncestor {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + Spacing.tight), in: button)
+        } else if let contentView = view.window?.contentView {
+            let center = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+            menu.popUp(positioning: nil, at: center, in: contentView)
+        }
     }
 
     @objc private func openProject(_ sender: NSMenuItem) {
@@ -377,9 +407,9 @@ private final class WorkspaceRowView: NSTableCellView {
         row.spacing = Spacing.small
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
-        // source list 的列本身已內縮約 10pt，再加 2pt 讓圖示落在與標題列相同的 12pt 起點。
+        // source list 的列本身從 16pt 開始（實測），圖示貼齊列的起點，與標題、Quick Access 對齊。
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.hairline),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
             row.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])

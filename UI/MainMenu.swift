@@ -42,6 +42,13 @@ enum MainMenu {
         menu.addItem(item("重新命名…", #selector(MainWindowController.renameWorkspace(_:)), "r", [.command, .shift]))
         menu.addItem(item("Workspace 設定…", #selector(MainWindowController.editWorkspaceSettings(_:)), "i"))
         menu.addItem(.separator())
+        menu.addItem(item("從 Project 開啟…", #selector(MainWindowController.openFromProject(_:)), "o",
+                          [.command, .shift]))
+        menu.addItem(item("從 Worktree 開啟…", #selector(MainWindowController.openFromWorktree(_:)), "o",
+                          [.command, .option]))
+        menu.addItem(item("移到 Workspace 清單", #selector(MainWindowController.focusWorkspaceList(_:)), "l",
+                          [.command, .shift]))
+        menu.addItem(.separator())
         menu.addItem(item("上一個 Workspace", #selector(MainWindowController.selectPreviousWorkspace(_:)), "[",
                           [.command, .control]))
         menu.addItem(item("下一個 Workspace", #selector(MainWindowController.selectNextWorkspace(_:)), "]",

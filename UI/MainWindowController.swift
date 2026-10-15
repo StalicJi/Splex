@@ -142,6 +142,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    /// ⇧⌘L：把焦點移到 Workspace 清單（不用 ⌘0，那是 Ghostty 的重設字型大小）。
+    /// 在 Focus Mode 中先離開 Focus Mode，否則之後還原時 Sidebar 又會被收起；
+    /// Sidebar 收起時直接展開（不加動畫，才能立即取得焦點）。
+    @objc func focusWorkspaceList(_ sender: Any?) {
+        if isFocusModeOn {
+            toggleFocusMode(nil)
+        }
+        if sidebarItem.isCollapsed {
+            sidebarItem.isCollapsed = false
+        }
+        sidebar.focusWorkspaceList()
+    }
+
+    @objc func openFromProject(_ sender: Any?) {
+        sidebar.presentProjectsMenu()
+    }
+
+    @objc func openFromWorktree(_ sender: Any?) {
+        sidebar.presentWorktreesMenu()
+    }
+
     @objc func toggleFocusMode(_ sender: Any?) {
         if let previous = stateBeforeFocusMode {
             stateBeforeFocusMode = nil
@@ -351,7 +372,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let tab = workspace?.selectedTab
         switch menuItem.action {
         case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)),
-             #selector(editWorkspaceSettings(_:)):
+             #selector(editWorkspaceSettings(_:)), #selector(openFromWorktree(_:)):
             return workspace != nil
         case #selector(closeWorkspace(_:)):
             return workspace.map { manager.runningSessionCount(in: $0.id) > 0 } ?? false

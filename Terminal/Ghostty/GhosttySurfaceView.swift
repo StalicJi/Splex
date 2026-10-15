@@ -1,4 +1,4 @@
-// 嵌入 libghostty surface 的 AppKit View：負責把鍵盤、IME、滑鼠、尺寸、焦點與複製貼上事件
+// 嵌入 libghostty surface 的 AppKit View：負責把鍵盤、IME、滑鼠、尺寸、焦點、複製貼上與拖放事件
 // 轉交給 libghostty。繪製由 libghostty 的 Metal renderer 直接在這個 View 的 layer 上完成。
 //
 // 鍵盤與 IME 的處理流程改寫自 Ghostty macOS App（MIT License, Copyright (c) 2024 Mitchell Hashimoto,
@@ -25,6 +25,16 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { false }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes(TerminalDropContent.acceptedTypes)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GhosttySurfaceView 不支援從 Interface Builder 建立")
+    }
 
     func attach(_ surface: ghostty_surface_t) {
         self.surface = surface
@@ -371,6 +381,26 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         } else if clearIfNeeded {
             ghostty_surface_preedit(surface, nil, 0)
         }
+    }
+
+    // MARK: - 拖放
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        surface != nil && TerminalDropContent.text(from: sender.draggingPasteboard) != nil ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        insertDroppedContent(from: sender.draggingPasteboard)
+    }
+
+    /// 把拖放內容（檔案路徑、網址或文字）輸入到終端機，並讓這個終端機取得焦點，方便接著按 Return。
+    /// 以貼上的方式送出（遵循 bracketed paste），不會自動執行。
+    @discardableResult
+    func insertDroppedContent(from pasteboard: NSPasteboard) -> Bool {
+        guard let surface, let text = TerminalDropContent.text(from: pasteboard) else { return false }
+        text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
+        window?.makeFirstResponder(self)
+        return true
     }
 
     // MARK: - 編輯選單

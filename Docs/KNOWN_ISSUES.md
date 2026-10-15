@@ -20,7 +20,7 @@
 ## 功能限制（第一階段刻意不做）
 
 - 只有單一主視窗；關閉主視窗會結束 App（Workspace 會保存，下次開啟可還原）。
-- 剪貼簿只支援純文字（`text/plain`），不支援圖片等其他格式；從 Finder 拷貝的檔案無法貼上成路徑。
+- 剪貼簿只支援純文字（`text/plain`），不支援圖片等其他格式；從 Finder 拷貝的檔案用 ⌘V 無法貼上成路徑（改用拖放）。在 Claude Code 中貼上剪貼簿圖片請用 Ctrl+V，由 Claude Code 自行讀取系統剪貼簿。
 - 終端機區域沒有右鍵選單；沒有搜尋、Terminal Inspector、設定介面（設定沿用 `~/.config/ghostty/config`）。
 - 沒有 App 圖示與 About 視窗的客製內容。
 - Ghostty 設定檔中的 `new_tab`、`new_split`、`goto_split`、`resize_split`、`equalize_splits`、`toggle_split_zoom`、`close_tab` 會轉給 Workspace 處理；`new_window`、`goto_tab` 尚未支援。
@@ -64,7 +64,9 @@
 - 觸控板慣性捲動、`vim` / `less` 等全螢幕程式的捲動與滑鼠模式
 - 貼上含換行的文字時的確認對話框
 - 視窗在不同 DPI 的外接螢幕間移動
-- 新版主畫面：三欄左側 12pt 起點是否對齊（source list 列內縮以約 10pt 推算）、Sidebar 選取列的反白配色、Tab 關閉按鈕滑鼠移入顯示、Inspector 側欄材質、Focus Mode 的動畫與焦點（狀態切換已有 UI 整合測試）
+- 狀態列固定 24pt 高，避免出現重新啟動按鈕時終端機被迫重新調整大小（已有測試）。
+- 從 Finder 實際拖放圖片到 Claude Code（拖放到終端機的路徑轉換已有整合測試）
+- 新版主畫面：Sidebar 選取列的反白配色、Tab 關閉按鈕滑鼠移入顯示、Inspector 側欄材質、Focus Mode 的動畫與焦點（狀態切換已有 UI 整合測試）
 - 版面視覺檢查：`impeccable detect` 不支援原生 Swift，無法自動檢查間距與字級，只能人工或以 View Debugger 確認
 - Workspace 設定 sheet：實際的版面外觀、Tab 鍵在欄位間移動、「選擇…」目錄面板、勾選／取消關聯 Project（儲存與格式錯誤流程已有 UI 整合測試）
 - 版面操作：⌘⌥ / ⌘⌃ + 方向鍵、⌘⌃=、⌘⇧↩ 的實際按鍵操作與非作用中窗格變暗的視覺效果（規則已有單元測試，變暗與放大的 View 狀態已有整合測試）

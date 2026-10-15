@@ -96,6 +96,86 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(visibleTexts(in: window).contains("/work/app"))
     }
 
+    func testStatusBarHeightStaysFixedWhenRestartButtonAppears() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        manager.newTab(in: id)
+        let (_, window) = try makeController(manager)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let before = try XCTUnwrap(engine.createdSessions.last).view.frame.height
+        XCTAssertGreaterThan(before, 0)
+
+        // 第一個 Tab 的終端機結束後，狀態列出現「重新啟動」按鈕；作用中的終端機高度不應改變。
+        manager.terminateSessions(in: id)
+        let pane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        manager.restartSession(in: pane, workspaceID: id)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(descendants(of: NSButton.self, in: window.contentView).contains {
+            $0.title == "重新啟動已結束的終端機" && !$0.isHiddenOrHasHiddenAncestor
+        })
+
+        let after = try XCTUnwrap(engine.createdSessions.last).view.frame.height
+        XCTAssertEqual(after, before, "狀態列高度改變會讓所有終端機重新調整大小")
+    }
+
+    // MARK: - Sidebar 版面
+
+    /// Quick Access 要撐滿 Sidebar 寬度；標題、Workspace 列圖示與 Quick Access 圖示對齊同一條左側線。
+    func testSidebarSectionsSpanFullWidthAndShareLeadingEdge() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let sidebar = split.splitViewItems[0].viewController.view
+        sidebar.layoutSubtreeIfNeeded()
+
+        let labels = descendants(of: NSTextField.self, in: sidebar)
+        let quickAccessHeader = try XCTUnwrap(labels.first { $0.stringValue == "QUICK ACCESS" })
+        let quickAccess = try XCTUnwrap(quickAccessHeader.superview)
+        XCTAssertEqual(quickAccess.frame.width, sidebar.bounds.width, "Quick Access 撐滿 Sidebar")
+        XCTAssertEqual(quickAccess.frame.minX, 0)
+
+        /// 文字實際的起點（扣掉 NSTextField 的內距）或圖示的起點，換算到 Sidebar 座標。
+        func leadingEdge(of view: NSView) -> CGFloat {
+            let rect = view.alignmentRect(forFrame: view.frame)
+            return view.superview?.convert(rect, to: sidebar).minX ?? .nan
+        }
+        let workspacesHeader = try XCTUnwrap(labels.first { $0.stringValue == "WORKSPACES" })
+        let table = try XCTUnwrap(descendants(of: NSTableView.self, in: sidebar).first)
+        let rowIcon = try XCTUnwrap(descendants(of: NSImageView.self, in: table).first)
+        let projectsButton = try XCTUnwrap(descendants(of: NSButton.self, in: sidebar).first { $0.title == "Projects" })
+        let edges = [workspacesHeader, quickAccessHeader, rowIcon, projectsButton].map(leadingEdge)
+        for edge in edges {
+            XCTAssertEqual(edge, edges[0], accuracy: 2, "左側起點：\(edges)")
+        }
+    }
+
+    // MARK: - 鍵盤入口
+
+    func testFocusWorkspaceListExpandsSidebarAndMovesKeyboardFocus() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        controller.toggleFocusMode(nil)
+        waitForLayout()
+        XCTAssertFalse(controller.isSidebarVisible)
+
+        controller.focusWorkspaceList(nil)
+
+        XCTAssertFalse(controller.isFocusModeOn, "在 Focus Mode 中先離開，之後才不會又被收起")
+        XCTAssertTrue(controller.isSidebarVisible, "Sidebar 收起時先展開")
+        XCTAssertTrue(window.firstResponder is NSTableView, "鍵盤焦點在 Workspace 清單")
+    }
+
+    func testWorkspaceMenuHasKeyboardEntriesForQuickAccess() throws {
+        let workspaceMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "Workspace" }?.submenu)
+        let entries = workspaceMenu.items.map { ($0.title, $0.keyEquivalent, $0.keyEquivalentModifierMask) }
+        XCTAssertTrue(entries.contains { $0.0 == "從 Project 開啟…" && $0.1 == "o" && $0.2 == [.command, .shift] })
+        XCTAssertTrue(entries.contains { $0.0 == "從 Worktree 開啟…" && $0.1 == "o" && $0.2 == [.command, .option] })
+        XCTAssertTrue(entries.contains { $0.0 == "移到 Workspace 清單" && $0.1 == "l" && $0.2 == [.command, .shift] })
+    }
+
     // MARK: - 無障礙
 
     func testTabStripAnnouncesAttentionAndWhichTabCloses() throws {

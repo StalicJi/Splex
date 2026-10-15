@@ -73,6 +73,7 @@ final class TabStripView: NSView {
         selectButton.setButtonType(.pushOnPushOff)
         selectButton.state = isSelected ? .on : .off
         selectButton.lineBreakMode = .byTruncatingMiddle
+        selectButton.toolTip = item.title
         selectButton.identifier = NSUserInterfaceItemIdentifier(item.id.description)
         selectButton.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
 

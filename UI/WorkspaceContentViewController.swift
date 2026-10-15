@@ -169,9 +169,10 @@ final class WorkspaceContentViewController: NSViewController {
         // 視窗變窄時依序讓出空間：目錄 → 終端機標題 → branch。
         pathLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         statusTerminalLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        restartAllButton.bezelStyle = .accessoryBarAction
-        restartAllButton.controlSize = .small
+        // 無邊框文字按鈕，高度與文字相同；有邊框的按鈕會把狀態列撐高。
+        restartAllButton.isBordered = false
         restartAllButton.font = Typography.caption
+        restartAllButton.contentTintColor = .controlAccentColor
 
         let leading = NSStackView(views: [statusDot, statusTerminalLabel])
         leading.spacing = Spacing.tight
@@ -179,9 +180,13 @@ final class WorkspaceContentViewController: NSViewController {
         trailing.spacing = Spacing.small
         let bar = NSStackView(views: [leading, NSView(), trailing])
         bar.spacing = Spacing.small
-        bar.edgeInsets = NSEdgeInsets(top: Spacing.tight, left: Spacing.gutter, bottom: Spacing.tight, right: Spacing.gutter)
+        bar.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
+        // 固定高度：狀態列內容變動（例如出現重新啟動按鈕）時，終端機不會跟著重新調整大小。
+        bar.heightAnchor.constraint(equalToConstant: Self.statusBarHeight).isActive = true
         return bar
     }
+
+    private static let statusBarHeight: CGFloat = 24
 
     private static func separator() -> NSBox {
         let box = NSBox()

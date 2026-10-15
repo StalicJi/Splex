@@ -143,7 +143,8 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 | `Terminal/Ghostty/GhosttyTerminalEngine.swift` | 第一次建立 Session 時才初始化 libghostty（延遲初始化） |
 | `Terminal/Ghostty/GhosttyRuntime.swift` | 每個行程一個：`ghostty_init`、讀取使用者 Ghostty 設定、`ghostty_app_t`、所有 C 回呼的轉送、App 焦點同步 |
 | `Terminal/Ghostty/GhosttyTerminalSession.swift` | 一個 surface（Shell + PTY）的生命週期；處理標題、游標、開啟 URL、剪貼簿讀寫與確認、關閉要求 |
-| `Terminal/Ghostty/GhosttySurfaceView.swift` | AppKit 整合：鍵盤（含 IME / `NSTextInputClient`）、滑鼠、捲動、尺寸與縮放、焦點、編輯選單 |
+| `Terminal/Ghostty/GhosttySurfaceView.swift` | AppKit 整合：鍵盤（含 IME / `NSTextInputClient`）、滑鼠、捲動、尺寸與縮放、焦點、編輯選單、拖放 |
+| `Terminal/TerminalDropContent.swift` | 拖放內容轉成輸入文字：檔案 → 跳脫後的路徑，網址與文字原樣輸入（與 Ghostty macOS App 相同） |
 | `Terminal/Ghostty/GhosttyInput.swift` | NSEvent → libghostty 輸入結構的純函式轉換（可單元測試） |
 | `Terminal/Ghostty/GhosttyClipboard.swift` | NSPasteboard 與 libghostty 剪貼簿 C 結構的轉換；目前只支援 `text/plain` |
 | `Terminal/PaneNavigation.swift` | 引擎中立的版面型別（`SplitPlacement`、`PaneFocusTarget`） |
