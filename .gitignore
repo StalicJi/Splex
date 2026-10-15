@@ -14,3 +14,6 @@ xcuserdata/
 Vendor/GhosttyKit.xcframework/
 Vendor/GhosttyResources/
 Vendor/.ghosttykit-build-key
+
+# Claude Code 個人設定（不進版控）
+.claude/settings.local.json

@@ -78,6 +78,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadCom
 ./Scripts/dev.sh build Release     # 建置 Release
 ./Scripts/dev.sh test              # 執行單元測試與 Ghostty 整合測試
 ./Scripts/dev.sh run               # 建置並啟動 Debug 版 App
+./Scripts/dev.sh install           # 建置 Release 並安裝到 ~/Applications/DevMux.app（日常使用的穩定版，可與 Debug 版同時執行）
 ./Scripts/dev.sh clean             # 刪除 build/
 FORCE=1 ./Scripts/build-ghosttykit.sh   # 強制重新建置 GhosttyKit
 ```
