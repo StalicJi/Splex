@@ -10,10 +10,19 @@ final class SessionPlaceholderView: NSView {
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var restartButton = NSButton(title: "重新啟動", target: self, action: #selector(restart))
 
+    /// 與終端機主題一致的背景色；nil 表示沿用系統顏色。
+    /// 文字與按鈕的深淺依背景亮度決定，主題與系統外觀不同時（例如深色主題配淺色系統）才看得清楚。
+    var paneBackground: NSColor? {
+        didSet {
+            appearance = paneBackground.flatMap { NSAppearance(named: $0.isDark ? .darkAqua : .aqua) }
+            applyBackground()
+        }
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        applyBackground()
 
         titleLabel.font = .systemFont(ofSize: NSFont.systemFontSize + 1, weight: .semibold)
         detailLabel.textColor = .secondaryLabelColor
@@ -63,5 +72,25 @@ final class SessionPlaceholderView: NSView {
 
     @objc private func restart() {
         onRestart?()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyBackground()
+    }
+
+    private func applyBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = (paneBackground ?? .textBackgroundColor).cgColor
+        }
+    }
+}
+
+private extension NSColor {
+    /// 以相對亮度判斷是否為深色背景。
+    var isDark: Bool {
+        guard let rgb = usingColorSpace(.sRGB) else { return false }
+        let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+        return luminance < 0.5
     }
 }

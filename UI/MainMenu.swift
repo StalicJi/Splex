@@ -129,8 +129,7 @@ enum MainMenu {
     @MainActor
     private static func makeViewMenu() -> NSMenu {
         let menu = NSMenu(title: "顯示方式")
-        menu.addItem(item("顯示或隱藏 Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s",
-                          [.command, .control]))
+        menu.addItem(item("顯示或隱藏 Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "b"))
         menu.addItem(item("顯示或隱藏 Inspector", #selector(MainWindowController.toggleInspectorPanel(_:)), "i",
                           [.command, .control]))
         menu.addItem(.separator())

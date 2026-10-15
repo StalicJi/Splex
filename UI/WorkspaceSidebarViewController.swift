@@ -81,7 +81,18 @@ final class WorkspaceSidebarViewController: NSViewController {
         }
         // 多出的高度交給 Workspace 清單，Quick Access 維持內容高度。
         scrollView.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
-        view = root
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        // Sidebar 是全高的，會延伸到工具列與紅綠燈底下，上緣貼齊 safe area 避開它們。
+        let container = NSView()
+        container.addSubview(root)
+        NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
+            root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        view = container
         view.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
     }
 

@@ -55,7 +55,8 @@ final class InspectorViewController: NSViewController {
         stack.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: background.topAnchor),
+            // 視窗內容延伸到工具列底下，上緣貼齊 safe area 才不會被工具列蓋住。
+            stack.topAnchor.constraint(equalTo: background.safeAreaLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: background.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: background.trailingAnchor),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: background.bottomAnchor),

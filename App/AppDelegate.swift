@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             createDefaultWorkspace(in: manager)
         }
 
-        let controller = MainWindowController(manager: manager)
+        let controller = MainWindowController(manager: manager, terminalBackground: terminalEngine.terminalBackground)
         controller.showWindow(nil)
         windowController = controller
         NSApp.activate(ignoringOtherApps: true)

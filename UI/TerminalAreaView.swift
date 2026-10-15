@@ -22,17 +22,37 @@ final class TerminalAreaView: NSView {
 
     private var hostedSessions: [SessionID: TerminalSession] = [:]
     private var placeholders: [PaneID: SessionPlaceholderView] = [:]
-    private var dividerViews: [SplitDividerView] = []
+    private var dividerViews: [SplitTree.Path: SplitDividerView] = [:]
     private var unfocusedOverlays: [PaneID: UnfocusedPaneOverlayView] = [:]
     private let activePaneBorder = PaneBorderView()
     private var displayed: (layout: SplitTree, panes: [PaneID: PaneContent], activePane: PaneID)?
+
+    /// 窗格周圍與已結束窗格的背景色，通常是終端機主題的背景色；nil 表示沿用系統顏色。
+    var paneBackground: NSColor? {
+        didSet {
+            applyBackground()
+            placeholders.values.forEach { $0.paneBackground = paneBackground }
+        }
+    }
 
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        applyBackground()
+    }
+
+    /// layer 的 CGColor 不會跟著淺色／深色模式更新，系統顏色要在外觀改變時重新套用。
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyBackground()
+    }
+
+    private func applyBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = (paneBackground ?? .windowBackgroundColor).cgColor
+        }
     }
 
     @available(*, unavailable)
@@ -80,9 +100,9 @@ final class TerminalAreaView: NSView {
 
     /// 擺放目前 Tab 的 Pane 與分隔線，回傳畫面上可見的 Session。
     private func layoutDisplayedPanes() -> Set<SessionID> {
-        dividerViews.forEach { $0.removeFromSuperview() }
-        dividerViews.removeAll()
         guard let displayed else {
+            dividerViews.values.forEach { $0.removeFromSuperview() }
+            dividerViews.removeAll()
             placeholders.values.forEach { $0.removeFromSuperview() }
             placeholders.removeAll()
             updateUnfocusedOverlays(frames: [:], panes: [:], activePane: nil)
@@ -114,12 +134,7 @@ final class TerminalAreaView: NSView {
             placeholders.removeValue(forKey: pane)
         }
 
-        for divider in layout.dividers {
-            let view = SplitDividerView(divider: divider)
-            view.onDrag = { [weak self] path, ratio in self?.onDividerDrag?(path, ratio) }
-            addSubview(view)
-            dividerViews.append(view)
-        }
+        updateDividerViews(layout.dividers)
         updateUnfocusedOverlays(frames: layout.paneFrames, panes: displayed.panes, activePane: displayed.activePane)
         updateActivePaneBorder(frame: layout.paneFrames[displayed.activePane], paneCount: layout.paneFrames.count)
         return visibleSessions
@@ -128,7 +143,8 @@ final class TerminalAreaView: NSView {
     private func host(_ session: TerminalSession, as sessionID: SessionID) {
         guard hostedSessions[sessionID] == nil else { return }
         hostedSessions[sessionID] = session
-        addSubview(session.view)
+        // 放在最底層，理由同 makePlaceholder。
+        addSubview(session.view, positioned: .below, relativeTo: nil)
     }
 
     private func removeEndedSessions(isLive: (SessionID) -> Bool) {
@@ -138,10 +154,32 @@ final class TerminalAreaView: NSView {
         }
     }
 
+    /// 依 path 重複使用分隔線 View，只更新位置。
+    /// 拖曳中每次調整比例都會重新排版，若重建 View，正在接收滑鼠事件的分隔線會被移除，拖曳就會中斷。
+    private func updateDividerViews(_ dividers: [SplitLayout.Divider]) {
+        let currentPaths = Set(dividers.map(\.path))
+        for (path, view) in dividerViews where !currentPaths.contains(path) {
+            view.removeFromSuperview()
+            dividerViews.removeValue(forKey: path)
+        }
+        for divider in dividers {
+            if let view = dividerViews[divider.path] {
+                view.divider = divider
+            } else {
+                let view = SplitDividerView(divider: divider)
+                view.onDrag = { [weak self] path, ratio in self?.onDividerDrag?(path, ratio) }
+                addSubview(view)
+                dividerViews[divider.path] = view
+            }
+        }
+    }
+
     private func makePlaceholder(for pane: PaneID) -> SessionPlaceholderView {
         let placeholder = SessionPlaceholderView()
+        placeholder.paneBackground = paneBackground
         placeholder.onRestart = { [weak self] in self?.onRestartPane?(pane) }
-        addSubview(placeholder)
+        // 放在最底層：分隔線不再每次重建，之後才加入的 Pane 不能蓋住既有的分隔線。
+        addSubview(placeholder, positioned: .below, relativeTo: nil)
         placeholders[pane] = placeholder
         return placeholder
     }
@@ -215,17 +253,27 @@ private final class UnfocusedPaneOverlayView: NSView {
 @MainActor
 final class SplitDividerView: NSView {
     var onDrag: ((SplitTree.Path, Double) -> Void)?
-    private let divider: SplitLayout.Divider
+    var divider: SplitLayout.Divider {
+        didSet {
+            guard divider != oldValue else { return }
+            frame = Self.grabFrame(for: divider)
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
 
     /// 實際可拖曳的範圍比 1pt 的線寬，方便滑鼠抓取。
     private static let grabOutset: CGFloat = 3
 
     init(divider: SplitLayout.Divider) {
         self.divider = divider
-        let grabFrame = divider.axis == .horizontal
-            ? divider.frame.insetBy(dx: -Self.grabOutset, dy: 0)
-            : divider.frame.insetBy(dx: 0, dy: -Self.grabOutset)
-        super.init(frame: grabFrame)
+        super.init(frame: Self.grabFrame(for: divider))
+    }
+
+    private static func grabFrame(for divider: SplitLayout.Divider) -> CGRect {
+        divider.axis == .horizontal
+            ? divider.frame.insetBy(dx: -grabOutset, dy: 0)
+            : divider.frame.insetBy(dx: 0, dy: -grabOutset)
     }
 
     @available(*, unavailable)

@@ -164,7 +164,7 @@ struct SessionMetadata: Codable {
 | 平均分配窗格大小 | ⌘⌃= | 與 Ghostty `equalize_splits` 相同 |
 | 放大窗格 / 還原 | ⌘⇧↩ | 與 Ghostty `toggle_split_zoom` 相同 |
 | 關閉窗格 | ⌘W | 與 Ghostty `close_surface` 相同 |
-| 顯示或隱藏 Sidebar | ⌃⌘S | 符合 macOS 慣例 |
+| 顯示或隱藏 Sidebar | ⌘B | 與 VS Code、Xcode 等編輯器相同 |
 | 顯示或隱藏 Inspector | ⌃⌘I | 與 Sidebar 一致；Ghostty 的 Terminal Inspector 尚未支援 |
 | Focus Mode | ⌥⌘F | Ghostty 預設未使用；避開系統全螢幕 ⌃⌘F |
 | 從 Project / Worktree 開啟 | ⇧⌘O / ⌥⌘O | Ghostty 預設未使用 |

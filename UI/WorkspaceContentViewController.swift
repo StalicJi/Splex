@@ -33,9 +33,10 @@ final class WorkspaceContentViewController: NSViewController {
 
     private var branchCache: (directory: String, lookup: BranchLookup)?
 
-    init(manager: WorkspaceManager) {
+    init(manager: WorkspaceManager, terminalBackground: NSColor? = nil) {
         self.manager = manager
         super.init(nibName: nil, bundle: nil)
+        terminalArea.paneBackground = terminalBackground
     }
 
     @available(*, unavailable)
@@ -69,12 +70,22 @@ final class WorkspaceContentViewController: NSViewController {
         root.alignment = .width
         root.setHuggingPriority(.defaultLow, for: .vertical)
         terminalArea.setContentHuggingPriority(.defaultLow, for: .vertical)
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        // 視窗內容會延伸到半透明工具列底下，NSStackView 不會自己避開，
+        // 所以上緣貼齊 safe area，Tab 列才不會被工具列蓋住。
+        let container = NSView()
+        container.addSubview(root)
         NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
+            root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             emptyState.centerXAnchor.constraint(equalTo: terminalArea.centerXAnchor),
             emptyState.centerYAnchor.constraint(equalTo: terminalArea.centerYAnchor),
             emptyState.widthAnchor.constraint(lessThanOrEqualTo: terminalArea.widthAnchor, constant: -Spacing.section * 2),
         ])
-        view = root
+        view = container
 
         tabStrip.onSelect = { [weak self] tabID in
             guard let self, let workspaceID = self.manager.selectedWorkspace?.id else { return }

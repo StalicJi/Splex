@@ -23,10 +23,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
     private var lastAttentionCount = 0
 
-    init(manager: WorkspaceManager) {
+    /// `terminalBackground`：終端機主題的背景色，窗格區域跟著它；nil 表示沿用系統顏色。
+    init(manager: WorkspaceManager, terminalBackground: NSColor? = nil) {
         self.manager = manager
         sidebar = WorkspaceSidebarViewController(manager: manager)
-        content = WorkspaceContentViewController(manager: manager)
+        content = WorkspaceContentViewController(manager: manager, terminalBackground: terminalBackground)
         inspector = InspectorViewController(manager: manager)
 
         let splitViewController = NSSplitViewController()
@@ -46,7 +47,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 720),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            // NSSplitViewController 會在內容頂端放工具列的模糊底層，預期內容延伸到工具列底下；
+            // 少了 fullSizeContentView，那層模糊會落在內容區最上方並蓋住 Tab 列。
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
         window.title = "DevMux"

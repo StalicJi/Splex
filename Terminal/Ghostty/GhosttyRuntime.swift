@@ -42,6 +42,8 @@ final class GhosttyRuntime {
     private var config: ghostty_config_t?
     /// 非作用中窗格要覆蓋的顏色，來自設定檔的 `unfocused-split-opacity` 與 `unfocused-split-fill`。
     private(set) var unfocusedPaneOverlay: NSColor?
+    /// 設定檔的 `background`，窗格周圍與已結束窗格的背景跟著終端機主題。
+    private(set) var terminalBackground: NSColor?
     private var notificationObservers: [NSObjectProtocol] = []
 
     init() throws {
@@ -51,9 +53,11 @@ final class GhosttyRuntime {
         // 讀取使用者的 Ghostty 設定檔（~/.config/ghostty/config 等），字型、配色等設定與 Ghostty 共用。
         ghostty_config_load_default_files(config)
         ghostty_config_load_recursive_files(config)
+        Self.loadAppearanceOverride(into: config)
         ghostty_config_finalize(config)
         Self.logDiagnostics(of: config)
         unfocusedPaneOverlay = Self.unfocusedPaneOverlay(from: config)
+        terminalBackground = Self.color(forKey: "background", in: config).map { $0.withAlphaComponent(1) }
 
         var runtimeConfig = Self.makeRuntimeConfig(userdata: nil)
         guard let app = ghostty_app_new(&runtimeConfig, config) else {
@@ -106,6 +110,47 @@ final class GhosttyRuntime {
         isGlobalStateInitialized = true
     }
 
+    /// 讓終端機背景與 App 外觀一致：在使用者設定檔之後載入覆寫設定，後載入的值優先。
+    ///
+    /// 背景用視窗背景色（Tab 列與狀態列底下的顏色）；淺色外觀時 Ghostty 預設的白字會看不見，所以一併改用深色字。
+    /// 顏色在啟動時依當下的淺色／深色外觀決定，執行中切換系統外觀要重新啟動 DevMux 才會套用到終端機。
+    private static func loadAppearanceOverride(into config: ghostty_config_t) {
+        let appearance = NSApp.effectiveAppearance
+        var lines: [String] = []
+        appearance.performAsCurrentDrawingAppearance {
+            let background = NSColor.windowBackgroundColor
+            lines.append("background = \(hexString(of: background))")
+            if appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua {
+                lines.append("foreground = \(hexString(of: .labelColor, over: background))")
+            }
+        }
+
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("DevMux-appearance.ghostty")
+        do {
+            try (lines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+            ghostty_config_load_file(config, fileURL.path)
+        } catch {
+            logger.error("無法寫入終端機外觀設定，沿用 Ghostty 設定檔的配色：\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// 轉成 Ghostty 設定檔用的 #RRGGBB。半透明的顏色先疊在 `backdrop` 上，因為 Ghostty 的顏色不含透明度。
+    private static func hexString(of color: NSColor, over backdrop: NSColor? = nil) -> String {
+        let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        let sRGB = color.usingColorSpace(.sRGB) ?? black
+        let base = backdrop?.usingColorSpace(.sRGB) ?? black
+        let alpha = sRGB.alphaComponent
+        func channel(_ value: CGFloat, _ baseValue: CGFloat) -> Int {
+            let blended = backdrop == nil ? value : value * alpha + baseValue * (1 - alpha)
+            return Int((min(max(blended, 0), 1) * 255).rounded())
+        }
+        return String(
+            format: "#%02X%02X%02X",
+            channel(sRGB.redComponent, base.redComponent),
+            channel(sRGB.greenComponent, base.greenComponent),
+            channel(sRGB.blueComponent, base.blueComponent))
+    }
+
     private static func logDiagnostics(of config: ghostty_config_t) {
         let count = ghostty_config_diagnostics_count(config)
         for index in 0..<count {
@@ -126,11 +171,15 @@ final class GhosttyRuntime {
         let clampedOpacity = min(max(opacity, 0.15), 1)
         guard clampedOpacity < 1 else { return nil }
 
+        let fill = color(forKey: "unfocused-split-fill", in: config) ?? color(forKey: "background", in: config)
+        return fill?.withAlphaComponent(CGFloat(1 - clampedOpacity))
+    }
+
+    private static func color(forKey key: String, in config: ghostty_config_t) -> NSColor? {
         var color = ghostty_config_color_s()
-        guard read("unfocused-split-fill", into: &color) || read("background", into: &color) else { return nil }
+        guard ghostty_config_get(config, &color, key, UInt(key.utf8.count)) else { return nil }
         return NSColor(
-            srgbRed: CGFloat(color.r) / 255, green: CGFloat(color.g) / 255, blue: CGFloat(color.b) / 255,
-            alpha: CGFloat(1 - clampedOpacity))
+            srgbRed: CGFloat(color.r) / 255, green: CGFloat(color.g) / 255, blue: CGFloat(color.b) / 255, alpha: 1)
     }
 
     private func observeApplicationActivation() {

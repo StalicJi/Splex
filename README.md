@@ -48,7 +48,7 @@ DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終�
 | 平均分配窗格大小 | ⌘⌃= |
 | 放大窗格 / 還原 | ⌘⇧↩ |
 | 關閉窗格 | ⌘W |
-| 顯示或隱藏 Sidebar / Inspector | ⌃⌘S / ⌃⌘I |
+| 顯示或隱藏 Sidebar / Inspector | ⌘B / ⌃⌘I |
 | Focus Mode（只顯示終端機） | ⌥⌘F |
 | 從 Project / Worktree 開啟 Workspace | ⇧⌘O / ⌥⌘O |
 | 把鍵盤焦點移到 Workspace 清單 | ⇧⌘L（方向鍵切換，Return 回到終端機） |
