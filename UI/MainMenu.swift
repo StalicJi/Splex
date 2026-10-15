@@ -83,8 +83,38 @@ enum MainMenu {
         menu.addItem(item("向下分割", #selector(MainWindowController.splitDown(_:)), "d", [.command, .shift]))
         menu.addItem(item("上一個窗格", #selector(MainWindowController.focusPreviousPane(_:)), "["))
         menu.addItem(item("下一個窗格", #selector(MainWindowController.focusNextPane(_:)), "]"))
+        menu.addItem(submenuItem(makeDirectionMenu(
+            title: "選擇窗格", itemTitle: "選擇%@方窗格",
+            action: #selector(MainWindowController.focusPaneInDirection(_:)), modifiers: [.command, .option])))
+        menu.addItem(submenuItem(makeDirectionMenu(
+            title: "調整窗格大小", itemTitle: "分隔線往%@移",
+            action: #selector(MainWindowController.resizePane(_:)), modifiers: [.command, .control])))
+        menu.addItem(item("平均分配窗格大小", #selector(MainWindowController.equalizePanes(_:)), "=",
+                          [.command, .control]))
+        menu.addItem(item("放大窗格", #selector(MainWindowController.togglePaneZoom(_:)), "\r", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("關閉窗格", #selector(MainWindowController.closePane(_:)), "w"))
+        return menu
+    }
+
+    /// 上下左右四個項目，tag 為 `PaneDirection.allCases` 的索引；快捷鍵為方向鍵，與 Ghostty 預設相同。
+    @MainActor
+    private static func makeDirectionMenu(
+        title: String, itemTitle: String, action: Selector, modifiers: NSEvent.ModifierFlags
+    ) -> NSMenu {
+        let menu = NSMenu(title: title)
+        for (index, direction) in PaneDirection.allCases.enumerated() {
+            let (name, key): (String, Int) = switch direction {
+            case .up: ("上", NSUpArrowFunctionKey)
+            case .down: ("下", NSDownArrowFunctionKey)
+            case .left: ("左", NSLeftArrowFunctionKey)
+            case .right: ("右", NSRightArrowFunctionKey)
+            }
+            let keyEquivalent = String(Character(UnicodeScalar(key)!))
+            let menuItem = item(String(format: itemTitle, name), action, keyEquivalent, modifiers)
+            menuItem.tag = index
+            menu.addItem(menuItem)
+        }
         return menu
     }
 

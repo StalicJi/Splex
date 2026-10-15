@@ -61,6 +61,23 @@ struct TerminalTabModel: Codable, Equatable, Identifiable, Sendable {
     var activePaneID: PaneID
     /// Pane（畫面位置）與 Session（程序）分開：重新啟動 Session 時 Pane 不變、Session ID 會換新。
     var paneSessions: [PaneID: SessionID]
+    /// 放大顯示的 Pane（Ghostty 的 `toggle_split_zoom`）；nil 表示顯示完整版面。
+    /// 舊版設定檔沒有這個欄位，解碼時視為 nil。
+    var zoomedPaneID: PaneID? = nil
+
+    /// 畫面上實際要顯示的版面：放大時只有被放大的 Pane。
+    var visibleLayout: SplitTree {
+        guard let zoomedPaneID, layout.contains(zoomedPaneID) else { return layout }
+        return SplitTree(pane: zoomedPaneID)
+    }
+
+    /// 切換作用中的 Pane。切到被放大以外的 Pane 時取消放大，否則新的作用中 Pane 會看不到。
+    mutating func activate(_ pane: PaneID) {
+        activePaneID = pane
+        if zoomedPaneID != pane {
+            zoomedPaneID = nil
+        }
+    }
 }
 
 /// 一套獨立的工作環境。以 `id` 識別，名稱與目錄都可以變動。

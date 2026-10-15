@@ -23,6 +23,7 @@ final class TerminalAreaView: NSView {
     private var hostedSessions: [SessionID: TerminalSession] = [:]
     private var placeholders: [PaneID: SessionPlaceholderView] = [:]
     private var dividerViews: [SplitDividerView] = []
+    private var unfocusedOverlays: [PaneID: UnfocusedPaneOverlayView] = [:]
     private let activePaneBorder = PaneBorderView()
     private var displayed: (layout: SplitTree, panes: [PaneID: PaneContent], activePane: PaneID)?
 
@@ -57,6 +58,9 @@ final class TerminalAreaView: NSView {
         layoutSubtreeIfNeeded()
     }
 
+    /// 目前覆蓋變暗顏色的 Pane。
+    var dimmedPanes: Set<PaneID> { Set(unfocusedOverlays.keys) }
+
     /// 目前作用中 Pane 的終端機 View（用來設定鍵盤焦點）。
     var activeTerminalView: NSView? {
         guard let displayed, case .live(_, let session)? = displayed.panes[displayed.activePane] else { return nil }
@@ -81,6 +85,7 @@ final class TerminalAreaView: NSView {
         guard let displayed else {
             placeholders.values.forEach { $0.removeFromSuperview() }
             placeholders.removeAll()
+            updateUnfocusedOverlays(frames: [:], panes: [:], activePane: nil)
             activePaneBorder.removeFromSuperview()
             return []
         }
@@ -115,6 +120,7 @@ final class TerminalAreaView: NSView {
             addSubview(view)
             dividerViews.append(view)
         }
+        updateUnfocusedOverlays(frames: layout.paneFrames, panes: displayed.panes, activePane: displayed.activePane)
         updateActivePaneBorder(frame: layout.paneFrames[displayed.activePane], paneCount: layout.paneFrames.count)
         return visibleSessions
     }
@@ -140,6 +146,28 @@ final class TerminalAreaView: NSView {
         return placeholder
     }
 
+    /// 有多個 Pane 時，在非作用中的終端機上覆蓋半透明顏色（Ghostty 的 `unfocused-split-opacity`）。
+    private func updateUnfocusedOverlays(frames: [PaneID: CGRect], panes: [PaneID: PaneContent], activePane: PaneID?) {
+        var shown = Set<PaneID>()
+        if frames.count > 1 {
+            for (pane, frame) in frames where pane != activePane {
+                guard case .live(_, let session)? = panes[pane], let color = session.unfocusedPaneOverlay else {
+                    continue
+                }
+                let overlay = unfocusedOverlays[pane] ?? UnfocusedPaneOverlayView()
+                unfocusedOverlays[pane] = overlay
+                overlay.layer?.backgroundColor = color.cgColor
+                overlay.frame = frame
+                addSubview(overlay, positioned: .above, relativeTo: session.view)
+                shown.insert(pane)
+            }
+        }
+        for (pane, overlay) in unfocusedOverlays where !shown.contains(pane) {
+            overlay.removeFromSuperview()
+            unfocusedOverlays.removeValue(forKey: pane)
+        }
+    }
+
     /// 有多個 Pane 時，以外框標示作用中的 Pane。
     private func updateActivePaneBorder(frame: CGRect?, paneCount: Int) {
         guard let frame, paneCount > 1 else {
@@ -163,6 +191,21 @@ private final class PaneBorderView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("PaneBorderView 不支援從 Interface Builder 建立")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// 非作用中窗格的變暗覆蓋層；不攔截滑鼠事件，點擊仍會讓下方的終端機取得焦點。
+private final class UnfocusedPaneOverlayView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("UnfocusedPaneOverlayView 不支援從 Interface Builder 建立")
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

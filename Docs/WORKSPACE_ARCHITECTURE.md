@@ -148,10 +148,21 @@ struct SessionMetadata: Codable {
 | 上一個 / 下一個 Tab | ⌘⇧[ / ⌘⇧] | 與 Ghostty 相同 |
 | 向右 / 向下分割 | ⌘D / ⌘⇧D | 與 Ghostty 相同 |
 | 上一個 / 下一個窗格 | ⌘[ / ⌘] | 與 Ghostty 相同 |
+| 選擇上 / 下 / 左 / 右方窗格 | ⌘⌥ + 方向鍵 | 與 Ghostty `goto_split` 相同 |
+| 移動分隔線 10 點 | ⌘⌃ + 方向鍵 | 與 Ghostty `resize_split` 相同 |
+| 平均分配窗格大小 | ⌘⌃= | 與 Ghostty `equalize_splits` 相同 |
+| 放大窗格 / 還原 | ⌘⇧↩ | 與 Ghostty `toggle_split_zoom` 相同 |
 | 關閉窗格 | ⌘W | 與 Ghostty `close_surface` 相同 |
 | 顯示或隱藏 Sidebar | ⌃⌘S | 符合 macOS 慣例 |
 
-選單的 ⌘ 組合鍵優先於 Ghostty 設定檔；選單沒有綁定的組合鍵（例如 ⌘K 清除畫面）仍由 libghostty 處理。使用者在 Ghostty 設定檔自訂的 `new_tab`、`new_split`、`goto_split`（previous / next）、`close_tab` keybind 會轉送到 `WorkspaceManager` 執行。
+選單的 ⌘ 組合鍵優先於 Ghostty 設定檔；選單沒有綁定的組合鍵（例如 ⌘K 清除畫面）仍由 libghostty 處理。使用者在 Ghostty 設定檔自訂的 `new_tab`、`new_split`、`goto_split`（含上下左右）、`resize_split`、`equalize_splits`、`toggle_split_zoom`、`close_tab` keybind 會轉送到 `WorkspaceManager` 執行。
+
+版面操作的規則：
+
+- 依方向選擇窗格以畫面位置判斷，到邊緣不循環；同距離的候選中選邊緣最對齊的一個。
+- 調整大小移動的是包含作用中窗格、且方向相符的最近一層分隔線，比例限制在 0.1~0.9。
+- 放大狀態存在 `TerminalTabModel.zoomedPaneID`（會保存）；切換到其他窗格、在放大中分割、或關閉被放大的窗格時自動還原。
+- 非作用中窗格依 Ghostty 設定 `unfocused-split-opacity`（預設 0.7）與 `unfocused-split-fill`（預設背景色）覆蓋半透明顏色。
 
 ## 8. 未來整合：Mission Control（目前不實作）
 

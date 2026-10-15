@@ -19,6 +19,10 @@ enum TerminalSessionRequest: Equatable {
     case newTab
     case newSplit(SplitPlacement)
     case focusPane(PaneFocusTarget)
+    /// 往指定方向移動分隔線，amount 單位為點。
+    case resizeSplit(PaneDirection, amount: Double)
+    case equalizeSplits
+    case toggleSplitZoom
     case closeTab
 }
 
@@ -68,6 +72,10 @@ extension TerminalSessionDelegate {
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool { false }
 }
 
+extension TerminalSession {
+    var unfocusedPaneOverlay: NSColor? { nil }
+}
+
 /// 單一終端機 Session：一個 Shell 程序與其顯示用的 AppKit View。
 ///
 /// Session 的生命週期與 View 是否顯示無關：View 被隱藏或移出畫面時，Shell 仍持續執行，
@@ -89,6 +97,9 @@ protocol TerminalSession: AnyObject {
 
     /// 是否在畫面上可見。不可見時引擎可以暫停繪製以節省資源，但程序照常執行。
     var isVisible: Bool { get set }
+
+    /// 有多個窗格時，非作用中窗格上要覆蓋的半透明顏色；nil 表示不變暗。
+    var unfocusedPaneOverlay: NSColor? { get }
 
     /// 結束 Shell 並釋放所有資源。可重複呼叫。
     func close()

@@ -107,7 +107,7 @@ final class WorkspaceContentViewController: NSViewController {
         if let tab {
             hideEmptyState()
             terminalArea.display(
-                layout: tab.layout, panes: paneContents(of: tab, in: workspace), activePane: tab.activePaneID,
+                layout: tab.visibleLayout, panes: paneContents(of: tab, in: workspace), activePane: tab.activePaneID,
                 isLive: { [manager] in manager.liveSession($0) != nil })
         } else {
             showEmptyState(message: "這個 Workspace 沒有開啟的終端機。", buttonTitle: "開啟終端機")
@@ -132,6 +132,9 @@ final class WorkspaceContentViewController: NSViewController {
         reloadTabStrip(for: workspace)
     }
 
+    /// 終端機區域的大小，調整分隔線時用來把點數換算成比例。
+    var terminalAreaBounds: CGRect { terminalArea.bounds }
+
     /// 目前作用中終端機的標題（顯示在視窗副標題）。
     var activeTerminalTitle: String? {
         guard let workspace = manager.selectedWorkspace, let tab = workspace.selectedTab,
@@ -150,6 +153,9 @@ final class WorkspaceContentViewController: NSViewController {
         }
         let running = manager.runningSessionCount(in: workspace.id)
         details.append("\(running) 個終端機執行中")
+        if activeTab?.zoomedPaneID != nil {
+            details.append("已放大窗格（⌘⇧↩ 還原）")
+        }
         if let project = manager.project(workspace.projectID) {
             details.append("Project：\(project.name)")
         }

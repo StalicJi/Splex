@@ -69,6 +69,39 @@ final class WorkspaceIntegrationTests: XCTestCase {
         XCTAssertEqual(manager.runningSessionCount(in: id), 1)
     }
 
+    func testUnfocusedPaneIsDimmedAndZoomShowsOnlyActivePane() throws {
+        let manager = makeManager(autosaver: nil)
+        let controller = MainWindowController(manager: manager)
+        windowControllers.append(controller)
+        let id = try manager.createWorkspace(name: "Z", workingDirectory: NSHomeDirectory(), linkToProject: false)
+        let first = try liveSession(in: id, manager: manager)
+        let firstPane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        manager.split(firstPane, placement: .right, in: id)
+        let second = try liveSession(in: id, manager: manager)
+        let secondPane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        let terminalArea = try XCTUnwrap(first.view.superview as? TerminalAreaView)
+
+        // 變暗取決於使用者的 Ghostty 設定（unfocused-split-opacity = 1 時不變暗）。
+        if let overlay = first.unfocusedPaneOverlay {
+            XCTAssertLessThan(overlay.alphaComponent, 1)
+            XCTAssertEqual(terminalArea.dimmedPanes, [firstPane], "只有非作用中的窗格變暗")
+            manager.setActivePane(firstPane, in: id)
+            XCTAssertEqual(terminalArea.dimmedPanes, [secondPane], "切換焦點後變暗的窗格跟著改變")
+        }
+
+        manager.toggleZoom(in: id)
+        XCTAssertFalse(first.view.isHidden)
+        XCTAssertTrue(second.view.isHidden, "放大時其他窗格不顯示")
+        let secondSessionID = try XCTUnwrap(manager.workspace(id)?.selectedTab?.paneSessions[secondPane])
+        XCTAssertTrue(manager.liveSession(secondSessionID) === second, "放大只是隱藏，終端機仍在執行")
+        XCTAssertEqual(first.view.frame.size, terminalArea.bounds.size, "放大的窗格佔滿終端機區域")
+        XCTAssertTrue(terminalArea.dimmedPanes.isEmpty)
+
+        manager.toggleZoom(in: id)
+        XCTAssertFalse(second.view.isHidden)
+        XCTAssertLessThan(first.view.frame.width, terminalArea.bounds.width)
+    }
+
     // 情境 8~9：存檔、模擬重新開啟 App，版面還原且需使用者同意才重新啟動 Session。
     func testSavedLayoutIsRestoredAndSessionsRestartInLastDirectory() throws {
         let directory = FileManager.default.temporaryDirectory

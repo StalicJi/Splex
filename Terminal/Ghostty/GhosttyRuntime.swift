@@ -40,6 +40,8 @@ final class GhosttyRuntime {
 
     private(set) var app: ghostty_app_t?
     private var config: ghostty_config_t?
+    /// 非作用中窗格要覆蓋的顏色，來自設定檔的 `unfocused-split-opacity` 與 `unfocused-split-fill`。
+    private(set) var unfocusedPaneOverlay: NSColor?
     private var notificationObservers: [NSObjectProtocol] = []
 
     init() throws {
@@ -51,6 +53,7 @@ final class GhosttyRuntime {
         ghostty_config_load_recursive_files(config)
         ghostty_config_finalize(config)
         Self.logDiagnostics(of: config)
+        unfocusedPaneOverlay = Self.unfocusedPaneOverlay(from: config)
 
         var runtimeConfig = Self.makeRuntimeConfig(userdata: nil)
         guard let app = ghostty_app_new(&runtimeConfig, config) else {
@@ -110,6 +113,24 @@ final class GhosttyRuntime {
             guard let message = diagnostic.message else { continue }
             logger.warning("Ghostty 設定警告：\(String(cString: message), privacy: .public)")
         }
+    }
+
+    /// 與 Ghostty macOS App 相同：透明度限制在 0.15~1（1 表示不變暗），
+    /// 覆蓋色預設為背景色，覆蓋層的不透明度為 1 - 透明度。
+    private static func unfocusedPaneOverlay(from config: ghostty_config_t) -> NSColor? {
+        func read<Value>(_ key: String, into value: inout Value) -> Bool {
+            ghostty_config_get(config, &value, key, UInt(key.utf8.count))
+        }
+        var opacity = 0.7
+        _ = read("unfocused-split-opacity", into: &opacity)
+        let clampedOpacity = min(max(opacity, 0.15), 1)
+        guard clampedOpacity < 1 else { return nil }
+
+        var color = ghostty_config_color_s()
+        guard read("unfocused-split-fill", into: &color) || read("background", into: &color) else { return nil }
+        return NSColor(
+            srgbRed: CGFloat(color.r) / 255, green: CGFloat(color.g) / 255, blue: CGFloat(color.b) / 255,
+            alpha: CGFloat(1 - clampedOpacity))
     }
 
     private func observeApplicationActivation() {

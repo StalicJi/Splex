@@ -16,7 +16,8 @@ final class GhosttyTerminalEngine: TerminalEngine {
         let runtime = try self.runtime ?? GhosttyRuntime()
         self.runtime = runtime
         guard let app = runtime.app else { throw GhosttyError.runtimeShutDown }
-        return try GhosttyTerminalSession(app: app, configuration: configuration)
+        return try GhosttyTerminalSession(
+            app: app, configuration: configuration, unfocusedPaneOverlay: runtime.unfocusedPaneOverlay)
     }
 
     var needsQuitConfirmation: Bool {

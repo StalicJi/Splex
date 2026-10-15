@@ -12,13 +12,17 @@ final class GhosttyTerminalSession: TerminalSession {
     weak var delegate: TerminalSessionDelegate?
     private(set) var title = "DevMux"
     private(set) var workingDirectory: String?
+    let unfocusedPaneOverlay: NSColor?
 
     private let surfaceView: GhosttySurfaceView
 
     /// 正常情況下由 `close()` 釋放；deinit 只作為漏關時的保險，因此需要 nonisolated 存取。
     private nonisolated(unsafe) var surface: ghostty_surface_t?
 
-    init(app: ghostty_app_t, configuration: TerminalSessionConfiguration) throws {
+    init(
+        app: ghostty_app_t, configuration: TerminalSessionConfiguration, unfocusedPaneOverlay: NSColor? = nil
+    ) throws {
+        self.unfocusedPaneOverlay = unfocusedPaneOverlay
         surfaceView = GhosttySurfaceView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         let userdata = Unmanaged.passUnretained(self).toOpaque()
         let surface = try Self.makeSurface(
@@ -186,12 +190,30 @@ final class GhosttyTerminalSession: TerminalSession {
             default: return nil
             }
         case GHOSTTY_ACTION_GOTO_SPLIT:
-            // 依方向移動焦點（上下左右）尚未支援，只處理前後順序。
             switch action.action.goto_split {
             case GHOSTTY_GOTO_SPLIT_PREVIOUS: return .focusPane(.previous)
             case GHOSTTY_GOTO_SPLIT_NEXT: return .focusPane(.next)
+            case GHOSTTY_GOTO_SPLIT_UP: return .focusPane(.direction(.up))
+            case GHOSTTY_GOTO_SPLIT_DOWN: return .focusPane(.direction(.down))
+            case GHOSTTY_GOTO_SPLIT_LEFT: return .focusPane(.direction(.left))
+            case GHOSTTY_GOTO_SPLIT_RIGHT: return .focusPane(.direction(.right))
             default: return nil
             }
+        case GHOSTTY_ACTION_RESIZE_SPLIT:
+            let resize = action.action.resize_split
+            let direction: PaneDirection
+            switch resize.direction {
+            case GHOSTTY_RESIZE_SPLIT_UP: direction = .up
+            case GHOSTTY_RESIZE_SPLIT_DOWN: direction = .down
+            case GHOSTTY_RESIZE_SPLIT_LEFT: direction = .left
+            case GHOSTTY_RESIZE_SPLIT_RIGHT: direction = .right
+            default: return nil
+            }
+            return .resizeSplit(direction, amount: Double(resize.amount))
+        case GHOSTTY_ACTION_EQUALIZE_SPLITS:
+            return .equalizeSplits
+        case GHOSTTY_ACTION_TOGGLE_SPLIT_ZOOM:
+            return .toggleSplitZoom
         case GHOSTTY_ACTION_CLOSE_TAB:
             return action.action.close_tab_mode == GHOSTTY_ACTION_CLOSE_TAB_MODE_THIS ? .closeTab : nil
         default:

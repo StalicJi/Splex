@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OSLog
 
@@ -242,7 +243,7 @@ final class WorkspaceManager {
             workspace.tabs[tabIndex].layout = workspace.tabs[tabIndex].layout
                 .inserting(newPane, beside: pane, at: placement)
             workspace.tabs[tabIndex].paneSessions[newPane] = sessionID
-            workspace.tabs[tabIndex].activePaneID = newPane
+            workspace.tabs[tabIndex].activate(newPane)
         }
         startSession(sessionID, in: workspaceID)
         commit([.list, .content(workspaceID)])
@@ -267,8 +268,11 @@ final class WorkspaceManager {
                 workspace.sessions.removeValue(forKey: sessionID)
             }
             if workspace.tabs[tabIndex].activePaneID == pane {
-                workspace.tabs[tabIndex].activePaneID = tab.layout.neighbor(of: pane, .previous)
-                    ?? remainingLayout.paneIDs.first ?? pane
+                workspace.tabs[tabIndex].activate(
+                    tab.layout.neighbor(of: pane, .previous) ?? remainingLayout.paneIDs.first ?? pane)
+            }
+            if workspace.tabs[tabIndex].zoomedPaneID == pane {
+                workspace.tabs[tabIndex].zoomedPaneID = nil
             }
             workspace.tabs[tabIndex].layout = remainingLayout
         }
@@ -281,7 +285,7 @@ final class WorkspaceManager {
               workspace.tabs[tabIndex].activePaneID != pane || workspace.selectedTabID != workspace.tabs[tabIndex].id
         else { return }
         mutateWorkspace(workspaceID) { workspace in
-            workspace.tabs[tabIndex].activePaneID = pane
+            workspace.tabs[tabIndex].activate(pane)
             workspace.selectedTabID = workspace.tabs[tabIndex].id
         }
         commit([.content(workspaceID)])
@@ -299,6 +303,27 @@ final class WorkspaceManager {
             workspace.tabs[tabIndex].layout = workspace.tabs[tabIndex].layout.settingRatio(ratio, at: path)
         }
         commit([.content(workspaceID)])
+    }
+
+    /// 放大作用中的 Pane，或還原完整版面。只有一個 Pane 時不做任何事。
+    func toggleZoom(in workspaceID: WorkspaceID) {
+        mutateSelectedTab(in: workspaceID) { tab in
+            guard tab.layout.paneIDs.count > 1 else { return }
+            tab.zoomedPaneID = tab.zoomedPaneID == nil ? tab.activePaneID : nil
+        }
+    }
+
+    func equalizeSplits(in workspaceID: WorkspaceID) {
+        mutateSelectedTab(in: workspaceID) { tab in
+            tab.layout = tab.layout.equalized()
+        }
+    }
+
+    /// 往指定方向移動作用中 Pane 旁的分隔線。`bounds` 是終端機區域的大小，用來把點數換算成比例。
+    func resizeSplit(_ direction: PaneDirection, by amount: CGFloat, in bounds: CGRect, workspaceID: WorkspaceID) {
+        mutateSelectedTab(in: workspaceID) { tab in
+            tab.layout = tab.layout.resizing(tab.activePaneID, direction, by: amount, in: bounds)
+        }
     }
 
     // MARK: - Session 生命週期
@@ -377,7 +402,7 @@ final class WorkspaceManager {
         mutateWorkspace(notice.workspaceID) { workspace in
             guard let tabIndex = workspace.tabIndex(containing: pane) else { return }
             workspace.selectedTabID = workspace.tabs[tabIndex].id
-            workspace.tabs[tabIndex].activePaneID = pane
+            workspace.tabs[tabIndex].activate(pane)
         }
         document.selectedWorkspaceID = notice.workspaceID
         commit([.list, .content(notice.workspaceID), .attention])
@@ -412,6 +437,17 @@ final class WorkspaceManager {
         guard let index = document.workspaces.firstIndex(where: { $0.id == id }) else { return }
         body(&document.workspaces[index])
         document.workspaces[index].updatedAt = Date()
+    }
+
+    /// 修改 Workspace 目前選取的 Tab；內容沒有改變時不存檔也不通知。
+    private func mutateSelectedTab(in workspaceID: WorkspaceID, _ body: (inout TerminalTabModel) -> Void) {
+        guard let workspace = workspace(workspaceID), let selected = workspace.selectedTab,
+              let tabIndex = workspace.tabs.firstIndex(where: { $0.id == selected.id }) else { return }
+        var tab = selected
+        body(&tab)
+        guard tab != selected else { return }
+        mutateWorkspace(workspaceID) { $0.tabs[tabIndex] = tab }
+        commit([.content(workspaceID)])
     }
 
     private func mutateSession(_ id: SessionID, in workspaceID: WorkspaceID, _ body: (inout SessionMetadata) -> Void) {
@@ -590,6 +626,17 @@ extension WorkspaceManager: TerminalSessionDelegate {
         case .focusPane(let target):
             setActivePane(pane, in: workspaceID)
             focusAdjacentPane(target, in: workspaceID)
+        case .resizeSplit(let direction, let amount):
+            // 終端機 View 的父 View 是終端機區域，以它的大小換算比例；還沒放進畫面時無法調整。
+            guard let bounds = session.view.superview?.bounds, !bounds.isEmpty else { return false }
+            setActivePane(pane, in: workspaceID)
+            resizeSplit(direction, by: CGFloat(amount), in: bounds, workspaceID: workspaceID)
+        case .equalizeSplits:
+            setActivePane(pane, in: workspaceID)
+            equalizeSplits(in: workspaceID)
+        case .toggleSplitZoom:
+            setActivePane(pane, in: workspaceID)
+            toggleZoom(in: workspaceID)
         case .closeTab:
             guard let tabIndex = workspace(workspaceID)?.tabIndex(containing: pane),
                   let tabID = workspace(workspaceID)?.tabs[tabIndex].id else { return false }

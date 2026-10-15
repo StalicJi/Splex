@@ -195,6 +195,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         focusPane(.previous)
     }
 
+    /// 選單項目的 tag 為 `PaneDirection.allCases` 的索引。
+    @objc func focusPaneInDirection(_ sender: NSMenuItem) {
+        guard let direction = Self.direction(fromTag: sender.tag) else { return }
+        focusPane(.direction(direction))
+    }
+
+    /// 選單項目的 tag 為 `PaneDirection.allCases` 的索引；每次移動與 Ghostty 預設 keybind 相同的 10 點。
+    @objc func resizePane(_ sender: NSMenuItem) {
+        guard let id = manager.selectedWorkspace?.id, let direction = Self.direction(fromTag: sender.tag) else { return }
+        manager.resizeSplit(direction, by: 10, in: content.terminalAreaBounds, workspaceID: id)
+    }
+
+    @objc func equalizePanes(_ sender: Any?) {
+        guard let id = manager.selectedWorkspace?.id else { return }
+        manager.equalizeSplits(in: id)
+    }
+
+    @objc func togglePaneZoom(_ sender: Any?) {
+        guard let id = manager.selectedWorkspace?.id else { return }
+        manager.toggleZoom(in: id)
+        content.focusActiveTerminal(force: true)
+    }
+
     @objc func closePane(_ sender: Any?) {
         guard let window, let pane = manager.selectedWorkspace?.selectedTab?.activePaneID else { return }
         WorkspaceActions.closePane(pane, manager: manager, window: window)
@@ -204,6 +227,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard let workspace = manager.selectedWorkspace, let pane = workspace.selectedTab?.activePaneID else { return }
         manager.split(pane, placement: placement, in: workspace.id)
         content.focusActiveTerminal(force: true)
+    }
+
+    private static func direction(fromTag tag: Int) -> PaneDirection? {
+        PaneDirection.allCases.indices.contains(tag) ? PaneDirection.allCases[tag] : nil
     }
 
     private func focusPane(_ target: PaneFocusTarget) {
@@ -234,7 +261,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             } ?? false
         case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):
             return (workspace?.tabs.count ?? 0) > 1
-        case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)):
+        case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)),
+             #selector(resizePane(_:)), #selector(equalizePanes(_:)):
+            return (tab?.layout.paneIDs.count ?? 0) > 1
+        case #selector(togglePaneZoom(_:)):
+            menuItem.state = tab?.zoomedPaneID != nil ? .on : .off
             return (tab?.layout.paneIDs.count ?? 0) > 1
         case #selector(closeTab(_:)), #selector(closePane(_:)):
             return tab != nil

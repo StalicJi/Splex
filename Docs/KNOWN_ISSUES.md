@@ -23,13 +23,14 @@
 - 剪貼簿只支援純文字（`text/plain`），不支援圖片等其他格式；從 Finder 拷貝的檔案無法貼上成路徑。
 - 終端機區域沒有右鍵選單；沒有搜尋、Terminal Inspector、設定介面（設定沿用 `~/.config/ghostty/config`）。
 - 沒有 App 圖示與 About 視窗的客製內容。
-- Ghostty 設定檔中的 `new_tab`、`new_split`、`goto_split`（previous / next）、`close_tab` 會轉給 Workspace 處理；`goto_split` 的上下左右、`resize_split`、`equalize_splits`、`toggle_split_zoom`、`new_window`、`goto_tab` 尚未支援。
+- Ghostty 設定檔中的 `new_tab`、`new_split`、`goto_split`、`resize_split`、`equalize_splits`、`toggle_split_zoom`、`close_tab` 會轉給 Workspace 處理；`new_window`、`goto_tab` 尚未支援。
 
 ## Workspace 系統的限制
 
 - App 結束後終端機程序一定會結束，重新開啟只能還原版面並重新啟動 Session，無法接回原本的程序（見 `WORKSPACE_LIFECYCLE.md`）。
 - Shell 自行結束（`exit`）時窗格直接移除，所以 `exited` 狀態不會保留在版面上。
-- 只標示作用中窗格的外框；非作用中窗格變暗（`unfocused-split-opacity`）尚未實作。
+- `unfocused-split-opacity` / `unfocused-split-fill` 只在 App 啟動時讀取一次，修改 Ghostty 設定檔後需要重新開啟 DevMux。
+- 放大窗格時沒有其他窗格的縮圖或數量提示，只在內容區標頭顯示「已放大窗格」。
 - 「需要注意」提示只存在執行期間，不寫入 `workspaces.json`；DevMux 不發送 macOS 系統通知，只標示在 Sidebar、Tab 列與 Dock。
 - 正在看的終端機（作用中 App、選取的 Workspace 與 Tab 的作用中窗格）響鈴時不標示，只發出系統提示音。
 - Workspace 設定（預設指令、環境變數）與 Project 環境變數沒有編輯介面，只能直接修改 `workspaces.json`。
@@ -57,4 +58,5 @@
 - 觸控板慣性捲動、`vim` / `less` 等全螢幕程式的捲動與滑鼠模式
 - 貼上含換行的文字時的確認對話框
 - 視窗在不同 DPI 的外接螢幕間移動
+- 版面操作：⌘⌥ / ⌘⌃ + 方向鍵、⌘⌃=、⌘⇧↩ 的實際按鍵操作與非作用中窗格變暗的視覺效果（規則已有單元測試，變暗與放大的 View 狀態已有整合測試）
 - 「需要注意」：實際由 Claude Code 觸發通知、Sidebar ● 與通知內容顯示、Dock 數量與跳動、⌘⇧U 跳轉（規則已有單元測試，BEL / OSC 9 轉換已有整合測試）

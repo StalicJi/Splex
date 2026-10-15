@@ -37,6 +37,10 @@ DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終�
 | 重新命名 / 關閉 Workspace | ⌘⇧R / ⌘⇧W |
 | 新增 / 關閉 Tab、切換 Tab | ⌘T / ⌥⌘W、⌘⇧[ / ⌘⇧] |
 | 向右 / 向下分割、切換窗格 | ⌘D / ⌘⇧D、⌘[ / ⌘] |
+| 選擇上 / 下 / 左 / 右方窗格 | ⌘⌥ + 方向鍵 |
+| 調整窗格大小（移動分隔線） | ⌘⌃ + 方向鍵 |
+| 平均分配窗格大小 | ⌘⌃= |
+| 放大窗格 / 還原 | ⌘⇧↩ |
 | 關閉窗格 | ⌘W |
 | 顯示或隱藏 Sidebar | ⌃⌘S |
 | 跳到需要注意的終端機 | ⌘⇧U |
@@ -106,8 +110,8 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   `echo`、`pwd`、`ls`、`git --version`、`claude --version`（未安裝時略過）、視窗縮放後的欄列數與 `stty size`、
   剪貼簿複製貼上、Shell `exit` 後的關閉通知、BEL 與 OSC 9 通知轉成「需要注意」事件。
 
-- **Workspace 單元測試**（`SplitTreeTests`、`WorkspaceRepositoryTests`、`WorkspaceManagerTests`、`WorkspaceAttentionTests`）：分割樹操作、JSON 存讀與損毀處理、Workspace 建立／切換／改名／刪除／還原／目錄消失等規則、「需要注意」的標示／清除／⌘⇧U 跳轉順序（使用假引擎，不啟動 Shell）。
-- **Workspace 整合測試**（`WorkspaceIntegrationTests`）：以真實 Shell 驗證切換 Workspace 不中斷程序、只顯示選取的 Workspace、分割與關閉窗格、存檔後還原並在原目錄重新啟動。
+- **Workspace 單元測試**（`SplitTreeTests`、`WorkspaceRepositoryTests`、`WorkspaceManagerTests`、`WorkspaceAttentionTests`、`PaneLayoutTests`）：分割樹操作（含依方向尋找、調整大小、平均分配）、放大窗格、JSON 存讀與損毀處理、Workspace 建立／切換／改名／刪除／還原／目錄消失等規則、「需要注意」的標示／清除／⌘⇧U 跳轉順序（使用假引擎，不啟動 Shell）。
+- **Workspace 整合測試**（`WorkspaceIntegrationTests`）：以真實 Shell 驗證切換 Workspace 不中斷程序、只顯示選取的 Workspace、分割與關閉窗格、非作用中窗格變暗與放大窗格、存檔後還原並在原目錄重新啟動。
 
 整合測試會短暫使用系統剪貼簿，測試結束後會還原原本的文字內容。
 

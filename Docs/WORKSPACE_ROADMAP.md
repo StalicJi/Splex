@@ -11,13 +11,13 @@
 - 重新開啟 App 還原版面，經使用者同意才重新啟動 Session；目錄消失時自動改用替代目錄
 - 快捷鍵與選單
 - 「需要注意」提示：BEL / 桌面通知（OSC 9 / 777）→ Sidebar 與 Tab 標示 ●、Dock 數量，⌘⇧U 跳到最新一筆
+- 版面操作補強：依方向選擇窗格、移動分隔線、平均分配、放大窗格、非作用中窗格變暗
 
 ## 下一步（建議順序）
 
 1. **補齊人工驗收項目**（見 `KNOWN_ISSUES.md`）：快捷鍵、右鍵選單、拖曳分隔線、Tab 列的實際操作。
-2. **版面操作補強**：依方向移動焦點（`goto_split` 上下左右）、`resize_split`、`equalize_splits`、`toggle_split_zoom`、非作用中 Pane 變暗（`unfocused-split-opacity`）。
-3. **編輯 Workspace / Project 設定**：預設指令、環境變數（目前只能直接修改 JSON）。
-4. **Sidebar 拖曳排序、Tab 改名**。
+2. **編輯 Workspace / Project 設定**：預設指令、環境變數（目前只能直接修改 JSON）。
+3. **Sidebar 拖曳排序、Tab 改名**。
 
 ## Phase 3 以後
 
