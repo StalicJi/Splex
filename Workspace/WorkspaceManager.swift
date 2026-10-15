@@ -71,12 +71,23 @@ final class WorkspaceManager {
         document.workspaces.first { $0.id == id }
     }
 
+    /// 所有 Project，依名稱排序。
+    var projects: [ProjectModel] {
+        document.projects.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     func project(_ id: ProjectID?) -> ProjectModel? {
         guard let id else { return nil }
         return document.projects.first { $0.id == id }
     }
 
     /// 執行中的終端機（供 UI 取得 View）；Session 尚未啟動或已結束時為 nil。
+    /// Workspace 目前作用中終端機的目錄；沒有終端機時為 Workspace 的工作目錄。
+    func currentDirectory(in id: WorkspaceID) -> String? {
+        guard let workspace = workspace(id) else { return nil }
+        return activeWorkingDirectory(in: workspace) ?? workspace.workingDirectory
+    }
+
     func liveSession(_ id: SessionID) -> TerminalSession? {
         sessions.session(for: id)
     }
@@ -130,6 +141,28 @@ final class WorkspaceManager {
         addTab(to: workspace.id, workingDirectory: directory)
         commit([.list, .content(workspace.id)])
         return workspace.id
+    }
+
+    /// 切換到工作目錄相同的 Workspace；沒有時以 `name` 建立新的（Quick Access 的 Worktrees）。
+    @discardableResult
+    func openWorkspace(atDirectory directory: String, name: String) throws -> WorkspaceID {
+        let standardized = (directory as NSString).standardizingPath
+        if let existing = document.workspaces.first(where: { $0.workingDirectory == standardized }) {
+            selectWorkspace(existing.id)
+            return existing.id
+        }
+        return try createWorkspace(name: name, workingDirectory: standardized, linkToProject: false)
+    }
+
+    /// 切換到關聯此 Project 的第一個 Workspace；沒有時在 Project 目錄建立並關聯（Quick Access 的 Projects）。
+    @discardableResult
+    func openProject(_ projectID: ProjectID) throws -> WorkspaceID {
+        if let existing = document.workspaces.first(where: { $0.projectID == projectID }) {
+            selectWorkspace(existing.id)
+            return existing.id
+        }
+        guard let project = project(projectID) else { throw WorkspaceManagerError.workspaceNotFound }
+        return try createWorkspace(name: project.name, workingDirectory: project.rootDirectory, linkToProject: true)
     }
 
     func selectWorkspace(_ id: WorkspaceID) {

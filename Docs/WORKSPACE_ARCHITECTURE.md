@@ -50,9 +50,11 @@ DevMux Application
 | `Workspace/WorkspaceRepository.swift` | JSON 讀寫、原子寫入、損毀檔備份、版本遷移 |
 | `Workspace/WorkspaceAutosaver.swift` | 延遲合併存檔（0.5 秒），背景佇列寫檔 |
 | `Workspace/GitBranchReader.swift` | 讀 `.git/HEAD` 取得 branch（支援 worktree），在背景執行 |
-| `UI/MainWindowController.swift` | 主視窗組裝、所有選單指令與啟用狀態 |
-| `UI/WorkspaceSidebarViewController.swift` | Workspace 清單、右鍵選單、鍵盤操作 |
-| `UI/WorkspaceContentViewController.swift` | 標頭（名稱、目錄、branch、執行中數量）、Tab 列、終端機區域 |
+| `UI/MainWindowController.swift` | 主視窗組裝（Sidebar／內容／Inspector 三欄）、工具列、Focus Mode、所有選單指令與啟用狀態 |
+| `UI/WorkspaceSidebarViewController.swift` | Workspace 清單、右鍵選單、鍵盤操作、Quick Access（Projects / Worktrees 選單） |
+| `UI/WorkspaceContentViewController.swift` | 標頭（名稱、branch、路徑）、Tab 列、終端機區域、底部狀態列 |
+| `UI/InspectorViewController.swift` | 右側 Inspector（預設收起）：Workspace、Project、終端機數量、需要注意、Agent 狀態（佔位） |
+| `Workspace/GitWorktree.swift` | 執行並解析 `git worktree list --porcelain` |
 | `UI/TerminalAreaView.swift` | 扁平排版所有 Pane 與分隔線，控制可見度 |
 | `UI/WorkspaceActions.swift` | 需要確認的操作（關閉、刪除）與對話框，選單、Sidebar、內容區共用 |
 
@@ -162,6 +164,8 @@ struct SessionMetadata: Codable {
 | 放大窗格 / 還原 | ⌘⇧↩ | 與 Ghostty `toggle_split_zoom` 相同 |
 | 關閉窗格 | ⌘W | 與 Ghostty `close_surface` 相同 |
 | 顯示或隱藏 Sidebar | ⌃⌘S | 符合 macOS 慣例 |
+| 顯示或隱藏 Inspector | ⌃⌘I | 與 Sidebar 一致；Ghostty 的 Terminal Inspector 尚未支援 |
+| Focus Mode | ⌥⌘F | Ghostty 預設未使用；避開系統全螢幕 ⌃⌘F |
 
 選單的 ⌘ 組合鍵優先於 Ghostty 設定檔；選單沒有綁定的組合鍵（例如 ⌘K 清除畫面）仍由 libghostty 處理。使用者在 Ghostty 設定檔自訂的 `new_tab`、`new_split`、`goto_split`（含上下左右）、`resize_split`、`equalize_splits`、`toggle_split_zoom`、`close_tab` keybind 會轉送到 `WorkspaceManager` 執行。
 

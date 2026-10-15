@@ -5,7 +5,8 @@ import AppKit
 /// - 點選或方向鍵切換 Workspace，按 Return 把焦點交回終端機。
 /// - 右鍵選單：重新命名、關閉（結束終端機）、刪除。
 /// - 清單順序固定，不因狀態改變重新排序，⌘1~9 的對應才不會跑掉。
-/// - 有終端機需要注意時，名稱前顯示 ●，副標題改為最新一筆通知的內容。
+/// - 每列顯示名稱、⌘N 快捷鍵與終端機數量；有終端機需要注意時，第二行改為 ● 與最新一筆通知的內容。
+/// - 下方 Quick Access：從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）。
 @MainActor
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
@@ -62,7 +63,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         let headerRow = NSStackView(views: [header, NSView(), addButton])
         headerRow.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 4, right: 8)
 
-        let root = NSStackView(views: [headerRow, scrollView])
+        let root = NSStackView(views: [headerRow, scrollView, makeQuickAccess()])
         root.orientation = .vertical
         root.alignment = .width
         root.spacing = 0
@@ -87,12 +88,136 @@ final class WorkspaceSidebarViewController: NSViewController {
         applySelection()
     }
 
+    // MARK: - Quick Access
+
+    private lazy var projectsButton = quickAccessButton(
+        title: "Projects", symbol: "folder", action: #selector(showProjectsMenu(_:)))
+    private lazy var worktreesButton = quickAccessButton(
+        title: "Worktrees", symbol: "arrow.triangle.branch", action: #selector(showWorktreesMenu(_:)))
+
+    private func makeQuickAccess() -> NSView {
+        let separator = NSBox()
+        separator.boxType = .separator
+        let header = NSTextField(labelWithString: "QUICK ACCESS")
+        header.font = .systemFont(ofSize: 11, weight: .semibold)
+        header.textColor = .secondaryLabelColor
+        let stack = NSStackView(views: [separator, header, projectsButton, worktreesButton])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 10, right: 8)
+        separator.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -20).isActive = true
+        return stack
+    }
+
+    private func quickAccessButton(title: String, symbol: String, action: Selector) -> NSButton {
+        let button = NSButton(
+            title: title, image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(),
+            target: self, action: action)
+        button.isBordered = false
+        button.imagePosition = .imageLeading
+        button.contentTintColor = .secondaryLabelColor
+        button.font = .systemFont(ofSize: 12)
+        return button
+    }
+
+    /// 已建立的 Project；選擇後切換到關聯它的 Workspace，沒有時在 Project 目錄新建。
+    func makeProjectsMenu() -> NSMenu {
+        let menu = NSMenu()
+        let projects = manager.projects
+        if projects.isEmpty {
+            menu.addItem(disabledItem("還沒有 Project（可在 Workspace 設定中關聯）"))
+        }
+        for project in projects {
+            let item = NSMenuItem(title: project.name, action: #selector(openProject(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = project.id
+            item.toolTip = (project.rootDirectory as NSString).abbreviatingWithTildeInPath
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    /// 目前 repository 的 worktree；已有 Workspace 的打勾，選擇後切換或新建。
+    func makeWorktreesMenu(_ worktrees: [GitWorktree]) -> NSMenu {
+        let menu = NSMenu()
+        if worktrees.isEmpty {
+            menu.addItem(disabledItem("目前的 Workspace 不在 Git repository 內"))
+        }
+        let openDirectories = Set(manager.workspaces.map(\.workingDirectory))
+        for worktree in worktrees {
+            let path = (worktree.path as NSString).abbreviatingWithTildeInPath
+            let item = NSMenuItem(
+                title: "\(worktree.displayName)　\(path)", action: #selector(openWorktree(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = worktree
+            item.state = openDirectories.contains(worktree.path) ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(disabledItem("建立新的 worktree 尚未支援"))
+        return menu
+    }
+
+    private func disabledItem(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
+    }
+
+    @objc private func showProjectsMenu(_ sender: NSButton) {
+        popUp(makeProjectsMenu(), below: sender)
+    }
+
+    /// `git worktree list` 會啟動子程序，在背景執行完再顯示選單。
+    @objc private func showWorktreesMenu(_ sender: NSButton) {
+        guard let id = manager.selectedWorkspace?.id, let directory = manager.currentDirectory(in: id) else {
+            popUp(makeWorktreesMenu([]), below: sender)
+            return
+        }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let worktrees = GitWorktree.list(at: directory)
+            await MainActor.run {
+                guard let self else { return }
+                self.popUp(self.makeWorktreesMenu(worktrees), below: sender)
+            }
+        }
+    }
+
+    private func popUp(_ menu: NSMenu, below button: NSButton) {
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+    }
+
+    @objc private func openProject(_ sender: NSMenuItem) {
+        guard let projectID = sender.representedObject as? ProjectID else { return }
+        openWorkspace { try $0.openProject(projectID) }
+    }
+
+    @objc private func openWorktree(_ sender: NSMenuItem) {
+        guard let worktree = sender.representedObject as? GitWorktree else { return }
+        openWorkspace { try $0.openWorkspace(atDirectory: worktree.path, name: worktree.displayName) }
+    }
+
+    private func openWorkspace(_ open: (WorkspaceManager) throws -> WorkspaceID) {
+        do {
+            _ = try open(manager)
+            onActivateTerminal?()
+        } catch {
+            guard let window = view.window else { return }
+            WorkspaceActions.presentError(error, window: window)
+        }
+    }
+
     // MARK: - 私有輔助
 
+    /// 第二行：全部執行中時顯示數量，有已結束的終端機時一併標示。
     private func subtitle(for workspace: WorkspaceModel) -> String {
-        let directory = (workspace.workingDirectory as NSString).abbreviatingWithTildeInPath
+        let total = workspace.tabs.reduce(0) { $0 + $1.paneSessions.count }
         let running = manager.runningSessionCount(in: workspace.id)
-        return running > 0 ? "\(directory) · \(running) 執行中" : directory
+        if total == 0 {
+            return "沒有終端機"
+        }
+        return running == total ? "\(total) 個終端機" : "\(running)／\(total) 個終端機執行中"
     }
 
     private func applySelection() {
@@ -183,8 +308,10 @@ private final class SidebarTableView: NSTableView {
     }
 }
 
-/// Sidebar 的一列：需要注意標示、名稱、目錄與執行中數量（或通知內容）、快捷鍵提示。
+/// Sidebar 的一列：圖示、名稱、快捷鍵提示；第二行是終端機數量，需要注意時改為 ● 與通知內容。
 private final class WorkspaceRowView: NSTableCellView {
+    private let iconView = NSImageView(
+        image: NSImage(systemSymbolName: "folder", accessibilityDescription: nil) ?? NSImage())
     private let attentionDot = NSTextField(labelWithString: "●")
     private let nameLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
@@ -205,14 +332,20 @@ private final class WorkspaceRowView: NSTableCellView {
         attentionDot.textColor = .systemOrange
         attentionDot.setAccessibilityElement(false)
 
-        let nameRow = NSStackView(views: [attentionDot, nameLabel])
-        nameRow.spacing = 4
-        let texts = NSStackView(views: [nameRow, subtitleLabel])
+        iconView.contentTintColor = .secondaryLabelColor
+        iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+
+        let subtitleRow = NSStackView(views: [attentionDot, subtitleLabel])
+        subtitleRow.spacing = 3
+        let texts = NSStackView(views: [nameLabel, subtitleRow])
         texts.orientation = .vertical
         texts.alignment = .leading
         texts.spacing = 1
         texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let row = NSStackView(views: [texts, shortcutLabel])
+        let row = NSStackView(views: [iconView, texts, NSView(), shortcutLabel])
+        row.alignment = .firstBaseline
+        row.spacing = 6
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([

@@ -1,14 +1,25 @@
 import AppKit
 
-/// DevMux 主視窗：左側 Workspace Sidebar、右側 Workspace 內容。
+/// DevMux 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
+///
+/// 工具列：標題為 DevMux、副標題為目前的 Workspace；右側是分割選單與 Sidebar / Inspector 切換。
+/// Focus Mode 收起 Sidebar、Inspector 與內容區的標頭和狀態列，只留終端機；結束時還原原本的狀態。
 ///
 /// 所有選單指令都在這裡處理（視窗 delegate 位於 responder chain 上），並轉給 `WorkspaceManager`
 /// 或需要確認的 `WorkspaceActions`。UI 只依賴 `TerminalSession` 協定，不接觸終端機引擎。
 @MainActor
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate {
+    private static let splitToolbarItem = NSToolbarItem.Identifier("DevMux.split")
+    private static let inspectorToolbarItem = NSToolbarItem.Identifier("DevMux.inspector")
+
     private let manager: WorkspaceManager
     private let sidebar: WorkspaceSidebarViewController
     private let content: WorkspaceContentViewController
+    private let inspector: InspectorViewController
+    private let sidebarItem: NSSplitViewItem
+    private let inspectorItem: NSSplitViewItem
+    /// 進入 Focus Mode 前 Sidebar 與 Inspector 是否收起；nil 表示不在 Focus Mode。
+    private var stateBeforeFocusMode: (sidebarCollapsed: Bool, inspectorCollapsed: Bool)?
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
     private var lastAttentionCount = 0
 
@@ -16,13 +27,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         self.manager = manager
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(manager: manager)
+        inspector = InspectorViewController(manager: manager)
 
         let splitViewController = NSSplitViewController()
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 180
         sidebarItem.maximumThickness = 360
+        // 系統的 inspector 項目需要 macOS 14，這裡用一般可收合的項目，預設收起。
+        inspectorItem = NSSplitViewItem(viewController: inspector)
+        inspectorItem.canCollapse = true
+        inspectorItem.minimumThickness = 200
+        inspectorItem.maximumThickness = 320
+        inspectorItem.holdingPriority = .defaultLow + 10
+        inspectorItem.isCollapsed = true
         splitViewController.addSplitViewItem(sidebarItem)
         splitViewController.addSplitViewItem(NSSplitViewItem(viewController: content))
+        splitViewController.addSplitViewItem(inspectorItem)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 720),
@@ -34,6 +54,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.isReleasedWhenClosed = false
         // DevMux 的 Tab 由 Workspace 管理，停用系統自動分頁。
         window.tabbingMode = .disallowed
+        window.toolbarStyle = .unified
         window.contentViewController = splitViewController
         // 設定 contentViewController 會把視窗縮成內容的最小尺寸，需重新指定預設大小；
         // 之後若有使用者調整過的大小，setFrameAutosaveName 會還原它。
@@ -43,6 +64,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         super.init(window: window)
 
         window.delegate = self
+        let toolbar = NSToolbar(identifier: "DevMuxMainToolbar")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        toolbar.allowsUserCustomization = false
+        window.toolbar = toolbar
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         manager.onChange = { [weak self] change in self?.handle(change) }
         reloadAll()
@@ -68,11 +94,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             sidebar.reload()
             if id == manager.selectedWorkspace?.id {
                 content.reload()
+                inspector.reload()
                 updateWindowTitle()
             }
         case .attention:
             sidebar.reload()
             content.reloadAttentionMarks()
+            inspector.reload()
             updateDockAttention()
         }
     }
@@ -91,12 +119,84 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func reloadAll() {
         sidebar.reload()
         content.reload()
+        inspector.reload()
         updateWindowTitle()
     }
 
-    /// 視窗標題顯示目前終端機的標題；Workspace 名稱已顯示在內容區標頭。
+    /// 標題固定為 DevMux，副標題為目前的 Workspace；終端機標題顯示在內容區的狀態列。
     private func updateWindowTitle() {
-        window?.title = content.activeTerminalTitle ?? manager.selectedWorkspace?.name ?? "DevMux"
+        window?.title = "DevMux"
+        window?.subtitle = manager.selectedWorkspace?.name ?? ""
+    }
+
+    // MARK: - 版面：Sidebar、Inspector、Focus Mode
+
+    var isSidebarVisible: Bool { !sidebarItem.isCollapsed }
+    var isInspectorVisible: Bool { !inspectorItem.isCollapsed }
+    var isFocusModeOn: Bool { stateBeforeFocusMode != nil }
+
+    @objc func toggleInspectorPanel(_ sender: Any?) {
+        inspectorItem.animator().isCollapsed.toggle()
+        if isInspectorVisible {
+            inspector.reload()
+        }
+    }
+
+    @objc func toggleFocusMode(_ sender: Any?) {
+        if let previous = stateBeforeFocusMode {
+            stateBeforeFocusMode = nil
+            sidebarItem.animator().isCollapsed = previous.sidebarCollapsed
+            inspectorItem.animator().isCollapsed = previous.inspectorCollapsed
+            content.isChromeHidden = false
+        } else {
+            stateBeforeFocusMode = (sidebarItem.isCollapsed, inspectorItem.isCollapsed)
+            sidebarItem.animator().isCollapsed = true
+            inspectorItem.animator().isCollapsed = true
+            content.isChromeHidden = true
+        }
+        content.focusActiveTerminal(force: true)
+    }
+
+    // MARK: - 工具列
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.splitToolbarItem, Self.inspectorToolbarItem]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        switch identifier {
+        case Self.splitToolbarItem:
+            let item = NSMenuToolbarItem(itemIdentifier: identifier)
+            item.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: "分割")
+            item.label = "分割"
+            item.toolTip = "分割窗格"
+            let menu = NSMenu()
+            menu.addItem(withTitle: "向右分割", action: #selector(splitRight(_:)), keyEquivalent: "")
+            menu.addItem(withTitle: "向下分割", action: #selector(splitDown(_:)), keyEquivalent: "")
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "放大窗格", action: #selector(togglePaneZoom(_:)), keyEquivalent: "")
+            menu.addItem(withTitle: "平均分配窗格大小", action: #selector(equalizePanes(_:)), keyEquivalent: "")
+            item.menu = menu
+            item.showsIndicator = true
+            return item
+        case Self.inspectorToolbarItem:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Inspector")
+            item.label = "Inspector"
+            item.toolTip = "顯示或隱藏 Inspector（⌃⌘I）"
+            item.action = #selector(toggleInspectorPanel(_:))
+            item.isBordered = true
+            return item
+        default:
+            return nil
+        }
     }
 
     // MARK: - 視窗
@@ -270,6 +370,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)),
              #selector(resizePane(_:)), #selector(equalizePanes(_:)):
             return (tab?.layout.paneIDs.count ?? 0) > 1
+        case #selector(toggleInspectorPanel(_:)):
+            menuItem.state = isInspectorVisible ? .on : .off
+            return !isFocusModeOn
+        case #selector(toggleFocusMode(_:)):
+            menuItem.state = isFocusModeOn ? .on : .off
+            return true
         case #selector(togglePaneZoom(_:)):
             menuItem.state = tab?.zoomedPaneID != nil ? .on : .off
             return (tab?.layout.paneIDs.count ?? 0) > 1

@@ -36,6 +36,10 @@
 - 環境變數以明文存在 `workspaces.json`，不適合放密碼或 token；之後可考慮改存 Keychain。
 - 環境變數存檔後，註解與空行不會保留（內部以 dictionary 儲存）。
 - 沒有獨立的 Project 管理畫面；Project 只能從關聯它的 Workspace 設定中編輯。
+- Quick Access 的 Worktrees 只能開啟既有的 worktree，不能建立或刪除；需要系統有 `/usr/bin/git`。
+- Inspector 的 Agent 狀態尚未實作，只顯示「尚未支援」。
+- Focus Mode 與 Inspector 的展開狀態不會保存，重新開啟 App 時回到預設（Inspector 收起）。
+- 整合測試在系統忙碌時偶爾會等待逾時而失敗（曾出現一次 2 個失敗、耗時 52 秒，重跑即通過）。
 - 刪除 Workspace 不會刪除它參照的 Project；沒有任何 Workspace 參照的 Project 目前會留在設定檔中。
 - `lastActivityAt` 只在終端機標題或目錄改變時更新，不代表真正的輸出活動。
 - 選單指令需要 DevMux 是作用中的 App（有 key window）才會生效。這是 macOS 的標準行為；從背景送出按鍵的自動化工具會無效。
@@ -60,6 +64,7 @@
 - 觸控板慣性捲動、`vim` / `less` 等全螢幕程式的捲動與滑鼠模式
 - 貼上含換行的文字時的確認對話框
 - 視窗在不同 DPI 的外接螢幕間移動
+- 新版主畫面：工具列按鈕、Sidebar 每列的圖示與對齊、Quick Access 選單位置、Inspector 寬度、Focus Mode 的動畫與焦點（狀態切換已有 UI 整合測試）
 - Workspace 設定 sheet：實際的版面外觀、Tab 鍵在欄位間移動、「選擇…」目錄面板、勾選／取消關聯 Project（儲存與格式錯誤流程已有 UI 整合測試）
 - 版面操作：⌘⌥ / ⌘⌃ + 方向鍵、⌘⌃=、⌘⇧↩ 的實際按鍵操作與非作用中窗格變暗的視覺效果（規則已有單元測試，變暗與放大的 View 狀態已有整合測試）
 - 「需要注意」：實際由 Claude Code 觸發通知、Sidebar ● 與通知內容顯示、Dock 數量與跳動、⌘⇧U 跳轉（規則已有單元測試，BEL / OSC 9 轉換已有整合測試）

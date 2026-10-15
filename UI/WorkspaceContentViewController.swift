@@ -1,12 +1,19 @@
 import AppKit
 
-/// 右側內容區：Workspace 標頭、Tab 列與終端機區域。只顯示目前選取的 Workspace。
+/// 中央內容區：Workspace 標頭（名稱、branch、路徑）、Tab 列、終端機區域與底部狀態列。
+/// 只顯示目前選取的 Workspace。Focus Mode 時隱藏標頭與狀態列，只留終端機。
 @MainActor
 final class WorkspaceContentViewController: NSViewController {
     private let manager: WorkspaceManager
 
     private let titleLabel = NSTextField(labelWithString: "")
-    private let detailLabel = NSTextField(labelWithString: "")
+    private let branchLabel = NSTextField(labelWithString: "")
+    private let pathLabel = NSTextField(labelWithString: "")
+    private let statusDot = NSTextField(labelWithString: "●")
+    private let statusTerminalLabel = NSTextField(labelWithString: "")
+    private let statusSummaryLabel = NSTextField(labelWithString: "")
+    private var header = NSView()
+    private var statusBar = NSView()
     private lazy var restartAllButton = NSButton(
         title: "重新啟動已結束的終端機", target: self, action: #selector(restartStoppedSessions))
     private let tabStrip = TabStripView()
@@ -27,21 +34,17 @@ final class WorkspaceContentViewController: NSViewController {
         fatalError("WorkspaceContentViewController 不支援從 Interface Builder 建立")
     }
 
-    override func loadView() {
-        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.textColor = .secondaryLabelColor
-        detailLabel.lineBreakMode = .byTruncatingMiddle
-        restartAllButton.bezelStyle = .rounded
-        restartAllButton.controlSize = .small
+    /// Focus Mode：隱藏標頭與狀態列；只有一個 Tab 時也隱藏 Tab 列。
+    var isChromeHidden = false {
+        didSet {
+            guard isChromeHidden != oldValue else { return }
+            reload()
+        }
+    }
 
-        let titles = NSStackView(views: [titleLabel, detailLabel])
-        titles.orientation = .vertical
-        titles.alignment = .leading
-        titles.spacing = 1
-        let header = NSStackView(views: [titles, restartAllButton])
-        header.edgeInsets = NSEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
-        titles.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    override func loadView() {
+        header = makeHeader()
+        statusBar = makeStatusBar()
 
         emptyStateLabel.alignment = .center
         emptyStateLabel.textColor = .secondaryLabelColor
@@ -52,7 +55,7 @@ final class WorkspaceContentViewController: NSViewController {
         emptyState.translatesAutoresizingMaskIntoConstraints = false
         terminalArea.addSubview(emptyState)
 
-        let root = NSStackView(views: [header, tabStrip, terminalArea])
+        let root = NSStackView(views: [header, separator(), tabStrip, terminalArea, separator(), statusBar])
         root.orientation = .vertical
         root.spacing = 0
         root.alignment = .width
@@ -95,13 +98,20 @@ final class WorkspaceContentViewController: NSViewController {
         guard let workspace = manager.selectedWorkspace else {
             showEmptyState(message: "還沒有任何 Workspace。", buttonTitle: "新增 Workspace…")
             titleLabel.stringValue = "DevMux"
-            detailLabel.stringValue = ""
+            branchLabel.stringValue = ""
+            pathLabel.stringValue = ""
+            statusTerminalLabel.stringValue = ""
+            statusSummaryLabel.stringValue = ""
+            statusDot.isHidden = true
             restartAllButton.isHidden = true
             tabStrip.isHidden = true
             return
         }
         let tab = workspace.selectedTab
+        header.isHidden = isChromeHidden
+        statusBar.isHidden = isChromeHidden
         reloadHeader(for: workspace, activeTab: tab)
+        reloadStatusBar(for: workspace, activeTab: tab)
         reloadTabStrip(for: workspace)
 
         if let tab {
@@ -135,38 +145,92 @@ final class WorkspaceContentViewController: NSViewController {
     /// 終端機區域的大小，調整分隔線時用來把點數換算成比例。
     var terminalAreaBounds: CGRect { terminalArea.bounds }
 
-    /// 目前作用中終端機的標題（顯示在視窗副標題）。
-    var activeTerminalTitle: String? {
-        guard let workspace = manager.selectedWorkspace, let tab = workspace.selectedTab,
-              let sessionID = tab.paneSessions[tab.activePaneID] else { return nil }
-        return manager.liveSession(sessionID)?.title
+    // MARK: - 標頭與狀態列
+
+    private func makeHeader() -> NSView {
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        branchLabel.font = .systemFont(ofSize: 11)
+        branchLabel.textColor = .secondaryLabelColor
+        branchLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.font = .systemFont(ofSize: 11)
+        pathLabel.textColor = .tertiaryLabelColor
+        pathLabel.lineBreakMode = .byTruncatingMiddle
+        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        restartAllButton.bezelStyle = .rounded
+        restartAllButton.controlSize = .small
+
+        let titleRow = NSStackView(views: [titleLabel, NSView(), branchLabel])
+        titleRow.distribution = .fill
+        let titles = NSStackView(views: [titleRow, pathLabel])
+        titles.orientation = .vertical
+        titles.alignment = .width
+        titles.spacing = 2
+        titles.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let header = NSStackView(views: [titles, restartAllButton])
+        header.edgeInsets = NSEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
+        return header
     }
 
-    // MARK: - 私有輔助
+    private func makeStatusBar() -> NSView {
+        statusDot.font = .systemFont(ofSize: 8)
+        statusDot.setAccessibilityElement(false)
+        for label in [statusTerminalLabel, statusSummaryLabel] {
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byTruncatingTail
+        }
+        statusTerminalLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let bar = NSStackView(views: [statusDot, statusTerminalLabel, NSView(), statusSummaryLabel])
+        bar.spacing = 5
+        bar.edgeInsets = NSEdgeInsets(top: 3, left: 14, bottom: 3, right: 14)
+        return bar
+    }
 
+    private func separator() -> NSBox {
+        let box = NSBox()
+        box.boxType = .separator
+        return box
+    }
+
+    /// 名稱與 branch 在同一列，第二列是作用中終端機的目錄（加上關聯的 Project）。
     private func reloadHeader(for workspace: WorkspaceModel, activeTab: TerminalTabModel?) {
         titleLabel.stringValue = workspace.name
         let directory = activeDirectory(in: workspace, tab: activeTab)
-        var details = [(directory as NSString).abbreviatingWithTildeInPath]
-        if let branch = gitBranch(for: directory) {
-            details.append("⎇ \(branch)")
-        }
-        let running = manager.runningSessionCount(in: workspace.id)
-        details.append("\(running) 個終端機執行中")
-        if activeTab?.zoomedPaneID != nil {
-            details.append("已放大窗格（⌘⇧↩ 還原）")
-        }
+        branchLabel.stringValue = gitBranch(for: directory).map { "⎇ \($0)" } ?? "No Git"
+        var path = (directory as NSString).abbreviatingWithTildeInPath
         if let project = manager.project(workspace.projectID) {
-            details.append("Project：\(project.name)")
+            path += "  ·  Project：\(project.name)"
         }
-        detailLabel.stringValue = details.joined(separator: "  ·  ")
+        pathLabel.stringValue = path
         restartAllButton.isHidden = !workspace.tabs.contains { tab in
             tab.paneSessions.values.contains { manager.liveSession($0) == nil }
         }
     }
 
+    /// 左側是作用中終端機的狀態與標題；右側是 Workspace 的終端機數量與放大狀態。
+    private func reloadStatusBar(for workspace: WorkspaceModel, activeTab: TerminalTabModel?) {
+        let activeSession = activeTab.flatMap { $0.paneSessions[$0.activePaneID] }
+        let isRunning = activeSession.map { manager.liveSession($0) != nil } ?? false
+        statusDot.isHidden = activeTab == nil
+        statusDot.textColor = isRunning ? .systemGreen : .tertiaryLabelColor
+        statusTerminalLabel.stringValue = activeTab.map { tab in
+            "\(title(of: tab, in: workspace))  ·  \(isRunning ? "執行中" : "已結束")"
+        } ?? ""
+
+        let total = workspace.tabs.reduce(0) { $0 + $1.paneSessions.count }
+        let running = manager.runningSessionCount(in: workspace.id)
+        var summary = running == total ? "\(total) 個終端機" : "\(running)／\(total) 個終端機執行中"
+        if activeTab?.zoomedPaneID != nil {
+            summary = "已放大窗格（⌘⇧↩ 還原）  ·  " + summary
+        }
+        statusSummaryLabel.stringValue = summary
+    }
+
     private func reloadTabStrip(for workspace: WorkspaceModel) {
-        tabStrip.isHidden = workspace.tabs.count < 2
+        // 一律顯示，方便看出目前的 Tab 並用 ＋ 新增；Focus Mode 下只有一個 Tab 時才隱藏。
+        tabStrip.isHidden = isChromeHidden && workspace.tabs.count < 2
         let items = workspace.tabs.map { tab in
             TabStripView.Item(
                 id: tab.id, title: title(of: tab, in: workspace),
@@ -174,6 +238,8 @@ final class WorkspaceContentViewController: NSViewController {
         }
         tabStrip.update(items: items, selectedID: workspace.selectedTab?.id)
     }
+
+    // MARK: - 私有輔助
 
     private func title(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> String {
         guard let sessionID = tab.paneSessions[tab.activePaneID] else { return "終端機" }

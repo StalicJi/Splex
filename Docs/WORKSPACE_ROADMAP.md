@@ -13,11 +13,14 @@
 - 「需要注意」提示：BEL / 桌面通知（OSC 9 / 777）→ Sidebar 與 Tab 標示 ●、Dock 數量，⌘⇧U 跳到最新一筆
 - 版面操作補強：依方向選擇窗格、移動分隔線、平均分配、放大窗格、非作用中窗格變暗
 - Workspace / Project 設定編輯：名稱、工作目錄、預設指令、環境變數、Project 關聯與共用環境變數
+- 主畫面改版：工具列、Sidebar 新樣式與 Quick Access（Projects / Worktrees）、標頭與狀態列、右側 Inspector（佔位）、Focus Mode
 
 ## 下一步（建議順序）
 
-1. **補齊人工驗收項目**（見 `KNOWN_ISSUES.md`）：快捷鍵、右鍵選單、拖曳分隔線、Tab 列的實際操作。
+1. **補齊人工驗收項目**（見 `KNOWN_ISSUES.md`）：快捷鍵、右鍵選單、拖曳分隔線、Tab 列與新版主畫面的實際操作。
 2. **Sidebar 拖曳排序、Tab 改名**。
+3. **Inspector 擴充**：Claude Code 等 Agent 狀態偵測、Git diff 摘要。
+4. **Git Worktree 建立**：從 Quick Access 建立新的 worktree 並開啟 Workspace。
 
 ## Phase 3 以後
 
