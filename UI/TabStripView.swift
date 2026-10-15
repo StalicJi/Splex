@@ -6,6 +6,7 @@ final class TabStripView: NSView {
     struct Item: Equatable {
         let id: TabID
         let title: String
+        let needsAttention: Bool
     }
 
     var onSelect: ((TabID) -> Void)?
@@ -53,7 +54,8 @@ final class TabStripView: NSView {
     }
 
     private func makeTabButton(for item: Item, isSelected: Bool) -> NSView {
-        let selectButton = NSButton(title: item.title, target: self, action: #selector(selectTab(_:)))
+        let title = item.needsAttention ? "● \(item.title)" : item.title
+        let selectButton = NSButton(title: title, target: self, action: #selector(selectTab(_:)))
         selectButton.bezelStyle = .accessoryBarAction
         selectButton.setButtonType(.pushOnPushOff)
         selectButton.state = isSelected ? .on : .off

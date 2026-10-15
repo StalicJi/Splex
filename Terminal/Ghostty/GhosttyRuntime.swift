@@ -181,18 +181,20 @@ final class GhosttyRuntime {
             case GHOSTTY_ACTION_QUIT:
                 NSApp.terminate(nil)
                 return true
-            case GHOSTTY_ACTION_RING_BELL:
-                NSSound.beep()
-                return true
             default:
                 break
             }
 
             // 其餘 action 只處理指向特定 surface 的部分；未處理的回傳 false，讓 libghostty 採用預設行為。
+            // 響鈴交給所屬的終端機判斷是否標示為「需要注意」；找不到所屬終端機時仍發出系統提示音。
             guard target.tag == GHOSTTY_TARGET_SURFACE,
                   let surface = target.target.surface,
                   let session = GhosttyTerminalSession.session(from: ghostty_surface_userdata(surface))
-            else { return false }
+            else {
+                guard action.tag == GHOSTTY_ACTION_RING_BELL else { return false }
+                NSSound.beep()
+                return true
+            }
             return session.handle(action: action)
         }
     }

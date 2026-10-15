@@ -9,6 +9,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let manager: WorkspaceManager
     private let sidebar: WorkspaceSidebarViewController
     private let content: WorkspaceContentViewController
+    /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
+    private var lastAttentionCount = 0
 
     init(manager: WorkspaceManager) {
         self.manager = manager
@@ -68,7 +70,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 content.reload()
                 updateWindowTitle()
             }
+        case .attention:
+            sidebar.reload()
+            content.reloadAttentionMarks()
+            updateDockAttention()
         }
+    }
+
+    /// Dock 圖示顯示需要注意的數量；DevMux 在背景且有新的提示時跳動一次。
+    /// 同一個終端機重複響鈴不會增加數量，也就不會一直跳動。
+    private func updateDockAttention() {
+        let count = manager.attentionCount
+        NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+        if count > lastAttentionCount && !NSApp.isActive {
+            NSApp.requestUserAttention(.informationalRequest)
+        }
+        lastAttentionCount = count
     }
 
     private func reloadAll() {
@@ -123,6 +140,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 選單項目的 tag 為 1~9。
     @objc func selectWorkspaceByNumber(_ sender: NSMenuItem) {
         manager.selectWorkspace(atIndex: sender.tag - 1)
+        content.focusActiveTerminal(force: true)
+    }
+
+    @objc func jumpToAttention(_ sender: Any?) {
+        guard manager.jumpToLatestAttention() else { return }
         content.focusActiveTerminal(force: true)
     }
 
@@ -204,6 +226,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return manager.workspaces.count > 1
         case #selector(selectWorkspaceByNumber(_:)):
             return manager.workspaces.indices.contains(menuItem.tag - 1)
+        case #selector(jumpToAttention(_:)):
+            return manager.attentionCount > 0
         case #selector(restartStoppedSessions(_:)):
             return workspace.map { workspace in
                 workspace.tabs.contains { $0.paneSessions.values.contains { manager.liveSession($0) == nil } }

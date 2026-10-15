@@ -1,6 +1,6 @@
 # 已知問題與限制
 
-最後更新：2026-10-14
+最後更新：2026-10-15
 
 ## 相依套件與建置
 
@@ -30,7 +30,8 @@
 - App 結束後終端機程序一定會結束，重新開啟只能還原版面並重新啟動 Session，無法接回原本的程序（見 `WORKSPACE_LIFECYCLE.md`）。
 - Shell 自行結束（`exit`）時窗格直接移除，所以 `exited` 狀態不會保留在版面上。
 - 只標示作用中窗格的外框；非作用中窗格變暗（`unfocused-split-opacity`）尚未實作。
-- 沒有「需要注意」提示（bell / 桌面通知 → Sidebar 標示）；bell 目前只會發出系統提示音。
+- 「需要注意」提示只存在執行期間，不寫入 `workspaces.json`；DevMux 不發送 macOS 系統通知，只標示在 Sidebar、Tab 列與 Dock。
+- 正在看的終端機（作用中 App、選取的 Workspace 與 Tab 的作用中窗格）響鈴時不標示，只發出系統提示音。
 - Workspace 設定（預設指令、環境變數）與 Project 環境變數沒有編輯介面，只能直接修改 `workspaces.json`。
 - 刪除 Workspace 不會刪除它參照的 Project；沒有任何 Workspace 參照的 Project 目前會留在設定檔中。
 - `lastActivityAt` 只在終端機標題或目錄改變時更新，不代表真正的輸出活動。
@@ -56,3 +57,4 @@
 - 觸控板慣性捲動、`vim` / `less` 等全螢幕程式的捲動與滑鼠模式
 - 貼上含換行的文字時的確認對話框
 - 視窗在不同 DPI 的外接螢幕間移動
+- 「需要注意」：實際由 Claude Code 觸發通知、Sidebar ● 與通知內容顯示、Dock 數量與跳動、⌘⇧U 跳轉（規則已有單元測試，BEL / OSC 9 轉換已有整合測試）

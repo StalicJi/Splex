@@ -126,6 +126,12 @@ final class WorkspaceContentViewController: NSViewController {
         }
     }
 
+    /// 只更新 Tab 列的「需要注意」標示，不重繪終端機區域，也不移動焦點。
+    func reloadAttentionMarks() {
+        guard let workspace = manager.selectedWorkspace else { return }
+        reloadTabStrip(for: workspace)
+    }
+
     /// 目前作用中終端機的標題（顯示在視窗副標題）。
     var activeTerminalTitle: String? {
         guard let workspace = manager.selectedWorkspace, let tab = workspace.selectedTab,
@@ -156,7 +162,9 @@ final class WorkspaceContentViewController: NSViewController {
     private func reloadTabStrip(for workspace: WorkspaceModel) {
         tabStrip.isHidden = workspace.tabs.count < 2
         let items = workspace.tabs.map { tab in
-            TabStripView.Item(id: tab.id, title: title(of: tab, in: workspace))
+            TabStripView.Item(
+                id: tab.id, title: title(of: tab, in: workspace),
+                needsAttention: manager.tabNeedsAttention(tab.id, in: workspace.id))
         }
         tabStrip.update(items: items, selectedID: workspace.selectedTab?.id)
     }

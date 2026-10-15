@@ -101,6 +101,27 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         XCTAssertEqual(session.gridSize.columns, 0, "關閉後 surface 應已釋放")
     }
 
+    /// 程式送出 BEL 與 OSC 9 桌面通知時，libghostty 的 action 要轉成 `TerminalAttention` 交給上層。
+    func testBellAndDesktopNotificationReachDelegate() throws {
+        let session = try startSession(Self.isolatedShell)
+        let delegate = AttentionRecordingDelegate()
+        session.delegate = delegate
+        run("echo ready", in: session)
+        waitForLine(in: session, description: "Shell 就緒") { $0 == "ready" }
+
+        run("printf '\\a'", in: session)
+        waitUntil("收到響鈴") { delegate.attentions.contains(.bell) } onTimeout: {
+            "收到的事件：\(delegate.attentions)"
+        }
+
+        run("printf '\\e]9;DevMux 測試通知\\a'", in: session)
+        waitUntil("收到桌面通知") {
+            delegate.attentions.contains { $0.summary == "DevMux 測試通知" }
+        } onTimeout: {
+            "收到的事件：\(delegate.attentions)"
+        }
+    }
+
     /// 使用者預設的登入 Shell（含個人設定與 PATH）。claude 未安裝時只驗證 Shell 可用。
     func testDefaultLoginShellHasUserPath() throws {
         let session = try startSession(TerminalSessionConfiguration())
@@ -149,4 +170,18 @@ private final class CloseRecordingDelegate: TerminalSessionDelegate {
     func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool) {
         closeRequestCount += 1
     }
+}
+
+@MainActor
+private final class AttentionRecordingDelegate: TerminalSessionDelegate {
+    private(set) var attentions: [TerminalAttention] = []
+
+    func terminalSession(_ session: TerminalSession, didChangeTitle title: String) {}
+
+    func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool {
+        attentions.append(attention)
+        return true
+    }
+
+    func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool) {}
 }

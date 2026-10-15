@@ -52,6 +52,17 @@ final class FakeTerminalSession: TerminalSession {
         delegate?.terminalSession(self, didChangeWorkingDirectory: path)
     }
 
+    /// 模擬終端機響鈴或送出桌面通知；回傳上層是否標示為「需要注意」。
+    @discardableResult
+    func simulateAttention(_ attention: TerminalAttention) -> Bool {
+        delegate?.terminalSession(self, didRequestAttention: attention) ?? false
+    }
+
+    /// 模擬終端機 View 取得鍵盤焦點。
+    func simulateFocus() {
+        delegate?.terminalSessionDidBecomeFocused(self)
+    }
+
     /// 模擬 Shell 自行結束（使用者輸入 exit）。
     func simulateProcessExit() {
         delegate?.terminalSessionDidRequestClose(self, processAlive: false)

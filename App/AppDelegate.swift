@@ -36,6 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        workspaceManager?.appDidBecomeActive()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         !Self.isRunningUnitTests
     }
@@ -61,6 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Workspace 初始化
 
+    private static func isAppActive() -> Bool {
+        NSApp.isActive
+    }
+
     private func makeWorkspaceManager() -> (WorkspaceManager, loadProblem: String?) {
         let sessions = TerminalSessionManager(engine: terminalEngine)
         let repository: WorkspaceRepository
@@ -68,7 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             repository = WorkspaceRepository(fileURL: try WorkspaceRepository.defaultFileURL())
         } catch {
             Self.logger.error("無法建立設定檔目錄：\(error.localizedDescription, privacy: .public)")
-            let manager = WorkspaceManager(document: WorkspaceDocument(), sessions: sessions, autosaver: nil)
+            let manager = WorkspaceManager(
+                document: WorkspaceDocument(), sessions: sessions, autosaver: nil, isAppActive: Self.isAppActive)
             return (manager, "無法建立設定檔目錄，這次的 Workspace 變更不會被保存。\n\(error.localizedDescription)")
         }
 
@@ -85,7 +94,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             loadProblem = "Workspace 設定檔無法讀取，已改用空白設定。\n原因：\(reason)\n\(backupNote)"
         }
         let manager = WorkspaceManager(
-            document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository))
+            document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository),
+            isAppActive: Self.isAppActive)
         return (manager, loadProblem)
     }
 

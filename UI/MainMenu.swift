@@ -51,6 +51,8 @@ enum MainMenu {
             switchItem.tag = number
             menu.addItem(switchItem)
         }
+        menu.addItem(item("跳到需要注意的終端機", #selector(MainWindowController.jumpToAttention(_:)), "u",
+                          [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("重新啟動已結束的終端機", #selector(MainWindowController.restartStoppedSessions(_:)), ""))
         menu.addItem(item("關閉 Workspace（結束其中的終端機）",

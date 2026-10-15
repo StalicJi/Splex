@@ -5,6 +5,7 @@ import AppKit
 /// - 點選或方向鍵切換 Workspace，按 Return 把焦點交回終端機。
 /// - 右鍵選單：重新命名、關閉（結束終端機）、刪除。
 /// - 清單順序固定，不因狀態改變重新排序，⌘1~9 的對應才不會跑掉。
+/// - 有終端機需要注意時，名稱前顯示 ●，副標題改為最新一筆通知的內容。
 @MainActor
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
@@ -19,6 +20,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         let name: String
         let subtitle: String
         let shortcut: String?
+        let needsAttention: Bool
     }
 
     init(manager: WorkspaceManager) {
@@ -70,11 +72,13 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     func reload() {
         let newRows = manager.workspaces.enumerated().map { index, workspace in
-            Row(
+            let attention = manager.latestAttention(in: workspace.id)
+            return Row(
                 id: workspace.id,
                 name: workspace.name,
-                subtitle: subtitle(for: workspace),
-                shortcut: index < 9 ? "⌘\(index + 1)" : nil)
+                subtitle: attention?.attention.summary ?? subtitle(for: workspace),
+                shortcut: index < 9 ? "⌘\(index + 1)" : nil,
+                needsAttention: attention != nil)
         }
         if newRows != rows {
             rows = newRows
@@ -149,7 +153,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? WorkspaceRowView
             ?? WorkspaceRowView(identifier: identifier)
         let item = rows[row]
-        cell.configure(name: item.name, subtitle: item.subtitle, shortcut: item.shortcut)
+        cell.configure(
+            name: item.name, subtitle: item.subtitle, shortcut: item.shortcut, needsAttention: item.needsAttention)
         return cell
     }
 
@@ -172,8 +177,9 @@ private final class SidebarTableView: NSTableView {
     }
 }
 
-/// Sidebar 的一列：名稱、目錄與執行中數量、快捷鍵提示。
+/// Sidebar 的一列：需要注意標示、名稱、目錄與執行中數量（或通知內容）、快捷鍵提示。
 private final class WorkspaceRowView: NSTableCellView {
+    private let attentionDot = NSTextField(labelWithString: "●")
     private let nameLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let shortcutLabel = NSTextField(labelWithString: "")
@@ -188,8 +194,14 @@ private final class WorkspaceRowView: NSTableCellView {
         subtitleLabel.lineBreakMode = .byTruncatingMiddle
         shortcutLabel.font = .systemFont(ofSize: 11)
         shortcutLabel.textColor = .tertiaryLabelColor
+        // 選取列的背景是強調色，用橘色才分得出來。
+        attentionDot.font = .systemFont(ofSize: 9)
+        attentionDot.textColor = .systemOrange
+        attentionDot.setAccessibilityElement(false)
 
-        let texts = NSStackView(views: [nameLabel, subtitleLabel])
+        let nameRow = NSStackView(views: [attentionDot, nameLabel])
+        nameRow.spacing = 4
+        let texts = NSStackView(views: [nameRow, subtitleLabel])
         texts.orientation = .vertical
         texts.alignment = .leading
         texts.spacing = 1
@@ -209,10 +221,14 @@ private final class WorkspaceRowView: NSTableCellView {
         fatalError("WorkspaceRowView 不支援從 Interface Builder 建立")
     }
 
-    func configure(name: String, subtitle: String, shortcut: String?) {
+    func configure(name: String, subtitle: String, shortcut: String?, needsAttention: Bool) {
+        attentionDot.isHidden = !needsAttention
         nameLabel.stringValue = name
         subtitleLabel.stringValue = subtitle
+        subtitleLabel.textColor = needsAttention ? .labelColor : .secondaryLabelColor
+        subtitleLabel.lineBreakMode = needsAttention ? .byTruncatingTail : .byTruncatingMiddle
         shortcutLabel.stringValue = shortcut ?? ""
-        setAccessibilityLabel("\(name)，\(subtitle)")
+        let state = needsAttention ? "，需要注意" : ""
+        setAccessibilityLabel("\(name)\(state)，\(subtitle)")
     }
 }

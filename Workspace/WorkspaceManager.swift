@@ -7,6 +7,8 @@ enum WorkspaceChange: Equatable {
     case list
     /// 某個 Workspace 的 Tab、Pane 或 Session 狀態改變。
     case content(WorkspaceID)
+    /// 「需要注意」的終端機有增減（只存在執行期間，不寫入設定檔）。
+    case attention
 }
 
 enum WorkspaceManagerError: LocalizedError, Equatable {
@@ -38,17 +40,22 @@ final class WorkspaceManager {
     private let sessions: TerminalSessionManager
     private let autosaver: WorkspaceAutosaver?
     private let directoryExists: (String) -> Bool
+    /// DevMux 是否為作用中的 App。不是作用中時，使用者沒有在看任何終端機。
+    private let isAppActive: () -> Bool
+    private var pendingAttention = AttentionQueue()
 
     init(
         document: WorkspaceDocument,
         sessions: TerminalSessionManager,
         autosaver: WorkspaceAutosaver?,
-        directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory
+        directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory,
+        isAppActive: @escaping () -> Bool = { true }
     ) {
         self.document = Self.normalizedForLaunch(document)
         self.sessions = sessions
         self.autosaver = autosaver
         self.directoryExists = directoryExists
+        self.isAppActive = isAppActive
     }
 
     // MARK: - 查詢
@@ -338,11 +345,67 @@ final class WorkspaceManager {
         sessions.shutdown()
     }
 
+    // MARK: - 需要注意
+
+    /// 需要注意的終端機數量（Dock 圖示的數字）。
+    var attentionCount: Int { pendingAttention.count }
+
+    /// Workspace 中最新的一筆提示，Sidebar 用來顯示標示與說明文字。
+    func latestAttention(in workspaceID: WorkspaceID) -> AttentionNotice? {
+        pendingAttention.newest(in: workspaceID)
+    }
+
+    func tabNeedsAttention(_ tabID: TabID, in workspaceID: WorkspaceID) -> Bool {
+        guard let tab = workspace(workspaceID)?.tabs.first(where: { $0.id == tabID }) else { return false }
+        return tab.paneSessions.values.contains(where: pendingAttention.contains)
+    }
+
+    /// 回到 DevMux 時，正在顯示的作用中窗格視為已看到。
+    func appDidBecomeActive() {
+        if reconcileAttention() {
+            onChange?(.attention)
+        }
+    }
+
+    /// 切換到最新一筆提示所在的 Workspace、Tab 與窗格，並清除該提示（⌘⇧U）。
+    /// 沒有提示時回傳 false，不做任何事。
+    @discardableResult
+    func jumpToLatestAttention() -> Bool {
+        guard let notice = pendingAttention.newest,
+              let pane = pane(of: notice.sessionID, in: notice.workspaceID) else { return false }
+        pendingAttention.remove(notice.sessionID)
+        mutateWorkspace(notice.workspaceID) { workspace in
+            guard let tabIndex = workspace.tabIndex(containing: pane) else { return }
+            workspace.selectedTabID = workspace.tabs[tabIndex].id
+            workspace.tabs[tabIndex].activePaneID = pane
+        }
+        document.selectedWorkspaceID = notice.workspaceID
+        commit([.list, .content(notice.workspaceID), .attention])
+        return true
+    }
+
     // MARK: - 私有輔助
 
     private func commit(_ changes: [WorkspaceChange]) {
         autosaver?.scheduleSave(document)
+        var changes = changes
+        if reconcileAttention() && !changes.contains(.attention) {
+            changes.append(.attention)
+        }
         changes.forEach { onChange?($0) }
+    }
+
+    /// 使用者正在看的終端機：作用中 App 裡，選取的 Workspace 的選取 Tab 的作用中窗格。
+    private var viewedSessionID: SessionID? {
+        guard isAppActive(), let tab = selectedWorkspace?.selectedTab else { return nil }
+        return tab.paneSessions[tab.activePaneID]
+    }
+
+    /// 移除已不需要的提示：Session 已結束（關閉窗格、結束 Workspace、Shell exit），
+    /// 或是使用者正在看的終端機。回傳是否有變動。
+    private func reconcileAttention() -> Bool {
+        let viewed = viewedSessionID
+        return pendingAttention.removeAll { !sessions.isLive($0.sessionID) || $0.sessionID == viewed }
     }
 
     private func mutateWorkspace(_ id: WorkspaceID, _ body: (inout WorkspaceModel) -> Void) {
@@ -499,7 +562,21 @@ extension WorkspaceManager: TerminalSessionDelegate {
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {
         guard let (workspaceID, sessionID) = location(of: session),
               let pane = pane(of: sessionID, in: workspaceID) else { return }
+        let cleared = pendingAttention.remove(sessionID)
         setActivePane(pane, in: workspaceID)
+        if cleared {
+            onChange?(.attention)
+        }
+    }
+
+    func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool {
+        guard let (workspaceID, sessionID) = location(of: session), sessionID != viewedSessionID else {
+            return false
+        }
+        pendingAttention.raise(AttentionNotice(
+            sessionID: sessionID, workspaceID: workspaceID, attention: attention, receivedAt: Date()))
+        onChange?(.attention)
+        return true
     }
 
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool {

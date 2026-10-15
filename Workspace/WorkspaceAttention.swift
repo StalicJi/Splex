@@ -1,0 +1,48 @@
+import Foundation
+
+/// 一筆「需要注意」紀錄：某個終端機在使用者沒看著它時響鈴或送出通知。
+struct AttentionNotice: Equatable {
+    let sessionID: SessionID
+    let workspaceID: WorkspaceID
+    let attention: TerminalAttention
+    let receivedAt: Date
+}
+
+/// 依到達順序保存「需要注意」紀錄，同一個 Session 只保留最新一筆。
+///
+/// 只存在 App 執行期間，不寫入 `workspaces.json`：重新開啟 App 時終端機都已結束，保存提示沒有意義。
+struct AttentionQueue {
+    /// 由舊到新排列。
+    private(set) var notices: [AttentionNotice] = []
+
+    var count: Int { notices.count }
+
+    var newest: AttentionNotice? { notices.last }
+
+    func newest(in workspaceID: WorkspaceID) -> AttentionNotice? {
+        notices.last { $0.workspaceID == workspaceID }
+    }
+
+    func contains(_ sessionID: SessionID) -> Bool {
+        notices.contains { $0.sessionID == sessionID }
+    }
+
+    /// 新增紀錄；同一個 Session 已有紀錄時改為最新的內容，並移到最新的位置。
+    mutating func raise(_ notice: AttentionNotice) {
+        notices.removeAll { $0.sessionID == notice.sessionID }
+        notices.append(notice)
+    }
+
+    /// 回傳是否有紀錄被移除。
+    @discardableResult
+    mutating func removeAll(where shouldRemove: (AttentionNotice) -> Bool) -> Bool {
+        let previousCount = notices.count
+        notices.removeAll(where: shouldRemove)
+        return notices.count != previousCount
+    }
+
+    @discardableResult
+    mutating func remove(_ sessionID: SessionID) -> Bool {
+        removeAll { $0.sessionID == sessionID }
+    }
+}

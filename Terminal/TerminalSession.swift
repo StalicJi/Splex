@@ -22,6 +22,22 @@ enum TerminalSessionRequest: Equatable {
     case closeTab
 }
 
+/// 終端機要求使用者注意的事件：響鈴（BEL）或程式送出的桌面通知（OSC 9 / OSC 777）。
+enum TerminalAttention: Equatable {
+    case bell
+    case notification(title: String, body: String)
+
+    /// 顯示在 Sidebar 的一行說明：通知優先顯示內文，沒有內文時顯示標題。
+    var summary: String {
+        switch self {
+        case .bell:
+            return "終端機響鈴"
+        case .notification(let title, let body):
+            return body.isEmpty ? title : body
+        }
+    }
+}
+
 @MainActor
 protocol TerminalSessionDelegate: AnyObject {
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String)
@@ -35,6 +51,10 @@ protocol TerminalSessionDelegate: AnyObject {
     /// 回傳 false 表示上層不處理，交回引擎預設行為。
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool
 
+    /// 終端機響鈴或送出桌面通知。回傳 true 表示已標示為「需要注意」；
+    /// 回傳 false 表示使用者正在看這個終端機，引擎改用預設回饋（響鈴時發出系統提示音）。
+    func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool
+
     /// 引擎要求關閉此 Session。processAlive 為 false 表示 Shell 程序已經結束。
     /// 一律在下一輪 run loop 才呼叫，接收端可以安全地在這裡呼叫 `close()`。
     func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool)
@@ -45,6 +65,7 @@ extension TerminalSessionDelegate {
     func terminalSession(_ session: TerminalSession, didChangeWorkingDirectory path: String) {}
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {}
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool { false }
+    func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool { false }
 }
 
 /// 單一終端機 Session：一個 Shell 程序與其顯示用的 AppKit View。

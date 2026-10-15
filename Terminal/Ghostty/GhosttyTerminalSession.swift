@@ -139,6 +139,22 @@ final class GhosttyTerminalSession: TerminalSession {
         case GHOSTTY_ACTION_OPEN_URL:
             return openURL(action.action.open_url)
 
+        case GHOSTTY_ACTION_RING_BELL:
+            // 使用者正在看這個終端機時，上層不標示，維持原本的系統提示音。
+            if delegate?.terminalSession(self, didRequestAttention: .bell) != true {
+                NSSound.beep()
+            }
+            return true
+
+        case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
+            // libghostty 已依 `desktop-notifications` 設定過濾；DevMux 不發系統通知，只標示在 Sidebar。
+            let notification = action.action.desktop_notification
+            let attention = TerminalAttention.notification(
+                title: notification.title.map { String(cString: $0) } ?? "",
+                body: notification.body.map { String(cString: $0) } ?? "")
+            _ = delegate?.terminalSession(self, didRequestAttention: attention)
+            return true
+
         default:
             // Tab / Split 相關 action 交給 Workspace 層；不支援的交回 libghostty 預設處理。
             guard let request = Self.layoutRequest(from: action) else { return false }
