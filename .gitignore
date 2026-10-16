@@ -17,3 +17,9 @@ Vendor/.ghosttykit-build-key
 
 # Claude Code 個人設定（不進版控）
 .claude/settings.local.json
+
+# Impeccable 過程產物（評審報告、截圖、執行期 log、個人設定）
+.impeccable/critique/
+.impeccable/review/
+.impeccable/questions/
+.impeccable/config.local.json

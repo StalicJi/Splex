@@ -1,0 +1,309 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-16T16:27:50Z",
+  "title": "Design System: Splex",
+  "extensions": {
+    "colorMeta": {
+      "wait-yellow": {
+        "role": "primary",
+        "displayName": "Prompt Yellow",
+        "canonical": "主題 ANSI yellow；退回 NSColor.systemYellow（淺 #FFCC00／深 #FFD60A）",
+        "tonalRamp": [
+          "oklch(15% 0.17 91)",
+          "oklch(27% 0.17 91)",
+          "oklch(39% 0.17 91)",
+          "oklch(51% 0.17 91)",
+          "oklch(63% 0.17 91)",
+          "oklch(75% 0.17 91)",
+          "oklch(85% 0.17 91)",
+          "oklch(95% 0.17 91)"
+        ]
+      },
+      "run-green": {
+        "role": "secondary",
+        "displayName": "Running Green",
+        "canonical": "主題 ANSI green；退回 NSColor.systemGreen（淺 #34C759／深 #30D158），非色塊時調整至 ≥4.5:1",
+        "tonalRamp": [
+          "oklch(15% 0.17 147)",
+          "oklch(27% 0.17 147)",
+          "oklch(39% 0.17 147)",
+          "oklch(51% 0.17 147)",
+          "oklch(63% 0.17 147)",
+          "oklch(75% 0.17 147)",
+          "oklch(85% 0.17 147)",
+          "oklch(95% 0.17 147)"
+        ]
+      },
+      "fail-red": {
+        "role": "secondary",
+        "displayName": "Failure Red",
+        "canonical": "主題 ANSI red；退回 NSColor.systemRed（淺 #FF3B30／深 #FF453A），非色塊時調整至 ≥4.5:1",
+        "tonalRamp": [
+          "oklch(15% 0.2 29)",
+          "oklch(27% 0.2 29)",
+          "oklch(39% 0.2 29)",
+          "oklch(51% 0.2 29)",
+          "oklch(63% 0.2 29)",
+          "oklch(75% 0.2 29)",
+          "oklch(85% 0.2 29)",
+          "oklch(95% 0.2 29)"
+        ]
+      },
+      "exit-gray": {
+        "role": "secondary",
+        "displayName": "Exited Gray",
+        "canonical": "主題 ANSI bright black；退回 NSColor.secondaryLabelColor",
+        "tonalRamp": [
+          "oklch(15% 0 0)",
+          "oklch(27% 0 0)",
+          "oklch(39% 0 0)",
+          "oklch(51% 0 0)",
+          "oklch(63% 0 0)",
+          "oklch(75% 0 0)",
+          "oklch(85% 0 0)",
+          "oklch(95% 0 0)"
+        ]
+      },
+      "label": {
+        "role": "neutral",
+        "displayName": "Label",
+        "canonical": "NSColor.labelColor（動態；深色外觀為白 0.85）",
+        "tonalRamp": [
+          "oklch(15% 0 0)",
+          "oklch(27% 0 0)",
+          "oklch(39% 0 0)",
+          "oklch(51% 0 0)",
+          "oklch(63% 0 0)",
+          "oklch(75% 0 0)",
+          "oklch(85% 0 0)",
+          "oklch(95% 0 0)"
+        ]
+      },
+      "secondary-label": {
+        "role": "neutral",
+        "displayName": "Secondary Label",
+        "canonical": "NSColor.secondaryLabelColor（動態）",
+        "tonalRamp": [
+          "oklch(15% 0 0)",
+          "oklch(27% 0 0)",
+          "oklch(39% 0 0)",
+          "oklch(51% 0 0)",
+          "oklch(63% 0 0)",
+          "oklch(75% 0 0)",
+          "oklch(85% 0 0)",
+          "oklch(95% 0 0)"
+        ]
+      },
+      "quaternary-label": {
+        "role": "neutral",
+        "displayName": "Quaternary Label",
+        "canonical": "NSColor.quaternaryLabelColor（動態）",
+        "tonalRamp": [
+          "oklch(15% 0 0)",
+          "oklch(27% 0 0)",
+          "oklch(39% 0 0)",
+          "oklch(51% 0 0)",
+          "oklch(63% 0 0)",
+          "oklch(75% 0 0)",
+          "oklch(85% 0 0)",
+          "oklch(95% 0 0)"
+        ]
+      },
+      "window-background": {
+        "role": "neutral",
+        "displayName": "Window Background",
+        "canonical": "NSColor.windowBackgroundColor（動態；深色外觀約 #323232）",
+        "tonalRamp": [
+          "oklch(15% 0 0)",
+          "oklch(27% 0 0)",
+          "oklch(39% 0 0)",
+          "oklch(51% 0 0)",
+          "oklch(63% 0 0)",
+          "oklch(75% 0 0)",
+          "oklch(85% 0 0)",
+          "oklch(95% 0 0)"
+        ]
+      },
+      "control-accent": {
+        "role": "neutral",
+        "displayName": "Control Accent",
+        "canonical": "NSColor.controlAccentColor（跟隨系統強調色）",
+        "tonalRamp": [
+          "oklch(15% 0.2 255)",
+          "oklch(27% 0.2 255)",
+          "oklch(39% 0.2 255)",
+          "oklch(51% 0.2 255)",
+          "oklch(63% 0.2 255)",
+          "oklch(75% 0.2 255)",
+          "oklch(85% 0.2 255)",
+          "oklch(95% 0.2 255)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "text": {
+        "displayName": "Text",
+        "purpose": "名稱、鍵名、狀態列標題、WAIT 通知摘要。"
+      },
+      "text-emphasized": {
+        "displayName": "Text Emphasized",
+        "purpose": "選取中或需要注意的名稱；Inspector 的 Workspace 名稱。"
+      },
+      "section-header": {
+        "displayName": "Section Header",
+        "purpose": "WORKSPACES／QUICK ACCESS／TERMINALS；全大寫、secondaryLabelColor。"
+      },
+      "data": {
+        "displayName": "Data",
+        "purpose": "branch、路徑、數量、快捷鍵、Tab 編號；中段截斷。"
+      },
+      "token": {
+        "displayName": "Token",
+        "purpose": "狀態字 WAIT／RUN／EXIT／FAIL。"
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "wait-flash",
+        "value": "120ms ease-out, backgroundColor from labelColor",
+        "purpose": "同一對象真實變成 WAIT 時色塊反白閃一次；減少動態效果時停用。"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "sidebar-min",
+        "value": "220px"
+      },
+      {
+        "name": "inspector-min",
+        "value": "200px"
+      },
+      {
+        "name": "window-min",
+        "value": "640px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "WAIT Status Plate",
+      "kind": "chip",
+      "refersTo": "status-wait-plate",
+      "description": "唯一的有色色塊：主題黃色原色，文字黑或白取高對比；出現時閃一次 120ms（減少動態效果時不播）。",
+      "html": "<span class=\"ds-status\"><span class=\"ds-status-inner ds-status-wait\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"4.5\" fill=\"currentColor\"/></svg>WAIT</span></span>",
+      "css": ".ds-status { display: inline-flex; align-items: center; gap: 3px; height: 16px; width: 52px; box-sizing: border-box; font: 600 11px/16px 'SF Mono', ui-monospace, Menlo, monospace; } .ds-status-inner { display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; border-radius: 3px; height: 16px; } .ds-status-wait { background: #FFCC00; color: #000; } .ds-status-wait.ds-flash { animation: ds-flash 120ms ease-out; } @keyframes ds-flash { from { background: rgba(0,0,0,0.85); } } @media (prefers-contrast: more) { .ds-status-wait { box-shadow: inset 0 0 0 1px rgba(0,0,0,0.85); } } @media (prefers-reduced-motion: reduce) { .ds-status-wait.ds-flash { animation: none; } }"
+    },
+    {
+      "name": "Status Text (RUN / EXIT)",
+      "kind": "chip",
+      "refersTo": "status-text",
+      "description": "非色塊狀態：彩色文字＋符號，對視窗背景 ≥4.5:1（數值為淺色外觀下調整後的近似值）。",
+      "html": "<span class=\"ds-status\"><span class=\"ds-status-inner ds-status-run\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\"/><path d=\"M5 1a4 4 0 0 0 0 8z\" fill=\"currentColor\"/></svg>RUN</span></span> <span class=\"ds-status\"><span class=\"ds-status-inner ds-status-exit\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\"/><path d=\"M2.2 7.8 7.8 2.2\" stroke=\"currentColor\" stroke-width=\"1.2\"/></svg>EXIT</span></span>",
+      "css": ".ds-status { display: inline-flex; align-items: center; gap: 3px; height: 16px; width: 52px; box-sizing: border-box; font: 600 11px/16px 'SF Mono', ui-monospace, Menlo, monospace; } .ds-status-inner { display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; border-radius: 3px; height: 16px; } .ds-status-run { color: #1F7735; } .ds-status-exit { color: rgba(0,0,0,0.5); }"
+    },
+    {
+      "name": "Tab",
+      "kind": "nav",
+      "refersTo": "tab",
+      "description": "tmux window list 式 Tab：編號＋名稱；滑過為 quaternary 底，選取為 labelColor 0.88 反白。",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\"><button class=\"ds-tab ds-tab-selected\" role=\"tab\" aria-selected=\"true\"><span class=\"ds-tab-num\">1</span> claude <span class=\"ds-tab-close\" aria-label=\"關閉 Tab\">×</span></button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\"><span class=\"ds-tab-num\">2</span> xcodebuild</button></div>",
+      "css": ".ds-tabs { display: flex; gap: 2px; height: 28px; align-items: center; padding: 0 8px; background: #ECECEC; } .ds-tab { height: 22px; padding: 0 4px 0 8px; border: 0; border-radius: 4px; background: none; color: rgba(0,0,0,0.85); font: 400 12px -apple-system, 'SF Pro Text', system-ui, sans-serif; cursor: default; } .ds-tab-num { font: 400 11px 'SF Mono', ui-monospace, Menlo, monospace; color: rgba(0,0,0,0.5); } .ds-tab:hover { background: rgba(0,0,0,0.1); } .ds-tab:focus-visible { outline: 2px solid #007AFF; outline-offset: 1px; } .ds-tab-selected, .ds-tab-selected:hover { background: rgba(0,0,0,0.75); color: #ECECEC; font-weight: 600; } .ds-tab-selected .ds-tab-num { color: #ECECEC; } .ds-tab-close { margin-left: 4px; }"
+    },
+    {
+      "name": "Sidebar Row",
+      "kind": "nav",
+      "refersTo": "sidebar-row",
+      "description": "prompt 式兩行列：狀態欄位＋名稱＋⌘N；第二行 branch 或 WAIT 摘要，右側 執行中/全部 數量。",
+      "html": "<div class=\"ds-row\" aria-label=\"billing-api，已結束，/tmp，1/2 執行中\"><div class=\"ds-row-line\"><span class=\"ds-status\"><span class=\"ds-status-inner ds-status-exit\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\"/><path d=\"M2.2 7.8 7.8 2.2\" stroke=\"currentColor\" stroke-width=\"1.2\"/></svg>EXIT</span></span><span class=\"ds-row-name\">billing-api</span><span class=\"ds-row-data\">⌘2</span></div><div class=\"ds-row-line ds-row-second\"><span class=\"ds-row-data ds-row-path\">/tmp</span><span class=\"ds-row-data\" title=\"執行中／全部終端機\">1/2</span></div></div>",
+      "css": ".ds-status { display: inline-flex; align-items: center; gap: 3px; height: 16px; width: 52px; box-sizing: border-box; font: 600 11px/16px 'SF Mono', ui-monospace, Menlo, monospace; } .ds-status-inner { display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; border-radius: 3px; height: 16px; } .ds-status-exit { color: rgba(0,0,0,0.5); } .ds-row { width: 220px; height: 40px; padding: 6px 8px 0 12px; box-sizing: border-box; background: #ECECEC; border-radius: 6px; } .ds-row:hover { background: rgba(0,0,0,0.05); } .ds-row-line { display: flex; align-items: center; gap: 4px; } .ds-row-second { margin-top: 2px; padding-left: 56px; } .ds-row-name { flex: 1; font: 400 12px -apple-system, 'SF Pro Text', system-ui, sans-serif; color: rgba(0,0,0,0.85); } .ds-row-path { flex: 1; } .ds-row-data { font: 400 11px 'SF Mono', ui-monospace, Menlo, monospace; color: rgba(0,0,0,0.5); }"
+    },
+    {
+      "name": "Section Header",
+      "kind": "custom",
+      "refersTo": "section-header",
+      "description": "12pt semibold、全大寫、字距 0.4、secondaryLabelColor；不加 kicker。",
+      "html": "<div class=\"ds-section-header\">WORKSPACES</div>",
+      "css": ".ds-section-header { font: 600 12px -apple-system, 'SF Pro Text', system-ui, sans-serif; letter-spacing: 0.4px; text-transform: uppercase; color: rgba(0,0,0,0.5); }"
+    },
+    {
+      "name": "Status Bar",
+      "kind": "custom",
+      "refersTo": "status-bar",
+      "description": "分段狀態列：左側狀態欄位＋終端機標題，右側 branch｜路徑，以細分隔線隔開。",
+      "html": "<div class=\"ds-bar\"><span class=\"ds-status\"><span class=\"ds-status-inner ds-status-run\"><svg width=\"9\" height=\"9\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><circle cx=\"5\" cy=\"5\" r=\"4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\"/><path d=\"M5 1a4 4 0 0 0 0 8z\" fill=\"currentColor\"/></svg>RUN</span></span><span class=\"ds-bar-title\">claude</span><span class=\"ds-bar-spacer\"></span><span class=\"ds-bar-data\">main</span><span class=\"ds-bar-rule\"></span><span class=\"ds-bar-data\">~/Projects/splex</span></div>",
+      "css": ".ds-status { display: inline-flex; align-items: center; gap: 3px; height: 16px; width: 52px; box-sizing: border-box; font: 600 11px/16px 'SF Mono', ui-monospace, Menlo, monospace; } .ds-status-inner { display: inline-flex; align-items: center; gap: 3px; padding: 0 4px; border-radius: 3px; height: 16px; } .ds-status-run { color: #1F7735; } .ds-bar { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 12px 0 8px; background: #ECECEC; border-top: 1px solid rgba(0,0,0,0.1); } .ds-bar-title { font: 400 12px -apple-system, 'SF Pro Text', system-ui, sans-serif; color: rgba(0,0,0,0.85); } .ds-bar-spacer { flex: 1; } .ds-bar-data { font: 400 11px 'SF Mono', ui-monospace, Menlo, monospace; color: rgba(0,0,0,0.5); } .ds-bar-rule { width: 1px; height: 12px; background: rgba(0,0,0,0.1); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Status Line",
+    "overview": "Splex 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。它拒絕 macOS source list 常見的「彩色圓點＋說明文字」，改成一欄可以由上而下一眼掃完的狀態字（WAIT／RUN／EXIT／FAIL），讓「哪個 agent 在等我」成為整個畫面唯一大聲的東西。\n\n外框是系統原生的：半透明側欄材質、系統語意色、SF Pro 與 SF Mono、SF Symbols，自動跟隨淺色／深色外觀與輔助功能設定。狀態色不是 App 自己挑的，而是直接取自使用者 Ghostty 主題的 ANSI 色盤，所以外框與任何終端機配色都屬於同一個世界；沒有主題時退回系統色。外框整體只用一個字級（12pt），層次只靠字重、大寫、反白與細分隔線。\n\n密度高而安靜：執行中是預設狀態，不需要被強調；顏色只出現在狀態與可操作元素上；唯一的有色色塊是 WAIT。",
+    "keyCharacteristics": [
+      "單一字級（12pt SF Pro），等寬字（11pt SF Mono）只用於狀態字與資料。",
+      "全 App 共用同一個狀態欄位元件：SF Symbol＋等寬狀態字，固定寬度上下對齊。",
+      "狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝EXIT）。",
+      "WAIT 是唯一的有色反白色塊；選取中的 Tab 是無彩的反白。",
+      "原生材質與系統語意色，無自訂陰影、無漸層。"
+    ],
+    "rules": [
+      {
+        "name": "The Borrowed Palette Rule",
+        "body": "狀態色一律從 `ANSIPalette` 解析（`StatusColors.resolve`），沒有主題時退回對應的系統色。不要為狀態寫死自訂色值。",
+        "section": "colors"
+      },
+      {
+        "name": "The Legible Text Rule",
+        "body": "非色塊的狀態字（RUN／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。",
+        "section": "colors"
+      },
+      {
+        "name": "The One Plate Rule",
+        "body": "WAIT 是唯一的有色色塊。其他狀態只有彩色文字，選取中的 Tab 是無彩反白；新增狀態或元件不得再引入第二種有色色塊。",
+        "section": "colors"
+      },
+      {
+        "name": "The Color Means State Rule",
+        "body": "顏色只用在狀態與可操作元素上；名稱、標題、資料一律使用系統語意灰階。",
+        "section": "colors"
+      },
+      {
+        "name": "The One Size Rule",
+        "body": "外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。",
+        "section": "typography"
+      },
+      {
+        "name": "The Mono Is Data Rule",
+        "body": "等寬字只用在狀態字與資料（branch、路徑、數量、編號）。標題、名稱、說明文字用 SF Pro。",
+        "section": "typography"
+      },
+      {
+        "name": "The Fixed Column Rule",
+        "body": "狀態欄位固定寬 52pt（只有符號時 16pt）；沒有終端機時保留寬度但隱藏，同一欄的名稱永遠上下對齊。",
+        "section": "layout"
+      },
+      {
+        "name": "The Native Depth Rule",
+        "body": "不加陰影、不加漸層；需要分層時用系統材質或 1pt 分隔線。",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** 所有狀態顯示都使用 `StatusBadge`，不要另做圓點或彩色標籤。",
+      "**Do** 狀態色從 `StatusBadge.palette`（主題 ANSI 色盤）解析，退回系統色。",
+      "**Do** 非色塊狀態字對 `windowBackgroundColor` 維持 ≥4.5:1。",
+      "**Do** 讓 RUN 保持安靜：Tab 列不為 RUN 顯示旗標。",
+      "**Do** 層次只用字重、大寫、反白與細分隔線，字級固定 12pt（等寬 11pt）。",
+      "**Do** 每個狀態都搭配 SF Symbol 與文字，並把語音名稱寫進所在列的 accessibility label。",
+      "**Do** 遵守「減少動態效果」與「提高對比」：前者停用閃爍，後者為 WAIT 色塊加 1pt `labelColor` 描邊。"
+    ],
+    "donts": [
+      "**Don't** 在 WAIT 以外引入任何有色色塊或有色選取底。",
+      "**Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 的 Workspace 名稱本身就是標題。",
+      "**Don't** 把等寬字用在標題、名稱或說明文字上。",
+      "**Don't** 用字級大小製造層次。",
+      "**Don't** 覆寫終端機區的字型或配色；外框必須與任意主題相容。",
+      "**Don't** 為 cell 重用或首次顯示播放 WAIT 閃爍；只有同一對象的真實狀態變化才閃。",
+      "**Don't** 加入自訂陰影或漸層。"
+    ]
+  }
+}

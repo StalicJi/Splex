@@ -5,7 +5,7 @@ primary_target: "UI/MainWindowController.swift"
 related_targets: ["UI/WorkspaceSidebarViewController.swift","UI/TabStripView.swift","UI/InspectorViewController.swift","UI/WorkspaceContentViewController.swift"]
 ---
 
-# DevMux 主視窗
+# Splex 主視窗
 
 範圍：主視窗外框（Sidebar、Tab 列、狀態列、Inspector）。模式：Operate。
 使用者：作者本人，同時跑多個 Claude Code / Codex agent。任務：一眼知道哪個在等我、哪個在跑、各在哪個 branch、最新通知說什麼，然後一鍵切過去。
