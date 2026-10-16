@@ -21,9 +21,19 @@ final class SessionStatusTests: XCTestCase {
     func testSummaryPicksWhatNeedsTheUserMost() {
         XCTAssertEqual(SessionStatus.summary(of: [.running, .waiting, .exited]), .waiting)
         XCTAssertEqual(SessionStatus.summary(of: [.running, .failed, .exited]), .failed)
-        XCTAssertEqual(SessionStatus.summary(of: [.running, .exited]), .exited, "有已結束的終端機要讓使用者看到")
+        XCTAssertEqual(SessionStatus.summary(of: [.exited, .failed]), .failed)
+        XCTAssertEqual(SessionStatus.summary(of: [.failed, .waiting]), .waiting)
         XCTAssertEqual(SessionStatus.summary(of: [.running]), .running)
         XCTAssertNil(SessionStatus.summary(of: []), "沒有終端機時沒有狀態")
+    }
+
+    func testSummaryShowsExitedOnlyWhenNothingIsRunning() {
+        XCTAssertEqual(
+            SessionStatus.summary(of: [.running, .exited]), .running,
+            "結束一個 Shell 不需要處理，還有終端機在跑時不蓋過 RUN")
+        XCTAssertEqual(SessionStatus.summary(of: [.exited, .running, .exited]), .running, "與順序無關")
+        XCTAssertEqual(SessionStatus.summary(of: [.exited, .exited]), .exited, "全部結束才是 EXIT")
+        XCTAssertEqual(SessionStatus.summary(of: [.exited]), .exited)
     }
 
     func testWorkspaceStatusFollowsAttentionAndProcessLifecycle() throws {

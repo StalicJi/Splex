@@ -18,8 +18,13 @@ enum SessionStatus: Int, Comparable, CaseIterable, Sendable {
         lhs.rawValue < rhs.rawValue
     }
 
-    /// 多個終端機合併成一個狀態：取最需要使用者處理的那一個。
+    /// 多個終端機合併成一個狀態：WAIT、FAIL 需要使用者處理，優先顯示；
+    /// 其次只要還有終端機在跑就是 RUN，全部結束才是 EXIT（結束一個 Shell 不需要處理，不該蓋過執行中）。
     static func summary(of statuses: some Sequence<SessionStatus>) -> SessionStatus? {
-        statuses.max()
+        let statuses = Set(statuses)
+        if let needsUser = statuses.filter({ $0 == .waiting || $0 == .failed }).max() {
+            return needsUser
+        }
+        return statuses.contains(.running) ? .running : statuses.max()
     }
 }
