@@ -42,8 +42,8 @@ final class GhosttyRuntime {
     private var config: ghostty_config_t?
     /// 非作用中窗格要覆蓋的顏色，來自設定檔的 `unfocused-split-opacity` 與 `unfocused-split-fill`。
     private(set) var unfocusedPaneOverlay: NSColor?
-    /// 設定檔的 `background`，窗格周圍與已結束窗格的背景跟著終端機主題。
-    private(set) var terminalBackground: NSColor?
+    /// 設定檔的 `background` 與 `palette`，外框跟著終端機主題。
+    private(set) var terminalTheme = TerminalTheme()
     private var notificationObservers: [NSObjectProtocol] = []
 
     init() throws {
@@ -57,7 +57,9 @@ final class GhosttyRuntime {
         ghostty_config_finalize(config)
         Self.logDiagnostics(of: config)
         unfocusedPaneOverlay = Self.unfocusedPaneOverlay(from: config)
-        terminalBackground = Self.color(forKey: "background", in: config).map { $0.withAlphaComponent(1) }
+        terminalTheme = TerminalTheme(
+            background: Self.color(forKey: "background", in: config).map { $0.withAlphaComponent(1) },
+            palette: Self.ansiPalette(in: config))
 
         var runtimeConfig = Self.makeRuntimeConfig(userdata: nil)
         guard let app = ghostty_app_new(&runtimeConfig, config) else {
@@ -173,6 +175,20 @@ final class GhosttyRuntime {
 
         let fill = color(forKey: "unfocused-split-fill", in: config) ?? color(forKey: "background", in: config)
         return fill?.withAlphaComponent(CGFloat(1 - clampedOpacity))
+    }
+
+    /// 設定檔沒有指定 `palette` 時，Ghostty 仍會回傳它的預設色盤。
+    private static func ansiPalette(in config: ghostty_config_t) -> ANSIPalette? {
+        var palette = ghostty_config_palette_s()
+        let key = "palette"
+        guard ghostty_config_get(config, &palette, key, UInt(key.utf8.count)) else { return nil }
+        let colors = withUnsafeBytes(of: palette.colors) { Array($0.bindMemory(to: ghostty_config_color_s.self)) }
+        func color(_ index: Int) -> NSColor {
+            NSColor(
+                srgbRed: CGFloat(colors[index].r) / 255, green: CGFloat(colors[index].g) / 255,
+                blue: CGFloat(colors[index].b) / 255, alpha: 1)
+        }
+        return ANSIPalette(red: color(1), green: color(2), yellow: color(3), brightBlack: color(8))
     }
 
     private static func color(forKey key: String, in config: ghostty_config_t) -> NSColor? {

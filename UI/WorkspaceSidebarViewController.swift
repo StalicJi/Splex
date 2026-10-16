@@ -5,7 +5,8 @@ import AppKit
 /// - 點選或方向鍵切換 Workspace，按 Return 把焦點交回終端機。
 /// - 右鍵選單：重新命名、關閉（結束終端機）、刪除。
 /// - 清單順序固定，不因狀態改變重新排序，⌘1~9 的對應才不會跑掉。
-/// - 每列顯示名稱、⌘N 快捷鍵與終端機數量；有終端機需要注意時，第二行改為橘色圓點與最新一筆通知的內容。
+/// - 每列像一行終端機 prompt：固定欄位的狀態字（WAIT／RUN／EXIT／FAIL）、名稱、⌘N；
+///   第二行是 branch（不在 Git repository 時是目錄），需要注意時改為最新一筆通知的內容。
 /// - 下方 Quick Access：從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）。
 ///   也可以用選單指令 ⇧⌘O / ⌥⌘O 開啟同樣的選單，⇧⌘L 把鍵盤焦點移到清單。
 @MainActor
@@ -18,22 +19,37 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var isApplyingSelection = false
     /// Sidebar 內容的左側起點。source list 的列本身從 16pt 開始，標題與 Quick Access 對齊到同一條線。
     fileprivate static let contentLeading: CGFloat = 16
-    /// 目錄是否在 Git repository 內，決定列的圖示。只在第一次遇到某個目錄時讀檔。
-    private var gitRepositoryCache: [String: Bool] = [:]
+    private let branches = GitBranchCache()
 
     fileprivate struct Row: Equatable {
         let id: WorkspaceID
         let name: String
-        let subtitle: String
+        /// nil 表示沒有終端機。
+        let status: SessionStatus?
+        let detail: Detail
+        /// 執行中／全部；全部都在執行時只顯示總數。
+        let sessionCount: String
         /// 1~9 對應 ⌘1~⌘9；第 10 個以後沒有快捷鍵。
         let shortcutNumber: Int?
-        let needsAttention: Bool
-        let isGitRepository: Bool
+    }
+
+    /// 第二行的內容。
+    fileprivate enum Detail: Equatable {
+        case branch(String)
+        case directory(String)
+        case notice(String)
+
+        var text: String {
+            switch self {
+            case .branch(let text), .directory(let text), .notice(let text): text
+            }
+        }
     }
 
     init(manager: WorkspaceManager) {
         self.manager = manager
         super.init(nibName: nil, bundle: nil)
+        branches.onUpdate = { [weak self] in self?.reload() }
     }
 
     @available(*, unavailable)
@@ -46,7 +62,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.addTableColumn(column)
         tableView.headerView = nil
         tableView.style = .sourceList
-        tableView.rowHeight = 44
+        tableView.rowHeight = 40
         tableView.dataSource = self
         tableView.delegate = self
         tableView.menu = makeContextMenu()
@@ -93,34 +109,24 @@ final class WorkspaceSidebarViewController: NSViewController {
             root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
         view = container
-        view.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        view.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
     }
 
     func reload() {
         let newRows = manager.workspaces.enumerated().map { index, workspace in
-            let attention = manager.latestAttention(in: workspace.id)
-            return Row(
+            Row(
                 id: workspace.id,
                 name: workspace.name,
-                subtitle: attention?.attention.summary ?? subtitle(for: workspace),
-                shortcutNumber: index < 9 ? index + 1 : nil,
-                needsAttention: attention != nil,
-                isGitRepository: isGitRepository(workspace.workingDirectory))
+                status: manager.status(ofWorkspace: workspace.id),
+                detail: detail(for: workspace),
+                sessionCount: sessionCount(of: workspace),
+                shortcutNumber: index < 9 ? index + 1 : nil)
         }
         if newRows != rows {
             rows = newRows
             tableView.reloadData()
         }
         applySelection()
-    }
-
-    private func isGitRepository(_ directory: String) -> Bool {
-        if let cached = gitRepositoryCache[directory] {
-            return cached
-        }
-        let isRepository = GitBranchReader.branch(at: directory) != nil
-        gitRepositoryCache[directory] = isRepository
-        return isRepository
     }
 
     /// 選取列的名稱用粗體；其他列一般字重，層次才分得出來。
@@ -161,7 +167,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         button.isBordered = false
         button.imagePosition = .imageLeading
         button.contentTintColor = .secondaryLabelColor
-        button.font = Typography.body
+        button.font = Typography.text
         button.toolTip = "從 \(title) 開啟 Workspace"
         return button
     }
@@ -274,14 +280,22 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     // MARK: - 私有輔助
 
-    /// 第二行：全部執行中時顯示數量，有已結束的終端機時一併標示。
-    private func subtitle(for workspace: WorkspaceModel) -> String {
+    /// 第二行：需要注意時是通知內容，否則是 branch；不在 Git repository 時是目錄。
+    private func detail(for workspace: WorkspaceModel) -> Detail {
+        if let notice = manager.latestAttention(in: workspace.id) {
+            return .notice(notice.attention.summary)
+        }
+        let directory = manager.currentDirectory(in: workspace.id) ?? workspace.workingDirectory
+        if let branch = branches.branch(for: directory) {
+            return .branch(branch)
+        }
+        return .directory((directory as NSString).abbreviatingWithTildeInPath)
+    }
+
+    private func sessionCount(of workspace: WorkspaceModel) -> String {
         let total = workspace.tabs.reduce(0) { $0 + $1.paneSessions.count }
         let running = manager.runningSessionCount(in: workspace.id)
-        if total == 0 {
-            return "沒有終端機"
-        }
-        return running == total ? "\(total) 個終端機" : "\(running)／\(total) 個終端機執行中"
+        return running == total ? "\(total)" : "\(running)/\(total)"
     }
 
     private func applySelection() {
@@ -343,6 +357,14 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         rows.count
     }
 
+    /// 需要注意的列多一行，通知內容才看得到重點（例如「需要你的許可才能執行 git push」）。
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard rows.indices.contains(row), case .notice = rows[row].detail else { return tableView.rowHeight }
+        return Self.noticeRowHeight
+    }
+
+    fileprivate static let noticeRowHeight: CGFloat = 54
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let identifier = NSUserInterfaceItemIdentifier("WorkspaceRow")
         let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? WorkspaceRowView
@@ -372,19 +394,31 @@ private final class SidebarTableView: NSTableView {
     }
 }
 
-/// Sidebar 的一列：圖示、名稱、快捷鍵提示；第二行是終端機數量，需要注意時改為圓點與通知內容。
+/// Sidebar 的一列，像一行終端機 prompt：
 ///
-/// 選取列在作用中視窗是強調色背景，文字與圖示改用反白色；橘色圓點也改成白色，否則對比不足。
+///     [RUN ] DevMux                    ⌘3        [WAIT] dev-mux · agent       ⌘1
+///            ⎇ main                     3         💬 Claude 需要你的許可才能執行
+///                                                    git push
+///
+/// 狀態欄位固定寬度，名稱與第二行從同一條線開始，視線可以由上往下掃過所有狀態。
+/// 需要注意時第二行改為通知內容，從狀態欄位的左緣開始、用滿整列寬度、最多兩行，不顯示數量。
+/// 狀態欄位的符號對齊 Sidebar 的內容起點，色塊往左突出（像懸掛標點），文字線才不會被推開。
+/// 選取列在作用中視窗是強調色背景，文字改用反白色；WAIT 色塊維持原色。
 private final class WorkspaceRowView: NSTableCellView {
-    private let iconView = NSImageView()
-    private let attentionDot = NSImageView()
+    private let badge = StatusBadge()
     private let nameLabel = NSTextField(labelWithString: "")
-    private let subtitleLabel = NSTextField(labelWithString: "")
-    private let shortcutLabel = NSTextField(labelWithString: "")
-    private var needsAttention = false
+    private let detailIcon = NSImageView()
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
+    private let countLabel = Typography.dataLabel()
+    private let shortcutLabel = Typography.dataLabel()
+    private var detail: WorkspaceSidebarViewController.Detail = .directory("")
+    private var workspaceID: WorkspaceID?
+    private var detailBelowName: NSLayoutConstraint!
+    private var detailBelowBadge: NSLayoutConstraint!
+    private weak var secondLine: NSStackView?
 
     var isSelectedRow = false {
-        didSet { nameLabel.font = isSelectedRow ? Typography.rowTitleSelected : Typography.rowTitle }
+        didSet { applyFonts() }
     }
 
     override var backgroundStyle: NSView.BackgroundStyle {
@@ -394,35 +428,44 @@ private final class WorkspaceRowView: NSTableCellView {
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
-        nameLabel.font = Typography.rowTitle
         nameLabel.lineBreakMode = .byTruncatingTail
-        subtitleLabel.font = Typography.caption
-        shortcutLabel.font = Typography.caption
-        attentionDot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
-        attentionDot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 6, weight: .regular)
-        attentionDot.setAccessibilityElement(false)
-        iconView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-        iconView.setContentHuggingPriority(.required, for: .horizontal)
-        iconView.setAccessibilityElement(false)
-        shortcutLabel.setAccessibilityElement(false)
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detailLabel.maximumNumberOfLines = 2
+        detailLabel.cell?.truncatesLastVisibleLine = true
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // 第二行沒有彈性空白：說明文字撐滿剩下的寬度，數量貼齊右側。
+        detailLabel.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+        detailIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
+        detailIcon.setContentHuggingPriority(.required, for: .horizontal)
+        for view in [detailIcon, countLabel, shortcutLabel] as [NSView] {
+            view.setAccessibilityElement(false)
+        }
+        countLabel.setContentHuggingPriority(.required, for: .horizontal)
+        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        countLabel.toolTip = "執行中／全部終端機"
+        shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let subtitleRow = NSStackView(views: [attentionDot, subtitleLabel])
-        subtitleRow.spacing = Spacing.tight
-        let texts = NSStackView(views: [nameLabel, subtitleRow])
-        texts.orientation = .vertical
-        texts.alignment = .leading
-        texts.spacing = Spacing.hairline
-        texts.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let row = NSStackView(views: [iconView, texts, NSView(), shortcutLabel])
-        row.alignment = .firstBaseline
-        row.spacing = Spacing.small
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
-        // source list 的列本身從 16pt 開始（實測），圖示貼齊列的起點，與標題、Quick Access 對齊。
+        let firstLine = NSStackView(views: [badge, nameLabel, NSView(), shortcutLabel])
+        firstLine.spacing = Spacing.tight
+        firstLine.setCustomSpacing(Spacing.small, after: nameLabel)
+        let secondLine = NSStackView(views: [detailIcon, detailLabel, countLabel])
+        secondLine.spacing = Spacing.tight
+        secondLine.alignment = .firstBaseline
+        self.secondLine = secondLine
+        for line in [firstLine, secondLine] {
+            line.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(line)
+        }
+        // source list 的列本身從 16pt 開始（實測）；狀態欄位的符號有 4pt 內距，往左移同樣距離讓符號對齊起點。
+        detailBelowName = secondLine.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor)
+        detailBelowBadge = secondLine.leadingAnchor.constraint(equalTo: leadingAnchor)
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            firstLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -Spacing.tight),
+            firstLine.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.small),
+            firstLine.topAnchor.constraint(equalTo: topAnchor, constant: Spacing.tight + Spacing.hairline),
+            secondLine.trailingAnchor.constraint(equalTo: firstLine.trailingAnchor),
+            secondLine.topAnchor.constraint(equalTo: firstLine.bottomAnchor, constant: Spacing.hairline),
+            detailBelowName,
         ])
     }
 
@@ -431,31 +474,73 @@ private final class WorkspaceRowView: NSTableCellView {
         fatalError("WorkspaceRowView 不支援從 Interface Builder 建立")
     }
 
+    /// 多行的通知需要知道可用寬度才能換行。從整行寬度推算，不用說明文字自己的寬度，
+    /// 否則一開始算出的窄寬度會讓文字一直維持窄的換行結果。
+    override func layout() {
+        super.layout()
+        guard let secondLine else { return }
+        let countWidth = countLabel.isHidden ? 0 : countLabel.intrinsicContentSize.width + secondLine.spacing
+        let width = max(0, secondLine.frame.width - detailIcon.intrinsicContentSize.width - secondLine.spacing - countWidth)
+        if abs(detailLabel.preferredMaxLayoutWidth - width) > 0.5 {
+            detailLabel.preferredMaxLayoutWidth = width
+            needsLayout = true
+        }
+    }
+
     fileprivate func configure(_ row: WorkspaceSidebarViewController.Row) {
-        needsAttention = row.needsAttention
-        iconView.image = NSImage(
-            systemSymbolName: row.isGitRepository ? "arrow.triangle.branch" : "folder", accessibilityDescription: nil)
-        attentionDot.isHidden = !row.needsAttention
+        // 同一個 Workspace 的狀態變成 WAIT 才閃；cell 被重用到別的 Workspace 時不算。
+        badge.setStatus(row.status, animated: workspaceID == row.id)
+        workspaceID = row.id
+        detail = row.detail
         nameLabel.stringValue = row.name
-        subtitleLabel.stringValue = row.subtitle
-        subtitleLabel.lineBreakMode = row.needsAttention ? .byTruncatingTail : .byTruncatingMiddle
+        detailLabel.stringValue = row.detail.text
+        detailLabel.toolTip = row.detail.text
+        let isNotice: Bool
+        switch row.detail {
+        case .branch:
+            detailIcon.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
+            detailLabel.lineBreakMode = .byTruncatingMiddle
+            isNotice = false
+        case .directory:
+            detailIcon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+            detailLabel.lineBreakMode = .byTruncatingHead
+            isNotice = false
+        case .notice:
+            detailIcon.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
+            detailLabel.lineBreakMode = .byWordWrapping
+            isNotice = true
+        }
+        detailLabel.maximumNumberOfLines = isNotice ? 2 : 1
+        detailBelowName.isActive = !isNotice
+        detailBelowBadge.isActive = isNotice
+        countLabel.isHidden = isNotice || row.status == nil
+        countLabel.stringValue = row.sessionCount
         shortcutLabel.stringValue = row.shortcutNumber.map { "⌘\($0)" } ?? ""
+        applyFonts()
         applyColors()
 
-        let state = row.needsAttention ? "，需要注意" : ""
+        let status = row.status.map { "，\($0.spokenName)" } ?? "，沒有終端機"
+        let count = row.status == nil ? "" : "，終端機 \(row.sessionCount)"
         let shortcut = row.shortcutNumber.map { "，快捷鍵 Command \($0)" } ?? ""
-        setAccessibilityLabel("\(row.name)\(state)，\(row.subtitle)\(shortcut)")
+        setAccessibilityLabel("\(row.name)\(status)，\(row.detail.text)\(count)\(shortcut)")
+    }
+
+    /// 選取中或需要注意時名稱用粗體；層次靠字重，不靠字級。
+    private func applyFonts() {
+        let emphasized = isSelectedRow || badge.status == .waiting
+        nameLabel.font = emphasized ? Typography.textEmphasized : Typography.text
     }
 
     private func applyColors() {
         let emphasized = backgroundStyle == .emphasized
         let onAccent = NSColor.alternateSelectedControlTextColor
+        let isNotice = if case .notice = detail { true } else { false }
+        badge.foregroundOverride = emphasized ? onAccent : nil
         nameLabel.textColor = emphasized ? onAccent : .labelColor
-        subtitleLabel.textColor = emphasized
-            ? onAccent.withAlphaComponent(needsAttention ? 1 : 0.8)
-            : (needsAttention ? .labelColor : .secondaryLabelColor)
-        shortcutLabel.textColor = emphasized ? onAccent.withAlphaComponent(0.7) : .tertiaryLabelColor
-        iconView.contentTintColor = emphasized ? onAccent : .secondaryLabelColor
-        attentionDot.contentTintColor = emphasized ? onAccent : .systemOrange
+        detailLabel.font = isNotice ? Typography.text : Typography.data
+        detailLabel.textColor = emphasized ? onAccent : (isNotice ? .labelColor : .secondaryLabelColor)
+        detailIcon.contentTintColor = emphasized ? onAccent : .secondaryLabelColor
+        countLabel.textColor = emphasized ? onAccent.withAlphaComponent(0.85) : .secondaryLabelColor
+        shortcutLabel.textColor = emphasized ? onAccent.withAlphaComponent(0.85) : .secondaryLabelColor
     }
 }

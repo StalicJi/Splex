@@ -3,18 +3,20 @@ import AppKit
 /// 中央內容區：Tab 列、終端機區域與底部狀態列。只顯示目前選取的 Workspace。
 ///
 /// 終端機是畫面主角，所以沒有獨立標頭：Workspace 名稱在工具列副標題，
-/// branch 與目錄放在狀態列右側。Focus Mode 時隱藏狀態列，只有一個 Tab 時也隱藏 Tab 列。
+/// 狀態列像 tmux／vim 的分段狀態列：左邊是作用中終端機的狀態欄位與標題，右邊以細線分隔 branch、目錄與動作。
+/// Focus Mode 時隱藏狀態列，只有一個 Tab 時也隱藏 Tab 列。
 @MainActor
 final class WorkspaceContentViewController: NSViewController {
     private let manager: WorkspaceManager
 
-    private let statusDot = NSImageView()
+    private let statusBadge = StatusBadge()
     private let statusTerminalLabel = NSTextField(labelWithString: "")
     private let zoomLabel = NSTextField(labelWithString: "已放大窗格（⌘⇧↩ 還原）")
     private let branchIcon = NSImageView()
-    private let branchLabel = NSTextField(labelWithString: "")
+    private let branchLabel = Typography.dataLabel()
     private lazy var branchGroup = NSStackView(views: [branchIcon, branchLabel])
-    private let pathLabel = NSTextField(labelWithString: "")
+    private let pathLabel = Typography.dataLabel()
+    private let statusSegments = NSStackView()
     private lazy var restartAllButton = NSButton(
         title: "重新啟動已結束的終端機", target: self, action: #selector(restartStoppedSessions))
     private var statusBar = NSView()
@@ -25,18 +27,13 @@ final class WorkspaceContentViewController: NSViewController {
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var emptyStateButton = NSButton(title: "", target: self, action: #selector(emptyStateAction))
 
-    /// 目錄的 Git branch 讀取狀態。讀取中不顯示任何東西，避免先顯示錯的結果。
-    private enum BranchLookup {
-        case loading
-        case resolved(String?)
-    }
-
-    private var branchCache: (directory: String, lookup: BranchLookup)?
+    private let branches = GitBranchCache()
 
     init(manager: WorkspaceManager, terminalBackground: NSColor? = nil) {
         self.manager = manager
         super.init(nibName: nil, bundle: nil)
         terminalArea.paneBackground = terminalBackground
+        branches.onUpdate = { [weak self] in self?.reload() }
     }
 
     @available(*, unavailable)
@@ -156,42 +153,38 @@ final class WorkspaceContentViewController: NSViewController {
 
     // MARK: - 狀態列
 
-    /// 左側：作用中終端機的狀態與標題。右側：放大提示、branch、目錄、重新啟動按鈕。
+    /// 左側：作用中終端機的狀態欄位與標題。右側：放大提示、branch、目錄、重新啟動按鈕，以細線分段。
     private func makeStatusBar() -> NSView {
-        statusDot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
-        statusDot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 7, weight: .regular)
-        statusDot.setAccessibilityElement(false)
         branchIcon.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
-        branchIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular)
+        branchIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
         branchIcon.contentTintColor = .secondaryLabelColor
         branchIcon.setAccessibilityElement(false)
         branchGroup.spacing = Spacing.hairline
         branchGroup.setAccessibilityElement(true)
         branchGroup.setAccessibilityRole(.staticText)
 
-        for label in [statusTerminalLabel, zoomLabel, branchLabel, pathLabel] {
-            label.font = Typography.caption
-            label.textColor = .secondaryLabelColor
-            label.lineBreakMode = .byTruncatingTail
-        }
-        zoomLabel.textColor = .tertiaryLabelColor
-        pathLabel.textColor = .tertiaryLabelColor
-        pathLabel.lineBreakMode = .byTruncatingMiddle
+        statusTerminalLabel.font = Typography.text
+        statusTerminalLabel.textColor = .labelColor
+        statusTerminalLabel.lineBreakMode = .byTruncatingTail
+        zoomLabel.font = Typography.text
+        zoomLabel.textColor = .secondaryLabelColor
+        branchLabel.lineBreakMode = .byTruncatingTail
         // 視窗變窄時依序讓出空間：目錄 → 終端機標題 → branch。
         pathLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
         statusTerminalLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // 無邊框文字按鈕，高度與文字相同；有邊框的按鈕會把狀態列撐高。
         restartAllButton.isBordered = false
-        restartAllButton.font = Typography.caption
+        restartAllButton.font = Typography.text
         restartAllButton.contentTintColor = .controlAccentColor
 
-        let leading = NSStackView(views: [statusDot, statusTerminalLabel])
+        // 狀態欄位的符號有 4pt 內距，往左移同樣距離，讓符號對齊 12pt 的內容起點。
+        let leading = NSStackView(views: [statusBadge, statusTerminalLabel])
         leading.spacing = Spacing.tight
-        let trailing = NSStackView(views: [zoomLabel, branchGroup, pathLabel, restartAllButton])
-        trailing.spacing = Spacing.small
-        let bar = NSStackView(views: [leading, NSView(), trailing])
+        statusSegments.spacing = Spacing.small
+        let bar = NSStackView(views: [leading, NSView(), statusSegments])
         bar.spacing = Spacing.small
-        bar.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
+        bar.edgeInsets = NSEdgeInsets(
+            top: 0, left: Spacing.gutter - Spacing.tight, bottom: 0, right: Spacing.gutter)
         // 固定高度：狀態列內容變動（例如出現重新啟動按鈕）時，終端機不會跟著重新調整大小。
         bar.heightAnchor.constraint(equalToConstant: Self.statusBarHeight).isActive = true
         return bar
@@ -214,23 +207,39 @@ final class WorkspaceContentViewController: NSViewController {
 
     private func reloadStatusBar(for workspace: WorkspaceModel, activeTab: TerminalTabModel?) {
         let activeSession = activeTab.flatMap { $0.paneSessions[$0.activePaneID] }
-        let isRunning = activeSession.map { manager.liveSession($0) != nil } ?? false
-        let state = isRunning ? "執行中" : "已結束"
-        statusDot.isHidden = activeTab == nil
-        statusDot.contentTintColor = isRunning ? .systemGreen : .tertiaryLabelColor
-        statusTerminalLabel.stringValue = activeTab.map { "\(title(of: $0, in: workspace))  ·  \(state)" } ?? ""
+        let status = activeSession.map { manager.status(of: $0, in: workspace.id) }
+        statusBadge.status = status
+        let title = activeTab.map { title(of: $0, in: workspace) } ?? ""
+        statusTerminalLabel.stringValue = title
+        statusTerminalLabel.setAccessibilityLabel(status.map { "\(title)，\($0.spokenName)" })
 
-        zoomLabel.isHidden = activeTab?.zoomedPaneID == nil
         let directory = activeDirectory(in: workspace, tab: activeTab)
-        let branch = gitBranch(for: directory)
-        branchGroup.isHidden = branch == nil
+        let branch = branches.branch(for: directory)
         branchLabel.stringValue = branch ?? ""
         branchGroup.setAccessibilityLabel(branch.map { "Branch：\($0)" })
         let path = (directory as NSString).abbreviatingWithTildeInPath
         pathLabel.stringValue = path
         pathLabel.toolTip = path
-        restartAllButton.isHidden = !workspace.tabs.contains { tab in
+        let hasStoppedSessions = workspace.tabs.contains { tab in
             tab.paneSessions.values.contains { manager.liveSession($0) == nil }
+        }
+
+        var segments: [NSView] = []
+        if activeTab?.zoomedPaneID != nil { segments.append(zoomLabel) }
+        if branch != nil { segments.append(branchGroup) }
+        segments.append(pathLabel)
+        if hasStoppedSessions { segments.append(restartAllButton) }
+        setStatusSegments(segments)
+    }
+
+    /// 區段之間放細分隔線；內容沒變時不重建，避免狀態列在每次重繪時閃動。
+    private func setStatusSegments(_ segments: [NSView]) {
+        let current = statusSegments.arrangedSubviews.filter { !($0 is NSBox) }
+        guard current != segments else { return }
+        statusSegments.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for (index, segment) in segments.enumerated() {
+            if index > 0 { statusSegments.addArrangedSubview(Rule.vertical()) }
+            statusSegments.addArrangedSubview(segment)
         }
     }
 
@@ -242,12 +251,20 @@ final class WorkspaceContentViewController: NSViewController {
         let items = workspace.tabs.map { tab in
             TabStripView.Item(
                 id: tab.id, title: title(of: tab, in: workspace),
-                needsAttention: manager.tabNeedsAttention(tab.id, in: workspace.id))
+                status: tabStatus(tab, in: workspace))
         }
         tabStrip.update(items: items, selectedID: workspace.selectedTab?.id)
     }
 
     // MARK: - 私有輔助
+
+    /// Tab 的狀態：任一窗格需要注意就是 WAIT，否則看作用中的窗格。
+    private func tabStatus(_ tab: TerminalTabModel, in workspace: WorkspaceModel) -> SessionStatus? {
+        if manager.tabNeedsAttention(tab.id, in: workspace.id) {
+            return .waiting
+        }
+        return tab.paneSessions[tab.activePaneID].map { manager.status(of: $0, in: workspace.id) }
+    }
 
     private func title(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> String {
         guard let sessionID = tab.paneSessions[tab.activePaneID] else { return "終端機" }
@@ -268,24 +285,6 @@ final class WorkspaceContentViewController: NSViewController {
         return manager.liveSession(sessionID)?.workingDirectory
             ?? workspace.sessions[sessionID]?.lastWorkingDirectory
             ?? workspace.workingDirectory
-    }
-
-    /// 回傳 branch；不在 Git repository 內或還在讀取時回傳 nil。目錄改變時在背景重新讀取，讀完再重繪。
-    private func gitBranch(for directory: String) -> String? {
-        if let cache = branchCache, cache.directory == directory {
-            if case .resolved(let branch) = cache.lookup { return branch }
-            return nil
-        }
-        branchCache = (directory, .loading)
-        Task.detached(priority: .utility) { [weak self] in
-            let branch = GitBranchReader.branch(at: directory)
-            await MainActor.run {
-                guard let self, self.branchCache?.directory == directory else { return }
-                self.branchCache = (directory, .resolved(branch))
-                self.reload()
-            }
-        }
-        return nil
     }
 
     private func showEmptyState(message: String, buttonTitle: String) {

@@ -1,0 +1,255 @@
+import AppKit
+import QuartzCore
+
+/// 狀態欄位：Sidebar、Tab 列、狀態列與 Inspector 共用的同一個元件，狀態在全 App 長得一樣。
+///
+/// 像終端機狀態列：固定寬度的等寬狀態字，前面是符號，不只靠顏色辨識。
+/// 顏色取自終端機主題的 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝EXIT）。
+/// WAIT 是唯一的反白色塊，直接用主題的黃色，色塊上的字選黑或白中對比較高的一個；
+/// 其他狀態是彩色文字，對比不足 4.5:1 時往遠離背景的方向混色（主題色常為深色背景設計，淺色外觀下會太淡）。
+@MainActor
+final class StatusBadge: NSView {
+    enum Style {
+        /// 符號＋狀態字，固定寬度，同一欄的狀態上下對齊。
+        case full
+        /// 只有符號（Tab 列這種空間有限的地方）。
+        case glyph
+    }
+
+    /// 終端機主題的 ANSI 色盤；nil 時使用系統顏色。主視窗建立時設定一次。
+    static var palette: ANSIPalette?
+
+    static let fullWidth: CGFloat = 52
+    private static let height: CGFloat = 16
+    private static let flashDuration: CFTimeInterval = 0.12
+
+    private let style: Style
+    private let glyphView = NSImageView()
+    private let tokenLabel = NSTextField(labelWithString: "")
+    private let plate = CALayer()
+    private let contentStack = NSStackView()
+
+    /// nil 表示沒有終端機：保留寬度但不顯示，同一欄的名稱仍然對齊。直接設定不播放進場效果。
+    var status: SessionStatus? {
+        didSet {
+            guard status != oldValue else { return }
+            applyStatus()
+        }
+    }
+
+    /// `animated` 只在同一個對象的狀態真的變成 WAIT 時傳 true；
+    /// 清單重用 cell 時是換了對象，不是狀態改變，不應該閃。
+    func setStatus(_ newStatus: SessionStatus?, animated: Bool) {
+        let previous = status
+        status = newStatus
+        if animated, newStatus == .waiting, previous != nil, previous != .waiting {
+            flash()
+        }
+    }
+
+    /// 放在有色底上（Sidebar 的選取列、反白的 Tab）時改用的前景色；WAIT 色塊不受影響。
+    var foregroundOverride: NSColor? {
+        didSet {
+            guard foregroundOverride != oldValue else { return }
+            applyColors()
+        }
+    }
+
+    init(style: Style = .full) {
+        self.style = style
+        super.init(frame: .zero)
+        wantsLayer = true
+        plate.cornerRadius = 3
+        layer?.addSublayer(plate)
+        setAccessibilityElement(false)
+
+        glyphView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        tokenLabel.font = Typography.token
+        let stack = contentStack
+        stack.setViews(style == .full ? [glyphView, tokenLabel] : [glyphView], in: .leading)
+        stack.spacing = 3
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.tight, bottom: 0, right: Spacing.tight)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalToConstant: Self.height),
+            widthAnchor.constraint(equalToConstant: style == .full ? Self.fullWidth : Self.height),
+        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        applyStatus()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("StatusBadge 不支援從 Interface Builder 建立")
+    }
+
+    override func layout() {
+        super.layout()
+        // 色塊貼合內容（含左右相同的內距），符號仍固定在欄位左側，同一欄的符號上下對齊。
+        plate.frame = CGRect(x: 0, y: 0, width: contentStack.frame.width, height: bounds.height)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func applyStatus() {
+        isHidden = false
+        alphaValue = status == nil ? 0 : 1
+        guard let status else { return }
+        glyphView.image = NSImage(systemSymbolName: status.symbolName, accessibilityDescription: nil)
+        tokenLabel.stringValue = status.token
+        toolTip = status.spokenName
+        applyColors()
+    }
+
+    private func applyColors() {
+        guard let status else { return }
+        let colors = StatusColors.resolve(
+            status, palette: Self.palette, appearance: effectiveAppearance,
+            foregroundOverride: foregroundOverride, isPlate: style == .full && status == .waiting)
+        glyphView.contentTintColor = colors.foreground
+        tokenLabel.textColor = colors.foreground
+        // 「提高對比」開啟時，色塊加上前景色描邊。
+        let increaseContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            plate.backgroundColor = colors.plate?.cgColor
+            plate.borderWidth = colors.plate != nil && increaseContrast ? 1 : 0
+            plate.borderColor = NSColor.labelColor.cgColor
+        }
+    }
+
+    /// WAIT 出現時反白閃一次，吸引視線但不持續閃爍；系統設定「減少動態效果」時不播放。
+    private func flash() {
+        guard style == .full, window != nil,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let animation = CABasicAnimation(keyPath: "backgroundColor")
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            animation.fromValue = NSColor.labelColor.cgColor
+        }
+        animation.duration = Self.flashDuration
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        plate.add(animation, forKey: "flash")
+    }
+}
+
+/// 狀態的文字、符號與語音名稱。
+extension SessionStatus {
+    var token: String {
+        switch self {
+        case .waiting: "WAIT"
+        case .running: "RUN"
+        case .exited: "EXIT"
+        case .failed: "FAIL"
+        }
+    }
+
+    var spokenName: String {
+        switch self {
+        case .waiting: "需要注意"
+        case .running: "執行中"
+        case .exited: "已結束"
+        case .failed: "啟動失敗"
+        }
+    }
+
+    /// 實心＝等你、半圈＝執行中、斜線＝已結束、叉＝失敗。
+    var symbolName: String {
+        switch self {
+        case .waiting: "circle.fill"
+        case .running: "circle.lefthalf.filled"
+        case .exited: "circle.slash"
+        case .failed: "xmark.circle.fill"
+        }
+    }
+}
+
+/// 把狀態換算成實際顏色。獨立出來是為了能在測試中驗證每一種主題都有足夠對比。
+@MainActor
+enum StatusColors {
+    struct Resolved {
+        let foreground: NSColor
+        /// 只有反白的 WAIT 有底色。
+        let plate: NSColor?
+    }
+
+    static let minimumTextContrast: CGFloat = 4.5
+
+    static func resolve(
+        _ status: SessionStatus, palette: ANSIPalette?, appearance: NSAppearance,
+        foregroundOverride: NSColor? = nil, isPlate: Bool
+    ) -> Resolved {
+        var result = Resolved(foreground: .labelColor, plate: nil)
+        appearance.performAsCurrentDrawingAppearance {
+            let background = NSColor.windowBackgroundColor.resolvedSRGB
+            let hue = baseColor(of: status, palette: palette).resolvedSRGB
+            if isPlate {
+                // 狀態已由文字與符號表達，色塊不必對背景達到 3:1，保留主題原色才認得出來。
+                result = Resolved(foreground: hue.bestTextColor, plate: hue)
+            } else if let foregroundOverride {
+                result = Resolved(foreground: foregroundOverride, plate: nil)
+            } else {
+                result = Resolved(foreground: hue.adjusted(toContrast: minimumTextContrast, against: background), plate: nil)
+            }
+        }
+        return result
+    }
+
+    private static func baseColor(of status: SessionStatus, palette: ANSIPalette?) -> NSColor {
+        switch status {
+        case .waiting: palette?.yellow ?? .systemYellow
+        case .running: palette?.green ?? .systemGreen
+        case .failed: palette?.red ?? .systemRed
+        case .exited: palette?.brightBlack ?? .secondaryLabelColor
+        }
+    }
+}
+
+extension NSColor {
+    /// 轉成不透明的 sRGB；動態系統色以目前的繪製外觀解析。
+    var resolvedSRGB: NSColor {
+        let color = usingColorSpace(.sRGB) ?? .black
+        return NSColor(
+            srgbRed: color.redComponent, green: color.greenComponent, blue: color.blueComponent, alpha: 1)
+    }
+
+    /// WCAG 相對亮度。
+    var relativeLuminance: CGFloat {
+        func linear(_ value: CGFloat) -> CGFloat {
+            value <= 0.03928 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        let color = resolvedSRGB
+        return 0.2126 * linear(color.redComponent) + 0.7152 * linear(color.greenComponent)
+            + 0.0722 * linear(color.blueComponent)
+    }
+
+    func contrastRatio(with other: NSColor) -> CGFloat {
+        let (lighter, darker) = (max(relativeLuminance, other.relativeLuminance),
+                                 min(relativeLuminance, other.relativeLuminance))
+        return (lighter + 0.05) / (darker + 0.05)
+    }
+
+    /// 對比不足時，逐步往遠離背景的方向（深背景往白、淺背景往黑）調整，保留原本的色相感。
+    func adjusted(toContrast minimum: CGFloat, against background: NSColor) -> NSColor {
+        let target: NSColor = background.relativeLuminance < 0.18 ? .white : .black
+        var color = resolvedSRGB
+        var fraction: CGFloat = 0
+        while color.contrastRatio(with: background) < minimum && fraction < 1 {
+            fraction += 0.05
+            color = (resolvedSRGB.blended(withFraction: fraction, of: target) ?? target).resolvedSRGB
+        }
+        return color
+    }
+
+    /// 放在這個顏色上的文字：黑或白中對比較高的那一個。
+    var bestTextColor: NSColor {
+        let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        let white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        return contrastRatio(with: black) >= contrastRatio(with: white) ? black : white
+    }
+}

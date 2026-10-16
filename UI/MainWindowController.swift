@@ -2,7 +2,7 @@ import AppKit
 
 /// DevMux 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
 ///
-/// 工具列：標題為 DevMux、副標題為目前的 Workspace；右側是分割選單與 Sidebar / Inspector 切換。
+/// 工具列：標題為目前的 Workspace；右側是分割選單與 Sidebar / Inspector 切換。
 /// Focus Mode 收起 Sidebar、Inspector 與內容區的標頭和狀態列，只留終端機；結束時還原原本的狀態。
 ///
 /// 所有選單指令都在這裡處理（視窗 delegate 位於 responder chain 上），並轉給 `WorkspaceManager`
@@ -23,16 +23,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
     private var lastAttentionCount = 0
 
-    /// `terminalBackground`：終端機主題的背景色，窗格區域跟著它；nil 表示沿用系統顏色。
-    init(manager: WorkspaceManager, terminalBackground: NSColor? = nil) {
+    /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
+    init(manager: WorkspaceManager, terminalTheme: TerminalTheme = TerminalTheme()) {
         self.manager = manager
+        StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
-        content = WorkspaceContentViewController(manager: manager, terminalBackground: terminalBackground)
+        content = WorkspaceContentViewController(manager: manager, terminalBackground: terminalTheme.background)
         inspector = InspectorViewController(manager: manager)
 
         let splitViewController = NSSplitViewController()
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        sidebarItem.minimumThickness = 180
+        // 狀態欄位固定佔 52pt，再窄名稱與 branch 就放不下。
+        sidebarItem.minimumThickness = 220
         sidebarItem.maximumThickness = 360
         // 系統的 inspector 項目需要 macOS 14，這裡用一般可收合的項目，預設收起。
         inspectorItem = NSSplitViewItem(viewController: inspector)
@@ -126,10 +128,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         updateWindowTitle()
     }
 
-    /// 標題固定為 DevMux，副標題為目前的 Workspace；終端機標題顯示在內容區的狀態列。
+    /// 標題是目前的 Workspace（視窗標題說明內容，App 名稱已在選單列）；
+    /// branch 與目錄在狀態列，終端機標題在 Tab 列，不在標題列重複。
     private func updateWindowTitle() {
-        window?.title = "DevMux"
-        window?.subtitle = manager.selectedWorkspace?.name ?? ""
+        window?.title = manager.selectedWorkspace?.name ?? "DevMux"
+        window?.subtitle = ""
     }
 
     // MARK: - 版面：Sidebar、Inspector、Focus Mode

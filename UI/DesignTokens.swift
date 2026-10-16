@@ -11,30 +11,51 @@ enum Spacing {
     static let section: CGFloat = 16
 }
 
-/// 字級：區段標題 → 說明 → 內文 → 列名稱，另有一級給 Inspector 的數字指標。
+/// 外框只用一個字級（12pt），層次只靠字重、大寫、反白與分隔線，跟終端機狀態列的做法一樣。
+///
+/// 等寬字只用在資料上（狀態字、branch、路徑、編號、數量）：11pt 的 SF Mono 在視覺上與 12pt 的 SF Pro 等高。
 @MainActor
 enum Typography {
-    /// 說明文字、狀態列。
-    static let caption = NSFont.systemFont(ofSize: 11)
-    /// 一般值與內文。
-    static let body = NSFont.systemFont(ofSize: 12)
-    /// Sidebar 的 Workspace 名稱。
-    static let rowTitle = NSFont.systemFont(ofSize: 13)
-    static let rowTitleSelected = NSFont.systemFont(ofSize: 13, weight: .semibold)
-    /// Inspector 的區段名稱。
-    static let label = NSFont.systemFont(ofSize: 11, weight: .medium)
-    /// Inspector 的數字指標；數字等寬，變動時不會左右跳動。
-    static let metric = NSFont.monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
+    /// 名稱與一般文字。
+    static let text = NSFont.systemFont(ofSize: 12)
+    /// 選取中、需要注意的名稱。
+    static let textEmphasized = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    /// branch、路徑、數量、編號。
+    static let data = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    /// 狀態字（WAIT／RUN／EXIT／FAIL）。
+    static let token = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
 
-    /// 區段標題（WORKSPACES、QUICK ACCESS、INSPECTOR）：小字、粗體、淡色、略加字距。
+    /// 區段標題（WORKSPACES、QUICK ACCESS）：同一個字級，靠大寫、字重與字距區分層次。
+    /// 標題不是資料，所以用系統字而不是等寬字。
     static func sectionHeader(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
         label.attributedStringValue = NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: NSColor.tertiaryLabelColor,
-            .kern: 0.5,
+            .font: textEmphasized,
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .kern: 0.4,
         ])
         label.setAccessibilityRole(.staticText)
         return label
+    }
+
+    static func dataLabel(_ text: String = "", color: NSColor = .secondaryLabelColor) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = data
+        label.textColor = color
+        label.lineBreakMode = .byTruncatingMiddle
+        return label
+    }
+}
+
+/// 細分隔線，用在狀態列區段之間（像 tmux 狀態列的 `│`）。
+@MainActor
+enum Rule {
+    static func vertical(height: CGFloat = 12) -> NSView {
+        let rule = NSBox()
+        rule.boxType = .separator
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        rule.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        rule.heightAnchor.constraint(equalToConstant: height).isActive = true
+        return rule
     }
 }

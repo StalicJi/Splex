@@ -476,6 +476,29 @@ final class WorkspaceManager {
         pendingAttention.newest(in: workspaceID)
     }
 
+    /// 某個終端機的提示；沒有時為 nil。
+    func attention(for sessionID: SessionID) -> AttentionNotice? {
+        pendingAttention.notices.last { $0.sessionID == sessionID }
+    }
+
+    /// 終端機的顯示狀態：需要注意優先，其次是程序是否還活著。
+    func status(of sessionID: SessionID, in workspaceID: WorkspaceID) -> SessionStatus {
+        if pendingAttention.contains(sessionID) {
+            return .waiting
+        }
+        if sessions.isLive(sessionID) {
+            return .running
+        }
+        return workspace(workspaceID)?.sessions[sessionID]?.state == .failed ? .failed : .exited
+    }
+
+    /// Workspace 所有終端機合併後的狀態；沒有終端機時為 nil。
+    func status(ofWorkspace workspaceID: WorkspaceID) -> SessionStatus? {
+        guard let workspace = workspace(workspaceID) else { return nil }
+        let sessionIDs = workspace.tabs.flatMap(\.paneSessions.values)
+        return SessionStatus.summary(of: sessionIDs.map { status(of: $0, in: workspaceID) })
+    }
+
     func tabNeedsAttention(_ tabID: TabID, in workspaceID: WorkspaceID) -> Bool {
         guard let tab = workspace(workspaceID)?.tabs.first(where: { $0.id == tabID }) else { return false }
         return tab.paneSessions.values.contains(where: pendingAttention.contains)

@@ -19,8 +19,8 @@ final class GhosttyTerminalEngine: TerminalEngine {
     }
 
     /// 需要讀取設定檔，所以還沒有 Session 時（例如重開 App 後窗格都是已結束）也會先初始化 libghostty。
-    var terminalBackground: NSColor? {
-        (try? activeRuntime())?.terminalBackground
+    var terminalTheme: TerminalTheme {
+        (try? activeRuntime())?.terminalTheme ?? TerminalTheme()
     }
 
     private func activeRuntime() throws -> GhosttyRuntime {

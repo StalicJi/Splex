@@ -1,0 +1,25 @@
+import Foundation
+
+/// 畫面上顯示的終端機狀態，依重要程度由高到低排列。
+///
+/// 只表達確實知道的事：「需要注意」來自響鈴或桌面通知，其餘來自程序事件。
+/// 還沒有 Agent 偵測，所以沒有「完成」這種狀態。
+enum SessionStatus: Int, Comparable, CaseIterable, Sendable {
+    /// 程序執行中。
+    case running
+    /// Shell 已結束，或被 DevMux 結束。
+    case exited
+    /// 啟動失敗。
+    case failed
+    /// 在使用者沒看著時響鈴或送出通知（例如 Claude Code 等待回覆）。
+    case waiting
+
+    static func < (lhs: SessionStatus, rhs: SessionStatus) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    /// 多個終端機合併成一個狀態：取最需要使用者處理的那一個。
+    static func summary(of statuses: some Sequence<SessionStatus>) -> SessionStatus? {
+        statuses.max()
+    }
+}

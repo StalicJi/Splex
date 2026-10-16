@@ -1,0 +1,231 @@
+---
+name: DevMux
+description: 以終端機狀態列語法組織多 Agent 工作情境的原生 macOS 終端機外框
+colors:
+  wait-yellow: "#FFCC00"
+  run-green: "#34C759"
+  fail-red: "#FF3B30"
+  exit-gray: "#00000080"
+  label: "#000000D9"
+  secondary-label: "#00000080"
+  quaternary-label: "#0000001A"
+  window-background: "#ECECEC"
+  control-accent: "#007AFF"
+typography:
+  text:
+    fontFamily: "SF Pro Text, -apple-system, system-ui, sans-serif"
+    fontSize: "12px"
+    fontWeight: 400
+  text-emphasized:
+    fontFamily: "SF Pro Text, -apple-system, system-ui, sans-serif"
+    fontSize: "12px"
+    fontWeight: 600
+  section-header:
+    fontFamily: "SF Pro Text, -apple-system, system-ui, sans-serif"
+    fontSize: "12px"
+    fontWeight: 600
+    letterSpacing: "0.4px"
+  data:
+    fontFamily: "SF Mono, ui-monospace, Menlo, monospace"
+    fontSize: "11px"
+    fontWeight: 400
+  token:
+    fontFamily: "SF Mono, ui-monospace, Menlo, monospace"
+    fontSize: "11px"
+    fontWeight: 600
+rounded:
+  plate: "3px"
+  tab: "4px"
+spacing:
+  hairline: "2px"
+  tight: "4px"
+  small: "8px"
+  gutter: "12px"
+  section: "16px"
+components:
+  status-wait-plate:
+    backgroundColor: "{colors.wait-yellow}"
+    textColor: "#000000"
+    typography: "{typography.token}"
+    rounded: "{rounded.plate}"
+    padding: "0 4px"
+    height: "16px"
+    width: "52px"
+  status-text:
+    textColor: "{colors.run-green}"
+    typography: "{typography.token}"
+    padding: "0 4px"
+    height: "16px"
+    width: "52px"
+  tab:
+    textColor: "{colors.label}"
+    typography: "{typography.text}"
+    rounded: "{rounded.tab}"
+    padding: "0 4px 0 8px"
+    height: "22px"
+  tab-hover:
+    backgroundColor: "{colors.quaternary-label}"
+  tab-selected:
+    backgroundColor: "{colors.label}"
+    textColor: "{colors.window-background}"
+    typography: "{typography.text-emphasized}"
+  section-header:
+    textColor: "{colors.secondary-label}"
+    typography: "{typography.section-header}"
+  sidebar-row:
+    textColor: "{colors.label}"
+    typography: "{typography.text}"
+    height: "40px"
+  status-bar:
+    typography: "{typography.text}"
+    padding: "0 12px 0 8px"
+    height: "24px"
+  tab-strip:
+    padding: "0 8px"
+    height: "28px"
+---
+
+# Design System: DevMux
+
+## Overview
+
+**Creative North Star: "The Status Line"**
+
+DevMux 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。它拒絕 macOS source list 常見的「彩色圓點＋說明文字」，改成一欄可以由上而下一眼掃完的狀態字（WAIT／RUN／EXIT／FAIL），讓「哪個 agent 在等我」成為整個畫面唯一大聲的東西。
+
+外框是系統原生的：半透明側欄材質、系統語意色、SF Pro 與 SF Mono、SF Symbols，自動跟隨淺色／深色外觀與輔助功能設定。狀態色不是 App 自己挑的，而是直接取自使用者 Ghostty 主題的 ANSI 色盤，所以外框與任何終端機配色都屬於同一個世界；沒有主題時退回系統色。外框整體只用一個字級（12pt），層次只靠字重、大寫、反白與細分隔線。
+
+密度高而安靜：執行中是預設狀態，不需要被強調；顏色只出現在狀態與可操作元素上；唯一的有色色塊是 WAIT。
+
+**Key Characteristics:**
+- 單一字級（12pt SF Pro），等寬字（11pt SF Mono）只用於狀態字與資料。
+- 全 App 共用同一個狀態欄位元件：SF Symbol＋等寬狀態字，固定寬度上下對齊。
+- 狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝EXIT）。
+- WAIT 是唯一的有色反白色塊；選取中的 Tab 是無彩的反白。
+- 原生材質與系統語意色，無自訂陰影、無漸層。
+
+## Colors
+
+色盤是借來的：狀態色屬於使用者的終端機主題，其餘全部是 macOS 系統語意色。frontmatter 的數值是淺色外觀下的系統退回值，實際顏色在執行時由主題與外觀解析。
+
+### Primary
+- **Prompt Yellow**（WAIT，主題 ANSI yellow，退回 `systemYellow`）：只用於 WAIT 色塊。直接使用主題原色、不做對比調整，色塊上的文字在黑與白之中選對背景較高者。色塊不需要對視窗背景達到 3:1，因為狀態同時由狀態字與 SF Symbol 表達；保留主題原色才認得出是同一個黃。
+
+### Secondary
+- **Running Green**（RUN，主題 ANSI green，退回 `systemGreen`）：Sidebar、狀態列、Inspector 的 RUN 狀態字與符號。
+- **Failure Red**（FAIL，主題 ANSI red，退回 `systemRed`）：啟動失敗的狀態字與符號。
+- **Exited Gray**（EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：已結束的狀態字與符號。
+
+### Neutral
+- **Label**（`labelColor`）：名稱與主要文字；選取中 Tab 的底色（0.88 不透明度）。
+- **Secondary Label**（`secondaryLabelColor`）：區段標題、branch、路徑、數量、快捷鍵、Tab 編號、工具按鈕圖示。
+- **Quaternary Label**（`quaternaryLabelColor`）：Tab 滑過時的底色。
+- **Window Background**（`windowBackgroundColor`）：狀態文字對比的計算基準；選取中 Tab 的文字色。
+- **Control Accent**（`controlAccentColor`）：狀態列「全部重新啟動」這類文字動作，以及系統的 Sidebar 強調選取。
+
+### Named Rules
+**The Borrowed Palette Rule.** 狀態色一律從 `ANSIPalette` 解析（`StatusColors.resolve`），沒有主題時退回對應的系統色。不要為狀態寫死自訂色值。
+
+**The Legible Text Rule.** 非色塊的狀態字（RUN／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。
+
+**The One Plate Rule.** WAIT 是唯一的有色色塊。其他狀態只有彩色文字，選取中的 Tab 是無彩反白；新增狀態或元件不得再引入第二種有色色塊。
+
+**The Color Means State Rule.** 顏色只用在狀態與可操作元素上；名稱、標題、資料一律使用系統語意灰階。
+
+## Typography
+
+**Body Font:** SF Pro（`NSFont.systemFont`）
+**Label/Mono Font:** SF Mono（`NSFont.monospacedSystemFont`）
+
+**Character:** 一個 12pt 字級撐起整個外框，像終端機狀態列一樣只靠字重、大寫與反白分層；11pt SF Mono 與 12pt SF Pro 在視覺上等高，所以資料與名稱能同列並排而不跳動。
+
+### Hierarchy
+- **Text**（400，12pt）：Workspace／Tab／終端機名稱、Inspector 的鍵名、狀態列標題、WAIT 通知摘要。
+- **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab、作用中終端機）、Inspector 的 Workspace 名稱（即該欄標題）。
+- **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES、QUICK ACCESS、TERMINALS。用 SF Pro 而不是等寬字，因為標題不是資料。
+- **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號。
+- **Token**（SF Mono 600，11pt）：狀態字 WAIT／RUN／EXIT／FAIL。
+
+### Named Rules
+**The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。
+
+**The Mono Is Data Rule.** 等寬字只用在狀態字與資料（branch、路徑、數量、編號）。標題、名稱、說明文字用 SF Pro。
+
+## Layout
+
+三欄 `NSSplitViewController`：Sidebar（最小 220pt）、內容區、Inspector（最小 200pt）；預設視窗 1180×720，最小 640×360，`fullSizeContentView` 讓 Sidebar 材質延伸到標題列下方。視窗標題是目前 Workspace 名稱。
+
+間距以 4pt 為基準：`hairline` 2、`tight` 4、`small` 8、`gutter` 12、`section` 16。
+
+- **Sidebar：** 內容左起點 16pt；每個 Workspace 一列 40pt、兩行：第一行為狀態欄位＋名稱＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。
+- **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
+- **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜目錄｜動作，區段之間以 12pt 高的細分隔線隔開。
+- **Inspector：** 四周 12pt 內距，區塊間 12pt；終端機名冊每列上下各 4pt。
+
+**The Fixed Column Rule.** 狀態欄位固定寬 52pt（只有符號時 16pt）；沒有終端機時保留寬度但隱藏，同一欄的名稱永遠上下對齊。
+
+## Elevation & Depth
+
+完全扁平，沒有自訂陰影。深度只來自 macOS 原生材質：Sidebar 與 Inspector 使用 `NSVisualEffectView` 的 `.sidebar` 材質，內容區是終端機背景。分隔靠系統分隔線（`NSBox.separator`）與材質差異。
+
+**The Native Depth Rule.** 不加陰影、不加漸層；需要分層時用系統材質或 1pt 分隔線。
+
+## Shapes
+
+近乎直角的小圓角，只出現在有底色的元素上：WAIT 色塊 3pt，Tab 4pt（反白與滑過時才看得到）。其餘文字列無外框、無圓角容器；選取列使用系統 Sidebar 選取樣式。Increase Contrast 開啟時 WAIT 色塊加 1pt `labelColor` 描邊。
+
+## Components
+
+### Status Column（招牌元件，`StatusBadge`）
+終端機狀態列式的狀態欄位，Sidebar、Tab 列、狀態列、Inspector 共用同一個元件，狀態在全 App 長得一樣。
+- **結構：** SF Symbol（9pt semibold）＋3pt 間距＋Token 狀態字；高 16pt，左右內距 4pt。
+- **符號：** WAIT `circle.fill`、RUN `circle.lefthalf.filled`、EXIT `circle.slash`、FAIL `xmark.circle.fill`。狀態永遠由符號＋文字表達，不只靠顏色。
+- **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。
+- **RUN／EXIT／FAIL：** 彩色文字，依 Legible Text Rule 調整到 4.5:1。
+- **放在有色底上**（選取中 Tab、強調選取列）：非色塊狀態改用 `foregroundOverride`；WAIT 色塊不受影響。
+- **閃爍：** 同一個對象的狀態真的從非 WAIT 變成 WAIT 時，色塊以 `labelColor` 起始反白閃一次（120ms，ease-out）。cell 重用換對象時不閃；系統「減少動態效果」開啟時不播放。
+- **輔助功能：** 元件本身不是無障礙元素，狀態的語音名稱併入所在列的 accessibility label；tooltip 為語音名稱。
+
+### Tab（tmux window list）
+- **內容：** Data 字型的編號＋名稱，非 RUN 時加只有符號的狀態旗標；關閉鈕僅在選取或滑過時顯示（以透明度切換，不影響排版與鍵盤操作）。
+- **預設：** 無底色，名稱 `labelColor`，編號 `secondaryLabelColor`。
+- **滑過：** `quaternaryLabelColor` 底。
+- **選取：** 反白——`labelColor` 0.88 不透明度為底，`windowBackgroundColor` 為字，名稱改 600 字重。
+
+### Sidebar Row（prompt 式列）
+- **第一行：** 狀態欄位、名稱（選取或 WAIT 時 600）、⌘N 快捷鍵（Data）。
+- **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。
+- **數量欄：** `執行中/全部`；全部執行中時只顯示總數（`2`），否則顯示 `1/2`。有 tooltip「執行中／全部終端機」，並寫入該列的 accessibility label。
+- **強調選取（Sidebar 取得焦點）：** 文字與符號改 `alternateSelectedControlTextColor`，數量與快捷鍵為其 0.85 不透明度。
+
+### Status Bar（分段狀態列）
+左：狀態欄位＋終端機標題（Text）＋縮放提示；右：branch 群組（符號＋Data）｜路徑（Data，中段截斷，tooltip 完整路徑）｜文字動作（`controlAccentColor`）。區段以 `Rule.vertical` 分隔。
+
+### Inspector Roster
+標題是 Workspace 名稱（Text Emphasized），下方為路徑與 Branch／Project 鍵值列；TERMINALS 區段標題右側為數量。每個窗格一列：狀態欄位＋Tab 編號（Data）＋標題（作用中 600），可有第二行細節或 WAIT 通知摘要。點選切換到該終端機。
+
+### Section Header
+`Typography.sectionHeader`：12pt semibold、全大寫、字距 0.4、`secondaryLabelColor`；右側可放 `+` 工具按鈕或數量。
+
+### 未驗證行為
+以下行為存在於程式碼，但驗證截圖（`.impeccable/review/dark.png`、`light.png`）未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時的強調選取（含 WAIT 色塊位於 accent 底上）；120ms WAIT 閃爍；提高對比時的 1pt 描邊。
+
+## Do's and Don'ts
+
+### Do:
+- **Do** 所有狀態顯示都使用 `StatusBadge`，不要另做圓點或彩色標籤。
+- **Do** 狀態色從 `StatusBadge.palette`（主題 ANSI 色盤）解析，退回系統色。
+- **Do** 非色塊狀態字對 `windowBackgroundColor` 維持 ≥4.5:1。
+- **Do** 讓 RUN 保持安靜：Tab 列不為 RUN 顯示旗標。
+- **Do** 層次只用字重、大寫、反白與細分隔線，字級固定 12pt（等寬 11pt）。
+- **Do** 每個狀態都搭配 SF Symbol 與文字，並把語音名稱寫進所在列的 accessibility label。
+- **Do** 遵守「減少動態效果」與「提高對比」：前者停用閃爍，後者為 WAIT 色塊加 1pt `labelColor` 描邊。
+
+### Don't:
+- **Don't** 在 WAIT 以外引入任何有色色塊或有色選取底。
+- **Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 的 Workspace 名稱本身就是標題。
+- **Don't** 把等寬字用在標題、名稱或說明文字上。
+- **Don't** 用字級大小製造層次。
+- **Don't** 覆寫終端機區的字型或配色；外框必須與任意主題相容。
+- **Don't** 為 cell 重用或首次顯示播放 WAIT 閃爍；只有同一對象的真實狀態變化才閃。
+- **Don't** 加入自訂陰影或漸層。

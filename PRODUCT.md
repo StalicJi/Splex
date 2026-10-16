@@ -1,0 +1,58 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+macos
+
+（原生 macOS App，Swift + AppKit；impeccable 的平台值沒有 macOS，這裡如實記錄，設計時參考 Apple 平台的原生慣例。）
+
+## Users
+
+主要使用者是作者本人：個人開發者，整天開著 DevMux 做日常開發，同時在多個專案與 Git worktree 之間切換，並讓多個 Claude Code、Codex 等 AI agent 平行執行。核心工作是「知道每個 agent 在哪裡、在做什麼、哪一個在等我」，再快速切過去處理。
+
+## Product Purpose
+
+DevMux 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty。它的存在目的是管理完整的開發工作情境：Workspace、Project、Tab、分割窗格與 Git worktree，並逐步整合 AI agent 的狀態與監控。成功的標準是同時跑好幾個 agent 時，不會漏掉任何一個在等回覆的終端機，切換成本接近零。
+
+## Positioning
+
+和 Ghostty、iTerm2、Warp 等終端機的差別在於以「多 Agent 工作情境」為單位組織畫面：Workspace / Project / Worktree 是一級概念，背景終端機的響鈴與桌面通知（例如 Claude Code 等待回覆）會轉成「需要注意」狀態，並集中呈現與跳轉。終端機本身只是基礎。
+
+## Operating Context
+
+- 長時間常駐：一邊用穩定版（`~/Applications/DevMux.app`）工作，一邊用 Debug 版開發 DevMux 本身，兩者可同時執行。
+- 同時開多個 Workspace，每個 Workspace 有多個 Tab 與分割窗格，常見內容是 `claude`、`codex`、git、建置與測試指令。
+- 讀取使用者既有的 Ghostty 設定檔（`~/.config/ghostty/config`）。
+
+## Capabilities and Constraints
+
+- 已有：多 Workspace、Tab、水平／垂直分割、Sidebar（含 Quick Access：Projects / Worktrees）、工具列、底部狀態列、右側 Inspector（佔位）、Focus Mode、「需要注意」提示（Sidebar／Tab 標示、Dock 數量、⌘⇧U 跳轉）、Workspace／Project 設定、拖放檔案路徑。
+- 規劃中：Agent 狀態偵測（執行中、等待輸入、完成）、Git Worktree 建立、Inspector 擴充（Agent 狀態、Git diff 摘要）、Mission Control、CLI / Unix Socket API。
+- 終端機區的字型與配色由使用者的 Ghostty 設定決定，外框 UI 不可覆蓋，必須與任意終端機配色搭配。
+- 單一主視窗；不支援多視窗。
+
+## Brand Commitments
+
+- 名稱：DevMux。
+- 保持 macOS 原生感：使用 AppKit 原生元件與系統語意色，支援淺色／深色外觀與系統輔助功能設定（提高對比、減少動態效果）。
+- 介面文字以繁體中文為主，技術名詞保留原文。
+
+## Evidence on Hand
+
+- 個人專案，沒有使用者見證、客戶或效能數據，不得捏造。
+- 既有設計評論：`.impeccable/critique/`（第二輪 28/40）。
+
+## Product Principles
+
+1. 終端機是主角，外框 UI 只在需要時說話。
+2. 「哪個 agent 在等我」永遠一眼可見，而且能用一個快捷鍵到達。
+3. 鍵盤優先：所有操作都要能用快捷鍵完成，滑鼠是補充。
+4. 原生勝過自創：能用系統行為與元件就不自己發明。
+
+## Accessibility & Inclusion
+
+- VoiceOver 必須可用：元件要有正確的角色與標籤（例如 Tab 列以分頁語意呈現）。
+- 文字對比符合 WCAG AA；遵守系統「提高對比」「減少動態效果」設定。
+- 鍵盤可到達所有區域（Sidebar、Tab、Inspector）。

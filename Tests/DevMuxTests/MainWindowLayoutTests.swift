@@ -40,8 +40,7 @@ final class MainWindowLayoutTests: XCTestCase {
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: true)
         let (_, window) = try makeController(manager)
 
-        XCTAssertEqual(window.title, "DevMux")
-        XCTAssertEqual(window.subtitle, "Microgrid", "副標題是目前的 Workspace")
+        XCTAssertEqual(window.title, "Microgrid", "標題是目前的 Workspace，不重複 App 名稱")
         let toolbarItems = try XCTUnwrap(window.toolbar).items.map(\.itemIdentifier.rawValue)
         XCTAssertTrue(toolbarItems.contains("DevMux.split") && toolbarItems.contains("DevMux.inspector"))
 
@@ -49,7 +48,7 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(texts.contains("/work/app"), "狀態列右側顯示目錄")
         XCTAssertFalse(texts.contains { $0.contains("No Git") }, "不在 Git repository 時不顯示 branch")
         XCTAssertFalse(texts.contains { $0.contains("個終端機") }, "終端機數量只在 Sidebar 與 Inspector")
-        XCTAssertTrue(texts.contains { $0.hasSuffix("執行中") }, "狀態列左側顯示作用中終端機的狀態")
+        XCTAssertTrue(texts.contains("RUN"), "狀態列左側以狀態欄位顯示作用中終端機的狀態")
 
         let addTabButton = descendants(of: NSButton.self, in: window.contentView)
             .first { $0.toolTip == "新增 Tab（⌘T）" }
@@ -67,10 +66,14 @@ final class MainWindowLayoutTests: XCTestCase {
 
         XCTAssertTrue(controller.isInspectorVisible)
         let texts = visibleTexts(in: window)
-        XCTAssertTrue(texts.contains("INSPECTOR"))
-        XCTAssertTrue(texts.contains("共 1 個，1 個 Tab"))
+        XCTAssertTrue(texts.contains("TERMINALS"))
+        XCTAssertFalse(texts.contains("WORKSPACE"), "名稱本身就是標題，不加小標")
         XCTAssertTrue(texts.contains("未關聯"))
-        XCTAssertFalse(texts.contains("需要注意"), "沒有提示時整段隱藏")
+        XCTAssertTrue(texts.contains("1"), "名冊標題顯示終端機數量")
+        let rosterRows = descendants(of: NSView.self, in: window.contentView)
+            .filter { $0.accessibilityRole() == .button && ($0.accessibilityLabel() ?? "").hasPrefix("Tab 1，") }
+        XCTAssertEqual(rosterRows.count, 1, "名冊每個窗格一列")
+        XCTAssertFalse(texts.contains("WAIT"), "沒有提示時不顯示 WAIT")
         XCTAssertFalse(texts.contains { $0.contains("尚未支援") }, "不顯示開發中的佔位文字")
     }
 
@@ -182,13 +185,18 @@ final class MainWindowLayoutTests: XCTestCase {
         let strip = TabStripView()
         let first = TabID()
         strip.update(items: [
-            TabStripView.Item(id: first, title: "Backend", needsAttention: true),
-            TabStripView.Item(id: TabID(), title: "Frontend", needsAttention: false),
+            TabStripView.Item(id: first, title: "Backend", status: .waiting),
+            TabStripView.Item(id: TabID(), title: "Frontend", status: .running),
         ], selectedID: first)
         let buttons = descendants(of: NSButton.self, in: strip)
 
-        XCTAssertTrue(buttons.contains { $0.title == "Backend" && $0.accessibilityLabel() == "Backend，需要注意" },
-                      "需要注意以語音標籤表達，不把符號寫進標題")
+        XCTAssertEqual(strip.accessibilityRole(), .tabGroup)
+        XCTAssertTrue(buttons.contains {
+            $0.title == "1 Backend" && $0.accessibilityLabel() == "Backend，需要注意"
+                && $0.accessibilityRole() == .radioButton && $0.state == .on
+        }, "狀態以語音標籤表達，不把符號寫進標題；Tab 以選項按鈕呈現")
+        XCTAssertTrue(buttons.contains { $0.title == "2 Frontend" && $0.accessibilityLabel() == "Frontend" },
+                      "執行中是常態，不另外標示")
         XCTAssertTrue(buttons.contains { $0.accessibilityLabel() == "關閉 Tab：Frontend" })
         let closeBackend = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == "關閉 Tab：Backend" })
         let closeFrontend = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == "關閉 Tab：Frontend" })

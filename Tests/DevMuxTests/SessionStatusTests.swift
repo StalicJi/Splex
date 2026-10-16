@@ -1,0 +1,87 @@
+import AppKit
+import XCTest
+@testable import DevMux
+
+/// 狀態欄位：狀態的合併順序、Workspace 狀態的來源，以及任何終端機主題下的文字對比。
+@MainActor
+final class SessionStatusTests: XCTestCase {
+    private var engine = FakeTerminalEngine()
+
+    private func makeManager() -> WorkspaceManager {
+        WorkspaceManager(
+            document: WorkspaceDocument(),
+            sessions: TerminalSessionManager(engine: engine),
+            autosaver: nil,
+            directoryExists: { ["/work/a", "/work/b"].contains($0) },
+            isAppActive: { true })
+    }
+
+    // MARK: - 狀態規則
+
+    func testSummaryPicksWhatNeedsTheUserMost() {
+        XCTAssertEqual(SessionStatus.summary(of: [.running, .waiting, .exited]), .waiting)
+        XCTAssertEqual(SessionStatus.summary(of: [.running, .failed, .exited]), .failed)
+        XCTAssertEqual(SessionStatus.summary(of: [.running, .exited]), .exited, "有已結束的終端機要讓使用者看到")
+        XCTAssertEqual(SessionStatus.summary(of: [.running]), .running)
+        XCTAssertNil(SessionStatus.summary(of: []), "沒有終端機時沒有狀態")
+    }
+
+    func testWorkspaceStatusFollowsAttentionAndProcessLifecycle() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        XCTAssertEqual(manager.status(ofWorkspace: a), .running)
+
+        session.simulateAttention(.notification(title: "Claude Code", body: "等待你的回覆"))
+        XCTAssertEqual(manager.status(ofWorkspace: a), .waiting, "背景終端機送出通知")
+
+        manager.terminateSessions(in: a)
+        XCTAssertEqual(manager.status(ofWorkspace: a), .exited, "結束後提示也一併清除")
+    }
+
+    func testFailedLaunchIsReportedAsFailed() throws {
+        let manager = makeManager()
+        engine.failNextSession = true
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        XCTAssertEqual(manager.status(ofWorkspace: id), .failed)
+    }
+
+    // MARK: - 對比
+
+    /// 低對比的主題（Solarized 的黃、綠在淺色背景上不到 3:1）也要讓狀態字達到 4.5:1。
+    func testStatusTextKeepsContrastWithLowContrastThemes() throws {
+        let solarized = ANSIPalette(
+            red: color(0xDC322F), green: color(0x859900), yellow: color(0xB58900), brightBlack: color(0x93A1A1))
+        for appearanceName in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            var background = NSColor.black
+            appearance.performAsCurrentDrawingAppearance { background = NSColor.windowBackgroundColor.resolvedSRGB }
+            for status in SessionStatus.allCases {
+                let text = StatusColors.resolve(status, palette: solarized, appearance: appearance, isPlate: false)
+                XCTAssertGreaterThanOrEqual(
+                    text.foreground.contrastRatio(with: background), StatusColors.minimumTextContrast,
+                    "\(status) 在 \(appearanceName.rawValue)")
+            }
+            let plate = StatusColors.resolve(.waiting, palette: solarized, appearance: appearance, isPlate: true)
+            let plateColor = try XCTUnwrap(plate.plate)
+            XCTAssertEqual(plateColor.contrastRatio(with: solarized.yellow), 1, accuracy: 0.01, "WAIT 色塊沿用主題原色")
+            XCTAssertGreaterThanOrEqual(plate.foreground.contrastRatio(with: plateColor), StatusColors.minimumTextContrast,
+                                        "WAIT 色塊上的字")
+        }
+    }
+
+    func testWellContrastedThemeColorIsKeptAsIs() throws {
+        let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let green = color(0xA6E3A1)
+        let palette = ANSIPalette(red: color(0xF38BA8), green: green, yellow: color(0xF9E2AF), brightBlack: color(0x9399B2))
+        let resolved = StatusColors.resolve(.running, palette: palette, appearance: appearance, isPlate: false)
+        XCTAssertEqual(resolved.foreground.contrastRatio(with: green), 1, accuracy: 0.01, "對比足夠時沿用主題原色")
+    }
+
+    private func color(_ hex: Int) -> NSColor {
+        NSColor(
+            srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+}
