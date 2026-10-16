@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" width="1024" height="1024" role="img" aria-label="Splex app icon" shape-rendering="geometricPrecision">
+  <defs>
+    <linearGradient id="spx-tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b222d"/>
+      <stop offset="1" stop-color="#0b0f15"/>
+    </linearGradient>
+    <radialGradient id="spx-ambient" gradientUnits="userSpaceOnUse" cx="400" cy="400" r="330">
+      <stop offset="0" stop-color="#2c7dff" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#2c7dff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="spx-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".07"/>
+      <stop offset=".5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="spx-stroke" gradientUnits="userSpaceOnUse" x1="215" y1="230" x2="585" y2="570">
+      <stop offset="0" stop-color="#27d8ee"/>
+      <stop offset=".4" stop-color="#2caeff"/>
+      <stop offset=".72" stop-color="#3a6bff"/>
+      <stop offset="1" stop-color="#7a34ec"/>
+    </linearGradient>
+    <clipPath id="spx-inside">
+      <path d="M 377.5 193 C 389.9 185.8 410.1 185.8 422.5 193 L 568 277 C 580.4 284.1 590.5 301.7 590.5 316 L 590.5 484 C 590.5 498.3 580.4 515.9 568 523 L 422.5 607 C 410.1 614.1 389.9 614.1 377.5 607 L 232 523 C 219.6 515.9 209.5 498.3 209.5 484 L 209.5 316 C 209.5 301.7 219.6 284.1 232 277 Z"/>
+    </clipPath>
+  </defs>
+  <!-- 依 Apple macOS 圖示樣板縮放：磚塊佔畫布約 80%（800 viewBox 中為 644，四周各留 78），
+       標誌與 DEV 標籤一起以畫布中心等比例縮放，相對位置不變。 -->
+  <g id="apple-grid" transform="translate(400 400) scale(0.914773) translate(-400 -400)">
+
+  <!-- Tile: solid fills only, no hairline border (that was the source of the fuzzy edge). -->
+  <rect x="48" y="48" width="704" height="704" rx="158" fill="url(#spx-tile)"/>
+  <rect x="48" y="48" width="704" height="704" rx="158" fill="url(#spx-ambient)"/>
+  <rect x="48" y="48" width="704" height="704" rx="158" fill="url(#spx-sheen)"/>
+
+  <!-- Mark: centred hexagon; the two ribbons are exact 180° copies of each other.
+       Ribbons are clipped to the hexagon and the outline is drawn on top at the same width,
+       so every junction is a clean seam with no caps poking out. -->
+  <g fill="none" stroke="url(#spx-stroke)" stroke-width="14" stroke-linejoin="round">
+    <g clip-path="url(#spx-inside)" stroke-linecap="butt">
+      <path d="M 292 222.4 L 292 246.4 C 292 269.3 304.2 290.4 324 301.9 L 573.5 445.9 C 584 452 590.5 463.2 590.5 475.4 L 590.5 515.4"/>
+      <path d="M 508 577.6 L 508 553.6 C 508 530.7 495.8 509.6 476 498.1 L 226.5 354.1 C 216 348 209.5 336.8 209.5 324.6 L 209.5 284.6"/>
+    </g>
+    <path d="M 377.5 193 C 389.9 185.8 410.1 185.8 422.5 193 L 568 277 C 580.4 284.1 590.5 301.7 590.5 316 L 590.5 484 C 590.5 498.3 580.4 515.9 568 523 L 422.5 607 C 410.1 614.1 389.9 614.1 377.5 607 L 232 523 C 219.6 515.9 209.5 498.3 209.5 484 L 209.5 316 C 209.5 301.7 219.6 284.1 232 277 Z"/>
+  </g>
+  </g>
+</svg>
