@@ -98,7 +98,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadCom
 FORCE=1 ./Scripts/build-ghosttykit.sh   # 強制重新建置 GhosttyKit
 ```
 
-建置產物位置：`build/DerivedData/Build/Products/<Debug|Release>/DevMux.app`
+建置產物位置：Debug 版是 `build/DerivedData/Build/Products/Debug/DevMux Debug.app`，Release 版是 `build/DerivedData/Build/Products/Release/DevMux.app`。兩者檔名不同，在 Dock 與 App 切換器裡才分得出來。
 
 也可以直接使用 xcodebuild：
 
