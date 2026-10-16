@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 版面操作：依方向移動焦點、放大窗格、平均分配、調整分隔線，以及 Ghostty keybind 的轉送。
 @MainActor

@@ -1,6 +1,6 @@
-# DevMux 架構
+# Splex 架構
 
-本文件分兩部分：第一部分是 Ghostty / cmux 整合方式的技術調查結果，第二部分是 DevMux 的架構與模組職責。
+本文件分兩部分：第一部分是 Ghostty / cmux 整合方式的技術調查結果，第二部分是 Splex 的架構與模組職責。
 
 調查日期：2026-10-14。Ghostty 固定在 `291fd050b9e9c293c8adb6a140742649b7e42d3a`（main 分支，版本字串 `1.3.2-HEAD`）。
 
@@ -17,7 +17,7 @@ Ghostty 提供兩套 C API：
 | `include/ghostty.h`（libghostty-internal，即 GhosttyKit） | 完整終端機：PTY 與 Shell 管理、Metal 繪製、字型、輸入編碼、剪貼簿、設定檔 | header 開頭明確說明：**唯一的使用者是 Ghostty 自家 macOS App，不是為外部使用設計**，多數函式沒有文件 |
 | `include/ghostty/vt.h`（libghostty-vt） | 只有終端機狀態與跳脫序列解析、輸入編碼、render state | 官方建議外部嵌入者使用，但標註 **work-in-progress、API 不穩定** |
 
-**DevMux 的選擇：使用 libghostty-internal（GhosttyKit）。** cmux 也採用同樣做法。
+**Splex 的選擇：使用 libghostty-internal（GhosttyKit）。** cmux 也採用同樣做法。
 
 | 考量 | libghostty-internal | libghostty-vt |
 |---|---|---|
@@ -25,7 +25,7 @@ Ghostty 提供兩套 C API：
 | API 穩定性 | 不保證，隨 Ghostty macOS App 需求變動 | 明確標註不穩定 |
 | 與 Ghostty 行為一致 | 完全一致（同一套核心） | 只有核心解析一致，繪製與互動需自行對齊 |
 
-主要風險是官方不支援外部使用：升級 Ghostty 時可能遇到 API 破壞性變更。DevMux 的對策是固定 commit，並把所有 `ghostty_*` 呼叫限制在 `Terminal/Ghostty/` 目錄內（見第二部分）。若未來要改用 libghostty-vt，只需新增一個 `TerminalEngine` 實作，UI 不必修改。
+主要風險是官方不支援外部使用：升級 Ghostty 時可能遇到 API 破壞性變更。Splex 的對策是固定 commit，並把所有 `ghostty_*` 呼叫限制在 `Terminal/Ghostty/` 目錄內（見第二部分）。若未來要改用 libghostty-vt，只需新增一個 `TerminalEngine` 實作，UI 不必修改。
 
 其他事實：
 
@@ -52,7 +52,7 @@ zig build -Demit-macos-app=false -Demit-xcframework=true \
 
 建置期依賴：
 
-| 依賴 | 原因 | DevMux 的取得方式 |
+| 依賴 | 原因 | Splex 的取得方式 |
 |---|---|---|
 | Zig（major.minor 必須完全相符） | `build.zig` 的 `requireZig` 檢查 | `Scripts/bootstrap-zig.sh` 下載官方 tarball 到 `.tools/`，驗證 SHA256 |
 | Xcode macOS SDK | 連結系統框架 | Xcode 27.0 |
@@ -70,9 +70,9 @@ zig build -Demit-macos-app=false -Demit-xcframework=true \
 
 ### 4. cmux 的整合方式（僅參考，未複製程式碼）
 
-cmux 授權為 **GPL-3.0-or-later**（部分伺服器元件為 BUSL-1.1），DevMux 為 MIT，因此只閱讀其流程概念，沒有複製任何程式碼。
+cmux 授權為 **GPL-3.0-or-later**（部分伺服器元件為 BUSL-1.1），Splex 為 MIT，因此只閱讀其流程概念，沒有複製任何程式碼。
 
-| cmux 的做法 | DevMux 的選擇 |
+| cmux 的做法 | Splex 的選擇 |
 |---|---|
 | submodule 引用自家 fork `manaflow-ai/ghostty` | 直接引用官方 `ghostty-org/ghostty`，避免依賴第三方 patch |
 | 優先下載自家 GitHub Release 的預編譯 xcframework，失敗再本機建置 | 一律本機從原始碼建置，可完全重現；以「Ghostty commit + target + optimize + Zig 版本」作為快取鍵 |
@@ -86,24 +86,24 @@ cmux 授權為 **GPL-3.0-or-later**（部分伺服器元件為 BUSL-1.1），Dev
 | Swift 匯入 | xcframework 內含 `module GhosttyKit { umbrella header "ghostty.h" }`，Swift 直接 `import GhosttyKit` |
 | 連結 | Xcode 連結 `GhosttyKit.xcframework`，另加 `-lc++ -framework Carbon`（與 Ghostty 官方 Xcode 專案一致），其餘系統框架由 Swift autolink 處理 |
 | 繪製 | 把 `NSView` 指標放進 `ghostty_surface_config_s.platform.macos.nsview`；libghostty 的 Metal renderer 會自行設定該 View 的 `layer` 與 `wantsLayer` |
-| Resources | libghostty 從執行檔往上尋找 `Contents/Resources/terminfo/78/xterm-ghostty` 定位 resources。DevMux 的 Run Script（`Scripts/copy-ghostty-resources.sh`）把 `terminfo/` 與 `ghostty/` 複製進 App bundle。少了它，`TERM` 會退回 `xterm-256color`，shell integration 也無法載入 |
-| 部署版本 | libghostty 最低 macOS 13.0，DevMux 的 `MACOSX_DEPLOYMENT_TARGET` 也設為 13.0 |
+| Resources | libghostty 從執行檔往上尋找 `Contents/Resources/terminfo/78/xterm-ghostty` 定位 resources。Splex 的 Run Script（`Scripts/copy-ghostty-resources.sh`）把 `terminfo/` 與 `ghostty/` 複製進 App bundle。少了它，`TERM` 會退回 `xterm-256color`，shell integration 也無法載入 |
+| 部署版本 | libghostty 最低 macOS 13.0，Splex 的 `MACOSX_DEPLOYMENT_TARGET` 也設為 13.0 |
 
 ### 6. Shell 啟動、環境變數與 PATH
 
 經原始碼（`src/termio/Exec.zig`）查證並實測：
 
 - libghostty 在 macOS 上以 `/usr/bin/login -flp <user> ...` 包裝 Shell，所以 Shell 是**登入 Shell**，會讀取 `/etc/zprofile`（`path_helper`）、`~/.zprofile`、`~/.zshrc`。
-  即使 DevMux 從 Finder 啟動（行程環境只有極少的 PATH），使用者的 PATH 也能正確建立。實測 `claude --version` 可以找到使用者安裝的 `claude`。
-- 子程序會繼承 DevMux 行程的環境，再由 libghostty 加上 `TERM=xterm-ghostty`、`COLORTERM=truecolor`、`TERMINFO`、`GHOSTTY_RESOURCES_DIR`、`TERM_PROGRAM=ghostty`、`TERM_PROGRAM_VERSION`。
+  即使 Splex 從 Finder 啟動（行程環境只有極少的 PATH），使用者的 PATH 也能正確建立。實測 `claude --version` 可以找到使用者安裝的 `claude`。
+- 子程序會繼承 Splex 行程的環境，再由 libghostty 加上 `TERM=xterm-ghostty`、`COLORTERM=truecolor`、`TERMINFO`、`GHOSTTY_RESOURCES_DIR`、`TERM_PROGRAM=ghostty`、`TERM_PROGRAM_VERSION`。
 - `TerminalSessionConfiguration.environment` 透過 `env_vars` 傳入，libghostty 會**最後套用**並覆蓋同名變數。
-- 工作目錄：從 Finder 啟動時行程 cwd 是 `/`，DevMux 預設明確傳入家目錄。
+- 工作目錄：從 Finder 啟動時行程 cwd 是 `/`，Splex 預設明確傳入家目錄。
 - 指定 `command` 時，libghostty 會強制開啟 `wait-after-command`：指令結束後保留畫面，按任意鍵才關閉。
 - 執行不到 `abnormal-command-exit-runtime`（預設 250ms）就結束的程序，會被視為異常結束：只顯示錯誤訊息，不會關閉。
 
 ### 7. 授權
 
-| 元件 | 授權 | 對 DevMux 的影響 |
+| 元件 | 授權 | 對 Splex 的影響 |
 |---|---|---|
 | Ghostty | MIT | 可使用、修改、靜態連結；需保留版權與授權聲明（見 `THIRD_PARTY_NOTICES.md`） |
 | libghostty 靜態連結的 `pkg/` 相依套件 | 各自不同（FreeType、HarfBuzz、Oniguruma、zlib 等） | **對外發佈前需逐一審查**，目前尚未完成 |
@@ -111,7 +111,7 @@ cmux 授權為 **GPL-3.0-or-later**（部分伺服器元件為 BUSL-1.1），Dev
 
 ---
 
-## 第二部分：DevMux 架構
+## 第二部分：Splex 架構
 
 ### 分層
 
@@ -172,7 +172,7 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 
 - 所有 UI 與 libghostty API 呼叫都在主執行緒（型別標註 `@MainActor`，Swift 6 嚴格並行檢查）。
 - libghostty 內部的 IO 執行緒（PTY 讀寫）與繪製執行緒由 libghostty 自行管理。
-- `wakeup_cb` 從任意執行緒觸發，DevMux 以 `DispatchQueue.main.async` 排程 `ghostty_app_tick`。
+- `wakeup_cb` 從任意執行緒觸發，Splex 以 `DispatchQueue.main.async` 排程 `ghostty_app_tick`。
 - 其餘回呼（action、剪貼簿、關閉）由 libghostty 在主執行緒同步呼叫（與 Ghostty 官方 App 的假設相同），以 `MainActor.assumeIsolated` 進入主執行緒隔離區。
 
 ### 鍵盤輸入流程

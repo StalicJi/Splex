@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 窗格標題列：每個終端機窗格頂端一列，顯示狀態與名稱，右側有更多動作、放大、分割與關閉按鈕。
 /// 按鈕作用在自己的窗格上，不需要先選取那個窗格。使用假引擎，不啟動 Shell。

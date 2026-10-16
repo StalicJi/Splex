@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "D0E100000000000000000200"
-               BuildableName = "DevMux.app"
-               BlueprintName = "DevMux"
-               ReferencedContainer = "container:DevMux.xcodeproj">
+               BuildableName = "Splex.app"
+               BlueprintName = "Splex"
+               ReferencedContainer = "container:Splex.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -33,9 +33,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "D0E100000000000000000240"
-               BuildableName = "DevMuxTests.xctest"
-               BlueprintName = "DevMuxTests"
-               ReferencedContainer = "container:DevMux.xcodeproj">
+               BuildableName = "SplexTests.xctest"
+               BlueprintName = "SplexTests"
+               ReferencedContainer = "container:Splex.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
@@ -55,9 +55,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "D0E100000000000000000200"
-            BuildableName = "DevMux.app"
-            BlueprintName = "DevMux"
-            ReferencedContainer = "container:DevMux.xcodeproj">
+            BuildableName = "Splex.app"
+            BlueprintName = "Splex"
+            ReferencedContainer = "container:Splex.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -72,9 +72,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "D0E100000000000000000200"
-            BuildableName = "DevMux.app"
-            BlueprintName = "DevMux"
-            ReferencedContainer = "container:DevMux.xcodeproj">
+            BuildableName = "Splex.app"
+            BlueprintName = "Splex"
+            ReferencedContainer = "container:Splex.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

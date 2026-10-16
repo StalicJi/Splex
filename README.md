@@ -1,6 +1,6 @@
-# DevMux
+# Splex
 
-DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端機引擎使用 [Ghostty](https://github.com/ghostty-org/ghostty) 的 libghostty（GhosttyKit）。
+Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端機引擎使用 [Ghostty](https://github.com/ghostty-org/ghostty) 的 libghostty（GhosttyKit）。
 
 長期目標是管理完整的開發工作情境，並整合 Claude Code、Codex、Git Worktree 與 AI Agent 管理。目前已完成 Terminal MVP 與 **Workspace Management System**。
 
@@ -13,7 +13,7 @@ DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終�
 - Workspace 可關聯 Project（同一目錄共用），標頭顯示目錄、Git branch、執行中數量
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
 - Workspace 設定自動保存；重新開啟 App 時還原版面，經使用者同意才重新啟動終端機
-- 畫面以終端機為主角：工具列（DevMux 與目前 Workspace）、左側 Workspace Sidebar（含 Quick Access）、Tab 列、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
+- 畫面以終端機為主角：工具列（Splex 與目前 Workspace）、左側 Workspace Sidebar（含 Quick Access）、Tab 列、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
 - Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
 - Quick Access：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
@@ -72,8 +72,8 @@ DevMux 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終�
 
 ```bash
 # 1. 取得原始碼（含 Ghostty submodule）
-git clone --recurse-submodules https://github.com/StalicJi/DevMux.git
-cd DevMux
+git clone --recurse-submodules https://github.com/StalicJi/Splex.git
+cd Splex
 
 # 2. 若尚未安裝 Metal Toolchain（只需一次，會安裝到 Xcode）
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadComponent MetalToolchain
@@ -81,7 +81,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadCom
 # 3. 下載 Zig 並建置 GhosttyKit（第一次約需數分鐘，之後會使用快取）
 ./Scripts/dev.sh setup
 
-# 4. 建置並啟動 DevMux
+# 4. 建置並啟動 Splex
 ./Scripts/dev.sh run
 ```
 
@@ -93,29 +93,29 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadCom
 ./Scripts/dev.sh build Release     # 建置 Release
 ./Scripts/dev.sh test              # 執行單元測試與 Ghostty 整合測試
 ./Scripts/dev.sh run               # 建置並啟動 Debug 版 App
-./Scripts/dev.sh install           # 建置 Release 並安裝到 ~/Applications/DevMux.app（日常使用的穩定版，可與 Debug 版同時執行）
+./Scripts/dev.sh install           # 建置 Release 並安裝到 ~/Applications/Splex.app（日常使用的穩定版，可與 Debug 版同時執行）
 ./Scripts/dev.sh clean             # 刪除 build/
 FORCE=1 ./Scripts/build-ghosttykit.sh   # 強制重新建置 GhosttyKit
 ```
 
-建置產物位置：Debug 版是 `build/DerivedData/Build/Products/Debug/DevMux Debug.app`，Release 版是 `build/DerivedData/Build/Products/Release/DevMux.app`。兩者檔名不同，在 Dock 與 App 切換器裡才分得出來。
+建置產物位置：`build/DerivedData/Build/Products/<Debug|Release>/Splex.app`
 
 也可以直接使用 xcodebuild：
 
 ```bash
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  xcodebuild -project DevMux.xcodeproj -scheme DevMux -configuration Debug \
+  xcodebuild -project Splex.xcodeproj -scheme Splex -configuration Debug \
   -derivedDataPath build/DerivedData -destination 'platform=macOS' test
 ```
 
-或在 Xcode 中開啟 `DevMux.xcodeproj`，選擇 `DevMux` scheme 執行（需先完成 `./Scripts/dev.sh setup`）。
+或在 Xcode 中開啟 `Splex.xcodeproj`，選擇 `Splex` scheme 執行（需先完成 `./Scripts/dev.sh setup`）。
 
 ## 測試
 
 `./Scripts/dev.sh test` 包含以下測試：
 
 - **單元測試**（`GhosttyInputTests`）：鍵盤修飾鍵、滑鼠按鍵等 NSEvent → libghostty 的轉換規則。
-- **整合測試**（`GhosttyTerminalIntegrationTests`）：以 DevMux.app 為 Test Host，實際啟動 Shell 並驗證
+- **整合測試**（`GhosttyTerminalIntegrationTests`）：以 Splex.app 為 Test Host，實際啟動 Shell 並驗證
   `echo`、`pwd`、`ls`、`git --version`、`claude --version`（未安裝時略過）、視窗縮放後的欄列數與 `stty size`、
   剪貼簿複製貼上、拖放檔案（含空白與特殊字元的路徑）與文字、Shell `exit` 後的關閉通知、BEL 與 OSC 9 通知轉成「需要注意」事件。
 
@@ -129,21 +129,21 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 ## 專案結構
 
 ```
-DevMux/
+Splex/
 ├── App/                     App 進入點與 AppDelegate
 ├── Terminal/                終端機抽象層（TerminalEngine / TerminalSession）
 │   └── Ghostty/             libghostty 實作（Runtime、Session、SurfaceView、輸入、剪貼簿）
 ├── Workspace/               Workspace 模型、SplitTree、WorkspaceManager、Session 管理、JSON 持久化
 ├── UI/                      主視窗與工具列、Sidebar（含 Quick Access）、內容區、Inspector、Tab 列、分割版面、主選單、間距與字級（DesignTokens）
-├── Tests/DevMuxTests/       單元測試與整合測試
+├── Tests/SplexTests/       單元測試與整合測試
 ├── Scripts/                 建置腳本
 ├── Docs/                    架構、路線圖、已知問題
 ├── Vendor/ghostty/          Ghostty 原始碼（git submodule，固定 commit）
-└── DevMux.xcodeproj
+└── Splex.xcodeproj
 ```
 
 詳見 [Docs/ARCHITECTURE.md](Docs/ARCHITECTURE.md)。
 
 ## 授權
 
-DevMux 以 [MIT License](LICENSE) 授權。Ghostty 及其相依套件的授權請見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Splex 以 [MIT License](LICENSE) 授權。Ghostty 及其相依套件的授權請見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

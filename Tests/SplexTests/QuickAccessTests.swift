@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// Quick Access：解析 git worktree 清單，以及從 Project / Worktree 開啟 Workspace 的規則。
 @MainActor

@@ -1,8 +1,8 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
-/// 實際透過 libghostty 啟動 Shell 的整合測試。需以 DevMux.app 為 Test Host 執行，
+/// 實際透過 libghostty 啟動 Shell 的整合測試。需以 Splex.app 為 Test Host 執行，
 /// 才能從 App bundle 找到 Ghostty 的 terminfo 與 shell integration resources。
 @MainActor
 final class GhosttyTerminalIntegrationTests: XCTestCase {
@@ -26,8 +26,8 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     func testShellExecutesBasicCommands() throws {
         let session = try startSession(Self.isolatedShell)
 
-        run("echo \"Hello DevMux\"", in: session)
-        waitForLine(in: session, description: "echo 輸出") { $0 == "Hello DevMux" }
+        run("echo \"Hello Splex\"", in: session)
+        waitForLine(in: session, description: "echo 輸出") { $0 == "Hello Splex" }
 
         run("pwd", in: session)
         waitForLine(in: session, description: "pwd 輸出家目錄") { $0 == NSHomeDirectory() }
@@ -114,9 +114,9 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
             "收到的事件：\(delegate.attentions)"
         }
 
-        run("printf '\\e]9;DevMux 測試通知\\a'", in: session)
+        run("printf '\\e]9;Splex 測試通知\\a'", in: session)
         waitUntil("收到桌面通知") {
-            delegate.attentions.contains { $0.summary == "DevMux 測試通知" }
+            delegate.attentions.contains { $0.summary == "Splex 測試通知" }
         } onTimeout: {
             "收到的事件：\(delegate.attentions)"
         }
@@ -125,7 +125,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     /// 把含空白與括號的檔案拖進終端機：Shell 收到的是跳脫後的路徑，指令能正確找到檔案；文字則原樣輸入。
     func testDroppedFilePathAndTextReachShell() throws {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("DevMuxDrop-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("SplexDrop-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("My Shot (1) & $HOME.png")
@@ -137,7 +137,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         run("echo ready", in: session)
         waitForLine(in: session, description: "Shell 就緒") { $0 == "ready" }
 
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("DevMuxTests.drop.\(UUID().uuidString)"))
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexTests.drop.\(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.writeObjects([file as NSURL])
@@ -157,8 +157,8 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     func testDefaultLoginShellHasUserPath() throws {
         let session = try startSession(TerminalSessionConfiguration())
 
-        run("echo \"Hello DevMux\"", in: session)
-        waitForLine(in: session, timeout: 30, description: "預設 Shell 啟動並執行指令") { $0 == "Hello DevMux" }
+        run("echo \"Hello Splex\"", in: session)
+        waitForLine(in: session, timeout: 30, description: "預設 Shell 啟動並執行指令") { $0 == "Hello Splex" }
 
         run("command -v claude >/dev/null && claude --version || echo claude-not-installed", in: session)
         waitForLine(in: session, timeout: 30, description: "claude --version 或未安裝訊息") { line in

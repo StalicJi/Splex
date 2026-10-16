@@ -77,7 +77,7 @@ enum WorkspaceActions {
             : "要刪除 Workspace「\(workspace.name)」嗎？"
         let detail = running > 0
             ? "刪除 Workspace 會終止這些終端機中的程序，且無法復原。不會刪除任何檔案。"
-            : "只會移除 DevMux 中的 Workspace 設定，不會刪除任何檔案。"
+            : "只會移除 Splex 中的 Workspace 設定，不會刪除任何檔案。"
         confirm(on: window, message: message, detail: detail,
                 confirmTitle: running > 0 ? "結束終端機並刪除" : "刪除") {
             manager.deleteWorkspace(id)

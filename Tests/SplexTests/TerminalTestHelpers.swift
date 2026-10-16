@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 真實終端機整合測試共用的輔助函式。
 @MainActor

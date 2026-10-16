@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 「需要注意」提示的規則：哪些終端機事件會被標示、何時清除、⌘⇧U 的跳轉順序。
 @MainActor
@@ -68,13 +68,13 @@ final class WorkspaceAttentionTests: XCTestCase {
         let session = try XCTUnwrap(engine.createdSessions.first)
         appIsActive = false
 
-        XCTAssertTrue(session.simulateAttention(.bell), "DevMux 在背景時，使用者沒有在看任何終端機")
+        XCTAssertTrue(session.simulateAttention(.bell), "Splex 在背景時，使用者沒有在看任何終端機")
         XCTAssertNotNil(manager.latestAttention(in: id))
 
         appIsActive = true
         manager.appDidBecomeActive()
 
-        XCTAssertEqual(manager.attentionCount, 0, "回到 DevMux 時，正在顯示的作用中窗格視為已看到")
+        XCTAssertEqual(manager.attentionCount, 0, "回到 Splex 時，正在顯示的作用中窗格視為已看到")
     }
 
     func testRepeatedAttentionKeepsOneEntryWithLatestMessage() throws {

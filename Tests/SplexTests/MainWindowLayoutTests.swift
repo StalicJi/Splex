@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 主視窗版面：工具列與標題、Tab 列一律顯示、狀態列、Inspector、Focus Mode、Quick Access 選單與無障礙標籤。
 /// 使用假引擎，不啟動 Shell；透過 View 階層確認畫面上的狀態。
@@ -42,7 +42,7 @@ final class MainWindowLayoutTests: XCTestCase {
 
         XCTAssertEqual(window.title, "Microgrid", "標題是目前的 Workspace，不重複 App 名稱")
         let toolbarItems = try XCTUnwrap(window.toolbar).items.map(\.itemIdentifier.rawValue)
-        XCTAssertTrue(toolbarItems.contains("DevMux.split") && toolbarItems.contains("DevMux.inspector"))
+        XCTAssertTrue(toolbarItems.contains("Splex.split") && toolbarItems.contains("Splex.inspector"))
 
         let texts = visibleTexts(in: window)
         XCTAssertTrue(texts.contains("/work/app"), "狀態列右側顯示目錄")

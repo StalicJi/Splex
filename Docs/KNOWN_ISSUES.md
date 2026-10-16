@@ -29,9 +29,9 @@
 
 - App 結束後終端機程序一定會結束，重新開啟只能還原版面並重新啟動 Session，無法接回原本的程序（見 `WORKSPACE_LIFECYCLE.md`）。
 - Shell 自行結束（`exit`）時窗格直接移除，所以 `exited` 狀態不會保留在版面上。
-- `unfocused-split-opacity` / `unfocused-split-fill` 只在 App 啟動時讀取一次，修改 Ghostty 設定檔後需要重新開啟 DevMux。
+- `unfocused-split-opacity` / `unfocused-split-fill` 只在 App 啟動時讀取一次，修改 Ghostty 設定檔後需要重新開啟 Splex。
 - 放大窗格時沒有其他窗格的縮圖或數量提示，只在內容區標頭顯示「已放大窗格」。
-- 「需要注意」提示只存在執行期間，不寫入 `workspaces.json`；DevMux 不發送 macOS 系統通知，只標示在 Sidebar、Tab 列與 Dock。
+- 「需要注意」提示只存在執行期間，不寫入 `workspaces.json`；Splex 不發送 macOS 系統通知，只標示在 Sidebar、Tab 列與 Dock。
 - 正在看的終端機（作用中 App、選取的 Workspace 與 Tab 的作用中窗格）響鈴時不標示，只發出系統提示音。
 - 環境變數以明文存在 `workspaces.json`，不適合放密碼或 token；之後可考慮改存 Keychain。
 - 環境變數存檔後，註解與空行不會保留（內部以 dictionary 儲存）。
@@ -42,14 +42,14 @@
 - 整合測試在系統忙碌時偶爾會等待逾時而失敗（曾出現一次 2 個失敗、耗時 52 秒，重跑即通過）。
 - 刪除 Workspace 不會刪除它參照的 Project；沒有任何 Workspace 參照的 Project 目前會留在設定檔中。
 - `lastActivityAt` 只在終端機標題或目錄改變時更新，不代表真正的輸出活動。
-- 選單指令需要 DevMux 是作用中的 App（有 key window）才會生效。這是 macOS 的標準行為；從背景送出按鍵的自動化工具會無效。
-- 單元測試以 Test Host 方式執行，測試期間 DevMux.app 會啟動但不開視窗；整合測試會建立不顯示的視窗。
+- 選單指令需要 Splex 是作用中的 App（有 key window）才會生效。這是 macOS 的標準行為；從背景送出按鍵的自動化工具會無效。
+- 單元測試以 Test Host 方式執行，測試期間 Splex.app 會啟動但不開視窗；整合測試會建立不顯示的視窗。
 
-## 行為說明（libghostty 既有行為，非 DevMux 錯誤）
+## 行為說明（libghostty 既有行為，非 Splex 錯誤）
 
 - 指定 `TerminalSessionConfiguration.command` 時，指令結束後畫面會保留，按任意鍵才關閉（libghostty 對嵌入式 `command` 強制 `wait-after-command`）。
 - Shell 執行不到 250ms（`abnormal-command-exit-runtime`）就結束時，會被視為異常結束，只顯示錯誤訊息、不關閉視窗。
-- 子程序的 `TERM_PROGRAM` 為 `ghostty`（libghostty 設定），而不是 `DevMux`。若之後要讓程式辨識 DevMux，可透過 `TerminalSessionConfiguration.environment` 覆蓋。
+- 子程序的 `TERM_PROGRAM` 為 `ghostty`（libghostty 設定），而不是 `Splex`。若之後要讓程式辨識 Splex，可透過 `TerminalSessionConfiguration.environment` 覆蓋。
 
 ## 尚未人工驗證的項目
 

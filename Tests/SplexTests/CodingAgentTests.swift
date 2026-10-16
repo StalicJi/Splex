@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 從窗格前景程序的啟動參數判斷正在使用哪個 AI CLI。
 /// 參數形式取自實際安裝方式：原生執行檔、經由 node 執行的 npm 套件。
@@ -41,7 +41,7 @@ final class CodingAgentTests: XCTestCase {
         XCTAssertEqual(CodingAgent.claude.headerTitle(from: "✳ supervisor"), "supervisor", "閒置時的符號")
         XCTAssertEqual(CodingAgent.claude.headerTitle(from: "✶ Fix login bug"), "Fix login bug", "工作中的轉圈符號")
         XCTAssertEqual(CodingAgent.claude.headerTitle(from: "· Claude Code"), "Claude Code")
-        XCTAssertEqual(CodingAgent.codex.headerTitle(from: "test123 | dev-mux"), "test123 | dev-mux", "沒有符號時不變")
+        XCTAssertEqual(CodingAgent.codex.headerTitle(from: "test123 | splex"), "test123 | splex", "沒有符號時不變")
     }
 
     func testHeaderTitleKeepsOrdinaryTitles() {

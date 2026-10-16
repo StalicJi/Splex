@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 環境變數的多行文字格式（類似 .env 檔）。
 final class EnvironmentTextTests: XCTestCase {

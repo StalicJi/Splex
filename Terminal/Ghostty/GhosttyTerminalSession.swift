@@ -10,7 +10,7 @@ import GhosttyKit
 @MainActor
 final class GhosttyTerminalSession: TerminalSession {
     weak var delegate: TerminalSessionDelegate?
-    private(set) var title = "DevMux"
+    private(set) var title = "Splex"
     private(set) var workingDirectory: String?
     let unfocusedPaneOverlay: NSColor?
 
@@ -158,7 +158,7 @@ final class GhosttyTerminalSession: TerminalSession {
             return true
 
         case GHOSTTY_ACTION_CLOSE_WINDOW:
-            // DevMux 只有單一主視窗，關閉「視窗」視為關閉這個終端機。
+            // Splex 只有單一主視窗，關閉「視窗」視為關閉這個終端機。
             handleCloseRequest(processAlive: true)
             return true
 
@@ -173,7 +173,7 @@ final class GhosttyTerminalSession: TerminalSession {
             return true
 
         case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
-            // libghostty 已依 `desktop-notifications` 設定過濾；DevMux 不發系統通知，只標示在 Sidebar。
+            // libghostty 已依 `desktop-notifications` 設定過濾；Splex 不發系統通知，只標示在 Sidebar。
             let notification = action.action.desktop_notification
             let attention = TerminalAttention.notification(
                 title: notification.title.map { String(cString: $0) } ?? "",

@@ -31,7 +31,7 @@ enum GhosttyError: LocalizedError {
 /// → 每個終端機一個 `ghostty_surface_new`。釋放時順序相反：先釋放所有 surface，再釋放 app 與 config。
 @MainActor
 final class GhosttyRuntime {
-    static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DevMux", category: "Ghostty")
+    static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Ghostty")
 
     /// wakeup 回呼可能來自任何執行緒；透過這個弱參照在主執行緒找回 runtime，
     /// 避免在 runtime 釋放後使用懸空指標。
@@ -115,7 +115,7 @@ final class GhosttyRuntime {
     /// 讓終端機背景與 App 外觀一致：在使用者設定檔之後載入覆寫設定，後載入的值優先。
     ///
     /// 背景用視窗背景色（Tab 列與狀態列底下的顏色）；淺色外觀時 Ghostty 預設的白字會看不見，所以一併改用深色字。
-    /// 顏色在啟動時依當下的淺色／深色外觀決定，執行中切換系統外觀要重新啟動 DevMux 才會套用到終端機。
+    /// 顏色在啟動時依當下的淺色／深色外觀決定，執行中切換系統外觀要重新啟動 Splex 才會套用到終端機。
     private static func loadAppearanceOverride(into config: ghostty_config_t) {
         let appearance = NSApp.effectiveAppearance
         var lines: [String] = []
@@ -127,7 +127,7 @@ final class GhosttyRuntime {
             }
         }
 
-        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("DevMux-appearance.ghostty")
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("Splex-appearance.ghostty")
         do {
             try (lines.joined(separator: "\n") + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
             ghostty_config_load_file(config, fileURL.path)

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Xcode Run Script：把 Ghostty 執行期 resources 複製到 DevMux.app/Contents/Resources。
+# Xcode Run Script：把 Ghostty 執行期 resources 複製到 Splex.app/Contents/Resources。
 # libghostty 會從執行檔往上尋找 Contents/Resources/terminfo/78/xterm-ghostty 來定位 resources，
 # 找不到時 TERM 會退回 xterm-256color，且 shell integration 無法載入。
 set -eu

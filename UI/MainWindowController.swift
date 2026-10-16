@@ -1,6 +1,6 @@
 import AppKit
 
-/// DevMux 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
+/// Splex 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
 ///
 /// 工具列：標題為目前的 Workspace；右側是分割選單與 Sidebar / Inspector 切換。
 /// Focus Mode 收起 Sidebar、Inspector 與內容區的標頭和狀態列，只留終端機；結束時還原原本的狀態。
@@ -9,8 +9,8 @@ import AppKit
 /// 或需要確認的 `WorkspaceActions`。UI 只依賴 `TerminalSession` 協定，不接觸終端機引擎。
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate {
-    private static let splitToolbarItem = NSToolbarItem.Identifier("DevMux.split")
-    private static let inspectorToolbarItem = NSToolbarItem.Identifier("DevMux.inspector")
+    private static let splitToolbarItem = NSToolbarItem.Identifier("Splex.split")
+    private static let inspectorToolbarItem = NSToolbarItem.Identifier("Splex.inspector")
 
     private let manager: WorkspaceManager
     private let sidebar: WorkspaceSidebarViewController
@@ -54,10 +54,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
-        window.title = "DevMux"
+        window.title = "Splex"
         window.minSize = NSSize(width: 640, height: 360)
         window.isReleasedWhenClosed = false
-        // DevMux 的 Tab 由 Workspace 管理，停用系統自動分頁。
+        // Splex 的 Tab 由 Workspace 管理，停用系統自動分頁。
         window.tabbingMode = .disallowed
         window.toolbarStyle = .unified
         window.contentViewController = splitViewController
@@ -65,11 +65,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // 之後若有使用者調整過的大小，setFrameAutosaveName 會還原它。
         window.setContentSize(NSSize(width: 1180, height: 720))
         window.center()
-        window.setFrameAutosaveName("DevMuxMainWindow")
+        window.setFrameAutosaveName("SplexMainWindow")
         super.init(window: window)
 
         window.delegate = self
-        let toolbar = NSToolbar(identifier: "DevMuxMainToolbar")
+        let toolbar = NSToolbar(identifier: "SplexMainToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
@@ -110,7 +110,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
-    /// Dock 圖示顯示需要注意的數量；DevMux 在背景且有新的提示時跳動一次。
+    /// Dock 圖示顯示需要注意的數量；Splex 在背景且有新的提示時跳動一次。
     /// 同一個終端機重複響鈴不會增加數量，也就不會一直跳動。
     private func updateDockAttention() {
         let count = manager.attentionCount
@@ -131,7 +131,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 標題是目前的 Workspace（視窗標題說明內容，App 名稱已在選單列）；
     /// branch 與目錄在狀態列，終端機標題在 Tab 列，不在標題列重複。
     private func updateWindowTitle() {
-        window?.title = manager.selectedWorkspace?.name ?? "DevMux"
+        window?.title = manager.selectedWorkspace?.name ?? "Splex"
         window?.subtitle = ""
     }
 

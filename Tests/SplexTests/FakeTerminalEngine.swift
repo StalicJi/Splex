@@ -1,5 +1,5 @@
 import AppKit
-@testable import DevMux
+@testable import Splex
 
 /// 不啟動真正 Shell 的測試用引擎，用來驗證 Workspace 層的 Session 生命週期邏輯。
 @MainActor

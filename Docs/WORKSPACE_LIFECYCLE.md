@@ -11,7 +11,7 @@ Session 狀態來自實際的程序事件，不依賴 View 是否存在或可見
 | `running` | Shell 程序執行中 | 引擎成功建立 Session |
 | `exited` | Shell 程序自行結束 | 使用者輸入 `exit` 等，libghostty 回報 `processAlive = false` |
 | `failed` | 啟動失敗 | 引擎拋出錯誤（原因記錄在 `failureReason`） |
-| `terminated` | 被 DevMux 結束 | 關閉 Pane / Tab、關閉或刪除 Workspace、結束 App |
+| `terminated` | 被 Splex 結束 | 關閉 Pane / Tab、關閉或刪除 Workspace、結束 App |
 
 ```
 created ──► starting ──► running ──► exited
@@ -44,7 +44,7 @@ Workspace 是持續存在的工作情境：最後一個終端機關閉後，Work
 
 ## 3. App 結束與重新開啟
 
-**經查證的限制**：libghostty 在 macOS 上以 `/usr/bin/login` 包裝 Shell，PTY 由 DevMux 行程持有。App 結束時這些程序一定會結束，無法保留（見 `Docs/ARCHITECTURE.md` 第 6 節）。
+**經查證的限制**：libghostty 在 macOS 上以 `/usr/bin/login` 包裝 Shell，PTY 由 Splex 行程持有。App 結束時這些程序一定會結束，無法保留（見 `Docs/ARCHITECTURE.md` 第 6 節）。
 
 因此要明確區分三件事：
 
@@ -81,5 +81,5 @@ Workspace 是持續存在的工作情境：最後一個終端機關閉後，Work
 ## 6. 未來研究方向（目前不實作）
 
 - **tmux 整合**：Session 改在 tmux 內執行，App 結束後由 tmux server 保留程序，重新開啟時 attach。
-- **Persistent Session Host**：由獨立的背景程序持有 PTY，DevMux 透過 socket 連線。由於 libghostty 自己管理 PTY，這條路可能需要改用 `libghostty-vt`。
+- **Persistent Session Host**：由獨立的背景程序持有 PTY，Splex 透過 socket 連線。由於 libghostty 自己管理 PTY，這條路可能需要改用 `libghostty-vt`。
 - **Reattach**：在 `SessionMetadata` 增加可以重新連線的識別資訊，例如 tmux session 名稱。

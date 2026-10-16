@@ -3,7 +3,7 @@ import OSLog
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DevMux", category: "App")
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "App")
 
     private let terminalEngine: TerminalEngine
     private var workspaceManager: WorkspaceManager?
@@ -46,12 +46,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard terminalEngine.needsQuitConfirmation else { return .terminateNow }
+        return Self.makeQuitConfirmation().runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    /// 結束前的確認視窗，第一個按鈕是「結束」。標題用 App 名稱，與 App 選單相同。
+    static func makeQuitConfirmation(appName: String = ProcessInfo.processInfo.processName) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = "要結束 DevMux 嗎？"
+        alert.messageText = "要結束 \(appName) 嗎？"
         alert.informativeText = "終端機中仍有程序在執行，結束後程序會被終止。Workspace 與版面會保留，下次開啟可以重新啟動。"
         alert.addButton(withTitle: "結束")
         alert.addButton(withTitle: "取消")
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        return alert
     }
 
     /// 先存檔並結束所有 Session（釋放 surface），最後才釋放引擎全域資源。

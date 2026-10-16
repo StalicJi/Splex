@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 狀態欄位：狀態的合併順序、Workspace 狀態的來源，以及任何終端機主題下的文字對比。
 @MainActor

@@ -43,7 +43,7 @@ log "建置 GhosttyKit（target=$TARGET, optimize=${OPTIMIZE}）"
 (
   cd "$GHOSTTY_DIR"
   # -Demit-macos-app=false：只需要函式庫，不建 Ghostty.app。
-  # -Dsentry=false：DevMux 不使用 Ghostty 內建的 crash reporter。
+  # -Dsentry=false：Splex 不使用 Ghostty 內建的 crash reporter。
   # -Di18n=false：避免額外依賴 gettext。
   "$ZIG_BIN" build \
     -Demit-macos-app=false \

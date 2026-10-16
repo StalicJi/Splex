@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 final class WorkspaceRepositoryTests: XCTestCase {
     private var directory: URL!

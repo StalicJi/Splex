@@ -32,7 +32,7 @@ enum SessionState: String, Codable, Sendable {
     case exited
     /// 啟動失敗。
     case failed
-    /// 被 DevMux 結束（使用者關閉、關閉 Workspace 或結束 App）。
+    /// 被 Splex 結束（使用者關閉、關閉 Workspace 或結束 App）。
     case terminated
 
     var isAlive: Bool { self == .starting || self == .running }

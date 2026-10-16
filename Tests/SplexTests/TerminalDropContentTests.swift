@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 拖放到終端機的內容：檔案輸入跳脫後的路徑，網址與文字直接輸入。
 @MainActor
@@ -9,7 +9,7 @@ final class TerminalDropContentTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        pasteboard = NSPasteboard(name: NSPasteboard.Name("DevMuxTests.drop.\(UUID().uuidString)"))
+        pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexTests.drop.\(UUID().uuidString)"))
         pasteboard.clearContents()
     }
 

@@ -16,14 +16,14 @@
 			containerPortal = D0E100000000000000000001 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = D0E100000000000000000200;
-			remoteInfo = DevMux;
+			remoteInfo = Splex;
 		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		D0E100000000000000000100 /* GhosttyKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = GhosttyKit.xcframework; path = Vendor/GhosttyKit.xcframework; sourceTree = "<group>"; };
-		D0E100000000000000000110 /* DevMux.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DevMux.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		D0E100000000000000000111 /* DevMuxTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DevMuxTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		D0E100000000000000000110 /* Splex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Splex.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D0E100000000000000000111 /* SplexTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SplexTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -47,9 +47,9 @@
 			path = Workspace;
 			sourceTree = "<group>";
 		};
-		D0E100000000000000000023 /* DevMuxTests */ = {
+		D0E100000000000000000023 /* SplexTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Tests/DevMuxTests;
+			path = Tests/SplexTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -80,7 +80,7 @@
 				D0E100000000000000000021 /* Terminal */,
 				D0E100000000000000000022 /* UI */,
 				D0E100000000000000000024 /* Workspace */,
-				D0E100000000000000000023 /* DevMuxTests */,
+				D0E100000000000000000023 /* SplexTests */,
 				D0E100000000000000000011 /* Frameworks */,
 				D0E100000000000000000012 /* Products */,
 			);
@@ -97,8 +97,8 @@
 		D0E100000000000000000012 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				D0E100000000000000000110 /* DevMux.app */,
-				D0E100000000000000000111 /* DevMuxTests.xctest */,
+				D0E100000000000000000110 /* Splex.app */,
+				D0E100000000000000000111 /* SplexTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -106,9 +106,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		D0E100000000000000000200 /* DevMux */ = {
+		D0E100000000000000000200 /* Splex */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = D0E100000000000000000420 /* Build configuration list for PBXNativeTarget "DevMux" */;
+			buildConfigurationList = D0E100000000000000000420 /* Build configuration list for PBXNativeTarget "Splex" */;
 			buildPhases = (
 				D0E100000000000000000210 /* Sources */,
 				D0E100000000000000000211 /* Frameworks */,
@@ -125,14 +125,14 @@
 				D0E100000000000000000022 /* UI */,
 				D0E100000000000000000024 /* Workspace */,
 			);
-			name = DevMux;
-			productName = DevMux;
-			productReference = D0E100000000000000000110 /* DevMux.app */;
+			name = Splex;
+			productName = Splex;
+			productReference = D0E100000000000000000110 /* Splex.app */;
 			productType = "com.apple.product-type.application";
 		};
-		D0E100000000000000000240 /* DevMuxTests */ = {
+		D0E100000000000000000240 /* SplexTests */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = D0E100000000000000000430 /* Build configuration list for PBXNativeTarget "DevMuxTests" */;
+			buildConfigurationList = D0E100000000000000000430 /* Build configuration list for PBXNativeTarget "SplexTests" */;
 			buildPhases = (
 				D0E100000000000000000250 /* Sources */,
 				D0E100000000000000000251 /* Frameworks */,
@@ -144,11 +144,11 @@
 				D0E100000000000000000302 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				D0E100000000000000000023 /* DevMuxTests */,
+				D0E100000000000000000023 /* SplexTests */,
 			);
-			name = DevMuxTests;
-			productName = DevMuxTests;
-			productReference = D0E100000000000000000111 /* DevMuxTests.xctest */;
+			name = SplexTests;
+			productName = SplexTests;
+			productReference = D0E100000000000000000111 /* SplexTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
@@ -170,7 +170,7 @@
 					};
 				};
 			};
-			buildConfigurationList = D0E100000000000000000410 /* Build configuration list for PBXProject "DevMux" */;
+			buildConfigurationList = D0E100000000000000000410 /* Build configuration list for PBXProject "Splex" */;
 			developmentRegion = "zh-Hant";
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -185,8 +185,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				D0E100000000000000000200 /* DevMux */,
-				D0E100000000000000000240 /* DevMuxTests */,
+				D0E100000000000000000200 /* Splex */,
+				D0E100000000000000000240 /* SplexTests */,
 			);
 		};
 /* End PBXProject section */
@@ -251,7 +251,7 @@
 /* Begin PBXTargetDependency section */
 		D0E100000000000000000302 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = D0E100000000000000000200 /* DevMux */;
+			target = D0E100000000000000000200 /* Splex */;
 			targetProxy = D0E100000000000000000301 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
@@ -308,9 +308,9 @@
 			buildSettings = {
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "DevMux Debug";
+				INFOPLIST_KEY_CFBundleDisplayName = Splex;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 DevMux contributors. MIT License.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Splex contributors. MIT License.";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
@@ -319,9 +319,8 @@
 					"-framework",
 					Carbon,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.devmux.DevMux.debug;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.splex.Splex.debug;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				WRAPPER_NAME = "DevMux Debug.app";
 			};
 			name = Debug;
 		};
@@ -330,9 +329,9 @@
 			buildSettings = {
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = DevMux;
+				INFOPLIST_KEY_CFBundleDisplayName = Splex;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 DevMux contributors. MIT License.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Splex contributors. MIT License.";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
@@ -341,7 +340,7 @@
 					"-framework",
 					Carbon,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = dev.devmux.DevMux;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.splex.Splex;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Release;
@@ -352,9 +351,9 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.devmux.DevMuxTests;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.splex.SplexTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DevMux Debug.app/Contents/MacOS/DevMux";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Splex.app/Contents/MacOS/Splex";
 			};
 			name = Debug;
 		};
@@ -364,16 +363,16 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				GENERATE_INFOPLIST_FILE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.devmux.DevMuxTests;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.splex.SplexTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DevMux.app/Contents/MacOS/DevMux";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Splex.app/Contents/MacOS/Splex";
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		D0E100000000000000000410 /* Build configuration list for PBXProject "DevMux" */ = {
+		D0E100000000000000000410 /* Build configuration list for PBXProject "Splex" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D0E100000000000000000411 /* Debug */,
@@ -382,7 +381,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		D0E100000000000000000420 /* Build configuration list for PBXNativeTarget "DevMux" */ = {
+		D0E100000000000000000420 /* Build configuration list for PBXNativeTarget "Splex" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D0E100000000000000000421 /* Debug */,
@@ -391,7 +390,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		D0E100000000000000000430 /* Build configuration list for PBXNativeTarget "DevMuxTests" */ = {
+		D0E100000000000000000430 /* Build configuration list for PBXNativeTarget "SplexTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				D0E100000000000000000431 /* Debug */,

@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 設定 sheet 的實際操作：格式錯誤留在 sheet 內顯示，儲存後關閉並套用設定。
 /// 使用假引擎，不啟動 Shell；透過 View 階層找到表單元件來操作。

@@ -16,7 +16,7 @@ enum WorkspaceLoadResult: Equatable {
 /// - 讀取失敗不會讓 App 崩潰：原檔改名備份，回傳 `.recovered`，由呼叫端提示使用者。
 /// - 物件只持有不可變的檔案路徑，可以安全地在背景佇列寫檔。
 final class WorkspaceRepository: Sendable {
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DevMux", category: "Workspace")
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Workspace")
 
     let fileURL: URL
 
@@ -28,7 +28,7 @@ final class WorkspaceRepository: Sendable {
     static func defaultFileURL() throws -> URL {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let folderName = Bundle.main.bundleIdentifier ?? "DevMux"
+        let folderName = Bundle.main.bundleIdentifier ?? "Splex"
         return support.appendingPathComponent(folderName, isDirectory: true)
             .appendingPathComponent("workspaces.json")
     }

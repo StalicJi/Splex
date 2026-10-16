@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 啟動時清除繼承自 Claude Code session 的環境變數。
 final class InheritedClaudeEnvironmentTests: XCTestCase {
@@ -28,8 +28,8 @@ final class InheritedClaudeEnvironmentTests: XCTestCase {
     }
 
     func testRemoveFromProcessUnsetsMatchingVariablesAndKeepsOthers() {
-        let removedName = "CLAUDE_CODE_DEVMUX_TEST"
-        let keptName = "DEVMUX_TEST_KEEP"
+        let removedName = "CLAUDE_CODE_SPLEX_TEST"
+        let keptName = "SPLEX_TEST_KEEP"
         setenv(removedName, "1", 1)
         setenv(keptName, "1", 1)
         defer { unsetenv(keptName) }

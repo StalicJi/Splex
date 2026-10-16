@@ -1,5 +1,5 @@
 ---
-name: DevMux
+name: Splex
 description: 以終端機狀態列語法組織多 Agent 工作情境的原生 macOS 終端機外框
 colors:
   wait-yellow: "#FFCC00"
@@ -85,13 +85,13 @@ components:
     height: "28px"
 ---
 
-# Design System: DevMux
+# Design System: Splex
 
 ## Overview
 
 **Creative North Star: "The Status Line"**
 
-DevMux 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。它拒絕 macOS source list 常見的「彩色圓點＋說明文字」，改成一欄可以由上而下一眼掃完的狀態字（WAIT／RUN／EXIT／FAIL），讓「哪個 agent 在等我」成為整個畫面唯一大聲的東西。
+Splex 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。它拒絕 macOS source list 常見的「彩色圓點＋說明文字」，改成一欄可以由上而下一眼掃完的狀態字（WAIT／RUN／EXIT／FAIL），讓「哪個 agent 在等我」成為整個畫面唯一大聲的東西。
 
 外框是系統原生的：半透明側欄材質、系統語意色、SF Pro 與 SF Mono、SF Symbols，自動跟隨淺色／深色外觀與輔助功能設定。狀態色不是 App 自己挑的，而是直接取自使用者 Ghostty 主題的 ANSI 色盤，所以外框與任何終端機配色都屬於同一個世界；沒有主題時退回系統色。外框整體只用一個字級（12pt），層次只靠字重、大寫、反白與細分隔線。
 

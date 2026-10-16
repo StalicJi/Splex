@@ -10,11 +10,11 @@ macos
 
 ## Users
 
-主要使用者是作者本人：個人開發者，整天開著 DevMux 做日常開發，同時在多個專案與 Git worktree 之間切換，並讓多個 Claude Code、Codex 等 AI agent 平行執行。核心工作是「知道每個 agent 在哪裡、在做什麼、哪一個在等我」，再快速切過去處理。
+主要使用者是作者本人：個人開發者，整天開著 Splex 做日常開發，同時在多個專案與 Git worktree 之間切換，並讓多個 Claude Code、Codex 等 AI agent 平行執行。核心工作是「知道每個 agent 在哪裡、在做什麼、哪一個在等我」，再快速切過去處理。
 
 ## Product Purpose
 
-DevMux 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty。它的存在目的是管理完整的開發工作情境：Workspace、Project、Tab、分割窗格與 Git worktree，並逐步整合 AI agent 的狀態與監控。成功的標準是同時跑好幾個 agent 時，不會漏掉任何一個在等回覆的終端機，切換成本接近零。
+Splex 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty。它的存在目的是管理完整的開發工作情境：Workspace、Project、Tab、分割窗格與 Git worktree，並逐步整合 AI agent 的狀態與監控。成功的標準是同時跑好幾個 agent 時，不會漏掉任何一個在等回覆的終端機，切換成本接近零。
 
 ## Positioning
 
@@ -22,7 +22,7 @@ DevMux 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty�
 
 ## Operating Context
 
-- 長時間常駐：一邊用穩定版（`~/Applications/DevMux.app`）工作，一邊用 Debug 版開發 DevMux 本身，兩者可同時執行。
+- 長時間常駐：一邊用穩定版（`~/Applications/Splex.app`）工作，一邊用 Debug 版開發 Splex 本身，兩者可同時執行。
 - 同時開多個 Workspace，每個 Workspace 有多個 Tab 與分割窗格，常見內容是 `claude`、`codex`、git、建置與測試指令。
 - 讀取使用者既有的 Ghostty 設定檔（`~/.config/ghostty/config`）。
 
@@ -35,7 +35,7 @@ DevMux 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty�
 
 ## Brand Commitments
 
-- 名稱：DevMux。
+- 名稱：Splex。
 - 保持 macOS 原生感：使用 AppKit 原生元件與系統語意色，支援淺色／深色外觀與系統輔助功能設定（提高對比、減少動態效果）。
 - 介面文字以繁體中文為主，技術名詞保留原文。
 

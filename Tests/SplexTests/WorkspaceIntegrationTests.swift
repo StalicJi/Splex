@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 以真實 libghostty 與主視窗驗證 Workspace 情境：切換不中斷程序、UI 只顯示選取的 Workspace、
 /// 存檔後重新載入可以還原版面並重新啟動 Session。

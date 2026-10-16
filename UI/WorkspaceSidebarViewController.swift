@@ -396,7 +396,7 @@ private final class SidebarTableView: NSTableView {
 
 /// Sidebar 的一列，像一行終端機 prompt：
 ///
-///     [RUN ] DevMux                    ⌘3        [WAIT] dev-mux · agent       ⌘1
+///     [RUN ] Splex                    ⌘3        [WAIT] splex · agent       ⌘1
 ///            ⎇ main                     3         💬 Claude 需要你的許可才能執行
 ///                                                    git push
 ///

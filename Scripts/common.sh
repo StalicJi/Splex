@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DevMux 建置腳本共用設定。由其他腳本 source，不直接執行。
+# Splex 建置腳本共用設定。由其他腳本 source，不直接執行。
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PROJECT_ROOT

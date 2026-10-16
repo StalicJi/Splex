@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 編輯 Workspace / Project 設定：欄位驗證、只影響新的終端機、Project 關聯規則。
 @MainActor

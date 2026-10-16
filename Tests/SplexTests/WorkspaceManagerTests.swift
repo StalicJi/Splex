@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 /// 以假引擎驗證 Workspace 與 Session 生命週期規則，不啟動真正的 Shell。
 @MainActor

@@ -7,11 +7,11 @@ import OSLog
 /// 寫檔失敗只記錄錯誤，不會讓 App 崩潰。
 @MainActor
 final class WorkspaceAutosaver {
-    private nonisolated static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DevMux", category: "Workspace")
+    private nonisolated static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Workspace")
 
     private let repository: WorkspaceRepository
     private let delay: TimeInterval
-    private let writeQueue = DispatchQueue(label: "DevMux.WorkspaceAutosaver", qos: .utility)
+    private let writeQueue = DispatchQueue(label: "Splex.WorkspaceAutosaver", qos: .utility)
     private var pendingSave: DispatchWorkItem?
 
     init(repository: WorkspaceRepository, delay: TimeInterval = 0.5) {

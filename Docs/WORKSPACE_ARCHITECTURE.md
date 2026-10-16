@@ -1,6 +1,6 @@
 # Workspace 架構
 
-本文件說明 DevMux 的 Workspace Management System：核心概念、資料模型、狀態管理與持久化。Session 的生命週期另見 [WORKSPACE_LIFECYCLE.md](WORKSPACE_LIFECYCLE.md)。
+本文件說明 Splex 的 Workspace Management System：核心概念、資料模型、狀態管理與持久化。Session 的生命週期另見 [WORKSPACE_LIFECYCLE.md](WORKSPACE_LIFECYCLE.md)。
 
 ## 1. 核心概念
 
@@ -20,7 +20,7 @@ Workspace 是一個獨立、可持續、可恢復的工作情境。它不綁定 
 關係：
 
 ```
-DevMux Application
+Splex Application
 └── WorkspaceManager（唯一變更入口）
     ├── Project（可選，可被多個 Workspace 參照）
     ├── Workspace A
@@ -129,7 +129,7 @@ struct SessionMetadata: Codable {
 
 | 項目 | 做法 |
 |---|---|
-| 位置 | `~/Library/Application Support/<bundle id>/workspaces.json`（Debug 版為 `dev.devmux.DevMux.debug`） |
+| 位置 | `~/Library/Application Support/<bundle id>/workspaces.json`（Debug 版為 `dev.splex.Splex.debug`） |
 | 格式 | JSON，`prettyPrinted` + `sortedKeys`，日期 ISO 8601 |
 | 寫入時機 | 每次變更後延遲 0.5 秒合併寫入；結束 App 時同步寫入最新狀態 |
 | 原子寫入 | `Data.write(options: .atomic)`：先寫暫存檔再替換，寫到一半當機不會留下殘缺檔案 |
@@ -149,7 +149,7 @@ struct SessionMetadata: Codable {
 
 | 功能 | 快捷鍵 | 與 Ghostty 預設的關係 |
 |---|---|---|
-| 新增 Workspace | ⌘N | 覆蓋 `new_window`（DevMux 只有單一主視窗） |
+| 新增 Workspace | ⌘N | 覆蓋 `new_window`（Splex 只有單一主視窗） |
 | 切換到 Workspace 1~9 | ⌘1~⌘9 | 覆蓋 `goto_tab`（Tab 改用 ⌘⇧[ / ⌘⇧]） |
 | 上一個 / 下一個 Workspace | ⌃⌘[ / ⌃⌘] | macOS 上無衝突 |
 | 重新命名 Workspace | ⌘⇧R | 無衝突 |

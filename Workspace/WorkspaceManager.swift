@@ -32,7 +32,7 @@ enum WorkspaceManagerError: LocalizedError, Equatable {
 /// - 切換 Workspace、Tab 只改變選取狀態，不會結束或重新啟動任何 Session。
 @MainActor
 final class WorkspaceManager {
-    private nonisolated static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DevMux", category: "Workspace")
+    private nonisolated static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Workspace")
 
     private(set) var document: WorkspaceDocument
     /// 資料變更通知（目前只有主視窗訂閱）。
@@ -41,7 +41,7 @@ final class WorkspaceManager {
     private let sessions: TerminalSessionManager
     private let autosaver: WorkspaceAutosaver?
     private let directoryExists: (String) -> Bool
-    /// DevMux 是否為作用中的 App。不是作用中時，使用者沒有在看任何終端機。
+    /// Splex 是否為作用中的 App。不是作用中時，使用者沒有在看任何終端機。
     private let isAppActive: () -> Bool
     private var pendingAttention = AttentionQueue()
 
@@ -504,7 +504,7 @@ final class WorkspaceManager {
         return tab.paneSessions.values.contains(where: pendingAttention.contains)
     }
 
-    /// 回到 DevMux 時，正在顯示的作用中窗格視為已看到。
+    /// 回到 Splex 時，正在顯示的作用中窗格視為已看到。
     func appDidBecomeActive() {
         if reconcileAttention() {
             onChange?(.attention)

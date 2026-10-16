@@ -2,8 +2,8 @@
 
 ## Ghostty
 
-DevMux 以 git submodule（`Vendor/ghostty`）引用 Ghostty 原始碼，建置成靜態函式庫
-`libghostty` 後連結進 DevMux.app，並複製其 terminfo 與 shell integration resources 到 App bundle。
+Splex 以 git submodule（`Vendor/ghostty`）引用 Ghostty 原始碼，建置成靜態函式庫
+`libghostty` 後連結進 Splex.app，並複製其 terminfo 與 shell integration resources 到 App bundle。
 
 以下檔案的部分邏輯改寫自 Ghostty macOS App（`macos/Sources/Ghostty/`），檔頭已註明出處：
 
@@ -42,13 +42,13 @@ libghostty 在建置時會一併靜態連結 Ghostty `pkg/` 目錄下的部分�
 （例如 FreeType、HarfBuzz、Oniguruma、zlib、libpng、simdutf、Highway 等），
 各套件授權條款位於 `Vendor/ghostty/pkg/<套件名稱>/` 及其上游來源。
 
-**對外發佈 DevMux.app 之前，必須逐一確認這些套件的授權義務並補齊聲明。**
+**對外發佈 Splex.app 之前，必須逐一確認這些套件的授權義務並補齊聲明。**
 目前專案僅供本機開發使用，尚未完成這項審查（見 `Docs/KNOWN_ISSUES.md`）。
 
 ## cmux（僅供參考，未使用其程式碼）
 
 開發過程參考了 [cmux](https://github.com/manaflow-ai/cmux) 整合 GhosttyKit 的建置流程概念。
-cmux 以 GPL-3.0-or-later 授權，**DevMux 未複製任何 cmux 程式碼**，所有程式碼皆為獨立撰寫，
+cmux 以 GPL-3.0-or-later 授權，**Splex 未複製任何 cmux 程式碼**，所有程式碼皆為獨立撰寫，
 或改寫自 MIT 授權的 Ghostty。
 
 ## AI CLI 標誌
@@ -56,4 +56,4 @@ cmux 以 GPL-3.0-or-later 授權，**DevMux 未複製任何 cmux 程式碼**，�
 `UI/AgentIcons.xcassets` 中的 Claude、OpenAI（Codex）與 GitHub Copilot 標誌 SVG 取自
 [Simple Icons](https://simpleicons.org) 13.21.0，以 CC0 1.0 釋出。標誌本身為各公司的商標：
 Claude 屬於 Anthropic，OpenAI 屬於 OpenAI，GitHub Copilot 屬於 GitHub。
-DevMux 只用它們在窗格標題列上標示正在執行的 CLI，不代表與這些公司有任何關聯或背書。
+Splex 只用它們在窗格標題列上標示正在執行的 CLI，不代表與這些公司有任何關聯或背書。

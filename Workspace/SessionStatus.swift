@@ -7,7 +7,7 @@ import Foundation
 enum SessionStatus: Int, Comparable, CaseIterable, Sendable {
     /// 程序執行中。
     case running
-    /// Shell 已結束，或被 DevMux 結束。
+    /// Shell 已結束，或被 Splex 結束。
     case exited
     /// 啟動失敗。
     case failed

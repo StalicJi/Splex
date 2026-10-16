@@ -2,7 +2,7 @@ import Foundation
 
 /// 清除從啟動者繼承而來的 Claude Code session 環境變數。
 ///
-/// 從 Claude Code 裡執行 `./Scripts/dev.sh run`（`open`）啟動 DevMux 時，整份環境會被繼承，
+/// 從 Claude Code 裡執行 `./Scripts/dev.sh run`（`open`）啟動 Splex 時，整份環境會被繼承，
 /// Ghostty 再把它原樣傳給每個 pane 的 shell。pane 裡的 Claude Code 因此誤以為自己是啟動者的子 session
 /// （`CLAUDE_CODE_CHILD_SESSION=1`），不開放跨 session 傳訊，也不儲存 transcript。
 /// 終端機 App 不該把啟動者的 agent session 傳給使用者開的 shell，所以在建立任何 surface 前清掉。

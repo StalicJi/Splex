@@ -1,5 +1,5 @@
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 final class SplitTreeTests: XCTestCase {
     private let a = PaneID()

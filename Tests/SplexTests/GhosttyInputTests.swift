@@ -1,7 +1,7 @@
 import AppKit
 import GhosttyKit
 import XCTest
-@testable import DevMux
+@testable import Splex
 
 final class GhosttyInputTests: XCTestCase {
     func testModsMapsEachModifierFlag() {

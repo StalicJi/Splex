@@ -1,4 +1,4 @@
-# DevMux 路線圖
+# Splex 路線圖
 
 ## Phase 1：Terminal MVP（目前階段）
 
