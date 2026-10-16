@@ -4,6 +4,8 @@ import AppKit
 struct PaneHeader: Equatable {
     let title: String
     let status: SessionStatus?
+    /// 前景正在執行的 AI CLI；nil 時不顯示 icon。
+    let codingAgent: CodingAgent?
     /// 已縮寫成 `~` 開頭的目前目錄。
     let directory: String
     let isZoomed: Bool
@@ -20,16 +22,37 @@ enum PaneHeaderAction {
     case close
 }
 
-/// 終端機窗格頂端的一列：狀態符號、名稱與目錄，右側是更多動作、放大、分割、關閉。
+extension CodingAgent {
+    /// 官方標誌（來源見 THIRD_PARTY_NOTICES.md），template 圖，顏色由 `iconTint` 決定。
+    var icon: NSImage? {
+        switch self {
+        case .claude: NSImage(named: "AgentClaude")
+        case .codex: NSImage(named: "AgentCodex")
+        case .copilot: NSImage(named: "AgentCopilot")
+        }
+    }
+
+    /// Claude 的標誌是品牌橘色；OpenAI 與 GitHub Copilot 的官方標誌是單色，跟著文字顏色在深淺色模式間切換。
+    var iconTint: NSColor {
+        switch self {
+        case .claude: NSColor(srgbRed: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255, alpha: 1)
+        case .codex, .copilot: .labelColor
+        }
+    }
+}
+
+/// 終端機窗格頂端的一列：狀態符號、AI icon、名稱與目錄，右側是更多動作、放大、分割、關閉。
 ///
 /// 按鈕直接作用在這個窗格，不必先點選它；點標題列的空白處則是切換到這個窗格。
 @MainActor
 final class PaneHeaderView: NSView {
     static let height: CGFloat = 24
+    private static let agentIconSize: CGFloat = 12
 
     var onAction: ((PaneHeaderAction) -> Void)?
 
     private let badge = StatusBadge(style: .glyph)
+    private let agentIcon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let directoryLabel = Typography.dataLabel()
     private let moreButton = PaneHeaderView.iconButton("ellipsis")
@@ -61,10 +84,19 @@ final class PaneHeaderView: NSView {
         // 窗格變窄時先讓出目錄，再讓出名稱。
         directoryLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
 
+        agentIcon.identifier = NSUserInterfaceItemIdentifier("codingAgentIcon")
+        agentIcon.imageScaling = .scaleProportionallyUpOrDown
+        agentIcon.isHidden = true
+        agentIcon.setAccessibilityElement(false)
+        NSLayoutConstraint.activate([
+            agentIcon.widthAnchor.constraint(equalToConstant: Self.agentIconSize),
+            agentIcon.heightAnchor.constraint(equalToConstant: Self.agentIconSize),
+        ])
+
         configureButtons()
         configureMoreMenu()
 
-        let texts = NSStackView(views: [badge, titleLabel, directoryLabel])
+        let texts = NSStackView(views: [badge, agentIcon, titleLabel, directoryLabel])
         texts.spacing = Spacing.tight
         let buttons = NSStackView(views: [moreButton, zoomButton, splitButton, closeButton])
         buttons.spacing = Spacing.hairline
@@ -107,12 +139,18 @@ final class PaneHeaderView: NSView {
         header = newHeader
 
         badge.status = newHeader.status
+        agentIcon.image = newHeader.codingAgent?.icon
+        agentIcon.contentTintColor = newHeader.codingAgent?.iconTint
+        agentIcon.toolTip = newHeader.codingAgent?.displayName
+        agentIcon.setAccessibilityLabel(newHeader.codingAgent?.displayName)
+        agentIcon.isHidden = newHeader.codingAgent == nil
         titleLabel.stringValue = newHeader.title
         titleLabel.toolTip = newHeader.title
         directoryLabel.stringValue = newHeader.directory
         directoryLabel.toolTip = newHeader.directory
         setAccessibilityLabel(
-            [newHeader.title, newHeader.status?.spokenName, newHeader.directory].compactMap { $0 }.joined(separator: "，"))
+            [newHeader.codingAgent?.displayName, newHeader.title, newHeader.status?.spokenName, newHeader.directory]
+                .compactMap { $0 }.joined(separator: "，"))
 
         let zoomTitle = newHeader.isZoomed ? "還原窗格" : "放大窗格"
         zoomButton.image = NSImage(

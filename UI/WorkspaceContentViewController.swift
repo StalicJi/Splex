@@ -307,16 +307,57 @@ final class WorkspaceContentViewController: NSViewController {
 
     private func paneHeaders(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> [PaneID: PaneHeader] {
         let canZoom = tab.layout.paneIDs.count > 1
+        let agents = codingAgents(of: tab)
+        shownCodingAgents = agents
         return tab.paneSessions.reduce(into: [:]) { headers, entry in
             let (pane, sessionID) = entry
             let live = manager.liveSession(sessionID)
+            let title = live?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機"
             headers[pane] = PaneHeader(
-                title: live?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機",
+                title: agents[pane]?.headerTitle(from: title) ?? title,
                 status: manager.status(of: sessionID, in: workspace.id),
+                codingAgent: agents[pane],
                 directory: (directory(of: sessionID, in: workspace) as NSString).abbreviatingWithTildeInPath,
                 isZoomed: tab.zoomedPaneID == pane,
                 canZoom: canZoom)
         }
+    }
+
+    // MARK: - AI CLI 偵測
+
+    /// 標題列目前顯示的 AI icon，用來判斷補查時是否需要重繪。
+    private var shownCodingAgents: [PaneID: CodingAgent] = [:]
+    private var codingAgentRefreshTimer: Timer?
+    private static let codingAgentRefreshInterval: TimeInterval = 2
+
+    private func codingAgents(of tab: TerminalTabModel) -> [PaneID: CodingAgent] {
+        tab.paneSessions.compactMapValues { manager.liveSession($0)?.codingAgent }
+    }
+
+    /// AI CLI 通常會一直更新終端機標題，標題變更時就會重繪；
+    /// 但從 AI 回到 Shell、或啟動後還沒改標題時不一定有事件，所以定時補查，只在結果改變時才重繪。
+    func refreshCodingAgents() {
+        guard !isChromeHidden, let tab = manager.selectedWorkspace?.selectedTab,
+              codingAgents(of: tab) != shownCodingAgents
+        else { return }
+        reload()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        guard codingAgentRefreshTimer == nil else { return }
+        let timer = Timer(timeInterval: Self.codingAgentRefreshInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshCodingAgents() }
+        }
+        timer.tolerance = Self.codingAgentRefreshInterval / 4
+        RunLoop.main.add(timer, forMode: .common)
+        codingAgentRefreshTimer = timer
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        codingAgentRefreshTimer?.invalidate()
+        codingAgentRefreshTimer = nil
     }
 
     private func activeDirectory(in workspace: WorkspaceModel, tab: TerminalTabModel?) -> String {

@@ -50,3 +50,10 @@ libghostty 在建置時會一併靜態連結 Ghostty `pkg/` 目錄下的部分�
 開發過程參考了 [cmux](https://github.com/manaflow-ai/cmux) 整合 GhosttyKit 的建置流程概念。
 cmux 以 GPL-3.0-or-later 授權，**DevMux 未複製任何 cmux 程式碼**，所有程式碼皆為獨立撰寫，
 或改寫自 MIT 授權的 Ghostty。
+
+## AI CLI 標誌
+
+`UI/AgentIcons.xcassets` 中的 Claude、OpenAI（Codex）與 GitHub Copilot 標誌 SVG 取自
+[Simple Icons](https://simpleicons.org) 13.21.0，以 CC0 1.0 釋出。標誌本身為各公司的商標：
+Claude 屬於 Anthropic，OpenAI 屬於 OpenAI，GitHub Copilot 屬於 GitHub。
+DevMux 只用它們在窗格標題列上標示正在執行的 CLI，不代表與這些公司有任何關聯或背書。

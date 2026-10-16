@@ -34,6 +34,8 @@ final class FakeTerminalSession: TerminalSession {
     weak var delegate: TerminalSessionDelegate?
     var needsCloseConfirmation = false
     var isVisible = true
+    /// 模擬前景執行中的 AI CLI。
+    var codingAgent: CodingAgent?
     private(set) var closeCount = 0
 
     var isClosed: Bool { closeCount > 0 }
@@ -56,6 +58,12 @@ final class FakeTerminalSession: TerminalSession {
     @discardableResult
     func simulateAttention(_ attention: TerminalAttention) -> Bool {
         delegate?.terminalSession(self, didRequestAttention: attention) ?? false
+    }
+
+    /// 模擬前景程式更新終端機標題（OSC 0/2）。
+    func simulateTitleChange(_ newTitle: String) {
+        title = newTitle
+        delegate?.terminalSession(self, didChangeTitle: newTitle)
     }
 
     /// 模擬終端機 View 取得鍵盤焦點。

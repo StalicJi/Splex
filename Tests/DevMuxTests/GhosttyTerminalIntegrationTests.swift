@@ -167,6 +167,18 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     }
 
     /// 右側窗格被拖到最窄（10%）時，終端機畫面要裁切在窗格內，格線也不能比窗格寬。
+    func testDetectsCodingAgentRunningInForeground() throws {
+        let session = try startSession(Self.isolatedShell)
+        run("echo ready", in: session)
+        waitForLine(in: session, description: "Shell 就緒") { $0 == "ready" }
+        XCTAssertNil(session.codingAgent, "Shell 本身不是 AI CLI")
+
+        // 以 claude 當 argv[0] 執行 sleep，跟 Claude Code 原生執行檔在前景執行時看到的參數相同。
+        run("(exec -a claude sleep 3)", in: session)
+        waitUntil("前景程序被認出是 Claude Code", condition: { session.codingAgent == .claude })
+        waitUntil("程式結束回到 Shell 後不再是 AI CLI", condition: { session.codingAgent == nil })
+    }
+
     func testNarrowSplitPaneKeepsTerminalWithinPaneBounds() throws {
         let session = try startSession(Self.isolatedShell)
         let window = try XCTUnwrap(session.view.window)

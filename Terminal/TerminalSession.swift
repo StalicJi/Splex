@@ -101,6 +101,9 @@ protocol TerminalSession: AnyObject {
     /// 有多個窗格時，非作用中窗格上要覆蓋的半透明顏色；nil 表示不變暗。
     var unfocusedPaneOverlay: NSColor? { get }
 
+    /// 前景正在執行的 AI CLI；回到 Shell 或執行其他程式時為 nil。每次讀取都重新判斷。
+    var codingAgent: CodingAgent? { get }
+
     /// 結束 Shell 並釋放所有資源。可重複呼叫。
     func close()
 }

@@ -112,7 +112,64 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertEqual(terminal.frame.minY, 0)
     }
 
+    func testHeaderShowsIconOfRunningCodingAgent() throws {
+        let (manager, workspaceID, firstPane) = try makeWorkspace()
+        manager.split(firstPane, placement: .right, in: workspaceID)
+        let window = try openWindow(manager)
+        let secondPane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
+        XCTAssertNil(agentIcon(of: firstPane, in: window), "一般 Shell 不顯示 AI icon")
+
+        let claudeSession = try XCTUnwrap(engine.createdSessions.first)
+        claudeSession.codingAgent = .claude
+        claudeSession.simulateTitleChange("✳ Claude Code")
+        engine.createdSessions[1].codingAgent = .codex
+        engine.createdSessions[1].simulateTitleChange("codex")
+
+        XCTAssertEqual(agentIcon(of: firstPane, in: window)?.accessibilityLabel(), "Claude Code")
+        XCTAssertEqual(agentIcon(of: secondPane, in: window)?.accessibilityLabel(), "Codex")
+        let firstHeaderTexts = texts(in: try XCTUnwrap(header(of: firstPane, in: window)))
+        XCTAssertTrue(firstHeaderTexts.contains("Claude Code"), "標題不重複顯示 Claude 自己的狀態符號")
+        XCTAssertFalse(firstHeaderTexts.contains { $0.contains("✳") })
+        XCTAssertNotNil(agentIcon(of: firstPane, in: window)?.image, "icon 圖檔要能從 asset catalog 載入")
+        XCTAssertTrue(
+            try XCTUnwrap(header(of: firstPane, in: window)).accessibilityLabel()?.contains("Claude Code") ?? false,
+            "VoiceOver 也唸出正在使用的 AI")
+    }
+
+    func testPeriodicRefreshPicksUpAgentStartAndExitWithoutTitleChange() throws {
+        let (manager, _, firstPane) = try makeWorkspace()
+        let window = try openWindow(manager)
+        let content = try contentController(of: window)
+        let session = try XCTUnwrap(engine.createdSessions.first)
+
+        session.codingAgent = .copilot
+        content.refreshCodingAgents()
+        XCTAssertEqual(agentIcon(of: firstPane, in: window)?.accessibilityLabel(), "GitHub Copilot")
+
+        session.codingAgent = nil
+        content.refreshCodingAgents()
+        XCTAssertNil(agentIcon(of: firstPane, in: window), "離開 AI 回到 Shell 後 icon 消失")
+    }
+
+    func testAllCodingAgentIconsAreBundled() {
+        for agent in CodingAgent.allCases {
+            XCTAssertNotNil(agent.icon, "\(agent.displayName) 的 icon 不在 asset catalog 裡")
+            XCTAssertEqual(agent.icon?.isTemplate, true, "icon 要是 template 圖，才能依深淺色模式上色")
+        }
+    }
+
     // MARK: - 輔助
+
+    private func agentIcon(of pane: PaneID, in window: NSWindow) -> NSImageView? {
+        guard let header = header(of: pane, in: window) else { return nil }
+        return descendants(of: NSImageView.self, in: header)
+            .first { $0.identifier?.rawValue == "codingAgentIcon" && !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    private func contentController(of window: NSWindow) throws -> WorkspaceContentViewController {
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
+    }
 
     private func makeWorkspace() throws -> (WorkspaceManager, WorkspaceID, PaneID) {
         let manager = WorkspaceManager(
