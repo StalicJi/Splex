@@ -100,6 +100,8 @@ FORCE=1 ./Scripts/build-ghosttykit.sh   # 強制重新建置 GhosttyKit
 
 建置產物位置：`build/DerivedData/Build/Products/<Debug|Release>/Splex.app`
 
+App 圖示：原檔是 `Design/AppIcon/` 的兩個 SVG，正式版（Release）用 `Splex-icon.svg`、開發版（Debug）用右下角有 DEV 標籤的 `Splex-icon-dev.svg`。改了 SVG 之後執行 `./Scripts/generate-app-icons.sh`（需要 `brew install librsvg`）重新產生 `App/AppIcon.xcassets`，再把 PNG 一起 commit。
+
 也可以直接使用 xcodebuild：
 
 ```bash
