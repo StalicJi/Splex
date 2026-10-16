@@ -1,0 +1,219 @@
+import AppKit
+
+/// 窗格標題列要顯示的內容。
+struct PaneHeader: Equatable {
+    let title: String
+    let status: SessionStatus?
+    /// 已縮寫成 `~` 開頭的目前目錄。
+    let directory: String
+    let isZoomed: Bool
+    /// Tab 只有一個窗格時沒有可放大的對象。
+    let canZoom: Bool
+}
+
+/// 標題列上的操作，都作用在標題列所屬的窗格。
+enum PaneHeaderAction {
+    case activate
+    case splitRight
+    case splitDown
+    case toggleZoom
+    case close
+}
+
+/// 終端機窗格頂端的一列：狀態符號、名稱與目錄，右側是更多動作、放大、分割、關閉。
+///
+/// 按鈕直接作用在這個窗格，不必先點選它；點標題列的空白處則是切換到這個窗格。
+@MainActor
+final class PaneHeaderView: NSView {
+    static let height: CGFloat = 24
+
+    var onAction: ((PaneHeaderAction) -> Void)?
+
+    private let badge = StatusBadge(style: .glyph)
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let directoryLabel = Typography.dataLabel()
+    private let moreButton = PaneHeaderView.iconButton("ellipsis")
+    private let zoomButton = PaneHeaderView.iconButton("arrow.up.left.and.arrow.down.right")
+    private let splitButton = PaneHeaderView.iconButton("plus")
+    private let closeButton = PaneHeaderView.iconButton("xmark")
+    private let moreMenu = NSMenu()
+    private let zoomMenuItem = NSMenuItem(title: "放大窗格", action: nil, keyEquivalent: "")
+    private let bottomRule = NSBox()
+    private var header: PaneHeader?
+
+    /// 標題列背景，與終端機主題的背景色相同；nil 表示沿用系統顏色。
+    var paneBackground: NSColor? {
+        didSet { applyBackground() }
+    }
+
+    override var isFlipped: Bool { true }
+
+    init(pane: PaneID) {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(pane.description)
+        wantsLayer = true
+        applyBackground()
+
+        titleLabel.font = Typography.text
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        directoryLabel.lineBreakMode = .byTruncatingHead
+        // 窗格變窄時先讓出目錄，再讓出名稱。
+        directoryLabel.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+
+        configureButtons()
+        configureMoreMenu()
+
+        let texts = NSStackView(views: [badge, titleLabel, directoryLabel])
+        texts.spacing = Spacing.tight
+        let buttons = NSStackView(views: [moreButton, zoomButton, splitButton, closeButton])
+        buttons.spacing = Spacing.hairline
+        buttons.setHuggingPriority(.required, for: .horizontal)
+        let row = NSStackView(views: [texts, NSView(), buttons])
+        row.spacing = Spacing.small
+        row.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.small, bottom: 0, right: Spacing.tight)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        bottomRule.boxType = .separator
+        bottomRule.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(bottomRule)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bottomRule.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bottomRule.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bottomRule.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bottomRule.heightAnchor.constraint(equalToConstant: 1),
+        ])
+
+        badge.setAccessibilityElement(false)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("PaneHeaderView 不支援從 Interface Builder 建立")
+    }
+
+    func update(_ newHeader: PaneHeader, isActive: Bool) {
+        titleLabel.font = isActive ? Typography.textEmphasized : Typography.text
+        titleLabel.textColor = isActive ? .labelColor : .secondaryLabelColor
+        guard newHeader != header else { return }
+        header = newHeader
+
+        badge.status = newHeader.status
+        titleLabel.stringValue = newHeader.title
+        titleLabel.toolTip = newHeader.title
+        directoryLabel.stringValue = newHeader.directory
+        directoryLabel.toolTip = newHeader.directory
+        setAccessibilityLabel(
+            [newHeader.title, newHeader.status?.spokenName, newHeader.directory].compactMap { $0 }.joined(separator: "，"))
+
+        let zoomTitle = newHeader.isZoomed ? "還原窗格" : "放大窗格"
+        zoomButton.image = NSImage(
+            systemSymbolName: newHeader.isZoomed
+                ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+            accessibilityDescription: zoomTitle)
+        zoomButton.toolTip = "\(zoomTitle)（⌘⇧↩）"
+        zoomButton.setAccessibilityLabel(zoomTitle)
+        zoomButton.isEnabled = newHeader.canZoom
+        zoomMenuItem.title = zoomTitle
+        zoomMenuItem.isEnabled = newHeader.canZoom
+        closeButton.setAccessibilityLabel("關閉終端機：\(newHeader.title)")
+    }
+
+    // MARK: - 互動
+
+    override func mouseDown(with event: NSEvent) {
+        onAction?(.activate)
+    }
+
+    @objc private func buttonPressed(_ sender: NSButton) {
+        switch sender {
+        case moreButton:
+            // 選單出現在按鈕正下方，與工具列的下拉選單一致。
+            moreMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + Spacing.hairline), in: sender)
+        case zoomButton:
+            onAction?(.toggleZoom)
+        case splitButton:
+            onAction?(.splitRight)
+        default:
+            onAction?(.close)
+        }
+    }
+
+    @objc private func menuItemChosen(_ sender: NSMenuItem) {
+        guard let action = Self.menuActions[sender.tag] else { return }
+        onAction?(action)
+    }
+
+    // MARK: - 私有輔助
+
+    /// 選單項目的 tag 對應的動作。
+    private static let menuActions: [Int: PaneHeaderAction] = [
+        0: .splitRight, 1: .splitDown, 2: .toggleZoom, 3: .close,
+    ]
+
+    private func configureButtons() {
+        let buttons: [(NSButton, String)] = [
+            (moreButton, "更多窗格動作"),
+            (zoomButton, "放大窗格"),
+            (splitButton, "向右分割"),
+            (closeButton, "關閉終端機"),
+        ]
+        for (button, label) in buttons {
+            button.target = self
+            button.action = #selector(buttonPressed(_:))
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+        }
+        splitButton.toolTip = "向右分割（⌘D）"
+        closeButton.toolTip = "關閉終端機（⌘W）"
+    }
+
+    private func configureMoreMenu() {
+        moreMenu.autoenablesItems = false
+        let items = [
+            NSMenuItem(title: "向右分割", action: nil, keyEquivalent: ""),
+            NSMenuItem(title: "向下分割", action: nil, keyEquivalent: ""),
+            zoomMenuItem,
+            NSMenuItem(title: "關閉終端機", action: nil, keyEquivalent: ""),
+        ]
+        for (tag, item) in items.enumerated() {
+            item.tag = tag
+            item.target = self
+            item.action = #selector(menuItemChosen(_:))
+            if tag == 3 { moreMenu.addItem(.separator()) }
+            moreMenu.addItem(item)
+        }
+        moreButton.menu = moreMenu
+    }
+
+    private func applyBackground() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = (paneBackground ?? .windowBackgroundColor).cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyBackground()
+    }
+
+    private static func iconButton(_ symbol: String) -> NSButton {
+        let button = NSButton(
+            image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(),
+            target: nil, action: nil)
+        button.isBordered = false
+        button.imageScaling = .scaleProportionallyDown
+        button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        button.contentTintColor = .secondaryLabelColor
+        button.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        return button
+    }
+}

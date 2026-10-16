@@ -19,19 +19,24 @@ final class TerminalAreaView: NSView {
 
     var onDividerDrag: ((SplitTree.Path, Double) -> Void)?
     var onRestartPane: ((PaneID) -> Void)?
+    var onPaneAction: ((PaneID, PaneHeaderAction) -> Void)?
 
     private var hostedSessions: [SessionID: TerminalSession] = [:]
     private var placeholders: [PaneID: SessionPlaceholderView] = [:]
+    private var headerViews: [PaneID: PaneHeaderView] = [:]
     private var dividerViews: [SplitTree.Path: SplitDividerView] = [:]
     private var unfocusedOverlays: [PaneID: UnfocusedPaneOverlayView] = [:]
     private let activePaneBorder = PaneBorderView()
-    private var displayed: (layout: SplitTree, panes: [PaneID: PaneContent], activePane: PaneID)?
+    private var displayed: (
+        layout: SplitTree, panes: [PaneID: PaneContent], headers: [PaneID: PaneHeader], activePane: PaneID
+    )?
 
     /// 窗格周圍與已結束窗格的背景色，通常是終端機主題的背景色；nil 表示沿用系統顏色。
     var paneBackground: NSColor? {
         didSet {
             applyBackground()
             placeholders.values.forEach { $0.paneBackground = paneBackground }
+            headerViews.values.forEach { $0.paneBackground = paneBackground }
         }
     }
 
@@ -61,16 +66,18 @@ final class TerminalAreaView: NSView {
     }
 
     /// 顯示指定的版面；layout 為 nil 表示目前沒有 Tab。
+    /// `headers` 中有資料的窗格會在頂端顯示標題列，終端機排在標題列下方；Focus Mode 時傳空的。
     /// `isLive` 用來找出已結束的終端機，把它們的 View 移除。
     func display(
         layout: SplitTree?,
         panes: [PaneID: PaneContent],
+        headers: [PaneID: PaneHeader] = [:],
         activePane: PaneID?,
         isLive: (SessionID) -> Bool
     ) {
         removeEndedSessions(isLive: isLive)
         if let layout, let activePane {
-            displayed = (layout, panes, activePane)
+            displayed = (layout, panes, headers, activePane)
         } else {
             displayed = nil
         }
@@ -105,6 +112,7 @@ final class TerminalAreaView: NSView {
             dividerViews.removeAll()
             placeholders.values.forEach { $0.removeFromSuperview() }
             placeholders.removeAll()
+            updateHeaderViews(frames: [:], headers: [:], activePane: nil)
             updateUnfocusedOverlays(frames: [:], panes: [:], activePane: nil)
             activePaneBorder.removeFromSuperview()
             return []
@@ -113,8 +121,11 @@ final class TerminalAreaView: NSView {
         let layout = displayed.layout.layout(in: bounds, dividerThickness: Self.dividerThickness)
         var visibleSessions = Set<SessionID>()
         var visiblePlaceholders = Set<PaneID>()
+        var contentFrames: [PaneID: CGRect] = [:]
 
-        for (pane, frame) in layout.paneFrames {
+        for (pane, paneFrame) in layout.paneFrames {
+            let frame = displayed.headers[pane] == nil ? paneFrame : Self.contentFrame(below: paneFrame)
+            contentFrames[pane] = frame
             switch displayed.panes[pane] ?? .stopped(nil) {
             case .live(let sessionID, let session):
                 host(session, as: sessionID)
@@ -134,10 +145,45 @@ final class TerminalAreaView: NSView {
             placeholders.removeValue(forKey: pane)
         }
 
+        updateHeaderViews(frames: layout.paneFrames, headers: displayed.headers, activePane: displayed.activePane)
         updateDividerViews(layout.dividers)
-        updateUnfocusedOverlays(frames: layout.paneFrames, panes: displayed.panes, activePane: displayed.activePane)
+        updateUnfocusedOverlays(frames: contentFrames, panes: displayed.panes, activePane: displayed.activePane)
         updateActivePaneBorder(frame: layout.paneFrames[displayed.activePane], paneCount: layout.paneFrames.count)
         return visibleSessions
+    }
+
+    /// 窗格扣掉頂端標題列後，留給終端機的範圍。窗格比標題列還矮時終端機高度為 0。
+    private static func contentFrame(below paneFrame: CGRect) -> CGRect {
+        let headerHeight = min(PaneHeaderView.height, paneFrame.height)
+        return CGRect(
+            x: paneFrame.minX, y: paneFrame.minY + headerHeight,
+            width: paneFrame.width, height: paneFrame.height - headerHeight)
+    }
+
+    /// 依 PaneID 重複使用標題列，只更新位置與內容；沒有標題資料的窗格移除標題列。
+    private func updateHeaderViews(frames: [PaneID: CGRect], headers: [PaneID: PaneHeader], activePane: PaneID?) {
+        for (pane, view) in headerViews where frames[pane] == nil || headers[pane] == nil {
+            view.removeFromSuperview()
+            headerViews.removeValue(forKey: pane)
+        }
+        for (pane, paneFrame) in frames {
+            guard let header = headers[pane] else { continue }
+            let view = headerViews[pane] ?? makeHeaderView(for: pane)
+            view.update(header, isActive: pane == activePane)
+            view.frame = CGRect(
+                x: paneFrame.minX, y: paneFrame.minY,
+                width: paneFrame.width, height: min(PaneHeaderView.height, paneFrame.height))
+        }
+    }
+
+    private func makeHeaderView(for pane: PaneID) -> PaneHeaderView {
+        let view = PaneHeaderView(pane: pane)
+        view.paneBackground = paneBackground
+        view.onAction = { [weak self] action in self?.onPaneAction?(pane, action) }
+        // 放在最底層，理由同 makePlaceholder；標題列與終端機不重疊，彼此的順序不影響。
+        addSubview(view, positioned: .below, relativeTo: nil)
+        headerViews[pane] = view
+        return view
     }
 
     private func host(_ session: TerminalSession, as sessionID: SessionID) {

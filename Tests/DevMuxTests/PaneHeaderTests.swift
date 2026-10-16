@@ -1,0 +1,158 @@
+import AppKit
+import XCTest
+@testable import DevMux
+
+/// 窗格標題列：每個終端機窗格頂端一列，顯示狀態與名稱，右側有更多動作、放大、分割與關閉按鈕。
+/// 按鈕作用在自己的窗格上，不需要先選取那個窗格。使用假引擎，不啟動 Shell。
+@MainActor
+final class PaneHeaderTests: XCTestCase {
+    private var engine = FakeTerminalEngine()
+    private var controller: MainWindowController?
+
+    override func tearDown() async throws {
+        controller?.window?.orderOut(nil)
+        controller = nil
+        try await super.tearDown()
+    }
+
+    func testEachPaneHasHeaderAndTerminalSitsBelowIt() throws {
+        let (manager, workspaceID, firstPane) = try makeWorkspace()
+        manager.split(firstPane, placement: .right, in: workspaceID)
+        let window = try openWindow(manager)
+
+        let panes = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.layout.paneIDs)
+        for pane in panes {
+            let header = try XCTUnwrap(header(of: pane, in: window), "每個窗格都有標題列")
+            XCTAssertEqual(header.frame.height, PaneHeaderView.height)
+            XCTAssertTrue(texts(in: header).contains("zsh"), "標題列顯示終端機名稱")
+        }
+
+        let firstTerminal = try XCTUnwrap(engine.createdSessions.first).view
+        let firstHeader = try XCTUnwrap(header(of: firstPane, in: window))
+        XCTAssertEqual(firstTerminal.frame.minY, firstHeader.frame.maxY, "終端機緊接在標題列下方，不被蓋住")
+        XCTAssertEqual(firstTerminal.frame.minX, firstHeader.frame.minX)
+        XCTAssertEqual(firstTerminal.frame.width, firstHeader.frame.width)
+    }
+
+    func testCloseButtonClosesOnlyItsOwnPaneWithoutSelectingItFirst() throws {
+        let (manager, workspaceID, firstPane) = try makeWorkspace()
+        manager.split(firstPane, placement: .right, in: workspaceID)
+        let window = try openWindow(manager)
+        XCTAssertNotEqual(manager.selectedWorkspace?.selectedTab?.activePaneID, firstPane, "前提：第一個窗格不是作用中")
+
+        try button("關閉終端機", of: firstPane, in: window).performClick(nil)
+
+        let remaining = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.layout.paneIDs)
+        XCTAssertEqual(remaining.count, 1, "只關閉按下的那一個終端機")
+        XCTAssertFalse(remaining.contains(firstPane))
+        XCTAssertTrue(try XCTUnwrap(engine.createdSessions.first).isClosed, "關閉時結束那個終端機的 Shell")
+        XCTAssertFalse(try XCTUnwrap(engine.createdSessions.last).isClosed)
+        XCTAssertNil(header(of: firstPane, in: window), "關閉後標題列一起移除")
+    }
+
+    func testSplitButtonSplitsItsOwnPane() throws {
+        let (manager, workspaceID, firstPane) = try makeWorkspace()
+        manager.split(firstPane, placement: .right, in: workspaceID)
+        let window = try openWindow(manager)
+
+        try button("向右分割", of: firstPane, in: window).performClick(nil)
+
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        XCTAssertEqual(tab.layout.paneIDs.count, 3)
+        XCTAssertEqual(tab.layout.paneIDs.first, firstPane)
+        XCTAssertEqual(tab.layout.paneIDs[1], tab.activePaneID, "新窗格開在按下的窗格旁邊，並成為作用中窗格")
+    }
+
+    func testZoomButtonZoomsItsOwnPaneAndRestores() throws {
+        let (manager, workspaceID, firstPane) = try makeWorkspace()
+        manager.split(firstPane, placement: .right, in: workspaceID)
+        let window = try openWindow(manager)
+
+        try button("放大窗格", of: firstPane, in: window).performClick(nil)
+
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.zoomedPaneID, firstPane)
+        let restore = try button("還原窗格", of: firstPane, in: window)
+        restore.performClick(nil)
+        XCTAssertNil(manager.selectedWorkspace?.selectedTab?.zoomedPaneID)
+    }
+
+    func testZoomIsDisabledWithSinglePane() throws {
+        let (manager, _, firstPane) = try makeWorkspace()
+        let window = try openWindow(manager)
+
+        XCTAssertFalse(try button("放大窗格", of: firstPane, in: window).isEnabled, "只有一個窗格時沒有可放大的對象")
+        XCTAssertTrue(try button("關閉終端機", of: firstPane, in: window).isEnabled)
+    }
+
+    func testMoreButtonOffersPaneActions() throws {
+        let (manager, _, firstPane) = try makeWorkspace()
+        let window = try openWindow(manager)
+
+        let menu = try XCTUnwrap(try button("更多窗格動作", of: firstPane, in: window).menu)
+        let titles = menu.items.map(\.title)
+        XCTAssertEqual(titles.filter { !$0.isEmpty }, ["向右分割", "向下分割", "放大窗格", "關閉終端機"])
+
+        let splitDown = try XCTUnwrap(menu.items.first { $0.title == "向下分割" })
+        menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex(of: splitDown)))
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.layout.paneIDs.count, 2)
+    }
+
+    func testFocusModeHidesPaneHeaders() throws {
+        let (manager, _, firstPane) = try makeWorkspace()
+        let controller = MainWindowController(manager: manager)
+        self.controller = controller
+        let window = try XCTUnwrap(controller.window)
+        XCTAssertNotNil(header(of: firstPane, in: window))
+
+        controller.toggleFocusMode(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+
+        XCTAssertNil(header(of: firstPane, in: window), "Focus Mode 只留下終端機")
+        let terminal = try XCTUnwrap(engine.createdSessions.first).view
+        XCTAssertEqual(terminal.frame.minY, 0)
+    }
+
+    // MARK: - 輔助
+
+    private func makeWorkspace() throws -> (WorkspaceManager, WorkspaceID, PaneID) {
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(),
+            sessions: TerminalSessionManager(engine: engine),
+            autosaver: nil,
+            directoryExists: { $0 == "/work/app" })
+        let workspaceID = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let pane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
+        return (manager, workspaceID, pane)
+    }
+
+    private func openWindow(_ manager: WorkspaceManager) throws -> NSWindow {
+        let controller = MainWindowController(manager: manager)
+        self.controller = controller
+        let window = try XCTUnwrap(controller.window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    private func header(of pane: PaneID, in window: NSWindow) -> PaneHeaderView? {
+        descendants(of: PaneHeaderView.self, in: window.contentView)
+            .first { $0.identifier?.rawValue == pane.description && !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    private func button(_ labelPrefix: String, of pane: PaneID, in window: NSWindow) throws -> NSButton {
+        let header = try XCTUnwrap(header(of: pane, in: window), "找不到窗格的標題列")
+        return try XCTUnwrap(
+            descendants(of: NSButton.self, in: header).first { ($0.accessibilityLabel() ?? "").hasPrefix(labelPrefix) },
+            "標題列沒有「\(labelPrefix)」按鈕")
+    }
+
+    private func texts(in view: NSView) -> [String] {
+        descendants(of: NSTextField.self, in: view).map(\.stringValue)
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+}

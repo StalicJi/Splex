@@ -106,6 +106,30 @@ final class WorkspaceContentViewController: NSViewController {
             self.manager.restartSession(in: pane, workspaceID: workspaceID)
             self.focusActiveTerminal(force: true)
         }
+        terminalArea.onPaneAction = { [weak self] pane, action in
+            self?.perform(action, on: pane)
+        }
+    }
+
+    /// 窗格標題列的操作，作用在按下的那個窗格，不一定是作用中的窗格。
+    private func perform(_ action: PaneHeaderAction, on pane: PaneID) {
+        guard let workspaceID = manager.selectedWorkspace?.id else { return }
+        switch action {
+        case .activate:
+            manager.setActivePane(pane, in: workspaceID)
+        case .splitRight:
+            manager.split(pane, placement: .right, in: workspaceID)
+        case .splitDown:
+            manager.split(pane, placement: .down, in: workspaceID)
+        case .toggleZoom:
+            // 放大的對象是作用中窗格，所以先切到這個窗格。
+            manager.setActivePane(pane, in: workspaceID)
+            manager.toggleZoom(in: workspaceID)
+        case .close:
+            guard let window = view.window else { return }
+            WorkspaceActions.closePane(pane, manager: manager, window: window)
+        }
+        focusActiveTerminal(force: true)
     }
 
     // MARK: - 重繪
@@ -123,7 +147,8 @@ final class WorkspaceContentViewController: NSViewController {
         if let tab {
             hideEmptyState()
             terminalArea.display(
-                layout: tab.visibleLayout, panes: paneContents(of: tab, in: workspace), activePane: tab.activePaneID,
+                layout: tab.visibleLayout, panes: paneContents(of: tab, in: workspace),
+                headers: isChromeHidden ? [:] : paneHeaders(of: tab, in: workspace), activePane: tab.activePaneID,
                 isLive: { [manager] in manager.liveSession($0) != nil })
         } else {
             showEmptyState(message: "這個 Workspace 沒有開啟的終端機。", buttonTitle: "開啟終端機")
@@ -280,9 +305,27 @@ final class WorkspaceContentViewController: NSViewController {
         }
     }
 
+    private func paneHeaders(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> [PaneID: PaneHeader] {
+        let canZoom = tab.layout.paneIDs.count > 1
+        return tab.paneSessions.reduce(into: [:]) { headers, entry in
+            let (pane, sessionID) = entry
+            let live = manager.liveSession(sessionID)
+            headers[pane] = PaneHeader(
+                title: live?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機",
+                status: manager.status(of: sessionID, in: workspace.id),
+                directory: (directory(of: sessionID, in: workspace) as NSString).abbreviatingWithTildeInPath,
+                isZoomed: tab.zoomedPaneID == pane,
+                canZoom: canZoom)
+        }
+    }
+
     private func activeDirectory(in workspace: WorkspaceModel, tab: TerminalTabModel?) -> String {
         guard let tab, let sessionID = tab.paneSessions[tab.activePaneID] else { return workspace.workingDirectory }
-        return manager.liveSession(sessionID)?.workingDirectory
+        return directory(of: sessionID, in: workspace)
+    }
+
+    private func directory(of sessionID: SessionID, in workspace: WorkspaceModel) -> String {
+        manager.liveSession(sessionID)?.workingDirectory
             ?? workspace.sessions[sessionID]?.lastWorkingDirectory
             ?? workspace.workingDirectory
     }
