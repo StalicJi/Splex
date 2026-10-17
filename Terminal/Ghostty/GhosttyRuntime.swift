@@ -50,6 +50,7 @@ final class GhosttyRuntime {
         try Self.initializeGlobalStateIfNeeded()
 
         guard let config = ghostty_config_new() else { throw GhosttyError.configCreationFailed }
+        Self.loadCJKFontDefaults(into: config)
         // 讀取使用者的 Ghostty 設定檔（~/.config/ghostty/config 等），字型、配色等設定與 Ghostty 共用。
         ghostty_config_load_default_files(config)
         ghostty_config_load_recursive_files(config)
@@ -110,6 +111,18 @@ final class GhosttyRuntime {
             throw GhosttyError.globalInitializationFailed(code: result)
         }
         isGlobalStateInitialized = true
+    }
+
+    /// 在使用者設定檔之前載入 CJK 字型對應（原因見 `GhosttyCJKFontDefaults`），使用者自己的對應寫在後面，優先。
+    private static func loadCJKFontDefaults(into config: ghostty_config_t) {
+        guard let line = GhosttyCJKFontDefaults.configLine() else { return }
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("Splex-cjk-font.ghostty")
+        do {
+            try (line + "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+            ghostty_config_load_file(config, fileURL.path)
+        } catch {
+            logger.error("無法寫入 CJK 字型對應，中文字型交給 Ghostty 挑選：\(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// 讓終端機背景與 App 外觀一致：在使用者設定檔之後載入覆寫設定，後載入的值優先。
