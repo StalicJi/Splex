@@ -82,7 +82,7 @@ final class GitHistoryViewTests: XCTestCase {
         controller.toggleGitHistory(nil)
 
         waitUntil("Commit 分頁顯示第一筆的完整訊息") {
-            textViewContents(in: window).contains { $0.contains("1. 第一點") }
+            visibleTexts(in: window).contains("1. 第一點")
         }
         // 表格的儲存格在下一輪排版才建立，等清單文字出現再檢查。
         waitUntil("commit 清單顯示") { visibleTexts(in: window).contains("Feat: 第一個") }
@@ -106,6 +106,51 @@ final class GitHistoryViewTests: XCTestCase {
 
         waitUntil("顯示終端機所在 repo 的 commit") { visibleTexts(in: window).contains("Feat: 第二個") }
         XCTAssertFalse(visibleTexts(in: window).contains("這個目錄不是 Git repository。"))
+    }
+
+    func testChangesTabShowsFolderTreeAndFiltersBySearch() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        controller.toggleGitHistory(nil)
+        waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
+
+        let tabs = try XCTUnwrap(descendants(of: NSSegmentedControl.self, in: window.contentView).first { $0.segmentCount == 3 })
+        tabs.selectedSegment = 1
+        tabs.sendAction(tabs.action, to: tabs.target)
+        let outline = try XCTUnwrap(descendants(of: NSOutlineView.self, in: window.contentView)
+            .first { $0.tableColumns.first?.identifier.rawValue == "file" })
+        XCTAssertEqual(outline.numberOfRows, 1, "假 repo 的 commit 只改了 c.txt")
+        XCTAssertTrue(visibleTexts(in: window).contains("W"), "摘要列有作者")
+
+        let search = try XCTUnwrap(descendants(of: NSSearchField.self, in: window.contentView).first)
+        search.stringValue = "nothing"
+        search.sendAction(search.action, to: search.target)
+        XCTAssertEqual(outline.numberOfRows, 0, "沒有符合的檔案")
+        search.stringValue = ""
+        search.sendAction(search.action, to: search.target)
+        XCTAssertEqual(outline.numberOfRows, 1, "清除搜尋後恢復")
+    }
+
+    func testExpandAllLoadsInlineDiffsInCommitTab() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        controller.toggleGitHistory(nil)
+        waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
+
+        let expandAll = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView).first { $0.title == "Expand All" })
+        expandAll.performClick(nil)
+
+        XCTAssertEqual(expandAll.title, "Collapse All")
+        waitUntil("內嵌 diff 載入") {
+            descendants(of: NSTableView.self, in: window.contentView).contains { table in
+                table.tableColumns.first?.identifier.rawValue == "oldNumber" && table.numberOfRows > 0
+                    && !table.isHiddenOrHasHiddenAncestor
+            }
+        }
+        expandAll.performClick(nil)
+        XCTAssertEqual(expandAll.title, "Expand All", "再按一次全部收合")
     }
 
     func testDirectoryOutsideRepositoryShowsEmptyState() throws {
@@ -161,10 +206,6 @@ final class GitHistoryViewTests: XCTestCase {
         descendants(of: NSTextField.self, in: window.contentView)
             .filter { !$0.isHiddenOrHasHiddenAncestor }
             .map(\.stringValue)
-    }
-
-    private func textViewContents(in window: NSWindow) -> [String] {
-        descendants(of: NSTextView.self, in: window.contentView).map(\.string)
     }
 
     private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {

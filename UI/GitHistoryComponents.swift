@@ -35,6 +35,9 @@ final class LatestRequest {
 enum GitStyle {
     static let code = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     static let codeBold = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+    static let lineNumber = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+    /// 等寬字一個字元的寬度，用來估算 diff 最長一行需要的欄寬。
+    static let codeCharacterWidth = ("M" as NSString).size(withAttributes: [.font: code]).width
     static let rowHeight: CGFloat = 22
 
     static func color(for status: GitFileChange.Status) -> NSColor {
@@ -50,6 +53,17 @@ enum GitStyle {
     private static let lanePalette: [NSColor] = [
         .systemOrange, .systemBlue, .systemGreen, .systemPurple, .systemPink, .systemTeal, .systemYellow, .systemRed,
     ]
+
+    /// 語法上色的顏色，接近 Xcode 預設主題；系統色在淺色／深色外觀下都清楚。
+    static func syntaxColor(_ kind: GitSyntaxToken.Kind) -> NSColor {
+        switch kind {
+        case .keyword: .systemPink
+        case .string: .systemOrange
+        case .comment: .secondaryLabelColor
+        case .number: .systemPurple
+        case .type: .systemBlue
+        }
+    }
 
     static func laneColor(_ index: Int) -> NSColor {
         lanePalette[index % lanePalette.count]
@@ -258,52 +272,6 @@ func gitSubjectTitle(_ subject: String, color: NSColor) -> NSAttributedString {
     return title
 }
 
-/// 把 diff 轉成上色的文字：新增行綠底、刪除行紅底、hunk 標頭藍字、檔案標頭次要文字色。
-@MainActor
-enum GitDiffRenderer {
-    static func attributedString(for diff: GitDiff) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        if diff.isBinary {
-            result.append(note("二進位檔案，不顯示差異。"))
-            return result
-        }
-        for line in diff.lines {
-            result.append(NSAttributedString(string: line.text + "\n", attributes: attributes(for: line.kind)))
-        }
-        if diff.isTruncated {
-            result.append(note("\n— diff 過大，已截斷，只顯示前段。"))
-        }
-        if diff.lines.isEmpty {
-            result.append(note("沒有內容差異（可能只變更了檔案權限）。"))
-        }
-        return result
-    }
-
-    private static func attributes(for kind: GitDiffLine.Kind) -> [NSAttributedString.Key: Any] {
-        switch kind {
-        case .fileHeader:
-            [.font: GitStyle.codeBold, .foregroundColor: NSColor.secondaryLabelColor]
-        case .hunkHeader:
-            [.font: GitStyle.code, .foregroundColor: NSColor.systemBlue,
-             .backgroundColor: NSColor.systemBlue.withAlphaComponent(0.08)]
-        case .addition:
-            [.font: GitStyle.code, .foregroundColor: NSColor.labelColor,
-             .backgroundColor: NSColor.systemGreen.withAlphaComponent(0.18)]
-        case .deletion:
-            [.font: GitStyle.code, .foregroundColor: NSColor.labelColor,
-             .backgroundColor: NSColor.systemRed.withAlphaComponent(0.18)]
-        case .context:
-            [.font: GitStyle.code, .foregroundColor: NSColor.labelColor]
-        }
-    }
-
-    static func note(_ text: String) -> NSAttributedString {
-        NSAttributedString(string: text, attributes: [
-            .font: Typography.text, .foregroundColor: NSColor.secondaryLabelColor,
-        ])
-    }
-}
-
 /// 變更檔案清單的一列：狀態字母＋路徑。Commit 分頁與 Changes 分頁共用同一種外觀。
 @MainActor
 func gitFileChangeTitle(_ change: GitFileChange) -> NSAttributedString {
@@ -365,4 +333,88 @@ func layoutSideBySide(in container: NSView, leading: NSView, trailing: NSView, l
         trailing.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
         trailing.trailingAnchor.constraint(equalTo: container.trailingAnchor),
     ])
+}
+
+/// 作者頭像：姓名第一個字加圓形底色。顏色依姓名決定，同一個人每次都一樣（不用 hashValue，它每次執行都不同）。
+@MainActor
+final class GitAvatarView: NSView {
+    private static let palette: [NSColor] = [
+        .systemBlue, .systemTeal, .systemGreen, .systemOrange, .systemPink, .systemPurple, .systemIndigo, .systemBrown,
+    ]
+
+    private let fill: NSColor
+    private let initial: String
+
+    init(name: String, diameter: CGFloat) {
+        let scalarSum = name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
+        fill = Self.palette[scalarSum % Self.palette.count]
+        initial = name.first.map { String($0).uppercased() } ?? "?"
+        super.init(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: diameter).isActive = true
+        heightAnchor.constraint(equalToConstant: diameter).isActive = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitAvatarView 不支援從 Interface Builder 建立")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: bounds.width * 0.22, yRadius: bounds.height * 0.22).fill()
+        let text = NSAttributedString(string: initial, attributes: [
+            .font: NSFont.systemFont(ofSize: bounds.height * 0.55, weight: .semibold), .foregroundColor: NSColor.white,
+        ])
+        let size = text.size()
+        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+    }
+}
+
+/// Fork 風格的檔案狀態方塊：狀態色實心底加白色字母（M／A／D／R）。
+@MainActor
+final class GitStatusBadge: NSView {
+    private let status: GitFileChange.Status
+
+    init(_ status: GitFileChange.Status) {
+        self.status = status
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 14).isActive = true
+        heightAnchor.constraint(equalToConstant: 14).isActive = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitStatusBadge 不支援從 Interface Builder 建立")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        GitStyle.color(for: status).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
+        let text = NSAttributedString(string: status.letter, attributes: [
+            .font: NSFont.systemFont(ofSize: 9, weight: .bold), .foregroundColor: NSColor.white,
+        ])
+        let size = text.size()
+        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+    }
+}
+
+/// 依副檔名挑檔案圖示；資料夾一律用資料夾圖示。
+@MainActor
+func gitFileIcon(forPath path: String, isFolder: Bool) -> NSImage? {
+    if isFolder { return NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil) }
+    let symbol = switch (path as NSString).pathExtension.lowercased() {
+    case "swift": "swift"
+    case "ts", "tsx", "js", "jsx", "mjs", "cjs", "json": "curlybraces"
+    case "md", "txt", "rst": "doc.text"
+    case "png", "jpg", "jpeg", "gif", "svg", "webp", "icns": "photo"
+    case "sh", "zsh", "bash": "terminal"
+    case "yml", "yaml", "toml", "plist", "xml": "list.bullet.indent"
+    case "css", "scss", "html": "paintbrush"
+    default: "doc"
+    }
+    return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
 }

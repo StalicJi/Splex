@@ -342,7 +342,7 @@ final class GitHistoryViewController: NSViewController {
             guard let self else { return }
             switch result {
             case .success(let detail):
-                self.commitDetail.show(detail)
+                self.commitDetail.show(detail, repository: repository)
                 self.changes.show(detail, repository: repository)
             case .failure(let error):
                 let message = GitStyle.message(for: error)

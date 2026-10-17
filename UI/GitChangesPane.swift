@@ -1,112 +1,348 @@
 import AppKit
 
-/// Changes 分頁：左邊是變更檔案清單，右邊是選取檔案的上色 diff。
+/// Changes 分頁：上方是 commit 摘要（頭像、作者、短 SHA、時間、標題）；左邊是搜尋框與變更檔案的資料夾樹，
+/// 右邊是工具列（路徑、上一個／下一個修改、並排／單欄）與 diff 檢視器。
 @MainActor
-final class GitChangesPane: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
     let view = NSView()
 
-    private let fileTable = NSTableView()
-    private let diffPane = GitTextPane(wraps: false)
+    /// NSOutlineView 用物件身分記住展開狀態，Swift struct 每次都會被包成新物件，所以轉成 class 節點。
+    private final class TreeItem {
+        let node: GitChangeTreeNode
+        let children: [TreeItem]
+
+        init(_ node: GitChangeTreeNode) {
+            self.node = node
+            children = node.children.map(TreeItem.init)
+        }
+    }
+
+    private let summaryBar = NSStackView()
+    private let searchField = NSSearchField()
+    private let outline = NSOutlineView()
+    private let diffView = GitDiffView()
+    private let pathLabel = Typography.dataLabel()
+    private let modeControl = NSSegmentedControl()
     private let diffRequest = LatestRequest()
     private var repository: GitRepository?
     private var detail: GitCommitDetail?
+    private var items: [TreeItem] = []
+    private var selectedChange: GitFileChange?
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
 
     override init() {
         super.init()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("file"))
-        column.resizingMask = .autoresizingMask
-        fileTable.addTableColumn(column)
-        fileTable.headerView = nil
-        fileTable.rowHeight = GitStyle.rowHeight
-        // 理由同 File Tree：給初始寬度並只調整最後一欄。
+        // 欄位在 scroll view 還沒有大小時建立，給初始寬度並只調整最後一欄，否則會停在十幾點寬。
         column.width = 260
-        fileTable.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        if #available(macOS 11.0, *) { fileTable.style = .fullWidth }
-        fileTable.dataSource = self
-        fileTable.delegate = self
-        fileTable.setAccessibilityLabel("變更檔案")
-        let fileScroll = NSScrollView()
-        fileScroll.documentView = fileTable
-        fileScroll.hasVerticalScroller = true
-        fileScroll.borderType = .noBorder
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+        outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        outline.headerView = nil
+        outline.rowHeight = GitStyle.rowHeight
+        outline.indentationPerLevel = 14
+        if #available(macOS 11.0, *) { outline.style = .fullWidth }
+        outline.dataSource = self
+        outline.delegate = self
+        outline.setAccessibilityLabel("變更檔案")
+        let outlineScroll = NSScrollView()
+        outlineScroll.documentView = outline
+        outlineScroll.hasVerticalScroller = true
+        outlineScroll.borderType = .noBorder
+        outlineScroll.drawsBackground = false
 
-        diffPane.textView.setAccessibilityLabel("差異")
-        layoutSideBySide(in: view, leading: fileScroll, trailing: diffPane.scrollView)
+        searchField.placeholderString = "搜尋檔案"
+        searchField.sendsSearchStringImmediately = true
+        searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchChanged)
+        searchField.controlSize = .small
+
+        summaryBar.spacing = Spacing.small
+        summaryBar.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
+        summaryBar.setHuggingPriority(.defaultLow, for: .horizontal)
+
+        let files = NSView()
+        for subview in [searchField, outlineScroll] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            files.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            searchField.topAnchor.constraint(equalTo: files.topAnchor, constant: Spacing.tight + 2),
+            searchField.leadingAnchor.constraint(equalTo: files.leadingAnchor, constant: Spacing.small),
+            searchField.trailingAnchor.constraint(equalTo: files.trailingAnchor, constant: -Spacing.small),
+            outlineScroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: Spacing.tight + 2),
+            outlineScroll.leadingAnchor.constraint(equalTo: files.leadingAnchor),
+            outlineScroll.trailingAnchor.constraint(equalTo: files.trailingAnchor),
+            outlineScroll.bottomAnchor.constraint(equalTo: files.bottomAnchor),
+        ])
+
+        let body = NSView()
+        layoutSideBySide(in: body, leading: files, trailing: makeDiffArea())
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for subview in [summaryBar, separator, body] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            summaryBar.topAnchor.constraint(equalTo: view.topAnchor),
+            summaryBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            summaryBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            summaryBar.heightAnchor.constraint(equalToConstant: 32),
+            separator.topAnchor.constraint(equalTo: summaryBar.bottomAnchor),
+            separator.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            body.topAnchor.constraint(equalTo: separator.bottomAnchor),
+            body.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            body.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
     }
 
     func show(_ detail: GitCommitDetail?, repository: GitRepository?) {
         self.detail = detail
         self.repository = repository
         diffRequest.cancel()
-        fileTable.reloadData()
-        if let first = detail?.changes.first {
+        selectedChange = nil
+        reloadSummary()
+        reloadTree()
+        if let first = firstFile(in: items)?.node.change {
             select(first)
         } else {
-            diffPane.showMessage(detail == nil ? "" : "這個 commit 沒有檔案變更。")
+            pathLabel.stringValue = ""
+            diffView.showMessage(detail == nil ? "" : "這個 commit 沒有檔案變更。")
         }
     }
 
-    /// 分頁隱藏時表格寬度是 0，欄寬要在顯示後才能算對。
+    /// 分頁隱藏時 outline 寬度是 0，欄寬要在顯示後才能算對。
     func sizeColumnToFit() {
         view.layoutSubtreeIfNeeded()
-        fileTable.sizeLastColumnToFit()
+        outline.sizeLastColumnToFit()
     }
 
     func showMessage(_ message: String) {
         detail = nil
         diffRequest.cancel()
-        fileTable.reloadData()
-        diffPane.showMessage(message)
+        reloadSummary()
+        reloadTree()
+        pathLabel.stringValue = ""
+        diffView.showMessage(message)
     }
 
+    /// 選取檔案並顯示它的 diff；搜尋把它過濾掉時先清除搜尋。
     func select(_ change: GitFileChange) {
-        guard let row = detail?.changes.firstIndex(of: change) else { return }
-        fileTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        fileTable.scrollRowToVisible(row)
+        if item(for: change, in: items) == nil, !searchField.stringValue.isEmpty {
+            searchField.stringValue = ""
+            reloadTree()
+        }
+        guard let item = item(for: change, in: items) else { return }
+        let row = outline.row(forItem: item)
+        if row >= 0 {
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            outline.scrollRowToVisible(row)
+        }
         loadDiff(for: change)
     }
 
     private func loadDiff(for change: GitFileChange) {
-        guard let repository, let commit = detail?.commit else { return }
-        diffPane.showMessage("讀取中…")
+        guard let repository, let commit = detail?.commit, change != selectedChange else { return }
+        selectedChange = change
+        pathLabel.stringValue = change.oldPath.map { "\($0) → \(change.path)" } ?? change.path
+        pathLabel.toolTip = pathLabel.stringValue
+        diffView.showMessage("讀取中…")
         diffRequest.start({ try await repository.diff(of: change, in: commit) }) { [weak self] result in
             switch result {
-            case .success(let diff): self?.diffPane.show(GitDiffRenderer.attributedString(for: diff))
-            case .failure(let error): self?.diffPane.showMessage(GitStyle.message(for: error))
+            case .success(let diff): self?.diffView.show(diff, path: change.path)
+            case .failure(let error): self?.diffView.showMessage(GitStyle.message(for: error))
             }
         }
     }
 
-    // MARK: - NSTableViewDataSource / NSTableViewDelegate
+    // MARK: - 摘要列
 
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        detail?.changes.count ?? 0
+    /// 頭像、作者（粗體）、短 SHA、時間、標題（conventional commit 前綴粗體）。
+    private func reloadSummary() {
+        summaryBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard let commit = detail?.commit else { return }
+        let author = NSTextField(labelWithString: commit.authorName)
+        author.font = Typography.textEmphasized
+        let sha = Typography.dataLabel(commit.shortSHA)
+        let date = NSTextField(labelWithString: Self.dateFormatter.string(from: commit.authorDate))
+        date.font = Typography.text
+        date.textColor = .secondaryLabelColor
+        let subject = NSTextField(labelWithAttributedString: gitSubjectTitle(commit.subject, color: .labelColor))
+        subject.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        subject.toolTip = commit.subject
+        for view in [GitAvatarView(name: commit.authorName, diameter: 20), author, sha, date, subject] {
+            summaryBar.addArrangedSubview(view)
+        }
+        summaryBar.setCustomSpacing(Spacing.gutter, after: date)
+        summaryBar.setAccessibilityElement(true)
+        summaryBar.setAccessibilityRole(.staticText)
+        summaryBar.setAccessibilityLabel("\(commit.authorName)，\(commit.shortSHA)，\(date.stringValue)，\(commit.subject)")
     }
 
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard let change = detail?.changes[row] else { return nil }
-        // 路徑太長時從前面截斷，保留檔名；屬性字串要自己帶段落樣式，label 的 lineBreakMode 不會套用。
-        let title = NSMutableAttributedString(attributedString: gitFileChangeTitle(change))
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingHead
-        title.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: title.length))
-        let label = NSTextField(labelWithAttributedString: title)
-        label.maximumNumberOfLines = 1
-        label.toolTip = change.path
-        let cell = NSTableCellView()
-        cell.textField = label
-        label.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(label)
+    // MARK: - 資料夾樹與搜尋
+
+    private func reloadTree() {
+        items = GitChangeTree.build(detail?.changes ?? [], filter: searchField.stringValue).map(TreeItem.init)
+        outline.reloadData()
+        outline.expandItem(nil, expandChildren: true)
+        if let selectedChange, let item = item(for: selectedChange, in: items) {
+            let row = outline.row(forItem: item)
+            if row >= 0 { outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+        }
+    }
+
+    @objc private func searchChanged() {
+        reloadTree()
+    }
+
+    private func item(for change: GitFileChange, in items: [TreeItem]) -> TreeItem? {
+        for item in items {
+            if item.node.change == change { return item }
+            if let found = self.item(for: change, in: item.children) { return found }
+        }
+        return nil
+    }
+
+    private func firstFile(in items: [TreeItem]) -> TreeItem? {
+        for item in items {
+            if !item.node.isFolder { return item }
+            if let found = firstFile(in: item.children) { return found }
+        }
+        return nil
+    }
+
+    // MARK: - 工具列
+
+    /// 路徑在左，上一個／下一個修改與並排／單欄切換在右，下面是 diff 檢視器。
+    private func makeDiffArea() -> NSView {
+        pathLabel.lineBreakMode = .byTruncatingHead
+        pathLabel.textColor = .labelColor
+        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let previous = toolbarButton("chevron.up", "上一個修改（⌥⌘↑）", #selector(previousChange), NSUpArrowFunctionKey)
+        let next = toolbarButton("chevron.down", "下一個修改（⌥⌘↓）", #selector(nextChange), NSDownArrowFunctionKey)
+
+        modeControl.segmentCount = 2
+        modeControl.trackingMode = .selectOne
+        modeControl.setImage(NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: "並排"), forSegment: 0)
+        modeControl.setImage(NSImage(systemSymbolName: "rectangle", accessibilityDescription: "單欄"), forSegment: 1)
+        modeControl.setToolTip("左右並排", forSegment: 0)
+        modeControl.setToolTip("單欄", forSegment: 1)
+        modeControl.target = self
+        modeControl.action = #selector(modeChanged)
+        modeControl.selectedSegment = diffView.mode == .sideBySide ? 0 : 1
+        diffView.onModeChange = { [weak self] mode in self?.modeControl.selectedSegment = mode == .sideBySide ? 0 : 1 }
+
+        let bar = NSStackView(views: [pathLabel, NSView(), previous, next, modeControl])
+        bar.spacing = Spacing.small
+        bar.edgeInsets = NSEdgeInsets(top: Spacing.tight, left: Spacing.gutter, bottom: Spacing.tight, right: Spacing.gutter)
+        bar.setHuggingPriority(.defaultLow, for: .horizontal)
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let area = NSView()
+        for subview in [bar, separator, diffView] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            area.addSubview(subview)
+        }
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: Spacing.tight),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            bar.topAnchor.constraint(equalTo: area.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 30),
+            separator.topAnchor.constraint(equalTo: bar.bottomAnchor),
+            separator.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            diffView.topAnchor.constraint(equalTo: separator.bottomAnchor),
+            diffView.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+            diffView.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+            diffView.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+        ])
+        return area
+    }
+
+    private func toolbarButton(_ symbol: String, _ toolTip: String, _ action: Selector, _ arrowKey: Int) -> NSButton {
+        let button = NSButton(
+            image: NSImage(systemSymbolName: symbol, accessibilityDescription: toolTip)!, target: self, action: action)
+        button.isBordered = false
+        button.toolTip = toolTip
+        button.keyEquivalent = String(Character(UnicodeScalar(arrowKey)!))
+        button.keyEquivalentModifierMask = [.command, .option]
+        return button
+    }
+
+    @objc private func previousChange() {
+        diffView.goToPreviousChange()
+    }
+
+    @objc private func nextChange() {
+        diffView.goToNextChange()
+    }
+
+    @objc private func modeChanged() {
+        diffView.mode = modeControl.selectedSegment == 0 ? .sideBySide : .unified
+    }
+
+    // MARK: - NSOutlineViewDataSource / NSOutlineViewDelegate
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        (item as? TreeItem)?.children.count ?? items.count
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        (item as? TreeItem)?.children[index] ?? items[index]
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        (item as? TreeItem)?.node.isFolder ?? false
+    }
+
+    /// 資料夾：藍色資料夾圖示＋名稱；檔案：狀態方塊＋檔案圖示＋名稱（太長從中間截斷）。
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let node = (item as? TreeItem)?.node else { return nil }
+        var views: [NSView] = []
+        if let change = node.change { views.append(GitStatusBadge(change.status)) }
+        let icon = NSImageView(image: gitFileIcon(forPath: node.path, isFolder: node.isFolder) ?? NSImage())
+        icon.contentTintColor = node.isFolder ? .controlAccentColor : .secondaryLabelColor
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        views.append(icon)
+        let name = NSTextField(labelWithString: node.name)
+        name.font = Typography.text
+        name.lineBreakMode = .byTruncatingMiddle
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        views.append(name)
+        let stack = NSStackView(views: views)
+        stack.spacing = Spacing.tight + 1
+        let cell = NSTableCellView()
+        cell.textField = name
+        cell.toolTip = node.change.flatMap { change in change.oldPath.map { "\($0) → \(change.path)" } } ?? node.path
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor),
+            stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         return cell
     }
 
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        guard let changes = detail?.changes, changes.indices.contains(fileTable.selectedRow) else { return }
-        loadDiff(for: changes[fileTable.selectedRow])
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        guard let change = (outline.item(atRow: outline.selectedRow) as? TreeItem)?.node.change else { return }
+        loadDiff(for: change)
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        !((item as? TreeItem)?.node.isFolder ?? true)
     }
 }
