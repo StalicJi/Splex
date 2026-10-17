@@ -85,6 +85,12 @@ enum MainMenu {
         menu.addItem(item("新增 Tab", #selector(MainWindowController.newTab(_:)), "t"))
         menu.addItem(item("上一個 Tab", #selector(MainWindowController.selectPreviousTab(_:)), "[", [.command, .shift]))
         menu.addItem(item("下一個 Tab", #selector(MainWindowController.selectNextTab(_:)), "]", [.command, .shift]))
+        for number in 1...9 {
+            let switchItem = item("切換到 Tab \(number)",
+                                  #selector(MainWindowController.selectTabByNumber(_:)), "\(number)", .control)
+            switchItem.tag = number
+            menu.addItem(switchItem)
+        }
         menu.addItem(item("關閉 Tab", #selector(MainWindowController.closeTab(_:)), "w", [.command, .option]))
         menu.addItem(.separator())
         menu.addItem(item("向右分割", #selector(MainWindowController.splitRight(_:)), "d"))

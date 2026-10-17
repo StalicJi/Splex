@@ -157,6 +157,7 @@ struct SessionMetadata: Codable {
 | 關閉 Workspace（結束其中的終端機） | ⌘⇧W | 覆蓋 `close_window`，語意相近 |
 | 新增 / 關閉 Tab | ⌘T / ⌥⌘W | 與 Ghostty 相同 |
 | 上一個 / 下一個 Tab | ⌘⇧[ / ⌘⇧] | 與 Ghostty 相同 |
+| 切換到 Tab 1~9 | ⌃1~⌃9 | Ghostty 預設未使用；在送進終端機之前攔截 |
 | 向右 / 向下分割 | ⌘D / ⌘⇧D | 與 Ghostty 相同 |
 | 上一個 / 下一個窗格 | ⌘[ / ⌘] | 與 Ghostty 相同 |
 | 選擇上 / 下 / 左 / 右方窗格 | ⌘⌥ + 方向鍵 | 與 Ghostty `goto_split` 相同 |

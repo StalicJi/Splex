@@ -204,6 +204,55 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(closeFrontend.alphaValue, 0, "其他 Tab 滑鼠移入才顯示")
     }
 
+    /// ⌘1～⌘9、⌃1～⌃9 在選單之前處理；多按了其他修飾鍵或數字 0 不算。
+    func testNumberKeyShortcutRecognizesModifierDigits() throws {
+        func event(_ characters: String, _ modifiers: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: 0))
+        }
+        func number(_ characters: String, _ modifiers: NSEvent.ModifierFlags,
+                    expecting modifier: NSEvent.ModifierFlags) throws -> Int? {
+            NumberKeyShortcut.number(for: try event(characters, modifiers), modifier: modifier)
+        }
+        XCTAssertEqual(try number("2", .command, expecting: .command), 2)
+        XCTAssertEqual(try number("9", [.command, .capsLock], expecting: .command), 9)
+        XCTAssertNil(try number("2", [.command, .shift], expecting: .command))
+        XCTAssertNil(try number("0", .command, expecting: .command))
+        XCTAssertNil(try number("2", [], expecting: .command))
+
+        XCTAssertEqual(try number("3", .control, expecting: .control), 3)
+        XCTAssertNil(try number("3", .command, expecting: .control), "⌘ 數字是 Workspace，不是 Tab")
+        XCTAssertNil(try number("3", .control, expecting: .command), "⌃ 數字是 Tab，不是 Workspace")
+        XCTAssertNil(try number("3", [.control, .command], expecting: .control))
+    }
+
+    /// 從 App 的事件分派送出 ⌃2：不經過選單也會切到目前 Workspace 的第 2 個 Tab，不切換 Workspace。
+    func testControlDigitSwitchesTabWithoutMenu() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        manager.selectWorkspace(atIndex: 0)
+        let firstTab = try XCTUnwrap(manager.workspace(id)?.selectedTabID)
+        manager.newTab(in: id)
+        let secondTab = try XCTUnwrap(manager.workspace(id)?.selectedTabID)
+        manager.selectTab(firstTab, in: id)
+        let (_, window) = try makeController(manager)
+
+        let savedMenu = NSApp.mainMenu
+        NSApp.mainMenu = nil
+        defer { NSApp.mainMenu = savedMenu }
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "2", charactersIgnoringModifiers: "2",
+            isARepeat: false, keyCode: 19))
+        NSApp.sendEvent(event)
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, id, "⌃2 不切換 Workspace")
+        XCTAssertEqual(manager.workspace(id)?.selectedTabID, secondTab, "沒有選單時 ⌃2 也能切換 Tab")
+    }
+
     // MARK: - Quick Access
 
     func testProjectsMenuOpensLinkedWorkspace() throws {

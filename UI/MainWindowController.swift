@@ -25,6 +25,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var lastAttentionCount = 0
     /// 工具列的 Git 歷史切換按鈕；開啟時呈現按下狀態。
     private let gitHistoryButton = NSButton()
+    private var tabNumberShortcut: NumberKeyShortcut?
 
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
@@ -85,6 +86,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         manager.onChange = { [weak self] change in self?.handle(change) }
+        tabNumberShortcut = NumberKeyShortcut(window: window, modifier: .control) { [weak self] number in
+            self?.selectTab(number: number)
+        }
         reloadAll()
     }
 
@@ -359,6 +363,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.focusActiveTerminal(force: true)
     }
 
+    /// 選單項目的 tag 為 1~9。快捷鍵平常由 `NumberKeyShortcut` 先處理，這裡是從選單點選的情況。
+    @objc func selectTabByNumber(_ sender: NSMenuItem) {
+        selectTab(number: sender.tag)
+    }
+
+    private func selectTab(number: Int) {
+        guard let id = manager.selectedWorkspace?.id else { return }
+        manager.selectTab(atIndex: number - 1, in: id)
+        content.focusActiveTerminal(force: true)
+    }
+
     @objc func splitRight(_ sender: Any?) {
         split(.right)
     }
@@ -445,6 +460,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             } ?? false
         case #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)):
             return (workspace?.tabs.count ?? 0) > 1
+        case #selector(selectTabByNumber(_:)):
+            return workspace?.tabs.indices.contains(menuItem.tag - 1) ?? false
         case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)),
              #selector(resizePane(_:)), #selector(equalizePanes(_:)):
             return (tab?.layout.paneIDs.count ?? 0) > 1

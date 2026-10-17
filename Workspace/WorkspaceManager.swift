@@ -299,6 +299,11 @@ final class WorkspaceManager {
         commit([.content(workspaceID)])
     }
 
+    func selectTab(atIndex index: Int, in workspaceID: WorkspaceID) {
+        guard let workspace = workspace(workspaceID), workspace.tabs.indices.contains(index) else { return }
+        selectTab(workspace.tabs[index].id, in: workspaceID)
+    }
+
     func selectAdjacentTab(offset: Int, in workspaceID: WorkspaceID) {
         guard let workspace = workspace(workspaceID), workspace.tabs.count > 1,
               let current = workspace.selectedTab,

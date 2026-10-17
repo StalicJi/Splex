@@ -230,6 +230,21 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertFalse(engine.createdSessions[1].isClosed)
     }
 
+    func testSelectTabByIndex() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let firstTab = try XCTUnwrap(manager.workspace(id)?.selectedTabID)
+        manager.newTab(in: id)
+        let secondTab = try XCTUnwrap(manager.workspace(id)?.selectedTabID)
+
+        manager.selectTab(atIndex: 0, in: id)
+        XCTAssertEqual(manager.workspace(id)?.selectedTabID, firstTab)
+        manager.selectTab(atIndex: 1, in: id)
+        XCTAssertEqual(manager.workspace(id)?.selectedTabID, secondTab)
+        manager.selectTab(atIndex: 5, in: id)
+        XCTAssertEqual(manager.workspace(id)?.selectedTabID, secondTab, "超出範圍不應改變")
+    }
+
     func testFailedSessionIsRecordedWithReason() throws {
         let manager = makeManager()
         engine.failNextSession = true
