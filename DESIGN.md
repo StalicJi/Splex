@@ -36,6 +36,7 @@ typography:
 rounded:
   plate: "3px"
   tab: "4px"
+  pane-card: "8px"
 spacing:
   hairline: "2px"
   tight: "4px"
@@ -83,6 +84,13 @@ components:
   tab-strip:
     padding: "0 8px"
     height: "28px"
+  pane-header:
+    typography: "{typography.text}"
+    height: "24px"
+  pane-card:
+    rounded: "{rounded.pane-card}"
+  terminal-area:
+    padding: "8px"
 ---
 
 # Design System: Splex
@@ -160,6 +168,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側只有 Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
 - **Sidebar：** 內容左起點 16pt；每個 Workspace 一列 40pt、兩行：第一行為狀態欄位＋名稱＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
+- **終端機區域：** 每個窗格是一張卡片：上方 24pt 窗格標題列＋下方終端機。卡片之間、卡片與終端機區域四邊都留 `PaneCard.gap` 8pt 間隙，間隙就是可拖曳的分隔，拖曳範圍再往兩側各多 3pt。Focus Mode 沒有標題列，不畫卡片：終端機滿版貼齊邊緣，窗格之間只留 1pt `separatorColor` 分隔線。
 - **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜目錄｜動作，區段之間以 12pt 高的細分隔線隔開。
 - **Inspector：** 四周 12pt 內距，區塊間 12pt；終端機名冊每列上下各 4pt。
 
@@ -169,11 +178,15 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 完全扁平，沒有自訂陰影。深度只來自 macOS 原生材質：Sidebar 與 Inspector 使用 `NSVisualEffectView` 的 `.sidebar` 材質，內容區是終端機背景。分隔靠系統分隔線（`NSBox.separator`）與材質差異。
 
+終端機區域的卡片同樣不加陰影：間隙底色比卡片背景暗一階（淺色外觀疊 6% 黑、深色外觀疊 35% 黑），卡片再加 1pt 外框，靠底色差分出卡片。
+
 **The Native Depth Rule.** 不加陰影、不加漸層；需要分層時用系統材質或 1pt 分隔線。
 
 ## Shapes
 
 近乎直角的小圓角，只出現在有底色的元素上：WAIT 色塊 3pt，Tab 4pt（反白與滑過時才看得到）。其餘文字列無外框、無圓角容器；選取列使用系統 Sidebar 選取樣式。Increase Contrast 開啟時 WAIT 色塊加 1pt `labelColor` 描邊。
+
+終端機窗格卡片是唯一的圓角容器：8pt 圓角（`PaneCard.cornerRadius`），標題列負責上方兩角、終端機負責下方兩角，非作用中窗格的變暗覆蓋層也跟著圓角。Focus Mode 不做圓角。
 
 ## Components
 
@@ -198,6 +211,13 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。
 - **數量欄：** `執行中/全部`；全部執行中時只顯示總數（`2`），否則顯示 `1/2`。有 tooltip「執行中／全部終端機」，並寫入該列的 accessibility label。
 - **強調選取（Sidebar 取得焦點）：** 文字與符號改 `alternateSelectedControlTextColor`，數量與快捷鍵為其 0.85 不透明度。
+
+### Pane Card（終端機窗格，`TerminalAreaView`）
+- **結構：** 窗格標題列（`PaneHeaderView`，24pt）在上、終端機在下，拼成一張 8pt 圓角卡片；卡片背景是終端機主題的背景色，沒有設定時用 `windowBackgroundColor`。
+- **外框：** 每張卡片都有 1pt `separatorColor` 外框，圓角與卡片一致，蓋在終端機與變暗覆蓋層上面。
+- **作用中窗格：** 有兩個以上窗格時，作用中那張的外框改成 2pt `controlAccentColor`（0.8 不透明度），非作用中的終端機蓋上 Ghostty `unfocused-split-opacity` 的半透明顏色；只有一個窗格時不強調。
+- **外觀：** 整個終端機區域的淺色／深色跟著卡片背景的亮度，不跟系統外觀；深色主題配淺色系統時，標題列文字才看得清楚。
+- **Focus Mode：** 不畫卡片，沒有圓角與間隙，終端機滿版；窗格之間是 1pt 分隔線，多窗格時只保留作用中窗格的 2pt 強調外框。
 
 ### Status Bar（分段狀態列）
 左：狀態欄位＋終端機標題（Text）＋縮放提示；右：branch 群組（符號＋Data）｜路徑（Data，中段截斷，tooltip 完整路徑）｜文字動作（`controlAccentColor`）。區段以 `Rule.vertical` 分隔。
