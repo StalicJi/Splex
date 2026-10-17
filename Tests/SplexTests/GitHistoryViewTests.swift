@@ -210,6 +210,32 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
     }
 
+    /// 外觀在設定視窗（⌘,）切換：跟隨系統／淺色／深色，外框立即套用。
+    func testSettingsWindowSwitchesAppearance() throws {
+        let saved = AppearanceMode.current
+        defer { AppearanceMode.select(saved) }
+        AppearanceMode.select(.system)
+        let (controller, _) = try makeController(makeManager())
+
+        controller.showSettings(nil)
+        let settings = try XCTUnwrap(controller.settingsWindow)
+        defer { settings.orderOut(nil) }
+        XCTAssertTrue(settings.isVisible)
+        let control = try XCTUnwrap(descendants(of: NSSegmentedControl.self, in: settings.contentView)
+            .first { $0.accessibilityLabel() == "外觀" })
+        XCTAssertEqual(control.selectedSegment, 0, "目前是跟隨系統")
+
+        for (index, mode, name) in [(1, AppearanceMode.light, NSAppearance.Name.aqua), (2, .dark, .darkAqua)] {
+            control.selectedSegment = index
+            control.sendAction(control.action, to: control.target)
+            XCTAssertEqual(AppearanceMode.current, mode)
+            XCTAssertEqual(NSApp.appearance?.name, name)
+        }
+        control.selectedSegment = 0
+        control.sendAction(control.action, to: control.target)
+        XCTAssertNil(NSApp.appearance, "跟隨系統")
+    }
+
     func testDirectoryOutsideRepositoryShowsEmptyState() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Plain", workingDirectory: "/work/plain", linkToProject: false)

@@ -27,6 +27,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var lastAttentionCount = 0
     /// 工具列的 Git 歷史切換按鈕；開啟時呈現按下狀態。
     private let gitHistoryButton = NSButton()
+    private lazy var settingsWindowController = SettingsWindowController()
     private var tabNumberShortcut: NumberKeyShortcut?
 
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
@@ -198,6 +199,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard AppearanceMode.allCases.indices.contains(sender.tag) else { return }
         AppearanceMode.select(AppearanceMode.allCases[sender.tag])
     }
+
+    /// Splex › 設定…（⌘,）：外觀等 App 層級的設定。
+    @objc func showSettings(_ sender: Any?) {
+        settingsWindowController.showWindow(sender)
+    }
+
+    var settingsWindow: NSWindow? { settingsWindowController.window }
 
     /// 終端機主題改變時（例如切換淺色／深色後換了主題），窗格背景與狀態色跟著更新。
     func applyTerminalTheme(_ theme: TerminalTheme) {

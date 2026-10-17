@@ -23,6 +23,8 @@ final class WorkspaceContentViewController: NSViewController {
     private lazy var restartAllButton = NSButton(
         title: "重新啟動已結束的終端機", target: self, action: #selector(restartStoppedSessions))
     private var statusBar = NSView()
+    private let agentUsage = AgentUsageStatusView()
+    private let agentUsageSeparator = GitInlineSeparator()
     private let tabStrip = TabStripView()
     private let tabStripSeparator = WorkspaceContentViewController.separator()
     private let statusBarSeparator = WorkspaceContentViewController.separator()
@@ -290,7 +292,10 @@ final class WorkspaceContentViewController: NSViewController {
         let leading = NSStackView(views: [statusBadge, statusTerminalLabel])
         leading.spacing = Spacing.tight
         statusSegments.spacing = Spacing.small
-        let bar = NSStackView(views: [leading, NSView(), statusSegments])
+        // 最右邊是 AI CLI 用量（設定視窗可以選要顯示哪幾家）；沒有資料時整段隱藏，連同前面的分隔線。
+        agentUsage.onVisibilityChange = { [weak self] in self?.agentUsageSeparator.isHidden = self?.agentUsage.isHidden ?? true }
+        agentUsageSeparator.isHidden = true
+        let bar = NSStackView(views: [leading, NSView(), statusSegments, agentUsageSeparator, agentUsage])
         bar.spacing = Spacing.small
         bar.edgeInsets = NSEdgeInsets(
             top: 0, left: Spacing.gutter - Spacing.tight, bottom: 0, right: Spacing.gutter)

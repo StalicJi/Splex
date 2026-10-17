@@ -27,6 +27,8 @@ enum MainMenu {
         menu.addItem(withTitle: "關於 \(appName)",
                      action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         menu.addItem(.separator())
+        menu.addItem(item("設定…", #selector(MainWindowController.showSettings(_:)), ","))
+        menu.addItem(.separator())
         menu.addItem(withTitle: "隱藏 \(appName)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         menu.addItem(item("隱藏其他", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
         menu.addItem(withTitle: "顯示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
