@@ -41,7 +41,8 @@ struct GitCLIRepository: GitRepository {
 
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] {
         let output = try await text([
-            "log", "-z", "--no-color", "--no-show-signature", "--decorate=full",
+            // --date-order 保證 child 一定在 parent 之前（commit 時間有偏差時預設排序不保證），分支圖才畫得出來。
+            "log", "-z", "--no-color", "--no-show-signature", "--decorate=full", "--date-order",
             "--format=\(GitOutputParser.commitFormat)", "--skip=\(skip)", "-n", "\(limit)", ref, "--",
         ])
         return GitOutputParser.commits(fromLog: output)

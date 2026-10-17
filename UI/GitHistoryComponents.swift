@@ -46,6 +46,15 @@ enum GitStyle {
         }
     }
 
+    /// 分支圖的 lane 顏色；第一條（通常是主線）用橘色，跟 Fork 一樣。系統色在淺色／深色外觀下都清楚。
+    private static let lanePalette: [NSColor] = [
+        .systemOrange, .systemBlue, .systemGreen, .systemPurple, .systemPink, .systemTeal, .systemYellow, .systemRed,
+    ]
+
+    static func laneColor(_ index: Int) -> NSColor {
+        lanePalette[index % lanePalette.count]
+    }
+
     /// 錯誤的說明文字；整頁錯誤與區塊錯誤共用。
     static func message(for error: Error) -> String {
         switch error as? GitError {
@@ -98,45 +107,49 @@ final class GitTextPane {
     }
 }
 
-/// commit 上的分支／tag 標籤。顏色在 `updateLayer` 時解析，切換淺色／深色外觀時會跟著更新。
+/// commit 上的分支／tag 標籤（Fork 風格）：lane 顏色的外框加淡色底。
+/// 目前分支前面加 ✓，遠端分支加雲朵，tag 加標籤圖示。顏色在 `updateLayer` 時解析，會跟著淺色／深色外觀更新。
 @MainActor
 final class GitBadgeView: NSView {
-    private let label: NSTextField
-    private let fillColor: NSColor
+    private let tint: NSColor
 
-    init(_ decoration: GitDecoration) {
-        let textColor: NSColor
-        switch (decoration.kind, decoration.isHead) {
-        case (.localBranch, true), (.detachedHead, _):
-            fillColor = .controlAccentColor
-            textColor = .white
-        case (.localBranch, false):
-            fillColor = NSColor.controlAccentColor.withAlphaComponent(0.22)
-            textColor = .labelColor
-        case (.remoteBranch, _):
-            fillColor = NSColor.systemGray.withAlphaComponent(0.28)
-            textColor = .labelColor
-        case (.tag, _):
-            fillColor = NSColor.systemYellow.withAlphaComponent(0.3)
-            textColor = .labelColor
-        }
-        let prefix = decoration.isHead && decoration.kind == .localBranch ? "✓ " : ""
-        label = NSTextField(labelWithString: prefix + decoration.name)
+    init(_ decoration: GitDecoration, tint: NSColor) {
+        self.tint = tint
         super.init(frame: .zero)
-        label.textColor = textColor
+        let symbol: String? = switch (decoration.kind, decoration.isHead) {
+        case (.localBranch, true), (.detachedHead, _): "checkmark"
+        case (.remoteBranch, _): "cloud"
+        case (.tag, _): "tag"
+        case (.localBranch, false): nil
+        }
+        let label = NSTextField(labelWithString: decoration.name)
         label.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .labelColor
         label.lineBreakMode = .byTruncatingMiddle
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
+        label.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
+        var views: [NSView] = [label]
+        if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+            let icon = NSImageView(image: image)
+            icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)
+            icon.contentTintColor = tint
+            views.insert(icon, at: 0)
+        }
+        let stack = NSStackView(views: views)
+        stack.spacing = 3
+        stack.edgeInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
+        // 外層是沒有固有尺寸的 NSView，自己的 hugging 不會生效；由內部 stack 撐住寬度，多的空間才會留給訊息文字。
+        stack.setHuggingPriority(.required, for: .horizontal)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
         wantsLayer = true
         layer?.cornerRadius = 4
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
-            label.widthAnchor.constraint(lessThanOrEqualToConstant: 220),
-        ])
+        layer?.borderWidth = 1
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         setAccessibilityElement(false)
@@ -151,9 +164,98 @@ final class GitBadgeView: NSView {
 
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = fillColor.cgColor
+            layer?.backgroundColor = tint.withAlphaComponent(0.2).cgColor
+            layer?.borderColor = tint.cgColor
         }
     }
+}
+
+/// commit 清單最左邊的分支圖：一列畫上半段、下半段的線與圓點，上下列的線剛好接在一起。
+@MainActor
+final class GitGraphCellView: NSView {
+    static let laneWidth: CGFloat = 12
+    static let horizontalInset: CGFloat = 6
+    private static let dotRadius: CGFloat = 3.5
+
+    private let row: GitGraphRow
+    /// HEAD 所在的 commit 畫空心圓，一眼看出目前在哪裡。
+    private let isHead: Bool
+
+    init(row: GitGraphRow, isHead: Bool) {
+        self.row = row
+        self.isHead = isHead
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitGraphCellView 不支援從 Interface Builder 建立")
+    }
+
+    override var isFlipped: Bool { true }
+
+    static func width(forLanes lanes: Int) -> CGFloat {
+        horizontalInset * 2 + CGFloat(lanes) * laneWidth
+    }
+
+    private func x(_ lane: Int) -> CGFloat {
+        Self.horizontalInset + (CGFloat(lane) + 0.5) * Self.laneWidth
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let middle = bounds.midY
+        for line in row.upper { stroke(line, fromY: bounds.minY, toY: middle) }
+        for line in row.lower { stroke(line, fromY: middle, toY: bounds.maxY) }
+
+        let center = NSPoint(x: x(row.lane), y: middle)
+        let radius = Self.dotRadius
+        let dot = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        let color = GitStyle.laneColor(row.color)
+        if isHead {
+            NSColor.textBackgroundColor.setFill()
+            dot.fill()
+            color.setStroke()
+            dot.lineWidth = 2
+            dot.stroke()
+        } else {
+            color.setFill()
+            dot.fill()
+        }
+    }
+
+    /// 同一條 lane 畫直線；換 lane 時用 S 形曲線，分岔與匯合看起來是平順的弧線。
+    private func stroke(_ line: GitGraphRow.Line, fromY: CGFloat, toY: CGFloat) {
+        let path = NSBezierPath()
+        path.lineWidth = 2
+        path.lineCapStyle = .round
+        let start = NSPoint(x: x(line.from), y: fromY)
+        let end = NSPoint(x: x(line.to), y: toY)
+        path.move(to: start)
+        if line.from == line.to {
+            path.line(to: end)
+        } else {
+            let midY = (fromY + toY) / 2
+            path.curve(to: end, controlPoint1: NSPoint(x: start.x, y: midY), controlPoint2: NSPoint(x: end.x, y: midY))
+        }
+        GitStyle.laneColor(line.color).setStroke()
+        path.stroke()
+    }
+}
+
+/// 訊息開頭的 conventional commit 前綴（例如 `Feat(Views):`、`Feat(Function)!:`）用粗體，其餘一般字重。
+@MainActor
+func gitSubjectTitle(_ subject: String, color: NSColor) -> NSAttributedString {
+    // 屬性字串要自己帶截斷方式，label 的 lineBreakMode 不會套用。
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.lineBreakMode = .byTruncatingTail
+    let title = NSMutableAttributedString(string: subject, attributes: [
+        .font: Typography.text, .foregroundColor: color, .paragraphStyle: paragraph,
+    ])
+    if let prefix = subject.range(of: #"^[A-Za-z]+(\([^)]*\))?!?:"#, options: .regularExpression) {
+        title.addAttribute(.font, value: NSFont.systemFont(ofSize: 12, weight: .bold), range: NSRange(prefix, in: subject))
+    }
+    return title
 }
 
 /// 把 diff 轉成上色的文字：新增行綠底、刪除行紅底、hunk 標頭藍字、檔案標頭次要文字色。

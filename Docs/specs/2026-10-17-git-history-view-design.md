@@ -28,7 +28,6 @@
 
 - 任何寫入操作：stage、commit、checkout、push、pull、rebase、stash 等。
 - 未提交的變更（working tree／staged diff）。
-- 多分支的 commit graph（分岔與合併線）。
 - 模式持久化：重開 App 一律回到終端機模式，不改 `WorkspaceDocument` schema。
 - 自動輪詢更新。
 
@@ -202,3 +201,15 @@ enum GitError: Error, Equatable {
 - **Esc 回到終端機**：Esc 只在焦點位於 Git 畫面時處理，不能影響其他元件（例如分支選單展開時，Esc 應該只關閉選單）。
 - **大量 commit 的效能**：`NSTableView` 要以 view-based 重用 cell；diff 上色在背景產生 `NSAttributedString`。
 - **文件更新**：實作完成後，同步更新 `Docs/WORKSPACE_ARCHITECTURE.md` 的模組表與 PRODUCT.md 的「已有」清單。
+
+## 10. 分支圖（2026-10-17 補充）
+
+commit 清單最左邊加入 Fork 風格的分支圖。
+
+- **排序**：`git log` 加 `--date-order`，保證 child 一定在 parent 之前；預設排序在 commit 時間有偏差時會把 parent 排在前面，分支圖會錯亂。代價是 git 要先走完整個歷史才開始輸出，超大 repo 的第一頁會慢一些。
+- **lane 配置**（`Workspace/GitGraphLayout.swift`，純函式）：每條 lane 記住接下來在等哪個 commit。等到的 commit 放在那條 lane；多條在等同一個 commit 表示匯合。第一個 parent 沿用同一條 lane，其他 parent 另開 lane；第一個 parent 已經在右邊的 lane 等待時，把那條併過來，主線維持在左邊。狀態保留，分頁載入時接著算。
+- **繪製**（`GitGraphCellView`）：每列畫上半段與下半段的線，換 lane 用 S 形曲線；HEAD 所在 commit 畫空心圓。lane 顏色從 8 個系統色輪替，第一條為橘色。欄寬依 lane 數調整，最多畫 12 條。
+- **標籤**：外框加淡色底，顏色跟 commit 所在的 lane；目前分支加 ✓、遠端分支加雲朵、tag 加標籤圖示。
+- **訊息**：開頭符合 `Type(Scope)!:` 的 conventional commit 前綴用粗體。
+- **範圍**：只畫目前選取分支可到達的歷史，不同時顯示所有分支。
+

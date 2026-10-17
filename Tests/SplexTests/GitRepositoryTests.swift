@@ -63,6 +63,32 @@ final class GitRepositoryTests: XCTestCase {
         XCTAssertEqual(featOnly.map(\.subject), ["feature", "second", "first"])
     }
 
+    /// feature 分支的 commit 時間比 parent 還早（時鐘偏差）：預設排序會把 parent A 排在 F 之前，分支圖會錯亂。
+    func testLogKeepsChildrenBeforeParentsWhenClocksAreSkewed() async throws {
+        try git("init", "-q", "-b", "main")
+        clock = 1_700_001_000
+        try write("f", "a\n")
+        try git("add", "-A")
+        try git("commit", "-qm", "A")
+        try git("checkout", "-qb", "feat")
+        clock = 1_700_000_000
+        try write("g", "f\n")
+        try git("add", "-A")
+        try git("commit", "-qm", "F")
+        try git("checkout", "-q", "main")
+        clock = 1_700_002_000
+        try write("f", "b\n")
+        try git("commit", "-qam", "B")
+        try git("merge", "-q", "--no-ff", "feat", "-m", "M")
+
+        let subjects = try await GitCLIRepository(directory: directory.path).log(ref: "HEAD", skip: 0, limit: 10)
+            .map(\.subject)
+
+        XCTAssertEqual(subjects.first, "M")
+        XCTAssertLessThan(try XCTUnwrap(subjects.firstIndex(of: "F")), try XCTUnwrap(subjects.firstIndex(of: "A")),
+                          "child F 必須在 parent A 之前")
+    }
+
     func testCommitDetailListsRenamesAndRootCommitFiles() async throws {
         let repository = try makeHistory()
         let commits = try await repository.log(ref: "HEAD", skip: 0, limit: 10)

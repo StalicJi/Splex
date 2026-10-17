@@ -84,8 +84,14 @@ final class GitHistoryViewTests: XCTestCase {
         waitUntil("Commit 分頁顯示第一筆的完整訊息") {
             textViewContents(in: window).contains { $0.contains("1. 第一點") }
         }
+        // 表格的儲存格在下一輪排版才建立，等清單文字出現再檢查。
+        waitUntil("commit 清單顯示") { visibleTexts(in: window).contains("Feat: 第一個") }
         let texts = visibleTexts(in: window)
-        XCTAssertTrue(texts.contains("✓ main"), "HEAD 所在分支的標籤")
+        let headBadge = descendants(of: GitBadgeView.self, in: window.contentView).first { badge in
+            descendants(of: NSTextField.self, in: badge).contains { $0.stringValue == "main" }
+        }
+        XCTAssertNotNil(headBadge, "HEAD 所在分支的標籤")
+        XCTAssertFalse(descendants(of: NSImageView.self, in: headBadge).isEmpty, "目前分支的標籤帶 ✓ 圖示")
         XCTAssertTrue(texts.contains("Feat: 第一個"))
     }
 
