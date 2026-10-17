@@ -11,6 +11,7 @@ import AppKit
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate {
     private static let splitToolbarItem = NSToolbarItem.Identifier("Splex.split")
     private static let inspectorToolbarItem = NSToolbarItem.Identifier("Splex.inspector")
+    static let gitHistoryToolbarItem = NSToolbarItem.Identifier("Splex.gitHistory")
 
     private let manager: WorkspaceManager
     private let sidebar: WorkspaceSidebarViewController
@@ -22,13 +23,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var stateBeforeFocusMode: (sidebarCollapsed: Bool, inspectorCollapsed: Bool)?
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
     private var lastAttentionCount = 0
+    /// 工具列的 Git 歷史切換按鈕；開啟時呈現按下狀態。
+    private let gitHistoryButton = NSButton()
 
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
-    init(manager: WorkspaceManager, terminalTheme: TerminalTheme = TerminalTheme()) {
+    /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
+    init(
+        manager: WorkspaceManager, terminalTheme: TerminalTheme = TerminalTheme(),
+        makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) }
+    ) {
         self.manager = manager
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
-        content = WorkspaceContentViewController(manager: manager, terminalBackground: terminalTheme.background)
+        content = WorkspaceContentViewController(
+            manager: manager, terminalBackground: terminalTheme.background, makeGitRepository: makeGitRepository)
         inspector = InspectorViewController(manager: manager)
 
         let splitViewController = NSSplitViewController()
@@ -75,6 +83,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
+        content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         manager.onChange = { [weak self] change in self?.handle(change) }
         reloadAll()
     }
@@ -169,6 +178,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.presentWorktreesMenu()
     }
 
+    // MARK: - Git 歷史
+
+    var isGitHistoryVisible: Bool { content.isShowingGitHistory }
+
+    /// ⇧⌘G：中央區塊在終端機與 Git 歷史之間切換；每個 Workspace 各自記住。
+    @objc func toggleGitHistory(_ sender: Any?) {
+        content.toggleGitHistory()
+    }
+
+    private func updateGitHistoryButton() {
+        gitHistoryButton.state = content.isShowingGitHistory ? .on : .off
+        gitHistoryButton.isEnabled = manager.selectedWorkspace != nil
+    }
+
+    /// Git 歷史開著時，作用在終端機上的指令停用：被蓋住的終端機看不到結果，也避免誤關。
+    private static let terminalActions: Set<Selector> = [
+        #selector(newTab(_:)), #selector(closeTab(_:)), #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)),
+        #selector(splitRight(_:)), #selector(splitDown(_:)), #selector(focusNextPane(_:)),
+        #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)), #selector(resizePane(_:)),
+        #selector(equalizePanes(_:)), #selector(togglePaneZoom(_:)), #selector(closePane(_:)),
+    ]
+
     @objc func toggleFocusMode(_ sender: Any?) {
         if let previous = stateBeforeFocusMode {
             stateBeforeFocusMode = nil
@@ -187,7 +218,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 工具列
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.splitToolbarItem, Self.inspectorToolbarItem]
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.splitToolbarItem, Self.gitHistoryToolbarItem,
+         Self.inspectorToolbarItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -212,6 +244,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             menu.addItem(withTitle: "平均分配窗格大小", action: #selector(equalizePanes(_:)), keyEquivalent: "")
             item.menu = menu
             item.showsIndicator = true
+            return item
+        case Self.gitHistoryToolbarItem:
+            // 用可切換的按鈕當 View，開啟時呈現按下狀態；一般的工具列項目沒有選取狀態可顯示。
+            gitHistoryButton.image = NSImage(
+                systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: "Git 歷史")
+            gitHistoryButton.setButtonType(.pushOnPushOff)
+            gitHistoryButton.bezelStyle = .texturedRounded
+            gitHistoryButton.target = self
+            gitHistoryButton.action = #selector(toggleGitHistory(_:))
+            gitHistoryButton.toolTip = "Git 歷史（⇧⌘G）"
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.view = gitHistoryButton
+            item.label = "Git 歷史"
+            updateGitHistoryButton()
             return item
         case Self.inspectorToolbarItem:
             let item = NSToolbarItem(itemIdentifier: identifier)
@@ -277,6 +323,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func jumpToAttention(_ sender: Any?) {
         guard manager.jumpToLatestAttention() else { return }
+        // 要處理的是終端機，Git 歷史開著就先收起來。
+        content.setGitHistoryVisible(false)
         content.focusActiveTerminal(force: true)
     }
 
@@ -376,6 +424,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let workspace = manager.selectedWorkspace
         let tab = workspace?.selectedTab
+        if content.isShowingGitHistory, let action = menuItem.action, Self.terminalActions.contains(action) {
+            return false
+        }
         switch menuItem.action {
         case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)),
              #selector(editWorkspaceSettings(_:)), #selector(openFromWorktree(_:)):
@@ -400,6 +451,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleInspectorPanel(_:)):
             menuItem.state = isInspectorVisible ? .on : .off
             return !isFocusModeOn
+        case #selector(toggleGitHistory(_:)):
+            menuItem.state = content.isShowingGitHistory ? .on : .off
+            return workspace != nil
         case #selector(toggleFocusMode(_:)):
             menuItem.state = isFocusModeOn ? .on : .off
             return true

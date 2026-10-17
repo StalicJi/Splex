@@ -5,6 +5,9 @@ import AppKit
 /// 終端機是畫面主角，所以沒有獨立標頭：Workspace 名稱在工具列副標題，
 /// 狀態列像 tmux／vim 的分段狀態列：左邊是作用中終端機的狀態欄位與標題，右邊以細線分隔 branch、目錄與動作。
 /// Focus Mode 時隱藏狀態列，只有一個 Tab 時也隱藏 Tab 列。
+///
+/// Git 歷史檢視（每個 Workspace 各自記住是否開啟，只存在記憶體）蓋在 Tab 列、終端機與狀態列上面，
+/// 終端機區域本身不隱藏也不改變大小，裡面執行中的程式不會收到 resize。
 @MainActor
 final class WorkspaceContentViewController: NSViewController {
     private let manager: WorkspaceManager
@@ -29,8 +32,21 @@ final class WorkspaceContentViewController: NSViewController {
 
     private let branches = GitBranchCache()
 
-    init(manager: WorkspaceManager, terminalBackground: NSColor? = nil) {
+    private let gitHistory: GitHistoryViewController
+    /// 目前開著 Git 歷史檢視的 Workspace。
+    private var gitHistoryWorkspaces: Set<WorkspaceID> = []
+    /// Git 歷史檢視目前載入的是哪個 Workspace；換 Workspace 或重新開啟時才重新讀取。
+    private var gitHistoryLoadedWorkspaceID: WorkspaceID?
+
+    /// Git 歷史檢視開啟或關閉（包含切換 Workspace 造成的變化）時呼叫，讓工具列更新按鈕狀態。
+    var onGitHistoryVisibilityChange: (() -> Void)?
+
+    init(
+        manager: WorkspaceManager, terminalBackground: NSColor? = nil,
+        makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) }
+    ) {
         self.manager = manager
+        gitHistory = GitHistoryViewController(makeRepository: makeGitRepository)
         super.init(nibName: nil, bundle: nil)
         terminalArea.paneBackground = terminalBackground
         branches.onUpdate = { [weak self] in self?.reload() }
@@ -73,7 +89,17 @@ final class WorkspaceContentViewController: NSViewController {
         // 所以上緣貼齊 safe area，Tab 列才不會被工具列蓋住。
         let container = NSView()
         container.addSubview(root)
+        addChild(gitHistory)
+        let gitHistoryView = gitHistory.view
+        gitHistoryView.isHidden = true
+        gitHistoryView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(gitHistoryView)
+        gitHistory.onClose = { [weak self] in self?.setGitHistoryVisible(false) }
         NSLayoutConstraint.activate([
+            gitHistoryView.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
+            gitHistoryView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            gitHistoryView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            gitHistoryView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             root.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
             root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -135,6 +161,7 @@ final class WorkspaceContentViewController: NSViewController {
     // MARK: - 重繪
 
     func reload() {
+        reloadGitHistory()
         guard let workspace = manager.selectedWorkspace else {
             showEmptyState(message: "還沒有任何 Workspace。", buttonTitle: "新增 Workspace…")
             setChrome(tabStripVisible: false, statusBarVisible: false)
@@ -159,6 +186,7 @@ final class WorkspaceContentViewController: NSViewController {
     /// 讓作用中的終端機取得鍵盤焦點。
     /// force 為 false 時，只在目前焦點本來就在終端機上（或沒有焦點）時移動，避免打斷 Sidebar 的鍵盤操作。
     func focusActiveTerminal(force: Bool) {
+        guard !isShowingGitHistory else { return }
         guard let window = view.window, let target = terminalArea.activeTerminalView,
               window.firstResponder !== target else { return }
         let focusIsInTerminalArea = (window.firstResponder as? NSView)?.isDescendant(of: terminalArea) ?? true
@@ -175,6 +203,53 @@ final class WorkspaceContentViewController: NSViewController {
 
     /// 終端機區域的大小，調整分隔線時用來把點數換算成比例。
     var terminalAreaBounds: CGRect { terminalArea.bounds }
+
+    // MARK: - Git 歷史
+
+    /// 目前選取的 Workspace 是否開著 Git 歷史檢視。
+    var isShowingGitHistory: Bool {
+        manager.selectedWorkspace.map { gitHistoryWorkspaces.contains($0.id) } ?? false
+    }
+
+    func toggleGitHistory() {
+        setGitHistoryVisible(!isShowingGitHistory)
+    }
+
+    /// 開啟時每次都重新讀取 repo；關閉時取消進行中的查詢並把焦點還給終端機。
+    func setGitHistoryVisible(_ visible: Bool) {
+        guard let workspaceID = manager.selectedWorkspace?.id, visible != isShowingGitHistory else { return }
+        if visible {
+            gitHistoryWorkspaces.insert(workspaceID)
+        } else {
+            gitHistoryWorkspaces.remove(workspaceID)
+        }
+        reload()
+        if visible {
+            gitHistory.focusCommitList()
+        } else {
+            focusActiveTerminal(force: true)
+        }
+    }
+
+    private func reloadGitHistory() {
+        let workspace = manager.selectedWorkspace
+        let visible = isShowingGitHistory
+        gitHistory.view.isHidden = !visible
+        if visible, let workspace, gitHistoryLoadedWorkspaceID != workspace.id {
+            gitHistoryLoadedWorkspaceID = workspace.id
+            // 跟狀態列與 Sidebar 的 branch 一樣讀作用中終端機所在的目錄；cd 進哪個 repo 就看哪個 repo。
+            gitHistory.show(directory: activeDirectory(in: workspace, tab: workspace.selectedTab))
+            // 從 Sidebar 用鍵盤切換 Workspace 時不搶焦點，跟終端機的規則一樣。
+            if let window = view.window,
+               (window.firstResponder as? NSView)?.isDescendant(of: terminalArea) ?? true {
+                gitHistory.focusCommitList()
+            }
+        } else if !visible, gitHistoryLoadedWorkspaceID != nil {
+            gitHistoryLoadedWorkspaceID = nil
+            gitHistory.cancelRequests()
+        }
+        onGitHistoryVisibilityChange?()
+    }
 
     // MARK: - 狀態列
 

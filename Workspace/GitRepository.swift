@@ -1,0 +1,108 @@
+import Foundation
+
+/// 唯讀的 Git 查詢介面，Git 歷史檢視只透過它取得資料。所有方法都會執行子程序，請在背景呼叫。
+protocol GitRepository: Sendable {
+    func refs() async throws -> GitRefs
+    func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit]
+    func commitDetail(sha: String) async throws -> GitCommitDetail
+    /// 單一檔案在這個 commit 的變更；merge commit 和第一個 parent 比較。
+    func diff(of change: GitFileChange, in commit: GitCommit) async throws -> GitDiff
+    /// 資料夾裡的項目；`directory` 為空字串表示根目錄。
+    func tree(sha: String, directory: String) async throws -> [GitTreeEntry]
+    func fileContent(sha: String, path: String) async throws -> GitFileContent
+}
+
+/// 以 `git` 指令實作的 `GitRepository`。
+struct GitCLIRepository: GitRepository {
+    static let maximumDiffBytes = 1_000_000
+    static let maximumDiffLines = 5_000
+    static let maximumFileBytes = 1_000_000
+    /// 判斷二進位檔時檢查的前段長度（和 git 自己的判斷方式相同）。
+    private static let binaryProbeBytes = 8_000
+
+    let directory: String
+    var runner = GitCommandRunner()
+
+    func refs() async throws -> GitRefs {
+        let topLevel = try await text(["rev-parse", "--show-toplevel"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        // detached HEAD 時 symbolic-ref 會失敗；還沒有 commit 時 rev-parse 會失敗。
+        let symbolicHead = try? await text(["symbolic-ref", "-q", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let headSHA = try? await text(["rev-parse", "-q", "--verify", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let head: GitHead
+        if let symbolicHead, !symbolicHead.isEmpty {
+            let branch = GitBranch(refName: symbolicHead, kind: .local).name
+            head = headSHA == nil ? .unborn(branch: branch) : .branch(branch)
+        } else {
+            head = .detached(sha: headSHA ?? "")
+        }
+        let refList = try await text(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"])
+        return GitRefs(topLevel: topLevel, head: head, branches: GitOutputParser.branches(fromRefList: refList))
+    }
+
+    func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] {
+        let output = try await text([
+            "log", "-z", "--no-color", "--no-show-signature", "--decorate=full",
+            "--format=\(GitOutputParser.commitFormat)", "--skip=\(skip)", "-n", "\(limit)", ref, "--",
+        ])
+        return GitOutputParser.commits(fromLog: output)
+    }
+
+    func commitDetail(sha: String) async throws -> GitCommitDetail {
+        let metadata = try await text([
+            "log", "-1", "-z", "--no-color", "--no-show-signature", "--decorate=full",
+            "--format=\(GitOutputParser.commitDetailFormat)", sha, "--",
+        ])
+        guard let (commit, message) = GitOutputParser.commitWithMessage(from: metadata) else {
+            throw GitError.commandFailed(stderr: "無法解析 commit \(sha)")
+        }
+        let nameStatus = try await text(diffTreeArguments(for: commit) + ["--name-status", "-z"])
+        return GitCommitDetail(
+            commit: commit, message: message, changes: GitOutputParser.fileChanges(fromNameStatus: nameStatus))
+    }
+
+    func diff(of change: GitFileChange, in commit: GitCommit) async throws -> GitDiff {
+        // rename 要同時給新舊路徑，git 才認得出是同一個檔案。
+        let paths = [change.oldPath, change.path].compactMap { $0 }
+        let output = try await runner.run(
+            diffTreeArguments(for: commit) + ["-p", "--no-color", "--no-ext-diff", "--"] + paths,
+            in: directory, maxOutputBytes: Self.maximumDiffBytes)
+        var text = output.text
+        var isTruncated = output.isTruncated
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.count > Self.maximumDiffLines {
+            text = lines.prefix(Self.maximumDiffLines).joined(separator: "\n")
+            isTruncated = true
+        }
+        return GitOutputParser.diff(from: text, isTruncated: isTruncated)
+    }
+
+    func tree(sha: String, directory treeDirectory: String) async throws -> [GitTreeEntry] {
+        var arguments = ["ls-tree", "-z", sha]
+        if !treeDirectory.isEmpty { arguments += ["--", treeDirectory + "/"] }
+        return GitOutputParser.treeEntries(fromLsTree: try await text(arguments))
+    }
+
+    func fileContent(sha: String, path: String) async throws -> GitFileContent {
+        let object = "\(sha):\(path)"
+        let sizeText = try await text(["cat-file", "-s", object]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let size = Int(sizeText) ?? 0
+        guard size <= Self.maximumFileBytes else { return .tooLarge(bytes: size) }
+        let data = try await runner.run(["cat-file", "-p", object], in: directory).data
+        if data.prefix(Self.binaryProbeBytes).contains(0) { return .binary }
+        return .text(String(decoding: data, as: UTF8.self))
+    }
+
+    // MARK: - 私有輔助
+
+    /// 和第一個 parent 比較；root commit 沒有 parent，改用 `--root` 和空樹比較。
+    private func diffTreeArguments(for commit: GitCommit) -> [String] {
+        if let parent = commit.parents.first {
+            return ["diff-tree", "-r", "-M", "--no-commit-id", parent, commit.sha]
+        }
+        return ["diff-tree", "-r", "-M", "--no-commit-id", "--root", commit.sha]
+    }
+
+    private func text(_ arguments: [String]) async throws -> String {
+        try await runner.run(arguments, in: directory).text
+    }
+}

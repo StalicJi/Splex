@@ -1,0 +1,124 @@
+import Foundation
+
+/// Git 歷史檢視用的唯讀資料模型，由 `GitRepository` 產生。
+
+/// HEAD 目前的狀態。
+enum GitHead: Equatable, Sendable {
+    case branch(String)
+    case detached(sha: String)
+    /// 分支還沒有任何 commit（剛 `git init` 的 repo）。
+    case unborn(branch: String)
+}
+
+/// 可以檢視歷史的分支。
+struct GitBranch: Hashable, Sendable {
+    enum Kind: Sendable { case local, remote }
+
+    /// 完整名稱，例如 `refs/heads/main`、`refs/remotes/origin/main`，直接給 `git log` 使用。
+    let refName: String
+    let kind: Kind
+
+    /// 顯示用名稱，例如 `main`、`origin/main`。
+    var name: String {
+        switch kind {
+        case .local: refName.replacingOccurrences(of: "refs/heads/", with: "", options: .anchored)
+        case .remote: refName.replacingOccurrences(of: "refs/remotes/", with: "", options: .anchored)
+        }
+    }
+}
+
+struct GitRefs: Equatable, Sendable {
+    /// repo 的根目錄。
+    let topLevel: String
+    let head: GitHead
+    let branches: [GitBranch]
+}
+
+/// commit 上的標籤（Fork 畫在訊息前面的那些）。
+struct GitDecoration: Hashable, Sendable {
+    enum Kind: Sendable { case localBranch, remoteBranch, tag, detachedHead }
+
+    let name: String
+    let kind: Kind
+    /// HEAD 指向這個分支。
+    let isHead: Bool
+}
+
+struct GitCommit: Hashable, Sendable {
+    let sha: String
+    let parents: [String]
+    let authorName: String
+    let authorEmail: String
+    let authorDate: Date
+    let decorations: [GitDecoration]
+    let subject: String
+
+    var shortSHA: String { String(sha.prefix(7)) }
+}
+
+struct GitCommitDetail: Equatable, Sendable {
+    let commit: GitCommit
+    /// 完整訊息（含標題與內文）。
+    let message: String
+    /// 和第一個 parent 比較的變更；root commit 和空樹比較。
+    let changes: [GitFileChange]
+}
+
+struct GitFileChange: Hashable, Sendable {
+    enum Status: Hashable, Sendable {
+        case added, modified, deleted, renamed, copied, typeChanged, other
+
+        /// Fork 風格的單字母標示。
+        var letter: String {
+            switch self {
+            case .added: "A"
+            case .modified: "M"
+            case .deleted: "D"
+            case .renamed: "R"
+            case .copied: "C"
+            case .typeChanged: "T"
+            case .other: "?"
+            }
+        }
+    }
+
+    let status: Status
+    let path: String
+    /// rename／copy 前的路徑。
+    let oldPath: String?
+}
+
+struct GitDiffLine: Equatable, Sendable {
+    enum Kind: Sendable { case fileHeader, hunkHeader, addition, deletion, context }
+
+    let kind: Kind
+    let text: String
+}
+
+struct GitDiff: Equatable, Sendable {
+    let lines: [GitDiffLine]
+    let isBinary: Bool
+    let isTruncated: Bool
+}
+
+struct GitTreeEntry: Hashable, Sendable {
+    enum Kind: Sendable { case file, directory, submodule }
+
+    let kind: Kind
+    /// 相對於 repo 根目錄的完整路徑。
+    let path: String
+
+    var name: String { (path as NSString).lastPathComponent }
+}
+
+enum GitFileContent: Equatable, Sendable {
+    case text(String)
+    case binary
+    case tooLarge(bytes: Int)
+}
+
+enum GitError: Error, Equatable {
+    case notARepository
+    case gitNotFound(detail: String)
+    case commandFailed(stderr: String)
+}

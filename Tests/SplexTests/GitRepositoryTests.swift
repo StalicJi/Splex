@@ -1,0 +1,207 @@
+import XCTest
+@testable import Splex
+
+/// 對暫存目錄裡的真實 repo 執行 `GitCLIRepository` 的查詢。
+final class GitRepositoryTests: XCTestCase {
+    private var directory: URL!
+    /// 每個 git 指令遞增的時間，讓 commit 時間各不相同，log 的順序才固定。
+    private var clock = 1_700_000_000
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SplexGitTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// 建立：root commit → rename＋二進位檔 → feat 分支 → merge（no-ff）→ tag。
+    private func makeHistory() throws -> GitCLIRepository {
+        try git("init", "-q", "-b", "main")
+        try write("a b.txt", "a\n")
+        try write("d/中文.txt", "x\n")
+        try git("add", "-A")
+        try git("commit", "-qm", "first")
+        try git("mv", "a b.txt", "c.txt")
+        try FileManager.default.createFile(
+            atPath: directory.appendingPathComponent("bin.dat").path, contents: Data([0, 1, 2]))
+        try git("add", "-A")
+        try git("commit", "-qm", "second", "-m", "body line")
+        try git("checkout", "-qb", "feat")
+        try write("c.txt", "a\ny\n")
+        try git("commit", "-qam", "feature")
+        try git("checkout", "-q", "main")
+        try git("merge", "-q", "--no-ff", "feat", "-m", "merge feat")
+        try git("tag", "v1")
+        return GitCLIRepository(directory: directory.path)
+    }
+
+    func testRefsReportHeadAndBranches() async throws {
+        let repository = try makeHistory()
+        let refs = try await repository.refs()
+        XCTAssertEqual(refs.head, .branch("main"))
+        XCTAssertEqual(refs.branches.map(\.name), ["feat", "main"])
+        XCTAssertEqual(
+            URL(fileURLWithPath: refs.topLevel).resolvingSymlinksInPath(), directory.resolvingSymlinksInPath())
+    }
+
+    func testLogPagesThroughHistoryWithDecorations() async throws {
+        let repository = try makeHistory()
+
+        let firstPage = try await repository.log(ref: "HEAD", skip: 0, limit: 2)
+        let secondPage = try await repository.log(ref: "HEAD", skip: 2, limit: 10)
+
+        XCTAssertEqual(firstPage.map(\.subject), ["merge feat", "feature"])
+        XCTAssertEqual(secondPage.map(\.subject), ["second", "first"])
+        XCTAssertTrue(firstPage[0].decorations.contains(GitDecoration(name: "main", kind: .localBranch, isHead: true)))
+        XCTAssertTrue(firstPage[0].decorations.contains(GitDecoration(name: "v1", kind: .tag, isHead: false)))
+        XCTAssertEqual(firstPage[0].parents.count, 2)
+
+        let featOnly = try await repository.log(ref: "refs/heads/feat", skip: 0, limit: 10)
+        XCTAssertEqual(featOnly.map(\.subject), ["feature", "second", "first"])
+    }
+
+    func testCommitDetailListsRenamesAndRootCommitFiles() async throws {
+        let repository = try makeHistory()
+        let commits = try await repository.log(ref: "HEAD", skip: 0, limit: 10)
+
+        let second = try await repository.commitDetail(sha: commits[2].sha)
+        XCTAssertEqual(second.message, "second\n\nbody line")
+        XCTAssertEqual(Set(second.changes), [
+            GitFileChange(status: .renamed, path: "c.txt", oldPath: "a b.txt"),
+            GitFileChange(status: .added, path: "bin.dat", oldPath: nil),
+        ])
+
+        let root = try await repository.commitDetail(sha: commits[3].sha)
+        XCTAssertEqual(Set(root.changes.map(\.path)), ["a b.txt", "d/中文.txt"])
+    }
+
+    func testMergeCommitComparesWithFirstParent() async throws {
+        let repository = try makeHistory()
+        let merge = try await repository.log(ref: "HEAD", skip: 0, limit: 1)[0]
+
+        let detail = try await repository.commitDetail(sha: merge.sha)
+        XCTAssertEqual(detail.changes, [GitFileChange(status: .modified, path: "c.txt", oldPath: nil)])
+
+        let diff = try await repository.diff(of: detail.changes[0], in: merge)
+        XCTAssertEqual(diff.lines.filter { $0.kind == .addition }.map(\.text), ["+y"])
+    }
+
+    func testDiffHandlesRenamesBinaryFilesAndRootCommits() async throws {
+        let repository = try makeHistory()
+        let commits = try await repository.log(ref: "HEAD", skip: 0, limit: 10)
+        let second = try await repository.commitDetail(sha: commits[2].sha)
+
+        let rename = try await repository.diff(
+            of: GitFileChange(status: .renamed, path: "c.txt", oldPath: "a b.txt"), in: second.commit)
+        XCTAssertTrue(rename.lines.contains { $0.text.hasPrefix("rename from") })
+
+        let binary = try await repository.diff(
+            of: GitFileChange(status: .added, path: "bin.dat", oldPath: nil), in: second.commit)
+        XCTAssertTrue(binary.isBinary)
+
+        let root = try await repository.diff(
+            of: GitFileChange(status: .added, path: "d/中文.txt", oldPath: nil), in: commits[3])
+        XCTAssertEqual(root.lines.filter { $0.kind == .addition }.map(\.text), ["+x"])
+    }
+
+    func testTreeAndFileContent() async throws {
+        let repository = try makeHistory()
+        let head = try await repository.log(ref: "HEAD", skip: 0, limit: 1)[0].sha
+
+        let rootEntries = try await repository.tree(sha: head, directory: "")
+        XCTAssertEqual(rootEntries.map(\.path), ["d", "bin.dat", "c.txt"])
+        let nested = try await repository.tree(sha: head, directory: "d")
+        XCTAssertEqual(nested.map(\.path), ["d/中文.txt"])
+
+        let text = try await repository.fileContent(sha: head, path: "c.txt")
+        XCTAssertEqual(text, .text("a\ny\n"))
+        let binary = try await repository.fileContent(sha: head, path: "bin.dat")
+        XCTAssertEqual(binary, .binary)
+    }
+
+    func testDetachedAndUnbornHeads() async throws {
+        try git("init", "-q", "-b", "main")
+        let repository = GitCLIRepository(directory: directory.path)
+        let unborn = try await repository.refs()
+        XCTAssertEqual(unborn.head, .unborn(branch: "main"))
+
+        try write("f", "1\n")
+        try git("add", "-A")
+        try git("commit", "-qm", "only")
+        try git("checkout", "-q", "--detach")
+        let detached = try await repository.refs()
+        guard case .detached(let sha) = detached.head else { return XCTFail("應為 detached HEAD") }
+        XCTAssertEqual(sha.count, 40)
+    }
+
+    func testDirectoryOutsideRepositoryThrowsNotARepository() async {
+        let repository = GitCLIRepository(directory: directory.path)
+        do {
+            _ = try await repository.refs()
+            XCTFail("應該拋出錯誤")
+        } catch {
+            XCTAssertEqual(error as? GitError, .notARepository)
+        }
+    }
+
+    func testMissingExecutableThrowsGitNotFound() async {
+        var repository = GitCLIRepository(directory: directory.path)
+        repository.runner.executable = URL(fileURLWithPath: "/nonexistent/git")
+        do {
+            _ = try await repository.refs()
+            XCTFail("應該拋出錯誤")
+        } catch {
+            guard case .gitNotFound = error as? GitError else { return XCTFail("應為 gitNotFound，實際為 \(error)") }
+        }
+    }
+
+    func testCancellingStopsTheCommand() async throws {
+        // 假的 git：直接 exec 成 sleep，結束它就等於結束長時間執行的指令。
+        let fakeGit = directory.appendingPathComponent("slow-git")
+        try "#!/bin/sh\nexec sleep 30\n".write(to: fakeGit, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeGit.path)
+        var runner = GitCommandRunner()
+        runner.executable = fakeGit
+        let task = Task { [runner, directory] in
+            try await runner.run(["log"], in: directory!.path)
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let start = Date()
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("應該被取消")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "實際為 \(error)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5, "取消後應該很快結束，不會等到 sleep 結束")
+    }
+
+    // MARK: - 輔助
+
+    private func write(_ path: String, _ content: String) throws {
+        let url = directory.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try content.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private func git(_ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", directory.path, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                             "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"] + arguments
+        clock += 60
+        var environment = ProcessInfo.processInfo.environment
+        environment["GIT_AUTHOR_DATE"] = "@\(clock) +0800"
+        environment["GIT_COMMITTER_DATE"] = "@\(clock) +0800"
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " ")) 失敗")
+    }
+}

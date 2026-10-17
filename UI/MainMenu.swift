@@ -132,6 +132,7 @@ enum MainMenu {
         menu.addItem(item("顯示或隱藏 Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "b"))
         menu.addItem(item("顯示或隱藏 Inspector", #selector(MainWindowController.toggleInspectorPanel(_:)), "i",
                           [.command, .control]))
+        menu.addItem(item("Git 歷史", #selector(MainWindowController.toggleGitHistory(_:)), "g", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("Focus Mode（只顯示終端機）", #selector(MainWindowController.toggleFocusMode(_:)), "f",
                           [.command, .option]))
