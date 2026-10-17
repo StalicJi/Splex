@@ -41,6 +41,9 @@ final class WorkspaceContentViewController: NSViewController {
     /// Git 歷史檢視開啟或關閉（包含切換 Workspace 造成的變化）時呼叫，讓工具列更新按鈕狀態。
     var onGitHistoryVisibilityChange: (() -> Void)?
 
+    /// 窗格標題列的子代理計數（來自 `SupervisorMonitor`）；預設都沒有。
+    var supervisorBadge: (SessionID) -> SupervisorBadge? = { _ in nil }
+
     init(
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) }
@@ -358,10 +361,11 @@ final class WorkspaceContentViewController: NSViewController {
 
     // MARK: - 私有輔助
 
-    /// Tab 的狀態：任一窗格需要注意就是 WAIT，否則看作用中的窗格。
+    /// Tab 的狀態：任一窗格需要注意就顯示提示的狀態（WAIT 優先於 FAIL），否則看作用中的窗格。
     private func tabStatus(_ tab: TerminalTabModel, in workspace: WorkspaceModel) -> SessionStatus? {
-        if manager.tabNeedsAttention(tab.id, in: workspace.id) {
-            return .waiting
+        let noticed = tab.paneSessions.values.compactMap { manager.attention(for: $0)?.reason.status }
+        if let status = SessionStatus.summary(of: noticed) {
+            return status
         }
         return tab.paneSessions[tab.activePaneID].map { manager.status(of: $0, in: workspace.id) }
     }
@@ -392,6 +396,7 @@ final class WorkspaceContentViewController: NSViewController {
                 title: agents[pane]?.headerTitle(from: title) ?? title,
                 status: manager.status(of: sessionID, in: workspace.id),
                 codingAgent: agents[pane],
+                supervisor: agents[pane] == .claude ? supervisorBadge(sessionID) : nil,
                 directory: (directory(of: sessionID, in: workspace) as NSString).abbreviatingWithTildeInPath,
                 isZoomed: tab.zoomedPaneID == pane,
                 canZoom: canZoom)

@@ -45,7 +45,7 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertTrue(session.simulateAttention(notification))
 
         XCTAssertEqual(manager.attentionCount, 1)
-        XCTAssertEqual(manager.latestAttention(in: a)?.attention, notification)
+        XCTAssertEqual(manager.latestAttention(in: a)?.reason, .terminal(notification))
         let tabA = try XCTUnwrap(manager.workspace(a)?.selectedTab?.id)
         XCTAssertTrue(manager.tabNeedsAttention(tabA, in: a))
         XCTAssertNil(manager.latestAttention(in: b))
@@ -85,7 +85,7 @@ final class WorkspaceAttentionTests: XCTestCase {
         session.simulateAttention(.notification(title: "Claude Code", body: "第二則"))
 
         XCTAssertEqual(manager.attentionCount, 1)
-        XCTAssertEqual(manager.latestAttention(in: a)?.attention.summary, "第二則")
+        XCTAssertEqual(manager.latestAttention(in: a)?.reason.summary, "第二則")
     }
 
     func testAttentionSummaryFallsBackToTitleThenBellText() {

@@ -1,10 +1,30 @@
 import Foundation
 
-/// 一筆「需要注意」紀錄：某個終端機在使用者沒看著它時響鈴或送出通知。
+/// 為什麼需要注意：終端機自己發出的（響鈴、桌面通知），或 Agent Supervisor 快照回報的。
+enum AttentionReason: Equatable {
+    case terminal(TerminalAttention)
+    case supervisor(SupervisorAlert)
+
+    /// Sidebar 第二行與 Inspector 名冊的說明文字。
+    var summary: String {
+        switch self {
+        case .terminal(let attention): attention.summary
+        case .supervisor(let alert): alert.summary
+        }
+    }
+
+    /// 子代理失敗顯示 FAIL，其餘顯示 WAIT。
+    var status: SessionStatus {
+        if case .supervisor(.failed) = self { return .failed }
+        return .waiting
+    }
+}
+
+/// 一筆「需要注意」紀錄：某個終端機在使用者沒看著它時響鈴、送出通知，或 Supervisor 回報需要處理的事。
 struct AttentionNotice: Equatable {
     let sessionID: SessionID
     let workspaceID: WorkspaceID
-    let attention: TerminalAttention
+    let reason: AttentionReason
     let receivedAt: Date
 }
 
@@ -25,6 +45,10 @@ struct AttentionQueue {
 
     func contains(_ sessionID: SessionID) -> Bool {
         notices.contains { $0.sessionID == sessionID }
+    }
+
+    func notice(for sessionID: SessionID) -> AttentionNotice? {
+        notices.last { $0.sessionID == sessionID }
     }
 
     /// 新增紀錄；同一個 Session 已有紀錄時改為最新的內容，並移到最新的位置。

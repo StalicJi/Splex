@@ -4,7 +4,7 @@ import AppKit
 ///
 /// 上半部是 Workspace 的位置資訊（名稱、目錄、branch、Project）；下半部是名冊：
 /// 每個窗格一列，與 Sidebar 用同一個狀態欄位，需要注意的窗格第二行是通知內容。點一列就切換到那個窗格。
-/// 之後的 Agent 狀態也會加在名冊的列上。
+/// 最下面是作用中窗格的 Agent Supervisor（子代理、任務、阻塞與建議），Inspector 顯示時每 2 秒讀一次快照。
 @MainActor
 final class InspectorViewController: NSViewController {
     private let manager: WorkspaceManager
@@ -17,9 +17,15 @@ final class InspectorViewController: NSViewController {
     private lazy var branchRow = keyValueRow("Branch", branchValue)
     private let terminalCount = Typography.dataLabel()
     private let roster = NSStackView()
+    private let supervisorSection = SupervisorSectionView()
+    private let supervisorStore: SupervisorSnapshotStore
+    private var supervisorTimer: Timer?
+    private var supervisorRead: Task<Void, Never>?
+    static let supervisorRefreshInterval: TimeInterval = 2
 
-    init(manager: WorkspaceManager) {
+    init(manager: WorkspaceManager, supervisorStore: SupervisorSnapshotStore = .standard) {
         self.manager = manager
+        self.supervisorStore = supervisorStore
         super.init(nibName: nil, bundle: nil)
         branches.onUpdate = { [weak self] in self?.reload() }
     }
@@ -56,7 +62,9 @@ final class InspectorViewController: NSViewController {
 
         let separator = NSBox()
         separator.boxType = .separator
-        let stack = NSStackView(views: [workspaceSection, separator, rosterHeader, roster])
+        let supervisorSeparator = NSBox()
+        supervisorSeparator.boxType = .separator
+        let stack = NSStackView(views: [workspaceSection, separator, rosterHeader, roster, supervisorSeparator, supervisorSection])
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = Spacing.gutter
@@ -113,6 +121,51 @@ final class InspectorViewController: NSViewController {
         terminalCount.stringValue = running == entries.count ? "\(entries.count)" : "\(running)/\(entries.count)"
         terminalCount.setAccessibilityLabel("\(entries.count) 個終端機，\(running) 個執行中")
         setRoster(entries)
+        refreshSupervisor()
+    }
+
+    // MARK: - Supervisor
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        supervisorTimer?.invalidate()
+        supervisorTimer = Timer.scheduledTimer(withTimeInterval: Self.supervisorRefreshInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshSupervisor() }
+        }
+        refreshSupervisor()
+    }
+
+    /// Inspector 收起時停止讀取。
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        supervisorTimer?.invalidate()
+        supervisorTimer = nil
+    }
+
+    /// 作用中窗格跑的是 Claude Code 時，用它的前景 pid（對不上時用目錄）找快照；讀檔在背景執行。
+    func refreshSupervisor(completion: (() -> Void)? = nil) {
+        guard isViewLoaded else { return }
+        guard let workspace = manager.selectedWorkspace, let pane = workspace.selectedTab?.activePaneID,
+              let sessionID = workspace.selectedTab?.paneSessions[pane],
+              let session = manager.liveSession(sessionID), session.codingAgent == .claude
+        else {
+            supervisorRead?.cancel()
+            supervisorSection.show(.notClaude, now: Date())
+            completion?()
+            return
+        }
+        let pid = session.foregroundProcessID
+        let directory = session.workingDirectory ?? workspace.sessions[sessionID]?.lastWorkingDirectory
+        let store = supervisorStore
+        supervisorRead?.cancel()
+        supervisorRead = Task { [weak self] in
+            let snapshots = await Task.detached(priority: .utility) { store.snapshots() }.value
+            guard let self, !Task.isCancelled else { return }
+            let now = Date()
+            let match = SupervisorSnapshotStore.match(snapshots, pid: pid, directory: directory, now: now)
+            self.supervisorSection.show(match.map { .snapshot($0) } ?? .noSnapshot, now: now)
+            completion?()
+        }
     }
 
     // MARK: - 名冊
@@ -142,7 +195,7 @@ final class InspectorViewController: NSViewController {
                     pane: pane, tabNumber: index + 1,
                     title: live?.title ?? metadata?.lastTitle ?? "終端機",
                     status: manager.status(of: sessionID, in: workspace.id),
-                    detail: manager.attention(for: sessionID)?.attention.summary
+                    detail: manager.attention(for: sessionID)?.reason.summary
                         ?? (directory == workspaceDirectory ? nil : (directory as NSString).abbreviatingWithTildeInPath),
                     isActive: pane == activePane)
             }

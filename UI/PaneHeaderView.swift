@@ -6,6 +6,8 @@ struct PaneHeader: Equatable {
     let status: SessionStatus?
     /// 前景正在執行的 AI CLI；nil 時不顯示 icon。
     let codingAgent: CodingAgent?
+    /// Agent Supervisor 的子代理計數；nil 時不顯示。
+    var supervisor: SupervisorBadge? = nil
     /// 已縮寫成 `~` 開頭的目前目錄。
     let directory: String
     let isZoomed: Bool
@@ -41,7 +43,7 @@ extension CodingAgent {
     }
 }
 
-/// 終端機窗格頂端的一列：狀態符號、AI icon、名稱與目錄，右側是更多動作、放大、分割、關閉。
+/// 終端機窗格頂端的一列：狀態符號、AI icon、子代理計數、名稱與目錄，右側是更多動作、放大、分割、關閉。
 ///
 /// 按鈕直接作用在這個窗格，不必先點選它；點標題列的空白處則是切換到這個窗格。
 @MainActor
@@ -53,6 +55,7 @@ final class PaneHeaderView: NSView {
 
     private let badge = StatusBadge(style: .glyph)
     private let agentIcon = NSImageView()
+    private let supervisorBadge = SupervisorBadgeView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let directoryLabel = Typography.dataLabel()
     private let moreButton = PaneHeaderView.iconButton("ellipsis")
@@ -96,7 +99,7 @@ final class PaneHeaderView: NSView {
         configureButtons()
         configureMoreMenu()
 
-        let texts = NSStackView(views: [badge, agentIcon, titleLabel, directoryLabel])
+        let texts = NSStackView(views: [badge, agentIcon, supervisorBadge, titleLabel, directoryLabel])
         texts.spacing = Spacing.tight
         let buttons = NSStackView(views: [moreButton, zoomButton, splitButton, closeButton])
         buttons.spacing = Spacing.hairline
@@ -144,12 +147,14 @@ final class PaneHeaderView: NSView {
         agentIcon.toolTip = newHeader.codingAgent?.displayName
         agentIcon.setAccessibilityLabel(newHeader.codingAgent?.displayName)
         agentIcon.isHidden = newHeader.codingAgent == nil
+        supervisorBadge.badge = newHeader.supervisor
         titleLabel.stringValue = newHeader.title
         titleLabel.toolTip = newHeader.title
         directoryLabel.stringValue = newHeader.directory
         directoryLabel.toolTip = newHeader.directory
         setAccessibilityLabel(
-            [newHeader.codingAgent?.displayName, newHeader.title, newHeader.status?.spokenName, newHeader.directory]
+            [newHeader.codingAgent?.displayName, supervisorBadge.spokenText, newHeader.title,
+             newHeader.status?.spokenName, newHeader.directory]
                 .compactMap { $0 }.joined(separator: "，"))
 
         let zoomTitle = newHeader.isZoomed ? "還原窗格" : "放大窗格"

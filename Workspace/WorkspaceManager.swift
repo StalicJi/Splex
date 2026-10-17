@@ -483,13 +483,13 @@ final class WorkspaceManager {
 
     /// 某個終端機的提示；沒有時為 nil。
     func attention(for sessionID: SessionID) -> AttentionNotice? {
-        pendingAttention.notices.last { $0.sessionID == sessionID }
+        pendingAttention.notice(for: sessionID)
     }
 
-    /// 終端機的顯示狀態：需要注意優先，其次是程序是否還活著。
+    /// 終端機的顯示狀態：需要注意優先（子代理失敗是 FAIL，其餘是 WAIT），其次是程序是否還活著。
     func status(of sessionID: SessionID, in workspaceID: WorkspaceID) -> SessionStatus {
-        if pendingAttention.contains(sessionID) {
-            return .waiting
+        if let notice = pendingAttention.notice(for: sessionID) {
+            return notice.reason.status
         }
         if sessions.isLive(sessionID) {
             return .running
@@ -507,6 +507,26 @@ final class WorkspaceManager {
     func tabNeedsAttention(_ tabID: TabID, in workspaceID: WorkspaceID) -> Bool {
         guard let tab = workspace(workspaceID)?.tabs.first(where: { $0.id == tabID }) else { return false }
         return tab.paneSessions.values.contains(where: pendingAttention.contains)
+    }
+
+    /// Agent Supervisor 回報需要使用者處理的事（主對話在等你、子代理失敗）。
+    /// 跟響鈴一樣：使用者正在看這個終端機時不提示，回傳 false；Session 已不存在時也回傳 false。
+    @discardableResult
+    func raiseSupervisorAlert(_ alert: SupervisorAlert, for sessionID: SessionID) -> Bool {
+        guard sessionID != viewedSessionID, sessions.isLive(sessionID),
+              let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id
+        else { return false }
+        pendingAttention.raise(AttentionNotice(
+            sessionID: sessionID, workspaceID: workspaceID, reason: .supervisor(alert), receivedAt: Date()))
+        onChange?(.attention)
+        return true
+    }
+
+    /// 主對話不再等待時，撤掉使用者還沒看到的等待提示；其他種類的提示（響鈴、失敗）不受影響。
+    func withdrawSupervisorWaiting(for sessionID: SessionID) {
+        guard case .supervisor(.waiting) = pendingAttention.notice(for: sessionID)?.reason else { return }
+        pendingAttention.remove(sessionID)
+        onChange?(.attention)
     }
 
     /// 回到 Splex 時，正在顯示的作用中窗格視為已看到。
@@ -734,7 +754,7 @@ extension WorkspaceManager: TerminalSessionDelegate {
             return false
         }
         pendingAttention.raise(AttentionNotice(
-            sessionID: sessionID, workspaceID: workspaceID, attention: attention, receivedAt: Date()))
+            sessionID: sessionID, workspaceID: workspaceID, reason: .terminal(attention), receivedAt: Date()))
         onChange?(.attention)
         return true
     }

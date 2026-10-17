@@ -74,6 +74,8 @@ extension TerminalSessionDelegate {
 
 extension TerminalSession {
     var unfocusedPaneOverlay: NSColor? { nil }
+    /// 預設取不到；Ghostty 的實作從 surface 讀取。
+    var foregroundProcessID: Int32? { nil }
 }
 
 /// 單一終端機 Session：一個 Shell 程序與其顯示用的 AppKit View。
@@ -103,6 +105,10 @@ protocol TerminalSession: AnyObject {
 
     /// 前景正在執行的 AI CLI；回到 Shell 或執行其他程式時為 nil。每次讀取都重新判斷。
     var codingAgent: CodingAgent? { get }
+
+    /// PTY 前景行程群組的 leader（使用者在 Shell 裡執行的指令）；取不到時為 nil。
+    /// 用來比對外部工具記下的 pid，例如 Agent Supervisor 快照裡的 Claude Code。
+    var foregroundProcessID: Int32? { get }
 
     /// 結束 Shell 並釋放所有資源。可重複呼叫。
     func close()

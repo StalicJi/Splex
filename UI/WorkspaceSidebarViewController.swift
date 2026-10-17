@@ -283,7 +283,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 第二行：需要注意時是通知內容，否則是 branch；不在 Git repository 時是目錄。
     private func detail(for workspace: WorkspaceModel) -> Detail {
         if let notice = manager.latestAttention(in: workspace.id) {
-            return .notice(notice.attention.summary)
+            return .notice(notice.reason.summary)
         }
         let directory = manager.currentDirectory(in: workspace.id) ?? workspace.workingDirectory
         if let branch = branches.branch(for: directory) {

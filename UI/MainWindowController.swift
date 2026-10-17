@@ -17,6 +17,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let sidebar: WorkspaceSidebarViewController
     private let content: WorkspaceContentViewController
     private let inspector: InspectorViewController
+    /// 讀取 Agent Supervisor 快照：窗格標題列的子代理計數，以及在等你、子代理失敗的提示。
+    private let supervisorMonitor: SupervisorMonitor
     private let sidebarItem: NSSplitViewItem
     private let inspectorItem: NSSplitViewItem
     /// 進入 Focus Mode 前 Sidebar 與 Inspector 是否收起；nil 表示不在 Focus Mode。
@@ -29,16 +31,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
+    /// `supervisorStore`：Agent Supervisor 快照的資料夾，測試時指向暫存目錄。
     init(
         manager: WorkspaceManager, terminalTheme: TerminalTheme = TerminalTheme(),
-        makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) }
+        makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
+        supervisorStore: SupervisorSnapshotStore = .standard
     ) {
         self.manager = manager
+        supervisorMonitor = SupervisorMonitor(manager: manager, store: supervisorStore)
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(
             manager: manager, terminalBackground: terminalTheme.background, makeGitRepository: makeGitRepository)
-        inspector = InspectorViewController(manager: manager)
+        inspector = InspectorViewController(manager: manager, supervisorStore: supervisorStore)
 
         let splitViewController = NSSplitViewController()
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
@@ -86,6 +91,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         manager.onChange = { [weak self] change in self?.handle(change) }
+        content.supervisorBadge = { [supervisorMonitor] in supervisorMonitor.badge(for: $0) }
+        supervisorMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
+        supervisorMonitor.start()
         tabNumberShortcut = NumberKeyShortcut(window: window, modifier: .control) { [weak self] number in
             self?.selectTab(number: number)
         }

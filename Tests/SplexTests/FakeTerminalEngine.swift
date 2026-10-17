@@ -36,6 +36,8 @@ final class FakeTerminalSession: TerminalSession {
     var isVisible = true
     /// 模擬前景執行中的 AI CLI。
     var codingAgent: CodingAgent?
+    /// 模擬前景程序的 pid（比對 Agent Supervisor 快照用）。
+    var foregroundProcessID: Int32?
     private(set) var closeCount = 0
 
     var isClosed: Bool { closeCount > 0 }

@@ -154,7 +154,7 @@ extension SessionStatus {
         case .waiting: "需要注意"
         case .running: "執行中"
         case .exited: "已結束"
-        case .failed: "啟動失敗"
+        case .failed: "失敗"
         }
     }
 

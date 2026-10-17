@@ -65,11 +65,14 @@ final class GhosttyTerminalSession: TerminalSession {
     }
 
     /// 前景 pid 是 PTY 前景行程群組的 leader，也就是使用者在 Shell 裡執行的那個指令。
-    var codingAgent: CodingAgent? {
+    var foregroundProcessID: Int32? {
         guard let surface else { return nil }
         let pid = ghostty_surface_foreground_pid(surface)
-        guard pid > 0, pid <= UInt64(Int32.max),
-              let arguments = ProcessArguments.read(pid: pid_t(pid)) else { return nil }
+        return pid > 0 && pid <= UInt64(Int32.max) ? Int32(pid) : nil
+    }
+
+    var codingAgent: CodingAgent? {
+        guard let pid = foregroundProcessID, let arguments = ProcessArguments.read(pid: pid) else { return nil }
         return CodingAgent.detect(arguments: arguments)
     }
 
