@@ -2,14 +2,16 @@ import AppKit
 
 /// Splex 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
 ///
-/// 工具列：標題為目前的 Workspace；右側是分割選單與 Sidebar / Inspector 切換。
+/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是 Inspector 切換；分割指令在選單列與窗格標題列。
 /// Focus Mode 收起 Sidebar、Inspector 與內容區的標頭和狀態列，只留終端機；結束時還原原本的狀態。
 ///
 /// 所有選單指令都在這裡處理（視窗 delegate 位於 responder chain 上），並轉給 `WorkspaceManager`
 /// 或需要確認的 `WorkspaceActions`。UI 只依賴 `TerminalSession` 協定，不接觸終端機引擎。
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate {
-    private static let splitToolbarItem = NSToolbarItem.Identifier("Splex.split")
+    static let brandToolbarItem = NSToolbarItem.Identifier("Splex.brand")
+    /// 自己建立的 Sidebar 切換鈕：系統的 `.toggleSidebar` 加入工具列後會被改回有背景，沒辦法只顯示 icon。
+    static let sidebarToolbarItem = NSToolbarItem.Identifier("Splex.toggleSidebar")
     private static let inspectorToolbarItem = NSToolbarItem.Identifier("Splex.inspector")
     static let gitHistoryToolbarItem = NSToolbarItem.Identifier("Splex.gitHistory")
 
@@ -25,8 +27,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var stateBeforeFocusMode: (sidebarCollapsed: Bool, inspectorCollapsed: Bool)?
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
     private var lastAttentionCount = 0
-    /// 工具列的 Git 歷史切換按鈕；開啟時呈現按下狀態。
-    private let gitHistoryButton = NSButton()
+    /// Git 歷史的工具列項目；開啟中時 icon 換成強調色（沒有背景可以表示按下狀態）。
+    private var gitHistoryItem: NSToolbarItem?
     private lazy var settingsWindowController = SettingsWindowController()
     private var tabNumberShortcut: NumberKeyShortcut?
 
@@ -71,11 +73,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             backing: .buffered,
             defer: false)
         window.title = "Splex"
+        // 標題列改放 App 圖示與名稱（品牌），系統標題文字隱藏；
+        // window.title 仍是目前的 Workspace，給「視窗」選單與 Mission Control 使用。
+        window.titleVisibility = .hidden
         window.minSize = NSSize(width: 640, height: 360)
         window.isReleasedWhenClosed = false
         // Splex 的 Tab 由 Workspace 管理，停用系統自動分頁。
         window.tabbingMode = .disallowed
-        window.toolbarStyle = .unified
+        // 精簡標題列：工具列只有幾個按鈕，用矮一點的標題列把高度留給終端機。
+        window.toolbarStyle = .unifiedCompact
         window.contentViewController = splitViewController
         // 設定 contentViewController 會把視窗縮成內容的最小尺寸，需重新指定預設大小；
         // 之後若有使用者調整過的大小，setFrameAutosaveName 會還原它。
@@ -151,8 +157,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         updateWindowTitle()
     }
 
-    /// 標題是目前的 Workspace（視窗標題說明內容，App 名稱已在選單列）；
-    /// branch 與目錄在狀態列，終端機標題在 Tab 列，不在標題列重複。
+    /// 視窗標題是目前的 Workspace（不顯示在標題列，只用在「視窗」選單與 Mission Control）；
+    /// 標題列上看到的是品牌項目的 App 名稱，Workspace 名稱在 Sidebar 與 Inspector。
     private func updateWindowTitle() {
         window?.title = manager.selectedWorkspace?.name ?? "Splex"
         window?.subtitle = ""
@@ -223,8 +229,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func updateGitHistoryButton() {
-        gitHistoryButton.state = content.isShowingGitHistory ? .on : .off
-        gitHistoryButton.isEnabled = manager.selectedWorkspace != nil
+        guard let item = gitHistoryItem else { return }
+        let isOn = content.isShowingGitHistory
+        let image = NSImage(
+            systemSymbolName: "arrow.triangle.branch", accessibilityDescription: isOn ? "Git 歷史（開啟中）" : "Git 歷史")
+        if isOn, let tinted = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor])) {
+            // 工具列會把 template 圖示重新上色，強調色要設成非 template 才保得住。
+            tinted.isTemplate = false
+            item.image = tinted
+        } else {
+            item.image = image
+        }
+        item.isEnabled = manager.selectedWorkspace != nil
     }
 
     /// Git 歷史開著時，作用在終端機上的指令停用：被蓋住的終端機看不到結果，也避免誤關。
@@ -253,8 +269,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 工具列
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.splitToolbarItem, Self.gitHistoryToolbarItem,
-         Self.inspectorToolbarItem]
+        [Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.brandToolbarItem, .flexibleSpace,
+         Self.gitHistoryToolbarItem, Self.inspectorToolbarItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -266,33 +282,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
         switch identifier {
-        case Self.splitToolbarItem:
-            let item = NSMenuToolbarItem(itemIdentifier: identifier)
-            item.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: "分割")
-            item.label = "分割"
-            item.toolTip = "分割窗格"
-            let menu = NSMenu()
-            menu.addItem(withTitle: "向右分割", action: #selector(splitRight(_:)), keyEquivalent: "")
-            menu.addItem(withTitle: "向下分割", action: #selector(splitDown(_:)), keyEquivalent: "")
-            menu.addItem(.separator())
-            menu.addItem(withTitle: "放大窗格", action: #selector(togglePaneZoom(_:)), keyEquivalent: "")
-            menu.addItem(withTitle: "平均分配窗格大小", action: #selector(equalizePanes(_:)), keyEquivalent: "")
-            item.menu = menu
-            item.showsIndicator = true
+        case Self.brandToolbarItem:
+            // 放在 sidebarTrackingSeparator 之後，就是系統標題原本的位置（內容欄起點）；
+            // Sidebar 收起時系統會自動把它排到 Sidebar 切換鈕後面。
+            // 不加邊框，macOS 26 才不會替它畫膠囊形的 glass 背景。
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.view = Self.makeBrandView()
+            item.label = "Splex"
+            item.isBordered = false
             return item
         case Self.gitHistoryToolbarItem:
-            // 用可切換的按鈕當 View，開啟時呈現按下狀態；一般的工具列項目沒有選取狀態可顯示。
-            gitHistoryButton.image = NSImage(
-                systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: "Git 歷史")
-            gitHistoryButton.setButtonType(.pushOnPushOff)
-            gitHistoryButton.bezelStyle = .texturedRounded
-            gitHistoryButton.target = self
-            gitHistoryButton.action = #selector(toggleGitHistory(_:))
-            gitHistoryButton.toolTip = "Git 歷史（⇧⌘G）"
+            // 跟 Inspector 一樣用系統的工具列項目，icon 大小與間距由系統決定，兩顆才會一致。
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.view = gitHistoryButton
             item.label = "Git 歷史"
+            item.toolTip = "Git 歷史（⇧⌘G）"
+            item.action = #selector(toggleGitHistory(_:))
+            item.isBordered = false
+            // 啟用狀態自己管（沒有 Workspace 時停用），不讓工具列的自動驗證覆蓋。
+            item.autovalidates = false
+            gitHistoryItem = item
             updateGitHistoryButton()
+            return item
+        case Self.sidebarToolbarItem:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Sidebar")
+            item.label = "Sidebar"
+            item.toolTip = "顯示或隱藏 Sidebar（⌘B）"
+            item.action = #selector(NSSplitViewController.toggleSidebar(_:))
+            item.isBordered = false
             return item
         case Self.inspectorToolbarItem:
             let item = NSToolbarItem(itemIdentifier: identifier)
@@ -300,11 +317,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.label = "Inspector"
             item.toolTip = "顯示或隱藏 Inspector（⌃⌘I）"
             item.action = #selector(toggleInspectorPanel(_:))
-            item.isBordered = true
+            item.isBordered = false
             return item
         default:
             return nil
         }
+    }
+
+    /// App 圖示加名稱。圖示取自執行中的 App，Debug 版會自動顯示帶 DEV 標籤的圖示；
+    /// 名稱用系統標題列字型，跟原本系統畫的視窗標題一樣大。整組只是識別，不可點選，也沒有背景。
+    private static func makeBrandView() -> NSView {
+        let icon = NSImageView(image: NSApp.applicationIconImage)
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.setAccessibilityElement(false)
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 20),
+            icon.heightAnchor.constraint(equalToConstant: 20),
+        ])
+
+        let name = NSTextField(labelWithString: "Splex")
+        name.font = NSFont.titleBarFont(ofSize: 0)
+        name.textColor = .labelColor
+        name.setAccessibilityElement(false)
+
+        let brand = NSStackView(views: [icon, name])
+        brand.orientation = .horizontal
+        brand.alignment = .centerY
+        brand.spacing = Spacing.small
+        brand.setAccessibilityElement(true)
+        brand.setAccessibilityRole(.staticText)
+        brand.setAccessibilityLabel("Splex")
+        return brand
     }
 
     // MARK: - 視窗

@@ -153,10 +153,11 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ## Layout
 
-三欄 `NSSplitViewController`：Sidebar（最小 220pt）、內容區、Inspector（最小 200pt）；預設視窗 1180×720，最小 640×360，`fullSizeContentView` 讓 Sidebar 材質延伸到標題列下方。視窗標題是目前 Workspace 名稱。
+三欄 `NSSplitViewController`：Sidebar（最小 220pt）、內容區、Inspector（最小 200pt）；預設視窗 1180×720，最小 640×360，`fullSizeContentView` 讓 Sidebar 材質延伸到標題列下方。
 
 間距以 4pt 為基準：`hairline` 2、`tight` 4、`small` 8、`gutter` 12、`section` 16。
 
+- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側只有 Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
 - **Sidebar：** 內容左起點 16pt；每個 Workspace 一列 40pt、兩行：第一行為狀態欄位＋名稱＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
 - **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜目錄｜動作，區段之間以 12pt 高的細分隔線隔開。

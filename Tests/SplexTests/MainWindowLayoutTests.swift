@@ -40,9 +40,16 @@ final class MainWindowLayoutTests: XCTestCase {
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: true)
         let (_, window) = try makeController(manager)
 
-        XCTAssertEqual(window.title, "Microgrid", "標題是目前的 Workspace，不重複 App 名稱")
+        XCTAssertEqual(window.title, "Microgrid", "視窗標題是目前的 Workspace，給「視窗」選單與 Mission Control 使用")
+        XCTAssertEqual(window.titleVisibility, .hidden, "標題列不畫系統標題，改由品牌項目顯示 App 名稱")
         let toolbarItems = try XCTUnwrap(window.toolbar).items.map(\.itemIdentifier.rawValue)
-        XCTAssertTrue(toolbarItems.contains("Splex.split") && toolbarItems.contains("Splex.inspector"))
+        let separatorIndex = try XCTUnwrap(toolbarItems.firstIndex(of: NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue))
+        XCTAssertEqual(toolbarItems[separatorIndex + 1], "Splex.brand", "App 圖示與名稱在內容欄起點，即系統標題原本的位置")
+        let brand = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.brandToolbarItem })
+        XCTAssertFalse(brand.isBordered, "不加邊框，macOS 26 才不會畫膠囊形背景")
+        XCTAssertEqual(window.toolbarStyle, .unifiedCompact, "精簡標題列，高度留給終端機")
+        XCTAssertTrue(toolbarItems.contains("Splex.inspector"))
+        XCTAssertFalse(toolbarItems.contains("Splex.split"), "分割指令在選單列與窗格標題列，工具列不重複")
 
         let texts = visibleTexts(in: window)
         XCTAssertTrue(texts.contains("/work/app"), "狀態列右側顯示目錄")

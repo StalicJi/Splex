@@ -46,11 +46,11 @@ final class GitHistoryViewTests: XCTestCase {
 
         manager.selectWorkspace(app)
         XCTAssertTrue(controller.isGitHistoryVisible, "切回來時還原 Git 歷史")
-        XCTAssertEqual(gitHistoryButton(in: window)?.state, .on, "工具列按鈕呈現按下狀態")
+        XCTAssertEqual(gitHistoryItem(in: window)?.image?.accessibilityDescription, "Git 歷史（開啟中）", "工具列按鈕呈現開啟狀態")
 
         controller.toggleGitHistory(nil)
         XCTAssertFalse(controller.isGitHistoryVisible)
-        XCTAssertEqual(gitHistoryButton(in: window)?.state, .off)
+        XCTAssertEqual(gitHistoryItem(in: window)?.image?.accessibilityDescription, "Git 歷史")
     }
 
     func testTogglingKeepsTerminalSessionsRunningAndDisablesTerminalCommands() throws {
@@ -236,6 +236,18 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertNil(NSApp.appearance, "跟隨系統")
     }
 
+    /// 工具列只有 icon：不帶背景，也沒有外觀按鈕（已移到設定視窗）。
+    func testToolbarItemsHaveNoBackgroundAndNoAppearanceButton() throws {
+        let (_, window) = try makeController(makeManager())
+        let items = try XCTUnwrap(window.toolbar?.items)
+        XCTAssertFalse(items.contains { $0.label == "外觀" })
+        let iconItems = [MainWindowController.sidebarToolbarItem, MainWindowController.gitHistoryToolbarItem]
+        XCTAssertEqual(items.filter { iconItems.contains($0.itemIdentifier) || $0.label == "Inspector" }.count, 3)
+        for item in items where iconItems.contains(item.itemIdentifier) || item.label == "Inspector" {
+            XCTAssertFalse(item.isBordered, "\(item.label) 不帶背景")
+        }
+    }
+
     func testDirectoryOutsideRepositoryShowsEmptyState() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Plain", workingDirectory: "/work/plain", linkToProject: false)
@@ -345,8 +357,8 @@ final class GitHistoryViewTests: XCTestCase {
         NSMenuItem(title: "", action: action, keyEquivalent: "")
     }
 
-    private func gitHistoryButton(in window: NSWindow) -> NSButton? {
-        window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.gitHistoryToolbarItem }?.view as? NSButton
+    private func gitHistoryItem(in window: NSWindow) -> NSToolbarItem? {
+        window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.gitHistoryToolbarItem }
     }
 
     private func visibleTexts(in window: NSWindow) -> [String] {
