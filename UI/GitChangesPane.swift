@@ -1,10 +1,21 @@
 import AppKit
 
-/// Changes 分頁：上方是 commit 摘要（頭像、作者、短 SHA、時間、標題）；左邊是搜尋框與變更檔案的資料夾樹，
-/// 右邊是工具列（路徑、上一個／下一個修改、並排／單欄）與 diff 檢視器。
+/// 「變更」分頁，有兩種顯示範圍：
+/// - 逐檔：左邊是搜尋框與變更檔案的資料夾樹，右邊是工具列（路徑、上一個／下一個修改）與 diff 檢視器。
+/// - 全部：所有變更檔案排成一條可以展開 diff 的長清單（`GitExpandedChangesList`）。
+///
+/// 範圍與並排／單欄的切換放在 `accessoryView`，由外層放到分頁列右側；範圍記在 UserDefaults。
 @MainActor
 final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
+    enum Scope: String {
+        case singleFile, all
+    }
+
     let view = NSView()
+    /// 範圍與並排／單欄的切換控制項。
+    let accessoryView = NSStackView()
+    private(set) var scope: Scope = Scope(rawValue: UserDefaults.standard.string(forKey: GitChangesPane.scopeDefaultsKey) ?? "")
+        ?? .singleFile
 
     /// NSOutlineView 用物件身分記住展開狀態，Swift struct 每次都會被包成新物件，所以轉成 class 節點。
     private final class TreeItem {
@@ -17,7 +28,14 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         }
     }
 
-    private let summaryBar = NSStackView()
+    private static let scopeDefaultsKey = "SplexGitChangesScope"
+
+    private let singleFileView = NSView()
+    private let expandedList = GitExpandedChangesList()
+    /// 「全部」清單只在顯示時才依目前的 commit 重建；大型 commit 有幾百個檔案，隱藏時不必建。
+    private var expandedListNeedsReload = true
+    private let scopeControl = NSSegmentedControl(
+        labels: ["逐檔", "全部"], trackingMode: .selectOne, target: nil, action: nil)
     private let searchField = NSSearchField()
     private let outline = NSOutlineView()
     private let diffView = GitDiffView()
@@ -28,13 +46,6 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     private var detail: GitCommitDetail?
     private var items: [TreeItem] = []
     private var selectedChange: GitFileChange?
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter
-    }()
 
     override init() {
         super.init()
@@ -64,10 +75,6 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         searchField.action = #selector(searchChanged)
         searchField.controlSize = .small
 
-        summaryBar.spacing = Spacing.small
-        summaryBar.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
-        summaryBar.setHuggingPriority(.defaultLow, for: .horizontal)
-
         let files = NSView()
         for subview in [searchField, outlineScroll] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
@@ -83,28 +90,70 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
             outlineScroll.bottomAnchor.constraint(equalTo: files.bottomAnchor),
         ])
 
-        let body = NSView()
-        layoutSideBySide(in: body, leading: files, trailing: makeDiffArea())
-        let separator = NSBox()
-        separator.boxType = .separator
-        separator.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        for subview in [summaryBar, separator, body] as [NSView] {
+        layoutSideBySide(in: singleFileView, leading: files, trailing: makeDiffArea(), leadingWidth: 250)
+        // 兩種範圍都貼滿窗格，切換時只改 isHidden。
+        for subview in [singleFileView, expandedList.view] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
+            NSLayoutConstraint.activate([
+                subview.topAnchor.constraint(equalTo: view.topAnchor),
+                subview.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                subview.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                subview.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
         }
-        NSLayoutConstraint.activate([
-            summaryBar.topAnchor.constraint(equalTo: view.topAnchor),
-            summaryBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            summaryBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            summaryBar.heightAnchor.constraint(equalToConstant: 32),
-            separator.topAnchor.constraint(equalTo: summaryBar.bottomAnchor),
-            separator.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            body.topAnchor.constraint(equalTo: separator.bottomAnchor),
-            body.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            body.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        expandedList.onOpenChange = { [weak self] change in
+            self?.setScope(.singleFile)
+            self?.select(change)
+        }
+
+        scopeControl.target = self
+        scopeControl.action = #selector(scopeChanged)
+        scopeControl.controlSize = .small
+        scopeControl.font = Typography.text
+        scopeControl.setAccessibilityLabel("顯示範圍")
+        scopeControl.setToolTip("一次看一個檔案", forSegment: 0)
+        scopeControl.setToolTip("所有檔案排成一條清單", forSegment: 1)
+        accessoryView.addArrangedSubview(scopeControl)
+        accessoryView.addArrangedSubview(modeControl)
+        accessoryView.spacing = Spacing.small
+        // 審閱區很窄時裁掉控制項，不要把整個視窗撐大。
+        accessoryView.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        applyScope()
+    }
+
+    /// 切換逐檔／全部；切到全部時展開前幾個檔案的 diff。
+    func setScope(_ scope: Scope) {
+        guard scope != self.scope else { return }
+        self.scope = scope
+        UserDefaults.standard.set(scope.rawValue, forKey: Self.scopeDefaultsKey)
+        applyScope()
+    }
+
+    private func applyScope() {
+        scopeControl.selectedSegment = scope == .singleFile ? 0 : 1
+        singleFileView.isHidden = scope != .singleFile
+        expandedList.view.isHidden = scope != .all
+        if scope == .all {
+            reloadExpandedListIfNeeded()
+        } else if view.window != nil {
+            sizeColumnToFit()
+        }
+    }
+
+    private func reloadExpandedListIfNeeded() {
+        guard expandedListNeedsReload else { return }
+        expandedListNeedsReload = false
+        if let detail {
+            expandedList.show(detail, repository: repository)
+            expandedList.expandAll()
+        } else {
+            expandedList.showMessage("")
+        }
+    }
+
+    @objc private func scopeChanged() {
+        setScope(scopeControl.selectedSegment == 0 ? .singleFile : .all)
     }
 
     func show(_ detail: GitCommitDetail?, repository: GitRepository?) {
@@ -112,7 +161,8 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         self.repository = repository
         diffRequest.cancel()
         selectedChange = nil
-        reloadSummary()
+        expandedListNeedsReload = true
+        if scope == .all { reloadExpandedListIfNeeded() }
         reloadTree()
         if let first = firstFile(in: items)?.node.change {
             select(first)
@@ -131,10 +181,11 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     func showMessage(_ message: String) {
         detail = nil
         diffRequest.cancel()
-        reloadSummary()
         reloadTree()
         pathLabel.stringValue = ""
         diffView.showMessage(message)
+        expandedListNeedsReload = false
+        expandedList.showMessage(message)
     }
 
     /// 選取檔案並顯示它的 diff；搜尋把它過濾掉時先清除搜尋。
@@ -164,30 +215,6 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
             case .failure(let error): self?.diffView.showMessage(GitStyle.message(for: error))
             }
         }
-    }
-
-    // MARK: - 摘要列
-
-    /// 頭像、作者（粗體）、短 SHA、時間、標題（conventional commit 前綴粗體）。
-    private func reloadSummary() {
-        summaryBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        guard let commit = detail?.commit else { return }
-        let author = NSTextField(labelWithString: commit.authorName)
-        author.font = Typography.textEmphasized
-        let sha = Typography.dataLabel(commit.shortSHA)
-        let date = NSTextField(labelWithString: Self.dateFormatter.string(from: commit.authorDate))
-        date.font = Typography.text
-        date.textColor = .secondaryLabelColor
-        let subject = NSTextField(labelWithAttributedString: gitSubjectTitle(commit.subject, color: .labelColor))
-        subject.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        subject.toolTip = commit.subject
-        for view in [GitAvatarView(name: commit.authorName, diameter: 20), author, sha, date, subject] {
-            summaryBar.addArrangedSubview(view)
-        }
-        summaryBar.setCustomSpacing(Spacing.gutter, after: date)
-        summaryBar.setAccessibilityElement(true)
-        summaryBar.setAccessibilityRole(.staticText)
-        summaryBar.setAccessibilityLabel("\(commit.authorName)，\(commit.shortSHA)，\(date.stringValue)，\(commit.subject)")
     }
 
     // MARK: - 資料夾樹與搜尋
@@ -224,7 +251,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
 
     // MARK: - 工具列
 
-    /// 路徑在左，上一個／下一個修改與並排／單欄切換在右，下面是 diff 檢視器。
+    /// 路徑在左，上一個／下一個修改在右，下面是 diff 檢視器。並排／單欄切換放在 `accessoryView`。
     private func makeDiffArea() -> NSView {
         pathLabel.lineBreakMode = .byTruncatingHead
         pathLabel.textColor = .labelColor
@@ -240,10 +267,12 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         modeControl.setToolTip("單欄", forSegment: 1)
         modeControl.target = self
         modeControl.action = #selector(modeChanged)
+        modeControl.controlSize = .small
+        modeControl.setAccessibilityLabel("Diff 模式")
         modeControl.selectedSegment = diffView.mode == .sideBySide ? 0 : 1
         diffView.onModeChange = { [weak self] mode in self?.modeControl.selectedSegment = mode == .sideBySide ? 0 : 1 }
 
-        let bar = NSStackView(views: [pathLabel, NSView(), previous, next, modeControl])
+        let bar = NSStackView(views: [pathLabel, NSView(), previous, next])
         bar.spacing = Spacing.small
         bar.edgeInsets = NSEdgeInsets(top: Spacing.tight, left: Spacing.gutter, bottom: Spacing.tight, right: Spacing.gutter)
         bar.setHuggingPriority(.defaultLow, for: .horizontal)
@@ -291,7 +320,9 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     }
 
     @objc private func modeChanged() {
-        diffView.mode = modeControl.selectedSegment == 0 ? .sideBySide : .unified
+        let mode: GitDiffView.Mode = modeControl.selectedSegment == 0 ? .sideBySide : .unified
+        diffView.mode = mode
+        expandedList.setDiffMode(mode)
     }
 
     // MARK: - NSOutlineViewDataSource / NSOutlineViewDelegate

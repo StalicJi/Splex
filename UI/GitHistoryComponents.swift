@@ -49,9 +49,10 @@ enum GitStyle {
         }
     }
 
-    /// 分支圖的 lane 顏色；第一條（通常是主線）用橘色，跟 Fork 一樣。系統色在淺色／深色外觀下都清楚。
+    /// 分支圖的 lane 顏色。避開黃、綠、紅：在 Splex 裡它們代表 WAIT／RUN／FAIL 狀態（Color Means State Rule）。
+    /// 系統色在淺色／深色外觀下都清楚。
     private static let lanePalette: [NSColor] = [
-        .systemOrange, .systemBlue, .systemGreen, .systemPurple, .systemPink, .systemTeal, .systemYellow, .systemRed,
+        .systemTeal, .systemPurple, .systemBlue, .systemPink, .systemIndigo, .systemOrange, .systemBrown, .systemCyan,
     ]
 
     /// 語法上色的顏色，接近 Xcode 預設主題；系統色在淺色／深色外觀下都清楚。
@@ -121,14 +122,11 @@ final class GitTextPane {
     }
 }
 
-/// commit 上的分支／tag 標籤（Fork 風格）：lane 顏色的外框加淡色底。
-/// 目前分支前面加 ✓，遠端分支加雲朵，tag 加標籤圖示。顏色在 `updateLayer` 時解析，會跟著淺色／深色外觀更新。
+/// commit 上的分支／tag 標籤：無彩的細外框加等寬字（One Plate Rule：有色色塊只留給 WAIT）。
+/// 目前分支前面加 ✓，遠端分支加雲朵，tag 加標籤圖示。外框色在 `updateLayer` 時解析，會跟著淺色／深色外觀更新。
 @MainActor
 final class GitBadgeView: NSView {
-    private let tint: NSColor
-
-    init(_ decoration: GitDecoration, tint: NSColor) {
-        self.tint = tint
+    init(_ decoration: GitDecoration) {
         super.init(frame: .zero)
         let symbol: String? = switch (decoration.kind, decoration.isHead) {
         case (.localBranch, true), (.detachedHead, _): "checkmark"
@@ -137,20 +135,20 @@ final class GitBadgeView: NSView {
         case (.localBranch, false): nil
         }
         let label = NSTextField(labelWithString: decoration.name)
-        label.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        label.font = Typography.token
         label.textColor = .labelColor
         label.lineBreakMode = .byTruncatingMiddle
         label.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
         var views: [NSView] = [label]
         if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
             let icon = NSImageView(image: image)
-            icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)
-            icon.contentTintColor = tint
+            icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8, weight: .bold)
+            icon.contentTintColor = .secondaryLabelColor
             views.insert(icon, at: 0)
         }
         let stack = NSStackView(views: views)
         stack.spacing = 3
-        stack.edgeInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
+        stack.edgeInsets = NSEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)
         // 外層是沒有固有尺寸的 NSView，自己的 hugging 不會生效；由內部 stack 撐住寬度，多的空間才會留給訊息文字。
         stack.setHuggingPriority(.required, for: .horizontal)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -162,7 +160,7 @@ final class GitBadgeView: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         wantsLayer = true
-        layer?.cornerRadius = 4
+        layer?.cornerRadius = 3
         layer?.borderWidth = 1
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -178,26 +176,37 @@ final class GitBadgeView: NSView {
 
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = tint.withAlphaComponent(0.2).cgColor
-            layer?.borderColor = tint.cgColor
+            layer?.borderColor = NSColor.tertiaryLabelColor.cgColor
         }
     }
 }
 
 /// commit 清單最左邊的分支圖：一列畫上半段、下半段的線與圓點，上下列的線剛好接在一起。
+/// 日期分組標題列沒有 commit，只把經過的 lane 畫成直線，線才不會在分組處斷掉。
 @MainActor
 final class GitGraphCellView: NSView {
     static let laneWidth: CGFloat = 12
     static let horizontalInset: CGFloat = 6
     private static let dotRadius: CGFloat = 3.5
 
-    private let row: GitGraphRow
+    private let row: GitGraphRow?
+    private let passingLanes: [GitGraphRow.Line]
     /// HEAD 所在的 commit 畫空心圓，一眼看出目前在哪裡。
     private let isHead: Bool
 
     init(row: GitGraphRow, isHead: Bool) {
         self.row = row
+        passingLanes = []
         self.isHead = isHead
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    /// 分組標題列：`nextRow` 是標題下面第一筆 commit，它上半段的起點就是穿過標題列的 lane。
+    init(passingAbove nextRow: GitGraphRow) {
+        row = nil
+        passingLanes = nextRow.upper
+        isHead = false
         super.init(frame: .zero)
         setAccessibilityElement(false)
     }
@@ -218,6 +227,12 @@ final class GitGraphCellView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard let row else {
+            for line in passingLanes {
+                stroke(GitGraphRow.Line(from: line.from, to: line.from, color: line.color), fromY: bounds.minY, toY: bounds.maxY)
+            }
+            return
+        }
         let middle = bounds.midY
         for line in row.upper { stroke(line, fromY: bounds.minY, toY: middle) }
         for line in row.lower { stroke(line, fromY: middle, toY: bounds.maxY) }
@@ -285,7 +300,7 @@ func gitFileChangeTitle(_ change: GitFileChange) -> NSAttributedString {
     return title
 }
 
-/// 清單與詳情之間可拖曳的水平分隔線。拖曳時回報垂直位移（往下為正），由呼叫端調整高度。
+/// 日誌欄與審閱區之間可拖曳的垂直分隔線。拖曳時回報水平位移（往右為正），由呼叫端調整日誌欄寬度。
 /// 不用 NSSplitView：它在 Auto Layout 中會自動轉換子 View 的排版方式，巢狀時位置與實際內容對不上。
 @MainActor
 final class GitDividerView: NSView {
@@ -295,15 +310,15 @@ final class GitDividerView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.separatorColor.setFill()
-        NSRect(x: 0, y: (bounds.height - 1) / 2, width: bounds.width, height: 1).fill()
+        NSRect(x: (bounds.width - 1) / 2, y: 0, width: 1, height: bounds.height).fill()
     }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .resizeUpDown)
+        addCursorRect(bounds, cursor: .resizeLeftRight)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        onDrag?(event.deltaY)
+        onDrag?(event.deltaX)
     }
 }
 
@@ -372,7 +387,7 @@ final class GitAvatarView: NSView {
     }
 }
 
-/// Fork 風格的檔案狀態方塊：狀態色實心底加白色字母（M／A／D／R）。
+/// 檔案狀態字母（M／A／D／R）：狀態色的等寬粗體字，不畫底色（One Plate Rule）。固定寬度讓檔名上下對齊。
 @MainActor
 final class GitStatusBadge: NSView {
     private let status: GitFileChange.Status
@@ -381,7 +396,7 @@ final class GitStatusBadge: NSView {
         self.status = status
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 14).isActive = true
+        widthAnchor.constraint(equalToConstant: 10).isActive = true
         heightAnchor.constraint(equalToConstant: 14).isActive = true
         setAccessibilityElement(false)
     }
@@ -392,10 +407,8 @@ final class GitStatusBadge: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        GitStyle.color(for: status).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
         let text = NSAttributedString(string: status.letter, attributes: [
-            .font: NSFont.systemFont(ofSize: 9, weight: .bold), .foregroundColor: NSColor.white,
+            .font: Typography.token, .foregroundColor: GitStyle.color(for: status),
         ])
         let size = text.size()
         text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
@@ -417,4 +430,158 @@ func gitFileIcon(forPath path: String, isFolder: Bool) -> NSImage? {
     default: "doc"
     }
     return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+}
+
+/// 審閱區的「變更／檔案樹」分頁：和 Splex Tab 列同一套語法——依內容寬度、選取時無彩淺灰底與 6pt 圓角、
+/// 名稱改 600 字重、滑過時淡灰底；名稱後面可以帶等寬的數量（例如「變更 8」）。
+@MainActor
+final class GitTabBar: NSView {
+    var onSelect: ((Int) -> Void)?
+    private(set) var selectedIndex = 0
+    private var items: [GitTabBarItem] = []
+
+    init(titles: [String]) {
+        super.init(frame: .zero)
+        items = titles.enumerated().map { index, title in
+            let item = GitTabBarItem(title: title)
+            item.onPress = { [weak self] in self?.select(index, notify: true) }
+            return item
+        }
+        let stack = NSStackView(views: items)
+        stack.spacing = Spacing.hairline
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.tabGroup)
+        setAccessibilityChildren(items)
+        select(0, notify: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitTabBar 不支援從 Interface Builder 建立")
+    }
+
+    /// `notify` 為 true 時通知 `onSelect`（使用者點擊）；程式切換分頁時不通知，避免重複處理。
+    func select(_ index: Int, notify: Bool) {
+        guard items.indices.contains(index) else { return }
+        selectedIndex = index
+        for (itemIndex, item) in items.enumerated() { item.isSelected = itemIndex == index }
+        if notify { onSelect?(index) }
+    }
+
+    /// 分頁名稱後面的數量；nil 表示不顯示（例如還沒讀到 commit）。
+    func setCount(_ count: Int?, at index: Int) {
+        guard items.indices.contains(index) else { return }
+        items[index].count = count
+    }
+}
+
+@MainActor
+private final class GitTabBarItem: NSView {
+    var onPress: (() -> Void)?
+    var isSelected = false {
+        didSet {
+            label.font = isSelected ? Typography.textEmphasized : Typography.text
+            setAccessibilityValue(isSelected)
+            needsDisplay = true
+        }
+    }
+    var count: Int? {
+        didSet {
+            countLabel.stringValue = count.map(String.init) ?? ""
+            countLabel.isHidden = count == nil
+            setAccessibilityLabel(count.map { "\(title)，\($0)" } ?? title)
+        }
+    }
+
+    private let title: String
+    private let label: NSTextField
+    private let countLabel = Typography.dataLabel()
+    private var isHovered = false {
+        didSet { needsDisplay = true }
+    }
+
+    init(title: String) {
+        self.title = title
+        label = NSTextField(labelWithString: title)
+        super.init(frame: .zero)
+        label.font = Typography.text
+        countLabel.isHidden = true
+        let stack = NSStackView(views: [label, countLabel])
+        stack.spacing = Spacing.tight + 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.small),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.small),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalToConstant: 22),
+        ])
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioButton)
+        setAccessibilityLabel(title)
+        label.setAccessibilityElement(false)
+        countLabel.setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitTabBarItem 不支援從 Interface Builder 建立")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let fill: NSColor? = isSelected ? .unemphasizedSelectedContentBackgroundColor
+            : isHovered ? .quaternaryLabelColor : nil
+        guard let fill else { return }
+        fill.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onPress?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return true
+    }
+}
+
+/// 同一行裡區段之間的細分隔線：12pt 高、1pt 寬，和底部狀態列一樣（Git 頂列、commit 摘要的資訊列）。
+@MainActor
+final class GitInlineSeparator: NSView {
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 1).isActive = true
+        heightAnchor.constraint(equalToConstant: 12).isActive = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitInlineSeparator 不支援從 Interface Builder 建立")
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        bounds.fill()
+    }
 }

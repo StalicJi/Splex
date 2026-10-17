@@ -115,9 +115,7 @@ final class GitHistoryViewTests: XCTestCase {
         controller.toggleGitHistory(nil)
         waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
 
-        let tabs = try XCTUnwrap(descendants(of: NSSegmentedControl.self, in: window.contentView).first { $0.segmentCount == 3 })
-        tabs.selectedSegment = 1
-        tabs.sendAction(tabs.action, to: tabs.target)
+        try selectScope(.singleFile, in: window)
         let outline = try XCTUnwrap(descendants(of: NSOutlineView.self, in: window.contentView)
             .first { $0.tableColumns.first?.identifier.rawValue == "file" })
         XCTAssertEqual(outline.numberOfRows, 1, "假 repo 的 commit 只改了 c.txt")
@@ -132,17 +130,18 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertEqual(outline.numberOfRows, 1, "清除搜尋後恢復")
     }
 
-    func testExpandAllLoadsInlineDiffsInCommitTab() throws {
+    func testAllScopeExpandsInlineDiffs() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let (controller, window) = try makeController(manager)
         controller.toggleGitHistory(nil)
         waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
+        try selectScope(.singleFile, in: window)
 
-        let expandAll = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView).first { $0.title == "Expand All" })
-        expandAll.performClick(nil)
+        try selectScope(.all, in: window)
 
-        XCTAssertEqual(expandAll.title, "Collapse All")
+        let expandAll = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView).first { $0.title == "全部收合" },
+                                      "切到「全部」時自動展開")
         waitUntil("內嵌 diff 載入") {
             descendants(of: NSTableView.self, in: window.contentView).contains { table in
                 table.tableColumns.first?.identifier.rawValue == "oldNumber" && table.numberOfRows > 0
@@ -150,7 +149,65 @@ final class GitHistoryViewTests: XCTestCase {
             }
         }
         expandAll.performClick(nil)
-        XCTAssertEqual(expandAll.title, "Expand All", "再按一次全部收合")
+        XCTAssertEqual(expandAll.title, "全部展開", "按一下全部收合")
+    }
+
+    /// 回歸測試：大型 commit（曾在 407 個檔案時發生）。每個檔案區塊都先建好 diff 檢視器，換 commit 時
+    /// Auto Layout 要一次解幾千條 constraint，主執行緒卡住好幾分鐘。用暫存目錄裡有 400 個檔案的真實 repo。
+    func testSelectingCommitWhileAllScopeIsHiddenDoesNotHang() throws {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("SplexHang-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: repo) }
+        try runGit(["init", "-q", "-b", "main"], in: repo, creating: true)
+        for (round, message) in ["Feat(Views): First", "Feat(Views): Second", "Feat(Views): Third"].enumerated() {
+            for index in 0..<400 {
+                let url = repo.appendingPathComponent("apps/frontend/src/components/module\(index % 20)/File\(index).tsx")
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try "export const value = \(round)\n".write(to: url, atomically: true, encoding: .utf8)
+            }
+            try runGit(["add", "-A"], in: repo)
+            try runGit(["commit", "-qm", message], in: repo)
+        }
+
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true })
+        _ = try manager.createWorkspace(name: "Repo", workingDirectory: repo.path, linkToProject: false)
+        let controller = MainWindowController(manager: manager)
+        self.controller = controller
+        let window = try XCTUnwrap(controller.window)
+        window.setFrameAutosaveName("")
+        window.orderFront(nil)
+        controller.toggleGitHistory(nil)
+        waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains { $0.hasSuffix("Third") } }
+
+        try selectScope(.singleFile, in: window)
+        // 第 0 列是日期標題，三個 commit 都在同一天：第 2 列是「Second」。
+        let commitTable = try commitTable(in: window)
+        commitTable.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        waitUntil("摘要顯示選取的 commit") { visibleTexts(in: window).contains { $0.hasSuffix("Second") } }
+        // 只數「全部」清單裡的；逐檔模式本身也有一個 diff 檢視器。
+        let allPane = try XCTUnwrap(descendants(of: NSScrollView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "全部變更" })
+        XCTAssertTrue(descendants(of: GitDiffView.self, in: allPane).isEmpty, "「全部」清單隱藏時不建立 diff 檢視器")
+
+        try selectScope(.all, in: window)
+        XCTAssertEqual(descendants(of: GitDiffView.self, in: allPane).count, GitExpandedChangesList.expandAllLimit,
+                       "檔案很多時只展開前幾個")
+        XCTAssertTrue(visibleTexts(in: window).contains { $0.contains("只展開前") }, "說明為什麼沒有全部展開")
+    }
+
+    private func runGit(_ arguments: [String], in directory: URL, creating: Bool = false) throws {
+        if creating { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", directory.path, "-c", "user.name=Test", "-c", "user.email=t@example.com",
+                             "-c", "commit.gpgsign=false"] + arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
     }
 
     func testDirectoryOutsideRepositoryShowsEmptyState() throws {
@@ -183,16 +240,80 @@ final class GitHistoryViewTests: XCTestCase {
 
         controller.toggleGitHistory(nil)
         waitUntil("顯示假 repo 的 commit") { visibleTexts(in: window).contains("Feat: 第二個") }
-        let tabs = try XCTUnwrap(descendants(of: NSSegmentedControl.self, in: window.contentView).first)
-        for index in [1, 2, 0] {
-            tabs.selectedSegment = index
-            tabs.sendAction(tabs.action, to: tabs.target)
+        let tabs = try XCTUnwrap(descendants(of: GitTabBar.self, in: window.contentView).first)
+        for index in [1, 0] {
+            tabs.select(index, notify: true)
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
             XCTAssertEqual(window.frame.size, expectedSize, "切到第 \(index) 個分頁後視窗大小不變")
+        }
+        for scope in [GitChangesPane.Scope.all, .singleFile] {
+            try selectScope(scope, in: window)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            XCTAssertEqual(window.frame.size, expectedSize, "切到 \(scope) 後視窗大小不變")
+        }
+    }
+
+    /// 日誌依日期分組：不同天的 commit 之間有日期標題列，標題列不能選取，上下鍵會跳過它。
+    func testCommitLogGroupsByDayAndSkipsHeaderRows() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.orderFront(nil)
+        controller.toggleGitHistory(nil)
+        waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
+
+        let table = try commitTable(in: window)
+        XCTAssertEqual(table.numberOfRows, 4, "假 repo 的兩個 commit 在不同天：標題、commit、標題、commit")
+        XCTAssertEqual(table.selectedRow, 1, "預設選取第一個 commit，不是標題列")
+        XCTAssertFalse(table.delegate?.tableView?(table, shouldSelectRow: 2) ?? true, "日期標題列不能選取")
+
+        window.makeFirstResponder(table)
+        let down = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)),
+            charactersIgnoringModifiers: String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)),
+            isARepeat: false, keyCode: 125))
+        table.keyDown(with: down)
+        XCTAssertEqual(table.selectedRow, 3, "往下跳過日期標題，選到第二個 commit")
+        waitUntil("摘要換成第二個 commit") { visibleTexts(in: window).contains("Feat: 第一個") }
+    }
+
+    /// 摘要的 parent 是連結：點了選取那個 commit；「變更」分頁標題帶檔案數量。
+    func testSummaryParentLinkSelectsParentAndTabShowsChangeCount() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        controller.toggleGitHistory(nil)
+        waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
+
+        let tabs = try XCTUnwrap(descendants(of: GitTabBar.self, in: window.contentView).first)
+        let tabLabels = (tabs.accessibilityChildren() ?? []).compactMap { ($0 as? NSView)?.accessibilityLabel() }
+        XCTAssertEqual(tabLabels, ["變更，1", "檔案樹"])
+
+        let parent = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView)
+            .first { $0.title == "aaaaaaa" && !$0.isHiddenOrHasHiddenAncestor })
+        parent.performClick(nil)
+        XCTAssertEqual(try commitTable(in: window).selectedRow, 3, "選取 parent 那一列")
+        waitUntil("摘要換成 parent") {
+            descendants(of: NSButton.self, in: window.contentView).contains { $0.title == String(repeating: "a", count: 12) }
         }
     }
 
     // MARK: - 輔助
+
+    private func commitTable(in window: NSWindow) throws -> NSTableView {
+        try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Commit 清單" })
+    }
+
+    /// 「變更」分頁的範圍記在 UserDefaults（測試與 Debug App 共用），需要特定範圍的測試要先切好。
+    private func selectScope(_ scope: GitChangesPane.Scope, in window: NSWindow) throws {
+        let control = try XCTUnwrap(descendants(of: NSSegmentedControl.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "顯示範圍" })
+        control.selectedSegment = scope == .singleFile ? 0 : 1
+        control.sendAction(control.action, to: control.target)
+    }
 
     private func menuItem(_ action: Selector) -> NSMenuItem {
         NSMenuItem(title: "", action: action, keyEquivalent: "")

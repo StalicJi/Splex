@@ -1,6 +1,7 @@
 import AppKit
 
-/// 唯讀的 Git 歷史檢視（類似 Fork）：上半部是分支的 commit 清單，下半部是選取 commit 的 Commit／Changes／File Tree 分頁。
+/// 唯讀的 Git 歷史檢視：左邊是依日期分組的 commit 日誌，右邊是審閱區——commit 摘要固定在上方，
+/// 下面是「變更」（逐檔或全部）與「檔案樹」分頁。日誌與審閱區之間的分隔線可以左右拖曳。
 ///
 /// 只讀不寫：不 checkout、不 commit。切換分支選單只改變檢視的歷史。每次 `show(directory:)` 都重新讀取，
 /// 不做自動輪詢，避免在背景跟 agent 搶 git 資源；要更新就按重新整理（⌘R）。按 Esc 交給 `onClose` 回到終端機。
@@ -11,8 +12,11 @@ final class GitHistoryViewController: NSViewController {
     static let pageSize = 500
     /// 點擊 parent 但它還沒載入時，最多再往下載入這麼多筆。
     static let parentSearchLimit = 2_000
-    private static let minimumListHeight: CGFloat = 80
-    private static let minimumDetailHeight: CGFloat = 160
+    static let defaultLogWidth: CGFloat = 380
+    private static let minimumLogWidth: CGFloat = 240
+    private static let minimumReviewWidth: CGFloat = 320
+    private static let headerHeight: CGFloat = 36
+    private static let tabStripHeight: CGFloat = 32
 
     private let makeRepository: (String) -> GitRepository
 
@@ -28,34 +32,26 @@ final class GitHistoryViewController: NSViewController {
     private lazy var refreshButton = NSButton(
         image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "重新整理")!,
         target: self, action: #selector(refresh))
+    private lazy var closeButton = NSButton(title: "", target: self, action: #selector(close))
     private let commitList = GitCommitListView()
     private let listMessage = NSTextField(labelWithString: "")
-    private let detailTabs = NSSegmentedControl(
-        labels: ["Commit", "Changes", "File Tree"], trackingMode: .selectOne, target: nil, action: nil)
+    private let summary = GitCommitSummaryView()
+    private let detailTabs = GitTabBar(titles: ["變更", "檔案樹"])
     private let detailContainer = NSView()
-    private let commitDetail = GitCommitDetailPane()
     private let changes = GitChangesPane()
     private let fileTree = GitFileTreePane()
-    /// 清單與詳情之間可拖曳的分隔線；清單高度由 `listHeight` 控制。
+    /// 日誌欄與審閱區之間可拖曳的分隔線；日誌欄寬度由 `logWidthConstraint` 控制。
     private let divider = GitDividerView()
-    /// 從清單頂端到畫面底部的範圍，清單高度以它的比例計算。
-    private let splitArea = NSLayoutGuide()
-    private var listHeight: NSLayoutConstraint?
+    private var logWidthConstraint: NSLayoutConstraint?
     private let content = NSView()
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var emptyStateButton = NSButton(title: "回到終端機", target: self, action: #selector(close))
 
-    private var detailPanes: [NSView] { [commitDetail.view, changes.view, fileTree.view] }
+    private var detailPanes: [NSView] { [changes.view, fileTree.view] }
 
     private let refsRequest = LatestRequest()
     private let logRequest = LatestRequest()
     private let detailRequest = LatestRequest()
-    /// 清單佔可用高度的比例；拖曳分隔線時更新，視窗縮放時照比例調整。
-    private var listFraction: CGFloat = 0.4 {
-        didSet { updateListHeightConstraint() }
-    }
-    /// 分割區塊的下半部（分頁列＋詳情）。
-    private let detailPane = NSView()
 
     init(makeRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) }) {
         self.makeRepository = makeRepository
@@ -75,77 +71,45 @@ final class GitHistoryViewController: NSViewController {
         listMessage.translatesAutoresizingMaskIntoConstraints = false
         commitList.scrollView.addSubview(listMessage)
 
-        detailTabs.target = self
-        detailTabs.action = #selector(detailTabChanged)
-        detailTabs.selectedSegment = 0
-        detailTabs.segmentStyle = .automatic
-        detailTabs.setAccessibilityLabel("Commit 詳情分頁")
-        // 三個分頁都貼滿容器，切換時只改 isHidden；不用 NSTabView，它的 autoresizing 會和巢狀分割的排版衝突。
-        for (index, pane) in detailPanes.enumerated() {
-            pane.translatesAutoresizingMaskIntoConstraints = false
-            pane.isHidden = index != 0
-            detailContainer.addSubview(pane)
-            NSLayoutConstraint.activate([
-                pane.topAnchor.constraint(equalTo: detailContainer.topAnchor),
-                pane.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
-                pane.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
-                pane.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
-            ])
-        }
-        // 大區塊都用明確的 constraint 排版：NSStackView 的對齊不會把 NSSplitView 拉滿，巢狀分割時會被壓成一小條。
-        let detail = detailPane
-        let tabSeparator = Self.separator()
-        for subview in [detailTabs, tabSeparator, detailContainer] as [NSView] {
-            subview.translatesAutoresizingMaskIntoConstraints = false
-            detail.addSubview(subview)
-        }
-        NSLayoutConstraint.activate([
-            detailTabs.topAnchor.constraint(equalTo: detail.topAnchor, constant: Spacing.small),
-            detailTabs.leadingAnchor.constraint(equalTo: detail.leadingAnchor, constant: Spacing.gutter),
-            tabSeparator.topAnchor.constraint(equalTo: detailTabs.bottomAnchor, constant: Spacing.small),
-            tabSeparator.leadingAnchor.constraint(equalTo: detail.leadingAnchor),
-            tabSeparator.trailingAnchor.constraint(equalTo: detail.trailingAnchor),
-            detailContainer.topAnchor.constraint(equalTo: tabSeparator.bottomAnchor),
-            detailContainer.leadingAnchor.constraint(equalTo: detail.leadingAnchor),
-            detailContainer.trailingAnchor.constraint(equalTo: detail.trailingAnchor),
-            detailContainer.bottomAnchor.constraint(equalTo: detail.bottomAnchor),
-        ])
+        divider.onDrag = { [weak self] deltaX in self?.moveDivider(by: deltaX) }
+        let review = makeReviewArea()
 
-        divider.onDrag = { [weak self] deltaY in self?.moveDivider(by: deltaY) }
-
+        // 大區塊都用明確的 constraint 排版：NSStackView 的對齊不會把內容拉滿，巢狀分割時會被壓成一小條。
         let headerSeparator = Self.separator()
-        for subview in [header, headerSeparator, commitList.scrollView, divider, detail] as [NSView] {
+        for subview in [header, headerSeparator, commitList.scrollView, divider, review] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(subview)
         }
+        // 寬度相關的優先權都低於視窗維持大小的 500，Git 畫面不會把主視窗撐大（曾經多撐出 16pt）。
+        // 視窗太窄時日誌欄先讓位（490），審閱區的最小寬度（495）優先保留。
+        let logWidth = commitList.scrollView.widthAnchor.constraint(equalToConstant: Self.defaultLogWidth)
+        logWidth.priority = .windowSizeStayPut - 10
+        logWidthConstraint = logWidth
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: content.topAnchor),
             header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: Self.headerHeight),
             headerSeparator.topAnchor.constraint(equalTo: header.bottomAnchor),
             headerSeparator.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             headerSeparator.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             commitList.scrollView.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor),
             commitList.scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            commitList.scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            commitList.scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumListHeight),
-            divider.topAnchor.constraint(equalTo: commitList.scrollView.bottomAnchor),
-            divider.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            divider.heightAnchor.constraint(equalToConstant: GitDividerView.thickness),
-            detail.topAnchor.constraint(equalTo: divider.bottomAnchor),
-            detail.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            detail.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            detail.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            detail.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumDetailHeight)
-                .withPriority(.defaultHigh + 10),
+            commitList.scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            commitList.scrollView.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumLogWidth)
+                .withPriority(.windowSizeStayPut - 5),
+            logWidth,
+            divider.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor),
+            divider.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: commitList.scrollView.trailingAnchor),
+            divider.widthAnchor.constraint(equalToConstant: GitDividerView.thickness),
+            review.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor),
+            review.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            review.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            review.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            review.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumReviewWidth)
+                .withPriority(.windowSizeStayPut - 5),
         ])
-        content.addLayoutGuide(splitArea)
-        NSLayoutConstraint.activate([
-            splitArea.topAnchor.constraint(equalTo: commitList.scrollView.topAnchor),
-            splitArea.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        ])
-        updateListHeightConstraint()
 
         emptyStateLabel.alignment = .center
         emptyStateLabel.textColor = .secondaryLabelColor
@@ -175,30 +139,64 @@ final class GitHistoryViewController: NSViewController {
 
         commitList.onSelect = { [weak self] commit in self?.loadDetail(of: commit) }
         commitList.onNeedsMore = { [weak self] in self?.loadMoreCommits() }
-        commitDetail.onSelectParent = { [weak self] sha in self?.jump(toCommit: sha) }
-        commitDetail.onSelectChange = { [weak self] change in
-            guard let self else { return }
-            self.selectDetailTab(1)
-            self.changes.select(change)
+        summary.onSelectParent = { [weak self] sha in self?.jump(toCommit: sha) }
+    }
+
+    /// 審閱區：commit 摘要、分頁列（左邊「變更／檔案樹」，右邊是變更分頁的範圍與 diff 模式切換）、分頁內容。
+    private func makeReviewArea() -> NSView {
+        detailTabs.onSelect = { [weak self] index in self?.selectDetailTab(index) }
+        detailTabs.setAccessibilityLabel("Commit 詳情分頁")
+        // 兩個分頁都貼滿容器，切換時只改 isHidden；不用 NSTabView，它的 autoresizing 會和外層的排版衝突。
+        for (index, pane) in detailPanes.enumerated() {
+            pane.translatesAutoresizingMaskIntoConstraints = false
+            pane.isHidden = index != 0
+            detailContainer.addSubview(pane)
+            NSLayoutConstraint.activate([
+                pane.topAnchor.constraint(equalTo: detailContainer.topAnchor),
+                pane.leadingAnchor.constraint(equalTo: detailContainer.leadingAnchor),
+                pane.trailingAnchor.constraint(equalTo: detailContainer.trailingAnchor),
+                pane.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
+            ])
         }
+
+        let review = NSView()
+        let summarySeparator = Self.separator()
+        let tabSeparator = Self.separator()
+        let accessory = changes.accessoryView
+        for subview in [summary.view, summarySeparator, detailTabs, accessory, tabSeparator, detailContainer] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            review.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            summary.view.topAnchor.constraint(equalTo: review.topAnchor),
+            summary.view.leadingAnchor.constraint(equalTo: review.leadingAnchor),
+            summary.view.trailingAnchor.constraint(equalTo: review.trailingAnchor),
+            summarySeparator.topAnchor.constraint(equalTo: summary.view.bottomAnchor),
+            summarySeparator.leadingAnchor.constraint(equalTo: review.leadingAnchor),
+            summarySeparator.trailingAnchor.constraint(equalTo: review.trailingAnchor),
+            detailTabs.leadingAnchor.constraint(equalTo: review.leadingAnchor, constant: Spacing.small),
+            detailTabs.centerYAnchor.constraint(equalTo: summarySeparator.bottomAnchor, constant: Self.tabStripHeight / 2),
+            accessory.trailingAnchor.constraint(equalTo: review.trailingAnchor, constant: -Spacing.gutter),
+            accessory.centerYAnchor.constraint(equalTo: detailTabs.centerYAnchor),
+            accessory.leadingAnchor.constraint(greaterThanOrEqualTo: detailTabs.trailingAnchor, constant: Spacing.small),
+            tabSeparator.topAnchor.constraint(equalTo: summarySeparator.bottomAnchor, constant: Self.tabStripHeight),
+            tabSeparator.leadingAnchor.constraint(equalTo: review.leadingAnchor),
+            tabSeparator.trailingAnchor.constraint(equalTo: review.trailingAnchor),
+            detailContainer.topAnchor.constraint(equalTo: tabSeparator.bottomAnchor),
+            detailContainer.leadingAnchor.constraint(equalTo: review.leadingAnchor),
+            detailContainer.trailingAnchor.constraint(equalTo: review.trailingAnchor),
+            detailContainer.bottomAnchor.constraint(equalTo: review.bottomAnchor),
+        ])
+        return review
     }
 
-    /// 清單高度 = 可用高度 × 比例。用 750 的優先權，視窗太矮時讓位給兩邊的最小高度。
-    private func updateListHeightConstraint() {
-        listHeight?.isActive = false
-        let constraint = commitList.scrollView.heightAnchor.constraint(
-            equalTo: splitArea.heightAnchor, multiplier: listFraction)
-        constraint.priority = .defaultHigh
-        constraint.isActive = true
-        listHeight = constraint
-    }
-
-    private func moveDivider(by deltaY: CGFloat) {
-        let total = splitArea.frame.height
-        guard total > Self.minimumListHeight + Self.minimumDetailHeight else { return }
-        let target = min(max(commitList.scrollView.frame.height + deltaY, Self.minimumListHeight),
-                         total - Self.minimumDetailHeight)
-        listFraction = target / total
+    /// 拖曳分隔線調整日誌欄寬度，限制在兩邊的最小寬度之間。
+    private func moveDivider(by deltaX: CGFloat) {
+        guard let logWidthConstraint else { return }
+        let total = content.bounds.width - GitDividerView.thickness
+        guard total > Self.minimumLogWidth + Self.minimumReviewWidth else { return }
+        logWidthConstraint.constant = min(max(commitList.scrollView.frame.width + deltaX, Self.minimumLogWidth),
+                                          total - Self.minimumReviewWidth)
     }
 
     /// 進入 Git 模式或切換到另一個 Workspace 時呼叫：重新讀取 repo、回到 HEAD 的歷史。
@@ -334,19 +332,21 @@ final class GitHistoryViewController: NSViewController {
             showDetailMessage("")
             return
         }
-        commitDetail.showMessage("讀取中…")
+        summary.showMessage("讀取中…")
         changes.showMessage("讀取中…")
+        detailTabs.setCount(nil, at: 0)
         fileTree.show(sha: commit.sha, repository: repository)
-        if detailTabs.selectedSegment == 2 { fileTree.loadIfNeeded() }
+        if detailTabs.selectedIndex == 1 { fileTree.loadIfNeeded() }
         detailRequest.start({ try await repository.commitDetail(sha: commit.sha) }) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let detail):
-                self.commitDetail.show(detail, repository: repository)
+                self.summary.show(detail)
                 self.changes.show(detail, repository: repository)
+                self.detailTabs.setCount(detail.changes.count, at: 0)
             case .failure(let error):
                 let message = GitStyle.message(for: error)
-                self.commitDetail.showMessage(message)
+                self.summary.showMessage(message)
                 self.changes.showMessage(message)
             }
         }
@@ -366,11 +366,23 @@ final class GitHistoryViewController: NSViewController {
         refreshButton.keyEquivalent = "r"
         refreshButton.keyEquivalentModifierMask = .command
         refreshButton.toolTip = "重新整理（⌘R）"
+        refreshButton.contentTintColor = .secondaryLabelColor
+        let closeTitle = NSMutableAttributedString(string: "回到終端機  ", attributes: [
+            .font: Typography.text, .foregroundColor: NSColor.secondaryLabelColor,
+        ])
+        closeTitle.append(NSAttributedString(string: "esc", attributes: [
+            .font: Typography.data, .foregroundColor: NSColor.tertiaryLabelColor,
+        ]))
+        closeButton.attributedTitle = closeTitle
+        closeButton.isBordered = false
+        closeButton.toolTip = "回到終端機（Esc）"
+        closeButton.setAccessibilityLabel("回到終端機")
         let title = Typography.sectionHeader("GIT 歷史")
-        let header = NSStackView(views: [title, branchPopup, pathLabel, NSView(), refreshButton])
-        header.spacing = Spacing.small
-        header.edgeInsets = NSEdgeInsets(top: Spacing.tight, left: Spacing.gutter, bottom: Spacing.tight, right: Spacing.gutter)
-        header.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let header = NSStackView(views: [title, branchPopup, GitInlineSeparator(), pathLabel, NSView(), refreshButton, closeButton])
+        header.spacing = Spacing.gutter
+        header.setCustomSpacing(Spacing.small, after: title)
+        header.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        header.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.section, bottom: 0, right: Spacing.gutter)
         // NSStackView 預設的 hugging 比視窗維持大小的優先權高；左右貼齊畫面時會把整個視窗縮成標頭內容的寬度。
         header.setHuggingPriority(.defaultLow, for: .horizontal)
         return header
@@ -422,24 +434,23 @@ final class GitHistoryViewController: NSViewController {
 
     // MARK: - 分頁
 
-    @objc private func detailTabChanged() {
-        selectDetailTab(detailTabs.selectedSegment)
-    }
-
+    /// 0：變更，1：檔案樹。範圍與 diff 模式切換只屬於變更分頁。
     private func selectDetailTab(_ index: Int) {
-        detailTabs.selectedSegment = index
+        detailTabs.select(index, notify: false)
         for (paneIndex, pane) in detailPanes.enumerated() {
             pane.isHidden = paneIndex != index
         }
-        if index == 1 { changes.sizeColumnToFit() }
-        if index == 2 { fileTree.loadIfNeeded() }
+        changes.accessoryView.isHidden = index != 0
+        if index == 0 { changes.sizeColumnToFit() }
+        if index == 1 { fileTree.loadIfNeeded() }
     }
 
     // MARK: - 狀態
 
     private func showDetailMessage(_ message: String) {
-        commitDetail.showMessage(message)
+        summary.showMessage(message)
         changes.showMessage(message)
+        detailTabs.setCount(nil, at: 0)
         fileTree.show(sha: nil, repository: nil)
     }
 
