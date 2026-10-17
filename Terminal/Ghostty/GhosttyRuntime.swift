@@ -25,6 +25,26 @@ enum GhosttyError: LocalizedError {
     }
 }
 
+/// Ghostty 設定檔從哪裡讀取。
+enum GhosttyConfigSource {
+    /// 使用者的 Ghostty 設定檔（~/.config/ghostty/config 等），字型、配色等設定與 Ghostty 共用。
+    case userFiles
+    /// 指定的設定檔，測試用來取代使用者的設定。
+    ///
+    /// 不能用 `setenv` 改 `XDG_CONFIG_HOME`：libghostty 初始化時記住了環境變數陣列，之後改動會讓它讀到已釋放的記憶體。
+    case files([String])
+
+    func load(into config: ghostty_config_t) {
+        switch self {
+        case .userFiles:
+            ghostty_config_load_default_files(config)
+        case .files(let paths):
+            paths.forEach { ghostty_config_load_file(config, $0) }
+        }
+        ghostty_config_load_recursive_files(config)
+    }
+}
+
 /// 持有整個行程共用的 `ghostty_app_t` 與設定，並把 libghostty 的 C 回呼轉送到對應的 Session。
 ///
 /// libghostty 的生命週期：`ghostty_init`（每個行程一次）→ `ghostty_config_*` → `ghostty_app_new`
@@ -44,23 +64,23 @@ final class GhosttyRuntime {
     private(set) var unfocusedPaneOverlay: NSColor?
     /// 設定檔的 `background` 與 `palette`，外框跟著終端機主題。
     private(set) var terminalTheme = TerminalTheme()
+    /// 終端機主題改變時呼叫（切換淺色／深色、重新載入設定），讓外框跟著更新。
+    var onTerminalThemeChange: ((TerminalTheme) -> Void)?
+    /// 目前傳給 Ghostty 的淺色／深色，決定 `theme = light:X,dark:Y` 用哪一個。
+    private var colorScheme: ghostty_color_scheme_e
+    /// 還活著的 Session，外觀改變時要逐一通知它們的 surface。
+    private let sessions = NSHashTable<GhosttyTerminalSession>.weakObjects()
     private var notificationObservers: [NSObjectProtocol] = []
+    private var appearanceObservation: NSKeyValueObservation?
+    private let configSource: GhosttyConfigSource
 
-    init() throws {
+    init(configSource: GhosttyConfigSource = .userFiles) throws {
         try Self.initializeGlobalStateIfNeeded()
 
-        guard let config = ghostty_config_new() else { throw GhosttyError.configCreationFailed }
-        Self.loadCJKFontDefaults(into: config)
-        // 讀取使用者的 Ghostty 設定檔（~/.config/ghostty/config 等），字型、配色等設定與 Ghostty 共用。
-        ghostty_config_load_default_files(config)
-        ghostty_config_load_recursive_files(config)
-        Self.loadAppearanceOverride(into: config)
-        ghostty_config_finalize(config)
-        Self.logDiagnostics(of: config)
-        unfocusedPaneOverlay = Self.unfocusedPaneOverlay(from: config)
-        terminalTheme = TerminalTheme(
-            background: Self.color(forKey: "background", in: config).map { $0.withAlphaComponent(1) },
-            palette: Self.ansiPalette(in: config))
+        self.configSource = configSource
+        colorScheme = Self.currentColorScheme()
+        let config = try Self.makeConfig(colorScheme: colorScheme, source: configSource)
+        applyTheme(from: config)
 
         var runtimeConfig = Self.makeRuntimeConfig(userdata: nil)
         guard let app = ghostty_app_new(&runtimeConfig, config) else {
@@ -72,7 +92,16 @@ final class GhosttyRuntime {
         self.app = app
         Self.current = self
         ghostty_app_set_focus(app, NSApp.isActive)
+        ghostty_app_set_color_scheme(app, colorScheme)
         observeApplicationActivation()
+        observeAppearance()
+    }
+
+    /// 新的 Session 要跟上目前的淺色／深色與遮罩顏色，之後外觀改變時也會收到通知。
+    func register(_ session: GhosttyTerminalSession) {
+        sessions.add(session)
+        session.unfocusedPaneOverlay = unfocusedPaneOverlay
+        session.setColorScheme(colorScheme)
     }
 
     var needsQuitConfirmation: Bool {
@@ -89,6 +118,8 @@ final class GhosttyRuntime {
     func shutdown() {
         notificationObservers.forEach(NotificationCenter.default.removeObserver)
         notificationObservers.removeAll()
+        appearanceObservation = nil
+        sessions.removeAllObjects()
         if let app {
             ghostty_app_free(app)
             self.app = nil
@@ -102,6 +133,81 @@ final class GhosttyRuntime {
         }
     }
 
+    // MARK: - 淺色／深色與設定重新載入
+
+    /// Splex 的外觀（跟隨系統或使用者在工具列選的淺色／深色）改變時，通知 Ghostty 切換配色。
+    ///
+    /// Ghostty 收到後會對 app 與每個 surface 發出 soft `reload_config`，由 `reloadConfig(target:soft:)`
+    /// 套用條件式設定（`theme = light:X,dark:Y`），再以 `config_change` 回報新的顏色。
+    private func updateColorScheme() {
+        let scheme = Self.currentColorScheme()
+        guard scheme != colorScheme, let app else { return }
+        colorScheme = scheme
+        // 沒有自訂背景時，終端機背景是依外觀產生的覆寫設定，要重新產生一份。
+        if !Self.userConfigSetsBackground(source: configSource) {
+            reloadConfigFromFiles()
+        }
+        ghostty_app_set_color_scheme(app, scheme)
+        for session in sessions.allObjects {
+            session.setColorScheme(scheme)
+        }
+    }
+
+    /// 處理 Ghostty 的 `reload_config`：soft 表示只要重新套用條件式設定，否則從設定檔重新讀取。
+    fileprivate func reloadConfig(target: ghostty_target_s, soft: Bool) {
+        guard soft else {
+            reloadConfigFromFiles()
+            return
+        }
+        guard let app, let config else { return }
+        if target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface {
+            ghostty_surface_update_config(surface, config)
+        } else {
+            ghostty_app_update_config(app, config)
+        }
+    }
+
+    private func reloadConfigFromFiles() {
+        guard let app else { return }
+        do {
+            let newConfig = try Self.makeConfig(colorScheme: colorScheme, source: configSource)
+            ghostty_app_update_config(app, newConfig)
+            if let config { ghostty_config_free(config) }
+            config = newConfig
+        } catch {
+            Self.logger.error("無法重新載入 Ghostty 設定：\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// 從設定讀出外框要用的顏色。`config_change` 帶來的設定已套用條件式設定，顏色就是終端機目前的顏色。
+    fileprivate func applyTheme(from config: ghostty_config_t) {
+        let newTheme = TerminalTheme(
+            background: Self.color(forKey: "background", in: config).map { $0.withAlphaComponent(1) },
+            palette: Self.ansiPalette(in: config))
+        let newOverlay = Self.unfocusedPaneOverlay(from: config)
+        if newOverlay != unfocusedPaneOverlay {
+            unfocusedPaneOverlay = newOverlay
+            sessions.allObjects.forEach { $0.unfocusedPaneOverlay = newOverlay }
+        }
+        guard newTheme != terminalTheme else { return }
+        terminalTheme = newTheme
+        onTerminalThemeChange?(newTheme)
+    }
+
+    private static func currentColorScheme() -> ghostty_color_scheme_e {
+        NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT
+    }
+
+    private func observeAppearance() {
+        appearanceObservation = NSApp.observe(\.effectiveAppearance) { _, _ in
+            // KVO 可能在外觀切換的過程中呼叫，延到下一輪 run loop 再讀取，拿到的才是切換後的外觀。
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { GhosttyRuntime.current?.updateColorScheme() }
+            }
+        }
+    }
+
     // MARK: - 初始化輔助
 
     private static func initializeGlobalStateIfNeeded() throws {
@@ -111,6 +217,39 @@ final class GhosttyRuntime {
             throw GhosttyError.globalInitializationFailed(code: result)
         }
         isGlobalStateInitialized = true
+    }
+
+    /// 讀取 Ghostty 設定檔；使用者沒有自訂背景時，再疊上 Splex 依外觀產生的背景與文字顏色，終端機才會和外框一致。
+    private static func makeConfig(
+        colorScheme: ghostty_color_scheme_e, source: GhosttyConfigSource
+    ) throws -> ghostty_config_t {
+        let userSetsBackground = userConfigSetsBackground(source: source)
+        guard let config = ghostty_config_new() else { throw GhosttyError.configCreationFailed }
+        loadCJKFontDefaults(into: config)
+        source.load(into: config)
+        if !userSetsBackground {
+            loadAppearanceOverride(into: config, colorScheme: colorScheme)
+        }
+        ghostty_config_finalize(config)
+        logDiagnostics(of: config)
+        return config
+    }
+
+    /// 使用者的設定檔是否指定了背景色（直接寫 `background` 或透過 `theme`）。
+    ///
+    /// 有的話尊重使用者的主題，`theme = light:X,dark:Y` 由 Ghostty 依外觀切換；
+    /// 判斷方式是和 Ghostty 的預設背景比較，設定檔沒有提供「是否設定過」的查詢。
+    private static func userConfigSetsBackground(source: GhosttyConfigSource) -> Bool {
+        func background(loadingUserFiles: Bool) -> NSColor? {
+            guard let config = ghostty_config_new() else { return nil }
+            defer { ghostty_config_free(config) }
+            if loadingUserFiles {
+                source.load(into: config)
+            }
+            ghostty_config_finalize(config)
+            return color(forKey: "background", in: config)
+        }
+        return background(loadingUserFiles: true) != background(loadingUserFiles: false)
     }
 
     /// 在使用者設定檔之前載入 CJK 字型對應（原因見 `GhosttyCJKFontDefaults`），使用者自己的對應寫在後面，優先。
@@ -128,14 +267,14 @@ final class GhosttyRuntime {
     /// 讓終端機背景與 App 外觀一致：在使用者設定檔之後載入覆寫設定，後載入的值優先。
     ///
     /// 背景用視窗背景色（Tab 列與狀態列底下的顏色）；淺色外觀時 Ghostty 預設的白字會看不見，所以一併改用深色字。
-    /// 顏色在啟動時依當下的淺色／深色外觀決定，執行中切換系統外觀要重新啟動 Splex 才會套用到終端機。
-    private static func loadAppearanceOverride(into config: ghostty_config_t) {
-        let appearance = NSApp.effectiveAppearance
+    private static func loadAppearanceOverride(into config: ghostty_config_t, colorScheme: ghostty_color_scheme_e) {
+        let isDark = colorScheme == GHOSTTY_COLOR_SCHEME_DARK
+        guard let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) else { return }
         var lines: [String] = []
         appearance.performAsCurrentDrawingAppearance {
             let background = NSColor.windowBackgroundColor
             lines.append("background = \(hexString(of: background))")
-            if appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua {
+            if !isDark {
                 lines.append("foreground = \(hexString(of: .labelColor, over: background))")
             }
         }
@@ -279,6 +418,15 @@ final class GhosttyRuntime {
             switch action.tag {
             case GHOSTTY_ACTION_QUIT:
                 NSApp.terminate(nil)
+                return true
+            case GHOSTTY_ACTION_RELOAD_CONFIG:
+                GhosttyRuntime.current?.reloadConfig(target: target, soft: action.action.reload_config.soft)
+                return true
+            case GHOSTTY_ACTION_CONFIG_CHANGE:
+                // 外框只跟 app 層級的設定；各 surface 的設定會套用同樣的淺色／深色，顏色相同。
+                if target.tag == GHOSTTY_TARGET_APP, let config = action.action.config_change.config {
+                    GhosttyRuntime.current?.applyTheme(from: config)
+                }
                 return true
             default:
                 break

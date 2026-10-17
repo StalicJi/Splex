@@ -12,17 +12,15 @@ final class GhosttyTerminalSession: TerminalSession {
     weak var delegate: TerminalSessionDelegate?
     private(set) var title = "Splex"
     private(set) var workingDirectory: String?
-    let unfocusedPaneOverlay: NSColor?
+    /// 由 `GhosttyRuntime` 設定，主題改變時會更新。
+    var unfocusedPaneOverlay: NSColor?
 
     private let surfaceView: GhosttySurfaceView
 
     /// 正常情況下由 `close()` 釋放；deinit 只作為漏關時的保險，因此需要 nonisolated 存取。
     private nonisolated(unsafe) var surface: ghostty_surface_t?
 
-    init(
-        app: ghostty_app_t, configuration: TerminalSessionConfiguration, unfocusedPaneOverlay: NSColor? = nil
-    ) throws {
-        self.unfocusedPaneOverlay = unfocusedPaneOverlay
+    init(app: ghostty_app_t, configuration: TerminalSessionConfiguration) throws {
         surfaceView = GhosttySurfaceView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         let userdata = Unmanaged.passUnretained(self).toOpaque()
         let surface = try Self.makeSurface(
@@ -74,6 +72,12 @@ final class GhosttyTerminalSession: TerminalSession {
     var codingAgent: CodingAgent? {
         guard let pid = foregroundProcessID, let arguments = ProcessArguments.read(pid: pid) else { return nil }
         return CodingAgent.detect(arguments: arguments)
+    }
+
+    /// 讓 `theme = light:X,dark:Y` 這類條件式設定跟著 Splex 的淺色／深色切換。
+    func setColorScheme(_ scheme: ghostty_color_scheme_e) {
+        guard let surface else { return }
+        ghostty_surface_set_color_scheme(surface, scheme)
     }
 
     func close() {

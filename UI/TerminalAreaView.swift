@@ -32,11 +32,17 @@ final class TerminalAreaView: NSView {
     )?
 
     /// 窗格周圍與已結束窗格的背景色，通常是終端機主題的背景色；nil 表示沿用系統顏色。
+    ///
+    /// 整個終端機區域的外觀跟著這個背景的亮度，而不是系統外觀：深色主題配淺色系統時，
+    /// 標題列文字才會用深色模式的顏色，不會變成深字配深底。
     var paneBackground: NSColor? {
         didSet {
+            appearance = paneBackground?.matchingAppearance
             applyBackground()
             placeholders.values.forEach { $0.paneBackground = paneBackground }
             headerViews.values.forEach { $0.paneBackground = paneBackground }
+            // 非作用中窗格的遮罩顏色在排版時套用，主題改變後要重新排一次。
+            needsLayout = true
         }
     }
 

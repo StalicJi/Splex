@@ -5,6 +5,11 @@ import AppKit
 final class GhosttyTerminalEngine: TerminalEngine {
     private var runtime: GhosttyRuntime?
     private var isShutDown = false
+    private let configSource: GhosttyConfigSource
+
+    init(configSource: GhosttyConfigSource = .userFiles) {
+        self.configSource = configSource
+    }
 
     func makeSession(configuration: TerminalSessionConfiguration) throws -> TerminalSession {
         try makeGhosttySession(configuration: configuration)
@@ -14,8 +19,13 @@ final class GhosttyTerminalEngine: TerminalEngine {
     func makeGhosttySession(configuration: TerminalSessionConfiguration) throws -> GhosttyTerminalSession {
         let runtime = try activeRuntime()
         guard let app = runtime.app else { throw GhosttyError.runtimeShutDown }
-        return try GhosttyTerminalSession(
-            app: app, configuration: configuration, unfocusedPaneOverlay: runtime.unfocusedPaneOverlay)
+        let session = try GhosttyTerminalSession(app: app, configuration: configuration)
+        runtime.register(session)
+        return session
+    }
+
+    var onTerminalThemeChange: ((TerminalTheme) -> Void)? {
+        didSet { runtime?.onTerminalThemeChange = onTerminalThemeChange }
     }
 
     /// 需要讀取設定檔，所以還沒有 Session 時（例如重開 App 後窗格都是已結束）也會先初始化 libghostty。
@@ -25,7 +35,9 @@ final class GhosttyTerminalEngine: TerminalEngine {
 
     private func activeRuntime() throws -> GhosttyRuntime {
         guard !isShutDown else { throw GhosttyError.runtimeShutDown }
-        let runtime = try self.runtime ?? GhosttyRuntime()
+        if let runtime { return runtime }
+        let runtime = try GhosttyRuntime(configSource: configSource)
+        runtime.onTerminalThemeChange = onTerminalThemeChange
         self.runtime = runtime
         return runtime
     }

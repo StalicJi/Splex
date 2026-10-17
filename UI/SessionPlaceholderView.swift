@@ -14,7 +14,7 @@ final class SessionPlaceholderView: NSView {
     /// 文字與按鈕的深淺依背景亮度決定，主題與系統外觀不同時（例如深色主題配淺色系統）才看得清楚。
     var paneBackground: NSColor? {
         didSet {
-            appearance = paneBackground.flatMap { NSAppearance(named: $0.isDark ? .darkAqua : .aqua) }
+            appearance = paneBackground?.matchingAppearance
             applyBackground()
         }
     }
@@ -83,14 +83,5 @@ final class SessionPlaceholderView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = (paneBackground ?? .textBackgroundColor).cgColor
         }
-    }
-}
-
-private extension NSColor {
-    /// 以相對亮度判斷是否為深色背景。
-    var isDark: Bool {
-        guard let rgb = usingColorSpace(.sRGB) else { return false }
-        let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
-        return luminance < 0.5
     }
 }

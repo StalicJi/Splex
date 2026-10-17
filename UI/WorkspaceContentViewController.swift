@@ -60,6 +60,12 @@ final class WorkspaceContentViewController: NSViewController {
         fatalError("WorkspaceContentViewController 不支援從 Interface Builder 建立")
     }
 
+    /// 終端機主題的背景色，窗格卡片與已結束的窗格跟著它；nil 表示沿用系統顏色。
+    var terminalBackground: NSColor? {
+        get { terminalArea.paneBackground }
+        set { terminalArea.paneBackground = newValue }
+    }
+
     /// Focus Mode：隱藏狀態列；只有一個 Tab 時也隱藏 Tab 列。
     var isChromeHidden = false {
         didSet {

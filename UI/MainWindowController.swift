@@ -39,6 +39,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     ) {
         self.manager = manager
         supervisorMonitor = SupervisorMonitor(manager: manager, store: supervisorStore)
+        AppearanceMode.current.apply()
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(
@@ -188,6 +189,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func openFromWorktree(_ sender: Any?) {
         sidebar.presentWorktreesMenu()
+    }
+
+    // MARK: - 外觀
+
+    /// 選單項目的 tag 是 `AppearanceMode.allCases` 的索引。
+    @objc func selectAppearance(_ sender: NSMenuItem) {
+        guard AppearanceMode.allCases.indices.contains(sender.tag) else { return }
+        AppearanceMode.select(AppearanceMode.allCases[sender.tag])
+    }
+
+    /// 終端機主題改變時（例如切換淺色／深色後換了主題），窗格背景與狀態色跟著更新。
+    func applyTerminalTheme(_ theme: TerminalTheme) {
+        StatusBadge.palette = theme.palette
+        content.terminalBackground = theme.background
     }
 
     // MARK: - Git 歷史
@@ -476,6 +491,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleInspectorPanel(_:)):
             menuItem.state = isInspectorVisible ? .on : .off
             return !isFocusModeOn
+        case #selector(selectAppearance(_:)):
+            menuItem.state = AppearanceMode.allCases.indices.contains(menuItem.tag)
+                && AppearanceMode.allCases[menuItem.tag] == AppearanceMode.current ? .on : .off
+            return true
         case #selector(toggleGitHistory(_:)):
             menuItem.state = content.isShowingGitHistory ? .on : .off
             return workspace != nil

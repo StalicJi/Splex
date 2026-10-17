@@ -7,6 +7,7 @@ final class FakeTerminalEngine: TerminalEngine {
     private(set) var createdSessions: [FakeTerminalSession] = []
     private(set) var isShutDown = false
     var failNextSession = false
+    var onTerminalThemeChange: ((TerminalTheme) -> Void)?
 
     func makeSession(configuration: TerminalSessionConfiguration) throws -> TerminalSession {
         if failNextSession {

@@ -59,3 +59,17 @@ enum Rule {
         return rule
     }
 }
+
+extension NSColor {
+    /// 以相對亮度判斷是否為深色背景。
+    var isDark: Bool {
+        guard let rgb = usingColorSpace(.sRGB) else { return false }
+        let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+        return luminance < 0.5
+    }
+
+    /// 與這個背景搭配的外觀：深色背景上用淺色文字，反之亦然。終端機主題與系統外觀不同時（例如深色主題配淺色系統）文字才看得清楚。
+    var matchingAppearance: NSAppearance? {
+        NSAppearance(named: isDark ? .darkAqua : .aqua)
+    }
+}

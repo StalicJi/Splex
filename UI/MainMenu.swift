@@ -140,6 +140,12 @@ enum MainMenu {
                           [.command, .control]))
         menu.addItem(item("Git 歷史", #selector(MainWindowController.toggleGitHistory(_:)), "g", [.command, .shift]))
         menu.addItem(.separator())
+        for (index, mode) in AppearanceMode.allCases.enumerated() {
+            let appearanceItem = item("外觀：\(mode.title)", #selector(MainWindowController.selectAppearance(_:)), "")
+            appearanceItem.tag = index
+            menu.addItem(appearanceItem)
+        }
+        menu.addItem(.separator())
         menu.addItem(item("Focus Mode（只顯示終端機）", #selector(MainWindowController.toggleFocusMode(_:)), "f",
                           [.command, .option]))
         return menu

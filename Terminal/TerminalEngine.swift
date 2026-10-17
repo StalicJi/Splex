@@ -15,6 +15,9 @@ protocol TerminalEngine: AnyObject {
     /// 終端機主題的顏色，讓外框與終端機配色一致。
     var terminalTheme: TerminalTheme { get }
 
+    /// 終端機主題改變時呼叫，例如切換淺色／深色後 `theme = light:X,dark:Y` 換了主題。
+    var onTerminalThemeChange: ((TerminalTheme) -> Void)? { get set }
+
     /// 釋放引擎的全域資源。呼叫前必須先關閉所有 Session。
     func shutdown()
 }
@@ -24,7 +27,7 @@ extension TerminalEngine {
 }
 
 /// 終端機主題中外框會用到的顏色；欄位為 nil 表示沿用系統顏色。
-struct TerminalTheme {
+struct TerminalTheme: Equatable {
     /// 背景色：窗格周圍與已結束的窗格跟著它。
     var background: NSColor?
     /// ANSI 色盤：狀態欄位（WAIT／RUN／FAIL／EXIT）的顏色取自這裡，外框才會和終端機同一套配色。

@@ -255,6 +255,24 @@ final class MainWindowLayoutTests: XCTestCase {
 
     // MARK: - Quick Access
 
+    /// 切換淺色／深色後終端機換了主題，窗格背景與外觀要跟著換，標題列文字才不會深字配深底。
+    func testTerminalThemeChangeUpdatesPaneBackground() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        let terminalArea = try XCTUnwrap(descendants(of: TerminalAreaView.self, in: window.contentView).first)
+
+        let dark = NSColor(srgbRed: 0.1, green: 0.1, blue: 0.1, alpha: 1)
+        controller.applyTerminalTheme(TerminalTheme(background: dark))
+        XCTAssertEqual(terminalArea.paneBackground, dark)
+        XCTAssertEqual(terminalArea.appearance?.name, .darkAqua, "深色背景用深色外觀的文字顏色")
+
+        let light = NSColor(srgbRed: 0.98, green: 0.96, blue: 0.9, alpha: 1)
+        controller.applyTerminalTheme(TerminalTheme(background: light))
+        XCTAssertEqual(terminalArea.paneBackground, light)
+        XCTAssertEqual(terminalArea.appearance?.name, .aqua, "淺色背景用淺色外觀的文字顏色")
+    }
+
     func testProjectsMenuOpensLinkedWorkspace() throws {
         let manager = makeManager()
         let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: true)

@@ -26,7 +26,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             createDefaultWorkspace(in: manager)
         }
 
-        let controller = MainWindowController(manager: manager, terminalTheme: terminalEngine.terminalTheme)
+        // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
+        let controller = MainWindowController(manager: manager)
+        controller.applyTerminalTheme(terminalEngine.terminalTheme)
+        terminalEngine.onTerminalThemeChange = { [weak controller] theme in
+            controller?.applyTerminalTheme(theme)
+        }
         controller.showWindow(nil)
         windowController = controller
         NSApp.activate(ignoringOtherApps: true)

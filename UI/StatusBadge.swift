@@ -16,8 +16,14 @@ final class StatusBadge: NSView {
         case glyph
     }
 
-    /// 終端機主題的 ANSI 色盤；nil 時使用系統顏色。主視窗建立時設定一次。
-    static var palette: ANSIPalette?
+    /// 終端機主題的 ANSI 色盤；nil 時使用系統顏色。主題改變（例如切換淺色／深色）時，畫面上的狀態欄位會跟著重新上色。
+    static var palette: ANSIPalette? {
+        didSet {
+            guard palette != oldValue else { return }
+            NotificationCenter.default.post(name: paletteDidChange, object: nil)
+        }
+    }
+    private static let paletteDidChange = Notification.Name("SplexStatusBadgePaletteDidChange")
 
     static let fullWidth: CGFloat = 52
     private static let height: CGFloat = 16
@@ -80,6 +86,12 @@ final class StatusBadge: NSView {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         applyStatus()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(paletteDidChange), name: Self.paletteDidChange, object: nil)
+    }
+
+    @objc private func paletteDidChange() {
+        applyColors()
     }
 
     @available(*, unavailable)
