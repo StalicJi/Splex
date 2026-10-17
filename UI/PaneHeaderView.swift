@@ -77,7 +77,8 @@ final class PaneHeaderView: NSView {
     init(pane: PaneID) {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(pane.description)
-        wantsLayer = true
+        // 標題列是卡片的上半部，負責上方兩個圓角；下方接終端機，維持直角。
+        roundCorners(top: true, bottom: false)
         applyBackground()
 
         titleLabel.font = Typography.text
@@ -133,6 +134,12 @@ final class PaneHeaderView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("PaneHeaderView 不支援從 Interface Builder 建立")
+    }
+
+    /// 改給另一個窗格使用。內容會在下一次 `update` 時整個重新套用。
+    func assign(to pane: PaneID) {
+        identifier = NSUserInterfaceItemIdentifier(pane.description)
+        header = nil
     }
 
     func update(_ newHeader: PaneHeader, isActive: Bool) {

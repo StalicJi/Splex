@@ -211,6 +211,25 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(closeFrontend.alphaValue, 0, "其他 Tab 滑鼠移入才顯示")
     }
 
+    /// 切到別的 Workspace 再切回來，標題列是重用的，不會越切越多。
+    func testSwitchingWorkspacesReusesPaneHeaders() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        func headers() -> [PaneHeaderView] { descendants(of: PaneHeaderView.self, in: window.contentView) }
+
+        manager.selectWorkspace(atIndex: 0)
+        let original = try XCTUnwrap(headers().first { !$0.isHidden })
+        manager.selectWorkspace(atIndex: 1)
+        manager.selectWorkspace(atIndex: 0)
+
+        XCTAssertEqual(headers().count, 1, "切換 Workspace 不另外建立標題列")
+        XCTAssertTrue(headers().first === original)
+        let pane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
+        XCTAssertEqual(original.identifier?.rawValue, pane.description, "標題列對應到目前的窗格")
+    }
+
     /// ⌘1～⌘9、⌃1～⌃9 在選單之前處理；多按了其他修飾鍵或數字 0 不算。
     func testNumberKeyShortcutRecognizesModifierDigits() throws {
         func event(_ characters: String, _ modifiers: NSEvent.ModifierFlags) throws -> NSEvent {

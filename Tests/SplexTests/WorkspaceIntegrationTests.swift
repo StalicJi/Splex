@@ -96,8 +96,10 @@ final class WorkspaceIntegrationTests: XCTestCase {
         XCTAssertTrue(manager.liveSession(secondSessionID) === second, "放大只是隱藏，終端機仍在執行")
         XCTAssertEqual(
             first.view.frame.size,
-            CGSize(width: terminalArea.bounds.width, height: terminalArea.bounds.height - PaneHeaderView.height),
-            "放大的窗格佔滿終端機區域（扣掉窗格標題列）")
+            CGSize(
+                width: terminalArea.bounds.width - PaneCard.gap * 2,
+                height: terminalArea.bounds.height - PaneCard.gap * 2 - PaneHeaderView.height),
+            "放大的窗格佔滿終端機區域（扣掉卡片四周間隙與窗格標題列）")
         XCTAssertTrue(terminalArea.dimmedPanes.isEmpty)
 
         manager.toggleZoom(in: id)

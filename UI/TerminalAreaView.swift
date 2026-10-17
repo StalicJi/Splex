@@ -10,13 +10,14 @@ enum PaneContent {
 
 /// 顯示目前 Tab 的所有 Pane 與分隔線。
 ///
+/// 每個 Pane 畫成一張圓角卡片（標題列＋終端機），卡片之間與四周留 `PaneCard.gap` 的間隙，間隙就是可拖曳的分隔線。
+/// Focus Mode（沒有標題列）不畫卡片，終端機滿版貼齊邊緣，窗格之間只留 1pt 分隔線。
+///
 /// 所有終端機 View 都是這個容器的直接子 View（扁平排版）：切換 Workspace 或 Tab 時只切換顯示與否、
 /// 調整 frame，不會把 View 移到別的父 View。這樣 Shell 不受影響，焦點與輸入法狀態也不會遺失。
 /// 不在畫面上的終端機會設定 `isVisible = false`，讓引擎暫停繪製。
 @MainActor
 final class TerminalAreaView: NSView {
-    static let dividerThickness: CGFloat = 1
-
     var onDividerDrag: ((SplitTree.Path, Double) -> Void)?
     var onRestartPane: ((PaneID) -> Void)?
     var onPaneAction: ((PaneID, PaneHeaderAction) -> Void)?
@@ -24,23 +25,25 @@ final class TerminalAreaView: NSView {
     private var hostedSessions: [SessionID: TerminalSession] = [:]
     private var placeholders: [PaneID: SessionPlaceholderView] = [:]
     private var headerViews: [PaneID: PaneHeaderView] = [:]
+    /// 暫時用不到的標題列（例如切到別的 Workspace），隱藏起來留給下一個要顯示的窗格，不必重新建立。
+    private var spareHeaderViews: [PaneHeaderView] = []
     private var dividerViews: [SplitTree.Path: SplitDividerView] = [:]
     private var unfocusedOverlays: [PaneID: UnfocusedPaneOverlayView] = [:]
-    private let activePaneBorder = PaneBorderView()
+    private var cardBorders: [PaneID: PaneBorderView] = [:]
     private var displayed: (
         layout: SplitTree, panes: [PaneID: PaneContent], headers: [PaneID: PaneHeader], activePane: PaneID
     )?
 
-    /// 窗格周圍與已結束窗格的背景色，通常是終端機主題的背景色；nil 表示沿用系統顏色。
+    /// 卡片與已結束窗格的背景色，通常是終端機主題的背景色；nil 表示沿用系統顏色。卡片之間的間隙會再暗一些。
     ///
     /// 整個終端機區域的外觀跟著這個背景的亮度，而不是系統外觀：深色主題配淺色系統時，
-    /// 標題列文字才會用深色模式的顏色，不會變成深字配深底。
+    /// 標題列文字、卡片外框與間隙才會用深色模式的顏色，不會變成深字配深底。
     var paneBackground: NSColor? {
         didSet {
             appearance = paneBackground?.matchingAppearance
             applyBackground()
             placeholders.values.forEach { $0.paneBackground = paneBackground }
-            headerViews.values.forEach { $0.paneBackground = paneBackground }
+            (Array(headerViews.values) + spareHeaderViews).forEach { $0.paneBackground = paneBackground }
             // 非作用中窗格的遮罩顏色在排版時套用，主題改變後要重新排一次。
             needsLayout = true
         }
@@ -62,8 +65,18 @@ final class TerminalAreaView: NSView {
 
     private func applyBackground() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (paneBackground ?? .windowBackgroundColor).cgColor
+            layer?.backgroundColor = (showsCards ? gapColor : paneBackground ?? .windowBackgroundColor).cgColor
         }
+    }
+
+    /// 有標題列時畫成卡片；Focus Mode 不傳標題列，維持滿版。
+    private var showsCards: Bool { !(displayed?.headers.isEmpty ?? true) }
+
+    /// 卡片間隙的顏色：比卡片背景暗一階，卡片的邊界才看得出來。深色模式要暗多一點才有差別。
+    private var gapColor: NSColor {
+        let cardBackground = paneBackground ?? .windowBackgroundColor
+        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return cardBackground.blended(withFraction: isDark ? 0.35 : 0.06, of: .black) ?? cardBackground
     }
 
     @available(*, unavailable)
@@ -119,23 +132,30 @@ final class TerminalAreaView: NSView {
             placeholders.values.forEach { $0.removeFromSuperview() }
             placeholders.removeAll()
             updateHeaderViews(frames: [:], headers: [:], activePane: nil)
-            updateUnfocusedOverlays(frames: [:], panes: [:], activePane: nil)
-            activePaneBorder.removeFromSuperview()
+            updateUnfocusedOverlays(frames: [:], panes: [:], hasHeader: [:], activePane: nil)
+            updateCardBorders(frames: [:], activePane: nil)
             return []
         }
 
-        let layout = displayed.layout.layout(in: bounds, dividerThickness: Self.dividerThickness)
+        applyBackground()
+        let layout = showsCards
+            ? displayed.layout.layout(in: bounds.insetBy(dx: PaneCard.gap, dy: PaneCard.gap), dividerThickness: PaneCard.gap)
+            : displayed.layout.layout(in: bounds, dividerThickness: 1)
         var visibleSessions = Set<SessionID>()
         var visiblePlaceholders = Set<PaneID>()
         var contentFrames: [PaneID: CGRect] = [:]
 
+        var hasHeader: [PaneID: Bool] = [:]
         for (pane, paneFrame) in layout.paneFrames {
-            let frame = displayed.headers[pane] == nil ? paneFrame : Self.contentFrame(below: paneFrame)
+            let paneHasHeader = displayed.headers[pane] != nil
+            hasHeader[pane] = paneHasHeader
+            let frame = paneHasHeader ? Self.contentFrame(below: paneFrame) : paneFrame
             contentFrames[pane] = frame
             switch displayed.panes[pane] ?? .stopped(nil) {
             case .live(let sessionID, let session):
                 host(session, as: sessionID)
                 session.view.frame = frame
+                roundCardCorners(of: session.view, hasHeader: paneHasHeader)
                 session.view.isHidden = false
                 session.isVisible = true
                 visibleSessions.insert(sessionID)
@@ -143,6 +163,7 @@ final class TerminalAreaView: NSView {
                 let placeholder = placeholders[pane] ?? makePlaceholder(for: pane)
                 placeholder.update(metadata: metadata)
                 placeholder.frame = frame
+                roundCardCorners(of: placeholder, hasHeader: paneHasHeader)
                 visiblePlaceholders.insert(pane)
             }
         }
@@ -153,9 +174,15 @@ final class TerminalAreaView: NSView {
 
         updateHeaderViews(frames: layout.paneFrames, headers: displayed.headers, activePane: displayed.activePane)
         updateDividerViews(layout.dividers)
-        updateUnfocusedOverlays(frames: contentFrames, panes: displayed.panes, activePane: displayed.activePane)
-        updateActivePaneBorder(frame: layout.paneFrames[displayed.activePane], paneCount: layout.paneFrames.count)
+        updateUnfocusedOverlays(
+            frames: contentFrames, panes: displayed.panes, hasHeader: hasHeader, activePane: displayed.activePane)
+        updateCardBorders(frames: layout.paneFrames, activePane: displayed.activePane)
         return visibleSessions
+    }
+
+    /// 有標題列時標題列負責卡片上方的圓角，終端機只圓下方；Focus Mode 不做圓角。
+    private func roundCardCorners(of view: NSView, hasHeader: Bool) {
+        view.roundCorners(top: showsCards && !hasHeader, bottom: showsCards)
     }
 
     /// 窗格扣掉頂端標題列後，留給終端機的範圍。窗格比標題列還矮時終端機高度為 0。
@@ -166,15 +193,18 @@ final class TerminalAreaView: NSView {
             width: paneFrame.width, height: paneFrame.height - headerHeight)
     }
 
-    /// 依 PaneID 重複使用標題列，只更新位置與內容；沒有標題資料的窗格移除標題列。
+    /// 依 PaneID 重複使用標題列，只更新位置與內容；不在畫面上或沒有標題資料的窗格，標題列收進備用池。
+    ///
+    /// 建立標題列的成本不低（按鈕要計算尺寸），切換 Workspace 時若每次重建，連續切換會明顯卡頓。
     private func updateHeaderViews(frames: [PaneID: CGRect], headers: [PaneID: PaneHeader], activePane: PaneID?) {
         for (pane, view) in headerViews where frames[pane] == nil || headers[pane] == nil {
-            view.removeFromSuperview()
+            view.isHidden = true
             headerViews.removeValue(forKey: pane)
+            spareHeaderViews.append(view)
         }
         for (pane, paneFrame) in frames {
             guard let header = headers[pane] else { continue }
-            let view = headerViews[pane] ?? makeHeaderView(for: pane)
+            let view = headerViews[pane] ?? takeHeaderView(for: pane)
             view.update(header, isActive: pane == activePane)
             view.frame = CGRect(
                 x: paneFrame.minX, y: paneFrame.minY,
@@ -182,13 +212,25 @@ final class TerminalAreaView: NSView {
         }
     }
 
+    private func takeHeaderView(for pane: PaneID) -> PaneHeaderView {
+        let view = spareHeaderViews.popLast() ?? makeHeaderView(for: pane)
+        view.assign(to: pane)
+        view.isHidden = false
+        headerViews[pane] = view
+        return view
+    }
+
     private func makeHeaderView(for pane: PaneID) -> PaneHeaderView {
         let view = PaneHeaderView(pane: pane)
         view.paneBackground = paneBackground
-        view.onAction = { [weak self] action in self?.onPaneAction?(pane, action) }
+        // 標題列會被重複用在不同窗格上，按下時才查目前屬於哪個窗格。
+        view.onAction = { [weak self, weak view] action in
+            guard let self, let view,
+                  let pane = self.headerViews.first(where: { $0.value === view })?.key else { return }
+            self.onPaneAction?(pane, action)
+        }
         // 放在最底層，理由同 makePlaceholder；標題列與終端機不重疊，彼此的順序不影響。
         addSubview(view, positioned: .below, relativeTo: nil)
-        headerViews[pane] = view
         return view
     }
 
@@ -215,15 +257,18 @@ final class TerminalAreaView: NSView {
             dividerViews.removeValue(forKey: path)
         }
         for divider in dividers {
-            if let view = dividerViews[divider.path] {
-                view.divider = divider
-            } else {
-                let view = SplitDividerView(divider: divider)
-                view.onDrag = { [weak self] path, ratio in self?.onDividerDrag?(path, ratio) }
-                addSubview(view)
-                dividerViews[divider.path] = view
-            }
+            let view = dividerViews[divider.path] ?? makeDividerView(divider)
+            view.divider = divider
+            view.drawsLine = !showsCards
         }
+    }
+
+    private func makeDividerView(_ divider: SplitLayout.Divider) -> SplitDividerView {
+        let view = SplitDividerView(divider: divider)
+        view.onDrag = { [weak self] path, ratio in self?.onDividerDrag?(path, ratio) }
+        addSubview(view)
+        dividerViews[divider.path] = view
+        return view
     }
 
     private func makePlaceholder(for pane: PaneID) -> SessionPlaceholderView {
@@ -237,7 +282,9 @@ final class TerminalAreaView: NSView {
     }
 
     /// 有多個 Pane 時，在非作用中的終端機上覆蓋半透明顏色（Ghostty 的 `unfocused-split-opacity`）。
-    private func updateUnfocusedOverlays(frames: [PaneID: CGRect], panes: [PaneID: PaneContent], activePane: PaneID?) {
+    private func updateUnfocusedOverlays(
+        frames: [PaneID: CGRect], panes: [PaneID: PaneContent], hasHeader: [PaneID: Bool], activePane: PaneID?
+    ) {
         var shown = Set<PaneID>()
         if frames.count > 1 {
             for (pane, frame) in frames where pane != activePane {
@@ -248,6 +295,7 @@ final class TerminalAreaView: NSView {
                 unfocusedOverlays[pane] = overlay
                 overlay.layer?.backgroundColor = color.cgColor
                 overlay.frame = frame
+                roundCardCorners(of: overlay, hasHeader: hasHeader[pane] == true)
                 addSubview(overlay, positioned: .above, relativeTo: session.view)
                 shown.insert(pane)
             }
@@ -258,29 +306,53 @@ final class TerminalAreaView: NSView {
         }
     }
 
-    /// 有多個 Pane 時，以外框標示作用中的 Pane。
-    private func updateActivePaneBorder(frame: CGRect?, paneCount: Int) {
-        guard let frame, paneCount > 1 else {
-            activePaneBorder.removeFromSuperview()
-            return
+    /// 每張卡片都有細外框；有多個 Pane 時，作用中的那張改用強調色標示。Focus Mode 只留作用中窗格的強調外框。
+    private func updateCardBorders(frames: [PaneID: CGRect], activePane: PaneID?) {
+        let highlightsActivePane = frames.count > 1
+        let framed = frames.filter { pane, _ in showsCards || (highlightsActivePane && pane == activePane) }
+        for (pane, border) in cardBorders where framed[pane] == nil {
+            border.removeFromSuperview()
+            cardBorders.removeValue(forKey: pane)
         }
-        activePaneBorder.frame = frame
-        addSubview(activePaneBorder, positioned: .above, relativeTo: nil)
+        for (pane, frame) in framed {
+            let border = cardBorders[pane] ?? PaneBorderView()
+            cardBorders[pane] = border
+            border.isHighlighted = highlightsActivePane && pane == activePane
+            border.layer?.cornerRadius = showsCards ? PaneCard.cornerRadius : 0
+            border.frame = frame
+            // 外框蓋在終端機與變暗覆蓋層上面，才不會被終端機的圓角裁掉。
+            addSubview(border, positioned: .above, relativeTo: nil)
+        }
     }
 }
 
-/// 作用中 Pane 的外框；不攔截滑鼠事件。
+/// 卡片外框；不攔截滑鼠事件。
 private final class PaneBorderView: NSView {
+    var isHighlighted = false {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            needsDisplay = true
+        }
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        layer?.borderWidth = 2
-        layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.7).cgColor
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("PaneBorderView 不支援從 Interface Builder 建立")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    /// layer 的 CGColor 不會跟著淺色／深色模式更新，在這裡依目前外觀重新套用。
+    override func updateLayer() {
+        layer?.borderWidth = isHighlighted ? 2 : 1
+        layer?.borderColor = (isHighlighted
+            ? NSColor.controlAccentColor.withAlphaComponent(0.8)
+            : NSColor.separatorColor).cgColor
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -301,10 +373,16 @@ private final class UnfocusedPaneOverlayView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// 可拖曳的分隔線，拖曳時回報新的分割比例。
+/// 窗格之間可拖曳的分隔，拖曳時回報新的分割比例。卡片模式不畫線，間隙露出的底色就是分隔。
 @MainActor
 final class SplitDividerView: NSView {
     var onDrag: ((SplitTree.Path, Double) -> Void)?
+    var drawsLine = false {
+        didSet {
+            guard drawsLine != oldValue else { return }
+            needsDisplay = true
+        }
+    }
     var divider: SplitLayout.Divider {
         didSet {
             guard divider != oldValue else { return }
@@ -314,7 +392,7 @@ final class SplitDividerView: NSView {
         }
     }
 
-    /// 實際可拖曳的範圍比 1pt 的線寬，方便滑鼠抓取。
+    /// 可拖曳範圍比分隔再寬一點，方便滑鼠抓取。
     private static let grabOutset: CGFloat = 3
 
     init(divider: SplitLayout.Divider) {
@@ -334,6 +412,7 @@ final class SplitDividerView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        guard drawsLine else { return }
         NSColor.separatorColor.setFill()
         let line = divider.axis == .horizontal
             ? NSRect(x: Self.grabOutset, y: 0, width: divider.frame.width, height: bounds.height)

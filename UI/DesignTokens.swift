@@ -47,6 +47,32 @@ enum Typography {
     }
 }
 
+/// 終端機窗格的卡片外觀：卡片之間、卡片與終端機區域邊緣都留同樣的間隙。
+enum PaneCard {
+    static let gap: CGFloat = Spacing.small
+    static let cornerRadius: CGFloat = 8
+}
+
+extension NSView {
+    /// 只把畫面上方及／或下方的兩個角做成圓角，用在標題列與終端機上下拼成一張卡片的情況。
+    ///
+    /// layer 的 minY 在非 flipped 的 View 是底邊、在 flipped 的 View 是頂邊，所以要依 `isFlipped` 換算。
+    @MainActor
+    func roundCorners(top: Bool, bottom: Bool, radius: CGFloat = PaneCard.cornerRadius) {
+        wantsLayer = true
+        guard let layer else { return }
+        let minYCorners: CACornerMask = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        let maxYCorners: CACornerMask = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        let (topCorners, bottomCorners) = isFlipped ? (minYCorners, maxYCorners) : (maxYCorners, minYCorners)
+        var corners: CACornerMask = []
+        if top { corners.formUnion(topCorners) }
+        if bottom { corners.formUnion(bottomCorners) }
+        layer.cornerRadius = corners.isEmpty ? 0 : radius
+        layer.maskedCorners = corners
+        layer.masksToBounds = true
+    }
+}
+
 /// 細分隔線，用在狀態列區段之間（像 tmux 狀態列的 `│`）。
 @MainActor
 enum Rule {
