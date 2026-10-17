@@ -32,6 +32,10 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
         let sheet = try XCTUnwrap(window.attachedSheet, "應以 sheet 顯示設定")
         XCTAssertGreaterThan(sheet.frame.width, 400, "sheet 大小應依內容計算")
         XCTAssertGreaterThan(sheet.frame.height, 300)
+        let grid = try XCTUnwrap(descendants(of: NSGridView.self, in: sheet.contentView).first)
+        let gridFrame = grid.convert(grid.bounds, to: sheet.contentView)
+        XCTAssertEqual(try XCTUnwrap(sheet.contentView).bounds.width - gridFrame.maxX, 20, accuracy: 0.5,
+                       "表單右側要留 20pt，不能貼齊 sheet 邊緣")
 
         controller.editWorkspaceSettings(nil)
         XCTAssertTrue(window.attachedSheet === sheet, "已開啟時不會重複開啟")

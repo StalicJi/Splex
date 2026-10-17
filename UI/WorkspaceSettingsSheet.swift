@@ -107,6 +107,10 @@ final class WorkspaceSettingsSheet: NSObject {
         stack.spacing = 12
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         buttons.widthAnchor.constraint(equalTo: grid.widthAnchor).isActive = true
+        // alignment 為 .leading 時，stack 右側的 edgeInsets 只是弱 constraint，fittingSize 不會算進去，
+        // 面板會剛好貼齊表格右緣。明確要求右側留白，sheet 寬度才包含右邊界。
+        grid.trailingAnchor.constraint(
+            lessThanOrEqualTo: stack.trailingAnchor, constant: -stack.edgeInsets.right).isActive = true
         return stack
     }
 
