@@ -158,6 +158,178 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(saved.last?.tasks.map(\.state), manager.tasks.map(\.state))
     }
 
+    // MARK: - 合併
+
+    /// 建好一個審閱中的任務；worktree 停在任務 branch 上，任務改了 a.txt。
+    private func makeReviewingTask() async throws -> (TaskManager, TaskID) {
+        let manager = makeManager()
+        let id = try await manager.create(draft)
+        manager.startReview(id)
+        git.headBranches[Self.worktreePath] = "task/fix-login"
+        git.existingBranches.insert("task/fix-login")
+        git.review = TaskReview(
+            mergeBase: String(repeating: "a", count: 40),
+            changes: [GitFileChange(status: .modified, path: "a.txt", oldPath: nil)],
+            insertions: 1, deletions: 0, baseAheadCount: 0)
+        return (manager, id)
+    }
+
+    func testCheckMergeBlocksWrongBranchStagedAndOverlap() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        let ready = try await manager.checkMerge(id)
+        XCTAssertEqual(ready, .ready)
+
+        git.mainStatus = MainTreeStatus(branch: "dev", stagedPaths: [], unstagedOrUntrackedPaths: [])
+        guard case .blocked(let wrongBranch) = try await manager.checkMerge(id) else { return XCTFail("應擋下") }
+        XCTAssertTrue(wrongBranch.contains("main") && wrongBranch.contains("dev"), wrongBranch)
+
+        git.mainStatus = MainTreeStatus(branch: "main", stagedPaths: ["x"], unstagedOrUntrackedPaths: [])
+        guard case .blocked(let staged) = try await manager.checkMerge(id) else { return XCTFail("應擋下") }
+        XCTAssertTrue(staged.contains("x"), staged)
+
+        git.mainStatus = MainTreeStatus(branch: "main", stagedPaths: [], unstagedOrUntrackedPaths: ["z.txt", "a.txt"])
+        guard case .blocked(let overlap) = try await manager.checkMerge(id) else { return XCTFail("應擋下") }
+        XCTAssertTrue(overlap.contains("a.txt") && !overlap.contains("z.txt"), "只列和任務重疊的檔案：\(overlap)")
+
+        git.mainStatus = MainTreeStatus(branch: "main", stagedPaths: [], unstagedOrUntrackedPaths: ["z.txt"])
+        let unrelated = try await manager.checkMerge(id)
+        XCTAssertEqual(unrelated, .ready, "和任務無關的未暫存修改不擋")
+    }
+
+    func testCheckMergeBlocksWhenWorktreeLeftTaskBranch() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.headBranches[Self.worktreePath] = "other"
+
+        guard case .blocked(let reason) = try await manager.checkMerge(id) else { return XCTFail("應擋下") }
+        XCTAssertTrue(reason.contains("task/fix-login"), reason)
+    }
+
+    func testMissingBaseBranchOffersCandidates() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.existingBranches.remove("main")
+        git.branches = ["dev", "task/fix-login"]
+
+        let check = try await manager.checkMerge(id)
+        XCTAssertEqual(check, .baseBranchMissing(candidates: ["dev"]))
+
+        manager.changeBaseBranch(id, to: "dev")
+        XCTAssertEqual(manager.task(id)?.baseBranch, "dev")
+        XCTAssertEqual(saved.last?.tasks.first?.baseBranch, "dev")
+        git.existingBranches.insert("dev")
+        git.mainStatus = MainTreeStatus(branch: "dev", stagedPaths: [], unstagedOrUntrackedPaths: [])
+        let recheck = try await manager.checkMerge(id)
+        XCTAssertEqual(recheck, .ready, "改選後以 dev 為基底檢查")
+    }
+
+    func testBeginMergeCommitsLeftoversThenSquashes() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        let before = git.calls.count
+
+        let message = try await manager.beginMerge(id)
+
+        XCTAssertEqual(Array(git.calls.dropFirst(before)),
+                       ["commitAll Splex: 合併前收齊 Fix Login 的修改", "squashMerge task/fix-login"])
+        XCTAssertEqual(message, "Fix Login\n\n把登入修好")
+    }
+
+    func testConflictKeepsTaskInReview() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.fail("squashMerge", with: TaskGitError.conflicts(["a.txt"]))
+
+        do {
+            _ = try await manager.beginMerge(id)
+            XCTFail("應回報衝突")
+        } catch let error as TaskGitError {
+            XCTAssertEqual(error, .conflicts(["a.txt"]))
+        }
+        XCTAssertEqual(manager.task(id)?.state, .reviewing)
+    }
+
+    func testCancelMergeResetsAndKeepsReviewing() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        _ = try await manager.beginMerge(id)
+
+        try await manager.cancelMerge(id)
+
+        XCTAssertEqual(git.callNames().last, "resetMerge")
+        XCTAssertEqual(manager.task(id)?.state, .reviewing)
+    }
+
+    func testFinishMergeCommitsAndCleansUp() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        let workspaceID = try XCTUnwrap(manager.task(id)?.workspaceID)
+        _ = try await manager.beginMerge(id)
+        let before = git.calls.count
+
+        try await manager.finishMerge(id, message: "修登入（調整）")
+
+        XCTAssertEqual(Array(git.calls.dropFirst(before)), [
+            "commit 修登入（調整）", "removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login",
+        ])
+        XCTAssertNil(workspaces.workspace(workspaceID))
+        XCTAssertTrue(manager.tasks.isEmpty)
+        XCTAssertEqual(saved.last?.tasks, [])
+        XCTAssertTrue(engine.createdSessions.allSatisfy(\.isClosed), "任務的終端機都結束")
+    }
+
+    func testCommitFailureResetsMerge() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        _ = try await manager.beginMerge(id)
+        git.fail("commit")
+
+        do {
+            try await manager.finishMerge(id, message: "m")
+            XCTFail("commit 失敗應拋錯")
+        } catch {}
+
+        XCTAssertEqual(git.callNames().last, "resetMerge")
+        XCTAssertEqual(manager.task(id)?.state, .reviewing)
+        XCTAssertNotNil(workspaces.workspace(try XCTUnwrap(manager.task(id)?.workspaceID)), "沒有清理")
+    }
+
+    /// 清理在移除 worktree 時失敗：已刪的 Workspace 不回復；重試從失敗的那一步繼續。
+    func testCleanupFailureIsRetryableFromFailedStep() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        let workspaceID = try XCTUnwrap(manager.task(id)?.workspaceID)
+        git.fail("removeWorktree", with: GitError.commandFailed(stderr: "fatal: locked"))
+
+        await manager.discard(id)
+
+        XCTAssertEqual(manager.task(id)?.state, .cleanupFailed(step: .removeWorktree, message: "fatal: locked"))
+        XCTAssertNil(workspaces.workspace(workspaceID))
+        XCTAssertFalse(git.callNames().contains("deleteBranch"))
+
+        let before = git.calls.count
+        await manager.retryCleanup(id)
+
+        XCTAssertEqual(Array(git.callNames().dropFirst(before)), ["removeWorktree", "deleteBranch"])
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
+    func testDiscardSkipsMergeAndCleansUp() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.commitCountValue = 3
+        git.uncommittedCountValue = 2
+
+        let summary = try await manager.discardSummary(id)
+        XCTAssertEqual(summary, DiscardSummary(commitCount: 3, uncommittedCount: 2, worktreePath: Self.worktreePath))
+        await manager.discard(id)
+
+        XCTAssertFalse(git.callNames().contains("squashMerge"))
+        XCTAssertFalse(git.callNames().contains("commit"))
+        XCTAssertTrue(git.callNames().contains("removeWorktree") && git.callNames().contains("deleteBranch"))
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
+    func testDiscardSummaryOfMissingWorktreeCountsNothingUncommitted() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.fail("uncommittedCount", with: GitError.notARepository)
+
+        let summary = try await manager.discardSummary(id)
+
+        XCTAssertEqual(summary.uncommittedCount, 0)
+    }
+
     // MARK: - 輔助
 
     private func Draft(

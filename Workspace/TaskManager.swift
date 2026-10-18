@@ -3,6 +3,8 @@ import Foundation
 enum TaskManagerError: Error, Equatable {
     /// 表單內容有問題，附上給使用者看的說明（與 `TaskPreview.problem` 相同）。
     case invalidDraft(String)
+    /// 任務已不存在（例如已被清理）。
+    case notFound
 }
 
 /// 建任務表單的即時預覽：送出後會產生的 branch 與 worktree 路徑，以及不能送出的原因。
@@ -12,6 +14,23 @@ struct TaskPreview: Equatable {
     let worktreePath: String
     /// nil 表示可以送出。
     let problem: String?
+}
+
+/// 按下「合併…」時的檢查結果；通過檢查前不做任何寫入。
+enum MergeCheck: Equatable {
+    case ready
+    /// 給使用者看的原因，含要處理的檔案清單。
+    case blocked(String)
+    /// 基底 branch 已被刪除；列出可以改選的本機 branch。
+    case baseBranchMissing(candidates: [String])
+}
+
+/// 丟棄前確認對話框要列出的內容。
+struct DiscardSummary: Equatable {
+    /// 任務 branch 相對建任務時的基底多了幾個 commit。
+    let commitCount: Int
+    let uncommittedCount: Int
+    let worktreePath: String
 }
 
 /// 任務流程的唯一入口：建立、審閱、合併、丟棄與清理。
@@ -154,6 +173,108 @@ final class TaskManager {
         if changed { commit() }
     }
 
+    // MARK: - 合併
+
+    /// spec 5.1 步驟 1、2：主工作目錄必須停在基底、暫存區為空，未暫存的修改不能和任務改到同一個檔案。
+    func checkMerge(_ id: TaskID) async throws -> MergeCheck {
+        guard let task = task(id) else { return .blocked("找不到這個任務。") }
+        guard try await git.branchExists(task.baseBranch, repository: task.repositoryRoot) else {
+            let candidates = try await git.localBranches(repository: task.repositoryRoot).filter { $0 != task.branch }
+            return .baseBranchMissing(candidates: candidates)
+        }
+        let head = try await git.headBranch(worktree: task.worktreePath)
+        guard head == task.branch else {
+            return .blocked("任務資料夾目前不在 \(task.branch) 上（現在是 \(head ?? "detached HEAD")），請切回後再合併。")
+        }
+        let status = try await git.mainTreeStatus(repository: task.repositoryRoot)
+        guard status.branch == task.baseBranch else {
+            return .blocked("主工作目錄目前在 \(status.branch ?? "detached HEAD")，請先切回 \(task.baseBranch) 再合併。")
+        }
+        guard status.stagedPaths.isEmpty else {
+            return .blocked("主工作目錄有已暫存的修改，會被混進合併的 commit：\(Self.list(status.stagedPaths))。請先 commit 或取消暫存。")
+        }
+        let review = try await git.review(worktree: task.worktreePath, baseBranch: task.baseBranch)
+        let taskPaths = Set(review.changes.flatMap { [$0.path, $0.oldPath].compactMap { $0 } })
+        let overlap = status.unstagedOrUntrackedPaths.filter(taskPaths.contains)
+        guard overlap.isEmpty else {
+            return .blocked("主工作目錄裡這些檔案有尚未 commit 的修改，和任務改到同一個檔案：\(Self.list(overlap))。請先處理後再合併。")
+        }
+        return .ready
+    }
+
+    func changeBaseBranch(_ id: TaskID, to branch: String) {
+        update(id) { $0.baseBranch = branch }
+    }
+
+    /// spec 5.1 步驟 3、4：收齊 worktree 裡的修改並 squash 進主工作目錄，回傳預填的 commit 訊息。
+    /// 衝突時已還原，拋出 `TaskGitError.conflicts`，任務留在審閱中。
+    func beginMerge(_ id: TaskID) async throws -> String {
+        guard let task = task(id) else { throw TaskManagerError.notFound }
+        _ = try await git.commitAll(worktree: task.worktreePath, message: "Splex: 合併前收齊 \(task.name) 的修改")
+        try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
+        return "\(task.name)\n\n\(task.prompt)"
+    }
+
+    /// 取消 commit 訊息 sheet：還原 squash，任務留在審閱中。
+    func cancelMerge(_ id: TaskID) async throws {
+        guard let task = task(id) else { return }
+        try await git.resetMerge(repository: task.repositoryRoot)
+    }
+
+    /// commit 後清理；commit 失敗（例如 pre-commit hook 拒絕）時還原 squash 並拋出錯誤，任務留在審閱中。
+    func finishMerge(_ id: TaskID, message: String) async throws {
+        guard let task = task(id) else { return }
+        do {
+            try await git.commit(repository: task.repositoryRoot, message: message)
+        } catch {
+            try? await git.resetMerge(repository: task.repositoryRoot)
+            throw error
+        }
+        await cleanUp(id, from: .deleteWorkspace)
+    }
+
+    // MARK: - 丟棄與清理
+
+    func discardSummary(_ id: TaskID) async throws -> DiscardSummary {
+        guard let task = task(id) else { throw TaskManagerError.notFound }
+        let commits = (try? await git.commitCount(from: task.baseCommit, to: task.branch, repository: task.repositoryRoot)) ?? 0
+        // worktree 遺失時讀不到，沒有未 commit 的檔案可以丟。
+        let uncommitted = (try? await git.uncommittedCount(worktree: task.worktreePath)) ?? 0
+        return DiscardSummary(commitCount: commits, uncommittedCount: uncommitted, worktreePath: task.worktreePath)
+    }
+
+    func discard(_ id: TaskID) async {
+        await cleanUp(id, from: .deleteWorkspace)
+    }
+
+    func retryCleanup(_ id: TaskID) async {
+        guard case .cleanupFailed(let step, _) = task(id)?.state else { return }
+        await cleanUp(id, from: step)
+    }
+
+    /// 依序：結束終端機並刪 Workspace → 移除 worktree → 刪任務 branch → 刪紀錄。
+    /// 任一步失敗時停在那一步（已完成的不回復），記下錯誤，之後從那一步重試。
+    private func cleanUp(_ id: TaskID, from firstStep: CleanupStep) async {
+        guard let task = task(id) else { return }
+        for step in CleanupStep.allCases.drop(while: { $0 != firstStep }) {
+            do {
+                switch step {
+                case .deleteWorkspace:
+                    if workspaces.workspace(task.workspaceID) != nil { workspaces.deleteWorkspace(task.workspaceID) }
+                case .removeWorktree:
+                    try await git.removeWorktree(repository: task.repositoryRoot, path: task.worktreePath)
+                case .deleteBranch:
+                    try await git.deleteBranch(task.branch, repository: task.repositoryRoot)
+                }
+            } catch {
+                update(id) { $0.state = .cleanupFailed(step: step, message: Self.describe(error)) }
+                return
+            }
+        }
+        tasks.removeAll { $0.id == id }
+        commit()
+    }
+
     // MARK: - 輔助
 
     private func update(_ id: TaskID, _ body: (inout TaskModel) -> Void) {
@@ -170,6 +291,12 @@ final class TaskManager {
         onChange?()
     }
 
+    /// 檔案清單最多列 10 個，其餘以數量表示。
+    private static func list(_ paths: [String]) -> String {
+        let shown = paths.prefix(10).joined(separator: "、")
+        return paths.count > 10 ? "\(shown) 等 \(paths.count) 個檔案" : shown
+    }
+
     /// git 的錯誤保留 stderr 原文，不翻譯。
     static func describe(_ error: Error) -> String {
         switch error {
@@ -177,6 +304,7 @@ final class TaskManager {
         case GitError.gitNotFound(let detail): detail
         case GitError.notARepository: "不是 Git repository。"
         case TaskManagerError.invalidDraft(let problem): problem
+        case TaskManagerError.notFound: "找不到這個任務。"
         default: error.localizedDescription
         }
     }
