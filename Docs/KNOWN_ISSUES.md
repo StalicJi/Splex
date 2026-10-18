@@ -31,12 +31,14 @@
 - Shell 自行結束（`exit`）時窗格直接移除，所以 `exited` 狀態不會保留在版面上。
 - `unfocused-split-opacity` / `unfocused-split-fill` 只在 App 啟動時讀取一次，修改 Ghostty 設定檔後需要重新開啟 Splex。
 - 放大窗格時沒有其他窗格的縮圖或數量提示，只在內容區標頭顯示「已放大窗格」。
-- 「需要注意」提示只存在執行期間，不寫入 `workspaces.json`；Splex 不發送 macOS 系統通知，只標示在 Sidebar、Tab 列與 Dock。
+- 「需要注意」提示只存在執行期間，不寫入 `workspaces.json`；App 不在前景時另外發送 macOS 系統通知（可在設定視窗關閉）。
 - 正在看的終端機（作用中 App、選取的 Workspace 與 Tab 的作用中窗格）響鈴時不標示，只發出系統提示音。
 - 環境變數以明文存在 `workspaces.json`，不適合放密碼或 token；之後可考慮改存 Keychain。
 - 環境變數存檔後，註解與空行不會保留（內部以 dictionary 儲存）。
 - 沒有獨立的 Project 管理畫面；Project 只能從關聯它的 Workspace 設定中編輯。
-- Quick Access 的 Worktrees 只能開啟既有的 worktree，不能建立或刪除；需要系統有 `/usr/bin/git`。
+- Quick Access 的 Worktrees 可以開啟既有的 worktree；建立與刪除 worktree 只透過任務（新任務、合併、丟棄）。需要系統有 `/usr/bin/git`。
+- 任務的啟動指令透過 `"${SHELL:-/bin/zsh}" -lic` 執行 claude；登入 shell 是 fish 等不支援這組參數的 shell 時無法啟動。任務 Workspace 最後的 shell 結束時，窗格會停在 libghostty 的「按任意鍵關閉」畫面。
+- 任務紀錄（`tasks.json`）無法讀取時只記錄 log 並改用空白紀錄，原檔會備份；已建立的 worktree 與 `task/` branch 需要手動清理。
 - Inspector 尚未顯示 Agent 狀態；之後以新的區段加入。
 - Focus Mode 與 Inspector 的展開狀態不會保存，重新開啟 App 時回到預設（Inspector 收起）。
 - 整合測試在系統忙碌時偶爾會等待逾時而失敗（曾出現一次 2 個失敗、耗時 52 秒，重跑即通過）。

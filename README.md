@@ -16,6 +16,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 畫面以終端機為主角：工具列（App 圖示與名稱、Sidebar／Inspector 切換）、左側 Workspace Sidebar（含 Quick Access）、Tab 列、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
 - Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
 - Quick Access：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
+- 任務（⇧⌘N）：填名稱與描述，自動建立 `task/` branch 與 worktree，開一個 Workspace 並以描述啟動 claude；完成後在 Splex 內審閱 diff（含未 commit 的修改），squash 合併回基底 branch 或丟棄，worktree、branch 與 Workspace 一併清除
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
 - 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；⌘⇧U 依新到舊跳到需要注意的終端機
 
@@ -53,6 +54,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 | 顯示或隱藏 Sidebar / Inspector | ⌘B / ⌃⌘I |
 | Focus Mode（只顯示終端機） | ⌥⌘F |
 | 從 Project / Worktree 開啟 Workspace | ⇧⌘O / ⌥⌘O |
+| 新任務 | ⇧⌘N |
 | 把鍵盤焦點移到 Workspace 清單 | ⇧⌘L（方向鍵切換，Return 回到終端機） |
 | 跳到需要注意的終端機 | ⌘⇧U |
 

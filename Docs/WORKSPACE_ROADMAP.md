@@ -20,7 +20,7 @@
 1. **補齊人工驗收項目**（見 `KNOWN_ISSUES.md`）：快捷鍵、右鍵選單、拖曳分隔線、Tab 列與新版主畫面的實際操作。
 2. **Sidebar 拖曳排序、Tab 改名**。
 3. **Inspector 擴充**：Claude Code 等 Agent 狀態偵測、Git diff 摘要。
-4. **Git Worktree 建立**：從 Quick Access 建立新的 worktree 並開啟 Workspace。
+4. ~~**Git Worktree 建立**~~：已由任務完成（見 `Docs/specs/2026-10-18-task-pipeline-design.md`）。
 
 ## Phase 3 以後
 

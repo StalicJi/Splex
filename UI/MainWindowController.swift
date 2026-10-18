@@ -448,8 +448,76 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             content.focusActiveTerminal(force: true)
         case .discard: discardTask(id)
         case .retryCleanup: Task { await tasks.retryCleanup(id) }
-        case .merge: break
+        case .merge: mergeTask(id)
         }
+    }
+
+    /// 合併：先檢查（不寫入），通過才收齊修改並 squash，再由 commit 訊息 sheet 確認後 commit 與清理。
+    func mergeTask(_ id: TaskID) {
+        guard let window else { return }
+        Task { await runMerge(id, window: window) }
+    }
+
+    private func runMerge(_ id: TaskID, window: NSWindow) async {
+        guard let task = tasks.task(id) else { return }
+        do {
+            switch try await tasks.checkMerge(id) {
+            case .ready:
+                break
+            case .blocked(let reason):
+                inform(on: window, message: "還不能合併「\(task.name)」", detail: reason)
+                return
+            case .baseBranchMissing(let candidates):
+                pickBaseBranch(for: task, candidates: candidates, on: window)
+                return
+            }
+            let message = try await tasks.beginMerge(id)
+            TaskMergeSheet.present(task: task, message: message, on: window, onMerge: { [weak self] message in
+                guard let self else { return }
+                do {
+                    try await tasks.finishMerge(id, message: message)
+                } catch {
+                    inform(on: window, message: "合併沒有完成，已還原",
+                           detail: "commit 失敗，任務仍在審閱中。\n\(TaskManager.describe(error))")
+                }
+            }, onCancel: { [weak self] in
+                try? await self?.tasks.cancelMerge(id)
+            })
+        } catch TaskGitError.conflicts(let paths) {
+            inform(on: window, message: "和 \(task.baseBranch) 有衝突，已還原合併", detail: [
+                "衝突的檔案：\(paths.joined(separator: "、"))",
+                "請 claude 在任務終端機 rebase 到最新的基底後再合併。",
+            ].joined(separator: "\n"))
+        } catch {
+            inform(on: window, message: "無法合併「\(task.name)」", detail: TaskManager.describe(error))
+        }
+    }
+
+    /// 基底 branch 已被刪除：改選要合進的 branch 後重新檢查。
+    private func pickBaseBranch(for task: TaskModel, candidates: [String], on window: NSWindow) {
+        let alert = NSAlert()
+        alert.messageText = "基底 branch \(task.baseBranch) 已不存在"
+        alert.informativeText = "選擇要把任務「\(task.name)」合併進哪個 branch。"
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26), pullsDown: false)
+        popup.addItems(withTitles: candidates)
+        alert.accessoryView = popup
+        let confirm = alert.addButton(withTitle: "改用這個 branch")
+        confirm.isEnabled = !candidates.isEmpty
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard response == .alertFirstButtonReturn, let branch = popup.titleOfSelectedItem, let self else { return }
+                self.tasks.changeBaseBranch(task.id, to: branch)
+                self.mergeTask(task.id)
+            }
+        }
+    }
+
+    private func inform(on window: NSWindow, message: String, detail: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.beginSheetModal(for: window)
     }
 
     /// 丟棄前確認：列出會刪除的 branch、worktree 與 Workspace。
