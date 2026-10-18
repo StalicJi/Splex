@@ -16,13 +16,20 @@ struct GitCommandOutput: Sendable {
 struct GitCommandRunner: Sendable {
     var executable = URL(fileURLWithPath: "/usr/bin/git")
 
-    func run(_ arguments: [String], in directory: String, maxOutputBytes: Int = .max) async throws -> GitCommandOutput {
+    /// `isReadOnly` 為 false 時不設 `GIT_OPTIONAL_LOCKS=0`（寫入型指令需要正常取得鎖）；
+    /// exit code 在 `acceptedExitCodes` 內視為成功（例如 `git diff --no-index` 有差異時回傳 1）。
+    func run(
+        _ arguments: [String], in directory: String, maxOutputBytes: Int = .max,
+        isReadOnly: Bool = true, acceptedExitCodes: Set<Int32> = [0]
+    ) async throws -> GitCommandOutput {
         let handle = ProcessHandle()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(with: Result {
-                        try runBlocking(arguments, in: directory, maxOutputBytes: maxOutputBytes, handle: handle)
+                        try runBlocking(
+                            arguments, in: directory, maxOutputBytes: maxOutputBytes, isReadOnly: isReadOnly,
+                            acceptedExitCodes: acceptedExitCodes, handle: handle)
                     })
                 }
             }
@@ -32,13 +39,16 @@ struct GitCommandRunner: Sendable {
     }
 
     private func runBlocking(
-        _ arguments: [String], in directory: String, maxOutputBytes: Int, handle: ProcessHandle
+        _ arguments: [String], in directory: String, maxOutputBytes: Int, isReadOnly: Bool,
+        acceptedExitCodes: Set<Int32>, handle: ProcessHandle
     ) throws -> GitCommandOutput {
         let process = Process()
         process.executableURL = executable
         process.arguments = ["-C", directory, "--no-pager", "-c", "core.quotePath=false"] + arguments
         var environment = ProcessInfo.processInfo.environment
-        environment["GIT_OPTIONAL_LOCKS"] = "0"
+        if isReadOnly {
+            environment["GIT_OPTIONAL_LOCKS"] = "0"
+        }
         environment["GIT_TERMINAL_PROMPT"] = "0"
         environment["LC_ALL"] = "C"
         process.environment = environment
@@ -83,7 +93,7 @@ struct GitCommandRunner: Sendable {
 
         if handle.isCancelled { throw CancellationError() }
         if isTruncated { return GitCommandOutput(data: data, isTruncated: true) }
-        guard process.terminationStatus == 0 else {
+        guard acceptedExitCodes.contains(process.terminationStatus) else {
             throw Self.error(fromStandardError: String(decoding: errorData.data, as: UTF8.self))
         }
         return GitCommandOutput(data: data, isTruncated: false)
