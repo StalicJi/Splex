@@ -42,8 +42,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     private let pathLabel = Typography.dataLabel()
     private let modeControl = NSSegmentedControl()
     private let diffRequest = LatestRequest()
-    private var repository: GitRepository?
-    private var detail: GitCommitDetail?
+    private var source: GitChangeSource?
     private var items: [TreeItem] = []
     private var selectedChange: GitFileChange?
 
@@ -144,8 +143,8 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     private func reloadExpandedListIfNeeded() {
         guard expandedListNeedsReload else { return }
         expandedListNeedsReload = false
-        if let detail {
-            expandedList.show(detail, repository: repository)
+        if let source {
+            expandedList.show(source)
             expandedList.expandAll()
         } else {
             expandedList.showMessage("")
@@ -156,9 +155,8 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         setScope(scopeControl.selectedSegment == 0 ? .singleFile : .all)
     }
 
-    func show(_ detail: GitCommitDetail?, repository: GitRepository?) {
-        self.detail = detail
-        self.repository = repository
+    func show(_ source: GitChangeSource?) {
+        self.source = source
         diffRequest.cancel()
         selectedChange = nil
         expandedListNeedsReload = true
@@ -168,7 +166,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
             select(first)
         } else {
             pathLabel.stringValue = ""
-            diffView.showMessage(detail == nil ? "" : "這個 commit 沒有檔案變更。")
+            diffView.showMessage(source?.emptyMessage ?? "")
         }
     }
 
@@ -179,7 +177,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     }
 
     func showMessage(_ message: String) {
-        detail = nil
+        source = nil
         diffRequest.cancel()
         reloadTree()
         pathLabel.stringValue = ""
@@ -204,12 +202,12 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     }
 
     private func loadDiff(for change: GitFileChange) {
-        guard let repository, let commit = detail?.commit, change != selectedChange else { return }
+        guard let source, change != selectedChange else { return }
         selectedChange = change
         pathLabel.stringValue = change.oldPath.map { "\($0) → \(change.path)" } ?? change.path
         pathLabel.toolTip = pathLabel.stringValue
         diffView.showMessage("讀取中…")
-        diffRequest.start({ try await repository.diff(of: change, in: commit) }) { [weak self] result in
+        diffRequest.start({ try await source.diff(of: change) }) { [weak self] result in
             switch result {
             case .success(let diff): self?.diffView.show(diff, path: change.path)
             case .failure(let error): self?.diffView.showMessage(GitStyle.message(for: error))
@@ -220,7 +218,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     // MARK: - 資料夾樹與搜尋
 
     private func reloadTree() {
-        items = GitChangeTree.build(detail?.changes ?? [], filter: searchField.stringValue).map(TreeItem.init)
+        items = GitChangeTree.build(source?.changes ?? [], filter: searchField.stringValue).map(TreeItem.init)
         outline.reloadData()
         outline.expandItem(nil, expandChildren: true)
         if let selectedChange, let item = item(for: selectedChange, in: items) {

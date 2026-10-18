@@ -401,6 +401,28 @@ final class GitHistoryViewTests: XCTestCase {
 
     // MARK: - 輔助
 
+    /// 變更分頁不綁 commit：任何一組變更都能顯示檔案樹與逐檔 diff，沒有變更時顯示來源自己的說明。
+    func testChangesPaneShowsAnyChangeSource() throws {
+        let pane = GitChangesPane()
+        pane.setScope(.singleFile)
+        pane.show(FakeChangeSource(changes: [
+            GitFileChange(status: .modified, path: "a.txt", oldPath: nil),
+            GitFileChange(status: .modified, path: "b.txt", oldPath: nil),
+        ]))
+        let outline = try XCTUnwrap(descendants(of: NSOutlineView.self, in: pane.view).first)
+        XCTAssertEqual(outline.numberOfRows, 2)
+        let diffTable = try XCTUnwrap(descendants(of: GitDiffView.self, in: pane.view).first
+            .flatMap { descendants(of: NSTableView.self, in: $0).first })
+        waitUntil("第一個檔案的 diff 載入") { diffTable.numberOfRows == 1 }
+
+        let empty = FakeChangeSource(changes: [])
+        pane.show(empty)
+        XCTAssertEqual(outline.numberOfRows, 0)
+        let messages = descendants(of: NSTextField.self, in: pane.view)
+            .filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+        XCTAssertTrue(messages.contains(empty.emptyMessage), "\(messages)")
+    }
+
     private func commitTable(in window: NSWindow) throws -> NSTableView {
         try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
             .first { $0.accessibilityLabel() == "Commit 清單" })
@@ -482,5 +504,15 @@ private struct FakeGitRepository: GitRepository {
 
     func fileContent(sha: String, path: String) async throws -> GitFileContent {
         .text("a\ny\n")
+    }
+}
+
+/// 不屬於任何 commit 的一組變更；每個檔案的 diff 都是一行新增。
+private struct FakeChangeSource: GitChangeSource {
+    let changes: [GitFileChange]
+    var emptyMessage: String { "沒有任何修改。" }
+
+    func diff(of change: GitFileChange) async throws -> GitDiff {
+        GitDiff(lines: [GitDiffLine(kind: .addition, text: "+\(change.path)")], isBinary: false, isTruncated: false)
     }
 }

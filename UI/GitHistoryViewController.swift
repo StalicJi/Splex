@@ -377,7 +377,7 @@ final class GitHistoryViewController: NSViewController {
             switch result {
             case .success(let detail):
                 self.summary.show(detail)
-                self.changes.show(detail, repository: repository)
+                self.changes.show(GitCommitChanges(detail: detail, repository: repository))
                 self.detailTabs.setCount(detail.changes.count, at: 0)
             case .failure(let error):
                 let message = GitStyle.message(for: error)

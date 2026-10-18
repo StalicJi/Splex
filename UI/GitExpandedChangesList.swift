@@ -22,7 +22,7 @@ final class GitExpandedChangesList: NSObject {
     private let expandLimitNote = NSTextField(labelWithString: "")
     private var headerRow: NSView?
     private var sections: [GitCommitFileSection] = []
-    private var repository: GitRepository?
+    private var source: GitChangeSource?
 
     override init() {
         super.init()
@@ -66,11 +66,10 @@ final class GitExpandedChangesList: NSObject {
         setRows([messageLabel])
     }
 
-    func show(_ detail: GitCommitDetail, repository: GitRepository?) {
-        self.repository = repository
-        let commit = detail.commit
-        sections = detail.changes.map { change in
-            let section = GitCommitFileSection(change: change, commit: commit)
+    func show(_ source: GitChangeSource) {
+        self.source = source
+        sections = source.changes.map { change in
+            let section = GitCommitFileSection(change: change)
             section.onToggle = { [weak self] in self?.loadNextDiff() }
             section.onOpenInChanges = { [weak self] change in self?.onOpenChange?(change) }
             return section
@@ -78,7 +77,7 @@ final class GitExpandedChangesList: NSObject {
         updateExpandAllTitle()
         var rows: [NSView] = [makeHeaderRow()]
         rows += sections.map(\.view)
-        if detail.changes.isEmpty { rows = [messageLabel]; messageLabel.stringValue = "這個 commit 沒有檔案變更。" }
+        if source.changes.isEmpty { rows = [messageLabel]; messageLabel.stringValue = source.emptyMessage }
         setRows(rows)
         scrollView.contentView.scroll(to: .zero)
     }
@@ -122,10 +121,10 @@ final class GitExpandedChangesList: NSObject {
     /// 一次只載入一個檔案的 diff，載完再載下一個展開中、還沒載過的檔案。
     private func loadNextDiff() {
         updateExpandAllTitle()
-        guard let repository, !sections.contains(where: \.isLoading),
+        guard let source, !sections.contains(where: \.isLoading),
               let next = sections.first(where: { $0.isExpanded && !$0.isLoaded })
         else { return }
-        next.load(from: repository) { [weak self] in self?.loadNextDiff() }
+        next.load(from: source) { [weak self] in self?.loadNextDiff() }
     }
 
     private func updateExpandAllTitle() {
@@ -155,7 +154,6 @@ final class GitCommitFileSection: NSObject {
     private(set) var isLoading = false
 
     private let change: GitFileChange
-    private let commit: GitCommit
     private let disclosure = NSImageView()
     /// 第一次展開時才建立：大型 commit 有幾百個檔案，每個都先建好 diff 檢視器會讓排版卡住。
     private lazy var diffView = makeDiffView()
@@ -163,9 +161,8 @@ final class GitCommitFileSection: NSObject {
     private lazy var diffHeight = diffView.heightAnchor.constraint(equalToConstant: 32)
     private let request = LatestRequest()
 
-    init(change: GitFileChange, commit: GitCommit) {
+    init(change: GitFileChange) {
         self.change = change
-        self.commit = commit
         super.init()
         view.orientation = .vertical
         view.alignment = .leading
@@ -204,12 +201,11 @@ final class GitCommitFileSection: NSObject {
         updateDisclosure()
     }
 
-    func load(from repository: GitRepository, completion: @escaping () -> Void) {
+    func load(from source: GitChangeSource, completion: @escaping () -> Void) {
         isLoading = true
         diffView.showMessage("讀取中…")
         let change = change
-        let commit = commit
-        request.start({ try await repository.diff(of: change, in: commit) }) { [weak self] result in
+        request.start({ try await source.diff(of: change) }) { [weak self] result in
             guard let self else { return }
             self.isLoading = false
             self.isLoaded = true
