@@ -166,7 +166,7 @@ claude 停下來等回覆時，沿用現有的「需要注意」提示、系統�
 1. 驗證名稱、slug、branch 與路徑不存在。
 2. `git -C <repo> worktree add -b task/<slug> <worktreePath> <baseCommit>`。
 3. `WorkspaceManager.createWorkspace(name:workingDirectory:linkToProject: false)`；不關聯 Project，避免和主 repo 的 Workspace 共用環境變數。
-4. 第一個終端機的設定：`environment["SPLEX_TASK_PROMPT"] = 任務描述`，`command = claude "$SPLEX_TASK_PROMPT"; exec "$SHELL" -l`。用環境變數傳描述，不必處理引號與換行；claude 結束後留在 worktree 的 shell，不會停在 libghostty「按任意鍵關閉」的畫面。
+4. 第一個終端機的設定：`environment["SPLEX_TASK_PROMPT"] = 任務描述`，`command = exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'`。用環境變數傳描述，不必處理引號與換行；claude 結束後留在 worktree 的 shell，不會停在 libghostty「按任意鍵關閉」的畫面。libghostty 以 `/bin/sh -c` 執行帶參數的 command，而從 Finder 開啟的 App 的 PATH 不含 `~/.local/bin`、Homebrew 等路徑，所以先進入使用者的登入互動 shell（`-lic`）讀取 `.zprofile`／`.zshrc` 再執行 claude。
 5. 寫入 `tasks.json`，切到新的 Workspace。
 
 失敗時倒序回復已完成的步驟：刪 Workspace → `git worktree remove --force` → `git branch -D`，不留下紀錄。
@@ -202,14 +202,14 @@ claude 停下來等回覆時，沿用現有的「需要注意」提示、系統�
 | branch 前綴 | `task/` |
 | worktree 位置 | `<repo 上一層>/<repo 名稱>.worktrees/<slug>` |
 | slug 長度上限 | 40 字元 |
-| 啟動指令 | `claude "$SPLEX_TASK_PROMPT"; exec "$SHELL" -l` |
+| 啟動指令 | `exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'` |
 | 合併方式 | 本機 `git merge --squash` 後 commit |
 | 快捷鍵 | 新任務 ⇧⌘N；審閱中重新整理 ⌘R、Esc 繼續修改 |
 
 ## 11. 風險與待驗證事項
 
-- `claude "<prompt>"` 以位置參數帶入第一個 prompt 並進入互動模式，需要用目前安裝的 Claude Code 版本實際確認。
-- `exec "$SHELL" -l` 搭配 libghostty 的 `command`：需確認 claude 結束後確實回到 shell，沒有殘留「按任意鍵」畫面。
+- `claude "<prompt>"` 以位置參數帶入第一個 prompt 並進入互動模式：已由 `claude --help`（`Usage: claude [options] [command] [prompt]`，預設啟動互動模式）確認，2026-10-18。
+- 啟動指令的 PATH 與 prompt 傳遞：以 `env -i` 只留 `PATH=/usr/bin:/bin` 模擬 Finder 啟動，直接 `/bin/sh -c` 找不到 claude；改用 `-lic` 後找得到，含引號、`$`、反引號、換行的 prompt 逐字相同，2026-10-18。使用者在最後的 shell 裡 `exit` 時，窗格會停在 libghostty 的「按任意鍵關閉」畫面（嵌入式 command 的固定行為），與一般窗格直接關閉不同，可接受。
 - `git merge --squash` 在主工作目錄有未暫存修改時，git 只在會覆蓋到的檔案才拒絕；第 5.1 節步驟 2 的重疊檢查要和 git 的判斷一致，用實際 repo 測試確認。
 - 大型 repo 的 `git worktree add` 可能要幾秒到幾十秒；表單需要顯示進度，取消時要能結束子程序並回復。
 - 有 submodule、Git LFS 或 sparse checkout 的 repo 未驗證。

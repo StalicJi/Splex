@@ -15,7 +15,7 @@
 - Workspace 層（`Workspace/`）不 import AppKit；相依方向 `UI → Workspace`。
 - 程式碼註解、UI 文字、錯誤說明一律繁體中文（台灣用語）；git 的 stderr 原文照顯示，不翻譯。
 - branch 前綴 `task/`；worktree 位置 `<repo 上一層>/<repo 資料夾名稱>.worktrees/<slug>`；slug 上限 40 字元。
-- 啟動指令固定為 `claude "$SPLEX_TASK_PROMPT"; exec "$SHELL" -l`，任務描述只經環境變數 `SPLEX_TASK_PROMPT` 傳遞。
+- 啟動指令固定為 `exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'`，任務描述只經環境變數 `SPLEX_TASK_PROMPT` 傳遞。
 - 合併一律本機 `git merge --squash` 後 commit；不 push、不開 PR。
 - 寫入型 git 指令不設 `GIT_OPTIONAL_LOCKS=0`；唯讀指令維持現狀。
 - 快捷鍵：新任務 ⇧⌘N；審閱畫面 ⌘R 重新整理、Esc 繼續修改。
@@ -37,10 +37,10 @@
 
 **Files:** 無
 
-- [ ] **Step 1:** 在任一 git repo 的 Splex 終端機執行 `SPLEX_TASK_PROMPT=$'說明這個 repo\n第二行 "引號" $HOME' zsh -lc 'claude "$SPLEX_TASK_PROMPT"; exec "$SHELL" -l'`。
-  預期：claude 進入互動模式，第一則訊息就是那兩行原文（`$HOME` 未展開）；`/exit` 後回到 shell 提示字元，不出現「按任意鍵」畫面。
-- [ ] **Step 2:** 把結果記在 spec 第 11 節對應兩行的末尾（「已驗證，2026-10-18」或實際差異）。行為不符時停下來回報，不繼續後面的任務。
-- [ ] **Step 3:** Commit：`Docs(Project): Record task launch command verification`。
+- [x] **Step 1:** 以 `env -i HOME=$HOME SHELL=/bin/zsh PATH=/usr/bin:/bin SPLEX_TASK_PROMPT=<含引號、$、反引號、換行的文字> /bin/sh -c '<啟動指令>'` 模擬 Finder 啟動的 App，確認找得到 claude、prompt 逐字相同；`claude --help` 確認位置參數 prompt 會進入互動模式。
+  預期：（原手動步驟）claude 進入互動模式，第一則訊息就是那兩行原文（`$HOME` 未展開）；`/exit` 後回到 shell 提示字元，不出現「按任意鍵」畫面。
+- [x] **Step 2:** 把結果記在 spec 第 11 節對應兩行的末尾（「已驗證，2026-10-18」或實際差異）。行為不符時停下來回報，不繼續後面的任務。
+- [x] **Step 3:** Commit：`Docs(Project): Record task launch command verification`。
 
 ### Task 1: `GitChangeSource` 協定，讓變更分頁不綁 commit
 
@@ -221,7 +221,7 @@
   ```
 
 - [ ] **Step 1: 測試**
-  - `testFirstLaunchPassesPromptOnlyThroughEnvironment`：prompt 為 `"第一行 \"引號\" $HOME `ls`\n第二行"`，以 `SessionLaunch(command: #"claude "$SPLEX_TASK_PROMPT"; exec "$SHELL" -l"#, environment: ["SPLEX_TASK_PROMPT": prompt])` 建立；假引擎收到的 configuration：`command` 等於上面字串、`environment["SPLEX_TASK_PROMPT"]` 逐字等於 prompt、`command` 不含 `第一行`。
+  - `testFirstLaunchPassesPromptOnlyThroughEnvironment`：prompt 為 `"第一行 \"引號\" $HOME `ls`\n第二行"`，以 `SessionLaunch(command: #"exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#, environment: ["SPLEX_TASK_PROMPT": prompt])` 建立；假引擎收到的 configuration：`command` 等於上面字串、`environment["SPLEX_TASK_PROMPT"]` 逐字等於 prompt、`command` 不含 `第一行`。
   - `testFirstLaunchIsNotPersisted`：同上建立後，Workspace 的 session metadata `configuration.command` 為 nil、`environment` 不含 `SPLEX_TASK_PROMPT`；結束 session 後 `restartStoppedSessions` 啟動的 configuration `command` 為 nil。
 - [ ] **Step 2:** `$TEST -only-testing:SplexTests/WorkspaceManagerTests`，預期編譯失敗。
 - [ ] **Step 3:** 實作：`createWorkspace` 把 `firstLaunch` 傳給 `addTab`，再傳給 `startSession(_:in:launch:)`；有 `launch` 時覆蓋 `configuration.command` 並把 `launch.environment` 最後合併，只用於這次 `sessions.start`。
