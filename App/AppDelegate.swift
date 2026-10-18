@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let terminalEngine: TerminalEngine
     private var workspaceManager: WorkspaceManager?
     private var windowController: MainWindowController?
+    /// App 不在前景時把需要注意的終端機送成系統通知。
+    private var attentionNotifier: AttentionNotifier?
 
     init(terminalEngine: TerminalEngine) {
         self.terminalEngine = terminalEngine
@@ -34,6 +36,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controller.showWindow(nil)
         windowController = controller
+        let notifier = AttentionNotifier(manager: manager, isAppActive: isUserViewingWindow)
+        notifier.onPermissionMissing = { [weak controller] in
+            guard let window = controller?.window else { return }
+            NotificationPermissionReminder.present(on: window)
+        }
+        notifier.start()
+        attentionNotifier = notifier
         // 視窗從縮小恢復、或不再被蓋住時 App 早已在前景，不會收到 applicationDidBecomeActive，要另外接。
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowDidChangeOcclusionState(_:)),
@@ -53,10 +62,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         userDidReturnToWindow()
     }
 
-    /// 使用者重新看到主視窗：作用中窗格的提示視為已看到。
+    /// 使用者重新看到主視窗：作用中窗格的提示視為已看到，並清掉已送出的系統通知。
     private func userDidReturnToWindow() {
         guard isUserViewingWindow() else { return }
         workspaceManager?.appDidBecomeActive()
+        attentionNotifier?.appDidBecomeActive()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -89,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Workspace 初始化
 
-    /// 傳給 WorkspaceManager 的 `isAppActive`：App 在前景而且主視窗看得到（縮小時不算）。
+    /// 傳給 WorkspaceManager 與 AttentionNotifier 的 `isAppActive`：App 在前景而且主視窗看得到（縮小時不算）。
     private var isUserViewingWindow: () -> Bool {
         { [weak self] in WindowViewing.isUserViewing(self?.windowController?.window) }
     }

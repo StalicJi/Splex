@@ -52,6 +52,40 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertTrue(changes.contains(.attention), "提示改變時要通知 UI 更新")
     }
 
+    /// 有新提示時通知訂閱者（系統通知用）；同一個終端機的提示內容沒變（例如連續響鈴）不重複。
+    func testAttentionRaisedCallbackFiresOncePerNewNotice() throws {
+        let manager = makeManager()
+        let (a, _, session) = try makeBackgroundSession(in: manager)
+        var raised: [AttentionNotice] = []
+        manager.onAttentionRaised = { raised.append($0) }
+
+        session.simulateAttention(.bell)
+        session.simulateAttention(.bell)
+        XCTAssertEqual(raised.map(\.reason), [.terminal(.bell)], "連續響鈴只通知一次")
+
+        let notification = TerminalAttention.notification(title: "Claude Code", body: "等待你的回覆")
+        session.simulateAttention(notification)
+        XCTAssertEqual(raised.map(\.reason), [.terminal(.bell), .terminal(notification)], "內容不同時再通知")
+        XCTAssertEqual(raised.last?.workspaceID, a)
+    }
+
+    /// 通知列表依新到舊排列；點其中一筆切到那個終端機並清除它的提示。
+    func testRevealSessionSelectsTerminalAndClearsItsNotice() throws {
+        let manager = makeManager()
+        let (a, b, sessionA) = try makeBackgroundSession(in: manager)
+        let sessionB = try XCTUnwrap(engine.createdSessions.last)
+        _ = try createWorkspace("C", in: manager)
+        sessionA.simulateAttention(.bell)
+        sessionB.simulateAttention(.bell)
+        XCTAssertEqual(manager.attentionNotices.map(\.workspaceID), [b, a], "新的在前")
+        let noticeA = try XCTUnwrap(manager.attentionNotices.last)
+
+        XCTAssertTrue(manager.revealSession(noticeA.sessionID))
+        XCTAssertEqual(manager.selectedWorkspace?.id, a)
+        XCTAssertEqual(manager.attentionNotices.map(\.workspaceID), [b], "看過的提示清除")
+        XCTAssertFalse(manager.revealSession(SessionID()), "找不到終端機時不動作")
+    }
+
     /// 終端機搬到別的 Workspace 時，還沒看到的提示跟著改歸屬，Sidebar 標在新的 Workspace 上。
     func testTransferMovesPendingAttentionToTargetWorkspace() throws {
         let manager = makeManager()

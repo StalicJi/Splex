@@ -2,7 +2,8 @@ import AppKit
 
 /// Splex 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
 ///
-/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是 Inspector 切換；分割指令在選單列與窗格標題列。
+/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是 Git 歷史、通知列表與 Inspector 切換；
+/// 分割指令在選單列與窗格標題列。
 /// Focus Mode 收起 Sidebar、Inspector 與內容區的標頭和狀態列，只留終端機；結束時還原原本的狀態。
 ///
 /// 所有選單指令都在這裡處理（視窗 delegate 位於 responder chain 上），並轉給 `WorkspaceManager`
@@ -14,6 +15,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     static let sidebarToolbarItem = NSToolbarItem.Identifier("Splex.toggleSidebar")
     private static let inspectorToolbarItem = NSToolbarItem.Identifier("Splex.inspector")
     static let gitHistoryToolbarItem = NSToolbarItem.Identifier("Splex.gitHistory")
+    static let notificationsToolbarItem = NSToolbarItem.Identifier("Splex.notifications")
 
     private let manager: WorkspaceManager
     private let sidebar: WorkspaceSidebarViewController
@@ -29,6 +31,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var lastAttentionCount = 0
     /// Git 歷史的工具列項目；開啟中時 icon 換成強調色（沒有背景可以表示按下狀態）。
     private var gitHistoryItem: NSToolbarItem?
+    /// 通知的工具列項目；有需要注意的終端機時 icon 換成強調色，按下去是通知列表。
+    private var notificationsItem: NSToolbarItem?
+    private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
     private lazy var settingsWindowController = SettingsWindowController()
     private var workspaceNumberShortcut: NumberKeyShortcut?
     private var tabNumberShortcut: NumberKeyShortcut?
@@ -99,6 +104,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.toolbar = toolbar
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
+        attentionMenu.onReveal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         manager.onChange = { [weak self] change in self?.handle(change) }
         content.supervisorBadge = { [supervisorMonitor] in supervisorMonitor.badge(for: $0) }
         supervisorMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
@@ -152,6 +158,31 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             NSApp.requestUserAttention(.informationalRequest)
         }
         lastAttentionCount = count
+        updateNotificationsButton()
+    }
+
+    /// 工具列的通知 icon：在滑鼠位置下方彈出通知列表。
+    @objc func showAttentionMenu(_ sender: Any?) {
+        attentionMenu.menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    private func updateNotificationsButton() {
+        let count = manager.attentionCount
+        notificationsItem?.image = Self.toolbarImage(
+            symbol: count > 0 ? "bell.badge" : "bell",
+            description: count > 0 ? "通知（\(count) 則需要注意）" : "通知",
+            isHighlighted: count > 0)
+    }
+
+    /// 工具列 icon；需要強調時（Git 歷史開啟中、有需要注意的終端機）換成強調色，因為工具列項目沒有背景可以表示狀態。
+    private static func toolbarImage(symbol: String, description: String, isHighlighted: Bool) -> NSImage? {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
+        guard isHighlighted,
+              let tinted = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor]))
+        else { return image }
+        // 工具列會把 template 圖示重新上色，強調色要設成非 template 才保得住。
+        tinted.isTemplate = false
+        return tinted
     }
 
     private func reloadAll() {
@@ -235,15 +266,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func updateGitHistoryButton() {
         guard let item = gitHistoryItem else { return }
         let isOn = content.isShowingGitHistory
-        let image = NSImage(
-            systemSymbolName: "arrow.triangle.branch", accessibilityDescription: isOn ? "Git 歷史（開啟中）" : "Git 歷史")
-        if isOn, let tinted = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor])) {
-            // 工具列會把 template 圖示重新上色，強調色要設成非 template 才保得住。
-            tinted.isTemplate = false
-            item.image = tinted
-        } else {
-            item.image = image
-        }
+        item.image = Self.toolbarImage(
+            symbol: "arrow.triangle.branch", description: isOn ? "Git 歷史（開啟中）" : "Git 歷史", isHighlighted: isOn)
         item.isEnabled = manager.selectedWorkspace != nil
     }
 
@@ -274,7 +298,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.brandToolbarItem, .flexibleSpace,
-         Self.gitHistoryToolbarItem, Self.inspectorToolbarItem]
+         Self.gitHistoryToolbarItem, Self.notificationsToolbarItem, Self.inspectorToolbarItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -306,6 +330,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.autovalidates = false
             gitHistoryItem = item
             updateGitHistoryButton()
+            return item
+        case Self.notificationsToolbarItem:
+            // 跟 Git、Inspector 一樣用一般的工具列項目，icon 大小才一致（NSMenuToolbarItem 的 icon 會畫得比較小）；
+            // 按下去自己彈出通知列表，列表在打開時才依目前的提示重建。
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "通知"
+            item.toolTip = "需要注意的終端機"
+            item.action = #selector(showAttentionMenu(_:))
+            item.isBordered = false
+            notificationsItem = item
+            updateNotificationsButton()
             return item
         case Self.sidebarToolbarItem:
             let item = NSToolbarItem(itemIdentifier: identifier)

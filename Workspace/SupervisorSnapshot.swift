@@ -95,6 +95,7 @@ struct SupervisorSnapshot: Decodable, Equatable, Sendable {
     }
 
     /// 需要使用者處理的事項：主對話在等使用者、子代理失敗。代理之間互相等待不算，只顯示在標題列與 Inspector。
+    /// 「回答完成」不在這裡：由 Claude Code 的 Stop hook 送 OSC 777，當成終端機通知處理（~/.claude/hooks/splex-notify.py）。
     var alerts: Set<SupervisorAlert> {
         guard !ended else { return [] }
         let waits = waiting.filter { $0.isMain == true }.map { SupervisorAlert.waiting($0.text) }

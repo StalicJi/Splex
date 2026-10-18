@@ -1,6 +1,7 @@
 import AppKit
 
-/// App 層級的設定視窗（Splex › 設定…，⌘,）：外觀（跟隨系統／淺色／深色）與狀態列要顯示哪幾家 AI CLI 的用量。
+/// App 層級的設定視窗（Splex › 設定…，⌘,）：外觀（跟隨系統／淺色／深色）、狀態列要顯示哪幾家 AI CLI 的用量，
+/// 以及是否發出系統通知；macOS 沒有允許通知時，在通知那一列下方提示並提供「打開通知設定」。
 ///
 /// 只有一個視窗，關掉後再開沿用同一個；每次顯示都重新讀取目前的外觀，選單改過外觀時也會同步。
 @MainActor
@@ -11,8 +12,15 @@ final class SettingsWindowController: NSWindowController {
         (.claude, NSButton(checkboxWithTitle: "Claude Code", target: self, action: #selector(usageChanged(_:)))),
         (.codex, NSButton(checkboxWithTitle: "Codex", target: self, action: #selector(usageChanged(_:)))),
     ]
+    private lazy var notificationCheckbox = NSButton(
+        checkboxWithTitle: "App 不在前景時發出通知", target: self, action: #selector(notificationsChanged(_:)))
+    private let authorization: NotificationAuthorizing
+    private let permissionWarning = NSStackView()
+    private var permissionWarningRow: NSGridRow?
+    private var activationObserver: NSObjectProtocol?
 
-    init() {
+    init(authorization: NotificationAuthorizing = UserNotificationAuthorization()) {
+        self.authorization = authorization
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 120),
             styleMask: [.titled, .closable], backing: .buffered, defer: true)
@@ -41,15 +49,30 @@ final class SettingsWindowController: NSWindowController {
         usageNote.textColor = .secondaryLabelColor
         usageNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
+        let notificationLabel = NSTextField(labelWithString: "系統通知：")
+        notificationLabel.font = Typography.text
+        let notificationNote = NSTextField(wrappingLabelWithString:
+            "終端機需要注意時（例如 Claude Code 等你回覆、響鈴、Supervisor 的 WAIT／FAIL）跳出 macOS 通知，點通知切到那個終端機。")
+        notificationNote.font = Typography.text
+        notificationNote.textColor = .secondaryLabelColor
+        notificationNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
+
+        configurePermissionWarning()
+
         let grid = NSGridView(views: [
             [label, appearanceControl], [NSGridCell.emptyContentView, note],
             [usageLabel, usageBoxes], [NSGridCell.emptyContentView, usageNote],
+            [notificationLabel, notificationCheckbox], [NSGridCell.emptyContentView, notificationNote],
+            [NSGridCell.emptyContentView, permissionWarning],
         ])
+        permissionWarningRow = grid.row(at: 6)
+        permissionWarningRow?.isHidden = true
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = Spacing.small
-        // 外觀與用量兩組之間多留一點距離。
+        // 外觀、用量、通知三組之間多留一點距離。
         grid.row(at: 2).topPadding = Spacing.gutter
+        grid.row(at: 4).topPadding = Spacing.gutter
         grid.columnSpacing = Spacing.small
         note.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
@@ -64,6 +87,16 @@ final class SettingsWindowController: NSWindowController {
         ])
         window.contentView = content
         window.center()
+
+        // 從系統設定打開權限後切回 Splex，提示要跟著消失。
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard self?.window?.isVisible == true else { return }
+                self?.reloadPermissionWarning()
+            }
+        }
     }
 
     @available(*, unavailable)
@@ -75,7 +108,44 @@ final class SettingsWindowController: NSWindowController {
         reloadAppearance()
         let enabled = AgentUsagePreferences.enabledProviders
         for (provider, checkbox) in usageCheckboxes { checkbox.state = enabled.contains(provider) ? .on : .off }
+        notificationCheckbox.state = NotificationPreferences.isEnabled ? .on : .off
+        reloadPermissionWarning()
         super.showWindow(sender)
+    }
+
+    @objc private func notificationsChanged(_ sender: NSButton) {
+        NotificationPreferences.isEnabled = sender.state == .on
+        reloadPermissionWarning()
+    }
+
+    private func configurePermissionWarning() {
+        let icon = NSImageView(image: NSImage(
+            systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil) ?? NSImage())
+        icon.contentTintColor = .systemOrange
+        let text = NSTextField(labelWithString: "macOS 尚未允許 Splex 發出通知")
+        text.font = Typography.text
+        let button = NSButton(
+            title: NotificationPermissionReminder.openSettingsTitle, target: self, action: #selector(openNotificationSettings))
+        button.controlSize = .small
+        permissionWarning.setViews([icon, text, button], in: .leading)
+        permissionWarning.orientation = .horizontal
+        permissionWarning.alignment = .centerY
+        permissionWarning.spacing = Spacing.tight
+    }
+
+    /// 通知開關關閉時不提示權限：使用者本來就不要通知。
+    private func reloadPermissionWarning() {
+        guard NotificationPreferences.isEnabled else {
+            permissionWarningRow?.isHidden = true
+            return
+        }
+        authorization.checkAuthorization { [weak self] isAuthorized in
+            self?.permissionWarningRow?.isHidden = isAuthorized || !NotificationPreferences.isEnabled
+        }
+    }
+
+    @objc private func openNotificationSettings() {
+        NotificationPermissionReminder.openSystemSettings()
     }
 
     private func reloadAppearance() {

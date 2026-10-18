@@ -332,6 +332,41 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(manager.workspaces.map(\.id), [app, other], "不是排序，Workspace 順序不變")
     }
 
+    /// 工具列的通知 icon 在 Git 與 Inspector 中間：有提示時換成強調色，選單列出提示，點一筆切到那個終端機。
+    func testNotificationsToolbarItemListsAttentionAndRevealsTerminal() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let appSession = try XCTUnwrap(engine.createdSessions.last)
+        appSession.simulateTitleChange("claude")
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+
+        let identifiers = try XCTUnwrap(window.toolbar?.items).map(\.itemIdentifier)
+        let gitIndex = try XCTUnwrap(identifiers.firstIndex(of: MainWindowController.gitHistoryToolbarItem))
+        XCTAssertEqual(identifiers[gitIndex + 1], MainWindowController.notificationsToolbarItem)
+        XCTAssertEqual(identifiers[gitIndex + 2].rawValue, "Splex.inspector")
+        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
+        XCTAssertFalse(item.isBordered, "跟其他工具列 icon 一樣沒有背景")
+        XCTAssertFalse(item is NSMenuToolbarItem, "下拉選單型的項目 icon 會被畫得比較小，跟 Git、Inspector 不一致")
+        XCTAssertNotNil(item.action, "點下去彈出通知列表")
+        XCTAssertEqual(item.image?.accessibilityDescription, "通知")
+        let menu = controller.attentionMenu.menu
+        menu.delegate?.menuNeedsUpdate?(menu)
+        XCTAssertEqual(menu.items.map(\.title), ["沒有需要注意的終端機"])
+        XCTAssertFalse(menu.items[0].isEnabled)
+
+        appSession.simulateAttention(.notification(title: "Claude Code", body: "等待你的回覆"))
+        XCTAssertEqual(item.image?.accessibilityDescription, "通知（1 則需要注意）")
+        menu.delegate?.menuNeedsUpdate?(menu)
+        let entry = try XCTUnwrap(menu.items.first)
+        XCTAssertTrue(entry.title.contains("App · claude") && entry.title.contains("等待你的回覆"), entry.title)
+
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(manager.selectedWorkspace?.id, app, "點一筆切到那個終端機")
+        XCTAssertEqual(manager.attentionCount, 0)
+        XCTAssertEqual(item.image?.accessibilityDescription, "通知")
+    }
+
     /// ⌘1～⌘9、⌃1～⌃9 在選單之前處理；多按了其他修飾鍵或數字 0 不算。
     func testNumberKeyShortcutRecognizesModifierDigits() throws {
         func event(_ characters: String, _ modifiers: NSEvent.ModifierFlags) throws -> NSEvent {

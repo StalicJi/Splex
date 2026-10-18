@@ -37,6 +37,8 @@ final class WorkspaceManager {
     private(set) var document: WorkspaceDocument
     /// 資料變更通知（目前只有主視窗訂閱）。
     var onChange: ((WorkspaceChange) -> Void)?
+    /// 出現新的「需要注意」提示時呼叫（系統通知用）；同一個終端機的提示內容沒變時不重複呼叫。
+    var onAttentionRaised: ((AttentionNotice) -> Void)?
 
     private let sessions: TerminalSessionManager
     private let autosaver: WorkspaceAutosaver?
@@ -520,6 +522,17 @@ final class WorkspaceManager {
     /// 需要注意的終端機數量（Dock 圖示的數字）。
     var attentionCount: Int { pendingAttention.count }
 
+    /// 所有還沒看到的提示，新的在前（工具列的通知列表）。
+    var attentionNotices: [AttentionNotice] { pendingAttention.notices.reversed() }
+
+    /// 終端機的顯示名稱：執行中時用目前的標題，否則用最後記錄的標題（通知列表與系統通知）。
+    func title(ofSession sessionID: SessionID) -> String {
+        if let title = sessions.session(for: sessionID)?.title {
+            return title
+        }
+        return document.workspaces.lazy.compactMap { $0.sessions[sessionID]?.lastTitle }.first ?? "終端機"
+    }
+
     /// Workspace 中最新的一筆提示，Sidebar 用來顯示標示與說明文字。
     func latestAttention(in workspaceID: WorkspaceID) -> AttentionNotice? {
         pendingAttention.newest(in: workspaceID)
@@ -560,9 +573,8 @@ final class WorkspaceManager {
         guard sessionID != viewedSessionID, sessions.isLive(sessionID),
               let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id
         else { return false }
-        pendingAttention.raise(AttentionNotice(
+        raiseAttention(AttentionNotice(
             sessionID: sessionID, workspaceID: workspaceID, reason: .supervisor(alert), receivedAt: Date()))
-        onChange?(.attention)
         return true
     }
 
@@ -584,17 +596,35 @@ final class WorkspaceManager {
     /// 沒有提示時回傳 false，不做任何事。
     @discardableResult
     func jumpToLatestAttention() -> Bool {
-        guard let notice = pendingAttention.newest,
-              let pane = pane(of: notice.sessionID, in: notice.workspaceID) else { return false }
-        pendingAttention.remove(notice.sessionID)
-        mutateWorkspace(notice.workspaceID) { workspace in
+        guard let notice = pendingAttention.newest else { return false }
+        return revealSession(notice.sessionID)
+    }
+
+    /// 切換到這個終端機所在的 Workspace、Tab 與窗格，並清除它的提示（通知列表、點系統通知）。
+    /// 找不到終端機時回傳 false，不做任何事。
+    @discardableResult
+    func revealSession(_ sessionID: SessionID) -> Bool {
+        guard let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id,
+              let pane = pane(of: sessionID, in: workspaceID) else { return false }
+        pendingAttention.remove(sessionID)
+        mutateWorkspace(workspaceID) { workspace in
             guard let tabIndex = workspace.tabIndex(containing: pane) else { return }
             workspace.selectedTabID = workspace.tabs[tabIndex].id
             workspace.tabs[tabIndex].activate(pane)
         }
-        document.selectedWorkspaceID = notice.workspaceID
-        commit([.list, .content(notice.workspaceID), .attention])
+        document.selectedWorkspaceID = workspaceID
+        commit([.list, .content(workspaceID), .attention])
         return true
+    }
+
+    /// 記下提示並通知 UI；是新的提示（之前沒有，或內容不同）時再通知系統通知的訂閱者。
+    private func raiseAttention(_ notice: AttentionNotice) {
+        let isNew = pendingAttention.notice(for: notice.sessionID)?.reason != notice.reason
+        pendingAttention.raise(notice)
+        onChange?(.attention)
+        if isNew {
+            onAttentionRaised?(notice)
+        }
     }
 
     // MARK: - 私有輔助
@@ -797,9 +827,8 @@ extension WorkspaceManager: TerminalSessionDelegate {
         guard let (workspaceID, sessionID) = location(of: session), sessionID != viewedSessionID else {
             return false
         }
-        pendingAttention.raise(AttentionNotice(
+        raiseAttention(AttentionNotice(
             sessionID: sessionID, workspaceID: workspaceID, reason: .terminal(attention), receivedAt: Date()))
-        onChange?(.attention)
         return true
     }
 
