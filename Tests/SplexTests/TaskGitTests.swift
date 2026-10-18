@@ -8,21 +8,18 @@ final class TaskGitTests: XCTestCase {
     private var repository: URL!
     private let git = TaskGitCLI()
 
-    /// `TaskGitCLI` 自己 commit 時用的身分與設定；不依賴這台電腦的 git 全域設定（例如 commit 簽章）。
-    private static let gitEnvironment = [
-        "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
-        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "commit.gpgsign", "GIT_CONFIG_VALUE_0": "false",
-    ]
-
     override func setUpWithError() throws {
-        Self.gitEnvironment.forEach { setenv($0.key, $0.value, 1) }
         parent = FileManager.default.temporaryDirectory
             .appendingPathComponent("SplexTaskGitTests-\(UUID().uuidString)", isDirectory: true)
             .resolvingSymlinksInPath()
         repository = parent.appendingPathComponent("repo", isDirectory: true)
         try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
         try run("init", "-q", "-b", "main")
+        // TaskGitCLI 自己 commit 時用的身分與設定，寫在測試 repo 裡（worktree 共用），不依賴這台電腦的全域設定。
+        // 不用 setenv：測試程序改過環境變數後，之後的整合測試在 libghostty 讀設定檔（ghostty_config_load_default_files）時會當掉。
+        try run("config", "user.name", "Test")
+        try run("config", "user.email", "test@example.com")
+        try run("config", "commit.gpgsign", "false")
         try write("a.txt", "a\n")
         try write("b.txt", "b\n")
         try run("add", "-A")
@@ -30,7 +27,6 @@ final class TaskGitTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        Self.gitEnvironment.keys.forEach { unsetenv($0) }
         try? FileManager.default.removeItem(at: parent)
     }
 
