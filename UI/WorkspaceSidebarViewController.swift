@@ -40,13 +40,22 @@ final class WorkspaceSidebarViewController: NSViewController {
         case branch(String)
         case directory(String)
         case notice(String)
+        case task(String)
 
         var text: String {
             switch self {
-            case .branch(let text), .directory(let text), .notice(let text): text
+            case .branch(let text), .directory(let text), .notice(let text), .task(let text): text
             }
         }
     }
+
+    /// 任務紀錄；任務 Workspace 的第二行顯示任務狀態，刪除改走丟棄任務。
+    weak var tasks: TaskManager?
+    /// 丟棄、重試清理等任務動作，交給主視窗處理。
+    var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
+    /// Workspace 已刪除、清理卻沒做完的任務（只有這種任務存在時才顯示）。
+    private let orphanedTaskArea = NSStackView()
+    private var orphanedTasks: [TaskModel] = []
 
     init(manager: WorkspaceManager) {
         self.manager = manager
@@ -98,7 +107,13 @@ final class WorkspaceSidebarViewController: NSViewController {
         headerRow.edgeInsets = NSEdgeInsets(
             top: Spacing.gutter, left: Self.contentLeading, bottom: Spacing.tight, right: Spacing.small)
 
-        let root = NSStackView(views: [headerRow, scrollView, makeQuickAccess()])
+        orphanedTaskArea.orientation = .vertical
+        orphanedTaskArea.alignment = .leading
+        orphanedTaskArea.spacing = Spacing.tight
+        orphanedTaskArea.edgeInsets = NSEdgeInsets(
+            top: Spacing.small, left: Self.contentLeading, bottom: Spacing.small, right: Self.contentLeading)
+        orphanedTaskArea.isHidden = true
+        let root = NSStackView(views: [headerRow, scrollView, orphanedTaskArea, makeQuickAccess()])
         root.orientation = .vertical
         root.alignment = .width
         root.spacing = 0
@@ -139,6 +154,36 @@ final class WorkspaceSidebarViewController: NSViewController {
             tableView.reloadData()
         }
         applySelection()
+        reloadOrphanedTasks()
+    }
+
+    private func reloadOrphanedTasks() {
+        let orphans = (tasks?.tasks ?? []).filter { task in
+            guard case .cleanupFailed = task.state else { return false }
+            return manager.workspace(task.workspaceID) == nil
+        }
+        guard orphans != orphanedTasks else { return }
+        orphanedTasks = orphans
+        orphanedTaskArea.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        orphanedTaskArea.isHidden = orphans.isEmpty
+        guard !orphans.isEmpty else { return }
+        orphanedTaskArea.addArrangedSubview(Typography.sectionHeader("清理未完成的任務"))
+        for task in orphans {
+            let name = NSTextField(labelWithString: task.name)
+            name.font = Typography.text
+            name.lineBreakMode = .byTruncatingTail
+            if case .cleanupFailed(_, let message) = task.state { name.toolTip = message }
+            let retry = NSButton(title: "重試清理", target: self, action: #selector(retryOrphanedTaskCleanup(_:)))
+            retry.bezelStyle = .rounded
+            retry.controlSize = .small
+            retry.identifier = NSUserInterfaceItemIdentifier(task.id.description)
+            orphanedTaskArea.addArrangedSubview(NSStackView(views: [name, NSView(), retry]))
+        }
+    }
+
+    @objc private func retryOrphanedTaskCleanup(_ sender: NSButton) {
+        guard let task = orphanedTasks.first(where: { $0.id.description == sender.identifier?.rawValue }) else { return }
+        onTaskAction?(task.id, .retryCleanup)
     }
 
     /// 選取列的名稱用粗體；其他列一般字重，層次才分得出來。
@@ -299,10 +344,13 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     // MARK: - 私有輔助
 
-    /// 第二行：需要注意時是通知內容，否則是 branch；不在 Git repository 時是目錄。
+    /// 第二行：需要注意時是通知內容；任務是任務狀態；否則是 branch，不在 Git repository 時是目錄。
     private func detail(for workspace: WorkspaceModel) -> Detail {
         if let notice = manager.latestAttention(in: workspace.id) {
             return .notice(notice.reason.summary)
+        }
+        if let task = tasks?.task(forWorkspace: workspace.id) {
+            return .task("任務 · \(task.state.title)")
         }
         let directory = manager.currentDirectory(in: workspace.id) ?? workspace.workingDirectory
         if let branch = branches.branch(for: directory) {
@@ -375,6 +423,11 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     @objc private func deleteClickedWorkspace() {
         guard let id = clickedWorkspaceID, let window = view.window else { return }
+        // 只刪 Workspace 會留下 worktree 與 branch，任務一律走丟棄。
+        if let task = tasks?.task(forWorkspace: id) {
+            onTaskAction?(task.id, .discard)
+            return
+        }
         WorkspaceActions.deleteWorkspace(id, manager: manager, window: window)
     }
 }
@@ -653,6 +706,10 @@ private final class WorkspaceRowView: NSTableCellView {
         case .directory:
             detailIcon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
             detailLabel.lineBreakMode = .byTruncatingHead
+            isNotice = false
+        case .task:
+            detailIcon.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
+            detailLabel.lineBreakMode = .byTruncatingTail
             isNotice = false
         case .notice:
             detailIcon.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)

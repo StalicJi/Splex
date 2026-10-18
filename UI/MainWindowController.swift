@@ -110,6 +110,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         attentionMenu.onReveal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         manager.onChange = { [weak self] change in self?.handle(change) }
+        content.tasks = self.tasks
+        sidebar.tasks = self.tasks
+        content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
+        sidebar.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
+        self.tasks.onChange = { [weak self] in self?.reloadAll() }
         content.supervisorBadge = { [supervisorMonitor] in supervisorMonitor.badge(for: $0) }
         supervisorMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
         supervisorMonitor.start()
@@ -431,8 +436,47 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         WorkspaceActions.closeWorkspaceSessions(id, manager: manager, window: window)
     }
 
+    // MARK: - 任務
+
+    private func handleTaskAction(_ action: TaskBarAction, for id: TaskID) {
+        switch action {
+        case .review: tasks.startReview(id)
+        case .resume: tasks.resumeWork(id)
+        case .discard: discardTask(id)
+        case .retryCleanup: Task { await tasks.retryCleanup(id) }
+        }
+    }
+
+    /// 丟棄前確認：列出會刪除的 branch、worktree 與 Workspace。
+    func discardTask(_ id: TaskID) {
+        guard let window, let task = tasks.task(id) else { return }
+        Task {
+            let summary = try? await tasks.discardSummary(id)
+            let commits = summary.map { "（相對建任務時多了 \($0.commitCount) 個 commit）" } ?? ""
+            let uncommitted = summary.map { "（含 \($0.uncommittedCount) 個尚未 commit 的檔案）" } ?? ""
+            let detail = [
+                "會刪除：",
+                "・branch \(task.branch)\(commits)",
+                "・worktree 資料夾 \(task.worktreePath)\(uncommitted)",
+                "・這個任務的 Workspace 與其中的終端機",
+                "無法復原。",
+            ].joined(separator: "\n")
+            WorkspaceActions.confirm(
+                on: window, message: "要丟棄任務「\(task.name)」嗎？", detail: detail, confirmTitle: "丟棄"
+            ) { [weak self] in
+                guard let self else { return }
+                Task { await self.tasks.discard(id) }
+            }
+        }
+    }
+
+    /// 任務的 Workspace 改走丟棄任務：只刪 Workspace 會留下 worktree 與 branch。
     @objc func deleteWorkspace(_ sender: Any?) {
         guard let window, let id = manager.selectedWorkspace?.id else { return }
+        if let task = tasks.task(forWorkspace: id) {
+            discardTask(task.id)
+            return
+        }
         WorkspaceActions.deleteWorkspace(id, manager: manager, window: window)
     }
 

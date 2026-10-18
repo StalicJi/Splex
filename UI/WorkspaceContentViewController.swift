@@ -49,6 +49,13 @@ final class WorkspaceContentViewController: NSViewController {
     /// 窗格標題列的子代理計數（來自 `SupervisorMonitor`）；預設都沒有。
     var supervisorBadge: (SessionID) -> SupervisorBadge? = { _ in nil }
 
+    /// 任務紀錄；Workspace 是任務時在 Tab 列上方顯示任務列。
+    weak var tasks: TaskManager?
+    /// 任務列上的動作，交給主視窗處理。
+    var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
+    private let taskBar = TaskBarView()
+    private var taskBarTaskID: TaskID?
+
     init(
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) }
@@ -91,7 +98,12 @@ final class WorkspaceContentViewController: NSViewController {
         emptyState.translatesAutoresizingMaskIntoConstraints = false
         terminalArea.addSubview(emptyState)
 
-        let root = NSStackView(views: [tabStrip, tabStripSeparator, terminalArea, statusBarSeparator, statusBar])
+        taskBar.isHidden = true
+        taskBar.onAction = { [weak self] action in
+            guard let self, let id = taskBarTaskID else { return }
+            onTaskAction?(id, action)
+        }
+        let root = NSStackView(views: [taskBar, tabStrip, tabStripSeparator, terminalArea, statusBarSeparator, statusBar])
         root.orientation = .vertical
         root.spacing = 0
         root.alignment = .width
@@ -180,9 +192,11 @@ final class WorkspaceContentViewController: NSViewController {
         guard let workspace = manager.selectedWorkspace else {
             showEmptyState(message: "還沒有任何 Workspace。", buttonTitle: "新增 Workspace…")
             setChrome(tabStripVisible: false, statusBarVisible: false)
+            reloadTaskBar(for: nil)
             return
         }
         let tab = workspace.selectedTab
+        reloadTaskBar(for: workspace)
         reloadStatusBar(for: workspace, activeTab: tab)
         reloadTabStrip(for: workspace)
 
@@ -315,6 +329,18 @@ final class WorkspaceContentViewController: NSViewController {
         let box = NSBox()
         box.boxType = .separator
         return box
+    }
+
+    /// Focus Mode 時與 Tab 列一樣隱藏。
+    private func reloadTaskBar(for workspace: WorkspaceModel?) {
+        guard !isChromeHidden, let workspace, let task = tasks?.task(forWorkspace: workspace.id) else {
+            taskBar.isHidden = true
+            taskBarTaskID = nil
+            return
+        }
+        taskBarTaskID = task.id
+        taskBar.update(task)
+        taskBar.isHidden = false
     }
 
     private func setChrome(tabStripVisible: Bool, statusBarVisible: Bool) {

@@ -1,0 +1,199 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// 任務列、Sidebar 的任務狀態、丟棄確認與清理未完成的任務區。使用假 git 與假終端機引擎。
+@MainActor
+final class TaskBarTests: XCTestCase {
+    private var engine = FakeTerminalEngine()
+    private let git = FakeTaskGit()
+    private var controller: MainWindowController?
+    private var workspaces: WorkspaceManager!
+    private var tasks: TaskManager!
+
+    override func tearDown() async throws {
+        if let window = controller?.window {
+            window.attachedSheet.map(window.endSheet)
+            window.orderOut(nil)
+        }
+        controller = nil
+        try await super.tearDown()
+    }
+
+    /// 建立「App」與任務「Fix Login」兩個 Workspace，選取任務那個。
+    private func makeController(taskState: TaskState = .working) throws -> (MainWindowController, NSWindow, TaskModel) {
+        workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
+        _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let workspaceID = try workspaces.createWorkspace(
+            name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
+        let task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
+        tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        self.controller = controller
+        return (controller, try XCTUnwrap(controller.window), task)
+    }
+
+    // MARK: - 任務列
+
+    func testTaskBarShowsBranchStateAndPrimaryAction() throws {
+        let (_, window, task) = try makeController()
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertFalse(bar.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(bar.frame.height, 28)
+        XCTAssertTrue(texts(in: bar).contains("task/fix-login ← main"), "\(texts(in: bar))")
+        XCTAssertTrue(texts(in: bar).contains("進行中"))
+        let primary = try button("審閱", in: bar)
+
+        primary.performClick(nil)
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+        XCTAssertTrue(texts(in: bar).contains("審閱中"))
+        XCTAssertNoThrow(try button("繼續修改", in: bar))
+    }
+
+    func testTaskBarForMissingAndCleanupFailedTasks() throws {
+        let bar = TaskBarView()
+        var task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
+            workspaceID: WorkspaceID(), state: .missing, createdAt: Date())
+        bar.update(task)
+        XCTAssertTrue(texts(in: bar).contains("worktree 遺失"))
+        XCTAssertTrue(visibleButtons(in: bar).filter { $0.title != "" }.isEmpty, "遺失時沒有主要按鈕，只能從更多選單丟棄")
+        let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
+        XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄…"])
+
+        task.state = .cleanupFailed(step: .removeWorktree, message: "fatal: locked")
+        bar.update(task)
+        XCTAssertTrue(texts(in: bar).contains("清理未完成"))
+        XCTAssertTrue(texts(in: bar).contains { $0.contains("fatal: locked") })
+        var actions: [TaskBarAction] = []
+        bar.onAction = { actions.append($0) }
+        try button("重試清理", in: bar).performClick(nil)
+        XCTAssertEqual(actions, [.retryCleanup])
+    }
+
+    func testNonTaskWorkspaceHasNoTaskBar() throws {
+        let (_, window, _) = try makeController()
+        workspaces.selectWorkspace(atIndex: 0)
+
+        let bar = descendants(of: TaskBarView.self, in: window.contentView).first
+        XCTAssertTrue(bar?.isHiddenOrHasHiddenAncestor ?? true)
+    }
+
+    func testFocusModeHidesTaskBar() throws {
+        let (controller, window, _) = try makeController()
+        controller.toggleFocusMode(nil)
+
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        XCTAssertTrue(bar.isHiddenOrHasHiddenAncestor)
+    }
+
+    // MARK: - Sidebar
+
+    func testSidebarSecondLineShowsTaskState() throws {
+        let (_, window, task) = try makeController()
+        let table = try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+        XCTAssertTrue(rowTexts(table, row: 1).contains("任務 · 進行中"), "\(rowTexts(table, row: 1))")
+        XCTAssertFalse(rowTexts(table, row: 0).contains { $0.hasPrefix("任務") }, "一般 Workspace 不顯示")
+
+        workspaces.selectWorkspace(atIndex: 0)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        _ = session.simulateAttention(.notification(title: "Claude Code", body: "等待你的回覆"))
+        XCTAssertTrue(rowTexts(table, row: 1).contains { $0.contains("等待你的回覆") }, "通知優先於任務狀態")
+        XCTAssertEqual(workspaces.workspace(task.workspaceID)?.name, "Fix Login")
+    }
+
+    // MARK: - 丟棄
+
+    func testDeletingTaskWorkspaceGoesThroughDiscard() throws {
+        let (controller, window, _) = try makeController()
+
+        controller.deleteWorkspace(nil)
+
+        waitUntil("顯示丟棄任務的確認") { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        XCTAssertTrue(texts(in: sheet.contentView).contains { $0.contains("要丟棄任務「Fix Login」嗎？") },
+                      "\(texts(in: sheet.contentView))")
+    }
+
+    func testDiscardConfirmationListsWhatWillBeDeleted() throws {
+        let (controller, window, task) = try makeController()
+        git.commitCountValue = 3
+        git.uncommittedCountValue = 2
+
+        controller.discardTask(task.id)
+        waitUntil("顯示確認") { window.attachedSheet != nil }
+        var sheet = try XCTUnwrap(window.attachedSheet)
+        let detail = texts(in: sheet.contentView).joined(separator: "\n")
+        XCTAssertTrue(detail.contains("3 個 commit") && detail.contains("2 個尚未 commit 的檔案")
+                      && detail.contains("/work/app.worktrees/fix-login"), detail)
+
+        try button("取消", in: sheet.contentView).performClick(nil)
+        waitUntil("取消後關閉") { window.attachedSheet == nil }
+        XCTAssertEqual(tasks.tasks.count, 1, "取消時不丟棄")
+
+        controller.discardTask(task.id)
+        waitUntil("再次顯示確認") { window.attachedSheet != nil }
+        sheet = try XCTUnwrap(window.attachedSheet)
+        try button("丟棄", in: sheet.contentView).performClick(nil)
+        waitUntil("丟棄完成") { self.tasks.tasks.isEmpty }
+        XCTAssertTrue(git.callNames().contains("removeWorktree") && git.callNames().contains("deleteBranch"))
+        XCTAssertNil(workspaces.workspace(task.workspaceID))
+    }
+
+    /// Workspace 已經刪掉、清理卻沒做完的任務，在 Sidebar 底部的任務區重試。
+    func testCleanupFailedTaskWithoutWorkspaceAppearsInSidebarTaskArea() throws {
+        let (_, window, _) = try makeController()
+        XCTAssertNil(visibleButtons(in: window.contentView).first { $0.title == "重試清理" }, "沒有這類任務時不顯示任務區")
+
+        let orphan = TaskModel(
+            id: TaskID(), name: "舊任務", prompt: "p", repositoryRoot: "/work/app", baseBranch: "main", baseCommit: "a",
+            branch: "task/old", worktreePath: "/work/app.worktrees/old", workspaceID: WorkspaceID(),
+            state: .cleanupFailed(step: .removeWorktree, message: "fatal: locked"), createdAt: Date())
+        tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [orphan]), save: { _ in })
+        controller = MainWindowController(manager: workspaces, tasks: tasks)
+        let orphanWindow = try XCTUnwrap(controller?.window)
+        window.orderOut(nil)
+
+        XCTAssertTrue(texts(in: orphanWindow.contentView).contains { $0.contains("舊任務") })
+        let retry = try XCTUnwrap(visibleButtons(in: orphanWindow.contentView).first { $0.title == "重試清理" })
+        retry.performClick(nil)
+        waitUntil("重試成功後移除") { self.tasks.tasks.isEmpty }
+        XCTAssertEqual(git.callNames().suffix(2), ["removeWorktree", "deleteBranch"])
+        XCTAssertNil(visibleButtons(in: orphanWindow.contentView).first { $0.title == "重試清理" })
+    }
+
+    // MARK: - 輔助
+
+    private func rowTexts(_ table: NSTableView, row: Int) -> [String] {
+        descendants(of: NSTextField.self, in: table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            .filter { !$0.isHidden }.map(\.stringValue)
+    }
+
+    private func texts(in root: NSView?) -> [String] {
+        descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
+
+    private func visibleButtons(in root: NSView?) -> [NSButton] {
+        descendants(of: NSButton.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    private func button(_ title: String, in root: NSView?) throws -> NSButton {
+        try XCTUnwrap(visibleButtons(in: root).first { $0.title == title }, "找不到按鈕「\(title)」")
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+}
