@@ -13,6 +13,58 @@ protocol TaskGit: Sendable {
     func removeWorktree(repository: String, path: String) async throws
     /// branch 不存在時不報錯。
     func deleteBranch(_ branch: String, repository: String) async throws
+
+    /// 任務 worktree 目前內容和基底的分岔點比較，含已 commit、未 commit 與未追蹤的檔案。
+    func review(worktree: String, baseBranch: String) async throws -> TaskReview
+    func reviewDiff(of change: GitFileChange, worktree: String, mergeBase: String) async throws -> GitDiff
+    func mainTreeStatus(repository: String) async throws -> MainTreeStatus
+    func commitCount(from base: String, to branch: String, repository: String) async throws -> Int
+    /// 未 commit 與未追蹤的檔案數。
+    func uncommittedCount(worktree: String) async throws -> Int
+    /// 有未 commit 或未追蹤的檔案時全部加入並 commit；沒有時回傳 false。
+    func commitAll(worktree: String, message: String) async throws -> Bool
+    /// 在主工作目錄 `git merge --squash`；衝突時先 `git reset --merge` 還原，再拋 `TaskGitError.conflicts`。
+    func squashMerge(branch: String, repository: String) async throws
+    /// 還原尚未 commit 的 squash；不影響和合併無關的未暫存修改。
+    func resetMerge(repository: String) async throws
+    func commit(repository: String, message: String) async throws
+}
+
+/// 審閱畫面的摘要與變更清單。
+struct TaskReview: Equatable, Sendable {
+    let mergeBase: String
+    /// 依路徑排序；未追蹤的檔案狀態為 `.added`。
+    let changes: [GitFileChange]
+    let insertions: Int
+    let deletions: Int
+    /// 基底 branch 在分岔點之後多了幾個 commit。
+    let baseAheadCount: Int
+}
+
+/// 主工作目錄的狀態，合併前檢查用。
+struct MainTreeStatus: Equatable, Sendable {
+    let branch: String?
+    let stagedPaths: [String]
+    let unstagedOrUntrackedPaths: [String]
+}
+
+enum TaskGitError: Error, Equatable {
+    /// squash 合併有衝突（已還原），附上衝突的檔案。
+    case conflicts([String])
+}
+
+/// 審閱畫面交給 `GitChangesPane` 的變更來源。
+struct TaskReviewChanges: GitChangeSource {
+    let review: TaskReview
+    let worktree: String
+    let git: TaskGit
+
+    var changes: [GitFileChange] { review.changes }
+    var emptyMessage: String { "這個任務還沒有修改。" }
+
+    func diff(of change: GitFileChange) async throws -> GitDiff {
+        try await git.reviewDiff(of: change, worktree: worktree, mergeBase: review.mergeBase)
+    }
 }
 
 /// 以 `git` 指令實作的 `TaskGit`。
@@ -62,6 +114,140 @@ struct TaskGitCLI: TaskGit {
     func deleteBranch(_ branch: String, repository: String) async throws {
         guard try await branchExists(branch, repository: repository) else { return }
         _ = try await runner.run(["branch", "-D", branch], in: repository, isReadOnly: false)
+    }
+
+    // MARK: - 審閱
+
+    func review(worktree: String, baseBranch: String) async throws -> TaskReview {
+        let mergeBase = try await text(["merge-base", baseBranch, "HEAD"], in: worktree)
+        let tracked = GitOutputParser.fileChanges(
+            fromNameStatus: try await runner.run(["diff", "--name-status", "-z", "-M", mergeBase], in: worktree).text)
+        let untrackedPaths = try await untrackedFiles(worktree: worktree)
+        let untracked = untrackedPaths.map { GitFileChange(status: .added, path: $0, oldPath: nil) }
+
+        var insertions = 0
+        var deletions = 0
+        for line in try await text(["diff", "--numstat", mergeBase], in: worktree).split(separator: "\n") {
+            let fields = line.split(separator: "\t")
+            // 二進位檔的行數是「-」，不計入。
+            if fields.count >= 2 {
+                insertions += Int(fields[0]) ?? 0
+                deletions += Int(fields[1]) ?? 0
+            }
+        }
+        insertions += untrackedPaths.reduce(0) { $0 + Self.lineCount(ofFileAt: worktree + "/" + $1) }
+
+        let ahead = Int(try await text(["rev-list", "--count", "\(mergeBase)..\(baseBranch)"], in: worktree)) ?? 0
+        return TaskReview(
+            mergeBase: mergeBase, changes: (tracked + untracked).sorted { $0.path < $1.path },
+            insertions: insertions, deletions: deletions, baseAheadCount: ahead)
+    }
+
+    func reviewDiff(of change: GitFileChange, worktree: String, mergeBase: String) async throws -> GitDiff {
+        let arguments: [String]
+        if change.status == .added {
+            // 新增的檔案（含未追蹤）直接和空檔比較；git diff <commit> 看不到未追蹤的檔案。
+            arguments = ["diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null", change.path]
+        } else {
+            // rename 要同時給新舊路徑，git 才認得出是同一個檔案。
+            arguments = ["diff", "--no-color", "--no-ext-diff", "-M", mergeBase, "--"]
+                + [change.oldPath, change.path].compactMap { $0 }
+        }
+        let output = try await runner.run(
+            arguments, in: worktree, maxOutputBytes: GitCLIRepository.maximumDiffBytes, acceptedExitCodes: [0, 1])
+        return GitCLIRepository.limitedDiff(from: output)
+    }
+
+    // MARK: - 合併
+
+    func mainTreeStatus(repository: String) async throws -> MainTreeStatus {
+        var staged: [String] = []
+        var unstaged: [String] = []
+        for entry in try await statusEntries(in: repository) {
+            if entry.isStaged { staged.append(entry.path) }
+            if entry.isUnstagedOrUntracked { unstaged.append(entry.path) }
+        }
+        return MainTreeStatus(
+            branch: try await currentBranch(repository: repository), stagedPaths: staged,
+            unstagedOrUntrackedPaths: unstaged)
+    }
+
+    func commitCount(from base: String, to branch: String, repository: String) async throws -> Int {
+        Int(try await text(["rev-list", "--count", "\(base)..\(branch)"], in: repository)) ?? 0
+    }
+
+    func uncommittedCount(worktree: String) async throws -> Int {
+        try await statusEntries(in: worktree).count
+    }
+
+    func commitAll(worktree: String, message: String) async throws -> Bool {
+        guard try await uncommittedCount(worktree: worktree) > 0 else { return false }
+        _ = try await runner.run(["add", "-A"], in: worktree, isReadOnly: false)
+        // 這個 commit 只為了讓 squash 收得到修改，不會出現在基底上；hook 留給最後真正的 commit 執行。
+        _ = try await runner.run(["commit", "-q", "--no-verify", "-m", message], in: worktree, isReadOnly: false)
+        return true
+    }
+
+    func squashMerge(branch: String, repository: String) async throws {
+        do {
+            _ = try await runner.run(["merge", "--squash", branch], in: repository, isReadOnly: false)
+        } catch {
+            let conflicts = try await text(["diff", "--name-only", "--diff-filter=U"], in: repository)
+                .split(separator: "\n").map(String.init)
+            guard !conflicts.isEmpty else { throw error }
+            try await resetMerge(repository: repository)
+            throw TaskGitError.conflicts(conflicts)
+        }
+    }
+
+    func resetMerge(repository: String) async throws {
+        _ = try await runner.run(["reset", "--merge"], in: repository, isReadOnly: false)
+    }
+
+    func commit(repository: String, message: String) async throws {
+        let messageFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("splex-commit-\(UUID().uuidString).txt")
+        try message.write(to: messageFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: messageFile) }
+        _ = try await runner.run(["commit", "-q", "-F", messageFile.path], in: repository, isReadOnly: false)
+    }
+
+    // MARK: - 輔助
+
+    /// `git status --porcelain=v1 -z` 的一筆：`XY path`，rename／copy 後面多一筆舊路徑。
+    private struct StatusEntry {
+        let indexStatus: Character
+        let worktreeStatus: Character
+        let path: String
+
+        var isStaged: Bool { indexStatus != " " && indexStatus != "?" }
+        var isUnstagedOrUntracked: Bool { worktreeStatus != " " }
+    }
+
+    private func statusEntries(in directory: String) async throws -> [StatusEntry] {
+        let output = try await runner.run(
+            ["status", "--porcelain=v1", "-z", "--untracked-files=all"], in: directory).text
+        var tokens = output.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)[...]
+        var entries: [StatusEntry] = []
+        while let token = tokens.popFirst(), token.count > 3 {
+            let characters = Array(token)
+            let entry = StatusEntry(indexStatus: characters[0], worktreeStatus: characters[1], path: String(token.dropFirst(3)))
+            if entry.indexStatus == "R" || entry.indexStatus == "C" { _ = tokens.popFirst() }
+            entries.append(entry)
+        }
+        return entries
+    }
+
+    private func untrackedFiles(worktree: String) async throws -> [String] {
+        try await runner.run(["ls-files", "--others", "--exclude-standard", "-z"], in: worktree).text
+            .split(separator: "\0").map(String.init)
+    }
+
+    /// 文字檔的行數；二進位檔（含 NUL）或讀不到時為 0。
+    private static func lineCount(ofFileAt path: String) -> Int {
+        guard let data = FileManager.default.contents(atPath: path), !data.isEmpty, !data.contains(0) else { return 0 }
+        let newlines = data.reduce(0) { $0 + ($1 == UInt8(ascii: "\n") ? 1 : 0) }
+        return data.last == UInt8(ascii: "\n") ? newlines : newlines + 1
     }
 
     private func text(

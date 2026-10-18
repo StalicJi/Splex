@@ -67,11 +67,16 @@ struct GitCLIRepository: GitRepository {
         let output = try await runner.run(
             diffTreeArguments(for: commit) + ["-p", "--no-color", "--no-ext-diff", "--"] + paths,
             in: directory, maxOutputBytes: Self.maximumDiffBytes)
+        return Self.limitedDiff(from: output)
+    }
+
+    /// 解析 diff 輸出；超過 `maximumDiffLines` 行時只留前段並標成截斷（位元組上限由執行 git 時的 `maxOutputBytes` 負責）。
+    static func limitedDiff(from output: GitCommandOutput) -> GitDiff {
         var text = output.text
         var isTruncated = output.isTruncated
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        if lines.count > Self.maximumDiffLines {
-            text = lines.prefix(Self.maximumDiffLines).joined(separator: "\n")
+        if lines.count > maximumDiffLines {
+            text = lines.prefix(maximumDiffLines).joined(separator: "\n")
             isTruncated = true
         }
         return GitOutputParser.diff(from: text, isTruncated: isTruncated)
