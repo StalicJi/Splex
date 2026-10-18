@@ -69,4 +69,13 @@ struct AttentionQueue {
     mutating func remove(_ sessionID: SessionID) -> Bool {
         removeAll { $0.sessionID == sessionID }
     }
+
+    /// 終端機搬到別的 Workspace 時，提示跟著改歸屬；到達順序不變。
+    mutating func reassign(_ sessionIDs: Set<SessionID>, to workspaceID: WorkspaceID) {
+        notices = notices.map { notice in
+            guard sessionIDs.contains(notice.sessionID) else { return notice }
+            return AttentionNotice(
+                sessionID: notice.sessionID, workspaceID: workspaceID, reason: notice.reason, receivedAt: notice.receivedAt)
+        }
+    }
 }

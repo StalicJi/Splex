@@ -145,7 +145,7 @@ final class TabStripView: NSView {
 /// 建立成本不低（按鈕要計算尺寸），所以由 `TabStripView` 重複使用，內容以 `configure` 更新。
 @MainActor
 private final class TabItemView: NSStackView {
-    let selectButton = NSButton(title: "", target: nil, action: nil)
+    let selectButton = TabSelectButton(title: "", target: nil, action: nil)
     let closeButton = NSButton(
         image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "關閉 Tab") ?? NSImage(),
         target: nil, action: nil)
@@ -166,6 +166,7 @@ private final class TabItemView: NSStackView {
         selectButton.lineBreakMode = .byTruncatingMiddle
         selectButton.setAccessibilityRole(.radioButton)
         selectButton.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        selectButton.dragImageView = self
 
         closeButton.isBordered = false
         closeButton.imageScaling = .scaleProportionallyDown
@@ -190,6 +191,7 @@ private final class TabItemView: NSStackView {
 
         let identifier = NSUserInterfaceItemIdentifier(item.id.description)
         selectButton.identifier = identifier
+        selectButton.tabID = item.id
         selectButton.state = isSelected ? .on : .off
         selectButton.toolTip = item.title
         selectButton.setAccessibilityLabel(Self.spokenLabel(for: item))
@@ -277,6 +279,39 @@ private final class TabItemView: NSStackView {
     /// 以透明度切換，不影響排版，也仍可用鍵盤與 VoiceOver 操作。
     private func updateCloseVisibility() {
         closeButton.alphaValue = isSelected || isHovering ? 1 : 0
+    }
+}
+
+/// Tab 的選取按鈕：點一下選取；按住拖曳時開始拖曳整個 Tab（拖到 Sidebar 的 Workspace 上就搬過去）。
+///
+/// NSButton 按下後會自己追蹤滑鼠直到放開，拖曳事件傳不到外層，所以在這裡自己追蹤。
+@MainActor
+private final class TabSelectButton: NSButton, NSDraggingSource {
+    var tabID: TabID?
+    /// 拖曳圖使用的 View：整個 Tab（含底色），而不只是文字。
+    weak var dragImageView: NSView?
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window, let tabID else {
+            super.mouseDown(with: event)
+            return
+        }
+        let start = event.locationInWindow
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if next.type == .leftMouseUp {
+                // 沒有拖曳，跟一般點按一樣送出選取。
+                sendAction(action, to: target)
+                return
+            }
+            if TerminalTransfer.isDrag(from: start, to: next.locationInWindow) {
+                TerminalTransfer.tab(tabID).beginDragging(from: dragImageView ?? self, event: next, source: self)
+                return
+            }
+        }
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        TerminalTransfer.sourceOperationMask(for: context)
     }
 }
 

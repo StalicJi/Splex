@@ -66,6 +66,10 @@ final class PaneHeaderView: NSView {
     private let zoomMenuItem = NSMenuItem(title: "放大窗格", action: nil, keyEquivalent: "")
     private let bottomRule = NSBox()
     private var header: PaneHeader?
+    /// 目前顯示的窗格；標題列會被重複用在不同窗格上（見 `assign(to:)`）。
+    private var pane: PaneID
+    /// 按下滑鼠的位置；移動超過門檻就開始拖曳（拖到 Sidebar 的 Workspace 上把終端機搬過去）。
+    private var mouseDownLocation: NSPoint?
 
     /// 標題列背景，與終端機主題的背景色相同；nil 表示沿用系統顏色。
     var paneBackground: NSColor? {
@@ -75,6 +79,7 @@ final class PaneHeaderView: NSView {
     override var isFlipped: Bool { true }
 
     init(pane: PaneID) {
+        self.pane = pane
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(pane.description)
         // 標題列是卡片的上半部，負責上方兩個圓角；下方接終端機，維持直角。
@@ -138,6 +143,7 @@ final class PaneHeaderView: NSView {
 
     /// 改給另一個窗格使用。內容會在下一次 `update` 時整個重新套用。
     func assign(to pane: PaneID) {
+        self.pane = pane
         identifier = NSUserInterfaceItemIdentifier(pane.description)
         header = nil
     }
@@ -180,7 +186,20 @@ final class PaneHeaderView: NSView {
     // MARK: - 互動
 
     override func mouseDown(with event: NSEvent) {
+        mouseDownLocation = event.locationInWindow
         onAction?(.activate)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = mouseDownLocation, TerminalTransfer.isDrag(from: start, to: event.locationInWindow) else {
+            return
+        }
+        mouseDownLocation = nil
+        TerminalTransfer.pane(pane).beginDragging(from: self, event: event, source: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        mouseDownLocation = nil
     }
 
     @objc private func buttonPressed(_ sender: NSButton) {
@@ -265,5 +284,11 @@ final class PaneHeaderView: NSView {
         button.contentTintColor = .secondaryLabelColor
         button.widthAnchor.constraint(equalToConstant: 20).isActive = true
         return button
+    }
+}
+
+extension PaneHeaderView: NSDraggingSource {
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        TerminalTransfer.sourceOperationMask(for: context)
     }
 }

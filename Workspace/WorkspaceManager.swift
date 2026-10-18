@@ -332,12 +332,8 @@ final class WorkspaceManager {
         let sessionIDs = Array(workspace.tabs[index].paneSessions.values)
         sessionIDs.forEach(sessions.terminate)
         mutateWorkspace(workspaceID) { workspace in
-            workspace.tabs.remove(at: index)
+            workspace.removeTab(at: index)
             sessionIDs.forEach { workspace.sessions.removeValue(forKey: $0) }
-            if workspace.selectedTabID == tabID {
-                let neighbor = min(index, workspace.tabs.count - 1)
-                workspace.selectedTabID = neighbor >= 0 ? workspace.tabs[neighbor].id : nil
-            }
         }
         commit([.list, .content(workspaceID)])
     }
@@ -369,27 +365,63 @@ final class WorkspaceManager {
             return
         }
         let tab = workspace.tabs[tabIndex]
-        guard let remainingLayout = tab.layout.removing(pane) else {
+        guard tab.layout.removing(pane) != nil else {
             closeTab(tab.id, in: workspaceID)
             return
         }
-        if let sessionID = tab.paneSessions[pane] {
+        let sessionID = tab.paneSessions[pane]
+        if let sessionID {
             sessions.terminate(sessionID)
         }
         mutateWorkspace(workspaceID) { workspace in
-            if let sessionID = workspace.tabs[tabIndex].paneSessions.removeValue(forKey: pane) {
+            workspace.removePane(pane, fromTabAt: tabIndex)
+            if let sessionID {
                 workspace.sessions.removeValue(forKey: sessionID)
             }
-            if workspace.tabs[tabIndex].activePaneID == pane {
-                workspace.tabs[tabIndex].activate(
-                    tab.layout.neighbor(of: pane, .previous) ?? remainingLayout.paneIDs.first ?? pane)
-            }
-            if workspace.tabs[tabIndex].zoomedPaneID == pane {
-                workspace.tabs[tabIndex].zoomedPaneID = nil
-            }
-            workspace.tabs[tabIndex].layout = remainingLayout
         }
         commit([.list, .content(workspaceID)])
+    }
+
+    // MARK: - 搬到別的 Workspace
+
+    /// 能不能把終端機放到 `target`：來源存在，而且不在 `target` 裡。拖曳經過 Sidebar 時用來決定是否接受。
+    func canTransfer(_ transfer: TerminalTransfer, to target: WorkspaceID) -> Bool {
+        guard let source = workspaceID(containing: transfer) else { return false }
+        return source != target && workspace(target) != nil
+    }
+
+    /// 把終端機搬到 `target` 的新 Tab（整個 Tab 時沿用原本的 Tab 與版面），Shell 持續執行、不重新啟動。
+    /// 來源 Tab 搬空時關閉，Workspace 保留；之後切到 `target` 並選取搬過去的 Tab。
+    @discardableResult
+    func transfer(_ transfer: TerminalTransfer, to target: WorkspaceID) -> Bool {
+        guard canTransfer(transfer, to: target), let source = workspaceID(containing: transfer) else { return false }
+        var moved: (tab: TerminalTabModel, sessions: [SessionMetadata])?
+        mutateWorkspace(source) { workspace in
+            guard let tab = workspace.detachTab(for: transfer) else { return }
+            moved = (tab, tab.paneSessions.values.compactMap { workspace.sessions.removeValue(forKey: $0) })
+        }
+        guard let moved else { return false }
+        mutateWorkspace(target) { workspace in
+            for var metadata in moved.sessions {
+                metadata.workspaceID = target
+                workspace.sessions[metadata.id] = metadata
+            }
+            workspace.tabs.append(moved.tab)
+            workspace.selectedTabID = moved.tab.id
+        }
+        pendingAttention.reassign(Set(moved.tab.paneSessions.values), to: target)
+        document.selectedWorkspaceID = target
+        commit([.list, .content(source), .content(target)])
+        return true
+    }
+
+    private func workspaceID(containing transfer: TerminalTransfer) -> WorkspaceID? {
+        document.workspaces.first { workspace in
+            switch transfer {
+            case .pane(let pane): workspace.tabIndex(containing: pane) != nil
+            case .tab(let tabID): workspace.tabs.contains { $0.id == tabID }
+            }
+        }?.id
     }
 
     /// 由終端機取得焦點時呼叫；已是作用中的 Pane 時不會發出通知，避免焦點更新循環。
@@ -812,5 +844,56 @@ extension WorkspaceManager: TerminalSessionDelegate {
             mutateSession(sessionID, in: workspaceID) { $0.state = .exited }
         }
         closePane(pane, in: workspaceID)
+    }
+}
+
+// MARK: - Tab 與 Pane 的版面調整（關閉與搬移共用）
+
+private extension WorkspaceModel {
+    /// 拿掉一個 Tab；被拿掉的是選取中的 Tab 時改選旁邊的。
+    @discardableResult
+    mutating func removeTab(at index: Int) -> TerminalTabModel {
+        let tab = tabs.remove(at: index)
+        if selectedTabID == tab.id {
+            let neighbor = min(index, tabs.count - 1)
+            selectedTabID = neighbor >= 0 ? tabs[neighbor].id : nil
+        }
+        return tab
+    }
+
+    /// 從 Tab 的版面拿掉一個窗格；作用中或放大的是它時改到旁邊的窗格。
+    /// 它是 Tab 的最後一個窗格時不動作並回傳 false，由呼叫端決定是否連 Tab 一起拿掉。
+    @discardableResult
+    mutating func removePane(_ pane: PaneID, fromTabAt tabIndex: Int) -> Bool {
+        let tab = tabs[tabIndex]
+        guard let remainingLayout = tab.layout.removing(pane) else { return false }
+        tabs[tabIndex].paneSessions.removeValue(forKey: pane)
+        if tab.activePaneID == pane {
+            tabs[tabIndex].activate(tab.layout.neighbor(of: pane, .previous) ?? remainingLayout.paneIDs.first ?? pane)
+        }
+        if tabs[tabIndex].zoomedPaneID == pane {
+            tabs[tabIndex].zoomedPaneID = nil
+        }
+        tabs[tabIndex].layout = remainingLayout
+        return true
+    }
+
+    /// 拿出要搬走的 Tab：整個 Tab 直接拿掉；單一窗格從版面拿掉（最後一個窗格時連 Tab 一起拿掉），
+    /// 再包成只有它的新 Tab。找不到時回傳 nil。
+    mutating func detachTab(for transfer: TerminalTransfer) -> TerminalTabModel? {
+        switch transfer {
+        case .tab(let tabID):
+            guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return nil }
+            return removeTab(at: index)
+        case .pane(let pane):
+            guard let tabIndex = tabIndex(containing: pane), let sessionID = tabs[tabIndex].paneSessions[pane] else {
+                return nil
+            }
+            if !removePane(pane, fromTabAt: tabIndex) {
+                removeTab(at: tabIndex)
+            }
+            return TerminalTabModel(
+                id: TabID(), layout: SplitTree(pane: pane), activePaneID: pane, paneSessions: [pane: sessionID])
+        }
     }
 }

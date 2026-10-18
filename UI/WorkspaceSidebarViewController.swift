@@ -71,8 +71,9 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.dataSource = self
         tableView.delegate = self
         tableView.menu = makeContextMenu()
-        // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置。
-        tableView.registerForDraggedTypes([Self.rowDragType])
+        // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置；
+        // 窗格標題列或 Tab 拖到某一列上，則是把終端機搬到那個 Workspace。
+        tableView.registerForDraggedTypes([Self.rowDragType, TerminalTransfer.pasteboardType])
         tableView.draggingDestinationFeedbackStyle = .gap
         tableView.setDraggingSourceOperationMask(.move, forLocal: true)
         tableView.onReturn = { [weak self] in self?.onActivateTerminal?() }
@@ -412,11 +413,20 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         return item
     }
 
-    /// 只接受從這個清單拖來的列；放到某一列上時改成插在那一列之前。
+    /// 排序：只接受從這個清單拖來的列，放到某一列上時改成插在那一列之前。
+    /// 搬終端機：放到目標 Workspace 那一列上，不能是終端機目前所在的 Workspace。
     func tableView(
         _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
+        if let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard) {
+            guard let target = transferTargetRow(proposedRow: row),
+                  manager.canTransfer(transfer, to: rows[target].id) else { return [] }
+            if target != row || dropOperation != .on {
+                tableView.setDropRow(target, dropOperation: .on)
+            }
+            return .move
+        }
         guard draggedWorkspaceID(from: info) != nil else { return [] }
         if dropOperation == .on {
             tableView.setDropRow(row, dropOperation: .above)
@@ -428,9 +438,21 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         _ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
+        if let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard) {
+            guard let target = transferTargetRow(proposedRow: row),
+                  manager.transfer(transfer, to: rows[target].id) else { return false }
+            onActivateTerminal?()
+            return true
+        }
         guard let id = draggedWorkspaceID(from: info) else { return false }
         manager.moveWorkspace(id, to: row)
         return true
+    }
+
+    /// 終端機要放到哪一列：游標在列與列之間時算下面那一列，在清單最後面時算最後一列。
+    private func transferTargetRow(proposedRow row: Int) -> Int? {
+        let target = min(row, rows.count - 1)
+        return rows.indices.contains(target) ? target : nil
     }
 }
 

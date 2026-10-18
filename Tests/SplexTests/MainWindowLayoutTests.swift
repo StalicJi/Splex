@@ -295,6 +295,43 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(manager.workspaces.map(\.id), [app, other], "放到列上等同插在那一列之前")
     }
 
+    /// 把終端機拖到 Sidebar 的另一個 Workspace 上：放在列與列之間時改成放到下面那一列上，
+    /// 不能放回自己所在的 Workspace；放開後搬過去並切到目標。
+    func testDroppingTerminalOnSidebarRowMovesItToThatWorkspace() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let other = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        manager.selectWorkspace(app)
+        let (_, window) = try makeController(manager)
+        let table = try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+        let dataSource = try XCTUnwrap(table.dataSource)
+        let header = try XCTUnwrap(descendants(of: PaneHeaderView.self, in: window.contentView).first { !$0.isHidden })
+        XCTAssertTrue(header is NSDraggingSource, "窗格標題列可以拖曳")
+        XCTAssertTrue(descendants(of: NSButton.self, in: window.contentView)
+            .contains { $0.accessibilityRole() == .radioButton && $0 is NSDraggingSource }, "Tab 可以拖曳")
+
+        let pane = try XCTUnwrap(manager.workspace(app)?.selectedTab?.activePaneID)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([TerminalTransfer.pane(pane).pasteboardItem])
+        XCTAssertEqual(TerminalTransfer(pasteboard: pasteboard), .pane(pane))
+        let drag = FakeDraggingInfo(pasteboard: pasteboard, source: header)
+
+        XCTAssertEqual(dataSource.tableView?(table, validateDrop: drag, proposedRow: 0, proposedDropOperation: .on), [],
+                       "不能放回自己所在的 Workspace")
+        XCTAssertEqual(dataSource.tableView?(table, validateDrop: drag, proposedRow: 1, proposedDropOperation: .on), .move)
+        XCTAssertEqual(dataSource.tableView?(table, validateDrop: drag, proposedRow: 2, proposedDropOperation: .above), .move,
+                       "放在清單最後面時算是放到最後一列上")
+
+        XCTAssertTrue(dataSource.tableView?(table, acceptDrop: drag, row: 1, dropOperation: .on) ?? false)
+        XCTAssertEqual(manager.workspace(app)?.tabs.count, 0)
+        XCTAssertEqual(manager.workspace(other)?.tabs.count, 2, "變成 Other 的新 Tab")
+        XCTAssertEqual(manager.selectedWorkspace?.id, other, "放開後切到目標 Workspace")
+        XCTAssertEqual(manager.workspaces.map(\.id), [app, other], "不是排序，Workspace 順序不變")
+    }
+
     /// ⌘1～⌘9、⌃1～⌃9 在選單之前處理；多按了其他修飾鍵或數字 0 不算。
     func testNumberKeyShortcutRecognizesModifierDigits() throws {
         func event(_ characters: String, _ modifiers: NSEvent.ModifierFlags) throws -> NSEvent {

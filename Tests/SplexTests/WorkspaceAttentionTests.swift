@@ -52,6 +52,22 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertTrue(changes.contains(.attention), "提示改變時要通知 UI 更新")
     }
 
+    /// 終端機搬到別的 Workspace 時，還沒看到的提示跟著改歸屬，Sidebar 標在新的 Workspace 上。
+    func testTransferMovesPendingAttentionToTargetWorkspace() throws {
+        let manager = makeManager()
+        let (a, _, session) = try makeBackgroundSession(in: manager)
+        let c = try createWorkspace("C", in: manager)
+        XCTAssertTrue(session.simulateAttention(.bell))
+        let tab = try XCTUnwrap(manager.workspace(a)?.selectedTab?.id)
+
+        appIsActive = false
+        XCTAssertTrue(manager.transfer(.tab(tab), to: c))
+
+        XCTAssertNil(manager.latestAttention(in: a))
+        XCTAssertEqual(manager.latestAttention(in: c)?.reason, .terminal(.bell))
+        XCTAssertEqual(manager.attentionCount, 1)
+    }
+
     func testAttentionFromVisibleActivePaneIsIgnoredWhileAppIsActive() throws {
         let manager = makeManager()
         let id = try createWorkspace("A", in: manager)

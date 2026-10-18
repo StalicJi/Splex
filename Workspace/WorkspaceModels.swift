@@ -41,7 +41,8 @@ enum SessionState: String, Codable, Sendable {
 /// 一個終端機 Session 的描述資料。可以持久化，不代表程序仍然存在。
 struct SessionMetadata: Codable, Equatable, Sendable {
     let id: SessionID
-    let workspaceID: WorkspaceID
+    /// 終端機被拖到別的 Workspace 時會改變。
+    var workspaceID: WorkspaceID
     /// 啟動時使用的設定（目錄、指令、環境變數）。
     var configuration: TerminalSessionConfiguration
     /// Shell 最後回報的工作目錄，重新啟動時優先使用。

@@ -318,4 +318,67 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertTrue(changes.isEmpty, "順序沒變時不通知，也不存檔")
         XCTAssertFalse(engine.createdSessions.contains { $0.isClosed }, "排序不影響終端機")
     }
+
+    // MARK: - 把終端機搬到別的 Workspace
+
+    /// 單一窗格搬過去變成新的 Tab：Shell 不重新啟動，原本的 Tab 留下其他窗格，畫面切到目標。
+    func testTransferPaneMovesRunningSessionIntoNewTab() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let firstPane = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        manager.split(firstPane, placement: .right, in: a)
+        let movedPane = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        let movedSession = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions[movedPane])
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        XCTAssertTrue(manager.canTransfer(.pane(movedPane), to: b))
+        XCTAssertFalse(manager.canTransfer(.pane(movedPane), to: a), "放回自己所在的 Workspace 不算搬移")
+
+        XCTAssertTrue(manager.transfer(.pane(movedPane), to: b))
+
+        let source = try XCTUnwrap(manager.workspace(a))
+        XCTAssertEqual(source.tabs.count, 1)
+        XCTAssertEqual(source.tabs[0].layout.paneIDs, [firstPane], "原本的 Tab 只剩另一個窗格")
+        XCTAssertEqual(source.tabs[0].activePaneID, firstPane)
+        XCTAssertNil(source.sessions[movedSession])
+
+        let target = try XCTUnwrap(manager.workspace(b))
+        XCTAssertEqual(target.tabs.count, 2, "變成目標 Workspace 的新 Tab")
+        let newTab = try XCTUnwrap(target.selectedTab)
+        XCTAssertEqual(newTab.layout.paneIDs, [movedPane])
+        XCTAssertEqual(newTab.paneSessions[movedPane], movedSession, "同一個 Session，沒有重新啟動")
+        XCTAssertEqual(target.sessions[movedSession]?.workspaceID, b)
+        XCTAssertEqual(manager.selectedWorkspace?.id, b, "放開後切到目標 Workspace")
+
+        XCTAssertEqual(engine.createdSessions.count, 3, "沒有建立新的終端機")
+        XCTAssertFalse(engine.createdSessions.contains { $0.isClosed })
+        XCTAssertEqual(manager.runningSessionCount(in: a), 1)
+        XCTAssertEqual(manager.runningSessionCount(in: b), 2)
+        XCTAssertFalse(manager.canTransfer(.pane(movedPane), to: b), "已經在目標裡")
+    }
+
+    /// 整個 Tab 搬過去沿用原本的版面；Tab 裡最後一個窗格被搬走時，原本的 Tab 關閉，Workspace 保留。
+    func testTransferTabKeepsLayoutAndLastPaneClosesSourceTab() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let firstTab = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        manager.newTab(in: a)
+        let splitTab = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        manager.split(splitTab.activePaneID, placement: .down, in: a)
+        let splitLayout = try XCTUnwrap(manager.workspace(a)?.selectedTab?.layout)
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+
+        XCTAssertTrue(manager.transfer(.tab(splitTab.id), to: b))
+        XCTAssertEqual(manager.workspace(a)?.tabs.map(\.id), [firstTab.id])
+        XCTAssertEqual(manager.workspace(a)?.selectedTabID, firstTab.id, "原本選取的 Tab 被搬走時改選旁邊的")
+        let moved = try XCTUnwrap(manager.workspace(b)?.selectedTab)
+        XCTAssertEqual(moved.id, splitTab.id)
+        XCTAssertEqual(moved.layout, splitLayout, "整個 Tab 連同分割版面一起搬")
+        XCTAssertEqual(manager.runningSessionCount(in: b), 3)
+
+        XCTAssertTrue(manager.transfer(.pane(firstTab.activePaneID), to: b))
+        XCTAssertEqual(manager.workspace(a)?.tabs.count, 0, "最後一個窗格搬走後 Tab 關閉")
+        XCTAssertNotNil(manager.workspace(a), "Workspace 本身保留")
+        XCTAssertFalse(engine.createdSessions.contains { $0.isClosed })
+        XCTAssertFalse(manager.transfer(.tab(TabID()), to: a), "找不到來源時不動作")
+    }
 }
