@@ -18,6 +18,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     static let notificationsToolbarItem = NSToolbarItem.Identifier("Splex.notifications")
 
     private let manager: WorkspaceManager
+    /// 任務流程（新任務、審閱、合併）；同一個 Workspace 清單的任務紀錄。
+    let tasks: TaskManager
     private let sidebar: WorkspaceSidebarViewController
     private let content: WorkspaceContentViewController
     private let inspector: InspectorViewController
@@ -41,12 +43,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
     /// `supervisorStore`：Agent Supervisor 快照的資料夾，測試時指向暫存目錄。
+    /// `tasks`：任務紀錄；省略時用不存檔的空白紀錄（測試與沒有任務的情境）。
     init(
-        manager: WorkspaceManager, terminalTheme: TerminalTheme = TerminalTheme(),
+        manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         supervisorStore: SupervisorSnapshotStore = .standard
     ) {
         self.manager = manager
+        self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
         supervisorMonitor = SupervisorMonitor(manager: manager, store: supervisorStore)
         AppearanceMode.current.apply()
         StatusBadge.palette = terminalTheme.palette
@@ -403,6 +407,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func newWorkspace(_ sender: Any?) {
         guard let window else { return }
         WorkspaceActions.createWorkspace(manager: manager, window: window)
+    }
+
+    /// 新任務的 repository 預設為作用中終端機所在的 repo。
+    @objc func newTask(_ sender: Any?) {
+        guard let window else { return }
+        let directory = manager.selectedWorkspace.flatMap { manager.currentDirectory(in: $0.id) }
+        NewTaskSheet.present(tasks: tasks, directory: directory, window: window)
     }
 
     @objc func renameWorkspace(_ sender: Any?) {

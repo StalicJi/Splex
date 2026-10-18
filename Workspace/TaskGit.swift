@@ -9,6 +9,8 @@ protocol TaskGit: Sendable {
     func branchExists(_ branch: String, repository: String) async throws -> Bool
     func addWorktree(repository: String, path: String, branch: String, baseCommit: String) async throws
     func headBranch(worktree: String) async throws -> String?
+    /// 目錄所屬 repo 的主工作目錄；目錄在某個 worktree 裡時也回傳主工作目錄。
+    func mainWorktreeRoot(containing directory: String) async throws -> String
     /// 目錄已不存在時改做 `git worktree prune`。
     func removeWorktree(repository: String, path: String) async throws
     /// branch 不存在時不報錯。
@@ -101,6 +103,12 @@ struct TaskGitCLI: TaskGit {
 
     func headBranch(worktree: String) async throws -> String? {
         try await currentBranch(repository: worktree)
+    }
+
+    func mainWorktreeRoot(containing directory: String) async throws -> String {
+        // 所有 worktree 共用主工作目錄的 .git，它的上一層就是主工作目錄；--show-toplevel 只會回傳所在的 worktree。
+        let commonDirectory = try await text(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: directory)
+        return URL(fileURLWithPath: commonDirectory).deletingLastPathComponent().standardizedFileURL.path
     }
 
     func removeWorktree(repository: String, path: String) async throws {

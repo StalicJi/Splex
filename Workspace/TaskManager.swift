@@ -33,6 +33,13 @@ struct DiscardSummary: Equatable {
     let worktreePath: String
 }
 
+/// 建任務表單的預設值。
+struct TaskFormDefaults: Equatable {
+    let repositoryRoot: String
+    let branches: [String]
+    let baseBranch: String
+}
+
 /// 任務流程的唯一入口：建立、審閱、合併、丟棄與清理。
 ///
 /// 任務模組依賴 `WorkspaceManager`，反過來不成立：Workspace 不知道自己是不是任務。
@@ -85,6 +92,16 @@ final class TaskManager {
     }
 
     // MARK: - 建立
+
+    /// `directory` 所屬 repo 的主工作目錄、本機 branch 與目前的 branch（detached 時用第一個 branch）；
+    /// 不在 repo 裡時回傳 nil。
+    func formDefaults(forDirectory directory: String) async -> TaskFormDefaults? {
+        guard let root = try? await git.mainWorktreeRoot(containing: directory),
+              let branches = try? await git.localBranches(repository: root), let first = branches.first
+        else { return nil }
+        let current = (try? await git.currentBranch(repository: root)) ?? nil
+        return TaskFormDefaults(repositoryRoot: root, branches: branches, baseBranch: current ?? first)
+    }
 
     func preview(_ draft: Draft) async -> TaskPreview {
         let existingSlugs = Set(tasks.map { String($0.branch.dropFirst(TaskSlug.branch(for: "").count)) })

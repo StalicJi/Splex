@@ -1,0 +1,147 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// 建任務 sheet 的實際操作：預設值、即時預覽、送出與錯誤顯示。使用假 git 與假終端機引擎。
+@MainActor
+final class NewTaskSheetTests: XCTestCase {
+    private var controller: MainWindowController?
+    private let git = FakeTaskGit()
+    private var tasks: TaskManager!
+    private var directories: Set<String> = ["/work/app"]
+
+    override func setUp() async throws {
+        git.mainWorktreeRoots["/work/app"] = "/work/app"
+        git.branches = ["dev", "main"]
+        git.existingBranches = ["dev", "main"]
+        git.currentBranch = "main"
+    }
+
+    override func tearDown() async throws {
+        if let window = controller?.window {
+            window.attachedSheet.map(window.endSheet)
+            window.orderOut(nil)
+        }
+        controller = nil
+        try await super.tearDown()
+    }
+
+    private func presentSheet() throws -> NSWindow {
+        let exists: (String) -> Bool = { [unowned self] in directories.contains($0) || git.worktrees.contains($0) }
+        let workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
+            autosaver: nil, directoryExists: exists)
+        _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in },
+                            directoryExists: exists)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        self.controller = controller
+        let window = try XCTUnwrap(controller.window)
+        controller.newTask(nil)
+        let sheet = try XCTUnwrap(window.attachedSheet, "以 sheet 顯示")
+        waitUntil("帶入 repository 預設值") { self.texts(in: sheet).contains("/work/app") }
+        return sheet
+    }
+
+    func testSheetPrefillsRepositoryAndBaseBranch() throws {
+        let sheet = try presentSheet()
+
+        let popup = try XCTUnwrap(descendants(of: NSPopUpButton.self, in: sheet.contentView).first)
+        XCTAssertEqual(popup.itemTitles, ["dev", "main"])
+        XCTAssertEqual(popup.titleOfSelectedItem, "main", "預設是主工作目錄目前的 branch")
+        XCTAssertGreaterThan(sheet.frame.width, 400)
+    }
+
+    func testSheetShowsPreviewAndBlocksSubmitOnProblem() throws {
+        let sheet = try presentSheet()
+        let createButton = try button("建立", in: sheet)
+
+        try type("Fix Login", intoFieldWithPlaceholder: "任務名稱", in: sheet)
+        waitUntil("預覽 branch 與 worktree 路徑") {
+            self.texts(in: sheet).contains { $0.contains("task/fix-login") && $0.contains("/work/app.worktrees/fix-login") }
+        }
+        XCTAssertFalse(createButton.isEnabled, "描述還是空的")
+        XCTAssertTrue(texts(in: sheet).contains { $0.contains("請輸入任務描述") })
+
+        try typePrompt("把登入修好", in: sheet)
+        waitUntil("問題消失、可以送出") { createButton.isEnabled }
+
+        git.existingBranches.insert("task/fix-login")
+        try type("Fix Login", intoFieldWithPlaceholder: "任務名稱", in: sheet)
+        waitUntil("branch 已存在時不能送出") { !createButton.isEnabled }
+        XCTAssertTrue(texts(in: sheet).contains { $0.contains("task/fix-login 已經存在") })
+    }
+
+    func testReturnInsertsNewlineAndCommandReturnSubmits() throws {
+        let sheet = try presentSheet()
+        try type("Fix Login", intoFieldWithPlaceholder: "任務名稱", in: sheet)
+        let promptView = try typePrompt("第一行", in: sheet)
+        waitUntil("可以送出") { (try? self.button("建立", in: sheet).isEnabled) == true }
+
+        sheet.makeFirstResponder(promptView)
+        XCTAssertFalse(sheet.performKeyEquivalent(with: try key("\r", modifiers: [], in: sheet)), "Return 是換行")
+        XCTAssertTrue(sheet.performKeyEquivalent(with: try key("\r", modifiers: .command, in: sheet)), "⌘Return 送出")
+
+        waitUntil("建立完成後關閉 sheet") { self.controller?.window?.attachedSheet == nil }
+        XCTAssertEqual(tasks.tasks.map(\.name), ["Fix Login"])
+        XCTAssertEqual(tasks.tasks.first?.prompt, "第一行")
+    }
+
+    func testCreateFailureKeepsSheetOpenWithGitError() throws {
+        let sheet = try presentSheet()
+        git.fail("addWorktree", with: GitError.commandFailed(stderr: "fatal: x"))
+        let nameField = try type("Fix Login", intoFieldWithPlaceholder: "任務名稱", in: sheet)
+        try typePrompt("把登入修好", in: sheet)
+        let createButton = try button("建立", in: sheet)
+        waitUntil("可以送出") { createButton.isEnabled }
+
+        createButton.performClick(nil)
+
+        waitUntil("顯示 git 的錯誤原文") { self.texts(in: sheet).contains("fatal: x") }
+        XCTAssertTrue(controller?.window?.attachedSheet === sheet, "失敗時不關閉")
+        XCTAssertEqual(nameField.stringValue, "Fix Login", "保留輸入內容")
+        XCTAssertTrue(createButton.isEnabled, "可以再試一次")
+        XCTAssertTrue(tasks.tasks.isEmpty)
+    }
+
+    // MARK: - 輔助
+
+    @discardableResult
+    private func type(_ text: String, intoFieldWithPlaceholder placeholder: String, in sheet: NSWindow) throws -> NSTextField {
+        let field = try XCTUnwrap(descendants(of: NSTextField.self, in: sheet.contentView)
+            .first { $0.placeholderString == placeholder })
+        field.stringValue = text
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+        return field
+    }
+
+    @discardableResult
+    private func typePrompt(_ text: String, in sheet: NSWindow) throws -> NSTextView {
+        // 取得焦點的文字欄位會把 field editor（也是 NSTextView）放進 View 階層，要排除。
+        let textView = try XCTUnwrap(descendants(of: NSTextView.self, in: sheet.contentView).first { !$0.isFieldEditor })
+        textView.string = text
+        textView.didChangeText()
+        return textView
+    }
+
+    private func key(_ characters: String, modifiers: NSEvent.ModifierFlags, in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 36))
+    }
+
+    private func texts(in sheet: NSWindow) -> [String] {
+        descendants(of: NSTextField.self, in: sheet.contentView).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
+
+    private func button(_ title: String, in sheet: NSWindow) throws -> NSButton {
+        try XCTUnwrap(descendants(of: NSButton.self, in: sheet.contentView).first { $0.title == title })
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+}

@@ -28,8 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             createDefaultWorkspace(in: manager)
         }
 
+        let tasks = makeTaskManager(workspaces: manager)
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
-        let controller = MainWindowController(manager: manager)
+        let controller = MainWindowController(manager: manager, tasks: tasks)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
             controller?.applyTerminalTheme(theme)
@@ -48,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self, selector: #selector(windowDidChangeOcclusionState(_:)),
             name: NSWindow.didChangeOcclusionStateNotification, object: controller.window)
         NSApp.activate(ignoringOtherApps: true)
+        Task { await tasks.reconcileOnLaunch() }
 
         if let loadProblem, let window = controller.window {
             presentLoadProblem(loadProblem, on: window)
@@ -132,6 +134,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository),
             isAppActive: isUserViewingWindow)
         return (manager, loadProblem)
+    }
+
+    /// 讀取 `tasks.json`；無法讀取時改用空白紀錄（原檔已備份）。存檔在背景序列佇列寫入，任務狀態很少變動，不必延遲合併。
+    private func makeTaskManager(workspaces: WorkspaceManager) -> TaskManager {
+        let repository: TaskRepository
+        do {
+            repository = TaskRepository(fileURL: try TaskRepository.defaultFileURL())
+        } catch {
+            Self.logger.error("無法建立任務紀錄檔目錄：\(error.localizedDescription, privacy: .public)")
+            return TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
+        }
+        var document = TaskDocument()
+        switch repository.load() {
+        case .empty:
+            break
+        case .loaded(let loaded):
+            document = loaded
+        case .recovered(let reason, _):
+            Self.logger.error("任務紀錄無法讀取，已改用空白紀錄：\(reason, privacy: .public)")
+        }
+        let writeQueue = DispatchQueue(label: "Splex.TaskRepository", qos: .utility)
+        return TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: document, save: { document in
+            do {
+                let data = try TaskRepository.encode(document)
+                writeQueue.async {
+                    do {
+                        try repository.write(data)
+                    } catch {
+                        Self.logger.error("任務紀錄寫檔失敗：\(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            } catch {
+                Self.logger.error("任務紀錄編碼失敗：\(error.localizedDescription, privacy: .public)")
+            }
+        })
     }
 
     private func createDefaultWorkspace(in manager: WorkspaceManager) {

@@ -24,6 +24,8 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     var uncommittedCountValue = 0
     var hasLeftovers = true
     var diff = GitDiff(lines: [], isBinary: false, isTruncated: false)
+    /// 目錄 → 主工作目錄；沒列出的目錄視為不在 repo 裡。
+    var mainWorktreeRoots: [String: String] = [:]
 
     /// 依序記錄的呼叫，格式為「方法名稱 參數」。
     var calls: [String] { lock.withLock { _calls } }
@@ -75,6 +77,12 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     func addWorktree(repository: String, path: String, branch: String, baseCommit: String) async throws {
         try record("addWorktree", "\(branch) \(baseCommit) \(path)")
         if addWorktreeCreatesFolder { lock.withLock { _ = _worktrees.insert(path) } }
+    }
+
+    func mainWorktreeRoot(containing directory: String) async throws -> String {
+        try record("mainWorktreeRoot", directory)
+        guard let root = mainWorktreeRoots[directory] else { throw GitError.notARepository }
+        return root
     }
 
     func headBranch(worktree: String) async throws -> String? {

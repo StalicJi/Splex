@@ -102,6 +102,19 @@ final class TaskGitTests: XCTestCase {
         XCTAssertNil(detached)
     }
 
+    /// 從任務 worktree 或 repo 的子資料夾都找回主工作目錄，新任務一律從主 repo 開出。
+    func testMainWorktreeRootFromWorktreeAndSubfolder() async throws {
+        let base = try await git.commit(of: "main", repository: repository.path)
+        try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "task/a", baseCommit: base)
+        try FileManager.default.createDirectory(at: repository.appendingPathComponent("sub"), withIntermediateDirectories: true)
+
+        let fromWorktree = try await git.mainWorktreeRoot(containing: worktreePath)
+        let fromSubfolder = try await git.mainWorktreeRoot(containing: repository.appendingPathComponent("sub").path)
+
+        XCTAssertEqual(fromWorktree, repository.path)
+        XCTAssertEqual(fromSubfolder, repository.path)
+    }
+
     // MARK: - 審閱與合併
 
     /// 從 main 開 worktree：commit 修改 a、未 commit 修改 b、新增未追蹤的 c；之後 main 再多一個只改 z 的 commit。

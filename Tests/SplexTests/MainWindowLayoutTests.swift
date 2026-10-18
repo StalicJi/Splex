@@ -186,6 +186,27 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(entries.contains { $0.0 == "移到 Workspace 清單" && $0.1 == "l" && $0.2 == [.command, .shift] })
     }
 
+    /// 新任務的三個入口：Workspace 選單（⇧⌘N）、Quick Access 按鈕、Worktrees 選單最後一行。
+    func testNewTaskMenuItemAndQuickAccessButton() throws {
+        let workspaceMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "Workspace" }?.submenu)
+        let item = try XCTUnwrap(workspaceMenu.items.first { $0.title == "新任務…" })
+        XCTAssertEqual(item.keyEquivalent, "n")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+        XCTAssertEqual(item.action, #selector(MainWindowController.newTask(_:)))
+
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView).first { $0.title == "新任務" })
+        XCTAssertEqual(button.action, #selector(MainWindowController.newTask(_:)))
+
+        let worktreesMenu = WorkspaceSidebarViewController(manager: manager).makeWorktreesMenu([])
+        XCTAssertFalse(worktreesMenu.items.contains { $0.title == "建立新的 worktree 尚未支援" })
+        let last = try XCTUnwrap(worktreesMenu.items.last)
+        XCTAssertEqual(last.title, "新任務…")
+        XCTAssertEqual(last.action, #selector(MainWindowController.newTask(_:)))
+    }
+
     // MARK: - 無障礙
 
     func testTabStripAnnouncesAttentionAndWhichTabCloses() throws {

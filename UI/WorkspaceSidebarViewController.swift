@@ -154,12 +154,19 @@ final class WorkspaceSidebarViewController: NSViewController {
         title: "Projects", symbol: "folder", action: #selector(showProjectsMenu(_:)))
     private lazy var worktreesButton = quickAccessButton(
         title: "Worktrees", symbol: "square.stack.3d.up", action: #selector(showWorktreesMenu(_:)))
+    /// 沿 responder chain 交給 `MainWindowController.newTask(_:)`。
+    private lazy var newTaskButton: NSButton = {
+        let button = quickAccessButton(title: "新任務", symbol: "plus.square", action: #selector(MainWindowController.newTask(_:)))
+        button.target = nil
+        button.toolTip = "建立任務：新的 worktree 與 branch，並在其中啟動 claude（⇧⌘N）"
+        return button
+    }()
 
     private func makeQuickAccess() -> NSView {
         let separator = NSBox()
         separator.boxType = .separator
         let header = Typography.sectionHeader("QUICK ACCESS")
-        let stack = NSStackView(views: [separator, header, projectsButton, worktreesButton])
+        let stack = NSStackView(views: [separator, header, projectsButton, worktreesButton, newTaskButton])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = Spacing.tight
@@ -218,7 +225,7 @@ final class WorkspaceSidebarViewController: NSViewController {
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        menu.addItem(disabledItem("建立新的 worktree 尚未支援"))
+        menu.addItem(NSMenuItem(title: "新任務…", action: #selector(MainWindowController.newTask(_:)), keyEquivalent: ""))
         return menu
     }
 

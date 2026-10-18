@@ -115,6 +115,23 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertTrue(workspaces.workspaces.isEmpty)
     }
 
+    func testFormDefaultsUseMainWorktreeAndItsCurrentBranch() async throws {
+        let manager = makeManager()
+        git.mainWorktreeRoots["/w/splex.worktrees/other/src"] = Self.repositoryRoot
+        git.branches = ["dev", "main"]
+        git.currentBranch = "dev"
+
+        let defaults = await manager.formDefaults(forDirectory: "/w/splex.worktrees/other/src")
+        XCTAssertEqual(defaults, TaskFormDefaults(repositoryRoot: Self.repositoryRoot, branches: ["dev", "main"], baseBranch: "dev"))
+
+        let outside = await manager.formDefaults(forDirectory: "/tmp/plain")
+        XCTAssertNil(outside, "不在 repo 裡時沒有預設值")
+
+        git.currentBranch = nil
+        let detached = await manager.formDefaults(forDirectory: "/w/splex.worktrees/other/src")
+        XCTAssertEqual(detached?.baseBranch, "dev", "detached HEAD 時預設第一個 branch")
+    }
+
     // MARK: - 狀態
 
     func testReviewAndResumeToggleState() async throws {
