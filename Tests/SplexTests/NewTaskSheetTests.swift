@@ -104,6 +104,26 @@ final class NewTaskSheetTests: XCTestCase {
         XCTAssertTrue(tasks.tasks.isEmpty)
     }
 
+    /// git 卡住時可以取消：中止建立、移除這次建出的 worktree 與 branch，並關閉 sheet。
+    func testCancelWhileCreatingStopsAndRollsBack() throws {
+        let sheet = try presentSheet()
+        git.addWorktreeHangs = true
+        try type("Fix Login", intoFieldWithPlaceholder: "任務名稱", in: sheet)
+        try typePrompt("把登入修好", in: sheet)
+        let createButton = try button("建立", in: sheet)
+        waitUntil("可以送出") { createButton.isEnabled }
+        createButton.performClick(nil)
+        waitUntil("開始建立 worktree") { self.git.callNames().contains("addWorktree") }
+
+        let cancel = try button("取消", in: sheet)
+        XCTAssertTrue(cancel.isEnabled, "建立中也能取消")
+        cancel.performClick(nil)
+
+        waitUntil("取消後關閉 sheet") { self.controller?.window?.attachedSheet == nil }
+        XCTAssertEqual(Array(git.callNames().suffix(2)), ["removeWorktree", "deleteBranch"])
+        XCTAssertTrue(tasks.tasks.isEmpty)
+    }
+
     // MARK: - 輔助
 
     @discardableResult

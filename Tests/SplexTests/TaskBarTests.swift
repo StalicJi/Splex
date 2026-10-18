@@ -67,7 +67,7 @@ final class TaskBarTests: XCTestCase {
         XCTAssertTrue(texts(in: bar).contains("worktree 遺失"))
         XCTAssertTrue(visibleButtons(in: bar).filter { $0.title != "" }.isEmpty, "遺失時沒有主要按鈕，只能從更多選單丟棄")
         let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
-        XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄…"])
+        XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄…", "移除紀錄…"])
 
         task.state = .cleanupFailed(step: .removeWorktree, message: "fatal: locked")
         bar.update(task)
@@ -169,6 +169,41 @@ final class TaskBarTests: XCTestCase {
         waitUntil("重試成功後移除") { self.tasks.tasks.isEmpty }
         XCTAssertEqual(git.callNames().suffix(2), ["removeWorktree", "deleteBranch"])
         XCTAssertNil(visibleButtons(in: orphanWindow.contentView).first { $0.title == "重試清理" })
+    }
+
+    /// Workspace 不見而被標成遺失的任務，也要出現在底部任務區，能從那裡丟棄。
+    func testMissingTaskWithoutWorkspaceCanBeDiscardedFromSidebar() throws {
+        let (_, firstWindow, _) = try makeController()
+        firstWindow.orderOut(nil)
+        let lost = TaskModel(
+            id: TaskID(), name: "遺失任務", prompt: "p", repositoryRoot: "/work/app", baseBranch: "main", baseCommit: "a",
+            branch: "task/lost", worktreePath: "/work/app.worktrees/lost", workspaceID: WorkspaceID(), state: .missing,
+            createdAt: Date())
+        tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [lost]), save: { _ in })
+        controller = MainWindowController(manager: workspaces, tasks: tasks)
+        let window = try XCTUnwrap(controller?.window)
+
+        XCTAssertTrue(texts(in: window.contentView).contains { $0.contains("遺失任務") })
+        try button("丟棄…", in: window.contentView).performClick(nil)
+        waitUntil("顯示丟棄確認") { window.attachedSheet != nil }
+        try button("丟棄", in: window.attachedSheet?.contentView).performClick(nil)
+        waitUntil("丟棄後移除") { self.tasks.tasks.isEmpty }
+    }
+
+    /// 清理一直失敗時的出口：「移除紀錄…」先確認並列出要手動清掉的 branch 與資料夾。
+    func testForgetFromTaskBarListsManualCleanupThenRemovesRecord() throws {
+        let (_, window, task) = try makeController(taskState: .cleanupFailed(step: .removeWorktree, message: "fatal: x"))
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
+        let forget = try XCTUnwrap(more.menu?.items.first { $0.title == "移除紀錄…" })
+        more.menu?.performActionForItem(at: try XCTUnwrap(more.menu?.index(of: forget)))
+
+        waitUntil("顯示確認") { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        let detail = texts(in: sheet.contentView).joined(separator: "\n")
+        XCTAssertTrue(detail.contains("task/fix-login") && detail.contains("/work/app.worktrees/fix-login"), detail)
+        try button("移除紀錄", in: sheet.contentView).performClick(nil)
+        waitUntil("紀錄移除") { self.tasks.task(task.id) == nil }
     }
 
     // MARK: - 輔助

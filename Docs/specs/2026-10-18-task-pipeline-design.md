@@ -131,7 +131,13 @@ claude 停下來等回覆時，沿用現有的「需要注意」提示、系統�
 3. `git branch -D task/<slug>`；branch 已不存在時略過。
 4. 刪除任務紀錄。
 
-任一步失敗：已完成的合併不回復；任務改為 `cleanupFailed`，記錄失敗的步驟與錯誤訊息，在任務列與 Sidebar 提供「重試清理」，重試時從失敗的步驟繼續。Workspace 已刪除時，`cleanupFailed` 的任務改顯示在 Sidebar 底部的任務區（只有存在這類任務時才出現）。
+任一步失敗：已完成的合併不回復；任務改為 `cleanupFailed`，記錄失敗的步驟與錯誤訊息，在任務列與 Sidebar 提供「重試清理」，重試時從失敗的步驟繼續。Workspace 已不存在的任務（`cleanupFailed` 或 `missing`）改顯示在 Sidebar 底部的任務區（只有存在這類任務時才出現）。
+
+清理一直失敗（例如主 repo 已被搬走）時的出口：`cleanupFailed` 與 `missing` 的任務提供「移除紀錄…」，確認框列出需要手動移除的 branch 與 worktree 資料夾，確認後只刪除任務紀錄。
+
+合併進行中（squash 已放進暫存區、commit 訊息 sheet 尚未結束）時，同一個任務的丟棄、重試清理、再次合併都會被拒絕。commit 失敗或取消時還原 squash 若也失敗，明確告知主工作目錄仍留著 squash 的暫存內容，並附上 git 的輸出。
+
+建任務途中可以取消：中止 git 子程序，倒序移除這次建出的 worktree 與 branch。
 
 ## 6. 架構
 
@@ -166,7 +172,7 @@ claude 停下來等回覆時，沿用現有的「需要注意」提示、系統�
 1. 驗證名稱、slug、branch 與路徑不存在。
 2. `git -C <repo> worktree add -b task/<slug> <worktreePath> <baseCommit>`。
 3. `WorkspaceManager.createWorkspace(name:workingDirectory:linkToProject: false)`；不關聯 Project，避免和主 repo 的 Workspace 共用環境變數。
-4. 第一個終端機的設定：`environment["SPLEX_TASK_PROMPT"] = 任務描述`，`command = exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'`。用環境變數傳描述，不必處理引號與換行；claude 結束後留在 worktree 的 shell，不會停在 libghostty「按任意鍵關閉」的畫面。libghostty 以 `/bin/sh -c` 執行帶參數的 command，而從 Finder 開啟的 App 的 PATH 不含 `~/.local/bin`、Homebrew 等路徑，所以先進入使用者的登入互動 shell（`-lic`）讀取 `.zprofile`／`.zshrc` 再執行 claude。
+4. 第一個終端機的設定：`environment["SPLEX_TASK_PROMPT"] = 任務描述`，`command = exec "${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'`。用環境變數傳描述，不必處理引號與換行；`--` 讓以 `-` 開頭的描述（例如 Markdown 清單）不被當成 claude 的選項；claude 結束後留在 worktree 的 shell，不會停在 libghostty「按任意鍵關閉」的畫面。libghostty 以 `/bin/sh -c` 執行帶參數的 command，而從 Finder 開啟的 App 的 PATH 不含 `~/.local/bin`、Homebrew 等路徑，所以先進入使用者的登入互動 shell（`-lic`）讀取 `.zprofile`／`.zshrc` 再執行 claude。
 5. 寫入 `tasks.json`，切到新的 Workspace。
 
 失敗時倒序回復已完成的步驟：刪 Workspace → `git worktree remove --force` → `git branch -D`，不留下紀錄。
@@ -202,7 +208,7 @@ claude 停下來等回覆時，沿用現有的「需要注意」提示、系統�
 | branch 前綴 | `task/` |
 | worktree 位置 | `<repo 上一層>/<repo 名稱>.worktrees/<slug>` |
 | slug 長度上限 | 40 字元 |
-| 啟動指令 | `exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'` |
+| 啟動指令 | `exec "${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'` |
 | 合併方式 | 本機 `git merge --squash` 後 commit |
 | 快捷鍵 | 新任務 ⇧⌘N；審閱中重新整理 ⌘R、Esc 繼續修改 |
 

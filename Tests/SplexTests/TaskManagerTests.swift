@@ -357,6 +357,90 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(summary.uncommittedCount, 0)
     }
 
+    // MARK: - 整體審查後的修正
+
+    /// 描述以 `-` 開頭（例如 Markdown 清單）時不能被 claude 當成選項。
+    func testLaunchCommandEndsOptionsBeforePrompt() {
+        XCTAssertTrue(TaskManager.launchCommand.contains(#"claude -- "$SPLEX_TASK_PROMPT""#), TaskManager.launchCommand)
+    }
+
+    /// commit 失敗後還原也失敗：不能說「已還原」，要讓使用者知道主工作目錄還留著 squash 的內容。
+    func testFinishMergeReportsWhenResetAlsoFails() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        _ = try await manager.beginMerge(id)
+        git.fail("commit", with: GitError.commandFailed(stderr: "hook rejected"))
+        git.fail("resetMerge", with: GitError.commandFailed(stderr: "error: Entry 'a.txt' not uptodate"))
+
+        do {
+            try await manager.finishMerge(id, message: "m")
+            XCTFail("應拋錯")
+        } catch TaskManagerError.mergeNotReverted(let detail) {
+            XCTAssertTrue(detail.contains("hook rejected") && detail.contains("not uptodate"), detail)
+        }
+        XCTAssertEqual(manager.task(id)?.state, .reviewing)
+    }
+
+    /// 清理一直失敗（例如主 repo 已被搬走）時，可以只移除紀錄。
+    func testForgetRemovesStuckRecordOnly() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.fail("removeWorktree")
+        await manager.discard(id)
+        let before = git.calls.count
+
+        manager.forget(id)
+
+        XCTAssertTrue(manager.tasks.isEmpty)
+        XCTAssertEqual(git.calls.count, before, "只移除紀錄，不再執行 git")
+        XCTAssertEqual(saved.last?.tasks, [])
+    }
+
+    func testForgetIgnoresTasksThatAreNotStuck() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        manager.forget(id)
+        XCTAssertNotNil(manager.task(id), "審閱中的任務不能只移除紀錄")
+    }
+
+    /// 合併進行中（squash 已放進暫存區）拒絕丟棄，避免清掉任務後留下沒人處理的 squash。
+    func testDiscardIsRefusedWhileMergeIsInProgress() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        _ = try await manager.beginMerge(id)
+        XCTAssertTrue(manager.isBusy(id))
+
+        await manager.discard(id)
+        XCTAssertNotNil(manager.task(id), "合併進行中不丟棄")
+        XCTAssertFalse(git.callNames().contains("removeWorktree"))
+
+        try await manager.cancelMerge(id)
+        XCTAssertFalse(manager.isBusy(id))
+        await manager.discard(id)
+        XCTAssertNil(manager.task(id))
+    }
+
+    func testSecondMergeIsRefusedWhileFirstIsInProgress() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        _ = try await manager.beginMerge(id)
+
+        do {
+            _ = try await manager.beginMerge(id)
+            XCTFail("應拒絕")
+        } catch TaskManagerError.busy {}
+        XCTAssertEqual(git.callNames().filter { $0 == "squashMerge" }.count, 1)
+    }
+
+    /// 建立途中取消（git worktree add 被中止）：這次建出的 worktree 與 branch 倒序移除。
+    func testCancelledCreateRollsBackWorktreeAndBranch() async throws {
+        let manager = makeManager()
+        git.fail("addWorktree", with: CancellationError())
+
+        do {
+            _ = try await manager.create(draft)
+            XCTFail("應拋出取消")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(Array(git.calls.suffix(2)), ["removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login"])
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
     // MARK: - 輔助
 
     private func Draft(

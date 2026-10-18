@@ -53,7 +53,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     weak var tasks: TaskManager?
     /// 丟棄、重試清理等任務動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
-    /// Workspace 已刪除、清理卻沒做完的任務（只有這種任務存在時才顯示）。
+    /// Workspace 已不存在的任務：清理沒做完，或啟動時發現遺失（只有這種任務存在時才顯示）。
     private let orphanedTaskArea = NSStackView()
     private var orphanedTasks: [TaskModel] = []
 
@@ -158,32 +158,45 @@ final class WorkspaceSidebarViewController: NSViewController {
     }
 
     private func reloadOrphanedTasks() {
-        let orphans = (tasks?.tasks ?? []).filter { task in
-            guard case .cleanupFailed = task.state else { return false }
-            return manager.workspace(task.workspaceID) == nil
-        }
+        let orphans = (tasks?.tasks ?? []).filter { manager.workspace($0.workspaceID) == nil }
         guard orphans != orphanedTasks else { return }
         orphanedTasks = orphans
         orphanedTaskArea.arrangedSubviews.forEach { $0.removeFromSuperview() }
         orphanedTaskArea.isHidden = orphans.isEmpty
         guard !orphans.isEmpty else { return }
-        orphanedTaskArea.addArrangedSubview(Typography.sectionHeader("清理未完成的任務"))
+        orphanedTaskArea.addArrangedSubview(Typography.sectionHeader("沒有 Workspace 的任務"))
         for task in orphans {
-            let name = NSTextField(labelWithString: task.name)
+            let name = NSTextField(labelWithString: "\(task.name)（\(task.state.title)）")
             name.font = Typography.text
             name.lineBreakMode = .byTruncatingTail
             if case .cleanupFailed(_, let message) = task.state { name.toolTip = message }
-            let retry = NSButton(title: "重試清理", target: self, action: #selector(retryOrphanedTaskCleanup(_:)))
-            retry.bezelStyle = .rounded
-            retry.controlSize = .small
-            retry.identifier = NSUserInterfaceItemIdentifier(task.id.description)
-            orphanedTaskArea.addArrangedSubview(NSStackView(views: [name, NSView(), retry]))
+            // 清理未完成的重試清理；其他（遺失）只能丟棄。兩者都可以只移除紀錄。
+            let primary: (String, TaskBarAction) = if case .cleanupFailed = task.state {
+                ("重試清理", .retryCleanup)
+            } else {
+                ("丟棄…", .discard)
+            }
+            let buttons = [primary, ("移除紀錄…", TaskBarAction.forget)].map { title, action in
+                let button = NSButton(title: title, target: self, action: #selector(orphanedTaskButtonPressed(_:)))
+                button.bezelStyle = .rounded
+                button.controlSize = .small
+                button.identifier = NSUserInterfaceItemIdentifier(task.id.description)
+                button.tag = action == .forget ? 1 : 0
+                return button
+            }
+            orphanedTaskArea.addArrangedSubview(NSStackView(views: [name, NSView()] + buttons))
         }
     }
 
-    @objc private func retryOrphanedTaskCleanup(_ sender: NSButton) {
+    @objc private func orphanedTaskButtonPressed(_ sender: NSButton) {
         guard let task = orphanedTasks.first(where: { $0.id.description == sender.identifier?.rawValue }) else { return }
-        onTaskAction?(task.id, .retryCleanup)
+        if sender.tag == 1 {
+            onTaskAction?(task.id, .forget)
+        } else if case .cleanupFailed = task.state {
+            onTaskAction?(task.id, .retryCleanup)
+        } else {
+            onTaskAction?(task.id, .discard)
+        }
     }
 
     /// 選取列的名稱用粗體；其他列一般字重，層次才分得出來。

@@ -5,6 +5,8 @@ enum TaskBarAction: Equatable {
     case review, resume, discard, retryCleanup
     /// 審閱畫面的「合併…」。
     case merge
+    /// 清理一直失敗或任務遺失時，只移除紀錄。
+    case forget
 }
 
 extension TaskState {
@@ -64,11 +66,7 @@ final class TaskBarView: NSView {
         moreButton.toolTip = "更多"
         moreButton.target = self
         moreButton.action = #selector(showMoreMenu)
-        let menu = NSMenu()
-        let discardItem = NSMenuItem(title: "丟棄…", action: #selector(discardPressed), keyEquivalent: "")
-        discardItem.target = self
-        menu.addItem(discardItem)
-        moreButton.menu = menu
+        moreButton.menu = NSMenu()
 
         let icon = NSImageView(image: NSImage(systemSymbolName: "checklist", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = .secondaryLabelColor
@@ -127,6 +125,28 @@ final class TaskBarView: NSView {
             errorLabel.isHidden = true
         }
         setAccessibilityLabel("任務 \(task.name)，\(task.state.title)")
+        rebuildMoreMenu(for: task.state)
+    }
+
+    /// 「丟棄…」一律都有；清理未完成或遺失時多一個「移除紀錄…」作為最後的出口。
+    private func rebuildMoreMenu(for state: TaskState) {
+        let menu = NSMenu()
+        let discardItem = NSMenuItem(title: "丟棄…", action: #selector(discardPressed), keyEquivalent: "")
+        discardItem.target = self
+        menu.addItem(discardItem)
+        switch state {
+        case .cleanupFailed, .missing:
+            let forgetItem = NSMenuItem(title: "移除紀錄…", action: #selector(forgetPressed), keyEquivalent: "")
+            forgetItem.target = self
+            menu.addItem(forgetItem)
+        case .working, .reviewing:
+            break
+        }
+        moreButton.menu = menu
+    }
+
+    @objc private func forgetPressed() {
+        onAction?(.forget)
     }
 
     @objc private func primaryPressed() {

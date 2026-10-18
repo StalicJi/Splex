@@ -25,7 +25,9 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
     private var repositoryRoot = ""
     private var previewTask: Task<Void, Never>?
-    private var isCreating = false
+    /// 建立中的工作；取消時中止它（git 子程序會被結束，TaskManager 負責回復）。
+    private var createTask: Task<Void, Never>?
+    private var isCreating: Bool { createTask != nil }
     private var problem: String? = "請選擇 Repository。"
 
     /// `directory`：作用中終端機所在的目錄，用來找預設的 repository。
@@ -237,26 +239,31 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     @objc private func create() {
         guard createButton.isEnabled else { return }
         let draft = draft
-        isCreating = true
         errorLabel.isHidden = true
         progress.startAnimation(nil)
-        updateState()
-        Task { [weak self] in
+        createTask = Task { [weak self] in
             guard let self else { return }
             do {
                 try await tasks.create(draft)
                 close()
+            } catch is CancellationError {
+                close()
             } catch {
-                isCreating = false
+                createTask = nil
                 progress.stopAnimation(nil)
                 showError(TaskManager.describe(error))
                 updateState()
             }
         }
+        updateState()
     }
 
+    /// 建立中按取消：中止建立，回復完成後才關閉 sheet。
     @objc private func cancel() {
-        guard !isCreating else { return }
+        if let createTask {
+            createTask.cancel()
+            return
+        }
         close()
     }
 

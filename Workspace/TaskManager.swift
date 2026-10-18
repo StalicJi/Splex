@@ -5,6 +5,10 @@ enum TaskManagerError: Error, Equatable {
     case invalidDraft(String)
     /// 任務已不存在（例如已被清理）。
     case notFound
+    /// 這個任務正在合併，暫時不能做其他操作。
+    case busy
+    /// commit 失敗、還原 squash 也失敗：主工作目錄仍有 squash 的暫存內容，附上兩次 git 的輸出。
+    case mergeNotReverted(String)
 }
 
 /// 建任務表單的即時預覽：送出後會產生的 branch 與 worktree 路徑，以及不能送出的原因。
@@ -49,7 +53,8 @@ final class TaskManager {
     /// 任務第一個終端機的啟動指令。libghostty 以 `/bin/sh -c` 執行帶參數的 command，
     /// 而從 Finder 開啟的 App 的 PATH 找不到 claude，所以先進入使用者的登入互動 shell；
     /// 任務描述只經環境變數 `SPLEX_TASK_PROMPT` 傳遞，不必處理跳脫。claude 結束後留在 worktree 的 shell。
-    static let launchCommand = #"exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+    /// `--` 讓以 `-` 開頭的描述（例如 Markdown 清單）不被當成 claude 的選項。
+    static let launchCommand = #"exec "${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
     static let promptEnvironmentKey = "SPLEX_TASK_PROMPT"
 
     struct Draft: Equatable {
@@ -61,6 +66,8 @@ final class TaskManager {
 
     private(set) var tasks: [TaskModel]
     var onChange: (() -> Void)?
+    /// 合併進行中的任務（squash 已放進暫存區、還沒 commit 或取消）；期間拒絕丟棄、清理與再次合併。不寫進紀錄。
+    private var busyTaskIDs: Set<TaskID> = []
 
     private let workspaces: WorkspaceManager
     private let git: TaskGit
@@ -89,6 +96,10 @@ final class TaskManager {
 
     func task(forWorkspace id: WorkspaceID) -> TaskModel? {
         tasks.first { $0.workspaceID == id }
+    }
+
+    func isBusy(_ id: TaskID) -> Bool {
+        busyTaskIDs.contains(id)
     }
 
     // MARK: - 建立
@@ -139,8 +150,15 @@ final class TaskManager {
         if let problem = preview.problem { throw TaskManagerError.invalidDraft(problem) }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseCommit = try await git.commit(of: draft.baseBranch, repository: draft.repositoryRoot)
-        try await git.addWorktree(
-            repository: draft.repositoryRoot, path: preview.worktreePath, branch: preview.branch, baseCommit: baseCommit)
+        do {
+            try await git.addWorktree(
+                repository: draft.repositoryRoot, path: preview.worktreePath, branch: preview.branch, baseCommit: baseCommit)
+        } catch is CancellationError {
+            // 使用者取消時 git 被中途結束，可能已建了一半；預覽確認過 branch 原本不存在，可以放心移除。
+            try? await git.removeWorktree(repository: draft.repositoryRoot, path: preview.worktreePath)
+            try? await git.deleteBranch(preview.branch, repository: draft.repositoryRoot)
+            throw CancellationError()
+        }
 
         let workspaceID: WorkspaceID
         do {
@@ -236,27 +254,40 @@ final class TaskManager {
     /// 衝突時已還原，拋出 `TaskGitError.conflicts`，任務留在審閱中。
     func beginMerge(_ id: TaskID) async throws -> String {
         guard let task = task(id) else { throw TaskManagerError.notFound }
-        _ = try await git.commitAll(worktree: task.worktreePath, message: "Splex: 合併前收齊 \(task.name) 的修改")
-        try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
+        guard !isBusy(id) else { throw TaskManagerError.busy }
+        busyTaskIDs.insert(id)
+        do {
+            _ = try await git.commitAll(worktree: task.worktreePath, message: "Splex: 合併前收齊 \(task.name) 的修改")
+            try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
+        } catch {
+            busyTaskIDs.remove(id)
+            throw error
+        }
         return "\(task.name)\n\n\(task.prompt)"
     }
 
     /// 取消 commit 訊息 sheet：還原 squash，任務留在審閱中。
     func cancelMerge(_ id: TaskID) async throws {
         guard let task = task(id) else { return }
+        defer { busyTaskIDs.remove(id) }
         try await git.resetMerge(repository: task.repositoryRoot)
     }
 
     /// commit 後清理；commit 失敗（例如 pre-commit hook 拒絕）時還原 squash 並拋出錯誤，任務留在審閱中。
     func finishMerge(_ id: TaskID, message: String) async throws {
         guard let task = task(id) else { return }
+        defer { busyTaskIDs.remove(id) }
         do {
             try await git.commit(repository: task.repositoryRoot, message: message)
         } catch {
-            try? await git.resetMerge(repository: task.repositoryRoot)
+            do {
+                try await git.resetMerge(repository: task.repositoryRoot)
+            } catch let resetError {
+                throw TaskManagerError.mergeNotReverted("\(Self.describe(error))\n\(Self.describe(resetError))")
+            }
             throw error
         }
-        await cleanUp(id, from: .deleteWorkspace)
+        await runCleanUp(id, from: .deleteWorkspace)
     }
 
     // MARK: - 丟棄與清理
@@ -269,13 +300,34 @@ final class TaskManager {
         return DiscardSummary(commitCount: commits, uncommittedCount: uncommitted, worktreePath: task.worktreePath)
     }
 
+    /// 合併進行中時不動作（UI 先用 `isBusy` 擋下並說明）。
     func discard(_ id: TaskID) async {
-        await cleanUp(id, from: .deleteWorkspace)
+        guard !isBusy(id) else { return }
+        await runCleanUp(id, from: .deleteWorkspace)
     }
 
     func retryCleanup(_ id: TaskID) async {
-        guard case .cleanupFailed(let step, _) = task(id)?.state else { return }
-        await cleanUp(id, from: step)
+        guard !isBusy(id), case .cleanupFailed(let step, _) = task(id)?.state else { return }
+        await runCleanUp(id, from: step)
+    }
+
+    /// 清理一直失敗（例如主 repo 已被搬走）或任務遺失時的出口：只移除紀錄，剩下的由使用者手動處理。
+    func forget(_ id: TaskID) {
+        guard !isBusy(id), let task = task(id) else { return }
+        switch task.state {
+        case .cleanupFailed, .missing:
+            tasks.removeAll { $0.id == id }
+            commit()
+        case .working, .reviewing:
+            return
+        }
+    }
+
+    /// 清理期間也算進行中，避免重試清理被連按。
+    private func runCleanUp(_ id: TaskID, from firstStep: CleanupStep) async {
+        busyTaskIDs.insert(id)
+        defer { busyTaskIDs.remove(id) }
+        await cleanUp(id, from: firstStep)
     }
 
     /// 依序：結束終端機並刪 Workspace → 移除 worktree → 刪任務 branch → 刪紀錄。
@@ -331,6 +383,9 @@ final class TaskManager {
         case GitError.notARepository: "不是 Git repository。"
         case TaskManagerError.invalidDraft(let problem): problem
         case TaskManagerError.notFound: "找不到這個任務。"
+        case TaskManagerError.busy: "這個任務正在處理中，請稍候。"
+        case TaskManagerError.mergeNotReverted(let detail):
+            "主工作目錄仍留著 squash 的暫存內容，請手動執行 git reset --merge 或自行處理。\n\(detail)"
         default: error.localizedDescription
         }
     }

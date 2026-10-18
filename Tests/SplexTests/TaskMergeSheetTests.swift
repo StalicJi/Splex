@@ -142,6 +142,23 @@ final class TaskMergeSheetTests: XCTestCase {
         XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
     }
 
+    /// 取消時還原 squash 失敗：要明確警告主工作目錄還留著 squash 的內容，不能默默關掉。
+    func testCancelFailureWarnsThatSquashIsStillStaged() throws {
+        let (controller, window) = try makeController()
+        git.fail("resetMerge", with: GitError.commandFailed(stderr: "error: Entry 'a.txt' not uptodate"))
+        controller.mergeTask(task.id)
+        let mergeSheet = try sheet(in: window, "顯示 commit 訊息 sheet")
+        _ = try messageEditor(in: mergeSheet)
+        waitUntil("squash 完成") { self.git.callNames().contains("squashMerge") }
+
+        try button("取消", in: mergeSheet).performClick(nil)
+
+        waitUntil("警告 squash 仍在") {
+            window.attachedSheet.map { self.texts(in: $0).contains { $0.contains("仍留著 squash") } } ?? false
+        }
+        XCTAssertTrue(texts(in: try XCTUnwrap(window.attachedSheet)).contains { $0.contains("not uptodate") })
+    }
+
     // MARK: - 輔助
 
     private func messageEditor(in sheet: NSWindow) throws -> NSTextView {

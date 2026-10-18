@@ -74,8 +74,14 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         return existingBranches.contains(branch)
     }
 
+    /// 設為 true 時 `addWorktree` 一直等到被取消（模擬卡住的 git）。
+    var addWorktreeHangs = false
+
     func addWorktree(repository: String, path: String, branch: String, baseCommit: String) async throws {
         try record("addWorktree", "\(branch) \(baseCommit) \(path)")
+        if addWorktreeHangs {
+            try await Task.sleep(for: .seconds(60))
+        }
         if addWorktreeCreatesFolder { lock.withLock { _ = _worktrees.insert(path) } }
     }
 

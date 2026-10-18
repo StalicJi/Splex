@@ -441,6 +441,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var isShowingGitHistory: Bool { content.isShowingGitHistory }
 
     private func handleTaskAction(_ action: TaskBarAction, for id: TaskID) {
+        // 合併進行中（squash 已在暫存區）時只能回到終端機；其他操作要等合併 sheet 結束。
+        if tasks.isBusy(id), action != .resume, let window {
+            inform(on: window, message: "這個任務正在合併", detail: "請先在合併視窗按「合併」或「取消」。")
+            return
+        }
         switch action {
         case .review: tasks.startReview(id)
         case .resume:
@@ -449,6 +454,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .discard: discardTask(id)
         case .retryCleanup: Task { await tasks.retryCleanup(id) }
         case .merge: mergeTask(id)
+        case .forget: forgetTask(id)
+        }
+    }
+
+    /// 只移除任務紀錄；branch 與 worktree 資料夾留給使用者手動處理，所以先列出來。
+    private func forgetTask(_ id: TaskID) {
+        guard let window, let task = tasks.task(id) else { return }
+        let detail = [
+            "Splex 不再追蹤這個任務，也不會再嘗試清理。如果還在，請手動移除：",
+            "・branch \(task.branch)（git branch -D \(task.branch)）",
+            "・worktree 資料夾 \(task.worktreePath)（git worktree remove --force 或直接刪除後 git worktree prune）",
+        ].joined(separator: "\n")
+        WorkspaceActions.confirm(
+            on: window, message: "只移除任務「\(task.name)」的紀錄？", detail: detail, confirmTitle: "移除紀錄"
+        ) { [weak self] in
+            self?.tasks.forget(id)
         }
     }
 
@@ -476,12 +497,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 guard let self else { return }
                 do {
                     try await tasks.finishMerge(id, message: message)
+                } catch TaskManagerError.mergeNotReverted(let detail) {
+                    inform(on: window, message: "合併沒有完成，而且無法還原",
+                           detail: TaskManager.describe(TaskManagerError.mergeNotReverted(detail)))
                 } catch {
                     inform(on: window, message: "合併沒有完成，已還原",
                            detail: "commit 失敗，任務仍在審閱中。\n\(TaskManager.describe(error))")
                 }
             }, onCancel: { [weak self] in
-                try? await self?.tasks.cancelMerge(id)
+                guard let self else { return }
+                do {
+                    try await tasks.cancelMerge(id)
+                } catch {
+                    inform(on: window, message: "取消合併時無法還原",
+                           detail: TaskManager.describe(TaskManagerError.mergeNotReverted(TaskManager.describe(error))))
+                }
             })
         } catch TaskGitError.conflicts(let paths) {
             inform(on: window, message: "和 \(task.baseBranch) 有衝突，已還原合併", detail: [
