@@ -14,7 +14,6 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
 - Workspace 設定自動保存；重新開啟 App 時還原版面，經使用者同意才重新啟動終端機
 - 畫面以終端機為主角：工具列（App 圖示與名稱、Sidebar／Inspector 切換）、左側 Workspace Sidebar（含 Quick Access）、Tab 列、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
-- 終端機配色跟著 Splex 的淺色／深色外觀切換：設定檔寫 `theme = light:X,dark:Y` 時換成對應主題；沒有自訂背景時，終端機背景與視窗背景一致
 - Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
 - Quick Access：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
@@ -31,6 +30,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 視窗縮放時同步調整終端機欄列數
 - Shell 結束時自動關閉該窗格；結束 App 時釋放所有終端機資源
 - 讀取使用者的 Ghostty 設定檔（`~/.config/ghostty/config`），字型、配色等設定與 Ghostty 共用
+- 終端機配色跟著 Splex 的淺色／深色外觀切換：設定檔寫 `theme = light:X,dark:Y` 時換成對應主題；沒有自訂背景時，終端機背景與視窗背景一致
 
 後續規劃見 [Docs/ROADMAP.md](Docs/ROADMAP.md) 與 [Docs/WORKSPACE_ROADMAP.md](Docs/WORKSPACE_ROADMAP.md)。
 
@@ -100,7 +100,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -downloadCom
 FORCE=1 ./Scripts/build-ghosttykit.sh   # 強制重新建置 GhosttyKit
 ```
 
-建置產物位置：`build/DerivedData/Build/Products/<Debug|Release>/Splex.app`
+建置產物位置：`build/DerivedData.noindex/Build/Products/<Debug|Release>/Splex.app`
 
 App 圖示：原檔是 `Design/AppIcon/` 的兩個 SVG，正式版（Release）用 `Splex-icon.svg`、開發版（Debug）用右下角有 DEV 標籤的 `Splex-icon-dev.svg`。改了 SVG 之後執行 `./Scripts/generate-app-icons.sh`（需要 `brew install librsvg`）重新產生 `App/AppIcon.xcassets`，再把 PNG 一起 commit。
 
@@ -109,7 +109,7 @@ App 圖示：原檔是 `Design/AppIcon/` 的兩個 SVG，正式版（Release）�
 ```bash
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
   xcodebuild -project Splex.xcodeproj -scheme Splex -configuration Debug \
-  -derivedDataPath build/DerivedData -destination 'platform=macOS' test
+  -derivedDataPath build/DerivedData.noindex -destination 'platform=macOS' test
 ```
 
 或在 Xcode 中開啟 `Splex.xcodeproj`，選擇 `Splex` scheme 執行（需先完成 `./Scripts/dev.sh setup`）。

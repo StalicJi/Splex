@@ -14,7 +14,8 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
-DERIVED_DATA="$PROJECT_ROOT/build/DerivedData"
+# 資料夾名稱以 .noindex 結尾，Spotlight 不會索引，建置出來的 Splex.app 不會出現在「打開」選單。
+DERIVED_DATA="$PROJECT_ROOT/build/DerivedData.noindex"
 COMMAND="${1:-build}"
 CONFIGURATION="${2:-Debug}"
 
@@ -41,7 +42,8 @@ install_stable_app() {
   local target="$install_dir/Splex.app"
   local built="$DERIVED_DATA/Build/Products/Release/Splex.app"
 
-  if pgrep -f "$target/Contents/MacOS/Splex" >/dev/null; then
+  # -a：macOS 的 pgrep 預設排除自己的上層程序，從 Splex 裡的終端機執行時會查不到 Splex 本身。
+  if pgrep -af "$target/Contents/MacOS/Splex" >/dev/null; then
     fail "穩定版 Splex 正在執行，請先結束它（結束時其中的終端機會被關閉）再安裝。"
   fi
   if [[ -e "$target" ]]; then

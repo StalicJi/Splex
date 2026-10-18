@@ -42,7 +42,7 @@ Splex 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty�
 ## Evidence on Hand
 
 - 個人專案，沒有使用者見證、客戶或效能數據，不得捏造。
-- 既有設計評論：`.impeccable/critique/`（第二輪 28/40）。
+- 既有設計評論：主視窗做過兩輪啟發式評審，第二輪 28/40（評審報告未進版控）。
 
 ## Product Principles
 
