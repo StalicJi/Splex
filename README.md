@@ -13,7 +13,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - Workspace 可關聯 Project（同一目錄共用），標頭顯示目錄、Git branch、執行中數量
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
 - Workspace 設定自動保存；重新開啟 App 時還原版面，經使用者同意才重新啟動終端機
-- 畫面以終端機為主角：工具列（App 圖示與名稱、Sidebar／Inspector 切換）、左側 Workspace Sidebar（含 Quick Access）、Tab 列、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
+- 畫面以終端機為主角：標題列（Sidebar 上方的 App 圖示與名稱、Tab 列、Sidebar／Git 歷史／通知／Inspector 切換）、左側 Workspace Sidebar（含 Quick Access）、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
 - Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
 - Quick Access：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
 - 任務（⇧⌘N）：填名稱與描述，自動建立 `task/` branch 與 worktree，開一個 Workspace 並以描述啟動 claude；完成後在 Splex 內審閱 diff（含未 commit 的修改），squash 合併回基底 branch 或丟棄，worktree、branch 與 Workspace 一併清除

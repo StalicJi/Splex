@@ -1,12 +1,12 @@
 import AppKit
 
-/// 中央內容區：Tab 列、終端機區域與底部狀態列。只顯示目前選取的 Workspace。
+/// 中央內容區：終端機區域與底部狀態列，Tab 列由這裡管理但放在標題列。只顯示目前選取的 Workspace。
 ///
 /// 終端機是畫面主角，所以沒有獨立標頭：Workspace 名稱在工具列副標題，
 /// 狀態列像 tmux／vim 的分段狀態列：左邊是作用中終端機的狀態欄位與標題，右邊以細線分隔 branch、目錄與動作。
 /// Focus Mode 時隱藏狀態列，只有一個 Tab 時也隱藏 Tab 列。
 ///
-/// Git 歷史檢視（每個 Workspace 各自記住是否開啟，只存在記憶體）蓋在 Tab 列、終端機與狀態列上面，
+/// Git 歷史檢視（每個 Workspace 各自記住是否開啟，只存在記憶體）蓋在終端機與狀態列上面，標題列的 Tab 同時隱藏；
 /// 終端機區域本身不隱藏也不改變大小，裡面執行中的程式不會收到 resize。
 @MainActor
 final class WorkspaceContentViewController: NSViewController {
@@ -26,7 +26,6 @@ final class WorkspaceContentViewController: NSViewController {
     private let agentUsage = AgentUsageStatusView()
     private let agentUsageSeparator = GitInlineSeparator()
     private let tabStrip = TabStripView()
-    private let tabStripSeparator = WorkspaceContentViewController.separator()
     private let statusBarSeparator = WorkspaceContentViewController.separator()
     private let terminalArea = TerminalAreaView()
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
@@ -35,7 +34,7 @@ final class WorkspaceContentViewController: NSViewController {
     private let branches = GitBranchCache()
 
     private let gitHistory: GitHistoryViewController
-    /// Tab 列、終端機與狀態列；Git 歷史開著時隱藏。它用 constraint 固定而不在 stack 裡，隱藏不會改變大小，
+    /// 終端機與狀態列；Git 歷史或審閱畫面開著時隱藏。它用 constraint 固定而不在 stack 裡，隱藏不會改變大小，
     /// 終端機不會收到 resize；隱藏後終端機的滑鼠追蹤也停止，游標不會在 Git 畫面上變成輸入用的 I 形。
     private var terminalChrome: NSView?
     /// 目前開著 Git 歷史檢視的 Workspace。
@@ -49,7 +48,7 @@ final class WorkspaceContentViewController: NSViewController {
     /// 窗格標題列的子代理計數（來自 `SupervisorMonitor`）；預設都沒有。
     var supervisorBadge: (SessionID) -> SupervisorBadge? = { _ in nil }
 
-    /// 任務紀錄；Workspace 是任務時在 Tab 列上方顯示任務列。
+    /// 任務紀錄；Workspace 是任務時在終端機上方顯示任務列。
     weak var tasks: TaskManager?
     /// 任務列上的動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
@@ -82,6 +81,9 @@ final class WorkspaceContentViewController: NSViewController {
         set { terminalArea.paneBackground = newValue }
     }
 
+    /// Tab 列；由主視窗放進標題列的工具列項目，內容與顯示規則仍由這裡管理。
+    var tabStripView: NSView { tabStrip }
+
     /// Focus Mode：隱藏狀態列；只有一個 Tab 時也隱藏 Tab 列。
     var isChromeHidden = false {
         didSet {
@@ -102,7 +104,8 @@ final class WorkspaceContentViewController: NSViewController {
         emptyState.translatesAutoresizingMaskIntoConstraints = false
         terminalArea.addSubview(emptyState)
 
-        let root = NSStackView(views: [tabStrip, tabStripSeparator, terminalArea, statusBarSeparator, statusBar])
+        // Tab 列放在標題列（見 `tabStripView`），內容區從終端機開始。
+        let root = NSStackView(views: [terminalArea, statusBarSeparator, statusBar])
         root.orientation = .vertical
         root.spacing = 0
         root.alignment = .width
@@ -139,7 +142,7 @@ final class WorkspaceContentViewController: NSViewController {
         }
 
         // 視窗內容會延伸到半透明工具列底下，NSStackView 不會自己避開，
-        // 所以上緣貼齊 safe area，任務列與 Tab 列才不會被工具列蓋住。任務列隱藏時 stack 會收起它的空間。
+        // 所以上緣貼齊 safe area，任務列與終端機才不會被工具列蓋住。任務列隱藏時 stack 會收起它的空間。
         taskBar.isHidden = true
         taskBar.onAction = { [weak self] action in
             guard let self, let id = taskBarTaskID else { return }
@@ -402,7 +405,6 @@ final class WorkspaceContentViewController: NSViewController {
 
     private func setChrome(tabStripVisible: Bool, statusBarVisible: Bool) {
         tabStrip.isHidden = !tabStripVisible
-        tabStripSeparator.isHidden = !tabStripVisible
         statusBar.isHidden = !statusBarVisible
         statusBarSeparator.isHidden = !statusBarVisible
     }
@@ -447,8 +449,10 @@ final class WorkspaceContentViewController: NSViewController {
 
     private func reloadTabStrip(for workspace: WorkspaceModel) {
         // 一律顯示，方便看出目前的 Tab 並用 ＋ 新增；Focus Mode 下只有一個 Tab 時才隱藏。
+        // Git 歷史或審閱畫面蓋住終端機時一起隱藏，Tab 在標題列不會被它們蓋住，要自己收起來。
+        let isTerminalCovered = terminalChrome?.isHidden ?? false
         setChrome(
-            tabStripVisible: !(isChromeHidden && workspace.tabs.count < 2),
+            tabStripVisible: !(isChromeHidden && workspace.tabs.count < 2) && !isTerminalCovered,
             statusBarVisible: !isChromeHidden)
         let items = workspace.tabs.map { tab in
             TabStripView.Item(

@@ -52,7 +52,7 @@ Splex Application
 | `Workspace/GitBranchReader.swift` | 讀 `.git/HEAD` 取得 branch（支援 worktree），在背景執行 |
 | `UI/MainWindowController.swift` | 主視窗組裝（Sidebar／內容／Inspector 三欄）、工具列、Focus Mode、所有選單指令與啟用狀態 |
 | `UI/WorkspaceSidebarViewController.swift` | Workspace 清單、右鍵選單、鍵盤操作、Quick Access（Projects / Worktrees 選單） |
-| `UI/WorkspaceContentViewController.swift` | Tab 列、終端機區域、底部狀態列（作用中終端機、branch、目錄）；沒有獨立標頭，Workspace 名稱在 Sidebar 選取列與 Inspector |
+| `UI/WorkspaceContentViewController.swift` | Tab 列（放在標題列的工具列項目）、終端機區域、底部狀態列（作用中終端機、branch、目錄）；沒有獨立標頭，Workspace 名稱在 Sidebar 選取列與 Inspector |
 | `UI/DesignTokens.swift` | 共用間距（4pt 基準；內容區與 Inspector 左側起點 12pt，Sidebar 依 source list 實測的 16pt 對齊）與字級（區段標題 / 說明 / 內文 / 列名稱 / 數字指標） |
 | `UI/InspectorViewController.swift` | 右側 Inspector（預設收起，側欄材質）：Workspace、Project、執行中的終端機數量（大字指標）、需要注意（沒有時隱藏） |
 | `Workspace/GitWorktree.swift` | 執行並解析 `git worktree list --porcelain` |
@@ -141,7 +141,7 @@ struct SessionMetadata: Codable {
 
 - **Sidebar**：清單順序固定（不因狀態重排，⌘ 數字才不會跑掉）；每列顯示名稱、目錄、執行中數量、⌘1~9 提示。方向鍵切換，Return 把焦點交回終端機。右鍵選單：重新命名、關閉（結束終端機）、刪除。
 - **標頭**：名稱、目前終端機目錄、Git branch、執行中數量、Project 名稱；有已結束的終端機時顯示「重新啟動已結束的終端機」。
-- **Tab 列**：兩個以上 Tab 時才顯示。
+- **Tab 列**：放在標題列（工具列項目），一律顯示；Focus Mode 下只有一個 Tab 時隱藏，Git 歷史或審閱畫面開著時也隱藏。
 - **終端機區域**：所有終端機 View 都是同一個容器的直接子 View（扁平排版）。切換 Workspace / Tab 只切換 `isHidden` 與 frame，不會把 View 移到別的父 View，因此焦點與輸入法狀態不會遺失。不可見的終端機設定 `isVisible = false`（libghostty occlusion），暫停繪製以節省資源。
 - 多個 Pane 時，作用中的 Pane 以強調色外框標示；分隔線可拖曳調整比例。
 

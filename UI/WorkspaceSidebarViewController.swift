@@ -282,8 +282,6 @@ final class WorkspaceSidebarViewController: NSViewController {
             item.state = openDirectories.contains(worktree.path) ? .on : .off
             menu.addItem(item)
         }
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "新任務…", action: #selector(MainWindowController.newTask(_:)), keyEquivalent: ""))
         return menu
     }
 

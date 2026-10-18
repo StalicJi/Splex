@@ -41,12 +41,14 @@ final class MainWindowLayoutTests: XCTestCase {
         let (_, window) = try makeController(manager)
 
         XCTAssertEqual(window.title, "Microgrid", "視窗標題是目前的 Workspace，給「視窗」選單與 Mission Control 使用")
-        XCTAssertEqual(window.titleVisibility, .hidden, "標題列不畫系統標題，改由品牌項目顯示 App 名稱")
+        XCTAssertEqual(window.titleVisibility, .hidden, "標題列不畫系統標題，位置留給 Tab")
         let toolbarItems = try XCTUnwrap(window.toolbar).items.map(\.itemIdentifier.rawValue)
         let separatorIndex = try XCTUnwrap(toolbarItems.firstIndex(of: NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue))
-        XCTAssertEqual(toolbarItems[separatorIndex + 1], "Splex.brand", "App 圖示與名稱在內容欄起點，即系統標題原本的位置")
-        let brand = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.brandToolbarItem })
-        XCTAssertFalse(brand.isBordered, "不加邊框，macOS 26 才不會畫膠囊形背景")
+        XCTAssertEqual(toolbarItems[separatorIndex + 1], "Splex.tabs", "Tab 在內容欄起點，即系統標題原本的位置")
+        XCTAssertLessThan(try XCTUnwrap(toolbarItems.firstIndex(of: "Splex.brand")), separatorIndex,
+                          "App 圖示與名稱在 Sidebar 上方，不占 Tab 的空間")
+        let tabsItem = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        XCTAssertFalse(tabsItem.isBordered, "不加邊框，macOS 26 才不會畫膠囊形背景")
         XCTAssertEqual(window.toolbarStyle, .unifiedCompact, "精簡標題列，高度留給終端機")
         XCTAssertTrue(toolbarItems.contains("Splex.inspector"))
         XCTAssertFalse(toolbarItems.contains("Splex.split"), "分割指令在選單列與窗格標題列，工具列不重複")
@@ -57,9 +59,39 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0.contains("個終端機") }, "終端機數量只在 Sidebar 與 Inspector")
         XCTAssertTrue(texts.contains("RUN"), "狀態列左側以狀態欄位顯示作用中終端機的狀態")
 
-        let addTabButton = descendants(of: NSButton.self, in: window.contentView)
+        let addTabButton = descendants(of: NSButton.self, in: tabsItem.view)
             .first { $0.toolTip == "新增 Tab（⌘T）" }
         XCTAssertEqual(addTabButton?.isHiddenOrHasHiddenAncestor, false, "只有一個 Tab 時 Tab 列也顯示")
+    }
+
+    /// 工具列四顆 icon 統一用 `toolbarIconConfiguration` 的較小尺寸，強調中的 icon 也一樣大。
+    func testToolbarIconsShareSmallerSymbolSize() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        let items = try XCTUnwrap(window.toolbar).items
+
+        func expectedSize(_ symbol: String) throws -> NSSize {
+            let base = try XCTUnwrap(NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
+            return try XCTUnwrap(base.withSymbolConfiguration(MainWindowController.toolbarIconConfiguration)).size
+        }
+        func image(_ identifier: String) throws -> NSImage {
+            try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == identifier }?.image, identifier)
+        }
+        let defaultSize = try XCTUnwrap(NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: nil)).size
+        XCTAssertLessThan(try expectedSize("sidebar.left").height, defaultSize.height, "比系統預設的 symbol 小")
+
+        for (identifier, symbol) in [
+            ("Splex.toggleSidebar", "sidebar.left"), ("Splex.gitHistory", "arrow.triangle.branch"),
+            ("Splex.notifications", "bell"), ("Splex.inspector", "sidebar.right"),
+        ] {
+            XCTAssertEqual(try image(identifier).size, try expectedSize(symbol), identifier)
+        }
+
+        controller.toggleGitHistory(nil)
+        let highlighted = try image("Splex.gitHistory")
+        XCTAssertFalse(highlighted.isTemplate, "開啟中仍是強調色")
+        XCTAssertEqual(highlighted.size, try expectedSize("arrow.triangle.branch"), "強調時大小不變")
     }
 
     func testInspectorIsHiddenByDefaultAndToggles() throws {
@@ -128,7 +160,8 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(after, before, "狀態列高度改變會讓所有終端機重新調整大小")
     }
 
-    /// 內容欄比終端機區的最小寬度寬時，Tab 列與終端機區仍要撐滿整欄，不能只留最小寬度靠右。
+    /// 內容欄比終端機區的最小寬度寬時，終端機區仍要撐滿整欄，不能只留最小寬度靠右；
+    /// Tab 已經在標題列，終端機區直接從標題列底下開始。
     func testTerminalAreaSpansFullContentWidth() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
@@ -139,10 +172,80 @@ final class MainWindowLayoutTests: XCTestCase {
         let content = split.splitViewItems[1].viewController.view
         content.layoutSubtreeIfNeeded()
 
-        let tabStrip = try XCTUnwrap(descendants(of: TabStripView.self, in: content).first)
-        let frame = try XCTUnwrap(tabStrip.superview).convert(tabStrip.frame, to: content)
-        XCTAssertEqual(frame.minX, 0, accuracy: 0.5, "Tab 列貼齊內容欄左緣")
-        XCTAssertEqual(frame.width, content.bounds.width, accuracy: 0.5, "Tab 列撐滿內容欄")
+        XCTAssertTrue(descendants(of: TabStripView.self, in: content).isEmpty, "內容區不再有 Tab 列")
+        let terminalArea = try XCTUnwrap(descendants(of: TerminalAreaView.self, in: content).first)
+        let frame = try XCTUnwrap(terminalArea.superview).convert(terminalArea.frame, to: content)
+        XCTAssertEqual(frame.minX, 0, accuracy: 0.5, "終端機區貼齊內容欄左緣")
+        XCTAssertEqual(frame.width, content.bounds.width, accuracy: 0.5, "終端機區撐滿內容欄")
+        XCTAssertEqual(frame.maxY, content.safeAreaRect.maxY, accuracy: 0.5, "上方不再留 Tab 列的高度")
+    }
+
+    /// App 圖示與名稱放在 Sidebar 上方的標題列（紅綠燈右邊、Sidebar 切換鈕左邊）；Sidebar 收起時拿掉，空間留給 Tab，展開再放回。
+    /// 圖示放大到 `brandIconSize`，但不能把標題列撐高。
+    func testBrandSitsAboveSidebarAndHidesWhenSidebarCollapses() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        func identifiers() -> [String] { toolbar.items.map(\.itemIdentifier.rawValue) }
+        let separator = NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue
+
+        XCTAssertEqual(Array(identifiers().prefix(3)), ["Splex.brand", "Splex.toggleSidebar", separator])
+        let brand = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == MainWindowController.brandToolbarItem })
+        XCTAssertFalse(brand.isBordered, "不加邊框，macOS 26 才不會畫膠囊形背景")
+        XCTAssertEqual(brand.view?.accessibilityLabel(), "Splex")
+        XCTAssertTrue(descendants(of: NSTextField.self, in: brand.view).contains { $0.stringValue == "Splex" }, "icon 加文字")
+
+        // 標題列裡的工具列項目要視窗在畫面上才會排版。
+        window.setFrameAutosaveName("")
+        window.orderFront(nil)
+        waitForLayout()
+        let icon = try XCTUnwrap(descendants(of: NSImageView.self, in: brand.view).first)
+        XCTAssertEqual(icon.frame.size, NSSize(width: 28, height: 28), "icon 比原本的 20pt 大")
+        let titlebarWithBrand = try XCTUnwrap(window.contentView).safeAreaInsets.top
+
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        split.splitViewItems[0].isCollapsed = true
+        waitForLayout()
+        XCTAssertFalse(identifiers().contains("Splex.brand"), "Sidebar 收起時拿掉")
+        XCTAssertEqual(try XCTUnwrap(window.contentView).safeAreaInsets.top, titlebarWithBrand, "放大的 icon 不撐高標題列")
+
+        split.splitViewItems[0].isCollapsed = false
+        waitForLayout()
+        XCTAssertEqual(Array(identifiers().prefix(3)), ["Splex.brand", "Splex.toggleSidebar", separator], "展開後放回原位")
+
+        controller.toggleFocusMode(nil)
+        waitForLayout()
+        XCTAssertFalse(identifiers().contains("Splex.brand"), "Focus Mode 收起 Sidebar 時也拿掉")
+    }
+
+    /// Tab 列在標題列裡撐開、點得到；開著 Git 歷史時跟著終端機一起隱藏，關掉再出現。
+    func testTabStripLivesInTitlebarAndHidesWithGitHistory() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        manager.newTab(in: id)
+        let (controller, window) = try makeController(manager)
+        // 標題列裡的工具列項目要視窗在畫面上才會排版。
+        window.setFrameAutosaveName("")
+        window.orderFront(nil)
+        window.setContentSize(NSSize(width: 1180, height: 600))
+        waitForLayout()
+
+        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        let strip = try XCTUnwrap(item.view.flatMap { [$0] + descendants(of: TabStripView.self, in: $0) }?
+            .compactMap { $0 as? TabStripView }.first)
+        XCTAssertGreaterThan(strip.frame.width, 500, "Tab 列撐滿 Sidebar 與右側按鈕之間")
+
+        // 從視窗外框做 hit test，確認點擊會送到 Tab，而不是被標題列拿去拖曳視窗。
+        let tabButton = try XCTUnwrap(descendants(of: NSButton.self, in: strip).first { $0.toolTip == "新增 Tab（⌘T）" })
+        let frameView = try XCTUnwrap(window.contentView?.superview)
+        let center = tabButton.convert(NSPoint(x: tabButton.bounds.midX, y: tabButton.bounds.midY), to: frameView)
+        XCTAssertTrue(frameView.hitTest(center)?.isDescendant(of: strip) == true, "點擊會送到 Tab 列")
+
+        controller.toggleGitHistory(nil)
+        XCTAssertTrue(strip.isHiddenOrHasHiddenAncestor, "Git 歷史蓋住終端機時 Tab 一起隱藏")
+        controller.toggleGitHistory(nil)
+        XCTAssertFalse(strip.isHiddenOrHasHiddenAncestor)
     }
 
     // MARK: - Sidebar 版面
@@ -203,7 +306,7 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(entries.contains { $0.0 == "移到 Workspace 清單" && $0.1 == "l" && $0.2 == [.command, .shift] })
     }
 
-    /// 新任務的三個入口：Workspace 選單（⇧⌘N）、Quick Access 按鈕、Worktrees 選單最後一行。
+    /// 新任務的兩個入口：Workspace 選單（⇧⌘N）與 Quick Access 按鈕；Worktrees 選單只列既有的 worktree。
     func testNewTaskMenuItemAndQuickAccessButton() throws {
         let workspaceMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "Workspace" }?.submenu)
         let item = try XCTUnwrap(workspaceMenu.items.first { $0.title == "新任務…" })
@@ -217,11 +320,14 @@ final class MainWindowLayoutTests: XCTestCase {
         let button = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView).first { $0.title == "新任務" })
         XCTAssertEqual(button.action, #selector(MainWindowController.newTask(_:)))
 
-        let worktreesMenu = WorkspaceSidebarViewController(manager: manager).makeWorktreesMenu([])
-        XCTAssertFalse(worktreesMenu.items.contains { $0.title == "建立新的 worktree 尚未支援" })
-        let last = try XCTUnwrap(worktreesMenu.items.last)
-        XCTAssertEqual(last.title, "新任務…")
-        XCTAssertEqual(last.action, #selector(MainWindowController.newTask(_:)))
+        let worktree = GitWorktree(path: "/work/app", branch: "main")
+        for worktrees in [[], [worktree]] {
+            let worktreesMenu = WorkspaceSidebarViewController(manager: manager).makeWorktreesMenu(worktrees)
+            XCTAssertFalse(worktreesMenu.items.contains { $0.action == #selector(MainWindowController.newTask(_:)) },
+                           "新任務只放在 Quick Access 與選單列，Worktrees 選單不重複")
+            XCTAssertFalse(worktreesMenu.items.contains { $0.title == "建立新的 worktree 尚未支援" })
+            XCTAssertEqual(worktreesMenu.items.last?.isSeparatorItem, false, "清單最後不留多餘的分隔線")
+        }
     }
 
     // MARK: - 無障礙
@@ -346,8 +452,9 @@ final class MainWindowLayoutTests: XCTestCase {
         let dataSource = try XCTUnwrap(table.dataSource)
         let header = try XCTUnwrap(descendants(of: PaneHeaderView.self, in: window.contentView).first { !$0.isHidden })
         XCTAssertTrue(header is NSDraggingSource, "窗格標題列可以拖曳")
-        XCTAssertTrue(descendants(of: NSButton.self, in: window.contentView)
-            .contains { $0.accessibilityRole() == .radioButton && $0 is NSDraggingSource }, "Tab 可以拖曳")
+        let tabsItem = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        XCTAssertTrue(descendants(of: NSButton.self, in: tabsItem.view)
+            .contains { $0.accessibilityRole() == .radioButton && $0 is NSDraggingSource }, "標題列裡的 Tab 可以拖曳")
 
         let pane = try XCTUnwrap(manager.workspace(app)?.selectedTab?.activePaneID)
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))

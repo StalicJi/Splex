@@ -58,14 +58,19 @@ final class TaskReviewViewTests: XCTestCase {
         let terminalArea = try XCTUnwrap(descendants(of: TerminalAreaView.self, in: window.contentView).first)
         let frame = terminalArea.frame
 
+        let tabStrip = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem }?.view)
+        XCTAssertFalse(tabStrip.isHidden)
+
         tasks.startReview(task.id)
         window.contentView?.layoutSubtreeIfNeeded()
         XCTAssertTrue(terminalArea.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(terminalArea.frame, frame, "隱藏不改變終端機大小")
         XCTAssertFalse(engine.createdSessions.contains { $0.isClosed }, "claude 繼續在背景執行")
+        XCTAssertTrue(tabStrip.isHidden, "審閱時標題列的 Tab 跟著終端機隱藏")
 
         tasks.resumeWork(task.id)
         XCTAssertFalse(terminalArea.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(tabStrip.isHidden)
     }
 
     func testReviewAndGitHistoryAreExclusive() throws {

@@ -11,6 +11,9 @@ import AppKit
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate {
     static let brandToolbarItem = NSToolbarItem.Identifier("Splex.brand")
+    static let tabsToolbarItem = NSToolbarItem.Identifier("Splex.tabs")
+    /// 視窗很窄時 Tab 列至少保留的寬度，再窄就捲動。
+    private static let minimumTabStripWidth: CGFloat = 160
     /// 自己建立的 Sidebar 切換鈕：系統的 `.toggleSidebar` 加入工具列後會被改回有背景，沒辦法只顯示 icon。
     static let sidebarToolbarItem = NSToolbarItem.Identifier("Splex.toggleSidebar")
     private static let inspectorToolbarItem = NSToolbarItem.Identifier("Splex.inspector")
@@ -29,6 +32,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let inspectorItem: NSSplitViewItem
     /// 進入 Focus Mode 前 Sidebar 與 Inspector 是否收起；nil 表示不在 Focus Mode。
     private var stateBeforeFocusMode: (sidebarCollapsed: Bool, inspectorCollapsed: Bool)?
+    /// Sidebar 收起或展開時，把品牌項目從工具列拿掉或放回。
+    private var sidebarCollapseObservation: NSKeyValueObservation?
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
     private var lastAttentionCount = 0
     /// Git 歷史的工具列項目；開啟中時 icon 換成強調色（沒有背景可以表示按下狀態）。
@@ -83,7 +88,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             backing: .buffered,
             defer: false)
         window.title = "Splex"
-        // 標題列改放 App 圖示與名稱（品牌），系統標題文字隱藏；
+        // 標題列改放 App 圖示與名稱（Sidebar 上方）和 Tab，系統標題文字隱藏；
         // window.title 仍是目前的 Workspace，給「視窗」選單與 Mission Control 使用。
         window.titleVisibility = .hidden
         window.minSize = NSSize(width: 640, height: 360)
@@ -106,6 +111,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        sidebarCollapseObservation = sidebarItem.observe(\.isCollapsed) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateBrandVisibility() }
+        }
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         attentionMenu.onReveal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
@@ -183,11 +191,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             isHighlighted: count > 0)
     }
 
+    /// 工具列 icon 統一的尺寸，比系統預設小一號。工具列高度由系統固定，這只改變 icon 的視覺大小。
+    static let toolbarIconConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+
     /// 工具列 icon；需要強調時（Git 歷史開啟中、有需要注意的終端機）換成強調色，因為工具列項目沒有背景可以表示狀態。
-    private static func toolbarImage(symbol: String, description: String, isHighlighted: Bool) -> NSImage? {
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
+    private static func toolbarImage(symbol: String, description: String, isHighlighted: Bool = false) -> NSImage? {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
+            .withSymbolConfiguration(toolbarIconConfiguration)
         guard isHighlighted,
-              let tinted = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor]))
+              let tinted = image?.withSymbolConfiguration(
+                  toolbarIconConfiguration.applying(NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor])))
         else { return image }
         // 工具列會把 template 圖示重新上色，強調色要設成非 template 才保得住。
         tinted.isTemplate = false
@@ -306,7 +319,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 工具列
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.brandToolbarItem, .flexibleSpace,
+        [Self.brandToolbarItem, Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.tabsToolbarItem,
          Self.gitHistoryToolbarItem, Self.notificationsToolbarItem, Self.inspectorToolbarItem]
     }
 
@@ -320,13 +333,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     ) -> NSToolbarItem? {
         switch identifier {
         case Self.brandToolbarItem:
-            // 放在 sidebarTrackingSeparator 之後，就是系統標題原本的位置（內容欄起點）；
-            // Sidebar 收起時系統會自動把它排到 Sidebar 切換鈕後面。
+            // 放在 sidebarTrackingSeparator 之前、Sidebar 切換鈕左邊，就是 Sidebar 上方標題列原本空著的地方，不占 Tab 的空間。
             // 不加邊框，macOS 26 才不會替它畫膠囊形的 glass 背景。
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.view = Self.makeBrandView()
             item.label = "Splex"
             item.isBordered = false
+            return item
+        case Self.tabsToolbarItem:
+            // 放在 sidebarTrackingSeparator 之後，就是系統標題原本的位置（內容欄起點），寬度撐到右側按鈕之前；
+            // Sidebar 收起時系統會自動把它排到 Sidebar 切換鈕後面。Tab 搬進標題列，終端機多出原本 Tab 列的高度。
+            // 不加邊框，macOS 26 才不會替它畫膠囊形的 glass 背景。
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            let strip = content.tabStripView
+            strip.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumTabStripWidth).isActive = true
+            strip.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            item.view = strip
+            item.label = "Tab"
+            item.isBordered = false
+            item.visibilityPriority = .high
             return item
         case Self.gitHistoryToolbarItem:
             // 跟 Inspector 一樣用系統的工具列項目，icon 大小與間距由系統決定，兩顆才會一致。
@@ -353,7 +378,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return item
         case Self.sidebarToolbarItem:
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Sidebar")
+            item.image = Self.toolbarImage(symbol: "sidebar.left", description: "Sidebar")
             item.label = "Sidebar"
             item.toolTip = "顯示或隱藏 Sidebar（⌘B）"
             item.action = #selector(NSSplitViewController.toggleSidebar(_:))
@@ -361,7 +386,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return item
         case Self.inspectorToolbarItem:
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Inspector")
+            item.image = Self.toolbarImage(symbol: "sidebar.right", description: "Inspector")
             item.label = "Inspector"
             item.toolTip = "顯示或隱藏 Inspector（⌃⌘I）"
             item.action = #selector(toggleInspectorPanel(_:))
@@ -374,14 +399,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// App 圖示加名稱。圖示取自執行中的 App，Debug 版會自動顯示帶 DEV 標籤的圖示；
     /// 名稱用系統標題列字型，跟原本系統畫的視窗標題一樣大。整組只是識別，不可點選，也沒有背景。
+    /// 品牌 icon 的邊長。App icon 本身四周留白，28pt 看起來約與標題文字等高，仍在 40pt 的標題列內，不會撐高它。
+    private static let brandIconSize: CGFloat = 28
+
     private static func makeBrandView() -> NSView {
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.setAccessibilityElement(false)
         icon.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: 20),
-            icon.heightAnchor.constraint(equalToConstant: 20),
+            icon.widthAnchor.constraint(equalToConstant: Self.brandIconSize),
+            icon.heightAnchor.constraint(equalToConstant: Self.brandIconSize),
         ])
 
         let name = NSTextField(labelWithString: "Splex")
@@ -397,6 +425,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         brand.setAccessibilityRole(.staticText)
         brand.setAccessibilityLabel("Splex")
         return brand
+    }
+
+    /// Sidebar 收起時（包含 Focus Mode）品牌項目會被系統擠到 Tab 前面，拿掉它把空間留給 Tab；展開時放回最前面（切換鈕左邊）。
+    /// 部署目標低於 macOS 15，沒有 `NSToolbarItem.isHidden`，所以用移除與插入。
+    private func updateBrandVisibility() {
+        guard let toolbar = window?.toolbar else { return }
+        let brandIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.brandToolbarItem }
+        if sidebarItem.isCollapsed {
+            brandIndex.map(toolbar.removeItem(at:))
+        } else if brandIndex == nil {
+            toolbar.insertItem(withItemIdentifier: Self.brandToolbarItem, at: 0)
+        }
     }
 
     // MARK: - 視窗

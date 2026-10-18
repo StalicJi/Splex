@@ -67,7 +67,7 @@ claude 停下來等回覆時，沿用現有的「需要注意」提示、系統�
 
 - Workspace 選單新增「新任務…」，快捷鍵 ⇧⌘N（⌘N 是「新增 Workspace…」，⇧⌘N 目前未使用）。
 - Sidebar Quick Access 新增「新任務」按鈕。
-- Worktrees 選單最後一行原本是停用的「建立新的 worktree 尚未支援」，改成「新任務…」。
+- Worktrees 選單最後一行原本是停用的「建立新的 worktree 尚未支援」，直接移除；Worktrees 選單只列既有的 worktree，不再放「新任務…」，避免和 Quick Access 按鈕重複。
 
 ### 4.2 建任務表單（sheet）
 
