@@ -35,6 +35,9 @@ final class WorkspaceContentViewController: NSViewController {
     private let branches = GitBranchCache()
 
     private let gitHistory: GitHistoryViewController
+    /// Tab 列、終端機與狀態列；Git 歷史開著時隱藏。它用 constraint 固定而不在 stack 裡，隱藏不會改變大小，
+    /// 終端機不會收到 resize；隱藏後終端機的滑鼠追蹤也停止，游標不會在 Git 畫面上變成輸入用的 I 形。
+    private var terminalChrome: NSView?
     /// 目前開著 Git 歷史檢視的 Workspace。
     private var gitHistoryWorkspaces: Set<WorkspaceID> = []
     /// Git 歷史檢視目前載入的是哪個 Workspace；換 Workspace 或重新開啟時才重新讀取。
@@ -100,6 +103,7 @@ final class WorkspaceContentViewController: NSViewController {
         // 所以上緣貼齊 safe area，Tab 列才不會被工具列蓋住。
         let container = NSView()
         container.addSubview(root)
+        terminalChrome = root
         addChild(gitHistory)
         let gitHistoryView = gitHistory.view
         gitHistoryView.isHidden = true
@@ -246,6 +250,7 @@ final class WorkspaceContentViewController: NSViewController {
         let workspace = manager.selectedWorkspace
         let visible = isShowingGitHistory
         gitHistory.view.isHidden = !visible
+        terminalChrome?.isHidden = visible
         if visible, let workspace, gitHistoryLoadedWorkspaceID != workspace.id {
             gitHistoryLoadedWorkspaceID = workspace.id
             // 跟狀態列與 Sidebar 的 branch 一樣讀作用中終端機所在的目錄；cd 進哪個 repo 就看哪個 repo。

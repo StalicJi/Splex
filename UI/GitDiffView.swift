@@ -2,6 +2,9 @@ import AppKit
 
 /// 並排／單欄的 diff 檢視器：一列是一組對齊的行，整行底色、灰色補齊塊與行號都畫在列上，左右天然同步捲動。
 ///
+/// 太長的行用水平位移處理：文字欄維持可用寬度，所有文字欄的文字一起左右平移（觸控板、Shift＋滾輪或下方捲軸），
+/// 行號欄固定不動；並排時左右兩側同時平移，才能對照。
+///
 /// Changes 分頁與 Commit 分頁的內嵌 diff 共用。並排或單欄的選擇記在 UserDefaults，所有檢視器一致。
 @MainActor
 final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
@@ -34,7 +37,13 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private let scrollView = PassthroughScrollView()
+    /// 文字欄共用的水平位移；位移範圍是最寬一行超出文字欄的部分。
+    private let horizontalScroller = NSScroller()
+    private(set) var textOffset: CGFloat = 0
+    /// 最寬一行（實際量測，中文算全形寬）加左右內距，決定可以平移多少。
+    private var widestTextWidth: CGFloat = 0
     private let table = GitDiffTableView()
+    private var scrollerHeightConstraint: NSLayoutConstraint?
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
     private var diff: GitDiff?
     private var rows: [GitDiffRow] = []
@@ -46,10 +55,9 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     /// 把所有列攤開需要的高度；只有說明文字時是一行文字的高度。
     var contentHeight: CGFloat {
-        rows.isEmpty ? 32 : CGFloat(rows.count) * Self.rowHeight + (scrollView.hasHorizontalScroller ? 16 : 0)
+        rows.isEmpty ? 32 : CGFloat(rows.count) * Self.rowHeight + (horizontalScroller.isHidden ? 0 : Self.scrollerHeight)
     }
-    /// 最長一行的字數，決定文字欄寬。
-    private var longestLine = 0
+    private static let scrollerHeight = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
 
     private enum Column: String {
         case oldNumber, oldText, newNumber, newText, text
@@ -72,7 +80,16 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.onHorizontalScroll = { [weak self] delta in self?.scrollText(by: delta) }
+
+        horizontalScroller.scrollerStyle = .legacy
+        horizontalScroller.controlSize = .regular
+        horizontalScroller.isEnabled = true
+        horizontalScroller.target = self
+        horizontalScroller.action = #selector(horizontalScrollerMoved)
+        horizontalScroller.isHidden = true
+        horizontalScroller.setAccessibilityLabel("水平捲動")
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
         scrollView.backgroundColor = .textBackgroundColor
@@ -80,15 +97,21 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         messageLabel.textColor = .secondaryLabelColor
         messageLabel.font = Typography.text
         messageLabel.isHidden = true
-        for subview in [scrollView, messageLabel] as [NSView] {
+        for subview in [scrollView, horizontalScroller, messageLabel] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             addSubview(subview)
         }
+        // 捲軸隱藏時高度 0，表格貼滿；出現時表格讓出底部。
+        scrollerHeightConstraint = horizontalScroller.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: horizontalScroller.topAnchor),
+            horizontalScroller.leadingAnchor.constraint(equalTo: leadingAnchor),
+            horizontalScroller.trailingAnchor.constraint(equalTo: trailingAnchor),
+            horizontalScroller.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scrollerHeightConstraint!,
             messageLabel.topAnchor.constraint(equalTo: topAnchor, constant: Spacing.small),
             messageLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.gutter),
             messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Spacing.gutter),
@@ -123,6 +146,9 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// 讀取中、沒有內容或錯誤時的說明文字。
     func showMessage(_ message: String) {
         rows = []
+        widestTextWidth = 0
+        textOffset = 0
+        updateHorizontalScroller()
         table.reloadData()
         messageLabel.stringValue = message
         messageLabel.isHidden = message.isEmpty
@@ -132,7 +158,8 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private func rebuildRows() {
         guard let diff, !diff.isBinary else { return }
         rows = mode == .sideBySide ? GitDiffLayout.sideBySide(diff) : GitDiffLayout.unified(diff)
-        longestLine = rows.map { max($0.old?.text.count ?? 0, $0.new?.text.count ?? 0, hunkText($0).count) }.max() ?? 0
+        widestTextWidth = Self.widestTextWidth(in: rows.flatMap { [$0.old?.text, $0.new?.text, hunkText($0)] }) + Self.textInset * 2
+        textOffset = 0
         rebuildColumns()
         table.reloadData()
         table.scrollRowToVisible(0)
@@ -184,20 +211,83 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         updateTextColumnWidths()
     }
 
-    /// 並排時左右各佔一半，太長的行直接截掉（跟 Fork 一樣，兩側才能同時看到）；
-    /// 單欄時取最長一行與可用寬度的較大值，長行時整個表格水平捲動。
+    /// 文字欄平分可用寬度（並排時左右各一半），不讓表格本身變寬；太長的行靠水平位移看。
     private func updateTextColumnWidths() {
-        scrollView.hasHorizontalScroller = mode == .unified
         let textColumns = columns.filter { $0 == .oldText || $0 == .newText || $0 == .text }
         let numbers = CGFloat(columns.count - textColumns.count) * Self.numberColumnWidth
-        let available = max(scrollView.contentSize.width - numbers, 200) / CGFloat(textColumns.count)
-        let needed = CGFloat(longestLine) * GitStyle.codeCharacterWidth + Self.textInset * 2
-        let width = (mode == .sideBySide ? available : max(available, needed)).rounded(.down)
+        let width = (max(scrollView.contentSize.width - numbers, 200) / CGFloat(textColumns.count)).rounded(.down)
         for column in textColumns {
             if let tableColumn = table.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(column.rawValue)),
                abs(tableColumn.width - width) > 0.5 {
                 tableColumn.width = width
             }
+        }
+        updateHorizontalScroller()
+    }
+
+    // MARK: - 水平位移
+
+    private var textColumnWidth: CGFloat {
+        let identifier = NSUserInterfaceItemIdentifier((mode == .sideBySide ? Column.newText : Column.text).rawValue)
+        return table.tableColumn(withIdentifier: identifier)?.width ?? 0
+    }
+
+    private var maximumTextOffset: CGFloat {
+        max(widestTextWidth - textColumnWidth, 0)
+    }
+
+    /// 用實際字型量測，中文等全形字約是半形的兩倍寬，用字數估算會不夠寬。
+    private static func widestTextWidth(in texts: [String?]) -> CGFloat {
+        let attributes: [NSAttributedString.Key: Any] = [.font: GitStyle.code]
+        return texts.reduce(0) { widest, text in
+            guard let text, !text.isEmpty else { return widest }
+            return max(widest, (text as NSString).size(withAttributes: attributes).width)
+        }
+    }
+
+    /// 水平捲動：`delta` 是捲動事件的差值，往右滑（正值）時文字往右移、位移變小。
+    func scrollText(by delta: CGFloat) {
+        setTextOffset(textOffset - delta)
+    }
+
+    /// 是否有行超出文字欄、需要水平捲動。
+    var canScrollHorizontally: Bool { !horizontalScroller.isHidden }
+
+    private func setTextOffset(_ offset: CGFloat) {
+        let clamped = min(max(offset, 0), maximumTextOffset)
+        guard abs(clamped - textOffset) > 0.1 else { return }
+        textOffset = clamped
+        table.enumerateAvailableRowViews { rowView, _ in
+            for index in 0..<rowView.numberOfColumns {
+                (rowView.view(atColumn: index) as? GitDiffCellView)?.textOffset = clamped
+            }
+        }
+        updateHorizontalScroller()
+    }
+
+    /// 有行超出文字欄時才顯示捲軸；捲軸位置與比例跟著位移更新。
+    private func updateHorizontalScroller() {
+        let maximum = maximumTextOffset
+        let isNeeded = maximum > 0.5 && !rows.isEmpty
+        if textOffset > maximum { setTextOffset(maximum) }
+        if horizontalScroller.isHidden == isNeeded {
+            horizontalScroller.isHidden = !isNeeded
+            scrollerHeightConstraint?.constant = isNeeded ? Self.scrollerHeight : 0
+            onContentChange?()
+        }
+        guard isNeeded else { return }
+        horizontalScroller.knobProportion = textColumnWidth / max(widestTextWidth, 1)
+        horizontalScroller.doubleValue = Double(textOffset / maximum)
+    }
+
+    @objc private func horizontalScrollerMoved() {
+        let maximum = maximumTextOffset
+        let page = textColumnWidth * 0.8
+        switch horizontalScroller.hitPart {
+        case .knob, .knobSlot: setTextOffset(CGFloat(horizontalScroller.doubleValue) * maximum)
+        case .decrementPage: setTextOffset(textOffset - page)
+        case .incrementPage: setTextOffset(textOffset + page)
+        default: break
         }
     }
 
@@ -217,6 +307,7 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             return cell
         }()
         cell.configure(content(of: rows[row], column: column), language: language)
+        cell.textOffset = textOffset
         return cell
     }
 
@@ -259,13 +350,19 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 }
 
-/// 內容沒有超出高度時，把垂直捲動交給外層：Commit 分頁捲動整頁時不會卡在內嵌的 diff 上。
+/// 內容沒有超出高度時，把垂直捲動交給外層：「全部」清單捲動整頁時不會卡在內嵌的 diff 上。
+/// 水平捲動（觸控板左右滑、Shift＋滾輪）交給 `onHorizontalScroll`，由 diff 檢視器平移文字。
 @MainActor
 private final class PassthroughScrollView: NSScrollView {
+    var onHorizontalScroll: ((CGFloat) -> Void)?
+
     override func scrollWheel(with event: NSEvent) {
         let contentHeight = documentView?.frame.height ?? 0
         let isVertical = abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX)
-        if isVertical, contentHeight <= contentSize.height, let next = nextResponder {
+        if !isVertical, let onHorizontalScroll {
+            // 滑鼠滾輪的差值是「行」，換算成點數；觸控板本身就是點數。
+            onHorizontalScroll(event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1 : 10))
+        } else if isVertical, contentHeight <= contentSize.height, let next = nextResponder {
             next.scrollWheel(with: event)
         } else {
             super.scrollWheel(with: event)
@@ -305,6 +402,10 @@ final class GitDiffCellView: NSView {
 
     private var content = Content(text: "", style: .context, isNumber: false)
     private var language: GitSyntaxLanguage?
+    /// 文字欄的水平位移；行號不平移。
+    var textOffset: CGFloat = 0 {
+        didSet { if !content.isNumber, textOffset != oldValue { needsDisplay = true } }
+    }
 
     func configure(_ content: Content, language: GitSyntaxLanguage?) {
         self.content = content
@@ -334,7 +435,7 @@ final class GitDiffCellView: NSView {
             }
         }
         let size = text.size()
-        let x = content.isNumber ? bounds.width - size.width - 8 : 8
+        let x = content.isNumber ? bounds.width - size.width - 8 : 8 - textOffset
         text.draw(at: NSPoint(x: x, y: (bounds.height - size.height) / 2))
     }
 

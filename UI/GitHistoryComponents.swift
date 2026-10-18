@@ -36,8 +36,6 @@ enum GitStyle {
     static let code = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     static let codeBold = NSFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
     static let lineNumber = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-    /// 等寬字一個字元的寬度，用來估算 diff 最長一行需要的欄寬。
-    static let codeCharacterWidth = ("M" as NSString).size(withAttributes: [.font: code]).width
     static let rowHeight: CGFloat = 22
 
     static func color(for status: GitFileChange.Status) -> NSColor {

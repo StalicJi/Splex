@@ -8,10 +8,20 @@ import XCTest
 final class GitHistoryViewTests: XCTestCase {
     private var engine = FakeTerminalEngine()
     private var controller: MainWindowController?
+    /// 日誌欄收合狀態記在 UserDefaults，測試與 Debug App 共用；每個測試都從展開開始，結束後還原使用者的設定。
+    private static let logCollapsedKey = "SplexGitLogCollapsed"
+    private var savedLogCollapsed: Any?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        savedLogCollapsed = UserDefaults.standard.object(forKey: Self.logCollapsedKey)
+        UserDefaults.standard.set(false, forKey: Self.logCollapsedKey)
+    }
 
     override func tearDown() async throws {
         controller?.window?.orderOut(nil)
         controller = nil
+        UserDefaults.standard.set(savedLogCollapsed, forKey: Self.logCollapsedKey)
         try await super.tearDown()
     }
 
@@ -210,6 +220,24 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " "))")
     }
 
+    /// Git 歷史開著時終端機區塊隱藏（游標不會被底下的終端機改成 I 形），但大小不變，終端機不會收到 resize。
+    func testTerminalAreaIsHiddenWithoutResizingWhileGitHistoryShows() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let terminalArea = try XCTUnwrap(descendants(of: TerminalAreaView.self, in: window.contentView).first)
+        let frame = terminalArea.frame
+
+        controller.toggleGitHistory(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(terminalArea.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(terminalArea.frame, frame, "隱藏不改變終端機大小")
+
+        controller.toggleGitHistory(nil)
+        XCTAssertFalse(terminalArea.isHiddenOrHasHiddenAncestor)
+    }
+
     /// 外觀在設定視窗（⌘,）切換：跟隨系統／淺色／深色，外框立即套用。
     func testSettingsWindowSwitchesAppearance() throws {
         let saved = AppearanceMode.current
@@ -336,6 +364,39 @@ final class GitHistoryViewTests: XCTestCase {
         waitUntil("摘要換成 parent") {
             descendants(of: NSButton.self, in: window.contentView).contains { $0.title == String(repeating: "a", count: 12) }
         }
+    }
+
+    /// 日誌欄整欄收合：寬度歸零、審閱區佔滿、視窗大小不變；再按一次回到原本寬度。
+    func testLogColumnCollapsesAndRestores() throws {
+        let key = Self.logCollapsedKey
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.orderFront(nil)
+        window.setContentSize(NSSize(width: 1100, height: 700))
+        controller.toggleGitHistory(nil)
+        waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
+        let logScroll = try XCTUnwrap(try commitTable(in: window).enclosingScrollView)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let expandedWidth = logScroll.frame.width
+        let size = window.frame.size
+        XCTAssertGreaterThan(expandedWidth, 200)
+
+        let toggle = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "收合日誌欄（⌥⌘B）" })
+        toggle.performClick(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(logScroll.isHidden)
+        XCTAssertEqual(logScroll.frame.width, 0)
+        XCTAssertEqual(toggle.accessibilityLabel(), "展開日誌欄（⌥⌘B）")
+        XCTAssertEqual(window.frame.size, size, "收合不改變視窗大小")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "收合狀態記在 UserDefaults")
+
+        toggle.performClick(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertFalse(logScroll.isHidden)
+        XCTAssertEqual(logScroll.frame.width, expandedWidth, "回到收合前的寬度")
     }
 
     // MARK: - 輔助

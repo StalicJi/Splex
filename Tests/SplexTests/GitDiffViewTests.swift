@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// diff 檢視器：上一個／下一個修改捲到 hunk 標頭、並排與單欄的列數、⌘C 複製選取列。
+/// diff 檢視器：上一個／下一個修改捲到 hunk 標頭、並排與單欄的列數、⌘C 複製選取列、長行的水平捲動。
 @MainActor
 final class GitDiffViewTests: XCTestCase {
     /// 兩個 hunk 之間隔 80 行，第二個 hunk 一開始不在畫面上。
@@ -58,5 +58,36 @@ final class GitDiffViewTests: XCTestCase {
         table.selectRowIndexes(IndexSet([1, 2]), byExtendingSelection: false)
         NSApp.sendAction(Selector(("copy:")), to: table, from: nil)
         XCTAssertEqual(pasteboard.string(forType: .string), "line 1\nline 2")
+    }
+
+    /// 長行（含中文）：表格不變寬，兩側文字一起水平平移，位移限制在最寬一行超出的範圍內。
+    func testLongLinesScrollHorizontallyInBothModes() throws {
+        let longLine = String(repeating: "很長的中文內容與 code identifier ", count: 12)
+        let diff = GitOutputParser.diff(from: "@@ -1,1 +1,1 @@\n-\(longLine)舊\n+\(longLine)新\n", isTruncated: false)
+        for mode in [GitDiffView.Mode.sideBySide, .unified] {
+            let view = GitDiffView(frame: NSRect(x: 0, y: 0, width: 800, height: 300))
+            view.mode = mode
+            view.show(diff)
+            view.layoutSubtreeIfNeeded()
+            let table = try XCTUnwrap(view.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTableView }.first)
+
+            XCTAssertTrue(view.canScrollHorizontally, "\(mode)：長行可以水平捲動")
+            XCTAssertLessThanOrEqual(table.tableColumns.map(\.width).reduce(0, +), 800, "\(mode)：表格不比畫面寬，行號欄固定")
+            view.scrollText(by: -200)
+            XCTAssertEqual(view.textOffset, 200, "\(mode)：往左滑，文字往左平移")
+            view.scrollText(by: -100_000)
+            let maximum = view.textOffset
+            XCTAssertGreaterThan(maximum, 200)
+            XCTAssertLessThan(maximum, 100_000, "\(mode)：位移限制在最寬一行超出的範圍")
+            view.scrollText(by: 100_000)
+            XCTAssertEqual(view.textOffset, 0, "\(mode)：不會捲過最左邊")
+        }
+    }
+
+    func testShortLinesDoNotScrollHorizontally() {
+        let (view, _) = makeView()
+        XCTAssertFalse(view.canScrollHorizontally)
+        view.scrollText(by: -200)
+        XCTAssertEqual(view.textOffset, 0)
     }
 }

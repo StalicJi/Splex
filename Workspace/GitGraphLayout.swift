@@ -23,7 +23,7 @@ struct GitGraphRow: Equatable, Sendable {
     }
 }
 
-/// 依 parent 關係把 commit 排到不同的 lane，算出 Fork 那種分支圖。
+/// 依 parent 關係把 commit 排到不同的 lane，算出類似 `git log --graph` 的分支圖。
 ///
 /// commit 必須是 child 在 parent 之前的順序（`git log --date-order`）。
 /// 每條 lane 記住「接下來在等哪個 commit」：等到了就把圓點放在那條 lane；同時有好幾條在等同一個 commit，

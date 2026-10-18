@@ -1,7 +1,8 @@
 import AppKit
 
 /// 唯讀的 Git 歷史檢視：左邊是依日期分組的 commit 日誌，右邊是審閱區——commit 摘要固定在上方，
-/// 下面是「變更」（逐檔或全部）與「檔案樹」分頁。日誌與審閱區之間的分隔線可以左右拖曳。
+/// 下面是「變更」（逐檔或全部）與「檔案樹」分頁。日誌與審閱區之間的分隔線可以左右拖曳；
+/// 日誌欄可以整欄收合（⌥⌘B），讓審閱區佔滿寬度，收合狀態記在 UserDefaults。
 ///
 /// 只讀不寫：不 checkout、不 commit。切換分支選單只改變檢視的歷史。每次 `show(directory:)` 都重新讀取，
 /// 不做自動輪詢，避免在背景跟 agent 搶 git 資源；要更新就按重新整理（⌘R）。按 Esc 交給 `onClose` 回到終端機。
@@ -17,6 +18,7 @@ final class GitHistoryViewController: NSViewController {
     private static let minimumReviewWidth: CGFloat = 320
     private static let headerHeight: CGFloat = 36
     private static let tabStripHeight: CGFloat = 32
+    private static let logCollapsedDefaultsKey = "SplexGitLogCollapsed"
 
     private let makeRepository: (String) -> GitRepository
 
@@ -33,6 +35,9 @@ final class GitHistoryViewController: NSViewController {
         image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "重新整理")!,
         target: self, action: #selector(refresh))
     private lazy var closeButton = NSButton(title: "", target: self, action: #selector(close))
+    private lazy var logToggleButton = NSButton(
+        image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "收合日誌欄")!,
+        target: self, action: #selector(toggleLogCollapsed))
     private let commitList = GitCommitListView()
     private let listMessage = NSTextField(labelWithString: "")
     private let summary = GitCommitSummaryView()
@@ -43,6 +48,10 @@ final class GitHistoryViewController: NSViewController {
     /// 日誌欄與審閱區之間可拖曳的分隔線；日誌欄寬度由 `logWidthConstraint` 控制。
     private let divider = GitDividerView()
     private var logWidthConstraint: NSLayoutConstraint?
+    /// 收合時啟用：日誌欄寬度為 0（required，蓋過其他寬度 constraint）。
+    private var logCollapsedConstraint: NSLayoutConstraint?
+    private var dividerWidthConstraint: NSLayoutConstraint?
+    private(set) var isLogCollapsed = UserDefaults.standard.bool(forKey: GitHistoryViewController.logCollapsedDefaultsKey)
     private let content = NSView()
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var emptyStateButton = NSButton(title: "回到終端機", target: self, action: #selector(close))
@@ -85,6 +94,9 @@ final class GitHistoryViewController: NSViewController {
         let logWidth = commitList.scrollView.widthAnchor.constraint(equalToConstant: Self.defaultLogWidth)
         logWidth.priority = .windowSizeStayPut - 10
         logWidthConstraint = logWidth
+        logCollapsedConstraint = commitList.scrollView.widthAnchor.constraint(equalToConstant: 0)
+        let dividerWidth = divider.widthAnchor.constraint(equalToConstant: GitDividerView.thickness)
+        dividerWidthConstraint = dividerWidth
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: content.topAnchor),
             header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -102,7 +114,7 @@ final class GitHistoryViewController: NSViewController {
             divider.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor),
             divider.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             divider.leadingAnchor.constraint(equalTo: commitList.scrollView.trailingAnchor),
-            divider.widthAnchor.constraint(equalToConstant: GitDividerView.thickness),
+            dividerWidth,
             review.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor),
             review.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             review.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
@@ -140,6 +152,28 @@ final class GitHistoryViewController: NSViewController {
         commitList.onSelect = { [weak self] commit in self?.loadDetail(of: commit) }
         commitList.onNeedsMore = { [weak self] in self?.loadMoreCommits() }
         summary.onSelectParent = { [weak self] sha in self?.jump(toCommit: sha) }
+        applyLogCollapsed()
+    }
+
+    // MARK: - 收合日誌欄
+
+    @objc func toggleLogCollapsed() {
+        isLogCollapsed.toggle()
+        UserDefaults.standard.set(isLogCollapsed, forKey: Self.logCollapsedDefaultsKey)
+        applyLogCollapsed()
+        if !isLogCollapsed { focusCommitList() }
+    }
+
+    /// 收合時日誌欄與分隔線寬度歸零並隱藏；展開時回到收合前的寬度（寬度 constraint 一直保留著）。
+    private func applyLogCollapsed() {
+        logCollapsedConstraint?.isActive = isLogCollapsed
+        dividerWidthConstraint?.constant = isLogCollapsed ? 0 : GitDividerView.thickness
+        commitList.scrollView.isHidden = isLogCollapsed
+        divider.isHidden = isLogCollapsed
+        logToggleButton.state = isLogCollapsed ? .off : .on
+        let title = isLogCollapsed ? "展開日誌欄（⌥⌘B）" : "收合日誌欄（⌥⌘B）"
+        logToggleButton.toolTip = title
+        logToggleButton.setAccessibilityLabel(title)
     }
 
     /// 審閱區：commit 摘要、分頁列（左邊「變更／檔案樹」，右邊是變更分頁的範圍與 diff 模式切換）、分頁內容。
@@ -220,6 +254,7 @@ final class GitHistoryViewController: NSViewController {
 
     /// 讓 commit 清單取得鍵盤焦點，進入 Git 模式後可以直接用上下鍵瀏覽。
     func focusCommitList() {
+        guard !isLogCollapsed else { return }
         view.window?.makeFirstResponder(commitList.table)
     }
 
@@ -377,12 +412,19 @@ final class GitHistoryViewController: NSViewController {
         closeButton.isBordered = false
         closeButton.toolTip = "回到終端機（Esc）"
         closeButton.setAccessibilityLabel("回到終端機")
+        logToggleButton.isBordered = false
+        logToggleButton.contentTintColor = .secondaryLabelColor
+        logToggleButton.keyEquivalent = "b"
+        logToggleButton.keyEquivalentModifierMask = [.command, .option]
         let title = Typography.sectionHeader("GIT 歷史")
-        let header = NSStackView(views: [title, branchPopup, GitInlineSeparator(), pathLabel, NSView(), refreshButton, closeButton])
+        let header = NSStackView(views: [
+            logToggleButton, title, branchPopup, GitInlineSeparator(), pathLabel, NSView(), refreshButton, closeButton,
+        ])
         header.spacing = Spacing.gutter
         header.setCustomSpacing(Spacing.small, after: title)
         header.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        header.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.section, bottom: 0, right: Spacing.gutter)
+        header.setCustomSpacing(Spacing.small, after: logToggleButton)
+        header.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
         // NSStackView 預設的 hugging 比視窗維持大小的優先權高；左右貼齊畫面時會把整個視窗縮成標頭內容的寬度。
         header.setHuggingPriority(.defaultLow, for: .horizontal)
         return header

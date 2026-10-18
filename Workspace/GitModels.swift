@@ -34,7 +34,7 @@ struct GitRefs: Equatable, Sendable {
     let branches: [GitBranch]
 }
 
-/// commit 上的標籤（Fork 畫在訊息前面的那些）。
+/// commit 上的標籤：指向這個 commit 的分支、遠端分支與 tag（`git log --decorate` 的內容）。
 struct GitDecoration: Hashable, Sendable {
     enum Kind: Sendable { case localBranch, remoteBranch, tag, detachedHead }
 
@@ -68,7 +68,7 @@ struct GitFileChange: Hashable, Sendable {
     enum Status: Hashable, Sendable {
         case added, modified, deleted, renamed, copied, typeChanged, other
 
-        /// Fork 風格的單字母標示。
+        /// 單字母狀態標示，類似 `git status --short`。
         var letter: String {
             switch self {
             case .added: "A"
