@@ -24,6 +24,12 @@ enum WorkspaceManagerError: LocalizedError, Equatable {
     }
 }
 
+/// 只用在終端機第一次啟動的指令與環境變數；不寫進 `SessionMetadata`，重新啟動時回到一般 shell。
+struct SessionLaunch: Equatable, Sendable {
+    var command: String
+    var environment: [String: String]
+}
+
 /// Workspace 系統的唯一變更入口：選單、Sidebar、libghostty 的 keybind 都透過這裡操作。
 ///
 /// 職責分工：
@@ -123,9 +129,11 @@ final class WorkspaceManager {
 
     // MARK: - Workspace 操作
 
-    /// 建立 Workspace，並在其中開啟一個終端機。
+    /// 建立 Workspace，並在其中開啟一個終端機。`firstLaunch` 只套用在這個終端機的第一次啟動（例如任務啟動 claude）。
     @discardableResult
-    func createWorkspace(name: String, workingDirectory: String, linkToProject: Bool) throws -> WorkspaceID {
+    func createWorkspace(
+        name: String, workingDirectory: String, linkToProject: Bool, firstLaunch: SessionLaunch? = nil
+    ) throws -> WorkspaceID {
         let directory = (workingDirectory as NSString).standardizingPath
         guard directoryExists(directory) else { throw WorkspaceManagerError.directoryNotFound(directory) }
 
@@ -140,7 +148,7 @@ final class WorkspaceManager {
             updatedAt: now)
         document.workspaces.append(workspace)
         document.selectedWorkspaceID = workspace.id
-        addTab(to: workspace.id, workingDirectory: directory)
+        addTab(to: workspace.id, workingDirectory: directory, launch: firstLaunch)
         commit([.list, .content(workspace.id)])
         return workspace.id
     }
@@ -675,7 +683,7 @@ final class WorkspaceManager {
         document.workspaces[index].sessions[id] = metadata
     }
 
-    private func addTab(to workspaceID: WorkspaceID, workingDirectory: String) {
+    private func addTab(to workspaceID: WorkspaceID, workingDirectory: String, launch: SessionLaunch? = nil) {
         let pane = PaneID()
         let sessionID = makeSessionMetadata(in: workspaceID, workingDirectory: workingDirectory)
         let tab = TerminalTabModel(
@@ -684,7 +692,7 @@ final class WorkspaceManager {
             workspace.tabs.append(tab)
             workspace.selectedTabID = tab.id
         }
-        startSession(sessionID, in: workspaceID)
+        startSession(sessionID, in: workspaceID, launch: launch)
     }
 
     private func makeSessionMetadata(
@@ -703,7 +711,7 @@ final class WorkspaceManager {
     }
 
     /// created → starting → running / failed。
-    private func startSession(_ sessionID: SessionID, in workspaceID: WorkspaceID) {
+    private func startSession(_ sessionID: SessionID, in workspaceID: WorkspaceID, launch: SessionLaunch? = nil) {
         guard let workspace = workspace(workspaceID), let metadata = workspace.sessions[sessionID] else { return }
         mutateSession(sessionID, in: workspaceID) { $0.state = .starting }
 
@@ -714,6 +722,10 @@ final class WorkspaceManager {
         configuration.environment = (project(workspace.projectID)?.environment ?? [:])
             .merging(workspace.settings.environment) { $1 }
             .merging(metadata.configuration.environment) { $1 }
+        if let launch {
+            configuration.command = launch.command
+            configuration.environment.merge(launch.environment) { $1 }
+        }
 
         do {
             _ = try sessions.start(sessionID, configuration: configuration, delegate: self)

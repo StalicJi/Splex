@@ -319,6 +319,44 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertFalse(engine.createdSessions.contains { $0.isClosed }, "排序不影響終端機")
     }
 
+    // MARK: - 第一個終端機的一次性啟動設定
+
+    private static let taskLaunchCommand = #"exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+
+    /// 任務描述只經環境變數傳給終端機，指令本身不含描述，引號、`$`、反引號與換行都不必跳脫。
+    func testFirstLaunchPassesPromptOnlyThroughEnvironment() throws {
+        let manager = makeManager()
+        let prompt = "第一行 \"引號\" $HOME `ls`\n第二行"
+
+        _ = try manager.createWorkspace(
+            name: "任務", workingDirectory: "/work/a", linkToProject: false,
+            firstLaunch: SessionLaunch(command: Self.taskLaunchCommand, environment: ["SPLEX_TASK_PROMPT": prompt]))
+
+        let configuration = try XCTUnwrap(engine.createdSessions.last).configuration
+        XCTAssertEqual(configuration.command, Self.taskLaunchCommand)
+        XCTAssertEqual(configuration.environment["SPLEX_TASK_PROMPT"], prompt)
+        XCTAssertFalse(configuration.command?.contains("第一行") ?? true)
+    }
+
+    /// 一次性設定不寫進 Session 紀錄：重新啟動時回到一般 shell，不會再帶著描述啟動 claude。
+    func testFirstLaunchIsNotPersisted() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(
+            name: "任務", workingDirectory: "/work/a", linkToProject: false,
+            firstLaunch: SessionLaunch(command: Self.taskLaunchCommand, environment: ["SPLEX_TASK_PROMPT": "做事"]))
+
+        let metadata = try XCTUnwrap(manager.workspace(id)?.sessions.values.first)
+        XCTAssertNil(metadata.configuration.command)
+        XCTAssertNil(metadata.configuration.environment["SPLEX_TASK_PROMPT"])
+
+        manager.terminateSessions(in: id)
+        manager.restartStoppedSessions(in: id)
+        let restarted = try XCTUnwrap(engine.createdSessions.last).configuration
+        XCTAssertEqual(engine.createdSessions.count, 2, "重新啟動建立了新的終端機")
+        XCTAssertNil(restarted.command)
+        XCTAssertNil(restarted.environment["SPLEX_TASK_PROMPT"])
+    }
+
     // MARK: - 把終端機搬到別的 Workspace
 
     /// 單一窗格搬過去變成新的 Tab：Shell 不重新啟動，原本的 Tab 留下其他窗格，畫面切到目標。
