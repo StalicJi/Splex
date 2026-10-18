@@ -34,6 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controller.showWindow(nil)
         windowController = controller
+        // 視窗從縮小恢復、或不再被蓋住時 App 早已在前景，不會收到 applicationDidBecomeActive，要另外接。
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(windowDidChangeOcclusionState(_:)),
+            name: NSWindow.didChangeOcclusionStateNotification, object: controller.window)
         NSApp.activate(ignoringOtherApps: true)
 
         if let loadProblem, let window = controller.window {
@@ -42,6 +46,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        userDidReturnToWindow()
+    }
+
+    @objc private func windowDidChangeOcclusionState(_ notification: Notification) {
+        userDidReturnToWindow()
+    }
+
+    /// 使用者重新看到主視窗：作用中窗格的提示視為已看到。
+    private func userDidReturnToWindow() {
+        guard isUserViewingWindow() else { return }
         workspaceManager?.appDidBecomeActive()
     }
 
@@ -75,8 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Workspace 初始化
 
-    private static func isAppActive() -> Bool {
-        NSApp.isActive
+    /// 傳給 WorkspaceManager 的 `isAppActive`：App 在前景而且主視窗看得到（縮小時不算）。
+    private var isUserViewingWindow: () -> Bool {
+        { [weak self] in WindowViewing.isUserViewing(self?.windowController?.window) }
     }
 
     private func makeWorkspaceManager() -> (WorkspaceManager, loadProblem: String?) {
@@ -87,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             Self.logger.error("無法建立設定檔目錄：\(error.localizedDescription, privacy: .public)")
             let manager = WorkspaceManager(
-                document: WorkspaceDocument(), sessions: sessions, autosaver: nil, isAppActive: Self.isAppActive)
+                document: WorkspaceDocument(), sessions: sessions, autosaver: nil, isAppActive: isUserViewingWindow)
             return (manager, "無法建立設定檔目錄，這次的 Workspace 變更不會被保存。\n\(error.localizedDescription)")
         }
 
@@ -105,7 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let manager = WorkspaceManager(
             document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository),
-            isAppActive: Self.isAppActive)
+            isAppActive: isUserViewingWindow)
         return (manager, loadProblem)
     }
 
