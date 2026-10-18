@@ -157,10 +157,13 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private func rebuildRows() {
         guard let diff, !diff.isBinary else { return }
+        // 先換欄位再換 rows：加欄位時 NSTableView 會立刻替畫面上的列建新欄的格子，用的是表格目前的列數；
+        // 這時 rows 必須還是舊內容，否則新 rows 較短（切到並排、換成較小的 diff）時會越界崩潰。
+        rebuildColumns()
         rows = mode == .sideBySide ? GitDiffLayout.sideBySide(diff) : GitDiffLayout.unified(diff)
         widestTextWidth = Self.widestTextWidth(in: rows.flatMap { [$0.old?.text, $0.new?.text, hunkText($0)] }) + Self.textInset * 2
         textOffset = 0
-        rebuildColumns()
+        updateHorizontalScroller()
         table.reloadData()
         table.scrollRowToVisible(0)
         onContentChange?()

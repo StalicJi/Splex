@@ -84,6 +84,33 @@ final class GitDiffViewTests: XCTestCase {
         }
     }
 
+    /// 刪三行、加三行：單欄 7 列，並排配對後只剩 4 列，所有列都在畫面上。
+    private func makeReplacementDiff() -> GitDiff {
+        GitOutputParser.diff(from: "@@ -1,3 +1,3 @@\n-a\n-b\n-c\n+x\n+y\n+z\n", isTruncated: false)
+    }
+
+    /// 回歸（2026-10-19 崩潰）：加欄位時 NSTableView 會立刻替畫面上的舊列建格子，
+    /// 若 rows 已換成較短的新內容，就會用舊列號越界。
+    func testSwitchingToModeWithFewerRowsDoesNotCrash() {
+        let view = GitDiffView(frame: NSRect(x: 0, y: 0, width: 800, height: 300))
+        view.mode = .unified
+        view.show(makeReplacementDiff())
+        view.layoutSubtreeIfNeeded()
+        let table = view.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTableView }.first!
+        XCTAssertEqual(table.numberOfRows, 7)
+
+        view.mode = .sideBySide
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(table.numberOfRows, 4)
+    }
+
+    func testShowingShorterDiffDoesNotCrash() {
+        let (view, table) = makeView()
+        view.show(makeReplacementDiff())
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(table.numberOfRows, 4)
+    }
+
     func testShortLinesDoNotScrollHorizontally() {
         let (view, _) = makeView()
         XCTAssertFalse(view.canScrollHorizontally)
