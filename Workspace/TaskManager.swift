@@ -190,6 +190,15 @@ final class TaskManager {
         if changed { commit() }
     }
 
+    // MARK: - 審閱
+
+    /// 審閱畫面的摘要與變更清單：任務 worktree 目前內容對上它和基底的分岔點。
+    func reviewChanges(_ id: TaskID) async throws -> TaskReviewChanges {
+        guard let task = task(id) else { throw TaskManagerError.notFound }
+        let review = try await git.review(worktree: task.worktreePath, baseBranch: task.baseBranch)
+        return TaskReviewChanges(review: review, worktree: task.worktreePath, git: git)
+    }
+
     // MARK: - 合併
 
     /// spec 5.1 步驟 1、2：主工作目錄必須停在基底、暫存區為空，未暫存的修改不能和任務改到同一個檔案。

@@ -175,6 +175,16 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(saved.last?.tasks.map(\.state), manager.tasks.map(\.state))
     }
 
+    func testReviewChangesUseTaskWorktreeAndBaseBranch() async throws {
+        let (manager, id) = try await makeReviewingTask()
+
+        let changes = try await manager.reviewChanges(id)
+
+        XCTAssertEqual(changes.review, git.review)
+        XCTAssertEqual(changes.worktree, Self.worktreePath)
+        XCTAssertEqual(git.calls.last, "review main")
+    }
+
     // MARK: - 合併
 
     /// 建好一個審閱中的任務；worktree 停在任務 branch 上，任務改了 a.txt。

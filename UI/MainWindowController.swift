@@ -438,12 +438,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: - 任務
 
+    var isShowingGitHistory: Bool { content.isShowingGitHistory }
+
     private func handleTaskAction(_ action: TaskBarAction, for id: TaskID) {
         switch action {
         case .review: tasks.startReview(id)
-        case .resume: tasks.resumeWork(id)
+        case .resume:
+            tasks.resumeWork(id)
+            content.focusActiveTerminal(force: true)
         case .discard: discardTask(id)
         case .retryCleanup: Task { await tasks.retryCleanup(id) }
+        case .merge: break
         }
     }
 

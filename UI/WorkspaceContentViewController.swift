@@ -55,6 +55,10 @@ final class WorkspaceContentViewController: NSViewController {
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
     private let taskBar = TaskBarView()
     private var taskBarTaskID: TaskID?
+    /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥。
+    private let review = TaskReviewViewController()
+    /// 審閱畫面目前載入的任務；離開審閱或換任務時才重新讀取。
+    private var reviewLoadedTaskID: TaskID?
 
     init(
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
@@ -98,12 +102,7 @@ final class WorkspaceContentViewController: NSViewController {
         emptyState.translatesAutoresizingMaskIntoConstraints = false
         terminalArea.addSubview(emptyState)
 
-        taskBar.isHidden = true
-        taskBar.onAction = { [weak self] action in
-            guard let self, let id = taskBarTaskID else { return }
-            onTaskAction?(id, action)
-        }
-        let root = NSStackView(views: [taskBar, tabStrip, tabStripSeparator, terminalArea, statusBarSeparator, statusBar])
+        let root = NSStackView(views: [tabStrip, tabStripSeparator, terminalArea, statusBarSeparator, statusBar])
         root.orientation = .vertical
         root.spacing = 0
         root.alignment = .width
@@ -111,26 +110,54 @@ final class WorkspaceContentViewController: NSViewController {
         terminalArea.setContentHuggingPriority(.defaultLow, for: .vertical)
         root.translatesAutoresizingMaskIntoConstraints = false
 
-        // 視窗內容會延伸到半透明工具列底下，NSStackView 不會自己避開，
-        // 所以上緣貼齊 safe area，Tab 列才不會被工具列蓋住。
-        let container = NSView()
-        container.addSubview(root)
+        // 終端機、Git 歷史與審閱畫面疊在同一塊區域，一次只顯示一個；任務列在它們上方，三者都看得到。
+        let area = NSView()
+        area.addSubview(root)
         terminalChrome = root
         addChild(gitHistory)
         let gitHistoryView = gitHistory.view
         gitHistoryView.isHidden = true
         gitHistoryView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(gitHistoryView)
+        area.addSubview(gitHistoryView)
         gitHistory.onClose = { [weak self] in self?.setGitHistoryVisible(false) }
+        addChild(review)
+        let reviewView = review.view
+        reviewView.isHidden = true
+        reviewView.translatesAutoresizingMaskIntoConstraints = false
+        area.addSubview(reviewView)
+        review.onAction = { [weak self] action in
+            guard let self, let id = reviewLoadedTaskID else { return }
+            onTaskAction?(id, action)
+        }
+        for overlay in [root, gitHistoryView, reviewView] {
+            NSLayoutConstraint.activate([
+                overlay.topAnchor.constraint(equalTo: area.topAnchor),
+                overlay.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+                overlay.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+                overlay.bottomAnchor.constraint(equalTo: area.bottomAnchor),
+            ])
+        }
+
+        // 視窗內容會延伸到半透明工具列底下，NSStackView 不會自己避開，
+        // 所以上緣貼齊 safe area，任務列與 Tab 列才不會被工具列蓋住。任務列隱藏時 stack 會收起它的空間。
+        taskBar.isHidden = true
+        taskBar.onAction = { [weak self] action in
+            guard let self, let id = taskBarTaskID else { return }
+            onTaskAction?(id, action)
+        }
+        let column = NSStackView(views: [taskBar, area])
+        column.orientation = .vertical
+        column.spacing = 0
+        column.alignment = .width
+        area.setContentHuggingPriority(.defaultLow, for: .vertical)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        let container = NSView()
+        container.addSubview(column)
         NSLayoutConstraint.activate([
-            gitHistoryView.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
-            gitHistoryView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            gitHistoryView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            gitHistoryView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            root.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
-            root.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            root.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            root.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            column.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
+            column.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            column.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             emptyState.centerXAnchor.constraint(equalTo: terminalArea.centerXAnchor),
             emptyState.centerYAnchor.constraint(equalTo: terminalArea.centerYAnchor),
             emptyState.widthAnchor.constraint(lessThanOrEqualTo: terminalArea.widthAnchor, constant: -Spacing.section * 2),
@@ -193,10 +220,12 @@ final class WorkspaceContentViewController: NSViewController {
             showEmptyState(message: "還沒有任何 Workspace。", buttonTitle: "新增 Workspace…")
             setChrome(tabStripVisible: false, statusBarVisible: false)
             reloadTaskBar(for: nil)
+            reloadReview(for: nil)
             return
         }
         let tab = workspace.selectedTab
         reloadTaskBar(for: workspace)
+        reloadReview(for: workspace)
         reloadStatusBar(for: workspace, activeTab: tab)
         reloadTabStrip(for: workspace)
 
@@ -248,6 +277,10 @@ final class WorkspaceContentViewController: NSViewController {
     func setGitHistoryVisible(_ visible: Bool) {
         guard let workspaceID = manager.selectedWorkspace?.id, visible != isShowingGitHistory else { return }
         if visible {
+            // 審閱與 Git 歷史互斥：開 Git 歷史時任務回到進行中。
+            if let task = tasks?.task(forWorkspace: workspaceID), task.state == .reviewing {
+                tasks?.resumeWork(task.id)
+            }
             gitHistoryWorkspaces.insert(workspaceID)
         } else {
             gitHistoryWorkspaces.remove(workspaceID)
@@ -329,6 +362,26 @@ final class WorkspaceContentViewController: NSViewController {
         let box = NSBox()
         box.boxType = .separator
         return box
+    }
+
+    /// 任務審閱中就顯示審閱畫面：終端機只是隱藏（不 resize，claude 繼續執行）；審閱優先，Git 歷史跟著關閉。
+    private func reloadReview(for workspace: WorkspaceModel?) {
+        let task = workspace.flatMap { tasks?.task(forWorkspace: $0.id) }
+        let isReviewing = task?.state == .reviewing
+        if isReviewing, let workspace, gitHistoryWorkspaces.contains(workspace.id) {
+            gitHistoryWorkspaces.remove(workspace.id)
+            reloadGitHistory()
+        }
+        review.view.isHidden = !isReviewing
+        terminalChrome?.isHidden = isShowingGitHistory || isReviewing
+        if isReviewing, let task, let tasks, reviewLoadedTaskID != task.id {
+            reviewLoadedTaskID = task.id
+            review.load(task, from: tasks)
+            review.focus()
+        } else if !isReviewing, reviewLoadedTaskID != nil {
+            reviewLoadedTaskID = nil
+            review.cancelRequests()
+        }
     }
 
     /// Focus Mode 時與 Tab 列一樣隱藏。

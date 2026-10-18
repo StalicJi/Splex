@@ -3,6 +3,8 @@ import AppKit
 /// 任務列上的動作，交給 `MainWindowController` 處理。
 enum TaskBarAction: Equatable {
     case review, resume, discard, retryCleanup
+    /// 審閱畫面的「合併…」。
+    case merge
 }
 
 extension TaskState {
