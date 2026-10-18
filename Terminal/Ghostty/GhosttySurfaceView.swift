@@ -14,6 +14,10 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     private var trackingArea: NSTrackingArea?
     private var cursor: NSCursor = .iBeam
     private var screenObserver: NSObjectProtocol?
+    private var focusObservers: [NSObjectProtocol] = []
+    private var focusTracker = SurfaceFocusTracker()
+    /// becomeFirstResponder 執行當下 window.firstResponder 還沒換成自己，所以另外記錄。
+    private var isSurfaceFirstResponder = false
 
     /// 取得鍵盤焦點時呼叫，讓 Session 通知上層更新目前作用中的 Pane。
     var onBecomeFirstResponder: (() -> Void)?
@@ -42,6 +46,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         // 裁切在 View 範圍內，避免畫到分隔線與相鄰窗格上。
         layer?.masksToBounds = true
         updateSurfaceSize()
+        updateSurfaceFocus()
     }
 
     /// 在 surface 被釋放前呼叫，之後所有事件都不再轉送。
@@ -51,6 +56,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
         }
+        removeFocusObservers()
     }
 
     // MARK: - 尺寸、縮放與螢幕
@@ -82,6 +88,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
         }
+        observeFocusChanges()
         guard let window else { return }
         updateDisplayID()
         viewDidChangeBackingProperties()
@@ -113,19 +120,57 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     override func becomeFirstResponder() -> Bool {
         let accepted = super.becomeFirstResponder()
-        if accepted, let surface {
-            ghostty_surface_set_focus(surface, true)
-            onBecomeFirstResponder?()
+        if accepted {
+            isSurfaceFirstResponder = true
+            updateSurfaceFocus()
+            if surface != nil { onBecomeFirstResponder?() }
         }
         return accepted
     }
 
     override func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
-        if accepted, let surface {
-            ghostty_surface_set_focus(surface, false)
+        if accepted {
+            isSurfaceFirstResponder = false
+            updateSurfaceFocus()
         }
         return accepted
+    }
+
+    /// 視窗失去 key 狀態、切到別的 App 時 first responder 不會變，要另外監聽才能讓 surface 知道失去焦點。
+    private func observeFocusChanges() {
+        removeFocusObservers()
+        let center = NotificationCenter.default
+        var names: [(Notification.Name, AnyObject?)] = [
+            (NSApplication.didBecomeActiveNotification, nil),
+            (NSApplication.didResignActiveNotification, nil),
+        ]
+        if let window {
+            names.append((NSWindow.didBecomeKeyNotification, window))
+            names.append((NSWindow.didResignKeyNotification, window))
+        }
+        focusObservers = names.map { name, object in
+            center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateSurfaceFocus() }
+            }
+        }
+        updateSurfaceFocus()
+    }
+
+    private func removeFocusObservers() {
+        focusObservers.forEach(NotificationCenter.default.removeObserver)
+        focusObservers = []
+    }
+
+    private func updateSurfaceFocus() {
+        guard let surface else { return }
+        let inputs = SurfaceFocusInputs(
+            isFirstResponder: isSurfaceFirstResponder,
+            isWindowKey: window?.isKeyWindow ?? false,
+            isAppActive: NSApp.isActive)
+        if let isFocused = focusTracker.update(inputs) {
+            ghostty_surface_set_focus(surface, isFocused)
+        }
     }
 
     // MARK: - 游標
