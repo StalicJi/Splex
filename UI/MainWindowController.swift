@@ -30,6 +30,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// Git 歷史的工具列項目；開啟中時 icon 換成強調色（沒有背景可以表示按下狀態）。
     private var gitHistoryItem: NSToolbarItem?
     private lazy var settingsWindowController = SettingsWindowController()
+    private var workspaceNumberShortcut: NumberKeyShortcut?
     private var tabNumberShortcut: NumberKeyShortcut?
 
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
@@ -102,6 +103,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.supervisorBadge = { [supervisorMonitor] in supervisorMonitor.badge(for: $0) }
         supervisorMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
         supervisorMonitor.start()
+        workspaceNumberShortcut = NumberKeyShortcut(window: window, modifier: .command) { [weak self] number in
+            self?.selectWorkspace(number: number)
+        }
         tabNumberShortcut = NumberKeyShortcut(window: window, modifier: .control) { [weak self] number in
             self?.selectTab(number: number)
         }
@@ -394,9 +398,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         manager.selectAdjacentWorkspace(offset: -1)
     }
 
-    /// 選單項目的 tag 為 1~9。
+    /// 選單項目的 tag 為 1~9。快捷鍵平常由 `NumberKeyShortcut` 先處理，這裡是從選單點選的情況。
     @objc func selectWorkspaceByNumber(_ sender: NSMenuItem) {
-        manager.selectWorkspace(atIndex: sender.tag - 1)
+        selectWorkspace(number: sender.tag)
+    }
+
+    private func selectWorkspace(number: Int) {
+        manager.selectWorkspace(atIndex: number - 1)
         content.focusActiveTerminal(force: true)
     }
 

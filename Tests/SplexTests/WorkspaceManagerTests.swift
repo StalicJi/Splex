@@ -289,4 +289,33 @@ final class WorkspaceManagerTests: XCTestCase {
         manager.selectWorkspace(atIndex: 5)
         XCTAssertEqual(manager.selectedWorkspace?.id, b, "超出範圍不應改變")
     }
+
+    /// Sidebar 拖曳排序：位置是放開時「插在原清單第幾列之前」；只改順序，選取與 Session 不變。
+    func testMoveWorkspaceReordersWithoutChangingSelection() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        let c = try manager.createWorkspace(name: "C", workingDirectory: "/work/a/src", linkToProject: false)
+        manager.selectWorkspace(b)
+        var changes: [WorkspaceChange] = []
+        manager.onChange = { changes.append($0) }
+
+        manager.moveWorkspace(a, to: 3)
+        XCTAssertEqual(manager.workspaces.map(\.id), [b, c, a], "往下拖到最後")
+        XCTAssertEqual(manager.selectedWorkspace?.id, b, "排序不改變選取")
+        XCTAssertEqual(changes, [.list])
+        manager.selectWorkspace(atIndex: 0)
+        XCTAssertEqual(manager.selectedWorkspace?.id, b, "⌘1 跟著新的順序")
+
+        manager.moveWorkspace(a, to: 0)
+        XCTAssertEqual(manager.workspaces.map(\.id), [a, b, c], "往上拖到最前")
+
+        changes.removeAll()
+        manager.moveWorkspace(b, to: 1)
+        manager.moveWorkspace(b, to: 2)
+        manager.moveWorkspace(a, to: 9)
+        XCTAssertEqual(manager.workspaces.map(\.id), [a, b, c], "放回原位或超出範圍都不變")
+        XCTAssertTrue(changes.isEmpty, "順序沒變時不通知，也不存檔")
+        XCTAssertFalse(engine.createdSessions.contains { $0.isClosed }, "排序不影響終端機")
+    }
 }

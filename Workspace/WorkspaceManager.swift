@@ -186,6 +186,18 @@ final class WorkspaceManager {
         selectWorkspace(list[(index + offset + list.count) % list.count].id)
     }
 
+    /// Sidebar 拖曳排序。`destination` 是放開的位置：插在原清單第幾列之前（0...數量，與 NSTableView 的 drop row 相同）。
+    /// 只改順序（⌘N 編號跟著變），選取與 Session 不變；順序沒變或超出範圍時不動作。
+    func moveWorkspace(_ id: WorkspaceID, to destination: Int) {
+        guard let source = document.workspaces.firstIndex(where: { $0.id == id }),
+              (0...document.workspaces.count).contains(destination) else { return }
+        // 移除原本那一列後，它後面的位置都往前一格。
+        let target = destination > source ? destination - 1 : destination
+        guard target != source else { return }
+        document.workspaces.insert(document.workspaces.remove(at: source), at: target)
+        commit([.list])
+    }
+
     /// 重新命名只改顯示名稱，不影響任何 ID、Session 或 Project。
     func renameWorkspace(_ id: WorkspaceID, to newName: String) {
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)

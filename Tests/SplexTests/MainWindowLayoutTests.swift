@@ -211,6 +211,30 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(closeFrontend.alphaValue, 0, "其他 Tab 滑鼠移入才顯示")
     }
 
+    /// 切換 Workspace 時重用 Tab View：換一組數量相同的 Tab，按鈕還是同一批，只有內容跟著換。
+    func testTabStripReusesTabViewsWhenItemsChange() throws {
+        let strip = TabStripView()
+        let first = TabID()
+        strip.update(items: [
+            TabStripView.Item(id: first, title: "Backend", status: .running),
+            TabStripView.Item(id: TabID(), title: "Frontend", status: .running),
+        ], selectedID: first)
+        let before = descendants(of: NSButton.self, in: strip).filter { $0.accessibilityRole() == .radioButton }
+
+        let other = TabID()
+        strip.update(items: [
+            TabStripView.Item(id: TabID(), title: "Docs", status: .exited),
+            TabStripView.Item(id: other, title: "Server", status: .running),
+        ], selectedID: other)
+        let after = descendants(of: NSButton.self, in: strip).filter { $0.accessibilityRole() == .radioButton }
+
+        XCTAssertEqual(after.count, 2)
+        XCTAssertTrue(zip(before, after).allSatisfy { $0 === $1 }, "沿用原本的 Tab View，不重新建立")
+        XCTAssertEqual(after.map(\.title), ["1 Docs", "2 Server"])
+        XCTAssertEqual(after.map(\.state), [.off, .on], "選取狀態跟著新的內容")
+        XCTAssertEqual(after.first?.accessibilityLabel(), "Docs，已結束")
+    }
+
     /// 切到別的 Workspace 再切回來，標題列是重用的，不會越切越多。
     func testSwitchingWorkspacesReusesPaneHeaders() throws {
         let manager = makeManager()
@@ -228,6 +252,47 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(headers().first === original)
         let pane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
         XCTAssertEqual(original.identifier?.rawValue, pane.description, "標題列對應到目前的窗格")
+    }
+
+    /// Sidebar 拖曳排序：只接受清單內拖來的列，放到列上時改成插在那一列之前，放開後順序與 ⌘N 跟著換。
+    func testDraggingWorkspaceRowReordersSidebar() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let other = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        manager.selectWorkspace(app)
+        let (_, window) = try makeController(manager)
+        let table = try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+        let dataSource = try XCTUnwrap(table.dataSource)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        /// 模擬從第 `row` 列開始拖曳：把那一列寫進剪貼簿。
+        func drag(row: Int, source: Any?) throws -> FakeDraggingInfo {
+            let writer = try XCTUnwrap(dataSource.tableView?(table, pasteboardWriterForRow: row), "列可以拖曳")
+            pasteboard.clearContents()
+            pasteboard.writeObjects([writer])
+            return FakeDraggingInfo(pasteboard: pasteboard, source: source)
+        }
+        func texts(inRow row: Int) -> [String] {
+            descendants(of: NSTextField.self, in: table.view(atColumn: 0, row: row, makeIfNecessary: true))
+                .filter { !$0.isHidden }.map(\.stringValue)
+        }
+
+        let outside = try drag(row: 0, source: nil)
+        XCTAssertEqual(dataSource.tableView?(table, validateDrop: outside, proposedRow: 2, proposedDropOperation: .above), [],
+                       "不是從清單拖來的不接受")
+
+        let appDrag = try drag(row: 0, source: table)
+        XCTAssertEqual(dataSource.tableView?(table, validateDrop: appDrag, proposedRow: 2, proposedDropOperation: .above), .move)
+        XCTAssertTrue(dataSource.tableView?(table, acceptDrop: appDrag, row: 2, dropOperation: .above) ?? false)
+        XCTAssertEqual(manager.workspaces.map(\.id), [other, app], "App 拖到最後")
+        XCTAssertEqual(manager.selectedWorkspace?.id, app, "拖曳不切換 Workspace")
+        XCTAssertTrue(Set(texts(inRow: 0)).isSuperset(of: ["Other", "⌘1"]), "Sidebar 重新排列，⌘N 跟著新的位置")
+        XCTAssertTrue(Set(texts(inRow: 1)).isSuperset(of: ["App", "⌘2"]))
+
+        let backDrag = try drag(row: 1, source: table)
+        XCTAssertTrue(dataSource.tableView?(table, acceptDrop: backDrag, row: 0, dropOperation: .on) ?? false)
+        XCTAssertEqual(manager.workspaces.map(\.id), [app, other], "放到列上等同插在那一列之前")
     }
 
     /// ⌘1～⌘9、⌃1～⌃9 在選單之前處理；多按了其他修飾鍵或數字 0 不算。
@@ -252,6 +317,26 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertNil(try number("3", .command, expecting: .control), "⌘ 數字是 Workspace，不是 Tab")
         XCTAssertNil(try number("3", .control, expecting: .command), "⌃ 數字是 Tab，不是 Workspace")
         XCTAssertNil(try number("3", [.control, .command], expecting: .control))
+    }
+
+    /// 從 App 的事件分派送出 ⌘2：不經過選單也會切到第 2 個 Workspace。
+    func testCommandDigitSwitchesWorkspaceWithoutMenu() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        manager.selectWorkspace(atIndex: 0)
+        let (_, window) = try makeController(manager)
+
+        let savedMenu = NSApp.mainMenu
+        NSApp.mainMenu = nil
+        defer { NSApp.mainMenu = savedMenu }
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "2", charactersIgnoringModifiers: "2",
+            isARepeat: false, keyCode: 19))
+        NSApp.sendEvent(event)
+
+        XCTAssertEqual(manager.selectedWorkspace?.name, "Other", "沒有選單時 ⌘2 也能切換")
     }
 
     /// 從 App 的事件分派送出 ⌃2：不經過選單也會切到目前 Workspace 的第 2 個 Tab，不切換 Workspace。
@@ -354,4 +439,34 @@ final class MainWindowLayoutTests: XCTestCase {
             [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
         }
     }
+}
+
+/// 代替系統的拖曳資訊：只提供剪貼簿與拖曳來源，其餘欄位回傳預設值。
+@MainActor
+private final class FakeDraggingInfo: NSObject, @MainActor NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    let draggingSource: Any?
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+
+    init(pasteboard: NSPasteboard, source: Any?) {
+        draggingPasteboard = pasteboard
+        draggingSource = source
+    }
+
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .move }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSequenceNumber: Int { 0 }
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
 }

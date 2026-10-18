@@ -10,6 +10,7 @@ colors:
   secondary-label: "#00000080"
   quaternary-label: "#0000001A"
   window-background: "#ECECEC"
+  unemphasized-selected-content-background: "#DCDCDC"
   control-accent: "#007AFF"
 typography:
   text:
@@ -35,7 +36,7 @@ typography:
     fontWeight: 600
 rounded:
   plate: "3px"
-  tab: "4px"
+  tab: "6px"
   pane-card: "8px"
 spacing:
   hairline: "2px"
@@ -67,8 +68,8 @@ components:
   tab-hover:
     backgroundColor: "{colors.quaternary-label}"
   tab-selected:
-    backgroundColor: "{colors.label}"
-    textColor: "{colors.window-background}"
+    backgroundColor: "{colors.unemphasized-selected-content-background}"
+    textColor: "{colors.label}"
     typography: "{typography.text-emphasized}"
   section-header:
     textColor: "{colors.secondary-label}"
@@ -109,7 +110,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - 單一字級（12pt SF Pro），等寬字（11pt SF Mono）只用於狀態字與資料。
 - 全 App 共用同一個狀態欄位元件：SF Symbol＋等寬狀態字，固定寬度上下對齊。
 - 狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝EXIT）。
-- WAIT 是唯一的有色反白色塊；選取中的 Tab 是無彩的反白。
+- WAIT 是唯一的有色反白色塊；選取中的 Tab 與 Sidebar 選取列同樣是無彩的淺灰底。
 - 原生材質與系統語意色，無自訂陰影、無漸層。
 
 ## Colors
@@ -136,7 +137,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 **The Legible Text Rule.** 非色塊的狀態字（RUN／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。
 
-**The One Plate Rule.** WAIT 是唯一的有色色塊。其他狀態只有彩色文字，選取中的 Tab 是無彩反白；新增狀態或元件不得再引入第二種有色色塊。
+**The One Plate Rule.** WAIT 是唯一的有色色塊。其他狀態只有彩色文字，選取中的 Tab 與 Sidebar 選取列是無彩的淺灰底；新增狀態或元件不得再引入第二種有色色塊。
 
 **The Color Means State Rule.** 顏色只用在狀態與可操作元素上；名稱、標題、資料一律使用系統語意灰階。
 
@@ -166,7 +167,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 間距以 4pt 為基準：`hairline` 2、`tight` 4、`small` 8、`gutter` 12、`section` 16。
 
 - **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側只有 Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
-- **Sidebar：** 內容左起點 16pt；每個 Workspace 一列 40pt、兩行：第一行為狀態欄位＋名稱＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。
+- **Sidebar：** 內容左起點 16pt；Workspace 清單的捲軸只在超出版面時顯示；每個 Workspace 一列 48pt（通知列 62pt）、兩行；選取列是自繪的 8pt 圓角強調色底，左右各外推 4pt、上下內縮 4pt，帶 3pt 模糊、向下 1pt 的陰影，內容左右留白一致、上下各約 7pt；第一行為狀態欄位＋名稱＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
 - **終端機區域：** 每個窗格是一張卡片：上方 24pt 窗格標題列＋下方終端機。卡片之間、卡片與終端機區域四邊都留 `PaneCard.gap` 8pt 間隙，間隙就是可拖曳的分隔，拖曳範圍再往兩側各多 3pt。Focus Mode 沒有標題列，不畫卡片：終端機滿版貼齊邊緣，窗格之間只留 1pt `separatorColor` 分隔線。
 - **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜目錄｜動作，區段之間以 12pt 高的細分隔線隔開。
@@ -184,7 +185,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ## Shapes
 
-近乎直角的小圓角，只出現在有底色的元素上：WAIT 色塊 3pt，Tab 4pt（反白與滑過時才看得到）。其餘文字列無外框、無圓角容器；選取列使用系統 Sidebar 選取樣式。Increase Contrast 開啟時 WAIT 色塊加 1pt `labelColor` 描邊。
+近乎直角的小圓角，只出現在有底色的元素上：WAIT 色塊 3pt，Tab 6pt（選取與滑過時才看得到）。其餘文字列無外框、無圓角容器；選取列使用系統 Sidebar 選取樣式。Increase Contrast 開啟時 WAIT 色塊加 1pt `labelColor` 描邊。
 
 終端機窗格卡片是唯一的圓角容器：8pt 圓角（`PaneCard.cornerRadius`），標題列負責上方兩角、終端機負責下方兩角，非作用中窗格的變暗覆蓋層也跟著圓角。Focus Mode 不做圓角。
 
@@ -204,7 +205,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **內容：** Data 字型的編號＋名稱，非 RUN 時加只有符號的狀態旗標；關閉鈕僅在選取或滑過時顯示（以透明度切換，不影響排版與鍵盤操作）。
 - **預設：** 無底色，名稱 `labelColor`，編號 `secondaryLabelColor`。
 - **滑過：** `quaternaryLabelColor` 底。
-- **選取：** 反白——`labelColor` 0.88 不透明度為底，`windowBackgroundColor` 為字，名稱改 600 字重。
+- **選取：** 與 Sidebar 選取列相同——`unemphasizedSelectedContentBackgroundColor` 底、6pt 圓角與同樣的淡陰影，文字維持 `labelColor`，名稱改 600 字重。
 
 ### Sidebar Row（prompt 式列）
 - **第一行：** 狀態欄位、名稱（選取或 WAIT 時 600）、⌘N 快捷鍵（Data）。
@@ -229,7 +230,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 `Typography.sectionHeader`：12pt semibold、全大寫、字距 0.4、`secondaryLabelColor`；右側可放 `+` 工具按鈕或數量。
 
 ### 未驗證行為
-以下行為存在於程式碼，但驗證截圖（`.impeccable/review/dark.png`、`light.png`）未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時的強調選取（含 WAIT 色塊位於 accent 底上）；120ms WAIT 閃爍；提高對比時的 1pt 描邊。
+以下行為存在於程式碼，但淺色／深色驗證截圖未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時的強調選取（含 WAIT 色塊位於 accent 底上）；120ms WAIT 閃爍；提高對比時的 1pt 描邊。
 
 ## Do's and Don'ts
 

@@ -19,6 +19,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var isApplyingSelection = false
     /// Sidebar 內容的左側起點。source list 的列本身從 16pt 開始，標題與 Quick Access 對齊到同一條線。
     fileprivate static let contentLeading: CGFloat = 16
+    /// 拖曳排序時剪貼簿裡的列號；只在這個清單內使用。
+    fileprivate static let rowDragType = NSPasteboard.PasteboardType("dev.splex.workspace-row")
     private let branches = GitBranchCache()
 
     fileprivate struct Row: Equatable {
@@ -62,16 +64,25 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.addTableColumn(column)
         tableView.headerView = nil
         tableView.style = .sourceList
-        tableView.rowHeight = 40
+        // 選取底色由 WorkspaceTableRowView 自己畫（要加陰影），關掉系統的選取樣式。
+        tableView.selectionHighlightStyle = .none
+        // 選取底色上下各內縮 4pt 留給陰影，列高要再多 4pt，底色裡的文字上下留白才一致（各約 7pt）。
+        tableView.rowHeight = 48
         tableView.dataSource = self
         tableView.delegate = self
         tableView.menu = makeContextMenu()
+        // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置。
+        tableView.registerForDraggedTypes([Self.rowDragType])
+        tableView.draggingDestinationFeedbackStyle = .gap
+        tableView.setDraggingSourceOperationMask(.move, forLocal: true)
         tableView.onReturn = { [weak self] in self?.onActivateTerminal?() }
         tableView.setAccessibilityLabel("Workspace 清單")
 
         let scrollView = NSScrollView()
         scrollView.documentView = tableView
         scrollView.hasVerticalScroller = true
+        // 系統設定為「一律顯示捲軸」時，Workspace 沒超出版面也會留一條捲軸軌道；只在需要捲動時才顯示。
+        scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
         let header = Typography.sectionHeader("WORKSPACES")
@@ -311,6 +322,14 @@ final class WorkspaceSidebarViewController: NSViewController {
         isApplyingSelection = false
     }
 
+    /// 從這個清單拖來的那一列對應的 Workspace；其他來源（例如從 Finder 拖來的檔案）為 nil。
+    fileprivate func draggedWorkspaceID(from info: NSDraggingInfo) -> WorkspaceID? {
+        guard info.draggingSource as? NSTableView === tableView,
+              let row = info.draggingPasteboard.string(forType: Self.rowDragType).flatMap({ Int($0) }),
+              rows.indices.contains(row) else { return nil }
+        return rows[row].id
+    }
+
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "重新命名…", action: #selector(renameClickedWorkspace), keyEquivalent: "")
@@ -363,7 +382,11 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         return Self.noticeRowHeight
     }
 
-    fileprivate static let noticeRowHeight: CGFloat = 54
+    fileprivate static let noticeRowHeight: CGFloat = 62
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        WorkspaceTableRowView()
+    }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let identifier = NSUserInterfaceItemIdentifier("WorkspaceRow")
@@ -379,6 +402,36 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         guard !isApplyingSelection, rows.indices.contains(tableView.selectedRow) else { return }
         manager.selectWorkspace(rows[tableView.selectedRow].id)
     }
+
+    // MARK: 拖曳排序
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+        guard rows.indices.contains(row) else { return nil }
+        let item = NSPasteboardItem()
+        item.setString(String(row), forType: Self.rowDragType)
+        return item
+    }
+
+    /// 只接受從這個清單拖來的列；放到某一列上時改成插在那一列之前。
+    func tableView(
+        _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
+        proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        guard draggedWorkspaceID(from: info) != nil else { return [] }
+        if dropOperation == .on {
+            tableView.setDropRow(row, dropOperation: .above)
+        }
+        return .move
+    }
+
+    func tableView(
+        _ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
+        dropOperation: NSTableView.DropOperation
+    ) -> Bool {
+        guard let id = draggedWorkspaceID(from: info) else { return false }
+        manager.moveWorkspace(id, to: row)
+        return true
+    }
 }
 
 /// 按 Return 時把焦點交回終端機的清單。
@@ -390,6 +443,72 @@ private final class SidebarTableView: NSTableView {
             onReturn?()
         } else {
             super.keyDown(with: event)
+        }
+    }
+}
+
+/// Workspace 列的選取底色：圓角強調色加陰影。
+///
+/// source list 的選取由系統以 visual effect 畫出，沒辦法加陰影，所以表格關掉系統選取，
+/// 改在列裡放一層有陰影的 layer。選取列的文字反白仍靠 `interiorBackgroundStyle` 通知儲存格。
+/// 底色上下各內縮一點，陰影才不會被下一列蓋住。
+private final class WorkspaceTableRowView: NSTableRowView {
+    /// 底色比內容往外多留空間（內距），狀態字仍與 WORKSPACES 標題對齊。
+    private static let selectionInset = NSSize(width: Spacing.tight, height: Spacing.tight)
+    private let selectionBackground = NSView()
+
+    override var isSelected: Bool {
+        didSet { updateSelectionBackground() }
+    }
+
+    override var isEmphasized: Bool {
+        didSet { updateSelectionBackground() }
+    }
+
+    /// 表格關掉了系統選取，系統不會再替選取列切換成反白，這裡自己決定。
+    override var interiorBackgroundStyle: NSView.BackgroundStyle {
+        isSelected && isEmphasized ? .emphasized : .normal
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        selectionBackground.wantsLayer = true
+        selectionBackground.layer?.cornerRadius = PaneCard.cornerRadius
+        // layer-backed View 的陰影要設在 View 上，AppKit 會用它覆寫 layer 的 shadow 屬性。
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.4)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        selectionBackground.shadow = shadow
+        selectionBackground.isHidden = true
+        addSubview(selectionBackground, positioned: .below, relativeTo: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("WorkspaceTableRowView 不支援從 Interface Builder 建立")
+    }
+
+    override func layout() {
+        super.layout()
+        selectionBackground.frame = bounds.insetBy(dx: Self.selectionInset.width, dy: Self.selectionInset.height)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateSelectionBackground()
+    }
+
+    /// layer 的 CGColor 不會跟著外觀與強調色更新，選取狀態或外觀改變時重新套用。
+    private func updateSelectionBackground() {
+        selectionBackground.isHidden = !isSelected
+        let color: NSColor = isEmphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            selectionBackground.layer?.backgroundColor = color.cgColor
+        }
+        // 儲存格依 backgroundStyle 切換文字顏色。
+        for case let cell as NSTableCellView in subviews {
+            cell.backgroundStyle = interiorBackgroundStyle
         }
     }
 }
@@ -461,8 +580,9 @@ private final class WorkspaceRowView: NSTableCellView {
         detailBelowBadge = secondLine.leadingAnchor.constraint(equalTo: leadingAnchor)
         NSLayoutConstraint.activate([
             firstLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -Spacing.tight),
-            firstLine.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.small),
-            firstLine.topAnchor.constraint(equalTo: topAnchor, constant: Spacing.tight + Spacing.hairline),
+            // 右側內距與左側相同：選取底色外推後，右邊內容跟著往外，左右留白一致。
+            firstLine.trailingAnchor.constraint(equalTo: trailingAnchor),
+            firstLine.topAnchor.constraint(equalTo: topAnchor, constant: Spacing.small),
             secondLine.trailingAnchor.constraint(equalTo: firstLine.trailingAnchor),
             secondLine.topAnchor.constraint(equalTo: firstLine.bottomAnchor, constant: Spacing.hairline),
             detailBelowName,

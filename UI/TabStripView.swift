@@ -2,7 +2,7 @@ import AppKit
 
 /// Workspace 內的 Tab 列，像 tmux 的 window list：`1 zsh  2 claude ●  3 build ⊘`。
 ///
-/// - 選取中的 Tab 反白（前景色底、背景色字），其他 Tab 只有文字，層次靠反白而不是邊框。
+/// - 選取中的 Tab 與 Sidebar 選取列同樣是淺灰圓角底，其他 Tab 只有文字，層次靠底色而不是邊框。
 /// - 狀態只在需要時出現：執行中不標示，需要注意、已結束、啟動失敗才在名稱後面加上狀態符號。
 /// - Tab 多到放不下時可以水平捲動，選取中的 Tab 會自動捲到看得見的位置。
 /// - VoiceOver 以分頁群組與選項按鈕呈現；關閉按鈕只在選取中或滑鼠移入時出現。
@@ -23,6 +23,10 @@ final class TabStripView: NSView {
     private let scrollView = NSScrollView()
     private var items: [Item] = []
     private var selectedID: TabID?
+    /// 依序對應 `items` 的 Tab View。切換 Workspace 時重用這些 View 只換內容，不重新建立。
+    private var tabViews: [TabItemView] = []
+    /// Tab 變少時拿下來的 View，Tab 變多時優先取用。
+    private var spareTabViews: [TabItemView] = []
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -87,19 +91,33 @@ final class TabStripView: NSView {
         guard items != self.items || selectedID != self.selectedID else { return }
         self.items = items
         self.selectedID = selectedID
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for (index, item) in items.enumerated() {
-            let tab = TabItemView(item: item, number: index + 1, isSelected: item.id == selectedID)
-            tab.selectButton.target = self
-            tab.selectButton.action = #selector(selectTab(_:))
-            tab.closeButton.target = self
-            tab.closeButton.action = #selector(closeTab(_:))
+        while tabViews.count > items.count {
+            let tab = tabViews.removeLast()
+            stack.removeArrangedSubview(tab)
+            tab.removeFromSuperview()
+            spareTabViews.append(tab)
+        }
+        while tabViews.count < items.count {
+            let tab = spareTabViews.popLast() ?? makeTabView()
             stack.addArrangedSubview(tab)
+            tabViews.append(tab)
+        }
+        for (index, (tab, item)) in zip(tabViews, items).enumerated() {
+            tab.configure(item: item, number: index + 1, isSelected: item.id == selectedID)
         }
         layoutSubtreeIfNeeded()
-        if let selected = stack.arrangedSubviews.first(where: { ($0 as? TabItemView)?.isSelected == true }) {
+        if let selected = tabViews.first(where: \.isSelected) {
             selected.scrollToVisible(selected.bounds)
         }
+    }
+
+    private func makeTabView() -> TabItemView {
+        let tab = TabItemView()
+        tab.selectButton.target = self
+        tab.selectButton.action = #selector(selectTab(_:))
+        tab.closeButton.target = self
+        tab.closeButton.action = #selector(closeTab(_:))
+        return tab
     }
 
     private func tabID(of sender: Any?) -> TabID? {
@@ -122,60 +140,79 @@ final class TabStripView: NSView {
     }
 }
 
-/// 一個 Tab：編號＋名稱（可點選）、狀態符號、關閉按鈕。選取中時整塊反白。
+/// 一個 Tab：編號＋名稱（可點選）、狀態符號、關閉按鈕。選取中時與 Sidebar 的選取列同一種淺灰圓角底。
+///
+/// 建立成本不低（按鈕要計算尺寸），所以由 `TabStripView` 重複使用，內容以 `configure` 更新。
 @MainActor
 private final class TabItemView: NSStackView {
-    let selectButton: NSButton
-    let closeButton: NSButton
-    let isSelected: Bool
-    private let item: Item
-    private let number: Int
+    let selectButton = NSButton(title: "", target: nil, action: nil)
+    let closeButton = NSButton(
+        image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "關閉 Tab") ?? NSImage(),
+        target: nil, action: nil)
+    private(set) var isSelected = false
+    private var item: Item?
+    private var number = 0
+    private var isHovering = false
     private let badge = StatusBadge(style: .glyph)
+    /// 選取與滑過時的底色；陰影要畫在獨立的 View 上，才不會連文字一起加上陰影。
+    private let background = NSView()
 
     typealias Item = TabStripView.Item
 
-    init(item: Item, number: Int, isSelected: Bool) {
-        self.item = item
-        self.number = number
-        self.isSelected = isSelected
-        selectButton = NSButton(title: item.title, target: nil, action: nil)
-        closeButton = NSButton(
-            image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "關閉 Tab") ?? NSImage(),
-            target: nil, action: nil)
+    init() {
         super.init(frame: .zero)
-
-        let identifier = NSUserInterfaceItemIdentifier(item.id.description)
-        selectButton.identifier = identifier
         selectButton.isBordered = false
         selectButton.setButtonType(.pushOnPushOff)
-        selectButton.state = isSelected ? .on : .off
         selectButton.lineBreakMode = .byTruncatingMiddle
-        selectButton.toolTip = item.title
         selectButton.setAccessibilityRole(.radioButton)
-        selectButton.setAccessibilityLabel(Self.spokenLabel(for: item))
         selectButton.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
 
-        closeButton.identifier = identifier
         closeButton.isBordered = false
         closeButton.imageScaling = .scaleProportionallyDown
         closeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
         closeButton.toolTip = "關閉 Tab（⌥⌘W）"
-        closeButton.setAccessibilityLabel("關閉 Tab：\(item.title)")
         closeButton.widthAnchor.constraint(equalToConstant: 16).isActive = true
-
-        // 執行中是常態，不標示；其他狀態才在名稱後面加符號。
-        badge.status = item.status == .running ? nil : item.status
-        badge.isHidden = badge.status == nil
 
         setViews([selectButton, badge, closeButton], in: .leading)
         spacing = Spacing.hairline
         edgeInsets = NSEdgeInsets(top: 0, left: Spacing.small, bottom: 0, right: Spacing.tight)
         heightAnchor.constraint(equalToConstant: 22).isActive = true
-        wantsLayer = true
-        layer?.cornerRadius = 4
-        applyColors()
-        updateCloseVisibility(isHovering: false)
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 6
+        addSubview(background, positioned: .below, relativeTo: nil)
     }
+
+    func configure(item: Item, number: Int, isSelected: Bool) {
+        guard item != self.item || number != self.number || isSelected != self.isSelected else { return }
+        self.item = item
+        self.number = number
+        self.isSelected = isSelected
+
+        let identifier = NSUserInterfaceItemIdentifier(item.id.description)
+        selectButton.identifier = identifier
+        selectButton.state = isSelected ? .on : .off
+        selectButton.toolTip = item.title
+        selectButton.setAccessibilityLabel(Self.spokenLabel(for: item))
+        closeButton.identifier = identifier
+        closeButton.setAccessibilityLabel("關閉 Tab：\(item.title)")
+
+        // 執行中是常態，不標示；其他狀態才在名稱後面加符號。
+        badge.status = item.status == .running ? nil : item.status
+        badge.isHidden = badge.status == nil
+
+        // 與 Sidebar 選取列相同的陰影，讓選取中的 Tab 浮在 Tab 列上。
+        background.shadow = isSelected ? Self.selectionShadow : nil
+        applyColors()
+        updateCloseVisibility()
+    }
+
+    private static let selectionShadow: NSShadow = {
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.4)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = NSSize(width: 0, height: -1)
+        return shadow
+    }()
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
@@ -187,26 +224,33 @@ private final class TabItemView: NSStackView {
         return "\(item.title)，\(status.spokenName)"
     }
 
+    override func layout() {
+        super.layout()
+        background.frame = bounds
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyColors()
     }
 
-    /// 反白：選取中的 Tab 用前景色當底、背景色當字，跟 tmux 的目前視窗一樣。
+    /// 選取中的 Tab 用 Sidebar 選取列的淺灰底，文字維持一般顏色、名稱加粗。
     private func applyColors() {
+        guard let item else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let foreground: NSColor = isSelected ? .windowBackgroundColor : .labelColor
-            let numberColor: NSColor = isSelected ? .windowBackgroundColor : .secondaryLabelColor
-            layer?.backgroundColor = isSelected ? NSColor.labelColor.withAlphaComponent(0.88).cgColor : nil
+            let backgroundColor: NSColor? = isSelected
+                ? .unemphasizedSelectedContentBackgroundColor
+                : (isHovering ? .quaternaryLabelColor : nil)
+            background.layer?.backgroundColor = backgroundColor?.cgColor
             let title = NSMutableAttributedString(
-                string: "\(number) ", attributes: [.font: Typography.data, .foregroundColor: numberColor])
+                string: "\(number) ",
+                attributes: [.font: Typography.data, .foregroundColor: NSColor.secondaryLabelColor])
             title.append(NSAttributedString(string: item.title, attributes: [
                 .font: isSelected ? Typography.textEmphasized : Typography.text,
-                .foregroundColor: foreground,
+                .foregroundColor: NSColor.labelColor,
             ]))
             selectButton.attributedTitle = title
-            closeButton.contentTintColor = isSelected ? .windowBackgroundColor : .secondaryLabelColor
-            badge.foregroundOverride = isSelected ? .windowBackgroundColor : nil
+            closeButton.contentTintColor = .secondaryLabelColor
         }
     }
 
@@ -219,19 +263,19 @@ private final class TabItemView: NSStackView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        updateCloseVisibility(isHovering: true)
-        if !isSelected {
-            layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-        }
+        isHovering = true
+        applyColors()
+        updateCloseVisibility()
     }
 
     override func mouseExited(with event: NSEvent) {
-        updateCloseVisibility(isHovering: false)
+        isHovering = false
         applyColors()
+        updateCloseVisibility()
     }
 
     /// 以透明度切換，不影響排版，也仍可用鍵盤與 VoiceOver 操作。
-    private func updateCloseVisibility(isHovering: Bool) {
+    private func updateCloseVisibility() {
         closeButton.alphaValue = isSelected || isHovering ? 1 : 0
     }
 }
