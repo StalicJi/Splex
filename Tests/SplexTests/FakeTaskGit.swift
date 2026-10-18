@@ -1,0 +1,135 @@
+import Foundation
+@testable import Splex
+
+/// 不執行 git 的 `TaskGit`：回傳預先設定的結果，記錄呼叫順序，可以指定某個方法拋錯。
+///
+/// `TaskManager` 從 MainActor 呼叫非隔離的 async 方法，狀態以鎖保護。
+final class FakeTaskGit: TaskGit, @unchecked Sendable {
+    struct Failure: Error, Equatable { let message: String }
+
+    private let lock = NSLock()
+    private var _calls: [String] = []
+    private var _failures: [String: [Error]] = [:]
+    private var _worktrees: Set<String> = []
+
+    var currentBranch: String? = "main"
+    var branches = ["main"]
+    var existingBranches: Set<String> = ["main"]
+    var commits: [String: String] = ["main": String(repeating: "a", count: 40)]
+    var headBranches: [String: String] = [:]
+    var review = TaskReview(mergeBase: String(repeating: "a", count: 40), changes: [], insertions: 0, deletions: 0,
+                            baseAheadCount: 0)
+    var mainStatus = MainTreeStatus(branch: "main", stagedPaths: [], unstagedOrUntrackedPaths: [])
+    var commitCountValue = 0
+    var uncommittedCountValue = 0
+    var hasLeftovers = true
+    var diff = GitDiff(lines: [], isBinary: false, isTruncated: false)
+
+    /// 依序記錄的呼叫，格式為「方法名稱 參數」。
+    var calls: [String] { lock.withLock { _calls } }
+    /// `addWorktree` 建立、尚未被 `removeWorktree` 移除的資料夾；測試的假檔案系統把它們當成存在。
+    var worktrees: Set<String> { lock.withLock { _worktrees } }
+    /// 設為 false 時 `addWorktree` 不產生資料夾（模擬 worktree 建了但資料夾不見）。
+    var addWorktreeCreatesFolder = true
+
+    /// 讓 `method` 下一次被呼叫時拋出 `error`；可以排好幾次。
+    func fail(_ method: String, with error: Error = Failure(message: "fatal: 測試指定的錯誤")) {
+        lock.withLock { _failures[method, default: []].append(error) }
+    }
+
+    func callNames() -> [String] {
+        calls.map { String($0.split(separator: " ").first ?? "") }
+    }
+
+    private func record(_ method: String, _ detail: String = "") throws {
+        try lock.withLock {
+            _calls.append(detail.isEmpty ? method : "\(method) \(detail)")
+            if var queued = _failures[method], !queued.isEmpty {
+                let error = queued.removeFirst()
+                _failures[method] = queued
+                throw error
+            }
+        }
+    }
+
+    func currentBranch(repository: String) async throws -> String? {
+        try record("currentBranch")
+        return currentBranch
+    }
+
+    func localBranches(repository: String) async throws -> [String] {
+        try record("localBranches")
+        return branches
+    }
+
+    func commit(of ref: String, repository: String) async throws -> String {
+        try record("commitOf", ref)
+        return commits[ref] ?? String(repeating: "f", count: 40)
+    }
+
+    func branchExists(_ branch: String, repository: String) async throws -> Bool {
+        try record("branchExists", branch)
+        return existingBranches.contains(branch)
+    }
+
+    func addWorktree(repository: String, path: String, branch: String, baseCommit: String) async throws {
+        try record("addWorktree", "\(branch) \(baseCommit) \(path)")
+        if addWorktreeCreatesFolder { lock.withLock { _ = _worktrees.insert(path) } }
+    }
+
+    func headBranch(worktree: String) async throws -> String? {
+        try record("headBranch")
+        return headBranches[worktree]
+    }
+
+    func removeWorktree(repository: String, path: String) async throws {
+        try record("removeWorktree", path)
+        lock.withLock { _ = _worktrees.remove(path) }
+    }
+
+    func deleteBranch(_ branch: String, repository: String) async throws {
+        try record("deleteBranch", branch)
+    }
+
+    func review(worktree: String, baseBranch: String) async throws -> TaskReview {
+        try record("review", baseBranch)
+        return review
+    }
+
+    func reviewDiff(of change: GitFileChange, worktree: String, mergeBase: String) async throws -> GitDiff {
+        try record("reviewDiff", change.path)
+        return diff
+    }
+
+    func mainTreeStatus(repository: String) async throws -> MainTreeStatus {
+        try record("mainTreeStatus")
+        return mainStatus
+    }
+
+    func commitCount(from base: String, to branch: String, repository: String) async throws -> Int {
+        try record("commitCount", "\(base) \(branch)")
+        return commitCountValue
+    }
+
+    func uncommittedCount(worktree: String) async throws -> Int {
+        try record("uncommittedCount")
+        return uncommittedCountValue
+    }
+
+    func commitAll(worktree: String, message: String) async throws -> Bool {
+        try record("commitAll", message)
+        return hasLeftovers
+    }
+
+    func squashMerge(branch: String, repository: String) async throws {
+        try record("squashMerge", branch)
+    }
+
+    func resetMerge(repository: String) async throws {
+        try record("resetMerge")
+    }
+
+    func commit(repository: String, message: String) async throws {
+        try record("commit", message)
+    }
+}
