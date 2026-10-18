@@ -69,7 +69,8 @@ final class TaskMergeSheetTests: XCTestCase {
 
         waitUntil("合併並清理完成") { self.tasks.tasks.isEmpty }
         XCTAssertTrue(git.calls.contains("commit 修登入（調整）"))
-        XCTAssertNil(window.attachedSheet)
+        // sheet 在 onMerge 回來後的下一輪才關閉，等它關掉而不是馬上檢查。
+        waitUntil("合併後關閉 sheet") { window.attachedSheet == nil }
     }
 
     func testMergeWarnsThatTaskTerminalsWillClose() throws {
@@ -93,7 +94,7 @@ final class TaskMergeSheetTests: XCTestCase {
 
         waitUntil("還原 squash") { self.git.callNames().last == "resetMerge" }
         XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
-        XCTAssertNil(window.attachedSheet)
+        waitUntil("取消後關閉 sheet") { window.attachedSheet == nil }
     }
 
     func testConflictAlertListsFilesAndSuggestsRebase() throws {

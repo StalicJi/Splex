@@ -52,6 +52,19 @@ final class NewTaskSheetTests: XCTestCase {
         XCTAssertGreaterThan(sheet.frame.width, 400)
     }
 
+    /// 文字框沒有文字基線，以基線對齊時標籤會浮在文字框上方；這一列要改成上緣對齊。
+    func testPromptLabelAlignsWithTopOfPromptBox() throws {
+        let sheet = try presentSheet()
+        let content = try XCTUnwrap(sheet.contentView)
+        content.layoutSubtreeIfNeeded()
+
+        let label = try XCTUnwrap(descendants(of: NSTextField.self, in: content).first { $0.stringValue == "任務描述：" })
+        let box = try XCTUnwrap(descendants(of: NSScrollView.self, in: content).first)
+        let labelTop = label.convert(label.alignmentRect(forFrame: label.bounds), to: content).maxY
+        let boxTop = box.convert(box.bounds, to: content).maxY
+        XCTAssertEqual(labelTop, boxTop, accuracy: 1, "標籤上緣對齊文字框上緣")
+    }
+
     func testSheetShowsPreviewAndBlocksSubmitOnProblem() throws {
         let sheet = try presentSheet()
         let createButton = try button("建立", in: sheet)

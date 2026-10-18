@@ -158,6 +158,10 @@ final class WorkspaceContentViewController: NSViewController {
             column.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             column.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             column.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            // alignment = .width 只讓排列的 View 彼此等寬；任務列隱藏時 area 沒有寬度約束，
+            // 會縮成最小寬度靠右，所以兩者都明確撐滿 column。
+            taskBar.widthAnchor.constraint(equalTo: column.widthAnchor),
+            area.widthAnchor.constraint(equalTo: column.widthAnchor),
             emptyState.centerXAnchor.constraint(equalTo: terminalArea.centerXAnchor),
             emptyState.centerYAnchor.constraint(equalTo: terminalArea.centerYAnchor),
             emptyState.widthAnchor.constraint(lessThanOrEqualTo: terminalArea.widthAnchor, constant: -Spacing.section * 2),

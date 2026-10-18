@@ -106,6 +106,11 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         grid.rowSpacing = 6
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
+        // 文字框沒有文字基線，以基線對齊會讓標籤浮在文字框上方，這一列改成上緣對齊。
+        if let promptRow = grid.cell(for: promptScrollView)?.row {
+            promptRow.rowAlignment = .none
+            promptRow.yPlacement = .top
+        }
 
         errorLabel.textColor = .systemRed
         errorLabel.preferredMaxLayoutWidth = 520
@@ -273,7 +278,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 }
 
 /// ⌘Return 送出的 sheet。不用按鈕的 keyEquivalent：以 Return 為快捷鍵的按鈕會被視窗當成預設按鈕，
-/// 多行文字區取得焦點時被停用，連帶 ⌘Return 也失效。
+/// 預設按鈕的快捷鍵在 sheet 不是 key window 時（例如 App 在背景）會被 AppKit 停用，行為因此隨狀態改變。
 private final class CommandReturnPanel: NSPanel {
     var onCommandReturn: (() -> Void)?
 

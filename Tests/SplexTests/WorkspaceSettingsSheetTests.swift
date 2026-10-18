@@ -53,8 +53,15 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
 
         environmentEditor.string = "API_URL=https://example.com"
         sheet.makeFirstResponder(environmentEditor)
-        XCTAssertFalse(sheet.performKeyEquivalent(with: try returnKeyEvent(in: sheet)), "在環境變數區按 Return 是換行")
+        environmentEditor.setSelectedRange(NSRange(location: (environmentEditor.string as NSString).length, length: 0))
+        // 走完整的事件派送，不直接呼叫 performKeyEquivalent：sheet 是 key window 時「儲存」的 \r 快捷鍵有效，
+        // 直接呼叫會被它接走；真實按鍵會先交給取得焦點的文字區。App 在背景時 AppKit 會停用這個快捷鍵，
+        // 所以直接呼叫只有在背景時才會通過。
+        sheet.sendEvent(try returnKeyEvent(in: sheet))
+        XCTAssertEqual(environmentEditor.string, "API_URL=https://example.com\n", "在環境變數區按 Return 是換行")
         XCTAssertTrue(window.attachedSheet === sheet)
+        XCTAssertEqual(manager.workspace(id)?.settings.environment, [:], "Return 不會儲存")
+        environmentEditor.string = "API_URL=https://example.com"
 
         try button("儲存", in: sheet).performClick(nil)
 

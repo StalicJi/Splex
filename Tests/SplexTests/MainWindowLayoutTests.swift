@@ -128,6 +128,23 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(after, before, "狀態列高度改變會讓所有終端機重新調整大小")
     }
 
+    /// 內容欄比終端機區的最小寬度寬時，Tab 列與終端機區仍要撐滿整欄，不能只留最小寬度靠右。
+    func testTerminalAreaSpansFullContentWidth() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        window.setContentSize(NSSize(width: 1600, height: 900))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let content = split.splitViewItems[1].viewController.view
+        content.layoutSubtreeIfNeeded()
+
+        let tabStrip = try XCTUnwrap(descendants(of: TabStripView.self, in: content).first)
+        let frame = try XCTUnwrap(tabStrip.superview).convert(tabStrip.frame, to: content)
+        XCTAssertEqual(frame.minX, 0, accuracy: 0.5, "Tab 列貼齊內容欄左緣")
+        XCTAssertEqual(frame.width, content.bounds.width, accuracy: 0.5, "Tab 列撐滿內容欄")
+    }
+
     // MARK: - Sidebar 版面
 
     /// Quick Access 要撐滿 Sidebar 寬度；標題、Workspace 列圖示與 Quick Access 圖示對齊同一條左側線。
