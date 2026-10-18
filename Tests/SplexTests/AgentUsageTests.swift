@@ -89,7 +89,7 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertFalse(view.isHidden)
         let segments = view.arrangedSubviews.compactMap { $0 as? NSStackView }
         XCTAssertEqual(segments.map { descendants(of: NSTextField.self, in: $0).map(\.stringValue) },
-                       [["5h 24% · 7d 41%"], ["5h 34% · 7d 56%"]])
+                       [["5h 24%  7d 41%"], ["5h 34%  7d 56%"]], "5h 與 7d 之間用空白區隔，不用「·」")
         XCTAssertEqual(segments.map { descendants(of: NSImageView.self, in: $0).first?.image }, [CodingAgent.claude.icon, CodingAgent.codex.icon],
                        "名稱換成官方標誌")
         XCTAssertTrue(segments[0].accessibilityLabel()?.hasPrefix("Claude：5 小時 24%") == true, "VoiceOver 仍念出名稱")
@@ -101,6 +101,54 @@ final class AgentUsageTests: XCTestCase {
         AgentUsagePreferences.setEnabled(false, for: .claude)
         refresh(view)
         XCTAssertTrue(view.isHidden, "都沒勾選時整段隱藏")
+    }
+
+    /// 某個區間沒有資料時顯示「—」佔位，兩家格式一致、寬度不跳動；超過 `staleInterval` 沒更新的那家整段變淡。
+    func testMissingWindowKeepsPlaceAndStaleUsageDims() throws {
+        let reader = try makeReader()
+        try #"{"updated_at":1792230970,"rate_limits":{"seven_day":{"used_percentage":41.2,"resets_at":1792800000}}}"#
+            .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+
+        var now = Date(timeIntervalSince1970: 1_792_230_970 + 60)
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { now })
+        refresh(view)
+        var segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
+        XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["5h —  7d 41%"], "缺的區間佔位")
+        XCTAssertTrue(segment.accessibilityLabel()?.contains("5 小時沒有資料") == true)
+        XCTAssertEqual(segment.alphaValue, 1, "剛更新的數字不變淡")
+
+        now = Date(timeIntervalSince1970: 1_792_230_970 + AgentUsageStatusView.staleInterval + 60)
+        refresh(view)
+        segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
+        XCTAssertLessThan(segment.alphaValue, 1, "太久沒更新時變淡")
+        XCTAssertTrue(segment.toolTip?.contains("超過 10 分鐘沒有更新") == true, segment.toolTip ?? "")
+
+        let button = try XCTUnwrap(view.arrangedSubviews.last as? NSButton)
+        XCTAssertEqual(button.contentTintColor, .tertiaryLabelColor, "↻ 比數字淡，不搶注意力")
+        XCTAssertGreaterThan(view.customSpacing(after: segment), view.spacing, "↻ 與數字拉開距離")
+    }
+
+    /// 定時讀取之間數字可能落後，最右邊的 ↻ 按鈕按下就立刻重讀；整段隱藏時按鈕跟著隱藏。
+    func testRefreshButtonRereadsUsageImmediately() throws {
+        let reader = try makeReader()
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) })
+        refresh(view)
+        let button = try XCTUnwrap(view.arrangedSubviews.last as? NSButton, "↻ 放在最右邊")
+        XCTAssertEqual(button.toolTip, "重新整理用量")
+        XCTAssertEqual(button.accessibilityLabel(), "重新整理用量")
+
+        try claudeSnapshot.replacingOccurrences(of: "23.5", with: "61")
+            .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
+        button.performClick(nil)
+
+        waitUntil("按下後立刻讀到新數字") { view.usages.first?.fiveHour?.usedPercent == 61 }
+        XCTAssertTrue((view.arrangedSubviews.last as? NSButton)?.isEnabled == true, "讀完後可以再按")
+
+        AgentUsagePreferences.setEnabled(false, for: .claude)
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        refresh(view)
+        XCTAssertTrue(view.isHidden, "沒有用量時整段（含按鈕）隱藏")
     }
 
     func testSettingsCheckboxesToggleProviders() throws {
