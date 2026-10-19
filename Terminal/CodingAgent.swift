@@ -1,7 +1,7 @@
 import Foundation
 
 /// 在終端機窗格裡執行的 AI 程式開發 CLI。
-enum CodingAgent: String, CaseIterable, Sendable {
+enum CodingAgent: String, CaseIterable, Codable, Sendable {
     case claude
     case codex
     case copilot

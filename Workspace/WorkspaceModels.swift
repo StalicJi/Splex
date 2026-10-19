@@ -53,6 +53,17 @@ struct SessionMetadata: Codable, Equatable, Sendable {
     var failureReason: String?
     let createdAt: Date
     var lastActivityAt: Date
+    /// 前景 AI CLI 最近一次的對話；回到 Shell 時清掉。舊版設定檔沒有這個欄位，解碼時視為 nil。
+    var agentConversation: AgentConversation? = nil
+    /// App 結束（或當掉）時還在執行：下次開啟 App 時自動重新啟動，有 AI 對話就接回。舊版設定檔沒有這個欄位。
+    var restartsOnLaunch: Bool? = nil
+}
+
+/// 終端機裡 AI CLI 的一段對話，重新開啟 App 時用來接回。
+struct AgentConversation: Codable, Equatable, Sendable {
+    let agent: CodingAgent
+    /// nil 表示知道是哪個 CLI、但分不出是哪段對話（同一個目錄有好幾個 Codex），接回時改開 CLI 自己的對話選單。
+    let id: String?
 }
 
 /// 一個 Tab：一組分割版面，每個 Pane 對應一個 Session。

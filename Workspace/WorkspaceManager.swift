@@ -51,20 +51,27 @@ final class WorkspaceManager {
     private let directoryExists: (String) -> Bool
     /// Splex 是否為作用中的 App。不是作用中時，使用者沒有在看任何終端機。
     private let isAppActive: () -> Bool
+    /// 終端機前景 AI CLI 目前的對話；不是 AI CLI 或對不上時回傳 nil。
+    private let locateConversation: @MainActor (TerminalSession) -> AgentConversation?
     private var pendingAttention = AttentionQueue()
+    /// 每個 Session 上次查對話的時間：標題變動很頻繁（AI CLI 工作中會一直更新），不必每次都讀狀態檔。
+    private var conversationCheckedAt: [SessionID: Date] = [:]
+    static let conversationCheckInterval: TimeInterval = 10
 
     init(
         document: WorkspaceDocument,
         sessions: TerminalSessionManager,
         autosaver: WorkspaceAutosaver?,
         directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory,
-        isAppActive: @escaping () -> Bool = { true }
+        isAppActive: @escaping () -> Bool = { true },
+        locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation? = WorkspaceManager.foregroundAgentConversation
     ) {
         self.document = Self.normalizedForLaunch(document)
         self.sessions = sessions
         self.autosaver = autosaver
         self.directoryExists = directoryExists
         self.isAppActive = isAppActive
+        self.locateConversation = locateConversation
     }
 
     // MARK: - 查詢
@@ -486,6 +493,20 @@ final class WorkspaceManager {
     /// 重新啟動已結束的 Session（需由使用者觸發）。Pane 不變，Session 換新 ID，
     /// 優先在上次的工作目錄啟動；目錄已不存在時改用 Workspace 目錄或家目錄。
     func restartSession(in pane: PaneID, workspaceID: WorkspaceID) {
+        restart(pane, in: workspaceID, resumingConversation: false)
+    }
+
+    /// 開啟 App 時呼叫：上次結束（或當掉）時還在執行的終端機自動重新啟動，當時有 AI 對話的接回對話。
+    func restoreSessionsFromLastRun() {
+        for workspace in document.workspaces {
+            let panes = workspace.tabs.flatMap { tab in
+                tab.paneSessions.filter { workspace.sessions[$0.value]?.restartsOnLaunch == true }.map(\.key)
+            }
+            panes.forEach { restart($0, in: workspace.id, resumingConversation: true) }
+        }
+    }
+
+    private func restart(_ pane: PaneID, in workspaceID: WorkspaceID, resumingConversation: Bool) {
         guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane),
               let oldSessionID = workspace.tabs[tabIndex].paneSessions[pane],
               !sessions.isLive(oldSessionID)
@@ -496,11 +517,14 @@ final class WorkspaceManager {
             in: workspaceID,
             workingDirectory: directory ?? workspace.workingDirectory,
             command: previous?.configuration.command)
+        let conversation = resumingConversation ? previous?.agentConversation : nil
         mutateWorkspace(workspaceID) { workspace in
             workspace.sessions.removeValue(forKey: oldSessionID)
             workspace.tabs[tabIndex].paneSessions[pane] = newSessionID
+            // 接回的對話先記著，AI CLI 還沒啟動完就又結束 App 時才不會遺失。
+            workspace.sessions[newSessionID]?.agentConversation = conversation
         }
-        startSession(newSessionID, in: workspaceID)
+        startSession(newSessionID, in: workspaceID, launch: conversation?.resumeLaunch)
         commit([.list, .content(workspaceID)])
     }
 
@@ -513,12 +537,16 @@ final class WorkspaceManager {
         stoppedPanes.forEach { restartSession(in: $0, workspaceID: workspaceID) }
     }
 
-    /// 結束 App 前呼叫：標記所有執行中的 Session 為 terminated、立即存檔，再結束所有程序。
-    /// 重新開啟 App 時會還原版面，但不會自動重新啟動 Session。
+    /// 結束 App 前呼叫：記下各終端機的 AI 對話、標記執行中的 Session 為 terminated 並在下次開啟時重新啟動，
+    /// 立即存檔，再結束所有程序。重新啟動由 `restoreSessionsFromLastRun()` 負責。
     func prepareForTermination() {
         for workspace in document.workspaces {
             for sessionID in workspace.sessions.keys where sessions.isLive(sessionID) {
-                mutateSession(sessionID, in: workspace.id) { $0.state = .terminated }
+                updateAgentConversation(of: sessionID, in: workspace.id)
+                mutateSession(sessionID, in: workspace.id) {
+                    $0.state = .terminated
+                    $0.restartsOnLaunch = true
+                }
             }
         }
         autosaver?.saveNow(document)
@@ -784,12 +812,32 @@ final class WorkspaceManager {
         workspace(workspaceID)?.pane(for: sessionID)?.pane
     }
 
+    /// 重新查一次 Session 前景 AI CLI 的對話並記下；回傳是否有改變。
+    @discardableResult
+    private func updateAgentConversation(of sessionID: SessionID, in workspaceID: WorkspaceID) -> Bool {
+        guard let session = sessions.session(for: sessionID) else { return false }
+        conversationCheckedAt[sessionID] = Date()
+        let conversation = locateConversation(session)
+        guard workspace(workspaceID)?.sessions[sessionID]?.agentConversation != conversation else { return false }
+        mutateSession(sessionID, in: workspaceID) { $0.agentConversation = conversation }
+        return true
+    }
+
+    /// 正式版的對話查詢：前景是 AI CLI 時，用它的 pid 讀 CLI 自己的狀態檔。
+    static func foregroundAgentConversation(of session: TerminalSession) -> AgentConversation? {
+        guard let agent = session.codingAgent, let pid = session.foregroundProcessID,
+              let process = AgentProcess.inspect(pid: pid) else { return nil }
+        return AgentConversationLocator().conversation(of: agent, in: process)
+    }
+
     /// 上次 App 結束時仍在執行的 Session，重新開啟時已不存在：標記為 terminated。
+    /// 沒經過 `prepareForTermination`（App 當掉或被強制結束）也一樣要在開啟時重新啟動。
     private static func normalizedForLaunch(_ document: WorkspaceDocument) -> WorkspaceDocument {
         var document = document
         for workspaceIndex in document.workspaces.indices {
             for (sessionID, metadata) in document.workspaces[workspaceIndex].sessions where metadata.state.isAlive {
                 document.workspaces[workspaceIndex].sessions[sessionID]?.state = .terminated
+                document.workspaces[workspaceIndex].sessions[sessionID]?.restartsOnLaunch = true
             }
         }
         if !document.workspaces.contains(where: { $0.id == document.selectedWorkspaceID }) {
@@ -807,11 +855,17 @@ final class WorkspaceManager {
 // MARK: - 終端機事件
 
 extension WorkspaceManager: TerminalSessionDelegate {
+    /// AI CLI 啟動、結束或工作中都會改標題，順便更新它的對話；App 當掉時重開才接得回最近的對話。
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String) {
         guard let (workspaceID, sessionID) = location(of: session) else { return }
         mutateSession(sessionID, in: workspaceID) {
             $0.lastTitle = title
             $0.lastActivityAt = Date()
+        }
+        let lastCheck = conversationCheckedAt[sessionID] ?? .distantPast
+        if Date().timeIntervalSince(lastCheck) >= Self.conversationCheckInterval,
+           updateAgentConversation(of: sessionID, in: workspaceID) {
+            autosaver?.scheduleSave(document)
         }
         onChange?(.content(workspaceID))
     }

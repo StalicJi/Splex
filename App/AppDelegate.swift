@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let (manager, loadProblem) = makeWorkspaceManager()
         workspaceManager = manager
+        manager.restoreSessionsFromLastRun()
         if manager.workspaces.isEmpty {
             createDefaultWorkspace(in: manager)
         }
