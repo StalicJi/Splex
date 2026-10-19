@@ -82,6 +82,74 @@ extension AgentActivity {
     }
 }
 
+/// 窗格標題列 AI icon 旁的計數。
+struct AgentBadge: Equatable, Sendable {
+    /// 執行中的子代理數。
+    let running: Int
+    /// 主對話在等使用者（授權、回答問題等）。
+    let isWaitingForUser: Bool
+
+    var isEmpty: Bool { running == 0 && !isWaitingForUser }
+}
+
+/// 需要使用者處理或知道的事，會進「需要注意」（Sidebar、Dock 數字、⌘⇧U、系統通知）。
+enum AgentAlert: Hashable, Sendable {
+    /// 主對話在等使用者；附上顯示用的文字（例如「等你授權」）。
+    case waiting(String)
+    /// 子代理失敗；reason 可能沒有。
+    case failed(agentID: String, name: String, reason: String?)
+    /// 一輪回答結束：回答預覽與 status 變成 idle 的時間（同一次回答只提示一次）。
+    case answered(String, at: Date)
+
+    var summary: String {
+        switch self {
+        case .waiting(let text):
+            return "在等你：\(text)"
+        case .failed(_, let name, let reason):
+            return reason.map { "子代理失敗：\(name)（\($0)）" } ?? "子代理失敗：\(name)"
+        case .answered(let preview, _):
+            return "回答完成：\(preview)"
+        }
+    }
+}
+
+extension AgentActivity {
+    /// 沒有執行中的子代理、也沒有在等使用者時為 nil，不顯示。
+    var badge: AgentBadge? {
+        let badge = AgentBadge(
+            running: subagents.filter { $0.state == .running }.count,
+            isWaitingForUser: { if case .waiting = status { return true } else { return false } }())
+        return badge.isEmpty ? nil : badge
+    }
+
+    /// 目前成立的提示。`AgentMonitor` 比對前後兩輪，只提示新出現的。
+    var alerts: Set<AgentAlert> {
+        var alerts = Set(subagents.compactMap { subagent -> AgentAlert? in
+            guard case .failed(let reason) = subagent.state else { return nil }
+            return .failed(agentID: subagent.id, name: subagent.name, reason: reason)
+        })
+        switch status {
+        case .waiting(let waitingFor):
+            alerts.insert(.waiting(Self.waitingText(waitingFor)))
+        case .idle:
+            if let lastAnswer, let statusChangedAt { alerts.insert(.answered(lastAnswer, at: statusChangedAt)) }
+        case .busy, nil:
+            break
+        }
+        return alerts
+    }
+
+    /// Claude Code 的 waitingFor 原文轉成提示文字；不認得的保留原文。
+    static func waitingText(_ waitingFor: String) -> String {
+        switch waitingFor {
+        case "permission prompt": "等你授權"
+        case "input needed": "等你回覆"
+        case "": "等你處理"
+        default: "等你處理（\(waitingFor)）"
+        }
+    }
+}
+
 private extension Subagent.State {
     /// 結束事件的動詞；還在執行時為 nil。
     var endVerb: String? {

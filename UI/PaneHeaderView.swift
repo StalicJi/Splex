@@ -6,8 +6,8 @@ struct PaneHeader: Equatable {
     let status: SessionStatus?
     /// 前景正在執行的 AI CLI；nil 時不顯示 icon。
     let codingAgent: CodingAgent?
-    /// Agent Supervisor 的子代理計數；nil 時不顯示。
-    var supervisor: SupervisorBadge? = nil
+    /// Claude Code 執行中的子代理數與 WAIT（來自 `AgentMonitor`）；nil 時不顯示。
+    var agentBadge: AgentBadge? = nil
     /// 已縮寫成 `~` 開頭的目前目錄。
     let directory: String
     let isZoomed: Bool
@@ -55,7 +55,7 @@ final class PaneHeaderView: NSView {
 
     private let badge = StatusBadge(style: .glyph)
     private let agentIcon = NSImageView()
-    private let supervisorBadge = SupervisorBadgeView()
+    private let agentBadge = AgentBadgeView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let directoryLabel = Typography.dataLabel()
     private let moreButton = PaneHeaderView.iconButton("ellipsis")
@@ -105,7 +105,7 @@ final class PaneHeaderView: NSView {
         configureButtons()
         configureMoreMenu()
 
-        let texts = NSStackView(views: [badge, agentIcon, supervisorBadge, titleLabel, directoryLabel])
+        let texts = NSStackView(views: [badge, agentIcon, agentBadge, titleLabel, directoryLabel])
         texts.spacing = Spacing.tight
         let buttons = NSStackView(views: [moreButton, zoomButton, splitButton, closeButton])
         buttons.spacing = Spacing.hairline
@@ -160,13 +160,13 @@ final class PaneHeaderView: NSView {
         agentIcon.toolTip = newHeader.codingAgent?.displayName
         agentIcon.setAccessibilityLabel(newHeader.codingAgent?.displayName)
         agentIcon.isHidden = newHeader.codingAgent == nil
-        supervisorBadge.badge = newHeader.supervisor
+        agentBadge.badge = newHeader.agentBadge
         titleLabel.stringValue = newHeader.title
         titleLabel.toolTip = newHeader.title
         directoryLabel.stringValue = newHeader.directory
         directoryLabel.toolTip = newHeader.directory
         setAccessibilityLabel(
-            [newHeader.codingAgent?.displayName, supervisorBadge.spokenText, newHeader.title,
+            [newHeader.codingAgent?.displayName, agentBadge.spokenText, newHeader.title,
              newHeader.status?.spokenName, newHeader.directory]
                 .compactMap { $0 }.joined(separator: "，"))
 

@@ -45,8 +45,8 @@ final class WorkspaceContentViewController: NSViewController {
     /// Git 歷史檢視開啟或關閉（包含切換 Workspace 造成的變化）時呼叫，讓工具列更新按鈕狀態。
     var onGitHistoryVisibilityChange: (() -> Void)?
 
-    /// 窗格標題列的子代理計數（來自 `SupervisorMonitor`）；預設都沒有。
-    var supervisorBadge: (SessionID) -> SupervisorBadge? = { _ in nil }
+    /// 窗格標題列的子代理計數與 WAIT（來自 `AgentMonitor`）；預設都沒有。
+    var agentBadge: (SessionID) -> AgentBadge? = { _ in nil }
 
     /// 任務紀錄；Workspace 是任務時在終端機上方顯示任務列。
     weak var tasks: TaskManager?
@@ -499,7 +499,7 @@ final class WorkspaceContentViewController: NSViewController {
                 title: agents[pane]?.headerTitle(from: title) ?? title,
                 status: manager.status(of: sessionID, in: workspace.id),
                 codingAgent: agents[pane],
-                supervisor: agents[pane] == .claude ? supervisorBadge(sessionID) : nil,
+                agentBadge: agents[pane] == .claude ? agentBadge(sessionID) : nil,
                 directory: (directory(of: sessionID, in: workspace) as NSString).abbreviatingWithTildeInPath,
                 isZoomed: tab.zoomedPaneID == pane,
                 canZoom: canZoom)

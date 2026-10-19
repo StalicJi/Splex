@@ -26,8 +26,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let sidebar: WorkspaceSidebarViewController
     private let content: WorkspaceContentViewController
     private let inspector: InspectorViewController
-    /// 讀取 Agent Supervisor 快照：窗格標題列的子代理計數，以及在等你、子代理失敗的提示。
-    private let supervisorMonitor: SupervisorMonitor
+    /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
+    private let agentMonitor: AgentMonitor
     private let sidebarItem: NSSplitViewItem
     private let inspectorItem: NSSplitViewItem
     /// 進入 Focus Mode 前 Sidebar 與 Inspector 是否收起；nil 表示不在 Focus Mode。
@@ -48,15 +48,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
     /// `supervisorStore`：Agent Supervisor 快照的資料夾，測試時指向暫存目錄。
+    /// `agentReader`：讀 Claude Code 狀態的來源，測試時指向暫存的家目錄。
     /// `tasks`：任務紀錄；省略時用不存檔的空白紀錄（測試與沒有任務的情境）。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
-        supervisorStore: SupervisorSnapshotStore = .standard
+        supervisorStore: SupervisorSnapshotStore = .standard,
+        agentReader: ClaudeActivityReader = ClaudeActivityReader()
     ) {
         self.manager = manager
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
-        supervisorMonitor = SupervisorMonitor(manager: manager, store: supervisorStore)
+        agentMonitor = AgentMonitor(manager: manager, reader: agentReader)
         AppearanceMode.current.apply()
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
@@ -123,9 +125,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         self.tasks.onChange = { [weak self] in self?.reloadAll() }
-        content.supervisorBadge = { [supervisorMonitor] in supervisorMonitor.badge(for: $0) }
-        supervisorMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
-        supervisorMonitor.start()
+        content.agentBadge = { [agentMonitor] in agentMonitor.badge(for: $0) }
+        agentMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
+        agentMonitor.start()
         workspaceNumberShortcut = NumberKeyShortcut(window: window, modifier: .command) { [weak self] number in
             self?.selectWorkspace(number: number)
         }

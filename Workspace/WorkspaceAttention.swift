@@ -1,26 +1,31 @@
 import Foundation
 
-/// 為什麼需要注意：終端機自己發出的（響鈴、桌面通知），或 Agent Supervisor 快照回報的。
+/// 為什麼需要注意：終端機自己發出的（響鈴、桌面通知），或 `AgentMonitor` 從 Claude Code 的狀態讀到的。
 enum AttentionReason: Equatable {
     case terminal(TerminalAttention)
-    case supervisor(SupervisorAlert)
+    case agent(AgentAlert)
 
     /// Sidebar 第二行與 Inspector 名冊的說明文字。
     var summary: String {
         switch self {
         case .terminal(let attention): attention.summary
-        case .supervisor(let alert): alert.summary
+        case .agent(let alert): alert.summary
         }
+    }
+
+    var isAgent: Bool {
+        if case .agent = self { return true }
+        return false
     }
 
     /// 子代理失敗顯示 FAIL，其餘顯示 WAIT。
     var status: SessionStatus {
-        if case .supervisor(.failed) = self { return .failed }
+        if case .agent(.failed) = self { return .failed }
         return .waiting
     }
 }
 
-/// 一筆「需要注意」紀錄：某個終端機在使用者沒看著它時響鈴、送出通知，或 Supervisor 回報需要處理的事。
+/// 一筆「需要注意」紀錄：某個終端機在使用者沒看著它時響鈴、送出通知，或 Claude Code 在等你、子代理失敗、回答完成。
 struct AttentionNotice: Equatable {
     let sessionID: SessionID
     let workspaceID: WorkspaceID

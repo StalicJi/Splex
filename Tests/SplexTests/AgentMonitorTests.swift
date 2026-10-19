@@ -1,0 +1,252 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// 窗格標題列的子代理計數，以及在等你、子代理失敗、回答完成時進「需要注意」。
+/// 資料來自 Claude Code 自己寫的檔案（`ClaudeHomeFixture` 模擬），不需要 mod。
+@MainActor
+final class AgentMonitorTests: XCTestCase {
+    private var fixture: ClaudeHomeFixture!
+    private var engine = FakeTerminalEngine()
+    private static let pid: Int32 = 4242
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        fixture = try ClaudeHomeFixture()
+    }
+
+    override func tearDown() {
+        fixture.remove()
+        super.tearDown()
+    }
+
+    // MARK: - 計數與提示的規則
+
+    func testBadgeAndAlertsFromActivity() {
+        let waiting = activity(status: .waiting("permission prompt"), subagents: [running("a1")])
+        XCTAssertEqual(waiting.badge, AgentBadge(running: 1, isWaitingForUser: true))
+        XCTAssertEqual(waiting.alerts, [.waiting("等你授權")])
+        XCTAssertEqual(activity(status: .waiting("input needed")).alerts, [.waiting("等你回覆")])
+        XCTAssertEqual(activity(status: .waiting("dialog open")).alerts, [.waiting("等你處理（dialog open）")])
+        XCTAssertNil(activity(status: .idle).badge)
+        let failed = activity(status: .busy, subagents: [failedAgent("a3", name: "建置", reason: "建置失敗")])
+        XCTAssertEqual(failed.alerts, [.failed(agentID: "a3", name: "建置", reason: "建置失敗")])
+        let answered = activity(status: .idle, changedAt: Date(timeIntervalSince1970: 100), lastAnswer: "好了")
+        XCTAssertEqual(answered.alerts, [.answered("好了", at: Date(timeIntervalSince1970: 100))])
+        XCTAssertEqual(activity(status: .busy, lastAnswer: "好了").alerts, [], "還在忙時不是回答完成")
+        XCTAssertEqual(AgentAlert.answered("好了", at: .distantPast).summary, "回答完成：好了")
+        XCTAssertEqual(AgentAlert.waiting("等你授權").summary, "在等你：等你授權")
+        XCTAssertEqual(AgentAlert.failed(agentID: "a", name: "建置", reason: "逾時").summary, "子代理失敗：建置（逾時）")
+        XCTAssertEqual(AttentionReason.agent(.failed(agentID: "a", name: "n", reason: nil)).status, .failed)
+        XCTAssertEqual(AttentionReason.agent(.answered("好了", at: .distantPast)).status, .waiting)
+    }
+
+    // MARK: - 監看與需要注意
+
+    func testMainWaitingRaisesAttentionOnceAndWithdrawsWhenResolved() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        var badgeChanges = 0
+        monitor.onBadgesChange = { badgeChanges += 1 }
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        try fixture.addSubagent(sessionId: "s1", id: "a1", description: "讀程式", toolUseId: "t1", finished: false, lines: [])
+        refresh(monitor)
+        XCTAssertEqual(monitor.badge(for: sessionID), AgentBadge(running: 1, isWaitingForUser: false))
+        XCTAssertEqual(badgeChanges, 1)
+        XCTAssertEqual(manager.attentionCount, 0)
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "waiting", waitingFor: "permission prompt")
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 1)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .waiting)
+        XCTAssertEqual(manager.latestAttention(in: a)?.reason.summary, "在等你：等你授權")
+
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 1, "同一件事不重複提示")
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 0, "不再等待時撤掉提示")
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .running)
+    }
+
+    func testFailureShowsFailAndStaysClearedAfterJump() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try startBusySession(withSubagent: "a1", toolUseId: "t1")
+        refresh(monitor)
+
+        try fixture.appendTranscript(sessionId: "s1", [
+            ClaudeHomeFixture.taskNotification(toolUseId: "t1", status: "failed", summary: "逾時")])
+        refresh(monitor)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .failed)
+        XCTAssertEqual(manager.status(ofWorkspace: a), .failed)
+
+        XCTAssertTrue(manager.jumpToLatestAttention(), "⌘⇧U 跳到失敗的窗格")
+        XCTAssertEqual(manager.selectedWorkspace?.id, a)
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 0, "看過之後，同一個失敗不會再冒出來")
+    }
+
+    func testExistingAlertsOnFirstSightAreNotRaised() throws {
+        let manager = makeManager()
+        let (_, _, monitor) = try makeBackgroundClaude(in: manager)
+        try startBusySession(withSubagent: "a1", toolUseId: "t1")
+        try fixture.appendTranscript(sessionId: "s1", [
+            ClaudeHomeFixture.taskNotification(toolUseId: "t1", status: "failed", summary: "逾時")])
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 0, "第一次對應到時已經存在的失敗多半是舊的，不提示")
+    }
+
+    func testAlertForViewedPaneIsNotRaised() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        session.codingAgent = .claude
+        session.foregroundProcessID = Self.pid
+        let monitor = AgentMonitor(manager: manager, reader: ClaudeActivityReader(home: fixture.home))
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        refresh(monitor)
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "waiting", waitingFor: "input needed")
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 0, "使用者正在看的窗格不提示")
+        XCTAssertEqual(manager.selectedWorkspace?.id, a)
+    }
+
+    func testNonClaudeSessionsAreIgnored() throws {
+        let manager = makeManager()
+        let (_, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try startBusySession(withSubagent: "a1", toolUseId: "t1")
+        refresh(monitor)
+        XCTAssertNotNil(monitor.badge(for: sessionID))
+
+        engine.createdSessions.first?.codingAgent = nil
+        refresh(monitor)
+        XCTAssertNil(monitor.badge(for: sessionID), "回到 Shell 後不顯示計數")
+    }
+
+    func testAnsweredRaisedOnceWhenTurnEnds() throws {
+        let manager = makeManager()
+        let (a, _, monitor) = try makeBackgroundClaude(in: manager)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        refresh(monitor)
+
+        try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了")])
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)
+        refresh(monitor)
+        XCTAssertEqual(manager.latestAttention(in: a)?.reason.summary, "回答完成：好了")
+        let raisedAt = try XCTUnwrap(manager.attentionNotices.first?.receivedAt)
+
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionNotices.first?.receivedAt, raisedAt, "同一次回答只提示一次")
+    }
+
+    /// 過渡期 Stop hook 還在、或 Claude Code 自己也送通知時，同一件事只跳一次系統通知。
+    func testSecondAlertWithinMergeWindowDoesNotNotifyAgain() throws {
+        let manager = makeManager()
+        let (_, _, monitor) = try makeBackgroundClaude(in: manager)
+        var raised = 0
+        manager.onAttentionRaised = { _ in raised += 1 }
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        refresh(monitor)
+
+        try XCTUnwrap(engine.createdSessions.first).simulateAttention(.notification(title: "Claude Code", body: "好了"))
+        XCTAssertEqual(raised, 1)
+        try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了")])
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)
+        refresh(monitor)
+        XCTAssertEqual(raised, 1, "5 秒內的第二筆只更新內容")
+        XCTAssertEqual(manager.attentionCount, 1)
+    }
+
+    func testRegistrationRemovedClearsBadgeAndWaiting() throws {
+        let manager = makeManager()
+        let (_, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try startBusySession(withSubagent: "a1", toolUseId: "t1")
+        refresh(monitor)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "waiting", waitingFor: "permission prompt")
+        refresh(monitor)
+        XCTAssertNotNil(monitor.badge(for: sessionID))
+        XCTAssertEqual(manager.attentionCount, 1)
+
+        try fixture.unregister(pid: Self.pid)
+        refresh(monitor)
+        XCTAssertNil(monitor.badge(for: sessionID), "Claude Code 結束後不顯示計數")
+        XCTAssertEqual(manager.attentionCount, 0, "也撤掉在等你的提示")
+    }
+
+    // MARK: - 標題列
+
+    func testPaneHeaderShowsAgentBadge() {
+        let header = PaneHeaderView(pane: PaneID())
+        func show(_ badge: AgentBadge?) -> [String] {
+            header.update(PaneHeader(title: "claude", status: .running, codingAgent: .claude, agentBadge: badge,
+                                     directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
+            return visibleTexts(in: header)
+        }
+
+        XCTAssertFalse(show(nil).contains { $0.contains("●") || $0.contains("WAIT") }, "沒有子代理時不顯示")
+        XCTAssertTrue(show(AgentBadge(running: 2, isWaitingForUser: false)).contains("●2"))
+        let waiting = show(AgentBadge(running: 2, isWaitingForUser: true))
+        XCTAssertTrue(waiting.contains("WAIT"), "在等你時只顯示 WAIT")
+        XCTAssertFalse(waiting.contains("●2"))
+        XCTAssertTrue(header.accessibilityLabel()?.contains("Claude Code 在等你") ?? false)
+    }
+
+    // MARK: - 輔助
+
+    private func activity(status: AgentActivity.Status?, changedAt: Date? = nil, lastAnswer: String? = nil,
+                          subagents: [Subagent] = []) -> AgentActivity {
+        AgentActivity(sessionId: "s1", status: status, statusChangedAt: changedAt, lastAnswer: lastAnswer, subagents: subagents)
+    }
+
+    private func running(_ id: String) -> Subagent {
+        Subagent(id: id, name: "讀程式", state: .running, activity: "思考中", startedAt: nil, lastActivityAt: nil)
+    }
+
+    private func failedAgent(_ id: String, name: String, reason: String) -> Subagent {
+        Subagent(id: id, name: name, state: .failed(reason), activity: "思考中", startedAt: nil, lastActivityAt: nil)
+    }
+
+    private func startBusySession(withSubagent id: String, toolUseId: String) throws {
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        try fixture.addSubagent(sessionId: "s1", id: id, description: "建置", toolUseId: toolUseId, finished: false, lines: [])
+    }
+
+    private func makeManager() -> WorkspaceManager {
+        WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { ["/work/a", "/work/b"].contains($0) })
+    }
+
+    /// A 的終端機跑著 Claude Code（pid 4242），畫面停在 B，使用者沒在看 A。
+    private func makeBackgroundClaude(
+        in manager: WorkspaceManager
+    ) throws -> (workspace: WorkspaceID, sessionID: SessionID, monitor: AgentMonitor) {
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        session.codingAgent = .claude
+        session.foregroundProcessID = Self.pid
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        let monitor = AgentMonitor(manager: manager, reader: ClaudeActivityReader(home: fixture.home))
+        return (a, sessionID, monitor)
+    }
+
+    private func refresh(_ monitor: AgentMonitor) {
+        let done = expectation(description: "讀完狀態")
+        monitor.refresh { done.fulfill() }
+        wait(for: [done], timeout: 5)
+    }
+
+    private func visibleTexts(in root: NSView) -> [String] {
+        root.subviews.filter { !$0.isHidden }.flatMap { subview in
+            ((subview as? NSTextField).map { [$0.stringValue] } ?? []) + visibleTexts(in: subview)
+        }
+    }
+}

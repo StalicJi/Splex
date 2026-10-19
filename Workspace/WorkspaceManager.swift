@@ -602,21 +602,21 @@ final class WorkspaceManager {
         return tab.paneSessions.values.contains(where: pendingAttention.contains)
     }
 
-    /// Agent Supervisor 回報需要使用者處理的事（主對話在等你、子代理失敗）。
+    /// `AgentMonitor` 讀到需要使用者處理或知道的事（主對話在等你、子代理失敗、回答完成）。
     /// 跟響鈴一樣：使用者正在看這個終端機時不提示，回傳 false；Session 已不存在時也回傳 false。
     @discardableResult
-    func raiseSupervisorAlert(_ alert: SupervisorAlert, for sessionID: SessionID) -> Bool {
+    func raiseAgentAlert(_ alert: AgentAlert, for sessionID: SessionID) -> Bool {
         guard sessionID != viewedSessionID, sessions.isLive(sessionID),
               let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id
         else { return false }
         raiseAttention(AttentionNotice(
-            sessionID: sessionID, workspaceID: workspaceID, reason: .supervisor(alert), receivedAt: Date()))
+            sessionID: sessionID, workspaceID: workspaceID, reason: .agent(alert), receivedAt: Date()))
         return true
     }
 
     /// 主對話不再等待時，撤掉使用者還沒看到的等待提示；其他種類的提示（響鈴、失敗）不受影響。
-    func withdrawSupervisorWaiting(for sessionID: SessionID) {
-        guard case .supervisor(.waiting) = pendingAttention.notice(for: sessionID)?.reason else { return }
+    func withdrawAgentWaiting(for sessionID: SessionID) {
+        guard case .agent(.waiting) = pendingAttention.notice(for: sessionID)?.reason else { return }
         pendingAttention.remove(sessionID)
         onChange?(.attention)
     }
@@ -654,8 +654,18 @@ final class WorkspaceManager {
     }
 
     /// 記下提示並通知 UI；是新的提示（之前沒有，或內容不同）時再通知系統通知的訂閱者。
+    /// 同一個終端機在這段時間內、其中一筆來自 `AgentMonitor` 的第二筆提示只更新內容、不再發系統通知：
+    /// Claude Code 自己送的終端機通知、舊的 Stop hook 與 `AgentMonitor` 讀到的狀態，常常是同一件事在幾秒內先後到。
+    /// 終端機自己的提示之間（例如響鈴後緊接著通知）不合併，照舊各自通知。
+    static let attentionMergeWindow: TimeInterval = 5
+
     private func raiseAttention(_ notice: AttentionNotice) {
-        let isNew = pendingAttention.notice(for: notice.sessionID)?.reason != notice.reason
+        let previous = pendingAttention.notice(for: notice.sessionID)
+        let isMerged = previous.map { previous in
+            (previous.reason.isAgent || notice.reason.isAgent)
+                && notice.receivedAt.timeIntervalSince(previous.receivedAt) < Self.attentionMergeWindow
+        } ?? false
+        let isNew = previous?.reason != notice.reason && !isMerged
         pendingAttention.raise(notice)
         onChange?(.attention)
         if isNew {

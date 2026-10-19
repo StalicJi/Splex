@@ -1,11 +1,10 @@
 import AppKit
 
-/// 窗格標題列 AI icon 旁的子代理計數：`●2` 兩個執行中、`●2 !1` 其中有一個被擋住、`WAIT 1` 主對話在等你決定。
+/// 窗格標題列 AI icon 旁的計數：`●2` 兩個子代理執行中、`WAIT` 主對話在等你（授權、回答問題）。
 ///
-/// 只有在等你時用黃色色塊（跟狀態欄位的 WAIT 一樣），其他是彩色文字：執行中綠色、被擋住橘色。
-/// 代理之間互相卡住不需要你介入，所以只是橘字，不會變成色塊。
+/// 只有在等你時用黃色色塊（跟狀態欄位的 WAIT 一樣），執行中是綠色文字。
 @MainActor
-final class SupervisorBadgeView: NSView {
+final class AgentBadgeView: NSView {
     private static let height: CGFloat = 16
 
     private let label = NSTextField(labelWithString: "")
@@ -14,7 +13,7 @@ final class SupervisorBadgeView: NSView {
     private lazy var leadingInset = label.leadingAnchor.constraint(equalTo: leadingAnchor)
     private lazy var trailingInset = label.trailingAnchor.constraint(equalTo: trailingAnchor)
 
-    var badge: SupervisorBadge? {
+    var badge: AgentBadge? {
         didSet {
             guard badge != oldValue else { return }
             apply()
@@ -23,7 +22,7 @@ final class SupervisorBadgeView: NSView {
 
     init() {
         super.init(frame: .zero)
-        identifier = NSUserInterfaceItemIdentifier("supervisorBadge")
+        identifier = NSUserInterfaceItemIdentifier("agentBadge")
         wantsLayer = true
         plate.cornerRadius = 3
         layer?.addSublayer(plate)
@@ -44,20 +43,13 @@ final class SupervisorBadgeView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("SupervisorBadgeView 不支援從 Interface Builder 建立")
+        fatalError("AgentBadgeView 不支援從 Interface Builder 建立")
     }
 
-    /// 給標題列的輔助說明與 tooltip 使用，例如「子代理：2 個執行中、1 個被擋住」。
+    /// 給標題列的輔助說明與 tooltip 使用，例如「子代理：2 個執行中」。
     var spokenText: String? {
         guard let badge else { return nil }
-        if badge.waitingForUser > 0 {
-            return "Claude Code 在等你決定"
-        }
-        let parts = [
-            badge.running > 0 ? "\(badge.running) 個執行中" : nil,
-            badge.blocked > 0 ? "\(badge.blocked) 個被擋住" : nil,
-        ].compactMap { $0 }
-        return "子代理：" + parts.joined(separator: "、")
+        return badge.isWaitingForUser ? "Claude Code 在等你" : "子代理：\(badge.running) 個執行中"
     }
 
     override func layout() {
@@ -74,33 +66,23 @@ final class SupervisorBadgeView: NSView {
         isHidden = badge == nil
         toolTip = spokenText
         guard let badge else { return }
-        let inset = badge.waitingForUser > 0 ? Spacing.tight : 0
+        let inset = badge.isWaitingForUser ? Spacing.tight : 0
         leadingInset.constant = inset
         trailingInset.constant = -inset
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            if badge.waitingForUser > 0 {
+            if badge.isWaitingForUser {
                 let colors = StatusColors.resolve(
                     .waiting, palette: StatusBadge.palette, appearance: effectiveAppearance, isPlate: true)
                 label.attributedStringValue = NSAttributedString(
-                    string: "WAIT \(badge.waitingForUser)", attributes: [.foregroundColor: colors.foreground, .font: Typography.token])
+                    string: "WAIT", attributes: [.foregroundColor: colors.foreground, .font: Typography.token])
                 plate.backgroundColor = colors.plate?.cgColor
                 return
             }
             plate.backgroundColor = nil
             let running = StatusColors.resolve(
                 .running, palette: StatusBadge.palette, appearance: effectiveAppearance, isPlate: false).foreground
-            let background = NSColor.windowBackgroundColor.resolvedSRGB
-            let blocked = NSColor.systemOrange.adjusted(toContrast: StatusColors.minimumTextContrast, against: background)
-            let text = NSMutableAttributedString()
-            if badge.running > 0 {
-                text.append(NSAttributedString(string: "●\(badge.running)", attributes: [.foregroundColor: running]))
-            }
-            if badge.blocked > 0 {
-                if text.length > 0 { text.append(NSAttributedString(string: " ")) }
-                text.append(NSAttributedString(string: "!\(badge.blocked)", attributes: [.foregroundColor: blocked]))
-            }
-            text.addAttribute(.font, value: Typography.token, range: NSRange(location: 0, length: text.length))
-            label.attributedStringValue = text
+            label.attributedStringValue = NSAttributedString(
+                string: "●\(badge.running)", attributes: [.foregroundColor: running, .font: Typography.token])
         }
     }
 }
