@@ -24,6 +24,8 @@ final class InspectorViewController: NSViewController {
     /// 某個終端機目前的 Claude Code 狀態（來自 `AgentMonitor`）；預設都沒有。
     private let agentActivity: (SessionID) -> AgentActivity?
     static let rosterMaximumShare: CGFloat = 1.0 / 3
+    /// 打開時的寬度，也是可以拖到的最寬。
+    static let preferredWidth: CGFloat = 320
 
     init(manager: WorkspaceManager, agentActivity: @escaping (SessionID) -> AgentActivity? = { _ in nil }) {
         self.manager = manager

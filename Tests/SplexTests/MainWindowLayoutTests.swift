@@ -116,6 +116,39 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0.contains("尚未支援") }, "不顯示開發中的佔位文字")
     }
 
+    /// 每次打開 Inspector 都是最寬（`InspectorViewController.preferredWidth`），拖窄後收起再打開也回到最寬。
+    func testInspectorOpensAtWidestWidth() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1400, height: 700))
+        waitForLayout()
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let inspector = try XCTUnwrap(split.splitViewItems.last).viewController.view
+
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        XCTAssertEqual(inspector.frame.width, InspectorViewController.preferredWidth, accuracy: 1, "打開時是最寬")
+
+        let dividerIndex = split.splitViewItems.count - 2
+        split.splitView.setPosition(split.splitView.bounds.width - 220, ofDividerAt: dividerIndex)
+        waitForLayout()
+        XCTAssertLessThan(inspector.frame.width, InspectorViewController.preferredWidth - 50, "可以拖窄")
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        XCTAssertEqual(inspector.frame.width, InspectorViewController.preferredWidth, accuracy: 1, "再打開時回到最寬")
+
+        split.splitView.setPosition(split.splitView.bounds.width - 220, ofDividerAt: dividerIndex)
+        controller.toggleFocusMode(nil)
+        waitForLayout()
+        controller.toggleFocusMode(nil)
+        waitForLayout()
+        XCTAssertEqual(inspector.frame.width, InspectorViewController.preferredWidth, accuracy: 1, "離開 Focus Mode 還原時也是最寬")
+    }
+
     /// 終端機很多時，Inspector 的名冊在區塊內捲動、最多占三分之一高度，不能把視窗撐高到超出螢幕。
     func testInspectorRosterScrollsInsteadOfGrowingWindow() throws {
         let manager = makeManager()

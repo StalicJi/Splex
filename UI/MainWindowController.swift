@@ -73,7 +73,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         inspectorItem = NSSplitViewItem(viewController: inspector)
         inspectorItem.canCollapse = true
         inspectorItem.minimumThickness = 200
-        inspectorItem.maximumThickness = 320
+        inspectorItem.maximumThickness = InspectorViewController.preferredWidth
         inspectorItem.holdingPriority = .defaultLow + 10
         inspectorItem.isCollapsed = true
         splitViewController.addSplitViewItem(sidebarItem)
@@ -229,10 +229,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var isFocusModeOn: Bool { stateBeforeFocusMode != nil }
 
     @objc func toggleInspectorPanel(_ sender: Any?) {
-        inspectorItem.animator().isCollapsed.toggle()
+        setInspectorCollapsed(isInspectorVisible)
         if isInspectorVisible {
             inspector.reload()
         }
+    }
+
+    /// 打開時一律用最寬（`InspectorViewController.preferredWidth`）：拖窄只影響這一次，下次打開又是最寬。
+    /// 收起的窗格展開時沿用它目前的寬度，所以展開前先把寬度設回去。
+    private func setInspectorCollapsed(_ collapsed: Bool) {
+        if !collapsed && inspectorItem.isCollapsed {
+            inspector.view.setFrameSize(NSSize(width: InspectorViewController.preferredWidth, height: inspector.view.frame.height))
+        }
+        inspectorItem.animator().isCollapsed = collapsed
     }
 
     /// ⇧⌘L：把焦點移到 Workspace 清單（不用 ⌘0，那是 Ghostty 的重設字型大小）。
@@ -306,7 +315,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if let previous = stateBeforeFocusMode {
             stateBeforeFocusMode = nil
             sidebarItem.animator().isCollapsed = previous.sidebarCollapsed
-            inspectorItem.animator().isCollapsed = previous.inspectorCollapsed
+            setInspectorCollapsed(previous.inspectorCollapsed)
             content.isChromeHidden = false
         } else {
             stateBeforeFocusMode = (sidebarItem.isCollapsed, inspectorItem.isCollapsed)
