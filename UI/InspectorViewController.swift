@@ -4,9 +4,9 @@ import AppKit
 ///
 /// 上半部是 Workspace 的位置資訊（名稱、目錄、branch、Project）；下半部是名冊：
 /// 每個窗格一列，與 Sidebar 用同一個狀態欄位，需要注意的窗格第二行是通知內容。點一列就切換到那個窗格。
-/// 最下面是作用中窗格的 Agent Supervisor（子代理、任務、阻塞與建議），Inspector 顯示時每 2 秒讀一次快照。
+/// 最下面是作用中窗格的 AGENTS 區塊（Claude Code 的狀態、子代理與最近事件），資料由 `AgentMonitor` 每 2 秒更新。
 ///
-/// 名冊與 Supervisor 各自捲動：名冊最多占 Inspector 高度的 `rosterMaximumShare`，Supervisor 用掉其餘高度。
+/// 名冊與 AGENTS 區塊各自捲動：名冊最多占 Inspector 高度的 `rosterMaximumShare`，AGENTS 區塊用掉其餘高度。
 /// 內容多寡不影響視窗高度，視窗不會被撐到超出螢幕。
 @MainActor
 final class InspectorViewController: NSViewController {
@@ -20,16 +20,14 @@ final class InspectorViewController: NSViewController {
     private lazy var branchRow = keyValueRow("Branch", branchValue)
     private let terminalCount = Typography.dataLabel()
     private let roster = NSStackView()
-    private let supervisorSection = SupervisorSectionView()
-    private let supervisorStore: SupervisorSnapshotStore
-    private var supervisorTimer: Timer?
-    private var supervisorRead: Task<Void, Never>?
-    static let supervisorRefreshInterval: TimeInterval = 2
+    private let agentSection = AgentSectionView()
+    /// 某個終端機目前的 Claude Code 狀態（來自 `AgentMonitor`）；預設都沒有。
+    private let agentActivity: (SessionID) -> AgentActivity?
     static let rosterMaximumShare: CGFloat = 1.0 / 3
 
-    init(manager: WorkspaceManager, supervisorStore: SupervisorSnapshotStore = .standard) {
+    init(manager: WorkspaceManager, agentActivity: @escaping (SessionID) -> AgentActivity? = { _ in nil }) {
         self.manager = manager
-        self.supervisorStore = supervisorStore
+        self.agentActivity = agentActivity
         super.init(nibName: nil, bundle: nil)
         branches.onUpdate = { [weak self] in self?.reload() }
     }
@@ -66,15 +64,15 @@ final class InspectorViewController: NSViewController {
 
         let rosterScroll = VerticalScrollView(content: roster)
         rosterScroll.prefersContentHeight()
-        // 高度剩下的部分都給 Supervisor，它的內容超過時在區塊內捲動。
-        supervisorSection.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
-        supervisorSection.setContentCompressionResistancePriority(.defaultLow - 1, for: .vertical)
+        // 高度剩下的部分都給 AGENTS 區塊，它的內容超過時在區塊內捲動。
+        agentSection.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
+        agentSection.setContentCompressionResistancePriority(.defaultLow - 1, for: .vertical)
 
         let separator = NSBox()
         separator.boxType = .separator
-        let supervisorSeparator = NSBox()
-        supervisorSeparator.boxType = .separator
-        let stack = NSStackView(views: [workspaceSection, separator, rosterHeader, rosterScroll, supervisorSeparator, supervisorSection])
+        let agentSeparator = NSBox()
+        agentSeparator.boxType = .separator
+        let stack = NSStackView(views: [workspaceSection, separator, rosterHeader, rosterScroll, agentSeparator, agentSection])
         stack.orientation = .vertical
         stack.alignment = .width
         stack.distribution = .fill
@@ -134,51 +132,22 @@ final class InspectorViewController: NSViewController {
         terminalCount.stringValue = running == entries.count ? "\(entries.count)" : "\(running)/\(entries.count)"
         terminalCount.setAccessibilityLabel("\(entries.count) 個終端機，\(running) 個執行中")
         setRoster(entries)
-        refreshSupervisor()
+        refreshAgents()
     }
 
-    // MARK: - Supervisor
+    // MARK: - AGENTS
 
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        supervisorTimer?.invalidate()
-        supervisorTimer = Timer.scheduledTimer(withTimeInterval: Self.supervisorRefreshInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshSupervisor() }
-        }
-        refreshSupervisor()
-    }
-
-    /// Inspector 收起時停止讀取。
-    override func viewDidDisappear() {
-        super.viewDidDisappear()
-        supervisorTimer?.invalidate()
-        supervisorTimer = nil
-    }
-
-    /// 作用中窗格跑的是 Claude Code 時，用它的前景 pid（對不上時用目錄）找快照；讀檔在背景執行。
-    func refreshSupervisor(completion: (() -> Void)? = nil) {
+    /// 顯示作用中窗格的 Claude Code 狀態；`AgentMonitor` 每讀完一輪、切換窗格時呼叫。
+    func refreshAgents() {
         guard isViewLoaded else { return }
         guard let workspace = manager.selectedWorkspace, let pane = workspace.selectedTab?.activePaneID,
               let sessionID = workspace.selectedTab?.paneSessions[pane],
               let session = manager.liveSession(sessionID), session.codingAgent == .claude
         else {
-            supervisorRead?.cancel()
-            supervisorSection.show(.notClaude, now: Date())
-            completion?()
+            agentSection.show(.notClaude, now: Date())
             return
         }
-        let pid = session.foregroundProcessID
-        let directory = session.workingDirectory ?? workspace.sessions[sessionID]?.lastWorkingDirectory
-        let store = supervisorStore
-        supervisorRead?.cancel()
-        supervisorRead = Task { [weak self] in
-            let snapshots = await Task.detached(priority: .utility) { store.snapshots() }.value
-            guard let self, !Task.isCancelled else { return }
-            let now = Date()
-            let match = SupervisorSnapshotStore.match(snapshots, pid: pid, directory: directory, now: now)
-            self.supervisorSection.show(match.map { .snapshot($0) } ?? .noSnapshot, now: now)
-            completion?()
-        }
+        agentSection.show(agentActivity(sessionID).map { .activity($0) } ?? .noActivity, now: Date())
     }
 
     // MARK: - 名冊

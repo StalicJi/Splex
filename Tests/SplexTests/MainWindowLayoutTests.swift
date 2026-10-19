@@ -138,10 +138,10 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(roster.frame.height, inspector.bounds.height * InspectorViewController.rosterMaximumShare + 1,
                                  "名冊最多占三分之一高度")
         XCTAssertGreaterThan(try XCTUnwrap(roster.documentView).frame.height, roster.frame.height, "放不下的列在區塊內捲動")
-        let supervisor = try XCTUnwrap(descendants(of: SupervisorSectionView.self, in: inspector).first)
-        let supervisorFrame = try XCTUnwrap(supervisor.superview).convert(supervisor.frame, to: inspector)
-        XCTAssertGreaterThan(supervisorFrame.height, 0, "Supervisor 用掉名冊以外的高度")
-        XCTAssertGreaterThanOrEqual(supervisorFrame.minY, -0.5, "Supervisor 不超出 Inspector 下緣")
+        let agents = try XCTUnwrap(descendants(of: AgentSectionView.self, in: inspector).first)
+        let agentsFrame = try XCTUnwrap(agents.superview).convert(agents.frame, to: inspector)
+        XCTAssertGreaterThan(agentsFrame.height, 0, "AGENTS 區塊用掉名冊以外的高度")
+        XCTAssertGreaterThanOrEqual(agentsFrame.minY, -0.5, "AGENTS 區塊不超出 Inspector 下緣")
     }
 
     func testFocusModeHidesEverythingButTerminalAndRestoresPreviousState() throws {

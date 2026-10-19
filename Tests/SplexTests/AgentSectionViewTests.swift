@@ -1,0 +1,83 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// Inspector 的 AGENTS 區塊：主對話狀態、子代理與最近事件，資料來自 `AgentActivity`。
+@MainActor
+final class AgentSectionViewTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_792_000_100)
+    private let engine = FakeTerminalEngine()
+
+    private var sample: AgentActivity {
+        AgentActivity(
+            sessionId: "s1", status: .waiting("permission prompt"), statusChangedAt: Date(timeIntervalSince1970: 1_792_000_090),
+            lastAnswer: nil,
+            subagents: [
+                Subagent(id: "a1", name: "讀程式", state: .running, activity: "Read App.swift",
+                         startedAt: Date(timeIntervalSince1970: 1_792_000_000), lastActivityAt: Date(timeIntervalSince1970: 1_792_000_050)),
+                Subagent(id: "a3", name: "建置", state: .failed("建置失敗"), activity: "Bash 執行建置",
+                         startedAt: Date(timeIntervalSince1970: 1_792_000_010), lastActivityAt: Date(timeIntervalSince1970: 1_792_000_060)),
+            ])
+    }
+
+    func testSectionShowsMainStatusSubagentsAndEvents() {
+        let section = AgentSectionView()
+        section.show(.activity(sample), now: now)
+        let texts = texts(in: section)
+        for expected in ["AGENTS", "WAIT", "SUBAGENTS", "RUN", "FAIL", "Read App.swift", "建置失敗", "EVENTS", "建置 失敗"] {
+            XCTAssertTrue(texts.contains(expected), "缺少「\(expected)」")
+        }
+        for removed in ["TASKS", "ATTENTION", "SUGGESTED ACTION", "BLOCK"] {
+            XCTAssertFalse(texts.contains(removed), "不該再有「\(removed)」")
+        }
+    }
+
+    func testSectionEmptyStates() {
+        let section = AgentSectionView()
+        section.show(.notClaude, now: now)
+        XCTAssertTrue(texts(in: section).contains("這個窗格沒有執行 Claude Code。"))
+        section.show(.noActivity, now: now)
+        XCTAssertTrue(texts(in: section).contains("讀不到 Claude Code 的狀態。"))
+        XCTAssertFalse(texts(in: section).contains { $0.contains("agent-supervisor") }, "不再提示安裝 mod")
+
+        let idle = AgentActivity(sessionId: "s1", status: .idle, statusChangedAt: now, lastAnswer: "好了", subagents: [])
+        section.show(.activity(idle), now: now)
+        XCTAssertTrue(texts(in: section).contains("沒有子代理。"))
+        XCTAssertTrue(texts(in: section).contains("IDLE"))
+    }
+
+    /// 標頭顯示多久沒有動作；幾秒內才動過就寫「剛剛有動作」。
+    func testIdleTextUsesLatestActivity() {
+        let lastAction = Date(timeIntervalSince1970: 1_792_233_290)
+        XCTAssertEqual(AgentSectionView.idleText(since: lastAction, now: Date(timeIntervalSince1970: 1_792_233_291)), "剛剛有動作")
+        XCTAssertEqual(AgentSectionView.idleText(since: lastAction, now: Date(timeIntervalSince1970: 1_792_233_320)), "閒置 30 秒")
+    }
+
+    func testInspectorShowsActivePaneActivity() throws {
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { $0 == "/work/a" })
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        session.codingAgent = .claude
+        session.foregroundProcessID = 4242
+        let activity = sample
+        let inspector = InspectorViewController(manager: manager, agentActivity: { _ in activity })
+        _ = inspector.view
+        inspector.refreshAgents()
+        let section = try XCTUnwrap(descendants(of: AgentSectionView.self, in: inspector.view).first)
+        XCTAssertTrue(texts(in: section).contains("SUBAGENTS"))
+    }
+
+    // MARK: - 輔助
+
+    private func texts(in root: NSView) -> [String] {
+        root.subviews.flatMap { subview in
+            ((subview as? NSTextField).map { [$0.stringValue] } ?? []) + texts(in: subview)
+        }
+    }
+
+    private func descendants<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        root.subviews.flatMap { subview in ((subview as? T).map { [$0] } ?? []) + descendants(of: type, in: subview) }
+    }
+}
