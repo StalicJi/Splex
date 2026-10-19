@@ -189,8 +189,8 @@ final class InspectorViewController: NSViewController {
         let pane = AgentSectionView.PaneContext(
             tabNumber: tabIndex + 1, title: sessionID.map { paneTitle(of: $0, in: workspace) } ?? "終端機",
             codingAgent: session?.codingAgent)
-        guard let sessionID, session?.codingAgent == .claude else {
-            agentSection.show(.notClaude, pane: pane, now: Date())
+        guard let sessionID, let agent = session?.codingAgent, AgentMonitor.monitoredAgents.contains(agent) else {
+            agentSection.show(.notAgent, pane: pane, now: Date())
             return
         }
         agentSection.show(agentActivity(sessionID).map { .activity($0) } ?? .noActivity, pane: pane, now: Date())

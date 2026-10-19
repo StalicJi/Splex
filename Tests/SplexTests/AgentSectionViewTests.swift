@@ -66,13 +66,13 @@ final class AgentSectionViewTests: XCTestCase {
 
     func testCardEmptyStates() {
         let section = AgentSectionView()
-        section.show(.notClaude, pane: pane, now: now)
-        XCTAssertTrue(visibleTexts(in: section).contains("這個窗格沒有執行 Claude Code。"))
+        section.show(.notAgent, pane: pane, now: now)
+        XCTAssertTrue(visibleTexts(in: section).contains("這個窗格沒有執行 Claude Code 或 Codex。"))
         XCTAssertTrue(visibleTexts(in: section).contains("作用中窗格 · Tab 1"))
         XCTAssertFalse(visibleTexts(in: section).contains("App 內 supervisor 測試"), "不是 AI CLI 時只有一行說明")
         section.show(.noActivity, pane: pane, now: now)
         XCTAssertTrue(visibleTexts(in: section).contains("讀不到 Claude Code 的狀態。"))
-        XCTAssertFalse(visibleTexts(in: section).contains("這個窗格沒有執行 Claude Code。"))
+        XCTAssertFalse(visibleTexts(in: section).contains("這個窗格沒有執行 Claude Code 或 Codex。"))
 
         let idleLonger = AgentActivity(sessionId: "s1", status: .idle, statusChangedAt: now.addingTimeInterval(-30),
                                        lastAnswer: "好了", subagents: [])
@@ -176,6 +176,32 @@ final class AgentSectionViewTests: XCTestCase {
         XCTAssertTrue(rosterRow.isAccessibilitySelected(), "作用中的窗格在名冊上是選取狀態（無彩灰底）")
     }
 
+    // MARK: - Codex
+
+    func testCodexPaneCardUsesCodexWording() {
+        let section = AgentSectionView()
+        let codexPane = AgentSectionView.PaneContext(tabNumber: 1, title: "codex", codingAgent: .codex)
+        section.show(.noActivity, pane: codexPane, now: now)
+        XCTAssertTrue(visibleTexts(in: section).contains("讀不到 Codex 的狀態。"))
+        section.show(.noActivity, pane: pane, now: now)
+        XCTAssertTrue(visibleTexts(in: section).contains("讀不到 Claude Code 的狀態。"))
+        section.show(.notAgent, pane: codexPane, now: now)
+        XCTAssertTrue(visibleTexts(in: section).contains("這個窗格沒有執行 Claude Code 或 Codex。"))
+    }
+
+    func testInspectorShowsCodexPaneActivity() throws {
+        let codex = AgentActivity(sessionId: "th1", status: .busy, statusChangedAt: now, lastAnswer: nil, subagents: [
+            Subagent(id: "c1", name: "Rawls（explorer）", state: .running, activity: "exec_command",
+                     startedAt: now.addingTimeInterval(-10), lastActivityAt: now),
+        ])
+        let (inspector, _) = try makeInspector(activity: codex, agent: .codex)
+        let section = try XCTUnwrap(descendants(of: AgentSectionView.self, in: inspector.view).first)
+        let texts = texts(in: section)
+        XCTAssertTrue(texts.contains("1 執行中/1"), "Codex 窗格也顯示子代理")
+        XCTAssertTrue(texts.contains("Rawls（explorer）"))
+        XCTAssertFalse(texts.contains { $0.hasPrefix("這個窗格沒有執行") })
+    }
+
     func testInspectorHidesActivePaneCardWithoutWorkspace() throws {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
@@ -236,13 +262,13 @@ final class AgentSectionViewTests: XCTestCase {
                  startedAt: Date(timeIntervalSince1970: 1_792_000_000), lastActivityAt: now)
     }
 
-    private func makeInspector(activity: AgentActivity) throws -> (InspectorViewController, WorkspaceManager) {
+    private func makeInspector(activity: AgentActivity, agent: CodingAgent = .claude) throws -> (InspectorViewController, WorkspaceManager) {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { $0 == "/work/a" })
         _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         let session = try XCTUnwrap(engine.createdSessions.last)
-        session.codingAgent = .claude
+        session.codingAgent = agent
         session.foregroundProcessID = 4242
         session.title = "◐ App 內 supervisor 測試"
         let inspector = InspectorViewController(manager: manager, agentActivity: { _ in activity })

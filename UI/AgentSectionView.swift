@@ -10,9 +10,9 @@ import AppKit
 @MainActor
 final class AgentSectionView: NSView {
     enum Content: Equatable {
-        /// 作用中窗格沒有執行 Claude Code。
-        case notClaude
-        /// 有 Claude Code，但讀不到它的狀態（登記檔還沒寫出、或格式不認得）。
+        /// 作用中窗格沒有執行有狀態可讀的 AI CLI（Claude Code、Codex）。
+        case notAgent
+        /// 有 AI CLI，但讀不到它的狀態（Claude Code 的登記檔還沒寫出、Codex 同目錄有好幾段對話分不出來等）。
         case noActivity
         case activity(AgentActivity)
     }
@@ -77,8 +77,8 @@ final class AgentSectionView: NSView {
         lastShown = (content, pane, now)
         group.title = "作用中窗格 · Tab \(pane.tabNumber)"
         switch content {
-        case .notClaude, .noActivity:
-            note.stringValue = Self.message(for: content) ?? ""
+        case .notAgent, .noActivity:
+            note.stringValue = Self.message(for: content, agent: pane.codingAgent) ?? ""
             note.isHidden = false
             header.isHidden = true
             subagentTree.show([], now: now)
@@ -99,11 +99,11 @@ final class AgentSectionView: NSView {
         if let lastShown { show(lastShown.content, pane: lastShown.pane, now: lastShown.now) }
     }
 
-    /// 卡片裡只有一行說明的情況。
-    private static func message(for content: Content) -> String? {
+    /// 卡片裡只有一行說明的情況；讀不到時寫出是哪個 CLI。
+    private static func message(for content: Content, agent: CodingAgent?) -> String? {
         switch content {
-        case .notClaude: "這個窗格沒有執行 Claude Code。"
-        case .noActivity: "讀不到 Claude Code 的狀態。"
+        case .notAgent: "這個窗格沒有執行 Claude Code 或 Codex。"
+        case .noActivity: "讀不到 \(agent?.displayName ?? "AI CLI") 的狀態。"
         case .activity: nil
         }
     }
