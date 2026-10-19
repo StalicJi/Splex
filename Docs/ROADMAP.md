@@ -38,7 +38,7 @@ Workspace 的後續規劃見 [WORKSPACE_ROADMAP.md](WORKSPACE_ROADMAP.md)。
 
 ## Phase 4：進階管理
 
-- Agent 狀態：讀 Claude Code 內建的狀態檔與對話紀錄，顯示忙碌／等你／子代理，不需要 mod 或 hook
+- Agent 狀態：讀 Claude Code 內建的狀態檔與對話紀錄，顯示忙碌／等你／子代理，不需要 mod 或 hook；Codex 讀 `~/.codex/state_N.sqlite` 與對話紀錄，顯示忙碌／閒置／子代理與回答完成（沒有等授權事件，WAIT 靠 Codex 自己的通知；同目錄有好幾個 Codex 時不猜）
 - Token Usage Analytics
 - Session Restore（重新啟動後還原工作區、工作目錄與指令）
 - Project Knowledge Base
