@@ -65,6 +65,29 @@ final class AgentSectionViewTests: XCTestCase {
         XCTAssertTrue(texts(in: section).contains("另有 2 個已結束"))
     }
 
+    /// 已結束的子代理第二行不顯示最後一個工具（常是 SubagentHandback 這種內部工具）；失敗的只顯示原因。
+    func testFinishedSubagentsHideActivity() {
+        func agent(_ id: String, _ state: Subagent.State, activity: String) -> Subagent {
+            Subagent(id: id, name: "子代理 \(id)", state: state, activity: activity,
+                     startedAt: Date(timeIntervalSince1970: 1_792_000_000), lastActivityAt: Date(timeIntervalSince1970: 1_792_000_050))
+        }
+        let activity = AgentActivity(sessionId: "s1", status: .busy, statusChangedAt: now, lastAnswer: nil, subagents: [
+            agent("r", .running, activity: "Read App.swift"),
+            agent("c", .completed, activity: "SubagentHandback"),
+            agent("s", .stopped, activity: "Bash make"),
+            agent("f", .failed("建置失敗"), activity: "Bash xcodebuild"),
+            agent("n", .failed(nil), activity: "Grep TODO"),
+        ])
+        let section = AgentSectionView()
+        section.show(.activity(activity), now: now)
+        let texts = texts(in: section)
+        XCTAssertTrue(texts.contains("Read App.swift"), "執行中的顯示目前動作")
+        XCTAssertTrue(texts.contains("建置失敗"), "失敗的顯示原因")
+        for hidden in ["SubagentHandback", "Bash make", "Bash xcodebuild", "Grep TODO"] {
+            XCTAssertFalse(texts.contains(hidden), "已結束的不顯示「\(hidden)」")
+        }
+    }
+
     /// 標頭顯示多久沒有動作；幾秒內才動過就寫「剛剛有動作」。
     func testIdleTextUsesLatestActivity() {
         let lastAction = Date(timeIntervalSince1970: 1_792_233_290)

@@ -121,11 +121,20 @@ final class AgentSectionView: NSView {
         let (token, color) = subagentToken(subagent.state)
         let end = subagent.state == .running ? now : (subagent.lastActivityAt ?? now)
         let duration = subagent.startedAt.map { Self.elapsed(from: $0, to: end) }
-        var detail = subagent.activity
-        if case .failed(let reason?) = subagent.state { detail = reason }
         var isFailed = false
         if case .failed = subagent.state { isFailed = true }
-        return tokenRow(token, color: color, title: subagent.name, detail: detail, trailing: duration, isEmphasized: isFailed)
+        return tokenRow(token, color: color, title: subagent.name, detail: Self.detail(of: subagent),
+                        trailing: duration, isEmphasized: isFailed)
+    }
+
+    /// 第二行：執行中是目前動作，失敗是原因。已結束的不顯示最後一個工具：多半是 SubagentHandback 這種
+    /// Claude Code 內部工具，對使用者沒有意義。
+    private static func detail(of subagent: Subagent) -> String? {
+        switch subagent.state {
+        case .running: subagent.activity
+        case .failed(let reason): reason
+        case .completed, .stopped: nil
+        }
     }
 
     private func subagentToken(_ state: Subagent.State) -> (String, NSColor) {
