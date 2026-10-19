@@ -147,29 +147,75 @@ struct SupervisorSnapshotStore: Sendable {
     /// 只比對這段時間內更新過的快照，太舊的多半是早就結束、沒寫到 ended 的 session（例如 Claude Code 被強制結束）。
     static let directoryMatchWindow: TimeInterval = 24 * 60 * 60
 
-    /// 讀取所有快照；寫到一半的檔案（mod 直接覆寫，不是原子寫入）或不認得的版本直接略過。
-    func snapshots() -> [SupervisorSnapshot] {
+    /// 讀取所有快照；不認得的版本直接略過。
+    ///
+    /// mod 直接覆寫檔案（不是原子寫入），可能讀到寫一半的內容。這時沿用 `previous`（上一輪讀到的結果）裡
+    /// 同一個 session 的快照，避免那一輪看起來像快照消失，把提示撤掉、下一輪又重新提示。
+    func snapshots(keeping previous: [SupervisorSnapshot] = []) -> [SupervisorSnapshot] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }.compactMap { file in
             guard let data = try? Data(contentsOf: file),
-                  let snapshot = try? JSONDecoder().decode(SupervisorSnapshot.self, from: data),
-                  snapshot.version == SupervisorSnapshot.supportedVersion
-            else { return nil }
-            return snapshot
+                  let snapshot = try? JSONDecoder().decode(SupervisorSnapshot.self, from: data)
+            else {
+                let sessionId = file.deletingPathExtension().lastPathComponent
+                return previous.first { $0.sessionId == sessionId }
+            }
+            return snapshot.version == SupervisorSnapshot.supportedVersion ? snapshot : nil
         }
     }
 
-    /// 窗格前景程序的 pid 對得上就是它；對不上（mod 取不到 pid、或 Claude Code 由別的程序啟動）時，
-    /// 退回比對目錄：同目錄、還沒結束、最近更新的那一份。都沒有時回傳 nil。
+    /// 找出單一窗格對應的快照，規則同 `assign`；不知道其他窗格，所以不排除已被別的窗格認領的快照。
     static func match(_ snapshots: [SupervisorSnapshot], pid: Int32?, directory: String?, now: Date) -> SupervisorSnapshot? {
-        if let pid, let found = snapshots.filter({ $0.pid == pid }).max(by: { $0.updatedAt < $1.updatedAt }) {
-            return found
-        }
-        guard let directory else { return nil }
-        let normalized = (directory as NSString).standardizingPath
-        return snapshots
-            .filter { !$0.ended && ($0.cwd as NSString).standardizingPath == normalized }
-            .filter { now.timeIntervalSince($0.updatedDate) < directoryMatchWindow }
-            .max { $0.updatedAt < $1.updatedAt }
+        assign(snapshots, to: [(key: 0, pane: SupervisorPane(pid: pid, directory: directory))], now: now)[0]
     }
+
+    /// 一次替所有窗格找出對應的快照，同一份快照只給一個窗格。
+    ///
+    /// 1. 窗格前景程序的 pid 對得上就是它，優先認領。
+    /// 2. 對不上時退回比對目錄：同目錄、還沒結束、`directoryMatchWindow` 內更新過、沒被別的窗格認領，取最近更新的。
+    ///    窗格有 pid 時只考慮快照沒有 pid 的（mod 取不到 pid）：帶 pid 的快照屬於別的 Claude Code，
+    ///    借用的話，剛開還沒寫出快照的窗格會顯示別人的 RUN 與提示。
+    ///    窗格沒有 pid 時，略過程式已經結束、沒寫到 ended 的快照（例如 Claude Code 被強制結束）。
+    static func assign<Key: Hashable>(
+        _ snapshots: [SupervisorSnapshot], to panes: [(key: Key, pane: SupervisorPane)], now: Date,
+        isProcessRunning: (Int32) -> Bool = isProcessRunning
+    ) -> [Key: SupervisorSnapshot] {
+        var assigned: [Key: SupervisorSnapshot] = [:]
+        for (key, pane) in panes {
+            guard let pid = pane.pid,
+                  let found = snapshots.filter({ $0.pid == pid }).max(by: { $0.updatedAt < $1.updatedAt })
+            else { continue }
+            assigned[key] = found
+        }
+        var claimed = Set(assigned.values.map(\.sessionId))
+        for (key, pane) in panes where assigned[key] == nil {
+            guard let directory = pane.directory else { continue }
+            let normalized = (directory as NSString).standardizingPath
+            let found = snapshots
+                .filter { !$0.ended && !claimed.contains($0.sessionId) }
+                .filter { ($0.cwd as NSString).standardizingPath == normalized }
+                .filter { now.timeIntervalSince($0.updatedDate) < directoryMatchWindow }
+                .filter { snapshot in
+                    guard let snapshotPid = snapshot.pid else { return true }
+                    return pane.pid == nil && isProcessRunning(snapshotPid)
+                }
+                .max { $0.updatedAt < $1.updatedAt }
+            if let found {
+                assigned[key] = found
+                claimed.insert(found.sessionId)
+            }
+        }
+        return assigned
+    }
+
+    /// 程序還在不在：送 signal 0 只做權限與存在檢查；EPERM 代表程序存在、只是不屬於這個使用者。
+    static func isProcessRunning(_ pid: Int32) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
+    }
+}
+
+/// 用來找快照的窗格資訊：前景程序的 pid 與目前目錄。
+struct SupervisorPane: Equatable, Sendable {
+    let pid: Int32?
+    let directory: String?
 }

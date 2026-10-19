@@ -20,6 +20,8 @@ final class SupervisorMonitor {
     private var badges: [SessionID: SupervisorBadge] = [:]
     /// 每個終端機上次讀到的需要處理事項，用來找出新出現的。
     private var knownAlerts: [SessionID: Set<SupervisorAlert>] = [:]
+    /// 上一輪讀到的快照；這一輪讀到寫一半的檔案時沿用。
+    private var lastSnapshots: [SupervisorSnapshot] = []
 
     init(manager: WorkspaceManager, store: SupervisorSnapshotStore = .standard) {
         self.manager = manager
@@ -57,14 +59,13 @@ final class SupervisorMonitor {
             return
         }
         let store = store
+        let previous = lastSnapshots
         pendingRead = Task { [weak self] in
-            let snapshots = await Task.detached(priority: .utility) { store.snapshots() }.value
+            let snapshots = await Task.detached(priority: .utility) { store.snapshots(keeping: previous) }.value
             guard let self, !Task.isCancelled else { return }
-            let now = Date()
-            let matches = targets.reduce(into: [SessionID: SupervisorSnapshot]()) { matches, target in
-                matches[target.sessionID] = SupervisorSnapshotStore.match(
-                    snapshots, pid: target.pid, directory: target.directory, now: now)
-            }
+            self.lastSnapshots = snapshots
+            let matches = SupervisorSnapshotStore.assign(
+                snapshots, to: targets.map { (key: $0.sessionID, pane: $0.pane) }, now: Date())
             self.apply(matches, targets: targets.map(\.sessionID))
             completion?()
         }
@@ -74,17 +75,16 @@ final class SupervisorMonitor {
 
     private struct Target {
         let sessionID: SessionID
-        let pid: Int32?
-        let directory: String?
+        let pane: SupervisorPane
     }
 
     private func claudeSessions() -> [Target] {
         manager.workspaces.flatMap { workspace in
             workspace.tabs.flatMap(\.paneSessions.values).compactMap { sessionID -> Target? in
                 guard let session = manager.liveSession(sessionID), session.codingAgent == .claude else { return nil }
-                return Target(
-                    sessionID: sessionID, pid: session.foregroundProcessID,
-                    directory: session.workingDirectory ?? workspace.sessions[sessionID]?.lastWorkingDirectory)
+                return Target(sessionID: sessionID, pane: SupervisorPane(
+                    pid: session.foregroundProcessID,
+                    directory: session.workingDirectory ?? workspace.sessions[sessionID]?.lastWorkingDirectory))
             }
         }
     }

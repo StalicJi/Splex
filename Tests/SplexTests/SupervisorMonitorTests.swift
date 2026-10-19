@@ -180,6 +180,38 @@ final class SupervisorMonitorTests: XCTestCase {
         XCTAssertEqual(manager.selectedWorkspace?.id, a)
     }
 
+    /// 快照讀到寫一半時沿用上一輪：在等你的提示不會被撤掉，下一輪也不會再提示一次。
+    func testUnreadableSnapshotKeepsPreviousAlerts() throws {
+        let manager = makeManager()
+        let (_, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try writeSnapshot(snapshotJSON(agents: []))
+        refresh(monitor)
+        let waiting = snapshotJSON(agents: [], waiting: [("Supervisor", true, "要不要刪舊資料？")])
+        try writeSnapshot(waiting)
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 1)
+        let raisedAt = try XCTUnwrap(manager.attentionNotices.first?.receivedAt)
+
+        try writeSnapshot(String(waiting.prefix(80)))
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 1, "讀不到的那一輪不撤掉提示")
+        XCTAssertEqual(monitor.badge(for: sessionID), SupervisorBadge(running: 0, blocked: 0, waitingForUser: 1))
+
+        try writeSnapshot(waiting)
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionNotices.first?.receivedAt, raisedAt, "同一件事不重複提示")
+    }
+
+    /// 窗格的 Claude Code 還沒寫出快照時，不借用同目錄另一個 Claude Code 的快照。
+    func testPaneDoesNotBorrowAnotherClaudesSnapshot() throws {
+        let manager = makeManager()
+        let (_, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try XCTUnwrap(engine.createdSessions.first).simulateWorkingDirectoryChange("/work/a")
+        try writeSnapshot(snapshotJSON(agents: [AgentSpec()], pid: 999))
+        refresh(monitor)
+        XCTAssertNil(monitor.badge(for: sessionID), "同目錄、pid 999 的快照屬於別的 Claude Code")
+    }
+
     func testNonClaudeSessionsAreIgnored() throws {
         let manager = makeManager()
         let (_, sessionID, monitor) = try makeBackgroundClaude(in: manager)

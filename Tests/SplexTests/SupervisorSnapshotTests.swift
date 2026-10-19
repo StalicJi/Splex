@@ -82,6 +82,64 @@ final class SupervisorSnapshotTests: XCTestCase {
         XCTAssertNil(SupervisorSnapshotStore.match(all, pid: nil, directory: "/w", now: muchLater), "太舊的不用目錄比對")
     }
 
+    /// 窗格有 pid 時，別的 Claude Code 的快照（帶著自己的 pid）就算同目錄也不借用；只有 mod 取不到 pid 的快照才用目錄比對。
+    func testPaneWithPidOnlyFallsBackToSnapshotsWithoutPid() throws {
+        let other = try decodeSnapshot(sessionId: "other", pid: "200", updatedAt: 2_000)
+        let now = Date(timeIntervalSince1970: 10)
+        XCTAssertNil(SupervisorSnapshotStore.match([other], pid: 100, directory: "/w", now: now), "還沒寫出快照的窗格不借用別人的")
+
+        let withoutPid = try decodeSnapshot(sessionId: "nopid", pid: "null", updatedAt: 1_000)
+        XCTAssertEqual(SupervisorSnapshotStore.match([other, withoutPid], pid: 100, directory: "/w", now: now)?.sessionId, "nopid")
+    }
+
+    /// 窗格沒有 pid 時用目錄比對，但略過程式已經結束、沒寫到 ended 的快照（例如 Claude Code 被強制結束）。
+    func testDirectoryFallbackSkipsSnapshotsOfExitedProcesses() throws {
+        let exited = try decodeSnapshot(sessionId: "exited", pid: "300", updatedAt: 3_000)
+        let running = try decodeSnapshot(sessionId: "running", pid: "200", updatedAt: 2_000)
+        let assigned = SupervisorSnapshotStore.assign(
+            [exited, running], to: [(key: "pane", pane: SupervisorPane(pid: nil, directory: "/w"))],
+            now: Date(timeIntervalSince1970: 10), isProcessRunning: { $0 == 200 })
+        XCTAssertEqual(assigned["pane"]?.sessionId, "running")
+    }
+
+    /// 同一份快照只給一個窗格：pid 對到的優先認領，其餘窗格用目錄比對時不能再拿。
+    func testAssignGivesEachSnapshotToOnePane() throws {
+        let first = try decodeSnapshot(sessionId: "first", pid: "100", updatedAt: 3_000)
+        let withoutPid = try decodeSnapshot(sessionId: "nopid", pid: "null", updatedAt: 2_000)
+        let panes: [(key: String, pane: SupervisorPane)] = [
+            ("noPidPane", SupervisorPane(pid: nil, directory: "/w")),
+            ("second", SupervisorPane(pid: 101, directory: "/w")),
+            ("first", SupervisorPane(pid: 100, directory: "/w")),
+            ("third", SupervisorPane(pid: 102, directory: "/w")),
+        ]
+        let assigned = SupervisorSnapshotStore.assign(
+            [first, withoutPid], to: panes, now: Date(timeIntervalSince1970: 10), isProcessRunning: { _ in true })
+        XCTAssertEqual(assigned["first"]?.sessionId, "first", "pid 對到的先認領，不會被排在前面的窗格搶走")
+        XCTAssertEqual(assigned["noPidPane"]?.sessionId, "nopid")
+        XCTAssertNil(assigned["second"], "沒有 pid 的快照已經給了別的窗格")
+        XCTAssertNil(assigned["third"])
+    }
+
+    /// mod 直接覆寫快照，讀到寫一半的檔案時沿用上一輪讀到的內容；檔案刪掉時不沿用。
+    func testSnapshotsKeepPreviousWhileFileIsBeingWritten() throws {
+        let store = SupervisorSnapshotStore(directory: directory)
+        try write(snapshotJSON(), name: "s1.json")
+        let previous = store.snapshots()
+        XCTAssertEqual(previous.map(\.sessionId), ["s1"])
+
+        try write(String(snapshotJSON().prefix(80)), name: "s1.json")
+        XCTAssertEqual(store.snapshots(keeping: previous), previous)
+        XCTAssertEqual(store.snapshots(), [], "沒有上一輪的內容時略過")
+
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("s1.json"))
+        XCTAssertEqual(store.snapshots(keeping: previous), [], "檔案不在了就不沿用")
+    }
+
+    private func decodeSnapshot(sessionId: String, pid: String, updatedAt: Double) throws -> SupervisorSnapshot {
+        try JSONDecoder().decode(
+            SupervisorSnapshot.self, from: Data(snapshotJSON(sessionId: sessionId, pid: pid, updatedAt: updatedAt).utf8))
+    }
+
     // MARK: - Inspector 區塊
 
     func testSectionShowsAgentsTasksAttentionAndSuggestion() throws {
