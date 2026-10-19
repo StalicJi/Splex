@@ -9,7 +9,7 @@ final class AgentMonitorTests: XCTestCase {
     private var fixture: ClaudeHomeFixture!
     private var codexFixture: CodexHomeFixture!
     /// Codex 程序的啟動時間；假終端機的 pid 不是真的程序，用 `inspectProcess` 注入。
-    private let codexStart = Date(timeIntervalSince1970: 1_792_500_000)
+    private let codexStart = Date(timeIntervalSince1970: 1_792_400_000)
     private var engine = FakeTerminalEngine()
     private static let pid: Int32 = 4242
 

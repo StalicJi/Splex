@@ -4,7 +4,8 @@ import XCTest
 /// 用 Codex 程序的啟動時間與目錄找出它的對話（thread），再讀對話紀錄組成 AgentActivity。
 final class CodexActivityReaderTests: XCTestCase {
     private var fixture: CodexHomeFixture!
-    private let start = Date(timeIntervalSince1970: 1_792_500_000)
+    /// 2026-10-19 08:53Z：rollout 測試資料（2026-10-20）都在程序啟動之後。
+    private let start = Date(timeIntervalSince1970: 1_792_400_000)
     private var process: AgentProcess { AgentProcess(pid: 4242, startedAt: start, workingDirectory: "/w") }
 
     override func setUpWithError() throws {
@@ -69,6 +70,34 @@ final class CodexActivityReaderTests: XCTestCase {
         XCTAssertEqual(subagents.map(\.name), ["Rawls（explorer）", "Wegener"])
         XCTAssertEqual(subagents.map(\.state), [.running, .completed])
         XCTAssertEqual(subagents.first?.activity, "exec_command")
+    }
+
+    /// 被中斷的子代理算停止；`codex resume` 前留下、沒做完的子代理不可能還在這個程序裡跑，也算停止。
+    func testAbortedOrLeftoverSubagentsAreStopped() async throws {
+        try fixture.addThread(id: "th1", cwd: "/w", createdAt: start + 1, updatedAt: start + 2)
+        let rollouts = try ["aborted", "leftover", "running"].enumerated().map { index, id in
+            try fixture.addThread(id: id, cwd: "/w", threadSource: "subagent",
+                                  createdAt: start + Double(3 + index), updatedAt: start + Double(4 + index), nickname: id)
+        }
+        for id in ["aborted", "leftover", "running"] { try fixture.addSpawnEdge(parent: "th1", child: id) }
+        try fixture.appendRollout(rollouts[0], [
+            CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:01.000Z"),
+            CodexHomeFixture.turnAborted(at: "2026-10-20T10:00:05.000Z"),
+        ])
+        try fixture.appendRollout(rollouts[1], [CodexHomeFixture.taskStarted(at: "2026-10-19T08:00:00.000Z")])
+        try fixture.appendRollout(rollouts[2], [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:02.000Z")])
+        let activities = await reader().activities(for: [process])
+        let states = Dictionary(uniqueKeysWithValues: try XCTUnwrap(activities[4242]).subagents.map { ($0.id, $0.state) })
+        XCTAssertEqual(states, ["aborted": .stopped, "leftover": .stopped, "running": .running])
+    }
+
+    /// 同目錄第二個 Codex 剛開、還沒寫出自己的對話時，候選只剩第一個的；兩個都不能對上。
+    func testSecondCodexInSameDirectoryMatchesNothing() async throws {
+        let rollout = try fixture.addThread(id: "th1", cwd: "/w", createdAt: start + 1, updatedAt: start + 2)
+        try fixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        let second = AgentProcess(pid: 4343, startedAt: start + 1, workingDirectory: "/w")
+        let activities = await reader().activities(for: [process, second])
+        XCTAssertTrue(activities.isEmpty, "分不出哪個程序是 th1 的，不猜")
     }
 
     func testNewestDatabaseAndBrokenSchema() async throws {

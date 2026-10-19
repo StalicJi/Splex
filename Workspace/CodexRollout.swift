@@ -3,11 +3,12 @@ import Foundation
 /// 一份 Codex 對話紀錄（rollout JSONL）累積下來的內容；每次 `readNewLines()` 只讀新增的行。
 ///
 /// 格式是 codex-cli 0.163.0 的內部格式，不是公開介面：每行有頂層 `timestamp`、`type`、`payload`。
-/// 一輪回答以 `event_msg` 的 `task_started` 開始、`task_complete` 結束（附 `last_agent_message`）；
+/// 一輪回答以 `event_msg` 的 `task_started` 開始、`task_complete` 結束（附 `last_agent_message`），
+/// 使用者中斷時結束在 `turn_aborted`；
 /// 工具呼叫是 `response_item` 的 `function_call`／`custom_tool_call`。紀錄裡沒有「等授權」事件。
 struct CodexRollout: Sendable {
     private var follower: TranscriptFollower
-    /// 最後一個 `task_started` 是 `.busy`、`task_complete` 是 `.idle`；都還沒有時為 nil。
+    /// 最後一個 `task_started` 是 `.busy`，`task_complete` 或 `turn_aborted` 是 `.idle`；都還沒有時為 nil。
     private(set) var status: AgentActivity.Status?
     private(set) var statusChangedAt: Date?
     private(set) var lastAnswer: String?
@@ -15,9 +16,11 @@ struct CodexRollout: Sendable {
     private(set) var activity: String?
     private(set) var startedAt: Date?
     private(set) var lastActivityAt: Date?
+    /// 最後一輪是被中斷的（`turn_aborted`）。
+    private(set) var wasAborted = false
 
-    /// 子代理用：做完一輪就算完成。
-    var isFinished: Bool { status == .idle }
+    /// 子代理用：好好做完一輪才算完成，被中斷的不算。
+    var isFinished: Bool { status == .idle && !wasAborted }
 
     init(url: URL) {
         follower = TranscriptFollower(url: url)
@@ -37,10 +40,18 @@ struct CodexRollout: Sendable {
             case ("event_msg", "task_started"):
                 status = .busy
                 statusChangedAt = time
+                wasAborted = false
             case ("event_msg", "task_complete"):
                 status = .idle
                 statusChangedAt = time
+                wasAborted = false
                 lastAnswer = (payload["last_agent_message"] as? String).flatMap(AgentActivity.preview)
+            case ("event_msg", "turn_aborted"):
+                // 被中斷的一輪沒有回答；清掉上一輪的，busy → idle 才不會拿舊回答發「回答完成」。
+                status = .idle
+                statusChangedAt = time
+                wasAborted = true
+                lastAnswer = nil
             case ("response_item", "function_call"), ("response_item", "custom_tool_call"):
                 activity = payload["name"] as? String ?? activity
             default:

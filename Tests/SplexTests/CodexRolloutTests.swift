@@ -44,6 +44,23 @@ final class CodexRolloutTests: XCTestCase {
         XCTAssertFalse(rollout.isFinished)
     }
 
+    /// 中斷的一輪結束在 turn_aborted：回到閒置，但沒有回答，不能沿用上一輪的回答。
+    func testAbortedTurnIsIdleWithoutAnswer() throws {
+        try fixture.appendRollout(url, [
+            CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z"),
+            CodexHomeFixture.taskComplete(at: "2026-10-20T10:00:05.000Z", lastMessage: "上一輪"),
+            CodexHomeFixture.taskStarted(at: "2026-10-20T10:01:00.000Z"),
+            CodexHomeFixture.turnAborted(at: "2026-10-20T10:01:03.000Z"),
+        ])
+        var rollout = CodexRollout(url: url)
+        rollout.readNewLines()
+        XCTAssertEqual(rollout.status, .idle)
+        XCTAssertEqual(rollout.statusChangedAt, date("2026-10-20T10:01:03.000Z"))
+        XCTAssertNil(rollout.lastAnswer)
+        XCTAssertTrue(rollout.wasAborted)
+        XCTAssertFalse(rollout.isFinished, "被中斷不算完成")
+    }
+
     func testActivityAndTimesFromToolCalls() throws {
         try fixture.appendRollout(url, [
             CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z"),

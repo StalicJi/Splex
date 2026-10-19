@@ -14,18 +14,20 @@ actor CodexActivityReader {
         database = CodexStateDatabase(home: home)
     }
 
-    /// 只回傳對得上唯一一段對話的程序。
+    /// 只回傳對得上唯一一段對話的程序。同一個目錄有好幾個 Codex 程序時全部不回傳：
+    /// 後開的那個還沒寫出自己的對話前，候選只剩先開的那個的，會顯示別人的狀態。
     func activities(for processes: [AgentProcess]) -> [Int32: AgentActivity] {
         var activities: [Int32: AgentActivity] = [:]
         var usedPaths: Set<String> = []
-        for process in processes {
+        let processesPerDirectory = Dictionary(grouping: processes, by: \.workingDirectory)
+        for process in processes where processesPerDirectory[process.workingDirectory]?.count == 1 {
             let candidates = database.candidateThreads(for: process)
             guard candidates.count == 1, let thread = candidates.first else { continue }
             let main = updatedRollout(at: thread.rolloutPath)
             usedPaths.insert(thread.rolloutPath)
             let subagents = database.childThreads(of: thread.id).map { child in
                 usedPaths.insert(child.rolloutPath)
-                return subagent(child, rollout: updatedRollout(at: child.rolloutPath))
+                return subagent(child, rollout: updatedRollout(at: child.rolloutPath), processStartedAt: process.startedAt)
             }
             activities[process.pid] = AgentActivity(
                 sessionId: thread.id, status: main.status, statusChangedAt: main.statusChangedAt,
@@ -44,11 +46,19 @@ actor CodexActivityReader {
         return rollout
     }
 
-    /// Codex 子代理關係表的 status 一律是 open，不可靠；完成與否看子代理自己的紀錄有沒有做完一輪。
-    /// 紀錄裡沒有失敗訊號，所以只有執行中與完成。
-    private func subagent(_ thread: CodexThread, rollout: CodexRollout) -> Subagent {
+    /// Codex 子代理關係表的 status 一律是 open，不可靠；狀態看子代理自己的紀錄。紀錄裡沒有失敗訊號。
+    private func subagent(_ thread: CodexThread, rollout: CodexRollout, processStartedAt: Date) -> Subagent {
         Subagent(
-            id: thread.id, name: thread.displayName, state: rollout.isFinished ? .completed : .running,
+            id: thread.id, name: thread.displayName, state: Self.state(of: rollout, processStartedAt: processStartedAt),
             activity: rollout.activity ?? "思考中", startedAt: rollout.startedAt, lastActivityAt: rollout.lastActivityAt)
+    }
+
+    /// 被中斷的算停止；做完一輪算完成；最後一筆紀錄早於這次程序啟動的，是 `codex resume` 前留下、沒做完的，
+    /// 不可能還在這個程序裡跑，也算停止；其餘在執行。
+    private static func state(of rollout: CodexRollout, processStartedAt: Date) -> Subagent.State {
+        if rollout.wasAborted { return .stopped }
+        if rollout.isFinished { return .completed }
+        if let last = rollout.lastActivityAt, last < processStartedAt { return .stopped }
+        return .running
     }
 }

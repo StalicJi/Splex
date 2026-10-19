@@ -70,6 +70,11 @@ struct CodexHomeFixture {
         return line(at: at, type: "event_msg", payload: payload)
     }
 
+    /// 使用者按 Esc 中斷一輪時，Codex 寫的是 turn_aborted，不是 task_complete。
+    static func turnAborted(at: String) -> String {
+        line(at: at, type: "event_msg", payload: ["type": "turn_aborted", "reason": "interrupted"])
+    }
+
     static func toolCall(_ name: String, at: String) -> String {
         line(at: at, type: "response_item", payload: ["type": "function_call", "name": name, "arguments": "{}", "call_id": "c"])
     }
