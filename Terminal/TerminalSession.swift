@@ -107,7 +107,7 @@ protocol TerminalSession: AnyObject {
     var codingAgent: CodingAgent? { get }
 
     /// PTY 前景行程群組的 leader（使用者在 Shell 裡執行的指令）；取不到時為 nil。
-    /// 用來比對外部工具記下的 pid，例如 Agent Supervisor 快照裡的 Claude Code。
+    /// 用來對應 AI CLI 自己用 pid 記下的狀態檔，例如 Claude Code 的 `~/.claude/sessions/<pid>.json`。
     var foregroundProcessID: Int32? { get }
 
     /// 結束 Shell 並釋放所有資源。可重複呼叫。

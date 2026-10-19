@@ -52,7 +52,7 @@ protocol SystemNotificationPosting: AnyObject {
     func removeAllDelivered()
 }
 
-/// App 不在前景時，把新的「需要注意」提示（Claude Code 等你回覆、響鈴、Supervisor 的 WAIT／FAIL）
+/// App 不在前景時，把新的「需要注意」提示（Claude Code 等你授權或回覆、回答完成、子代理失敗、響鈴）
 /// 送成 macOS 系統通知；點通知切到那個終端機。
 ///
 /// 在 Splex 裡時不送：Sidebar 與工具列的通知列表已經顯示同樣的內容。回到 App 時也清掉已送出的通知。
@@ -186,7 +186,7 @@ enum NotificationPermissionReminder {
     static func present(on window: NSWindow) {
         let alert = NSAlert()
         alert.messageText = "沒有開啟通知權限"
-        alert.informativeText = "Claude Code 等你回覆、終端機響鈴或 Supervisor 回報 WAIT／FAIL 時，"
+        alert.informativeText = "Claude Code 等你授權或回覆、回答完成、子代理失敗，或終端機響鈴時，"
             + "Splex 無法在你離開 App 或縮小視窗時通知你。之後也可以在 Splex › 設定… 打開。"
         alert.addButton(withTitle: openSettingsTitle)
         alert.addButton(withTitle: "稍後")

@@ -52,7 +52,7 @@ final class SettingsWindowController: NSWindowController {
         let notificationLabel = NSTextField(labelWithString: "系統通知：")
         notificationLabel.font = Typography.text
         let notificationNote = NSTextField(wrappingLabelWithString:
-            "終端機需要注意時（例如 Claude Code 等你回覆、響鈴、Supervisor 的 WAIT／FAIL）跳出 macOS 通知，點通知切到那個終端機。")
+            "終端機需要注意時（例如 Claude Code 等你授權或回覆、回答完成、子代理失敗、響鈴）跳出 macOS 通知，點通知切到那個終端機。")
         notificationNote.font = Typography.text
         notificationNote.textColor = .secondaryLabelColor
         notificationNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true

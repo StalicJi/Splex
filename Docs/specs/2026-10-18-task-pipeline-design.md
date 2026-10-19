@@ -7,7 +7,7 @@
 
 把「交給 AI agent 一件事」從開工到收尾做成 Splex 裡的一條流程：建任務 → 自動建 worktree 與 branch → 開 Workspace 跑 claude → 在 Splex 內審 diff → squash 合併或丟棄 → 清掉 worktree 與 branch。
 
-和其他終端機的差別在於整段串起來：Ghostty、iTerm2 只提供終端機；以 agent 為主的工具多半只做其中一段（平行開 worktree、或只做通知）。Splex 已經有 Workspace、「需要注意」提示、系統通知、Supervisor 與 Git diff 檢視器，這份設計把它們接成一條線。
+和其他終端機的差別在於整段串起來：Ghostty、iTerm2 只提供終端機；以 agent 為主的工具多半只做其中一段（平行開 worktree、或只做通知）。Splex 已經有 Workspace、「需要注意」提示、系統通知、Agent 狀態與 Git diff 檢視器，這份設計把它們接成一條線。
 
 對應 `WORKSPACE_ARCHITECTURE.md` 第 8 節預留的 Mission：任務是獨立模組，讀取 `WorkspaceManager` 的資料，`WorkspaceModel` 不依賴任務型別。
 
@@ -59,7 +59,7 @@ worktree 或任務 branch 不見 ──▶ 遺失（只能丟棄）
 
 「建立中」只存在於建立流程的執行期間，不寫入 `tasks.json`；建立失敗時不留下紀錄。
 
-claude 停下來等回覆時，沿用現有的「需要注意」提示、系統通知與 Supervisor，任務狀態不因此改變。
+claude 停下來等回覆時，沿用現有的「需要注意」提示、系統通知與 Agent 狀態，任務狀態不因此改變。
 
 ## 4. 介面與互動
 
