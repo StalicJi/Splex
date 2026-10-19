@@ -6,12 +6,15 @@ import Foundation
 /// - `~/.claude/sessions/<pid>.json`：sessionId、status（busy／idle／waiting）、waitingFor、statusUpdatedAt（毫秒）。
 ///   Claude Code 結束時會刪掉。
 /// - `~/.claude/projects/<資料夾>/<sessionId>.jsonl`：主對話紀錄，一行一筆 JSON，持續往後加。
+///   背景子代理結束時會有一行帶 `<task-notification>`（`<tool-use-id>`、`<status>`、`<summary>`）。
+/// - `~/.claude/projects/<資料夾>/<sessionId>/subagents/agent-<id>.meta.json`（description、toolUseId、finished）
+///   與 `agent-<id>.jsonl`（子代理自己的紀錄）。
 ///
 /// 對話紀錄可能有好幾 MB，用 `TranscriptFollower` 只讀新增的行，解析結果累積在快取裡。
 actor ClaudeActivityReader {
     private let home: URL
-    /// sessionId → 主對話紀錄累積下來的內容。這一輪沒問到的 session 會被移除。
-    private var transcripts: [String: MainTranscript] = [:]
+    /// sessionId → 這個 session 累積下來的內容。這一輪沒問到的 session 會被移除。
+    private var sessions: [String: SessionLog] = [:]
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.home = home
@@ -24,15 +27,15 @@ actor ClaudeActivityReader {
         for pid in pids {
             guard let registration = registration(pid: pid) else { continue }
             activeSessions.insert(registration.sessionId)
-            let transcript = updatedTranscript(sessionId: registration.sessionId)
+            let log = updatedLog(sessionId: registration.sessionId)
             activities[pid] = AgentActivity(
                 sessionId: registration.sessionId,
                 status: registration.activityStatus,
                 statusChangedAt: registration.statusUpdatedAt.map { Date(timeIntervalSince1970: $0 / 1000) },
-                lastAnswer: transcript.lastAnswer,
-                subagents: [])
+                lastAnswer: log.main.lastAnswer,
+                subagents: log.subagents)
         }
-        transcripts = transcripts.filter { activeSessions.contains($0.key) }
+        sessions = sessions.filter { activeSessions.contains($0.key) }
         return activities
     }
 
@@ -44,14 +47,19 @@ actor ClaudeActivityReader {
         return try? JSONDecoder().decode(Registration.self, from: data)
     }
 
-    private func updatedTranscript(sessionId: String) -> MainTranscript {
-        var transcript = transcripts[sessionId] ?? MainTranscript()
-        if transcript.follower == nil, let file = transcriptFile(sessionId: sessionId) {
-            transcript.follower = TranscriptFollower(url: file)
+    private func updatedLog(sessionId: String) -> SessionLog {
+        var log = sessions[sessionId] ?? SessionLog()
+        if log.main.follower == nil, let file = transcriptFile(sessionId: sessionId) {
+            log.main.follower = TranscriptFollower(url: file)
         }
-        transcript.readNewLines()
-        transcripts[sessionId] = transcript
-        return transcript
+        log.main.readNewLines()
+        if let transcript = log.main.follower?.url {
+            let folder = transcript.deletingLastPathComponent()
+                .appendingPathComponent(sessionId).appendingPathComponent("subagents")
+            log.readSubagents(in: folder)
+        }
+        sessions[sessionId] = log
+        return log
     }
 
     /// 主對話紀錄放在以工作目錄命名的資料夾裡；不推算資料夾名稱，直接找有這個檔案的資料夾。
@@ -82,27 +90,197 @@ private struct Registration: Decodable {
     }
 }
 
+/// 一個 session 累積下來的主對話與子代理紀錄。
+private struct SessionLog {
+    var main = MainTranscript()
+    /// 子代理 id → 它的紀錄。
+    private var subagentLogs: [String: SubagentLog] = [:]
+    private(set) var subagents: [Subagent] = []
+
+    mutating func readSubagents(in folder: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let ids = names.compactMap { name -> String? in
+            guard name.hasPrefix("agent-"), name.hasSuffix(".meta.json") else { return nil }
+            return String(name.dropFirst("agent-".count).dropLast(".meta.json".count))
+        }
+        subagents = ids.compactMap { id in
+            // meta 很小，每輪重讀，才看得到 finished 的變化。
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent("agent-\(id).meta.json")),
+                  let meta = try? JSONDecoder().decode(SubagentMeta.self, from: data) else { return nil }
+            var log = subagentLogs[id] ?? SubagentLog(follower: TranscriptFollower(url: folder.appendingPathComponent("agent-\(id).jsonl")))
+            log.readNewLines()
+            subagentLogs[id] = log
+            let name = meta.description.flatMap { $0.isEmpty ? nil : $0 } ?? "子代理"
+            return Subagent(
+                id: id, name: name, state: main.state(of: meta), activity: log.activity ?? "思考中",
+                startedAt: log.startedAt, lastActivityAt: log.lastActivityAt)
+        }.sorted { lhs, rhs in
+            switch (lhs.startedAt, rhs.startedAt) {
+            case let (left?, right?) where left != right: left < right
+            case (nil, _?): false
+            case (_?, nil): true
+            default: lhs.id < rhs.id
+            }
+        }
+    }
+}
+
+/// `agent-<id>.meta.json` 裡用得到的欄位。
+private struct SubagentMeta: Decodable {
+    let description: String?
+    let toolUseId: String?
+    let finished: Bool?
+}
+
 /// 主對話紀錄累積下來、Splex 用得到的部分。
 private struct MainTranscript {
     /// 還找不到對話紀錄時為 nil（Claude Code 剛啟動、還沒寫出第一筆）。
     var follower: TranscriptFollower?
     var lastAnswer: String?
+    /// 背景子代理結束的通知：toolUseId → （status、summary）。
+    private var notifications: [String: (status: String, summary: String?)] = [:]
+    /// 回報錯誤的工具結果：toolUseId → 錯誤文字。
+    private var errors: [String: String] = [:]
+
+    static let failureReasonLength = 120
 
     mutating func readNewLines() {
         guard var follower else { return }
         for line in follower.newLines() {
             // 壞掉的行（例如被截斷）直接略過，不影響其他行。
             guard let entry = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
-            if entry["type"] as? String == "assistant", let answer = AgentActivity.preview(Self.text(of: entry)) {
-                lastAnswer = answer
+            switch entry["type"] as? String {
+            case "assistant":
+                if let answer = AgentActivity.preview(TranscriptEntry.texts(in: entry).joined(separator: " ")) {
+                    lastAnswer = answer
+                }
+            case "user":
+                for block in TranscriptEntry.blocks(in: entry) where block["type"] as? String == "tool_result" {
+                    guard block["is_error"] as? Bool == true, let id = block["tool_use_id"] as? String else { continue }
+                    errors[id] = String(TranscriptEntry.resultText(of: block).prefix(Self.failureReasonLength))
+                }
+            default:
+                break
+            }
+            if line.range(of: Data("<task-notification>".utf8)) != nil {
+                for notification in TaskNotification.all(in: entry) {
+                    notifications[notification.toolUseId] = (notification.status, notification.summary)
+                }
             }
         }
         self.follower = follower
     }
 
-    /// assistant 訊息裡所有文字區塊接起來；只有工具呼叫時是空字串。
-    private static func text(of entry: [String: Any]) -> String {
-        let blocks = (entry["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
-        return blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined(separator: " ")
+    /// 背景通知優先，其次是回報錯誤的工具結果，再其次是 meta 的 finished。
+    func state(of meta: SubagentMeta) -> Subagent.State {
+        if let id = meta.toolUseId {
+            if let notification = notifications[id] {
+                switch notification.status {
+                case "failed": return .failed(notification.summary)
+                case "killed": return .stopped
+                case "completed": return .completed
+                default: break
+                }
+            }
+            if let error = errors[id] { return .failed(error.isEmpty ? nil : error) }
+        }
+        return meta.finished == true ? .completed : .running
+    }
+}
+
+/// 子代理紀錄累積下來的時間與最後一個工具呼叫。
+private struct SubagentLog {
+    var follower: TranscriptFollower
+    var startedAt: Date?
+    var lastActivityAt: Date?
+    var activity: String?
+
+    static let detailLength = 60
+
+    mutating func readNewLines() {
+        for line in follower.newLines() {
+            guard let entry = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            if let time = (entry["timestamp"] as? String).flatMap(TranscriptEntry.date(from:)) {
+                if startedAt == nil { startedAt = time }
+                lastActivityAt = time
+            }
+            if entry["type"] as? String == "assistant",
+               let toolUse = TranscriptEntry.blocks(in: entry).last(where: { $0["type"] as? String == "tool_use" }) {
+                activity = Self.summary(of: toolUse)
+            }
+        }
+    }
+
+    /// 例如 `Read App.swift`、`Bash 執行測試`：工具名稱加上最能說明在做什麼的一個參數。
+    private static func summary(of toolUse: [String: Any]) -> String {
+        let name = toolUse["name"] as? String ?? "工具"
+        let input = toolUse["input"] as? [String: Any] ?? [:]
+        let candidates: [String?] = [
+            input["description"] as? String,
+            (input["file_path"] as? String).map { ($0 as NSString).lastPathComponent },
+            input["pattern"] as? String,
+            input["command"] as? String,
+        ]
+        guard let detail = candidates.compactMap({ $0 }).first(where: { !$0.isEmpty }) else { return name }
+        let oneLine = detail.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        let short = oneLine.count <= detailLength ? oneLine : oneLine.prefix(detailLength) + "…"
+        return "\(name) \(short)"
+    }
+}
+
+/// 對話紀錄一行的共用解析。
+private enum TranscriptEntry {
+    static func blocks(in entry: [String: Any]) -> [[String: Any]] {
+        (entry["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+    }
+
+    static func texts(in entry: [String: Any]) -> [String] {
+        blocks(in: entry).filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }
+    }
+
+    /// tool_result 的 content 可能是字串，也可能是文字區塊陣列。
+    static func resultText(of block: [String: Any]) -> String {
+        if let text = block["content"] as? String { return text }
+        let parts = (block["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
+        return parts.joined(separator: " ")
+    }
+
+    /// Claude Code 寫的是帶毫秒的 ISO 8601；沒有小數秒的也接受。
+    static func date(from text: String) -> Date? {
+        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text))
+            ?? (try? Date.ISO8601FormatStyle().parse(text))
+    }
+}
+
+/// 背景工作結束時，Claude Code 放進主對話的 `<task-notification>`。
+private struct TaskNotification {
+    let toolUseId: String
+    let status: String
+    let summary: String?
+
+    /// 通知出現在哪個欄位不固定（例如 attachment 的 prompt），所以找遍這一行所有字串。
+    static func all(in entry: Any) -> [TaskNotification] {
+        strings(in: entry).filter { $0.contains("<task-notification>") }.compactMap(parse)
+    }
+
+    private static func parse(_ text: String) -> TaskNotification? {
+        guard let id = tag("tool-use-id", in: text), let status = tag("status", in: text) else { return nil }
+        return TaskNotification(toolUseId: id, status: status, summary: tag("summary", in: text))
+    }
+
+    private static func tag(_ name: String, in text: String) -> String? {
+        guard let open = text.range(of: "<\(name)>"),
+              let close = text.range(of: "</\(name)>", range: open.upperBound..<text.endIndex) else { return nil }
+        let value = text[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
+    private static func strings(in value: Any) -> [String] {
+        switch value {
+        case let text as String: [text]
+        case let array as [Any]: array.flatMap(strings)
+        case let dictionary as [String: Any]: dictionary.values.flatMap(strings)
+        default: []
+        }
     }
 }

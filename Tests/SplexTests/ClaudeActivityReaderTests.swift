@@ -61,4 +61,59 @@ final class ClaudeActivityReaderTests: XCTestCase {
         let activities = await reader.activities(forPids: [4242])
         XCTAssertEqual(activities[4242]?.lastAnswer, "好了")
     }
+
+    // MARK: - 子代理
+
+    func testSubagentStatesFromMetaAndMainTranscript() async throws {
+        try fixture.register(pid: 4242, sessionId: "s1", status: "busy")
+        try fixture.addSubagent(sessionId: "s1", id: "a1", description: "讀程式", toolUseId: "t1", finished: false,
+                                lines: [ClaudeHomeFixture.toolUse("Read", input: ["file_path": "/w/Sources/App.swift"],
+                                                                  at: "2026-10-19T10:00:01.000Z")])
+        try fixture.addSubagent(sessionId: "s1", id: "a2", description: "寫測試", toolUseId: "t2", finished: true,
+                                lines: [ClaudeHomeFixture.assistantText("完成", at: "2026-10-19T10:00:02.000Z")])
+        try fixture.addSubagent(sessionId: "s1", id: "a3", description: "建置", toolUseId: "t3", finished: false,
+                                lines: [ClaudeHomeFixture.assistantText("建置中", at: "2026-10-19T10:00:03.000Z")])
+        try fixture.addSubagent(sessionId: "s1", id: "a4", description: "部署", toolUseId: "t4", finished: true,
+                                lines: [ClaudeHomeFixture.assistantText("x", at: "2026-10-19T10:00:04.000Z")])
+        try fixture.addSubagent(sessionId: "s1", id: "a5", description: "掃描", toolUseId: "t5", finished: false,
+                                lines: [ClaudeHomeFixture.assistantText("x", at: "2026-10-19T10:00:05.000Z")])
+        try fixture.appendTranscript(sessionId: "s1", [
+            ClaudeHomeFixture.taskNotification(toolUseId: "t3", status: "failed", summary: "建置失敗"),
+            ClaudeHomeFixture.toolResult(for: "t4", isError: true, text: "工具連續失敗"),
+            ClaudeHomeFixture.taskNotification(toolUseId: "t5", status: "killed", summary: "已停止"),
+        ])
+        let activities = await reader.activities(forPids: [4242])
+        let subagents = try XCTUnwrap(activities[4242]).subagents
+        XCTAssertEqual(subagents.map(\.id), ["a1", "a2", "a3", "a4", "a5"])
+        XCTAssertEqual(subagents.map(\.state), [.running, .completed, .failed("建置失敗"), .failed("工具連續失敗"), .stopped])
+        XCTAssertEqual(subagents.first?.name, "讀程式")
+        XCTAssertEqual(subagents.first?.activity, "Read App.swift")
+        XCTAssertEqual(subagents.first?.startedAt,
+                       try Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse("2026-10-19T10:00:01.000Z"))
+    }
+
+    func testSubagentWithoutToolUseShowsThinking() async throws {
+        try fixture.register(pid: 4242, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        try fixture.addSubagent(sessionId: "s1", id: "a1", description: "讀程式", toolUseId: "t1", finished: false, lines: [])
+        let activities = await reader.activities(forPids: [4242])
+        let subagent = try XCTUnwrap(activities[4242]?.subagents.first)
+        XCTAssertEqual(subagent.state, .running)
+        XCTAssertEqual(subagent.activity, "思考中")
+    }
+
+    func testEventsListStartAndEndOfSubagents() async throws {
+        try fixture.register(pid: 4242, sessionId: "s1", status: "busy")
+        try fixture.addSubagent(sessionId: "s1", id: "a2", description: "寫測試", toolUseId: "t2", finished: true,
+                                lines: [ClaudeHomeFixture.assistantText("開始", at: "2026-10-19T10:00:02.000Z"),
+                                        ClaudeHomeFixture.assistantText("完成", at: "2026-10-19T10:00:06.000Z")])
+        try fixture.addSubagent(sessionId: "s1", id: "a3", description: "建置", toolUseId: "t3", finished: false,
+                                lines: [ClaudeHomeFixture.assistantText("建置中", at: "2026-10-19T10:00:03.000Z")])
+        try fixture.appendTranscript(sessionId: "s1", [
+            ClaudeHomeFixture.taskNotification(toolUseId: "t3", status: "failed", summary: "建置失敗")])
+        let activities = await reader.activities(forPids: [4242])
+        let activity = try XCTUnwrap(activities[4242])
+        XCTAssertEqual(activity.events.map(\.text), ["寫測試 開始", "建置 開始", "建置 失敗", "寫測試 完成"],
+                       "同一時間時「開始」排在結束前面")
+    }
 }
