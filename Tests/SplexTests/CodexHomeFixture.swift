@@ -1,0 +1,90 @@
+import Foundation
+
+/// 暫存的家目錄，照 codex-cli 0.163.0 的格式寫出 `~/.codex/state_N.sqlite` 與對話紀錄（rollout）。
+struct CodexHomeFixture {
+    let home: URL
+    let databaseVersion: Int
+
+    init(databaseVersion: Int = 5) throws {
+        home = FileManager.default.temporaryDirectory.appendingPathComponent("SplexCodexHome-\(UUID().uuidString)")
+        self.databaseVersion = databaseVersion
+        try FileManager.default.createDirectory(at: sessionsFolder, withIntermediateDirectories: true)
+        try sqlite("""
+            CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at_ms INTEGER,
+              updated_at INTEGER NOT NULL, updated_at_ms INTEGER, source TEXT NOT NULL, cwd TEXT NOT NULL,
+              archived INTEGER NOT NULL DEFAULT 0, thread_source TEXT, agent_nickname TEXT, agent_role TEXT);
+            CREATE TABLE thread_spawn_edges (parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL, status TEXT NOT NULL);
+            """)
+    }
+
+    /// 回傳這個 thread 的 rollout 路徑（已建立空檔）。
+    @discardableResult
+    func addThread(id: String, cwd: String, source: String = "cli", threadSource: String? = "user",
+                   createdAt: Date, updatedAt: Date, nickname: String? = nil, role: String? = nil) throws -> URL {
+        let rollout = sessionsFolder.appendingPathComponent("rollout-\(id).jsonl")
+        FileManager.default.createFile(atPath: rollout.path, contents: nil)
+        let created = Int64(createdAt.timeIntervalSince1970 * 1000)
+        let updated = Int64(updatedAt.timeIntervalSince1970 * 1000)
+        try sqlite("""
+            INSERT INTO threads VALUES ('\(id)', '\(rollout.path)', \(created), \(updated / 1000), \(updated), '\(source)',
+              '\(cwd)', 0, \(Self.literal(threadSource)), \(Self.literal(nickname)), \(Self.literal(role)));
+            """)
+        return rollout
+    }
+
+    func addSpawnEdge(parent: String, child: String) throws {
+        try sqlite("INSERT INTO thread_spawn_edges VALUES ('\(parent)', '\(child)', 'open');")
+    }
+
+    /// 執行任意 SQL（測試資料庫壞掉、升版等情境）。
+    func sqlite(_ sql: String, version: Int? = nil) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        process.arguments = [home.appendingPathComponent(".codex/state_\(version ?? databaseVersion).sqlite").path, sql]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    func appendRollout(_ url: URL, _ lines: [String]) throws {
+        guard !lines.isEmpty else { return }
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((lines.joined(separator: "\n") + "\n").utf8))
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: home)
+    }
+
+    // MARK: - rollout 的一行
+
+    static func taskStarted(at: String) -> String {
+        line(at: at, type: "event_msg", payload: ["type": "task_started", "turn_id": "t"])
+    }
+
+    static func taskComplete(at: String, lastMessage: String?) -> String {
+        var payload: [String: Any] = ["type": "task_complete", "turn_id": "t"]
+        payload["last_agent_message"] = lastMessage ?? NSNull()
+        return line(at: at, type: "event_msg", payload: payload)
+    }
+
+    static func toolCall(_ name: String, at: String) -> String {
+        line(at: at, type: "response_item", payload: ["type": "function_call", "name": name, "arguments": "{}", "call_id": "c"])
+    }
+
+    // MARK: - 私有輔助
+
+    private var sessionsFolder: URL { home.appendingPathComponent(".codex/sessions") }
+
+    private static func line(at: String, type: String, payload: [String: Any]) -> String {
+        // JSONSerialization 一定能處理這些字典；失敗表示測試本身寫錯。
+        let object: [String: Any] = ["timestamp": at, "type": type, "payload": payload]
+        return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+    }
+
+    private static func literal(_ value: String?) -> String {
+        value.map { "'\($0)'" } ?? "NULL"
+    }
+}

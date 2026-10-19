@@ -233,7 +233,7 @@ private struct SubagentLog {
     mutating func readNewLines() {
         for line in follower.newLines() {
             guard let entry = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
-            if let time = (entry["timestamp"] as? String).flatMap(TranscriptEntry.date(from:)) {
+            if let time = (entry["timestamp"] as? String).flatMap(Date.init(transcriptTimestamp:)) {
                 if startedAt == nil { startedAt = time }
                 lastActivityAt = time
             }
@@ -277,12 +277,6 @@ private enum TranscriptEntry {
         if let text = block["content"] as? String { return text }
         let parts = (block["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }
         return parts.joined(separator: " ")
-    }
-
-    /// Claude Code 寫的是帶毫秒的 ISO 8601；沒有小數秒的也接受。
-    static func date(from text: String) -> Date? {
-        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text))
-            ?? (try? Date.ISO8601FormatStyle().parse(text))
     }
 }
 

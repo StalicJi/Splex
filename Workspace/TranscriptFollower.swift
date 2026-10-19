@@ -37,3 +37,12 @@ struct TranscriptFollower: Sendable {
         return lines
     }
 }
+
+extension Date {
+    /// AI CLI 對話紀錄的時間：Claude Code 與 Codex 都寫帶毫秒的 ISO 8601；沒有小數秒的也接受。
+    init?(transcriptTimestamp text: String) {
+        guard let date = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(text))
+            ?? (try? Date.ISO8601FormatStyle().parse(text)) else { return nil }
+        self = date
+    }
+}
