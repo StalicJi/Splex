@@ -1,7 +1,8 @@
 import Foundation
 
-/// 定時讀取 Claude Code 自己寫的狀態與對話紀錄（`ClaudeActivityReader`），對應到所有正在跑 Claude Code 的終端機
-/// （不只畫面上的那個）。不需要 mod、hook 或改使用者的設定。
+/// 定時讀取 AI CLI 自己寫的狀態與對話紀錄，對應到所有正在跑 Claude Code 或 Codex 的終端機（不只畫面上的那個）：
+/// Claude Code 用 `ClaudeActivityReader`，Codex 用 `CodexActivityReader`。不需要 mod、hook 或改使用者的設定。
+/// Codex 的紀錄沒有「等授權」事件，所以 Codex 窗格沒有 WAIT，等授權時靠 Codex 自己送的終端機通知。
 ///
 /// - 窗格標題列用 `badge(for:)` 顯示執行中的子代理數與 WAIT；Inspector 用 `activity(for:)` 顯示細節。
 /// - 新出現的提示（主對話在等你、子代理失敗、回答完成）交給 `WorkspaceManager` 進「需要注意」；
@@ -18,6 +19,9 @@ final class AgentMonitor {
 
     private let manager: WorkspaceManager
     private let reader: ClaudeActivityReader
+    private let codexReader: CodexActivityReader
+    /// 用 pid 取程序的啟動時間與目錄（Codex 用來找對話）；測試時換成假的，因為假終端機的 pid 不是真的程序。
+    private let inspectProcess: (Int32) -> AgentProcess?
     private var timer: Timer?
     private var pendingRead: Task<Void, Never>?
     private var activities: [SessionID: AgentActivity] = [:]
@@ -25,9 +29,15 @@ final class AgentMonitor {
     /// 每個終端機上次讀到的提示，用來找出新出現的。
     private var knownAlerts: [SessionID: Set<AgentAlert>] = [:]
 
-    init(manager: WorkspaceManager, reader: ClaudeActivityReader = ClaudeActivityReader()) {
+    init(
+        manager: WorkspaceManager, reader: ClaudeActivityReader = ClaudeActivityReader(),
+        codexReader: CodexActivityReader = CodexActivityReader(),
+        inspectProcess: @escaping (Int32) -> AgentProcess? = { AgentProcess.inspect(pid: $0) }
+    ) {
         self.manager = manager
         self.reader = reader
+        self.codexReader = codexReader
+        self.inspectProcess = inspectProcess
     }
 
     func badge(for sessionID: SessionID) -> AgentBadge? {
@@ -57,16 +67,20 @@ final class AgentMonitor {
 
     /// 讀檔在 `ClaudeActivityReader`（actor）裡執行，不佔主執行緒；沒有 Claude Code 終端機時不讀檔。
     func refresh(completion: (() -> Void)? = nil) {
-        let targets = claudeSessions()
+        let targets = agentSessions()
         pendingRead?.cancel()
         guard !targets.isEmpty else {
             apply([:], targets: [])
             completion?()
             return
         }
-        let reader = reader
+        let (reader, codexReader) = (reader, codexReader)
+        let claudePids = targets.filter { $0.agent == .claude }.map(\.pid)
+        let codexProcesses = targets.filter { $0.agent == .codex }.compactMap { inspectProcess($0.pid) }
         pendingRead = Task { [weak self] in
-            let byPid = await reader.activities(forPids: targets.map(\.pid))
+            async let claude = reader.activities(forPids: claudePids)
+            async let codex = codexReader.activities(for: codexProcesses)
+            let byPid = await claude.merging(await codex) { first, _ in first }
             guard let self, !Task.isCancelled else { return }
             let matches = targets.reduce(into: [SessionID: AgentActivity]()) { matches, target in
                 matches[target.sessionID] = byPid[target.pid]
@@ -81,15 +95,18 @@ final class AgentMonitor {
     private struct Target {
         let sessionID: SessionID
         let pid: Int32
+        let agent: CodingAgent
     }
 
-    /// Claude Code 登記檔以 pid 命名，用窗格前景程序的 pid 直接對應，不需要比對目錄。
-    private func claudeSessions() -> [Target] {
+    /// 有狀態可讀的 AI CLI：Claude Code 讀 pid 命名的登記檔，Codex 用程序啟動時間與目錄找對話。
+    static let monitoredAgents: Set<CodingAgent> = [.claude, .codex]
+
+    private func agentSessions() -> [Target] {
         manager.workspaces.flatMap { workspace in
             workspace.tabs.flatMap(\.paneSessions.values).compactMap { sessionID -> Target? in
-                guard let session = manager.liveSession(sessionID), session.codingAgent == .claude,
-                      let pid = session.foregroundProcessID else { return nil }
-                return Target(sessionID: sessionID, pid: pid)
+                guard let session = manager.liveSession(sessionID), let agent = session.codingAgent,
+                      Self.monitoredAgents.contains(agent), let pid = session.foregroundProcessID else { return nil }
+                return Target(sessionID: sessionID, pid: pid, agent: agent)
             }
         }
     }

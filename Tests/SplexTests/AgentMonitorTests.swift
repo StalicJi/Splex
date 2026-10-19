@@ -7,16 +7,21 @@ import XCTest
 @MainActor
 final class AgentMonitorTests: XCTestCase {
     private var fixture: ClaudeHomeFixture!
+    private var codexFixture: CodexHomeFixture!
+    /// Codex 程序的啟動時間；假終端機的 pid 不是真的程序，用 `inspectProcess` 注入。
+    private let codexStart = Date(timeIntervalSince1970: 1_792_500_000)
     private var engine = FakeTerminalEngine()
     private static let pid: Int32 = 4242
 
     override func setUpWithError() throws {
         try super.setUpWithError()
         fixture = try ClaudeHomeFixture()
+        codexFixture = try CodexHomeFixture()
     }
 
     override func tearDown() {
         fixture.remove()
+        codexFixture.remove()
         super.tearDown()
     }
 
@@ -210,6 +215,82 @@ final class AgentMonitorTests: XCTestCase {
         try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_200_000)
         refresh(monitor)
         XCTAssertEqual(manager.attentionCount, 0)
+    }
+
+    // MARK: - Codex
+
+    func testCodexPaneShowsRunningSubagentsBadge() throws {
+        let manager = makeManager()
+        let (_, sessionID, monitor) = try makeBackgroundCodex(in: manager)
+        let main = try codexFixture.addThread(id: "th1", cwd: "/work/a", createdAt: codexStart + 1, updatedAt: codexStart + 2)
+        let child = try codexFixture.addThread(id: "c1", cwd: "/work/a", threadSource: "subagent",
+                                               createdAt: codexStart + 3, updatedAt: codexStart + 4, nickname: "Rawls")
+        try codexFixture.addSpawnEdge(parent: "th1", child: "c1")
+        try codexFixture.appendRollout(main, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        try codexFixture.appendRollout(child, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:01.000Z")])
+        refresh(monitor)
+        XCTAssertEqual(monitor.badge(for: sessionID), AgentBadge(running: 1, isWaitingForUser: false))
+        XCTAssertEqual(monitor.activity(for: sessionID)?.status, .busy)
+    }
+
+    func testCodexAnsweredRaisedWhenTurnCompletes() throws {
+        let manager = makeManager()
+        let (a, _, monitor) = try makeBackgroundCodex(in: manager)
+        let main = try codexFixture.addThread(id: "th1", cwd: "/work/a", createdAt: codexStart + 1, updatedAt: codexStart + 2)
+        try codexFixture.appendRollout(main, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        refresh(monitor)
+
+        try codexFixture.appendRollout(main, [CodexHomeFixture.taskComplete(at: "2026-10-20T10:00:05.000Z", lastMessage: "好了")])
+        refresh(monitor)
+        XCTAssertEqual(manager.latestAttention(in: a)?.reason.summary, "回答完成：好了")
+    }
+
+    /// Codex 自己送的通知（OSC 9）和 Splex 讀到的回答完成是同一件事，只跳一次系統通知。
+    func testCodexNotificationAndAnsweredMergeIntoOne() throws {
+        let manager = makeManager()
+        let (_, _, monitor) = try makeBackgroundCodex(in: manager)
+        var raised = 0
+        manager.onAttentionRaised = { _ in raised += 1 }
+        let main = try codexFixture.addThread(id: "th1", cwd: "/work/a", createdAt: codexStart + 1, updatedAt: codexStart + 2)
+        try codexFixture.appendRollout(main, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        refresh(monitor)
+
+        try XCTUnwrap(engine.createdSessions.first).simulateAttention(.notification(title: "Codex", body: "好了"))
+        XCTAssertEqual(raised, 1)
+        try codexFixture.appendRollout(main, [CodexHomeFixture.taskComplete(at: "2026-10-20T10:00:05.000Z", lastMessage: "好了")])
+        refresh(monitor)
+        XCTAssertEqual(raised, 1, "5 秒內的第二筆只更新內容")
+        XCTAssertEqual(manager.attentionCount, 1)
+    }
+
+    func testAmbiguousCodexPaneHasNoActivity() throws {
+        let manager = makeManager()
+        let (_, sessionID, monitor) = try makeBackgroundCodex(in: manager)
+        for id in ["th1", "th2"] {
+            let rollout = try codexFixture.addThread(id: id, cwd: "/work/a", createdAt: codexStart + 1, updatedAt: codexStart + 2)
+            try codexFixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        }
+        refresh(monitor)
+        XCTAssertNil(monitor.activity(for: sessionID), "同目錄兩個 Codex 對話時不猜")
+        XCTAssertNil(monitor.badge(for: sessionID))
+    }
+
+    /// A 的終端機跑著 Codex（pid 4343，在 /work/a 啟動），畫面停在 B，使用者沒在看 A。
+    private func makeBackgroundCodex(
+        in manager: WorkspaceManager
+    ) throws -> (workspace: WorkspaceID, sessionID: SessionID, monitor: AgentMonitor) {
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        session.codingAgent = .codex
+        session.foregroundProcessID = 4343
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        let start = codexStart
+        let monitor = AgentMonitor(
+            manager: manager, reader: ClaudeActivityReader(home: fixture.home),
+            codexReader: CodexActivityReader(home: codexFixture.home),
+            inspectProcess: { pid in AgentProcess(pid: pid, startedAt: start, workingDirectory: "/work/a") })
+        return (a, sessionID, monitor)
     }
 
     // MARK: - 標題列

@@ -499,7 +499,7 @@ final class WorkspaceContentViewController: NSViewController {
                 title: agents[pane]?.headerTitle(from: title) ?? title,
                 status: manager.status(of: sessionID, in: workspace.id),
                 codingAgent: agents[pane],
-                agentBadge: agents[pane] == .claude ? agentBadge(sessionID) : nil,
+                agentBadge: agents[pane].map(AgentMonitor.monitoredAgents.contains) == true ? agentBadge(sessionID) : nil,
                 directory: (directory(of: sessionID, in: workspace) as NSString).abbreviatingWithTildeInPath,
                 isZoomed: tab.zoomedPaneID == pane,
                 canZoom: canZoom)
