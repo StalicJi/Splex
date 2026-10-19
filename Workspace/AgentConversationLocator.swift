@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 
 /// 執行中的 AI CLI 程序，用來對應它目前的對話。
 struct AgentProcess: Equatable, Sendable {
@@ -25,9 +24,6 @@ struct AgentProcess: Equatable, Sendable {
 ///   程序啟動後有更新的對話。只有一段時接回；有好幾段分不出來時回傳不帶 id 的對話，接回時開 Codex 的選單。
 struct AgentConversationLocator: Sendable {
     var homeDirectory = FileManager.default.homeDirectoryForCurrentUser
-
-    /// Codex 的對話時間與程序啟動時間之間的誤差容許值。
-    static let codexClockTolerance: TimeInterval = 2
 
     func conversation(of agent: CodingAgent, in process: AgentProcess) -> AgentConversation? {
         let id: String?? = switch agent {
@@ -69,16 +65,7 @@ struct AgentConversationLocator: Sendable {
 
     /// nil：沒有可以接回的對話；.some(nil)：有好幾段分不出來。
     private func codexConversation(in process: AgentProcess) -> String?? {
-        guard let database = codexStateDatabase() else { return nil }
-        let since = Int64((process.startedAt.timeIntervalSince1970 - Self.codexClockTolerance) * 1000)
-        // exec 是非互動的 `codex exec`，subagent 是子代理；都不是使用者在終端機裡的對話。
-        let query = """
-            SELECT id, rollout_path FROM threads
-            WHERE cwd = ?1 AND archived = 0 AND COALESCE(updated_at_ms, updated_at * 1000) >= ?2
-              AND source <> 'exec' AND source NOT LIKE '{%' AND COALESCE(thread_source, '') <> 'subagent'
-            """
-        let rows = SQLiteReader.rows(in: database, query: query, text: process.workingDirectory, integer: since)
-        let candidates = rows.filter { FileManager.default.fileExists(atPath: $0.rolloutPath) }
+        let candidates = CodexStateDatabase(home: homeDirectory).candidateThreads(for: process)
         switch candidates.count {
         case 0: return nil
         case 1: return .some(candidates[0].id)
@@ -86,52 +73,8 @@ struct AgentConversationLocator: Sendable {
         }
     }
 
-    /// 資料庫檔名帶著結構版本（`state_5.sqlite`），Codex 升級後版本號會變，取最新的。
-    private func codexStateDatabase() -> URL? {
-        let folder = home(".codex")
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        let latest = names.compactMap { name -> (version: Int, name: String)? in
-            guard name.hasPrefix("state_"), name.hasSuffix(".sqlite"),
-                  let version = Int(name.dropFirst("state_".count).dropLast(".sqlite".count)) else { return nil }
-            return (version, name)
-        }.max { $0.version < $1.version }
-        return latest.map { folder.appendingPathComponent($0.name) }
-    }
-
     private func home(_ path: String) -> URL {
         homeDirectory.appendingPathComponent(path)
-    }
-}
-
-/// 以唯讀方式查詢 Codex 的狀態資料庫。
-private enum SQLiteReader {
-    struct Thread {
-        let id: String
-        let rolloutPath: String
-    }
-
-    /// 查詢失敗（檔案不存在、結構不同、被鎖住）時回傳空陣列。
-    static func rows(in database: URL, query: String, text: String, integer: Int64) -> [Thread] {
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
-            sqlite3_close(handle)
-            return []
-        }
-        defer { sqlite3_close(handle) }
-        sqlite3_busy_timeout(handle, 200)
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, query, -1, &statement, nil) == SQLITE_OK else { return [] }
-        defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(statement, 1, text, -1, transient)
-        sqlite3_bind_int64(statement, 2, integer)
-
-        var threads: [Thread] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let id = sqlite3_column_text(statement, 0), let path = sqlite3_column_text(statement, 1) else { continue }
-            threads.append(Thread(id: String(cString: id), rolloutPath: String(cString: path)))
-        }
-        return threads
     }
 }
 
