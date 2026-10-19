@@ -5,6 +5,9 @@ import AppKit
 /// 上半部是 Workspace 的位置資訊（名稱、目錄、branch、Project）；下半部是名冊：
 /// 每個窗格一列，與 Sidebar 用同一個狀態欄位，需要注意的窗格第二行是通知內容。點一列就切換到那個窗格。
 /// 最下面是作用中窗格的 Agent Supervisor（子代理、任務、阻塞與建議），Inspector 顯示時每 2 秒讀一次快照。
+///
+/// 名冊與 Supervisor 各自捲動：名冊最多占 Inspector 高度的 `rosterMaximumShare`，Supervisor 用掉其餘高度。
+/// 內容多寡不影響視窗高度，視窗不會被撐到超出螢幕。
 @MainActor
 final class InspectorViewController: NSViewController {
     private let manager: WorkspaceManager
@@ -22,6 +25,7 @@ final class InspectorViewController: NSViewController {
     private var supervisorTimer: Timer?
     private var supervisorRead: Task<Void, Never>?
     static let supervisorRefreshInterval: TimeInterval = 2
+    static let rosterMaximumShare: CGFloat = 1.0 / 3
 
     init(manager: WorkspaceManager, supervisorStore: SupervisorSnapshotStore = .standard) {
         self.manager = manager
@@ -60,13 +64,20 @@ final class InspectorViewController: NSViewController {
         roster.setAccessibilityRole(.list)
         roster.setAccessibilityLabel("終端機")
 
+        let rosterScroll = VerticalScrollView(content: roster)
+        rosterScroll.prefersContentHeight()
+        // 高度剩下的部分都給 Supervisor，它的內容超過時在區塊內捲動。
+        supervisorSection.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
+        supervisorSection.setContentCompressionResistancePriority(.defaultLow - 1, for: .vertical)
+
         let separator = NSBox()
         separator.boxType = .separator
         let supervisorSeparator = NSBox()
         supervisorSeparator.boxType = .separator
-        let stack = NSStackView(views: [workspaceSection, separator, rosterHeader, roster, supervisorSeparator, supervisorSection])
+        let stack = NSStackView(views: [workspaceSection, separator, rosterHeader, rosterScroll, supervisorSeparator, supervisorSection])
         stack.orientation = .vertical
         stack.alignment = .width
+        stack.distribution = .fill
         stack.spacing = Spacing.gutter
         stack.setCustomSpacing(Spacing.small, after: rosterHeader)
         stack.edgeInsets = NSEdgeInsets(
@@ -91,7 +102,9 @@ final class InspectorViewController: NSViewController {
             stack.topAnchor.constraint(equalTo: background.safeAreaLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: background.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: background.bottomAnchor),
+            stack.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+            rosterScroll.heightAnchor.constraint(
+                lessThanOrEqualTo: background.heightAnchor, multiplier: Self.rosterMaximumShare),
         ])
         view = background
         view.setAccessibilityLabel("Inspector")

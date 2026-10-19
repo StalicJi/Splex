@@ -116,6 +116,34 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0.contains("尚未支援") }, "不顯示開發中的佔位文字")
     }
 
+    /// 終端機很多時，Inspector 的名冊在區塊內捲動、最多占三分之一高度，不能把視窗撐高到超出螢幕。
+    func testInspectorRosterScrollsInsteadOfGrowingWindow() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        for _ in 1..<40 { manager.newTab(in: id) }
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1200, height: 600))
+        waitForLayout()
+        let heightBefore = try XCTUnwrap(window.contentView).frame.height
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+
+        XCTAssertEqual(try XCTUnwrap(window.contentView).frame.height, heightBefore, accuracy: 1, "名冊再長也不改變視窗高度")
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let inspector = try XCTUnwrap(split.splitViewItems.last).viewController.view
+        let roster = try XCTUnwrap(descendants(of: VerticalScrollView.self, in: inspector).first {
+            $0.documentView.map { descendants(of: NSView.self, in: $0).contains { $0.accessibilityRole() == .list } } ?? false
+        })
+        XCTAssertLessThanOrEqual(roster.frame.height, inspector.bounds.height * InspectorViewController.rosterMaximumShare + 1,
+                                 "名冊最多占三分之一高度")
+        XCTAssertGreaterThan(try XCTUnwrap(roster.documentView).frame.height, roster.frame.height, "放不下的列在區塊內捲動")
+        let supervisor = try XCTUnwrap(descendants(of: SupervisorSectionView.self, in: inspector).first)
+        let supervisorFrame = try XCTUnwrap(supervisor.superview).convert(supervisor.frame, to: inspector)
+        XCTAssertGreaterThan(supervisorFrame.height, 0, "Supervisor 用掉名冊以外的高度")
+        XCTAssertGreaterThanOrEqual(supervisorFrame.minY, -0.5, "Supervisor 不超出 Inspector 下緣")
+    }
+
     func testFocusModeHidesEverythingButTerminalAndRestoresPreviousState() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)

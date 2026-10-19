@@ -5,8 +5,10 @@ import AppKit
 /// 資料來自 Agent Supervisor mod 寫出的快照（`SupervisorSnapshot`）。狀態字跟 Splex 的狀態欄位同一套：
 /// 固定寬度的等寬字，RUN／FAIL／IDLE 的顏色取自終端機主題（`StatusColors`）；BLOCK 用橘色文字，
 /// 不用黃色塊（One Plate Rule：黃色塊只留給在等使用者的 WAIT）。
+///
+/// 標頭固定在上方，其餘內容放在捲動區：區塊高度由外部決定，內容超過時在區塊內捲動。
 @MainActor
-final class SupervisorSectionView: NSStackView {
+final class SupervisorSectionView: NSView {
     enum Content: Equatable {
         /// 作用中窗格沒有執行 Claude Code。
         case notClaude
@@ -20,12 +22,29 @@ final class SupervisorSectionView: NSStackView {
     private var lastShown: (content: Content, now: Date)?
     private static let tokenWidth: CGFloat = 60
     private static let rowIndent: CGFloat = tokenWidth + Spacing.tight
+    private let headerSlot = NSStackView()
+    private let body = NSStackView()
 
     init() {
         super.init(frame: .zero)
-        orientation = .vertical
-        alignment = .leading
-        spacing = Spacing.small
+        for stack in [headerSlot, body] {
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = Spacing.small
+        }
+        let scroll = VerticalScrollView(content: body)
+        headerSlot.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(headerSlot)
+        addSubview(scroll)
+        NSLayoutConstraint.activate([
+            headerSlot.topAnchor.constraint(equalTo: topAnchor),
+            headerSlot.leadingAnchor.constraint(equalTo: leadingAnchor),
+            headerSlot.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: headerSlot.bottomAnchor, constant: Spacing.small),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Supervisor")
@@ -39,17 +58,19 @@ final class SupervisorSectionView: NSStackView {
     /// 每次都重建：Inspector 每 2 秒更新一次「幾秒前更新」與經過時間，元件只有十幾個。
     func show(_ newContent: Content, now: Date) {
         lastShown = (newContent, now)
-        arrangedSubviews.forEach { $0.removeFromSuperview() }
         switch newContent {
         case .notClaude:
-            addRows([header(token: nil, trailing: nil), note("這個窗格沒有執行 Claude Code。")])
+            set(headerSlot, rows: [header(token: nil, trailing: nil)])
+            set(body, rows: [note("這個窗格沒有執行 Claude Code。")])
         case .noSnapshot:
-            addRows([
-                header(token: nil, trailing: nil), note("還沒有子代理或任務。"),
+            set(headerSlot, rows: [header(token: nil, trailing: nil)])
+            set(body, rows: [
+                note("還沒有子代理或任務。"),
                 dataNote("需要 agent-supervisor mod：claude plugin install agent-supervisor@my-mods"),
             ])
         case .snapshot(let snapshot):
-            addRows(rows(for: snapshot, now: now))
+            set(headerSlot, rows: [header(for: snapshot, now: now)])
+            set(body, rows: rows(for: snapshot, now: now))
         }
     }
 
@@ -60,12 +81,17 @@ final class SupervisorSectionView: NSStackView {
 
     // MARK: - 快照內容
 
-    private func rows(for snapshot: SupervisorSnapshot, now: Date) -> [NSView] {
+    private func header(for snapshot: SupervisorSnapshot, now: Date) -> NSView {
         let trailing = snapshot.ended
             ? "最後更新 \(DateFormatter.localizedString(from: snapshot.updatedDate, dateStyle: .none, timeStyle: .short))"
             : Self.idleText(since: snapshot.lastActionDate, now: now)
-        var rows: [NSView] = [header(token: sessionToken(snapshot), trailing: trailing)]
-        if snapshot.ended { return rows }
+        return header(token: sessionToken(snapshot), trailing: trailing)
+    }
+
+    /// 標頭以外的內容；session 已結束時只留標頭。
+    private func rows(for snapshot: SupervisorSnapshot, now: Date) -> [NSView] {
+        if snapshot.ended { return [] }
+        var rows: [NSView] = []
 
         if !snapshot.agents.isEmpty {
             rows.append(sectionTitle("AGENTS"))
@@ -156,10 +182,11 @@ final class SupervisorSectionView: NSStackView {
 
     // MARK: - 元件
 
-    private func addRows(_ rows: [NSView]) {
+    private func set(_ stack: NSStackView, rows: [NSView]) {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for row in rows {
-            addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
     }
 
