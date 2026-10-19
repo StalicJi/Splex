@@ -364,6 +364,39 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertTrue(TaskManager.launchCommand.contains(#"claude -- "$SPLEX_TASK_PROMPT""#), TaskManager.launchCommand)
     }
 
+    /// 照 Ghostty 在 macOS 的包法（`bash -c "exec -l <指令>"`）實際執行，開頭多寫 `exec` 會變成 exit 127。
+    func testLaunchCommandRunsInGhosttyShell() throws {
+        let bin = FileManager.default.temporaryDirectory.appendingPathComponent("TaskManagerTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: bin) }
+        let fakeClaude = bin.appendingPathComponent("claude")
+        try "#!/bin/sh\nprintf 'ARGS:%s|%s\\n' \"$1\" \"$2\"\nexit 0\n".write(to: fakeClaude, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeClaude.path)
+        // 最後的 exec 會開互動 Shell，測試裡把 Shell 換成只印出標記就結束的腳本。
+        let fakeShell = bin.appendingPathComponent("fakeshell")
+        try """
+            #!/bin/sh
+            if [ "$1" = "-lic" ]; then PATH="\(bin.path):$PATH"; export PATH; exec /bin/sh -c "$2"; fi
+            printf 'BACK_TO_SHELL\\n'
+            """.write(to: fakeShell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeShell.path)
+
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/bash")
+        shell.arguments = ["--noprofile", "--norc", "-c", "exec -l \(TaskManager.launchCommand)"]
+        shell.environment = [
+            "SHELL": fakeShell.path, "PATH": "/usr/bin:/bin", TaskManager.promptEnvironmentKey: "- 把登入修好",
+        ]
+        let output = Pipe()
+        shell.standardOutput = output
+        try shell.run()
+        shell.waitUntilExit()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertEqual(shell.terminationStatus, 0, text)
+        XCTAssertTrue(text.contains("ARGS:--|- 把登入修好"), text)
+        XCTAssertTrue(text.contains("BACK_TO_SHELL"), "claude 結束後要回到 Shell：\(text)")
+    }
+
     /// commit 失敗後還原也失敗：不能說「已還原」，要讓使用者知道主工作目錄還留著 squash 的內容。
     func testFinishMergeReportsWhenResetAlsoFails() async throws {
         let (manager, id) = try await makeReviewingTask()

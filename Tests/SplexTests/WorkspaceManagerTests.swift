@@ -321,7 +321,7 @@ final class WorkspaceManagerTests: XCTestCase {
 
     // MARK: - 第一個終端機的一次性啟動設定
 
-    private static let taskLaunchCommand = #"exec "${SHELL:-/bin/zsh}" -lic 'claude "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+    private static let taskLaunchCommand = #""${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
 
     /// 任務描述只經環境變數傳給終端機，指令本身不含描述，引號、`$`、反引號與換行都不必跳脫。
     func testFirstLaunchPassesPromptOnlyThroughEnvironment() throws {
