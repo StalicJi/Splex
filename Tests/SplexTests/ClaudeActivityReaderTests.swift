@@ -41,6 +41,19 @@ final class ClaudeActivityReaderTests: XCTestCase {
         XCTAssertNil(broken[3])
     }
 
+    /// 登記檔讀到寫一半的內容時沿用上一輪，WAIT 不會被撤掉又重新提示；檔案不在了（Claude 結束）才算沒有。
+    func testUnreadableRegistrationKeepsPreviousStatus() async throws {
+        try fixture.register(pid: 4242, sessionId: "s1", status: "waiting", waitingFor: "permission prompt")
+        _ = await reader.activities(forPids: [4242])
+        try "{\"sessionId\":\"s1\",\"sta".write(
+            to: fixture.home.appendingPathComponent(".claude/sessions/4242.json"), atomically: true, encoding: .utf8)
+        let halfWritten = await reader.activities(forPids: [4242])
+        XCTAssertEqual(halfWritten[4242]?.status, .waiting("permission prompt"))
+        try fixture.unregister(pid: 4242)
+        let exited = await reader.activities(forPids: [4242])
+        XCTAssertNil(exited[4242])
+    }
+
     func testLastAnswerIsLatestAssistantTextPreview() async throws {
         try fixture.register(pid: 4242, sessionId: "s1", status: "idle")
         try fixture.appendTranscript(sessionId: "s1", [
@@ -100,6 +113,32 @@ final class ClaudeActivityReaderTests: XCTestCase {
         let subagent = try XCTUnwrap(activities[4242]?.subagents.first)
         XCTAssertEqual(subagent.state, .running)
         XCTAssertEqual(subagent.activity, "思考中")
+    }
+
+    /// Claude Code 2.1.29x 的子代理結束時不一定寫 finished；最後交回報告（SubagentHandback）就是完成了。
+    func testSubagentEndingWithHandbackIsCompleted() async throws {
+        try fixture.register(pid: 4242, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        try fixture.addSubagent(sessionId: "s1", id: "a1", description: "審查", toolUseId: "t1", finished: false,
+                                lines: [ClaudeHomeFixture.toolUse("Read", input: ["file_path": "/w/a.swift"]),
+                                        ClaudeHomeFixture.toolUse("SubagentHandback", input: [:])])
+        let activities = await reader.activities(forPids: [4242])
+        XCTAssertEqual(activities[4242]?.subagents.first?.state, .completed)
+    }
+
+    /// 上一次執行（例如 `claude --resume` 前）沒跑完的子代理，不可能還在這個程序裡跑，算停止。
+    func testSubagentFromBeforeProcessStartIsStopped() async throws {
+        try fixture.register(pid: 4242, sessionId: "s1", status: "busy",
+                             startedAt: 1_792_000_000_000)  // 約 2026-10-16，介於兩個子代理的最後一行之間
+        try fixture.appendTranscript(sessionId: "s1", [])
+        try fixture.addSubagent(sessionId: "s1", id: "old", description: "上次的", toolUseId: "t1", finished: false,
+                                lines: [ClaudeHomeFixture.toolUse("Bash", input: ["command": "make"], at: "2026-10-01T10:00:00.000Z")])
+        try fixture.addSubagent(sessionId: "s1", id: "new", description: "這次的", toolUseId: "t2", finished: false,
+                                lines: [ClaudeHomeFixture.toolUse("Bash", input: ["command": "make"], at: "2026-10-31T10:00:00.000Z")])
+        let activities = await reader.activities(forPids: [4242])
+        let states = Dictionary(uniqueKeysWithValues: (activities[4242]?.subagents ?? []).map { ($0.id, $0.state) })
+        XCTAssertEqual(states["old"], .stopped)
+        XCTAssertEqual(states["new"], .running)
     }
 
     func testEventsListStartAndEndOfSubagents() async throws {

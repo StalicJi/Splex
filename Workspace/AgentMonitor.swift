@@ -95,12 +95,20 @@ final class AgentMonitor {
     }
 
     private func apply(_ matches: [SessionID: AgentActivity], targets: [SessionID]) {
+        let previous = activities
         activities = matches
         let newBadges = matches.compactMapValues(\.badge)
         // 不再是 Claude Code 的終端機：忘掉它的提示，下次對應到時重新記錄。
         knownAlerts = knownAlerts.filter { targets.contains($0.key) }
         for sessionID in targets {
-            let alerts = matches[sessionID]?.alerts ?? []
+            guard let activity = matches[sessionID] else {
+                // 讀不到登記檔：Claude Code 已結束，或剛啟動還沒寫出來。忘掉已知的提示，
+                // 下次讀到時當成第一次看到，舊的回答與失敗才不會被當成剛發生。
+                knownAlerts.removeValue(forKey: sessionID)
+                manager.withdrawAgentWaiting(for: sessionID)
+                continue
+            }
+            let alerts = activity.alerts(after: previous[sessionID])
             defer { knownAlerts[sessionID] = alerts }
             guard let known = knownAlerts[sessionID] else { continue }
             for alert in alerts.subtracting(known).sorted(by: { $0.summary < $1.summary }) {

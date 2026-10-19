@@ -12,9 +12,11 @@ struct ClaudeHomeFixture {
         try FileManager.default.createDirectory(at: projectFolder, withIntermediateDirectories: true)
     }
 
+    /// `startedAt`：Claude Code 程序啟動的時間（毫秒）；nil 時不寫這個欄位。
     func register(pid: Int32, sessionId: String, status: String?, waitingFor: String? = nil,
-                  statusUpdatedAt: Double = 1_792_000_000_000) throws {
+                  statusUpdatedAt: Double = 1_792_000_000_000, startedAt: Double? = nil) throws {
         var registration: [String: Any] = ["pid": pid, "sessionId": sessionId, "cwd": "/w", "updatedAt": statusUpdatedAt]
+        if let startedAt { registration["startedAt"] = startedAt }
         if let status {
             registration["status"] = status
             registration["statusUpdatedAt"] = statusUpdatedAt

@@ -23,17 +23,21 @@ final class AgentMonitorTests: XCTestCase {
     // MARK: - 計數與提示的規則
 
     func testBadgeAndAlertsFromActivity() {
+        let busy = activity(status: .busy)
         let waiting = activity(status: .waiting("permission prompt"), subagents: [running("a1")])
         XCTAssertEqual(waiting.badge, AgentBadge(running: 1, isWaitingForUser: true))
-        XCTAssertEqual(waiting.alerts, [.waiting("等你授權")])
-        XCTAssertEqual(activity(status: .waiting("input needed")).alerts, [.waiting("等你回覆")])
-        XCTAssertEqual(activity(status: .waiting("dialog open")).alerts, [.waiting("等你處理（dialog open）")])
+        XCTAssertEqual(waiting.alerts(after: busy), [.waiting("等你授權")])
+        XCTAssertEqual(activity(status: .waiting("input needed")).alerts(after: busy), [.waiting("等你回覆")])
+        XCTAssertEqual(activity(status: .waiting("dialog open")).alerts(after: busy), [.waiting("等你處理（dialog open）")])
         XCTAssertNil(activity(status: .idle).badge)
         let failed = activity(status: .busy, subagents: [failedAgent("a3", name: "建置", reason: "建置失敗")])
-        XCTAssertEqual(failed.alerts, [.failed(agentID: "a3", name: "建置", reason: "建置失敗")])
+        XCTAssertEqual(failed.alerts(after: busy), [.failed(agentID: "a3", name: "建置", reason: "建置失敗")])
         let answered = activity(status: .idle, changedAt: Date(timeIntervalSince1970: 100), lastAnswer: "好了")
-        XCTAssertEqual(answered.alerts, [.answered("好了", at: Date(timeIntervalSince1970: 100))])
-        XCTAssertEqual(activity(status: .busy, lastAnswer: "好了").alerts, [], "還在忙時不是回答完成")
+        XCTAssertEqual(answered.alerts(after: busy), [.answered("好了", at: Date(timeIntervalSince1970: 100))])
+        XCTAssertEqual(answered.alerts(after: waiting), [.answered("好了", at: Date(timeIntervalSince1970: 100))])
+        XCTAssertEqual(answered.alerts(after: activity(status: .idle)), [], "一直閒置不是剛回答完")
+        XCTAssertEqual(answered.alerts(after: nil), [], "沒看過上一輪時不知道是不是剛回答完")
+        XCTAssertEqual(activity(status: .busy, lastAnswer: "好了").alerts(after: busy), [], "還在忙時不是回答完成")
         XCTAssertEqual(AgentAlert.answered("好了", at: .distantPast).summary, "回答完成：好了")
         XCTAssertEqual(AgentAlert.waiting("等你授權").summary, "在等你：等你授權")
         XCTAssertEqual(AgentAlert.failed(agentID: "a", name: "建置", reason: "逾時").summary, "子代理失敗：建置（逾時）")
@@ -177,6 +181,35 @@ final class AgentMonitorTests: XCTestCase {
         refresh(monitor)
         XCTAssertNil(monitor.badge(for: sessionID), "Claude Code 結束後不顯示計數")
         XCTAssertEqual(manager.attentionCount, 0, "也撤掉在等你的提示")
+    }
+
+    /// 重開 App 接回對話時，claude 已在前景但還沒寫出登記檔；之後才讀到的舊回答與舊失敗不是剛發生的事。
+    func testRegistrationAppearingLaterDoesNotRaiseOldAlerts() throws {
+        let manager = makeManager()
+        let (_, _, monitor) = try makeBackgroundClaude(in: manager)
+        refresh(monitor)
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)
+        try fixture.appendTranscript(sessionId: "s1", [
+            ClaudeHomeFixture.assistantText("上次的回答"),
+            ClaudeHomeFixture.taskNotification(toolUseId: "t1", status: "failed", summary: "逾時"),
+        ])
+        try fixture.addSubagent(sessionId: "s1", id: "a1", description: "建置", toolUseId: "t1", finished: false, lines: [])
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 0)
+    }
+
+    /// 一直閒置時 status 時間變了也不是新的回答（例如 Claude Code 重寫登記檔）。
+    func testIdleToIdleDoesNotRaiseAnswered() throws {
+        let manager = makeManager()
+        let (_, _, monitor) = try makeBackgroundClaude(in: manager)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)
+        try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了")])
+        refresh(monitor)
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_200_000)
+        refresh(monitor)
+        XCTAssertEqual(manager.attentionCount, 0)
     }
 
     // MARK: - 標題列

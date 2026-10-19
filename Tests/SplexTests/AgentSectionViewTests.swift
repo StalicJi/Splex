@@ -46,6 +46,25 @@ final class AgentSectionViewTests: XCTestCase {
         XCTAssertTrue(texts(in: section).contains("IDLE"))
     }
 
+    /// 長時間的 session 會累積幾十個子代理：執行中的排最前面，已結束的由新到舊只列幾筆。
+    func testSubagentsShowRunningFirstAndLimitFinished() {
+        let finished = (0..<7).map { index in
+            Subagent(id: "d\(index)", name: "完成 \(index)", state: .completed, activity: "x",
+                     startedAt: Date(timeIntervalSince1970: 1_792_000_000 + Double(index)),
+                     lastActivityAt: Date(timeIntervalSince1970: 1_792_000_010 + Double(index)))
+        }
+        let runningAgent = Subagent(id: "r", name: "正在跑", state: .running, activity: "x",
+                                    startedAt: Date(timeIntervalSince1970: 1_791_000_000), lastActivityAt: now)
+        let activity = AgentActivity(sessionId: "s1", status: .busy, statusChangedAt: now, lastAnswer: nil,
+                                     subagents: [runningAgent] + finished)
+        let section = AgentSectionView()
+        section.show(.activity(activity), now: now)
+        let allNames = Set([runningAgent.name] + finished.map(\.name))
+        let names = texts(in: section).filter(allNames.contains)
+        XCTAssertEqual(names, ["正在跑", "完成 6", "完成 5", "完成 4", "完成 3", "完成 2"])
+        XCTAssertTrue(texts(in: section).contains("另有 2 個已結束"))
+    }
+
     /// 標頭顯示多久沒有動作；幾秒內才動過就寫「剛剛有動作」。
     func testIdleTextUsesLatestActivity() {
         let lastAction = Date(timeIntervalSince1970: 1_792_233_290)

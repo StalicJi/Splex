@@ -17,6 +17,7 @@ final class AgentSectionView: NSView {
     }
 
     static let maximumEvents = 3
+    static let maximumFinishedSubagents = 5
     /// 最後一次顯示的內容；外觀切換時用它重畫，狀態字顏色才會換成新外觀的。
     private var lastShown: (content: Content, now: Date)?
     private static let tokenWidth: CGFloat = 60
@@ -84,7 +85,13 @@ final class AgentSectionView: NSView {
             rows.append(note("沒有子代理。"))
         } else {
             rows.append(sectionTitle("SUBAGENTS"))
-            rows += activity.subagents.map { subagentRow($0, now: now) }
+            // 長時間的 session 會累積幾十個子代理：執行中的排最前面，已結束的由新到舊只列幾筆。
+            let running = activity.subagents.filter { $0.state == .running }
+            let finished = activity.subagents.filter { $0.state != .running }
+                .sorted { ($0.lastActivityAt ?? .distantPast) > ($1.lastActivityAt ?? .distantPast) }
+            rows += (running + finished.prefix(Self.maximumFinishedSubagents)).map { subagentRow($0, now: now) }
+            let hidden = finished.count - Self.maximumFinishedSubagents
+            if hidden > 0 { rows.append(note("另有 \(hidden) 個已結束")) }
         }
         let events = activity.events.suffix(Self.maximumEvents)
         if !events.isEmpty {

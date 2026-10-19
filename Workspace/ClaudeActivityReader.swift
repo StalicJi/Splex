@@ -15,6 +15,8 @@ actor ClaudeActivityReader {
     private let home: URL
     /// sessionId → 這個 session 累積下來的內容。這一輪沒問到的 session 會被移除。
     private var sessions: [String: SessionLog] = [:]
+    /// pid → 上一次讀成功的登記檔；讀到寫一半的內容時沿用。
+    private var registrations: [Int32: Registration] = [:]
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.home = home
@@ -27,7 +29,7 @@ actor ClaudeActivityReader {
         for pid in pids {
             guard let registration = registration(pid: pid) else { continue }
             activeSessions.insert(registration.sessionId)
-            let log = updatedLog(sessionId: registration.sessionId)
+            let log = updatedLog(sessionId: registration.sessionId, processStartedAt: registration.processStartedAt)
             activities[pid] = AgentActivity(
                 sessionId: registration.sessionId,
                 status: registration.activityStatus,
@@ -36,18 +38,28 @@ actor ClaudeActivityReader {
                 subagents: log.subagents)
         }
         sessions = sessions.filter { activeSessions.contains($0.key) }
+        registrations = registrations.filter { pids.contains($0.key) }
         return activities
     }
 
     // MARK: - 私有輔助
 
+    /// 檔案不在（Claude Code 已結束或還沒寫出）時回傳 nil；檔案在但解析失敗時沿用上一次讀成功的，
+    /// 避免讀到寫一半的內容時 WAIT 被撤掉、下一輪又重新提示。
     private func registration(pid: Int32) -> Registration? {
         let file = home.appendingPathComponent(".claude/sessions/\(pid).json")
-        guard let data = try? Data(contentsOf: file) else { return nil }
-        return try? JSONDecoder().decode(Registration.self, from: data)
+        guard let data = try? Data(contentsOf: file) else {
+            registrations.removeValue(forKey: pid)
+            return nil
+        }
+        guard let registration = try? JSONDecoder().decode(Registration.self, from: data) else {
+            return registrations[pid]
+        }
+        registrations[pid] = registration
+        return registration
     }
 
-    private func updatedLog(sessionId: String) -> SessionLog {
+    private func updatedLog(sessionId: String, processStartedAt: Date?) -> SessionLog {
         var log = sessions[sessionId] ?? SessionLog()
         if log.main.follower == nil, let file = transcriptFile(sessionId: sessionId) {
             log.main.follower = TranscriptFollower(url: file)
@@ -56,7 +68,7 @@ actor ClaudeActivityReader {
         if let transcript = log.main.follower?.url {
             let folder = transcript.deletingLastPathComponent()
                 .appendingPathComponent(sessionId).appendingPathComponent("subagents")
-            log.readSubagents(in: folder)
+            log.readSubagents(in: folder, processStartedAt: processStartedAt)
         }
         sessions[sessionId] = log
         return log
@@ -78,6 +90,10 @@ private struct Registration: Decodable {
     let status: String?
     let waitingFor: String?
     let statusUpdatedAt: Double?
+    /// Claude Code 程序啟動的時間（毫秒）。
+    let startedAt: Double?
+
+    var processStartedAt: Date? { startedAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
     /// 不認得的 status（Claude Code 之後新增的）當作沒有資訊。
     var activityStatus: AgentActivity.Status? {
@@ -97,7 +113,8 @@ private struct SessionLog {
     private var subagentLogs: [String: SubagentLog] = [:]
     private(set) var subagents: [Subagent] = []
 
-    mutating func readSubagents(in folder: URL) {
+    /// `processStartedAt`：這次 Claude Code 程序啟動的時間，用來認出上一次執行留下、沒跑完的子代理。
+    mutating func readSubagents(in folder: URL, processStartedAt: Date?) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         let ids = names.compactMap { name -> String? in
             guard name.hasPrefix("agent-"), name.hasSuffix(".meta.json") else { return nil }
@@ -112,7 +129,8 @@ private struct SessionLog {
             subagentLogs[id] = log
             let name = meta.description.flatMap { $0.isEmpty ? nil : $0 } ?? "子代理"
             return Subagent(
-                id: id, name: name, state: main.state(of: meta), activity: log.activity ?? "思考中",
+                id: id, name: name, state: state(of: meta, log: log, processStartedAt: processStartedAt),
+                activity: log.activity ?? "思考中",
                 startedAt: log.startedAt, lastActivityAt: log.lastActivityAt)
         }.sorted { lhs, rhs in
             switch (lhs.startedAt, rhs.startedAt) {
@@ -122,6 +140,18 @@ private struct SessionLog {
             default: lhs.id < rhs.id
             }
         }
+    }
+}
+
+extension SessionLog {
+    /// 判斷順序：主對話裡的結束通知或錯誤結果 → 最後交回報告（SubagentHandback）或 meta 的 finished 算完成 →
+    /// 最後一筆紀錄早於這次程序啟動，是上一次執行沒跑完的，算停止 → 其餘在執行。
+    /// Claude Code 2.1.29x 的子代理結束時不一定寫 finished，所以也看最後一個工具。
+    fileprivate func state(of meta: SubagentMeta, log: SubagentLog, processStartedAt: Date?) -> Subagent.State {
+        if let reported = main.reportedState(of: meta.toolUseId) { return reported }
+        if log.lastToolName == SubagentLog.handbackTool || meta.finished == true { return .completed }
+        if let start = processStartedAt, let last = log.lastActivityAt, last < start { return .stopped }
+        return .running
     }
 }
 
@@ -171,20 +201,19 @@ private struct MainTranscript {
         self.follower = follower
     }
 
-    /// 背景通知優先，其次是回報錯誤的工具結果，再其次是 meta 的 finished。
-    func state(of meta: SubagentMeta) -> Subagent.State {
-        if let id = meta.toolUseId {
-            if let notification = notifications[id] {
-                switch notification.status {
-                case "failed": return .failed(notification.summary)
-                case "killed": return .stopped
-                case "completed": return .completed
-                default: break
-                }
+    /// 主對話記下的結果：背景子代理的結束通知優先，其次是回報錯誤的工具結果；都沒有時回傳 nil。
+    func reportedState(of toolUseId: String?) -> Subagent.State? {
+        guard let toolUseId else { return nil }
+        if let notification = notifications[toolUseId] {
+            switch notification.status {
+            case "failed": return .failed(notification.summary)
+            case "killed": return .stopped
+            case "completed": return .completed
+            default: break
             }
-            if let error = errors[id] { return .failed(error.isEmpty ? nil : error) }
         }
-        return meta.finished == true ? .completed : .running
+        if let error = errors[toolUseId] { return .failed(error.isEmpty ? nil : error) }
+        return nil
     }
 }
 
@@ -194,8 +223,12 @@ private struct SubagentLog {
     var startedAt: Date?
     var lastActivityAt: Date?
     var activity: String?
+    /// 最後一個工具呼叫的名稱。
+    var lastToolName: String?
 
     static let detailLength = 60
+    /// 子代理把結果交回主對話的工具；最後一個工具是它，代表已經做完。
+    static let handbackTool = "SubagentHandback"
 
     mutating func readNewLines() {
         for line in follower.newLines() {
@@ -206,6 +239,7 @@ private struct SubagentLog {
             }
             if entry["type"] as? String == "assistant",
                let toolUse = TranscriptEntry.blocks(in: entry).last(where: { $0["type"] as? String == "tool_use" }) {
+                lastToolName = toolUse["name"] as? String
                 activity = Self.summary(of: toolUse)
             }
         }

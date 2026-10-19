@@ -8,6 +8,9 @@ struct AgentActivity: Equatable, Sendable {
         case idle
         /// 在等使用者；附上 Claude Code 寫的 waitingFor 原文（例如 `permission prompt`）。
         case waiting(String)
+
+        /// 這一輪還沒結束（在忙或在等你）；從這裡變成閒置就是一輪回答完成。
+        var isWorking: Bool { self != .idle }
     }
 
     static let answerPreviewLength = 200
@@ -123,7 +126,10 @@ extension AgentActivity {
     }
 
     /// 目前成立的提示。`AgentMonitor` 比對前後兩輪，只提示新出現的。
-    var alerts: Set<AgentAlert> {
+    ///
+    /// 回答完成要看到上一輪還在忙（或在等你）、這一輪變成閒置才算：只看「現在閒置」的話，
+    /// 重開 App 接回對話、或第一次讀到登記檔時，很久以前的回答也會被當成剛完成。
+    func alerts(after previous: AgentActivity?) -> Set<AgentAlert> {
         var alerts = Set(subagents.compactMap { subagent -> AgentAlert? in
             guard case .failed(let reason) = subagent.state else { return nil }
             return .failed(agentID: subagent.id, name: subagent.name, reason: reason)
@@ -132,7 +138,9 @@ extension AgentActivity {
         case .waiting(let waitingFor):
             alerts.insert(.waiting(Self.waitingText(waitingFor)))
         case .idle:
-            if let lastAnswer, let statusChangedAt { alerts.insert(.answered(lastAnswer, at: statusChangedAt)) }
+            if previous?.status?.isWorking == true, let lastAnswer, let statusChangedAt {
+                alerts.insert(.answered(lastAnswer, at: statusChangedAt))
+            }
         case .busy, nil:
             break
         }
