@@ -1,6 +1,6 @@
 import AppKit
 
-/// Inspector 裡的 AGENTS 區塊：作用中窗格那個 Claude Code 的主對話狀態、子代理與最近事件。
+/// Inspector 裡的 Claude Code 區塊：標頭是作用中窗格那個 Claude Code 的主對話狀態，下面是它派出的子代理與最近事件。
 ///
 /// 資料來自 Claude Code 自己寫的檔案（`AgentActivity`），不需要 mod。狀態字跟 Splex 的狀態欄位同一套：
 /// 固定寬度的等寬字，RUN／WAIT／FAIL／IDLE 的顏色取自終端機主題（`StatusColors`）。
@@ -55,7 +55,7 @@ final class AgentSectionView: NSView {
         fatalError("AgentSectionView 不支援從 Interface Builder 建立")
     }
 
-    /// 每次都重建：Inspector 每 2 秒更新一次閒置時間與經過時間，元件只有十幾個。
+    /// 每次都重建：Inspector 每 2 秒更新一次標頭時間與經過時間；子代理最多列出執行中的加上 `maximumFinishedSubagents` 筆。
     func show(_ newContent: Content, now: Date) {
         lastShown = (newContent, now)
         switch newContent {
@@ -66,7 +66,9 @@ final class AgentSectionView: NSView {
             set(headerSlot, rows: [header(token: nil, trailing: nil)])
             set(body, rows: [note("讀不到 Claude Code 的狀態。")])
         case .activity(let activity):
-            let trailing = Self.lastActionDate(of: activity).map { Self.idleText(since: $0, now: now) }
+            let trailing = Self.lastActionDate(of: activity).map {
+                Self.lastActionText(since: $0, now: now, isIdle: Self.isIdle(activity))
+            }
             set(headerSlot, rows: [header(token: mainToken(activity), trailing: trailing)])
             set(body, rows: rows(for: activity, now: now))
         }
@@ -84,7 +86,7 @@ final class AgentSectionView: NSView {
         if activity.subagents.isEmpty {
             rows.append(note("沒有子代理。"))
         } else {
-            rows.append(sectionTitle("SUBAGENTS"))
+            rows.append(sectionTitle("SUBAGENTS", count: activity.subagents.count))
             // 長時間的 session 會累積幾十個子代理：執行中的排最前面，已結束的由新到舊只列幾筆。
             let running = activity.subagents.filter { $0.state == .running }
             let finished = activity.subagents.filter { $0.state != .running }
@@ -146,6 +148,11 @@ final class AgentSectionView: NSView {
         }
     }
 
+    /// 跟標頭狀態字的 IDLE 同一個條件：主對話閒置，也沒有子代理在跑。
+    private static func isIdle(_ activity: AgentActivity) -> Bool {
+        activity.status == .idle && !activity.subagents.contains { $0.state == .running }
+    }
+
     /// 最後一次有動作的時間：主對話狀態改變與子代理的活動中最新的。
     private static func lastActionDate(of activity: AgentActivity) -> Date? {
         ([activity.statusChangedAt] + activity.subagents.map(\.lastActivityAt)).compactMap { $0 }.max()
@@ -162,15 +169,17 @@ final class AgentSectionView: NSView {
     }
 
     private func header(token: (String, NSColor)?, trailing: String?) -> NSView {
-        var views: [NSView] = [Typography.sectionHeader("AGENTS")]
+        var views: [NSView] = [Typography.sectionHeader("CLAUDE CODE")]
         if let token { views.append(tokenLabel(token.0, color: token.1, width: nil)) }
         views.append(NSView())
         if let trailing { views.append(Typography.dataLabel(trailing)) }
         return line(views)
     }
 
-    private func sectionTitle(_ title: String) -> NSView {
-        line([Typography.sectionHeader(title)])
+    private func sectionTitle(_ title: String, count: Int? = nil) -> NSView {
+        var views: [NSView] = [Typography.sectionHeader(title)]
+        if let count { views.append(Typography.dataLabel("\(count)")) }
+        return line(views)
     }
 
     /// 狀態字＋標題（＋右側時間），第二行是說明；第二行與標題對齊。
@@ -245,8 +254,11 @@ final class AgentSectionView: NSView {
     /// 標頭右側：多久沒有動作（主對話與子代理都算）。幾秒內才動過就寫「剛剛有動作」，不顯示跳動的 0～2 秒。
     static let recentActionInterval: TimeInterval = 3
 
-    static func idleText(since lastAction: Date, now: Date) -> String {
-        now.timeIntervalSince(lastAction) < recentActionInterval ? "剛剛有動作" : "閒置 \(elapsed(from: lastAction, to: now))"
+    /// 閒置時寫「閒置 N」；在忙或在等你時不算閒置，寫「N 前有動作」。
+    static func lastActionText(since lastAction: Date, now: Date, isIdle: Bool) -> String {
+        guard now.timeIntervalSince(lastAction) >= recentActionInterval else { return "剛剛有動作" }
+        let elapsed = elapsed(from: lastAction, to: now)
+        return isIdle ? "閒置 \(elapsed)" : "\(elapsed)前有動作"
     }
 
     static func elapsed(from start: Date, to end: Date) -> String {

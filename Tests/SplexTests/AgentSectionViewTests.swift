@@ -20,14 +20,17 @@ final class AgentSectionViewTests: XCTestCase {
             ])
     }
 
-    func testSectionShowsMainStatusSubagentsAndEvents() {
+    func testSectionShowsMainStatusSubagentsAndEvents() throws {
         let section = AgentSectionView()
         section.show(.activity(sample), now: now)
         let texts = texts(in: section)
-        for expected in ["AGENTS", "WAIT", "SUBAGENTS", "RUN", "FAIL", "Read App.swift", "建置失敗", "EVENTS", "建置 失敗"] {
+        for expected in ["CLAUDE CODE", "WAIT", "SUBAGENTS", "RUN", "FAIL", "Read App.swift", "建置失敗", "EVENTS", "建置 失敗"] {
             XCTAssertTrue(texts.contains(expected), "缺少「\(expected)」")
         }
-        for removed in ["TASKS", "ATTENTION", "SUGGESTED ACTION", "BLOCK"] {
+        let subagentsTitle = try XCTUnwrap(texts.firstIndex(of: "SUBAGENTS"))
+        XCTAssertEqual(texts[subagentsTitle + 1], "2", "小標題旁是子代理數量")
+        XCTAssertTrue(texts.contains("10 秒前有動作"), "在等你時不算閒置")
+        for removed in ["AGENTS", "TASKS", "ATTENTION", "SUGGESTED ACTION", "BLOCK"] {
             XCTAssertFalse(texts.contains(removed), "不該再有「\(removed)」")
         }
     }
@@ -44,10 +47,14 @@ final class AgentSectionViewTests: XCTestCase {
         section.show(.activity(idle), now: now)
         XCTAssertTrue(texts(in: section).contains("沒有子代理。"))
         XCTAssertTrue(texts(in: section).contains("IDLE"))
+        let idleLonger = AgentActivity(sessionId: "s1", status: .idle, statusChangedAt: now.addingTimeInterval(-30),
+                                       lastAnswer: "好了", subagents: [])
+        section.show(.activity(idleLonger), now: now)
+        XCTAssertTrue(texts(in: section).contains("閒置 30 秒"))
     }
 
     /// 長時間的 session 會累積幾十個子代理：執行中的排最前面，已結束的由新到舊只列幾筆。
-    func testSubagentsShowRunningFirstAndLimitFinished() {
+    func testSubagentsShowRunningFirstAndLimitFinished() throws {
         let finished = (0..<7).map { index in
             Subagent(id: "d\(index)", name: "完成 \(index)", state: .completed, activity: "x",
                      startedAt: Date(timeIntervalSince1970: 1_792_000_000 + Double(index)),
@@ -63,6 +70,9 @@ final class AgentSectionViewTests: XCTestCase {
         let names = texts(in: section).filter(allNames.contains)
         XCTAssertEqual(names, ["正在跑", "完成 6", "完成 5", "完成 4", "完成 3", "完成 2"])
         XCTAssertTrue(texts(in: section).contains("另有 2 個已結束"))
+        let texts = texts(in: section)
+        let subagentsTitle = try XCTUnwrap(texts.firstIndex(of: "SUBAGENTS"))
+        XCTAssertEqual(texts[subagentsTitle + 1], "8", "數量是整個 session 的子代理，包含收起來的")
     }
 
     /// 已結束的子代理第二行不顯示最後一個工具（常是 SubagentHandback 這種內部工具）；失敗的只顯示原因。
@@ -88,11 +98,15 @@ final class AgentSectionViewTests: XCTestCase {
         }
     }
 
-    /// 標頭顯示多久沒有動作；幾秒內才動過就寫「剛剛有動作」。
-    func testIdleTextUsesLatestActivity() {
+    /// 標頭右側：閒置時寫「閒置 N」，在忙或在等你時寫「N 前有動作」；幾秒內才動過就寫「剛剛有動作」。
+    func testLastActionText() {
         let lastAction = Date(timeIntervalSince1970: 1_792_233_290)
-        XCTAssertEqual(AgentSectionView.idleText(since: lastAction, now: Date(timeIntervalSince1970: 1_792_233_291)), "剛剛有動作")
-        XCTAssertEqual(AgentSectionView.idleText(since: lastAction, now: Date(timeIntervalSince1970: 1_792_233_320)), "閒置 30 秒")
+        let soon = Date(timeIntervalSince1970: 1_792_233_291)
+        let later = Date(timeIntervalSince1970: 1_792_233_320)
+        XCTAssertEqual(AgentSectionView.lastActionText(since: lastAction, now: soon, isIdle: true), "剛剛有動作")
+        XCTAssertEqual(AgentSectionView.lastActionText(since: lastAction, now: soon, isIdle: false), "剛剛有動作")
+        XCTAssertEqual(AgentSectionView.lastActionText(since: lastAction, now: later, isIdle: true), "閒置 30 秒")
+        XCTAssertEqual(AgentSectionView.lastActionText(since: lastAction, now: later, isIdle: false), "30 秒前有動作")
     }
 
     func testInspectorShowsActivePaneActivity() throws {
