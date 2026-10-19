@@ -57,34 +57,6 @@ struct Subagent: Equatable, Sendable {
     let lastActivityAt: Date?
 }
 
-extension AgentActivity {
-    struct Event: Equatable, Sendable {
-        let at: Date
-        let text: String
-    }
-
-    /// 依時間由舊到新：「<name> 開始」，結束的再加「<name> 完成／失敗／停止」（時間用 lastActivityAt）。
-    /// 時間相同時「開始」排在結束前面，其餘依 subagents 的順序。
-    var events: [Event] {
-        typealias Ordered = (event: Event, isEnd: Bool, index: Int)
-        let ordered = subagents.enumerated().flatMap { index, subagent -> [Ordered] in
-            var events: [Ordered] = []
-            if let start = subagent.startedAt {
-                events.append((Event(at: start, text: "\(subagent.name) 開始"), false, index))
-            }
-            if let end = subagent.lastActivityAt, let verb = subagent.state.endVerb {
-                events.append((Event(at: end, text: "\(subagent.name) \(verb)"), true, index))
-            }
-            return events
-        }
-        return ordered.sorted { lhs, rhs in
-            if lhs.event.at != rhs.event.at { return lhs.event.at < rhs.event.at }
-            if lhs.isEnd != rhs.isEnd { return !lhs.isEnd }
-            return lhs.index < rhs.index
-        }.map(\.event)
-    }
-}
-
 /// 窗格標題列 AI icon 旁的計數。
 struct AgentBadge: Equatable, Sendable {
     /// 執行中的子代理數。
@@ -154,18 +126,6 @@ extension AgentActivity {
         case "input needed": "等你回覆"
         case "": "等你處理"
         default: "等你處理（\(waitingFor)）"
-        }
-    }
-}
-
-private extension Subagent.State {
-    /// 結束事件的動詞；還在執行時為 nil。
-    var endVerb: String? {
-        switch self {
-        case .running: nil
-        case .completed: "完成"
-        case .failed: "失敗"
-        case .stopped: "停止"
         }
     }
 }

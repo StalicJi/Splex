@@ -29,11 +29,26 @@ enum Typography {
     /// 標題不是資料，所以用系統字而不是等寬字。
     static func sectionHeader(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
-        label.attributedStringValue = NSAttributedString(string: text, attributes: [
+        label.attributedStringValue = sectionHeaderText(text)
+        label.setAccessibilityRole(.staticText)
+        return label
+    }
+
+    /// 區段標題的文字樣式；標題會變的地方（例如「作用中窗格 · Tab N」）用它換字。
+    static func sectionHeaderText(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
             .font: textEmphasized,
             .foregroundColor: NSColor.secondaryLabelColor,
             .kern: 0.4,
         ])
+    }
+
+    /// 卡片內的小標（例如 Inspector 的「子代理」）：比區段標題低一階，所以用一般字重、不全大寫。
+    static func subsectionTitle(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = Typography.text
+        label.textColor = .secondaryLabelColor
+        label.lineBreakMode = .byTruncatingTail
         label.setAccessibilityRole(.staticText)
         return label
     }
@@ -51,6 +66,36 @@ enum Typography {
 enum PaneCard {
     static let gap: CGFloat = Spacing.small
     static let cornerRadius: CGFloat = 8
+}
+
+/// Inspector 的分組卡片（`InspectorGroupView`）：無彩淺底、圓角、無陰影，把同一件事的資訊收在一起。
+///
+/// 底色是無彩的灰，不是狀態色，所以不違反 One Plate Rule（WAIT 仍是唯一的有色色塊）。
+@MainActor
+enum InspectorGroup {
+    static let cornerRadius: CGFloat = 8
+    static let padding: CGFloat = Spacing.small
+    /// Inspector 很窄（`compactWidth` 以下）時的內距。
+    static let compactPadding: CGFloat = Spacing.tight
+    /// Inspector 窄於這個寬度時改用精簡版面：狀態欄位只有符號、經過時間移到 tooltip。
+    static let compactWidth: CGFloat = 260
+    /// 底色是 `quaternaryLabelColor`（Tab 滑過時的底）的一半濃度：深淺色都看得出範圍，又比滑過的 Tab 安靜。
+    static let fillStrength: CGFloat = 0.5
+    /// 「提高對比」開啟時的外框寬度。
+    static let increasedContrastBorderWidth: CGFloat = 1
+    /// 卡片內作用中的一列（例如名冊上的作用中窗格）：與選取中 Tab 相同的無彩灰底與圓角。
+    static let selectedRowBackground = NSColor.unemphasizedSelectedContentBackgroundColor
+    static let selectedRowCornerRadius: CGFloat = 6
+    /// 樹狀線（子代理從屬於主對話）占的寬度；線在這段寬度的中間偏左。
+    static let treeIndent: CGFloat = 14
+    static let compactTreeIndent: CGFloat = 8
+
+    /// 依目前的繪製外觀解析的底色，要在 `performAsCurrentDrawingAppearance` 裡取用。
+    /// `withAlphaComponent` 會直接取代透明度，所以先解析出系統色原本的透明度再減半。
+    static var fill: NSColor {
+        let base = NSColor.quaternaryLabelColor.usingColorSpace(.sRGB) ?? .quaternaryLabelColor
+        return base.withAlphaComponent(base.alphaComponent * fillStrength)
+    }
 }
 
 extension NSView {

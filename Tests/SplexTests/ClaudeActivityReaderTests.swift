@@ -140,19 +140,4 @@ final class ClaudeActivityReaderTests: XCTestCase {
         XCTAssertEqual(states["old"], .stopped)
         XCTAssertEqual(states["new"], .running)
     }
-
-    func testEventsListStartAndEndOfSubagents() async throws {
-        try fixture.register(pid: 4242, sessionId: "s1", status: "busy")
-        try fixture.addSubagent(sessionId: "s1", id: "a2", description: "寫測試", toolUseId: "t2", finished: true,
-                                lines: [ClaudeHomeFixture.assistantText("開始", at: "2026-10-19T10:00:02.000Z"),
-                                        ClaudeHomeFixture.assistantText("完成", at: "2026-10-19T10:00:06.000Z")])
-        try fixture.addSubagent(sessionId: "s1", id: "a3", description: "建置", toolUseId: "t3", finished: false,
-                                lines: [ClaudeHomeFixture.assistantText("建置中", at: "2026-10-19T10:00:03.000Z")])
-        try fixture.appendTranscript(sessionId: "s1", [
-            ClaudeHomeFixture.taskNotification(toolUseId: "t3", status: "failed", summary: "建置失敗")])
-        let activities = await reader.activities(forPids: [4242])
-        let activity = try XCTUnwrap(activities[4242])
-        XCTAssertEqual(activity.events.map(\.text), ["寫測試 開始", "建置 開始", "建置 失敗", "寫測試 完成"],
-                       "同一時間時「開始」排在結束前面")
-    }
 }

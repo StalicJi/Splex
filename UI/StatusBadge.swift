@@ -2,6 +2,7 @@ import AppKit
 import QuartzCore
 
 /// 狀態欄位：Sidebar、Tab 列、狀態列與 Inspector 共用的同一個元件，狀態在全 App 長得一樣。
+/// 除了終端機狀態（`status`），也顯示 Inspector 的主對話與子代理狀態（`indicator`，例如 IDLE、DONE、STOP）。
 ///
 /// 像終端機狀態列：固定寬度的等寬狀態字，前面是符號，不只靠顏色辨識。
 /// 顏色取自終端機主題的 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝EXIT）。
@@ -12,7 +13,7 @@ final class StatusBadge: NSView {
     enum Style {
         /// 符號＋狀態字，固定寬度，同一欄的狀態上下對齊。
         case full
-        /// 只有符號（Tab 列這種空間有限的地方）。
+        /// 只有符號（Tab 列、很窄的 Inspector 這種空間有限的地方）；WAIT 也不畫色塊。
         case glyph
     }
 
@@ -29,18 +30,37 @@ final class StatusBadge: NSView {
     private static let height: CGFloat = 16
     private static let flashDuration: CFTimeInterval = 0.12
 
-    private let style: Style
+    /// 可以在執行中切換（Inspector 變窄時改成只有符號）。
+    var style: Style {
+        didSet {
+            guard style != oldValue else { return }
+            applyStyle()
+        }
+    }
+
+    /// 顯示的狀態；nil 表示沒有對象：保留寬度但不顯示，同一欄的名稱仍然對齊。
+    var indicator: StatusIndicator? {
+        didSet {
+            guard indicator != oldValue else { return }
+            applyStatus()
+        }
+    }
+
+    /// 只有 WAIT 在完整樣式下是色塊（One Plate Rule）。
+    var isShowingPlate: Bool { style == .full && indicator?.tone == .waiting }
+
     private let glyphView = NSImageView()
     private let tokenLabel = NSTextField(labelWithString: "")
     private let plate = CALayer()
     private let contentStack = NSStackView()
 
-    /// nil 表示沒有終端機：保留寬度但不顯示，同一欄的名稱仍然對齊。直接設定不播放進場效果。
+    private var widthConstraint: NSLayoutConstraint?
+
+    /// 終端機狀態；nil 表示沒有終端機。直接設定不播放進場效果。
+    /// 顯示的是子代理或主對話這類非終端機狀態時讀回 nil。
     var status: SessionStatus? {
-        didSet {
-            guard status != oldValue else { return }
-            applyStatus()
-        }
+        get { indicator.flatMap { $0.tone.indicator == $0 ? $0.tone : nil } }
+        set { indicator = newValue?.indicator }
     }
 
     /// `animated` 只在同一個對象的狀態真的變成 WAIT 時傳 true；
@@ -72,7 +92,6 @@ final class StatusBadge: NSView {
         glyphView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
         tokenLabel.font = Typography.token
         let stack = contentStack
-        stack.setViews(style == .full ? [glyphView, tokenLabel] : [glyphView], in: .leading)
         stack.spacing = 3
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.tight, bottom: 0, right: Spacing.tight)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -81,10 +100,10 @@ final class StatusBadge: NSView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             heightAnchor.constraint(equalToConstant: Self.height),
-            widthAnchor.constraint(equalToConstant: style == .full ? Self.fullWidth : Self.height),
         ])
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+        applyStyle()
         applyStatus()
         NotificationCenter.default.addObserver(
             self, selector: #selector(paletteDidChange), name: Self.paletteDidChange, object: nil)
@@ -110,21 +129,29 @@ final class StatusBadge: NSView {
         applyColors()
     }
 
+    private func applyStyle() {
+        contentStack.setViews(style == .full ? [glyphView, tokenLabel] : [glyphView], in: .leading)
+        widthConstraint?.isActive = false
+        widthConstraint = widthAnchor.constraint(equalToConstant: style == .full ? Self.fullWidth : Self.height)
+        widthConstraint?.isActive = true
+        applyColors()
+    }
+
     private func applyStatus() {
         isHidden = false
-        alphaValue = status == nil ? 0 : 1
-        guard let status else { return }
-        glyphView.image = NSImage(systemSymbolName: status.symbolName, accessibilityDescription: nil)
-        tokenLabel.stringValue = status.token
-        toolTip = status.spokenName
+        alphaValue = indicator == nil ? 0 : 1
+        guard let indicator else { return }
+        glyphView.image = NSImage(systemSymbolName: indicator.symbolName, accessibilityDescription: nil)
+        tokenLabel.stringValue = indicator.token
+        toolTip = indicator.spokenName
         applyColors()
     }
 
     private func applyColors() {
-        guard let status else { return }
+        guard let indicator else { return }
         let colors = StatusColors.resolve(
-            status, palette: Self.palette, appearance: effectiveAppearance,
-            foregroundOverride: foregroundOverride, isPlate: style == .full && status == .waiting)
+            indicator.tone, palette: Self.palette, appearance: effectiveAppearance,
+            foregroundOverride: foregroundOverride, isPlate: isShowingPlate)
         glyphView.contentTintColor = colors.foreground
         tokenLabel.textColor = colors.foreground
         // 「提高對比」開啟時，色塊加上前景色描邊。
@@ -147,6 +174,38 @@ final class StatusBadge: NSView {
         animation.duration = Self.flashDuration
         animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
         plate.add(animation, forKey: "flash")
+    }
+}
+
+/// 狀態欄位顯示的內容：狀態字、符號與語音名稱，顏色跟著 `tone` 這個終端機狀態走（色盤規則只有一套）。
+struct StatusIndicator: Equatable {
+    let token: String
+    let symbolName: String
+    let spokenName: String
+    /// 取色用的終端機狀態；`.waiting` 在完整樣式下是色塊。
+    let tone: SessionStatus
+}
+
+extension SessionStatus {
+    var indicator: StatusIndicator {
+        StatusIndicator(token: token, symbolName: symbolName, spokenName: spokenName, tone: self)
+    }
+}
+
+extension StatusIndicator {
+    /// Claude Code 主對話閒置：空心圓（還沒結束、只是沒在動），顏色同 EXIT。
+    static let idle = StatusIndicator(token: "IDLE", symbolName: "circle", spokenName: "閒置", tone: .exited)
+}
+
+extension Subagent.State {
+    /// 執行中與失敗沿用終端機的 RUN／FAIL；完成用勾、停止用方塊，兩者都是已結束的灰。
+    var indicator: StatusIndicator {
+        switch self {
+        case .running: SessionStatus.running.indicator
+        case .completed: StatusIndicator(token: "DONE", symbolName: "checkmark.circle", spokenName: "完成", tone: .exited)
+        case .failed: SessionStatus.failed.indicator
+        case .stopped: StatusIndicator(token: "STOP", symbolName: "stop.circle", spokenName: "停止", tone: .exited)
+        }
     }
 }
 

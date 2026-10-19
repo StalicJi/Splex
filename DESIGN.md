@@ -26,6 +26,10 @@ typography:
     fontSize: "12px"
     fontWeight: 600
     letterSpacing: "0.4px"
+  subsection-title:
+    fontFamily: "SF Pro Text, -apple-system, system-ui, sans-serif"
+    fontSize: "12px"
+    fontWeight: 400
   data:
     fontFamily: "SF Mono, ui-monospace, Menlo, monospace"
     fontSize: "11px"
@@ -38,6 +42,7 @@ rounded:
   plate: "3px"
   tab: "6px"
   pane-card: "8px"
+  inspector-group: "8px"
 spacing:
   hairline: "2px"
   tight: "4px"
@@ -90,6 +95,15 @@ components:
     height: "24px"
   pane-card:
     rounded: "{rounded.pane-card}"
+  inspector-group:
+    backgroundColor: "quaternaryLabelColor × 0.5 alpha"
+    rounded: "{rounded.inspector-group}"
+    padding: "8px"
+  inspector-group-compact:
+    padding: "4px"
+  subsection-title:
+    textColor: "{colors.secondary-label}"
+    typography: "{typography.subsection-title}"
   terminal-area:
     padding: "8px"
 ---
@@ -151,7 +165,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Hierarchy
 - **Text**（400，12pt）：Workspace／Tab／終端機名稱、Inspector 的鍵名、狀態列標題、WAIT 通知摘要。
 - **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab、作用中終端機）、Inspector 的 Workspace 名稱（即該欄標題）。
-- **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES、QUICK ACCESS、TERMINALS。用 SF Pro 而不是等寬字，因為標題不是資料。
+- **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES、QUICK ACCESS、TERMINALS，以及 Inspector 分組卡片外的標題（「作用中窗格 · Tab N」這種中文標題不必大寫）。用 SF Pro 而不是等寬字，因為標題不是資料。
+- **Subsection Title**（400，12pt，`secondaryLabelColor`，不全大寫，`Typography.subsectionTitle`）：卡片內的 L2 小標（Inspector 的「子代理」）。比 Section Header 低一階，靠字重與大小寫區分，不換字級；右側可放數量。
 - **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號。
 - **Token**（SF Mono 600，11pt）：狀態字 WAIT／RUN／EXIT／FAIL。
 
@@ -171,7 +186,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
 - **終端機區域：** 每個窗格是一張卡片：上方 24pt 窗格標題列＋下方終端機。卡片之間、卡片與終端機區域四邊都留 `PaneCard.gap` 8pt 間隙，間隙就是可拖曳的分隔，拖曳範圍再往兩側各多 3pt。Focus Mode 沒有標題列，不畫卡片：終端機滿版貼齊邊緣，窗格之間只留 1pt `separatorColor` 分隔線。
 - **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜目錄｜動作，區段之間以 12pt 高的細分隔線隔開。
-- **Inspector：** 四周 12pt 內距，區塊間 12pt；終端機名冊每列上下各 4pt。
+- **Inspector：** 四周 12pt 內距，分組卡片之間 12pt；卡片內距 8pt（精簡版面 4pt）；終端機名冊每列上下各 4pt。寬度窄於 260pt 時改用精簡版面（見 Inspector 分組卡片）。
 
 **The Fixed Column Rule.** 狀態欄位固定寬 52pt（只有符號時 16pt）；沒有終端機時保留寬度但隱藏，同一欄的名稱永遠上下對齊。
 
@@ -187,7 +202,12 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 近乎直角的小圓角，只出現在有底色的元素上：WAIT 色塊 3pt，Tab 6pt（選取與滑過時才看得到）。其餘文字列無外框、無圓角容器；選取列使用系統 Sidebar 選取樣式。Increase Contrast 開啟時 WAIT 色塊加 1pt `labelColor` 描邊。
 
-終端機窗格卡片是唯一的圓角容器：8pt 圓角（`PaneCard.cornerRadius`），標題列負責上方兩角、終端機負責下方兩角，非作用中窗格的變暗覆蓋層也跟著圓角。Focus Mode 不做圓角。
+圓角容器只有兩種：
+
+- **終端機窗格卡片：** 8pt 圓角（`PaneCard.cornerRadius`），標題列負責上方兩角、終端機負責下方兩角，非作用中窗格的變暗覆蓋層也跟著圓角。Focus Mode 不做圓角。
+- **Inspector 分組卡片：** 8pt 圓角（`InspectorGroup.cornerRadius`），無彩淺灰底、無陰影；提高對比時加 1pt `separatorColor` 外框。卡片內作用中的一列用選取中 Tab 的無彩灰底與 6pt 圓角。
+
+**The Neutral Container Rule.** Inspector 的分組卡片底色是 `quaternaryLabelColor` 的一半濃度，屬於無彩的灰，跟選取中的 Tab、Sidebar 選取列同一類；它表示「這些資訊是一組」，不表示狀態，所以不違反 One Plate Rule。卡片不得改用有色底、不得加陰影；Sidebar 與內容區仍然不用圓角容器。
 
 ## Components
 
@@ -195,6 +215,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 終端機狀態列式的狀態欄位，Sidebar、Tab 列、狀態列、Inspector 共用同一個元件，狀態在全 App 長得一樣。
 - **結構：** SF Symbol（9pt semibold）＋3pt 間距＋Token 狀態字；高 16pt，左右內距 4pt。
 - **符號：** WAIT `circle.fill`、RUN `circle.lefthalf.filled`、EXIT `circle.slash`、FAIL `xmark.circle.fill`。狀態永遠由符號＋文字表達，不只靠顏色。
+- **Agent 狀態**（Inspector，`StatusIndicator`）：主對話閒置 IDLE `circle`；子代理 RUN／FAIL 沿用上面的符號，完成 DONE `checkmark.circle`、停止 STOP `stop.circle`。IDLE、DONE、STOP 用 EXIT 的灰，顏色規則與終端機狀態相同。
+- **樣式：** 完整版（符號＋狀態字，52pt）與只有符號版（16pt，WAIT 不畫色塊）；同一個元件可在執行中切換（Inspector 變窄時）。
 - **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。
 - **RUN／EXIT／FAIL：** 彩色文字，依 Legible Text Rule 調整到 4.5:1。
 - **放在有色底上**（選取中 Tab、強調選取列）：非色塊狀態改用 `foregroundOverride`；WAIT 色塊不受影響。
@@ -223,14 +245,22 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Status Bar（分段狀態列）
 左：狀態欄位＋終端機標題（Text）＋縮放提示；右：branch 群組（符號＋Data）｜路徑（Data，中段截斷，tooltip 完整路徑）｜文字動作（`controlAccentColor`）。區段以 `Rule.vertical` 分隔。
 
+### Inspector 分組卡片（`InspectorGroupView`）
+- **結構：** 卡片外的 L1 標題（Section Header，可省略）與右側附件（例如數量），下面是圓角卡片；標題與卡片內文字從同一條線開始。accessibility 是 group，名稱等於標題。
+- **高度：** 卡片跟內容一樣高；內容超過可用高度時在卡片內捲動，不撐高視窗。
+- **精簡版面（Inspector 窄於 260pt）：** 內距 4pt、狀態欄位只有符號、子代理經過時間移到 tooltip、Branch／Project 分兩行、樹狀縮排變小。
+
 ### Inspector Roster
-標題是 Workspace 名稱（Text Emphasized），下方為路徑與 Branch／Project 鍵值列；TERMINALS 區段標題右側為數量。每個窗格一列：狀態欄位＋Tab 編號（Data）＋標題（作用中 600），可有第二行細節或 WAIT 通知摘要。點選切換到該終端機。
+由上而下三張卡片：
+1. **Workspace**（沒有外部標題）：Workspace 名稱（Text Emphasized）、路徑、Branch 與 Project 並排一行（精簡版面分兩行）。
+2. **TERMINALS**（右側為數量）：每個窗格一列：狀態欄位＋Tab 編號（Data）＋標題（作用中 600），標題拿掉 AI CLI 加在前面的狀態符號；作用中那列是選取中 Tab 的無彩灰底，VoiceOver 念成已選取。可有第二行細節或 WAIT 通知摘要。點選切換到該終端機。最多占 Inspector 高度的三分之一，超過時在卡片內捲動。
+3. **作用中窗格 · Tab N**（沒有 Workspace 時不顯示）：卡片標題列是主對話——AI icon（tint 同窗格標題列）＋清理後的標題＋右側狀態欄位（在等你是 WAIT 色塊，在忙 RUN、閒置 IDLE 為文字），第二行是「N 前有動作／閒置 N」。下面以分隔線隔開子代理段：L2 小標「子代理」＋右側「執行中數/總數」；每列一個 1pt `separatorColor` 樹狀分支（最後一列 └），狀態欄位＋名稱＋右側經過時間，執行中的第二行是目前動作、失敗的是原因。執行中在前，已結束的由新到舊列 5 筆，其餘寫「另有 N 個已結束」。沒有子代理時整段不顯示；不是 AI CLI 或讀不到狀態時，卡片內只有一行灰字說明。每列的 tooltip 與語音名稱是「名稱，狀態，經過時間」，已結束的再加「HH:mm 結束」。
 
 ### Section Header
 `Typography.sectionHeader`：12pt semibold、全大寫、字距 0.4、`secondaryLabelColor`；右側可放 `+` 工具按鈕或數量。
 
 ### 未驗證行為
-以下行為存在於程式碼，但淺色／深色驗證截圖未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時的強調選取（含 WAIT 色塊位於 accent 底上）；120ms WAIT 閃爍；提高對比時的 1pt 描邊。
+以下行為存在於程式碼，但淺色／深色驗證截圖未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時的強調選取（含 WAIT 色塊位於 accent 底上）；120ms WAIT 閃爍；提高對比時的 1pt 描邊與 Inspector 分組卡片外框（外框有單元測試，但沒有截圖）。
 
 ## Do's and Don'ts
 
@@ -241,11 +271,12 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Do** 讓 RUN 保持安靜：Tab 列不為 RUN 顯示旗標。
 - **Do** 層次只用字重、大寫、反白與細分隔線，字級固定 12pt（等寬 11pt）。
 - **Do** 每個狀態都搭配 SF Symbol 與文字，並把語音名稱寫進所在列的 accessibility label。
-- **Do** 遵守「減少動態效果」與「提高對比」：前者停用閃爍，後者為 WAIT 色塊加 1pt `labelColor` 描邊。
+- **Do** 遵守「減少動態效果」與「提高對比」：前者停用閃爍，後者為 WAIT 色塊加 1pt `labelColor` 描邊、為 Inspector 分組卡片加 1pt `separatorColor` 外框。
 
 ### Don't:
 - **Don't** 在 WAIT 以外引入任何有色色塊或有色選取底。
-- **Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 的 Workspace 名稱本身就是標題。
+- **Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 的 Workspace 名稱本身就是標題。卡片內的 L2 小標（Subsection Title）是區段的標題，不是 eyebrow。
+- **Don't** 把 Inspector 分組卡片的無彩底換成有色底，或在 Inspector 以外的地方套用分組卡片。
 - **Don't** 把等寬字用在標題、名稱或說明文字上。
 - **Don't** 用字級大小製造層次。
 - **Don't** 覆寫終端機區的字型或配色；外框必須與任意主題相容。

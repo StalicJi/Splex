@@ -108,7 +108,11 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(texts.contains("TERMINALS"))
         XCTAssertFalse(texts.contains("WORKSPACE"), "名稱本身就是標題，不加小標")
         XCTAssertTrue(texts.contains("未關聯"))
-        XCTAssertTrue(texts.contains("1"), "名冊標題顯示終端機數量")
+        let terminalCount = try XCTUnwrap(descendants(of: NSTextField.self, in: window.contentView).first {
+            $0.identifier?.rawValue == "inspectorTerminalCount"
+        })
+        XCTAssertEqual(terminalCount.stringValue, "1", "名冊標題右側顯示終端機數量")
+        XCTAssertTrue(texts.contains("作用中窗格 · Tab 1"))
         let rosterRows = descendants(of: NSView.self, in: window.contentView)
             .filter { $0.accessibilityRole() == .button && ($0.accessibilityLabel() ?? "").hasPrefix("Tab 1，") }
         XCTAssertEqual(rosterRows.count, 1, "名冊每個窗格一列")
@@ -149,7 +153,8 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(inspector.frame.width, InspectorViewController.preferredWidth, accuracy: 1, "離開 Focus Mode 還原時也是最寬")
     }
 
-    /// 終端機很多時，Inspector 的名冊在區塊內捲動、最多占三分之一高度，不能把視窗撐高到超出螢幕。
+    /// 終端機很多時，Inspector 的名冊在卡片內捲動、最多占三分之一高度，不能把視窗撐高到超出螢幕；
+    /// 作用中窗格卡片放在剩下的高度內，不超出 Inspector。
     func testInspectorRosterScrollsInsteadOfGrowingWindow() throws {
         let manager = makeManager()
         let id = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
@@ -173,8 +178,31 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(roster.documentView).frame.height, roster.frame.height, "放不下的列在區塊內捲動")
         let agents = try XCTUnwrap(descendants(of: AgentSectionView.self, in: inspector).first)
         let agentsFrame = try XCTUnwrap(agents.superview).convert(agents.frame, to: inspector)
-        XCTAssertGreaterThan(agentsFrame.height, 0, "AGENTS 區塊用掉名冊以外的高度")
-        XCTAssertGreaterThanOrEqual(agentsFrame.minY, -0.5, "AGENTS 區塊不超出 Inspector 下緣")
+        XCTAssertGreaterThan(agentsFrame.height, 0, "作用中窗格卡片仍在畫面上")
+        XCTAssertGreaterThanOrEqual(agentsFrame.minY, -0.5, "作用中窗格卡片不超出 Inspector 下緣")
+        let rosterFrame = try XCTUnwrap(roster.superview).convert(roster.frame, to: inspector)
+        XCTAssertLessThanOrEqual(agentsFrame.maxY, rosterFrame.minY, "卡片在名冊下方剩下的高度內")
+    }
+
+    /// 內容少時作用中窗格卡片貼合內容，下方留白，視窗高度不變。
+    func testInspectorActivePaneCardFitsContent() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1200, height: 700))
+        waitForLayout()
+        let heightBefore = try XCTUnwrap(window.contentView).frame.height
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+
+        XCTAssertEqual(try XCTUnwrap(window.contentView).frame.height, heightBefore, accuracy: 1)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let inspector = try XCTUnwrap(split.splitViewItems.last).viewController.view
+        let agents = try XCTUnwrap(descendants(of: AgentSectionView.self, in: inspector).first)
+        XCTAssertEqual(agents.frame.height, agents.fittingSize.height, accuracy: 1, "卡片高度等於內容高度")
+        let agentsFrame = try XCTUnwrap(agents.superview).convert(agents.frame, to: inspector)
+        XCTAssertGreaterThan(agentsFrame.minY, inspector.bounds.height / 2, "卡片下方留白，不吃滿剩下的高度")
     }
 
     func testFocusModeHidesEverythingButTerminalAndRestoresPreviousState() throws {

@@ -39,10 +39,13 @@ final class VerticalScrollView: NSScrollView {
     }
 
     /// 內容少時跟內容一樣高，超過外部給的上限才捲動。
-    func prefersContentHeight() {
+    ///
+    /// 同一欄有好幾個捲動區時，`priority` 較低的在空間不夠時先讓出高度；
+    /// 優先順序相同的話，誰該縮小沒有唯一解，版面會不穩定。
+    func prefersContentHeight(priority: NSLayoutConstraint.Priority = contentHeightPriority) {
         guard let documentView else { return }
         let fit = heightAnchor.constraint(equalTo: documentView.heightAnchor)
-        fit.priority = Self.contentHeightPriority
+        fit.priority = priority
         fit.isActive = true
     }
 }
