@@ -60,6 +60,19 @@
 
 ---
 
+**Task 0 結果（2026-10-20，codex-cli 0.163.0 終端機版，使用者實測）：**
+
+| 項目 | 結果 |
+|---|---|
+| 對話何時建立 | 送出第一則訊息時才寫進 `threads`（`created_at_ms` 沿用開啟時間）；送出前 Splex 顯示「讀不到 Codex 的狀態」 |
+| `cwd` | 窗格目錄（不是背景 app-server daemon 的目錄） |
+| `source` | **`vscode`**（終端機版也是；只有 rollout `session_meta.originator` 是 `codex-tui`）→ 不能收緊成 `source = 'cli'` |
+| 即時寫入 | 是：送出即寫 `task_started` 並更新 `updated_at_ms`，答完才寫 `task_complete` |
+| 子代理 | `thread_spawn_edges` 即時多一筆（`status = open`）；子代理 `source` 是 `{"subagent":…}` JSON、`thread_source = subagent`、有 `agent_nickname`／`agent_role`；自己的 rollout 有 `task_started`／`task_complete`（開頭的 `session_meta`、`task_started` 會重複寫兩次，不影響） |
+| 工具名稱 | 終端機版多為 `exec` |
+| 前景程序 | npm 安裝的是 node 包裝層，程序群組 leader 是 node，啟動時間與目錄和原生 codex 相同 |
+| 等授權 | 沒觸發到：`approval_mode = on-request`、沙箱可寫專案與 `/tmp`、網路受限，但 `rm /tmp/…` 在範圍內、`curl` 直接在沙箱失敗，模型都沒有申請權限；rollout 也沒有任何授權請求事件 |
+
 ### Task 1: CodexRollout（解析單一 rollout）
 
 **Files:**
