@@ -26,7 +26,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let sidebar: WorkspaceSidebarViewController
     private let content: WorkspaceContentViewController
     /// 審閱中任務的意見（只在記憶體）；放在畫面外面，切換 Workspace 再回來不會不見。
-    private let reviewComments = ReviewCommentBook()
+    private let reviewComments: ReviewCommentBook
+    /// 把意見貼進任務的 claude 窗格；貼上前即時重讀 claude 狀態。
+    private let feedbackDelivery: ReviewFeedbackDelivery
+    /// 正在貼意見的任務（含等使用者確認狀態未知的期間）；這段時間再按「貼到 claude」不處理。
+    private var tasksPastingFeedback: Set<TaskID> = []
+    /// 「複製意見」寫入的剪貼簿；測試換成獨立的，不碰使用者的剪貼簿。
+    var feedbackPasteboard: NSPasteboard = .general
     private let inspector: InspectorViewController
     /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
     private let agentMonitor: AgentMonitor
@@ -51,14 +57,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
     /// `agentReader`：讀 Claude Code 狀態的來源，測試時指向暫存的家目錄。
     /// `tasks`：任務紀錄；省略時用不存檔的空白紀錄（測試與沒有任務的情境）。
+    /// `reviewComments`：審閱意見；測試時傳入以便預先放好意見。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
-        agentReader: ClaudeActivityReader = ClaudeActivityReader()
+        agentReader: ClaudeActivityReader = ClaudeActivityReader(),
+        reviewComments: ReviewCommentBook = ReviewCommentBook()
     ) {
         self.manager = manager
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
+        self.reviewComments = reviewComments
         agentMonitor = AgentMonitor(manager: manager, reader: agentReader)
+        feedbackDelivery = ReviewFeedbackDelivery(workspaces: manager) { [agentMonitor] in
+            await agentMonitor.refreshedActivity(for: $0)
+        }
         AppearanceMode.current.apply()
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
@@ -125,7 +137,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.tasks = self.tasks
         content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
-        self.tasks.onChange = { [weak self] in self?.reloadAll() }
+        self.tasks.onChange = { [weak self] in
+            guard let self else { return }
+            // 意見只屬於這一次審閱；任務不在審閱中就丟掉。
+            let reviewing = self.tasks.tasks.filter { $0.state == .reviewing }.map(\.id)
+            reviewComments.keepOnly(Set(reviewing))
+            reloadAll()
+        }
         content.agentBadge = { [agentMonitor] in agentMonitor.badge(for: $0) }
         agentMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
         agentMonitor.onRefresh = { [weak self] in self?.inspector.refreshAgents() }
@@ -502,13 +520,94 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch action {
         case .review: tasks.startReview(id)
         case .resume:
-            tasks.resumeWork(id)
-            content.focusActiveTerminal(force: true)
+            confirmDroppingComments(of: id) { [weak self] in
+                self?.tasks.resumeWork(id)
+                self?.content.focusActiveTerminal(force: true)
+            }
         case .discard: discardTask(id)
         case .retryCleanup: Task { await tasks.retryCleanup(id) }
-        case .merge: mergeTask(id)
+        case .merge: confirmDroppingComments(of: id) { [weak self] in self?.mergeTask(id) }
         case .forget: forgetTask(id)
-        case .pasteFeedback: break
+        case .pasteFeedback: pasteFeedback(for: id)
+        }
+    }
+
+    // MARK: - 審閱意見
+
+    /// 有未貼上的意見時，先確認要丟掉才繼續；丟棄任務不經過這裡（丟棄本身已有確認）。
+    private func confirmDroppingComments(of id: TaskID, then proceed: @escaping @MainActor () -> Void) {
+        let count = reviewComments.comments(for: id).count
+        guard count > 0, let window else {
+            proceed()
+            return
+        }
+        WorkspaceActions.confirm(
+            on: window, message: "丟掉 \(count) 則未貼上的意見？", detail: "意見還沒貼到 claude，離開審閱後不會保留。",
+            confirmTitle: "丟掉"
+        ) { [weak self] in
+            self?.reviewComments.clear(id)
+            proceed()
+        }
+    }
+
+    private func pasteFeedback(for id: TaskID) {
+        let comments = reviewComments.comments(for: id)
+        guard let window, let task = tasks.task(id), !comments.isEmpty,
+              tasksPastingFeedback.insert(id).inserted else { return }
+        let prompt = ReviewFeedbackPrompt.make(comments)
+        Task {
+            await deliverFeedback(prompt, to: task, on: window)
+            tasksPastingFeedback.remove(id)
+        }
+    }
+
+    /// 依 claude 的狀態貼上或說明原因；貼上成功才清掉意見並回到終端機，其他情況意見都保留。
+    private func deliverFeedback(_ prompt: String, to task: TaskModel, on window: NSWindow) async {
+        var outcome = await feedbackDelivery.paste(prompt, intoTask: task, allowUnknownStatus: false)
+        if outcome == .statusUnknown {
+            let confirmed = await ask(
+                on: window, message: "無法確認 claude 是否閒置，仍要貼上？",
+                detail: "如果 claude 正在等你授權或回覆，貼上的文字可能被當成選項按鍵。", confirmTitle: "貼上")
+            guard confirmed else { return }
+            outcome = await feedbackDelivery.paste(prompt, intoTask: task, allowUnknownStatus: true)
+        }
+        switch outcome {
+        case .pasted:
+            reviewComments.clear(task.id)
+            tasks.resumeWork(task.id)
+            content.focusActiveTerminal(force: true)
+        case .noClaude:
+            let copy = await ask(
+                on: window, message: "這個任務沒有執行中的 claude",
+                detail: "可以複製意見，自己貼到 claude。", confirmTitle: "複製意見")
+            if copy {
+                feedbackPasteboard.clearContents()
+                feedbackPasteboard.setString(prompt, forType: .string)
+            }
+        case .busy:
+            inform(on: window, message: "claude 正在工作，等這一輪結束再貼", detail: Self.commentsKeptDetail)
+        case .waiting(let waitingFor):
+            inform(on: window, message: "claude 在等你：\(AgentActivity.waitingText(waitingFor))，先回到終端機處理",
+                   detail: Self.commentsKeptDetail)
+        case .statusUnknown:
+            // allowUnknownStatus 為 true 時不會回傳這個結果。
+            break
+        }
+    }
+
+    private static let commentsKeptDetail = "意見會保留，之後再按「貼到 claude」。"
+
+    /// 顯示確認 sheet，按下 confirmTitle 時回傳 true。
+    private func ask(on window: NSWindow, message: String, detail: String, confirmTitle: String) async -> Bool {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.addButton(withTitle: confirmTitle)
+        alert.addButton(withTitle: "取消")
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { response in
+                continuation.resume(returning: response == .alertFirstButtonReturn)
+            }
         }
     }
 
