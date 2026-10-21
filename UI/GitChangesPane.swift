@@ -45,6 +45,24 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     private var source: GitChangeSource?
     private var items: [TreeItem] = []
     private var selectedChange: GitFileChange?
+    /// 逐檔 diff 目前顯示的是哪個檔案（已載入完成）；讀取中或說明文字時為 nil。
+    private var loadedChange: GitFileChange?
+    /// `reveal` 時 diff 還沒載入完，記下要捲到的行，載入後才捲。
+    private var pendingReveal: PendingReveal?
+
+    private struct PendingReveal {
+        let change: GitFileChange
+        let line: Int
+        let side: ReviewCommentAnchor.Side
+    }
+
+    /// 傳給逐檔與「全部」清單裡的每個 diff 檢視器；Git 歷史不設定。
+    weak var commenting: GitDiffCommenting? {
+        didSet {
+            diffView.commenting = commenting
+            expandedList.commenting = commenting
+        }
+    }
 
     override init() {
         super.init()
@@ -159,6 +177,8 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         self.source = source
         diffRequest.cancel()
         selectedChange = nil
+        loadedChange = nil
+        pendingReveal = nil
         expandedListNeedsReload = true
         if scope == .all { reloadExpandedListIfNeeded() }
         reloadTree()
@@ -179,6 +199,8 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     func showMessage(_ message: String) {
         source = nil
         diffRequest.cancel()
+        loadedChange = nil
+        pendingReveal = nil
         reloadTree()
         pathLabel.stringValue = ""
         diffView.showMessage(message)
@@ -204,15 +226,44 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     private func loadDiff(for change: GitFileChange) {
         guard let source, change != selectedChange else { return }
         selectedChange = change
+        loadedChange = nil
         pathLabel.stringValue = change.oldPath.map { "\($0) → \(change.path)" } ?? change.path
         pathLabel.toolTip = pathLabel.stringValue
         diffView.showMessage("讀取中…")
+        diffView.commentChange = change
         diffRequest.start({ try await source.diff(of: change) }) { [weak self] result in
+            guard let self else { return }
             switch result {
-            case .success(let diff): self?.diffView.show(diff, path: change.path)
-            case .failure(let error): self?.diffView.showMessage(GitStyle.message(for: error))
+            case .success(let diff):
+                self.diffView.show(diff, path: change.path)
+                self.loadedChange = change
+                self.applyPendingReveal()
+            case .failure(let error):
+                self.diffView.showMessage(GitStyle.message(for: error))
             }
         }
+    }
+
+    // MARK: - 意見
+
+    func reloadCommentMarkers() {
+        diffView.reloadCommentMarkers()
+        expandedList.reloadCommentMarkers()
+    }
+
+    /// 切到逐檔、選取該檔案，diff 載入後捲到那一行。路徑不在目前的變更裡時什麼都不做。
+    func reveal(path: String, line: Int, side: ReviewCommentAnchor.Side) {
+        guard let change = source?.changes.first(where: { $0.path == path }) else { return }
+        setScope(.singleFile)
+        pendingReveal = PendingReveal(change: change, line: line, side: side)
+        select(change)
+        applyPendingReveal()
+    }
+
+    private func applyPendingReveal() {
+        guard let pendingReveal, pendingReveal.change == loadedChange else { return }
+        self.pendingReveal = nil
+        diffView.scrollToLine(pendingReveal.line, side: pendingReveal.side)
     }
 
     // MARK: - 資料夾樹與搜尋

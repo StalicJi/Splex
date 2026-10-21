@@ -24,6 +24,11 @@ final class GitExpandedChangesList: NSObject {
     private var sections: [GitCommitFileSection] = []
     private var source: GitChangeSource?
 
+    /// 傳給每個檔案的 diff 檢視器；Git 歷史不設定。
+    weak var commenting: GitDiffCommenting? {
+        didSet { sections.forEach { $0.commenting = commenting } }
+    }
+
     override init() {
         super.init()
         stack.orientation = .vertical
@@ -70,6 +75,7 @@ final class GitExpandedChangesList: NSObject {
         self.source = source
         sections = source.changes.map { change in
             let section = GitCommitFileSection(change: change)
+            section.commenting = commenting
             section.onToggle = { [weak self] in self?.loadNextDiff() }
             section.onOpenInChanges = { [weak self] change in self?.onOpenChange?(change) }
             return section
@@ -86,6 +92,10 @@ final class GitExpandedChangesList: NSObject {
     func expandAll() {
         guard !expandableSections.allSatisfy(\.isExpanded) else { return }
         toggleAll()
+    }
+
+    func reloadCommentMarkers() {
+        sections.forEach { $0.reloadCommentMarkers() }
     }
 
     /// 並排／單欄切換時，已展開的 diff 一起換；之後才展開的會從 UserDefaults 讀到同一個模式。
@@ -148,6 +158,9 @@ final class GitCommitFileSection: NSObject {
     let view = NSStackView()
     var onToggle: (() -> Void)?
     var onOpenInChanges: ((GitFileChange) -> Void)?
+    weak var commenting: GitDiffCommenting? {
+        didSet { if hasDiffView { diffView.commenting = commenting } }
+    }
 
     private(set) var isExpanded = false
     private(set) var isLoaded = false
@@ -182,6 +195,8 @@ final class GitCommitFileSection: NSObject {
         diffView.layer?.cornerRadius = 4
         diffView.layer?.masksToBounds = true
         diffView.onContentChange = { [weak self] in self?.updateDiffHeight() }
+        diffView.commentChange = change
+        diffView.commenting = commenting
         return diffView
     }
 
@@ -215,6 +230,11 @@ final class GitCommitFileSection: NSObject {
             }
             completion()
         }
+    }
+
+    func reloadCommentMarkers() {
+        guard hasDiffView else { return }
+        diffView.reloadCommentMarkers()
     }
 
     /// 只換已經建立的 diff 檢視器；還沒展開過的建立時會從 UserDefaults 讀到同一個模式。

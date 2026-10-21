@@ -1,5 +1,20 @@
 import AppKit
 
+/// 某一列有沒有意見：`current` 是位置還對得上，`stale` 是程式碼已經變動（標記畫成灰色）。
+enum GitDiffCommentMarker: Equatable {
+    case current, stale
+}
+
+/// diff 檢視器的留言接點，由審閱畫面實作；Git 歷史不設定，檢視器就沒有雙擊與右鍵選單。
+@MainActor
+protocol GitDiffCommenting: AnyObject {
+    /// `row` 只帶要畫標記的那一側（另一側為 nil），回傳的標記就畫在那一側的行號格；`rows` 是整份 diff 的列。
+    func commentMarker(for row: GitDiffRow, rows: [GitDiffRow], change: GitFileChange) -> GitDiffCommentMarker?
+    /// anchorView／anchorRect：popover 要錨定的位置（被點的列）。
+    func requestComment(rows: [GitDiffRow], selection: IndexSet, clickedSide: ReviewCommentAnchor.Side?,
+                        change: GitFileChange, anchorView: NSView, anchorRect: NSRect)
+}
+
 /// 並排／單欄的 diff 檢視器：一列是一組對齊的行，整行底色、灰色補齊塊與行號都畫在列上，左右天然同步捲動。
 ///
 /// 太長的行用水平位移處理：文字欄維持可用寬度，所有文字欄的文字一起左右平移（觸控板、Shift＋滾輪或下方捲軸），
@@ -7,7 +22,7 @@ import AppKit
 ///
 /// Changes 分頁與 Commit 分頁的內嵌 diff 共用。並排或單欄的選擇記在 UserDefaults，所有檢視器一致。
 @MainActor
-final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate, NSMenuItemValidation {
     enum Mode: String {
         case sideBySide, unified
     }
@@ -50,6 +65,31 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// 依副檔名決定的語言；nil 表示不上色。
     private var language: GitSyntaxLanguage?
 
+    /// 設定後才有雙擊（doubleAction）與右鍵選單「加入意見…」，行號格也才畫意見標記。
+    weak var commenting: GitDiffCommenting? {
+        didSet {
+            guard commenting !== oldValue else { return }
+            table.doubleAction = commenting == nil ? nil : #selector(doubleClicked)
+            table.menu = commenting == nil ? nil : commentMenu
+            reloadCommentMarkers()
+        }
+    }
+
+    /// 這份 diff 屬於哪個檔案；nil 時不能留言。
+    var commentChange: GitFileChange? {
+        didSet { if commentChange != oldValue { reloadCommentMarkers() } }
+    }
+
+    /// 測試用。
+    var tableView: NSTableView { table }
+
+    private lazy var commentMenu: NSMenu = {
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.addItem(withTitle: "加入意見…", action: #selector(addCommentFromMenu), keyEquivalent: "").target = self
+        return menu
+    }()
+
     /// 內容改變（載入 diff 或顯示說明文字）時通知，Commit 分頁的內嵌 diff 依此調整高度。
     var onContentChange: (() -> Void)?
 
@@ -77,6 +117,7 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.delegate = self
         table.setAccessibilityLabel("差異")
         table.copyText = { [weak self] selection in self?.text(of: selection) ?? "" }
+        table.target = self
 
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -190,6 +231,93 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let clip = scrollView.contentView
         clip.scroll(to: NSPoint(x: clip.bounds.minX, y: table.rect(ofRow: row).minY))
         scrollView.reflectScrolledClipView(clip)
+    }
+
+    // MARK: - 意見
+
+    func row(ofLine number: Int, side: ReviewCommentAnchor.Side) -> Int? {
+        rows.firstIndex { (side == .new ? $0.new : $0.old)?.number == number }
+    }
+
+    /// 選取那一行並捲到畫面上（意見清單跳轉用）。
+    func scrollToLine(_ number: Int, side: ReviewCommentAnchor.Side) {
+        guard let row = row(ofLine: number, side: side) else { return }
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+    }
+
+    /// 雙擊與右鍵選單共用；選取範圍只有 hunk 標頭、沒有 `commenting` 或 `commentChange` 時不呼叫。
+    func requestComment(selection: IndexSet, clickedSide: ReviewCommentAnchor.Side?) {
+        guard let commenting, let commentChange, let anchorRow = firstCommentableRow(in: selection) else { return }
+        commenting.requestComment(
+            rows: rows, selection: selection, clickedSide: clickedSide, change: commentChange,
+            anchorView: table, anchorRect: table.rect(ofRow: anchorRow))
+    }
+
+    /// 意見新增、刪除或 diff 重新整理後重畫畫面上的標記，不重新載入表格。
+    func reloadCommentMarkers() {
+        table.enumerateAvailableRowViews { rowView, row in
+            guard rows.indices.contains(row) else { return }
+            for index in 0..<rowView.numberOfColumns {
+                guard let cell = rowView.view(atColumn: index) as? GitDiffCellView,
+                      let column = cell.identifier.flatMap({ Column(rawValue: $0.rawValue) }) else { continue }
+                cell.commentMarker = commentMarker(for: rows[row], column: column)
+            }
+        }
+    }
+
+    private func firstCommentableRow(in selection: IndexSet) -> Int? {
+        selection.first { rows.indices.contains($0) && !rows[$0].isHunkHeader }
+    }
+
+    /// 單欄時沒有「點在哪一側」，交給錨點依選取的列決定。
+    private func side(ofColumn index: Int) -> ReviewCommentAnchor.Side? {
+        guard mode == .sideBySide, table.tableColumns.indices.contains(index),
+              let column = Column(rawValue: table.tableColumns[index].identifier.rawValue) else { return nil }
+        switch column {
+        case .oldNumber, .oldText: return .old
+        case .newNumber, .newText: return .new
+        case .text: return nil
+        }
+    }
+
+    /// 行號格才畫標記；只把這一側交給 `commenting` 判斷，標記才會畫在意見錨定的那一側。
+    private func commentMarker(for row: GitDiffRow, column: Column) -> GitDiffCommentMarker? {
+        guard let commenting, let commentChange, !row.isHunkHeader else { return nil }
+        let oneSided: GitDiffRow
+        switch column {
+        case .oldNumber:
+            guard let old = row.old else { return nil }
+            oneSided = GitDiffRow(kind: row.kind, old: old, new: nil)
+        case .newNumber:
+            guard let new = row.new else { return nil }
+            oneSided = GitDiffRow(kind: row.kind, old: nil, new: new)
+        case .oldText, .newText, .text:
+            return nil
+        }
+        return commenting.commentMarker(for: oneSided, rows: rows, change: commentChange)
+    }
+
+    @objc private func doubleClicked() {
+        let row = table.clickedRow
+        guard rows.indices.contains(row), !rows[row].isHunkHeader else { return }
+        requestComment(selection: IndexSet(integer: row), clickedSide: side(ofColumn: table.clickedColumn))
+    }
+
+    @objc private func addCommentFromMenu() {
+        requestComment(selection: table.selectedRowIndexes, clickedSide: side(ofColumn: table.clickedColumn))
+    }
+
+    /// 右鍵點在選取範圍外的列時，先改成只選那一列，選單才是對著那一列。
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let row = table.clickedRow
+        guard rows.indices.contains(row), !table.selectedRowIndexes.contains(row) else { return }
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard menuItem.action == #selector(addCommentFromMenu) else { return true }
+        return commenting != nil && commentChange != nil && firstCommentableRow(in: table.selectedRowIndexes) != nil
     }
 
     // MARK: - 欄位
@@ -309,7 +437,8 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             cell.identifier = identifier
             return cell
         }()
-        cell.configure(content(of: rows[row], column: column), language: language)
+        cell.configure(content(of: rows[row], column: column), language: language,
+                       commentMarker: commentMarker(for: rows[row], column: column))
         cell.textOffset = textOffset
         return cell
     }
@@ -410,9 +539,15 @@ final class GitDiffCellView: NSView {
         didSet { if !content.isNumber, textOffset != oldValue { needsDisplay = true } }
     }
 
-    func configure(_ content: Content, language: GitSyntaxLanguage?) {
+    /// 只有行號格會有標記，畫在行號左邊。
+    fileprivate(set) var commentMarker: GitDiffCommentMarker? {
+        didSet { if commentMarker != oldValue { needsDisplay = true } }
+    }
+
+    func configure(_ content: Content, language: GitSyntaxLanguage?, commentMarker: GitDiffCommentMarker? = nil) {
         self.content = content
         self.language = language
+        self.commentMarker = commentMarker
         needsDisplay = true
     }
 
@@ -423,6 +558,7 @@ final class GitDiffCellView: NSView {
             fill.setFill()
             bounds.fill()
         }
+        drawCommentMarker()
         guard !content.text.isEmpty else { return }
         // macOS 14 起 View 預設不裁切，太長的行會畫到隔壁欄；明確限制在這一格裡（target 為 macOS 13，不用 clipsToBounds）。
         NSBezierPath(rect: bounds).setClip()
@@ -440,6 +576,20 @@ final class GitDiffCellView: NSView {
         let size = text.size()
         let x = content.isNumber ? bounds.width - size.width - 8 : 8 - textOffset
         text.draw(at: NSPoint(x: x, y: (bounds.height - size.height) / 2))
+    }
+
+    private static let markerSize: CGFloat = 11
+
+    private func drawCommentMarker() {
+        guard let commentMarker else { return }
+        let color: NSColor = commentMarker == .current ? .controlAccentColor : .secondaryLabelColor
+        let configuration = NSImage.SymbolConfiguration(pointSize: Self.markerSize, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: "有意見")?
+            .withSymbolConfiguration(configuration) else { return }
+        let size = image.size
+        image.draw(in: NSRect(x: 4, y: (bounds.height - size.height) / 2, width: size.width, height: size.height),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     private var background: NSColor? {
