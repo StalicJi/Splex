@@ -313,6 +313,31 @@ final class AgentMonitorTests: XCTestCase {
 
     // MARK: - 輔助
 
+    // MARK: - 即時讀取
+
+    func testReplacedRefreshStillCallsEarlierCompletion() throws {
+        let manager = makeManager()
+        let (_, _, monitor) = try makeBackgroundClaude(in: manager)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle")
+        let first = expectation(description: "第一次的 completion")
+        let second = expectation(description: "第二次的 completion")
+        monitor.refresh { first.fulfill() }
+        monitor.refresh { second.fulfill() }
+        wait(for: [first, second], timeout: 5)
+    }
+
+    func testRefreshedActivityReadsCurrentStatus() async throws {
+        let manager = makeManager()
+        let (_, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle")
+        let idle = await monitor.refreshedActivity(for: sessionID)
+        XCTAssertEqual(idle?.status, .idle)
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        let busy = await monitor.refreshedActivity(for: sessionID)
+        XCTAssertEqual(busy?.status, .busy)
+    }
+
     private func activity(status: AgentActivity.Status?, changedAt: Date? = nil, lastAnswer: String? = nil,
                           subagents: [Subagent] = []) -> AgentActivity {
         AgentActivity(sessionId: "s1", status: status, statusChangedAt: changedAt, lastAnswer: lastAnswer, subagents: subagents)

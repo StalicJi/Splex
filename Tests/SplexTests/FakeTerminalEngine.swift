@@ -40,11 +40,16 @@ final class FakeTerminalSession: TerminalSession {
     /// 模擬前景程序的 pid（對應 Claude Code 登記檔用）。
     var foregroundProcessID: Int32?
     private(set) var closeCount = 0
+    private(set) var sentTexts: [String] = []
 
     var isClosed: Bool { closeCount > 0 }
 
     init(configuration: TerminalSessionConfiguration) {
         self.configuration = configuration
+    }
+
+    func sendText(_ text: String) {
+        sentTexts.append(text)
     }
 
     func close() {

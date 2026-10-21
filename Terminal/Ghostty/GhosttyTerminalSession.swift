@@ -87,7 +87,7 @@ final class GhosttyTerminalSession: TerminalSession {
         self.surface = nil
     }
 
-    // MARK: - 程式化輸入與讀取（自動化測試使用，也是未來 CLI / Socket API 的基礎）
+    // MARK: - 程式化輸入與讀取（貼上審閱意見、自動化測試使用，也是未來 CLI / Socket API 的基礎）
 
     /// 以貼上的方式送出文字（遵循 bracketed paste，不會自動執行）。
     func sendText(_ text: String) {

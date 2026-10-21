@@ -24,6 +24,8 @@ final class AgentMonitor {
     private let inspectProcess: (Int32) -> AgentProcess?
     private var timer: Timer?
     private var pendingRead: Task<Void, Never>?
+    /// 還沒呼叫的 completion。讀取被下一次 refresh 取代時留給新的那次，讀完一起呼叫。
+    private var pendingCompletions: [() -> Void] = []
     private var activities: [SessionID: AgentActivity] = [:]
     private var badges: [SessionID: AgentBadge] = [:]
     /// 每個終端機上次讀到的提示，用來找出新出現的。
@@ -65,13 +67,22 @@ final class AgentMonitor {
         pendingRead?.cancel()
     }
 
+    /// 立刻讀一次，回傳這個終端機的狀態；讀不到時 nil。
+    func refreshedActivity(for sessionID: SessionID) async -> AgentActivity? {
+        await withCheckedContinuation { continuation in
+            refresh { continuation.resume() }
+        }
+        return activities[sessionID]
+    }
+
     /// 讀檔在 `ClaudeActivityReader`（actor）裡執行，不佔主執行緒；沒有 Claude Code 終端機時不讀檔。
     func refresh(completion: (() -> Void)? = nil) {
         let targets = agentSessions()
         pendingRead?.cancel()
+        if let completion { pendingCompletions.append(completion) }
         guard !targets.isEmpty else {
             apply([:], targets: [])
-            completion?()
+            finishPendingCompletions()
             return
         }
         let (reader, codexReader) = (reader, codexReader)
@@ -86,8 +97,14 @@ final class AgentMonitor {
                 matches[target.sessionID] = byPid[target.pid]
             }
             self.apply(matches, targets: targets.map(\.sessionID))
-            completion?()
+            self.finishPendingCompletions()
         }
+    }
+
+    private func finishPendingCompletions() {
+        let completions = pendingCompletions
+        pendingCompletions = []
+        completions.forEach { $0() }
     }
 
     // MARK: - 私有輔助
