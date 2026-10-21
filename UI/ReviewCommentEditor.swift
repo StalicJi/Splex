@@ -127,21 +127,11 @@ extension ReviewCommentAnchor {
 
 /// 以 ⌘↩ 為快捷鍵的按鈕（`儲存`、`貼到 claude`）。
 ///
-/// 快捷鍵是 Return 的按鈕會被視窗當成預設按鈕，AppKit 的處理有兩個問題：第一回應者不處理 Return 時，
-/// 沒按 ⌘ 的 Return 也會觸發它；App 在背景、視窗不是 key 時快捷鍵會被暫時拿掉，行為隨狀態改變。
-/// 所以 `keyEquivalent` 只用來標示快捷鍵（與預設按鈕的外觀），按鍵由這裡自己判斷：只有 ⌘↩ 才算。
+/// 刻意不設 `keyEquivalent`：快捷鍵是 Return 的按鈕（即使要求 ⌘）會變成視窗的預設按鈕，畫成藍色，
+/// 依 macOS 慣例代表「按 Return 就觸發」；第一回應者不處理 Return 時，沒按 ⌘ 的 Return 也真的會觸發它，
+/// App 在背景時快捷鍵還會被暫時拿掉。`NSWindow.performKeyEquivalent` 會走訪所有 View，
+/// 所以由這裡自己判斷：只有送到自己視窗的 ⌘↩ 才算。快捷鍵寫在 tooltip。
 final class CommandReturnButton: NSButton {
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        keyEquivalent = "\r"
-        keyEquivalentModifierMask = .command
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("CommandReturnButton 不支援從 Interface Builder 建立")
-    }
-
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // 只比對 ⌘⌥⌃⇧；Caps Lock、數字鍵盤等旗標不影響。
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])

@@ -125,7 +125,8 @@ final class ReviewCommentsViewTests: XCTestCase {
         let saveButton = try button("儲存", in: editor.view)
         let popoverWindow = hostWindow(of: editor)
         XCTAssertFalse(saveButton.isEnabled, "一開始沒有內容")
-        XCTAssertEqual(saveButton.keyEquivalentModifierMask, .command)
+        XCTAssertEqual(saveButton.keyEquivalent, "", "不設 Return 快捷鍵，才不會變成預設按鈕")
+        XCTAssertFalse(popoverWindow.defaultButtonCell === saveButton.cell, "「儲存」不是 popover 的預設按鈕")
 
         editor.text = "  \n"
         XCTAssertFalse(saveButton.isEnabled, "只有空白時不能按")
@@ -149,7 +150,8 @@ final class ReviewCommentsViewTests: XCTestCase {
             .contains { $0.title.hasPrefix("意見") && !$0.isHiddenOrHasHiddenAncestor }, "沒有意見時隱藏「意見 (0)」")
         let paste = try button("貼到 claude", in: window)
         XCTAssertFalse(paste.isEnabled)
-        XCTAssertEqual(paste.keyEquivalentModifierMask, .command)
+        XCTAssertEqual(paste.keyEquivalent, "", "不設 Return 快捷鍵，才不會變成預設按鈕")
+        XCTAssertFalse(window.defaultButtonCell === paste.cell, "「貼到 claude」不是主視窗的預設按鈕")
         XCTAssertFalse(paste.performKeyEquivalent(with: try returnKey(.command, in: window)), "沒有意見時 ⌘↩ 不動作")
     }
 
@@ -162,6 +164,11 @@ final class ReviewCommentsViewTests: XCTestCase {
         try button("貼到 claude", in: window).performClick(nil)
         XCTAssertEqual(actions, [.pasteFeedback])
 
+        // 盡量讓視窗成為 key（App 在背景時不一定做得到），純 Return 的檢查才涵蓋 key 視窗的情況。
+        window.makeKeyAndOrderFront(nil)
+        let paste = try button("貼到 claude", in: window)
+        XCTAssertTrue(paste.isEnabled)
+        XCTAssertFalse(window.defaultButtonCell === paste.cell, "有意見、按鈕啟用時也不是預設按鈕")
         window.makeFirstResponder(review.view)
         window.sendEvent(try returnKey(.command, in: window))
         XCTAssertEqual(actions, [.pasteFeedback, .pasteFeedback], "⌘↩ 也是貼到 claude")
