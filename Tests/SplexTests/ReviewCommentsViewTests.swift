@@ -116,6 +116,72 @@ final class ReviewCommentsViewTests: XCTestCase {
         XCTAssertEqual(comments.first?.body, "改那裡")
     }
 
+    // MARK: - 草稿
+
+    func testDraftKeptWhenEditorClosesOutsideAndDroppedOnCancel() throws {
+        let (review, window, _) = try makeReview()
+        let diffView = try diffView(in: window)
+        let selection = IndexSet(integer: try XCTUnwrap(diffView.row(ofLine: 12, side: .new)))
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        try XCTUnwrap(review.editor).text = "還沒寫完"
+        try closePopoverOutside(review)
+        XCTAssertNil(review.editor)
+
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        let editor = try XCTUnwrap(review.editor)
+        XCTAssertEqual(editor.text, "還沒寫完", "同一個位置帶回草稿")
+        try button("取消", in: editor.view).performClick(nil)
+        XCTAssertNil(review.editor)
+
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        XCTAssertEqual(try XCTUnwrap(review.editor).text, "", "按取消丟掉草稿")
+    }
+
+    func testDraftClearedAfterSaveAndWhenLeavingReview() throws {
+        let (review, window, task) = try makeReview()
+        let diffView = try diffView(in: window)
+        let line12 = IndexSet(integer: try XCTUnwrap(diffView.row(ofLine: 12, side: .new)))
+        diffView.requestComment(selection: line12, clickedSide: nil)
+        try XCTUnwrap(review.editor).text = "寫完了"
+        try closePopoverOutside(review)
+        diffView.requestComment(selection: line12, clickedSide: nil)
+        review.editor?.save()
+        let saved = try XCTUnwrap(book.comments(for: task.id).first)
+        XCTAssertEqual(saved.body, "寫完了")
+        book.remove(saved.id, for: task.id)
+        diffView.requestComment(selection: line12, clickedSide: nil)
+        XCTAssertEqual(try XCTUnwrap(review.editor).text, "", "儲存後草稿清掉")
+
+        let line11 = IndexSet(integer: try XCTUnwrap(diffView.row(ofLine: 11, side: .new)))
+        diffView.requestComment(selection: line11, clickedSide: nil)
+        try XCTUnwrap(review.editor).text = "離開審閱"
+        try closePopoverOutside(review)
+        review.cancelRequests()
+        diffView.requestComment(selection: line11, clickedSide: nil)
+        XCTAssertEqual(try XCTUnwrap(review.editor).text, "", "離開審閱時草稿清空")
+    }
+
+    func testDraftOfExistingCommentKeptByComment() throws {
+        let (review, window, task) = try makeReview()
+        let diffView = try diffView(in: window)
+        let selection = IndexSet(integer: try XCTUnwrap(diffView.row(ofLine: 12, side: .new)))
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        try XCTUnwrap(review.editor).text = "改這裡"
+        review.editor?.save()
+
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        try XCTUnwrap(review.editor).text = "改那裡"
+        try closePopoverOutside(review)
+        XCTAssertEqual(book.comments(for: task.id).map(\.body), ["改這裡"], "草稿不會存進意見")
+
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        let editor = try XCTUnwrap(review.editor)
+        XCTAssertEqual(editor.text, "改那裡")
+        try button("取消", in: editor.view).performClick(nil)
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        XCTAssertEqual(try XCTUnwrap(review.editor).text, "改這裡", "取消後回到原本的內容")
+    }
+
     func testEmptyBodyCannotBeSaved() throws {
         let (review, window, task) = try makeReview()
         let diffView = try diffView(in: window)
@@ -273,6 +339,14 @@ final class ReviewCommentsViewTests: XCTestCase {
         let row = try XCTUnwrap(rows.firstIndex { $0.new?.number == line })
         let anchor = try XCTUnwrap(ReviewCommentAnchor(rows: rows, selection: IndexSet(integer: row), clickedSide: nil))
         return ReviewComment(change: GitFileChange(status: .modified, path: path, oldPath: nil), anchor: anchor, body: body)
+    }
+
+    /// 模擬點 popover 外面關閉（`.transient`）：不經過「取消」或「儲存」。
+    private func closePopoverOutside(_ review: TaskReviewViewController) throws {
+        let popover = try XCTUnwrap(review.popover)
+        popover.close()
+        // App 在背景時 popover 不一定真的顯示，close 也就不會通知 delegate；補送一次，已處理過的會被忽略。
+        review.popoverDidClose(Notification(name: NSPopover.didCloseNotification, object: popover))
     }
 
     /// popover 所在的視窗；App 在背景時 popover 不一定真的顯示，就另外放進一個視窗。

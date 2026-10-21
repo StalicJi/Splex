@@ -12,7 +12,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     /// 摘要列上的動作；`.resume`、`.discard`、`.merge`、`.pasteFeedback`。
     var onAction: ((TaskBarAction) -> Void)?
     /// 測試用：目前開著的編輯 popover。
-    private(set) var editor: ReviewCommentEditor?
+    var editor: ReviewCommentEditor? { editing?.editor }
     /// 測試用：目前開著的意見清單 popover。
     private(set) var commentList: ReviewCommentList?
 
@@ -26,8 +26,28 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     private var loadRequest: Task<Void, Never>?
     /// 最近一次讀到的修改檔案路徑，判斷意見的檔案是否已無修改；nil 表示還沒讀到或讀取失敗。
     private var reviewedPaths: Set<String>?
-    /// 編輯或清單 popover，同時只開一個。
-    private var popover: NSPopover?
+    /// 編輯或清單 popover，同時只開一個（測試會讀取）。
+    private(set) var popover: NSPopover?
+    /// 開著的編輯 popover 與它的草稿放在哪裡。
+    private var editing: Editing?
+    /// 編輯 popover 不是按「儲存」或「取消」關掉時（點外面）留下的內容；只在記憶體，離開審閱時清空。
+    private var drafts: [DraftKey: String] = [:]
+
+    private struct Editing {
+        let editor: ReviewCommentEditor
+        let draftKey: DraftKey
+    }
+
+    /// 新意見的草稿依錨定的位置保存，編輯既有意見的草稿依該意見保存。
+    private struct DraftKey: Hashable {
+        enum Target: Hashable {
+            case anchor(path: String, side: ReviewCommentAnchor.Side, lines: ClosedRange<Int>)
+            case comment(UUID)
+        }
+
+        let task: TaskID
+        let target: Target
+    }
 
     init(comments: ReviewCommentBook) {
         self.comments = comments
@@ -115,6 +135,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         loadRequest?.cancel()
         loadRequest = nil
         closePopover()
+        drafts.removeAll()
     }
 
     /// 讓 Esc 送到審閱畫面。
@@ -171,9 +192,10 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         guard let task else { return }
         let firstRow = selection.first { rows.indices.contains($0) && !rows[$0].isHunkHeader }
         if let firstRow, let existing = comments.comment(for: task.id, path: change.path, covering: rows[firstRow]) {
-            openEditor(for: existing, relativeTo: anchorRect, of: anchorView)
+            openEditor(for: existing, isNew: false, relativeTo: anchorRect, of: anchorView)
         } else if let anchor = ReviewCommentAnchor(rows: rows, selection: selection, clickedSide: clickedSide) {
-            openEditor(for: ReviewComment(change: change, anchor: anchor, body: ""), relativeTo: anchorRect, of: anchorView)
+            openEditor(for: ReviewComment(change: change, anchor: anchor, body: ""), isNew: true,
+                       relativeTo: anchorRect, of: anchorView)
         }
     }
 
@@ -191,19 +213,40 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         return .current
     }
 
-    private func openEditor(for comment: ReviewComment, relativeTo rect: NSRect, of positioningView: NSView) {
+    /// isNew：還沒存進 `comments` 的新意見；草稿依錨點保存，既有意見依 id 保存。
+    private func openEditor(for comment: ReviewComment, isNew: Bool, relativeTo rect: NSRect,
+                            of positioningView: NSView) {
         guard let taskID = task?.id else { return }
-        let editor = ReviewCommentEditor(title: ReviewCommentEditor.title(for: comment), body: comment.body) {
-            [weak self] body in
+        let draftKey = DraftKey(
+            task: taskID,
+            target: isNew
+                ? .anchor(path: comment.path, side: comment.anchor.side, lines: comment.anchor.lines)
+                : .comment(comment.id))
+        let editor = ReviewCommentEditor(
+            title: ReviewCommentEditor.title(for: comment), body: drafts[draftKey] ?? comment.body
+        ) { [weak self] body in
             guard let self else { return }
             var edited = comment
             edited.body = body
-            closePopover()
+            finishEditing()
             comments.save(edited, for: taskID)
         }
-        editor.onCancel = { [weak self] in self?.closePopover() }
+        editor.onCancel = { [weak self] in self?.finishEditing() }
         guard showPopover(editor, relativeTo: rect, of: positioningView) else { return }
-        self.editor = editor
+        editing = Editing(editor: editor, draftKey: draftKey)
+    }
+
+    /// 按「儲存」或「取消」：草稿不再需要，關掉 popover。
+    private func finishEditing() {
+        if let editing { drafts[editing.draftKey] = nil }
+        editing = nil
+        closePopover()
+    }
+
+    /// 編輯 popover 被其他方式關掉（點外面、換成別的 popover）時留下草稿；內容空白就不留。
+    private func keepDraft(of editing: Editing) {
+        let text = editing.editor.text
+        drafts[editing.draftKey] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
     @objc private func showCommentList() {
@@ -215,7 +258,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
             },
             onEdit: { [weak self] comment in
                 guard let self else { return }
-                openEditor(for: comment, relativeTo: commentsButton.bounds, of: commentsButton)
+                openEditor(for: comment, isNew: false, relativeTo: commentsButton.bounds, of: commentsButton)
             },
             onDelete: { [weak self] comment in
                 guard let self, let task else { return }
@@ -269,8 +312,9 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     }
 
     private func clearPopoverState() {
+        if let editing { keepDraft(of: editing) }
         popover = nil
-        editor = nil
+        editing = nil
         commentList = nil
     }
 
