@@ -61,7 +61,8 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private var scrollerHeightConstraint: NSLayoutConstraint?
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
     private var diff: GitDiff?
-    private var rows: [GitDiffRow] = []
+    /// 目前版面的列；說明文字時為空。
+    private(set) var rows: [GitDiffRow] = []
     /// 依副檔名決定的語言；nil 表示不上色。
     private var language: GitSyntaxLanguage?
 

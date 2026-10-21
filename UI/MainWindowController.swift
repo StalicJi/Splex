@@ -25,6 +25,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     let tasks: TaskManager
     private let sidebar: WorkspaceSidebarViewController
     private let content: WorkspaceContentViewController
+    /// 審閱中任務的意見（只在記憶體）；放在畫面外面，切換 Workspace 再回來不會不見。
+    private let reviewComments = ReviewCommentBook()
     private let inspector: InspectorViewController
     /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
     private let agentMonitor: AgentMonitor
@@ -61,7 +63,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(
-            manager: manager, terminalBackground: terminalTheme.background, makeGitRepository: makeGitRepository)
+            manager: manager, terminalBackground: terminalTheme.background, makeGitRepository: makeGitRepository,
+            reviewComments: reviewComments)
         inspector = InspectorViewController(manager: manager, agentActivity: { [agentMonitor] in agentMonitor.activity(for: $0) })
 
         let splitViewController = NSSplitViewController()
@@ -505,6 +508,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .retryCleanup: Task { await tasks.retryCleanup(id) }
         case .merge: mergeTask(id)
         case .forget: forgetTask(id)
+        case .pasteFeedback: break
         }
     }
 

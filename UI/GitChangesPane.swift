@@ -251,6 +251,11 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         expandedList.reloadCommentMarkers()
     }
 
+    /// 逐檔 diff 已經載入 `path` 時回傳它目前的列，否則 nil（審閱畫面判斷意見位置是否變動）。
+    func displayedRows(forPath path: String) -> [GitDiffRow]? {
+        loadedChange?.path == path ? diffView.rows : nil
+    }
+
     /// 切到逐檔、選取該檔案，diff 載入後捲到那一行。路徑不在目前的變更裡時什麼都不做。
     func reveal(path: String, line: Int, side: ReviewCommentAnchor.Side) {
         guard let change = source?.changes.first(where: { $0.path == path }) else { return }

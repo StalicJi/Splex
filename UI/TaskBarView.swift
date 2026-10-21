@@ -7,6 +7,8 @@ enum TaskBarAction: Equatable {
     case merge
     /// 清理一直失敗或任務遺失時，只移除紀錄。
     case forget
+    /// 審閱畫面的「貼到 claude」：把審閱意見貼進任務的 claude。
+    case pasteFeedback
 }
 
 extension TaskState {

@@ -55,16 +55,18 @@ final class WorkspaceContentViewController: NSViewController {
     private let taskBar = TaskBarView()
     private var taskBarTaskID: TaskID?
     /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥。
-    private let review = TaskReviewViewController()
+    private let review: TaskReviewViewController
     /// 審閱畫面目前載入的任務；離開審閱或換任務時才重新讀取。
     private var reviewLoadedTaskID: TaskID?
 
     init(
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
-        makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) }
+        makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
+        reviewComments: ReviewCommentBook
     ) {
         self.manager = manager
         gitHistory = GitHistoryViewController(makeRepository: makeGitRepository)
+        review = TaskReviewViewController(comments: reviewComments)
         super.init(nibName: nil, bundle: nil)
         terminalArea.paneBackground = terminalBackground
         branches.onUpdate = { [weak self] in self?.reload() }
