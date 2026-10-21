@@ -190,9 +190,27 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         XCTAssertFalse(git.callNames().contains("branchExists"), "確認前不開始合併檢查")
 
+        // 假 git 沒設任務 branch 的 HEAD，合併檢查會回 `.blocked`：任務留在審閱中，意見也要留著。
         try button("丟掉", in: sheet.contentView).performClick(nil)
         waitUntil("確認後才開始合併檢查") { self.git.callNames().contains("branchExists") }
-        XCTAssertTrue(book.comments(for: task.id).isEmpty)
+        try expectSheet(containing: "還不能合併「Fix Login」", in: window)
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+        XCTAssertEqual(book.comments(for: task.id).count, 1, "合併被擋下時意見不清掉")
+    }
+
+    func testConfirmDoesNothingWhenTaskLeftReviewMeanwhile() throws {
+        let (window, task, _) = try makeController()
+        try saveComment(for: task)
+
+        try button("合併…", in: reviewView(in: window)).performClick(nil)
+        let sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
+        tasks.resumeWork(task.id)
+        try button("丟掉", in: sheet.contentView).performClick(nil)
+        waitUntil("關閉確認") { window.attachedSheet == nil }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+        XCTAssertFalse(git.callNames().contains("branchExists"), "任務已不在審閱中，不開始合併")
+        XCTAssertEqual(tasks.task(task.id)?.state, .working)
     }
 
     func testOpeningGitHistoryWithCommentsConfirmsFirst() throws {

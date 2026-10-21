@@ -542,6 +542,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 審閱意見
 
     /// 有未貼上的意見時，先確認要丟掉才繼續；丟棄任務不經過這裡（丟棄本身已有確認）。
+    ///
+    /// 確認後不直接清掉意見：合併可能被擋下、取消或失敗而留在審閱中，
+    /// 意見由 `tasks.onChange` 在任務真的離開審閱時清除。
     private func confirmDroppingComments(of id: TaskID, then proceed: @escaping @MainActor () -> Void) {
         let count = reviewComments.comments(for: id).count
         guard count > 0, let window else {
@@ -552,7 +555,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             on: window, message: "丟掉 \(count) 則未貼上的意見？", detail: "意見還沒貼到 claude，離開審閱後不會保留。",
             confirmTitle: "丟掉"
         ) { [weak self] in
-            self?.reviewComments.clear(id)
+            // 確認期間任務可能已離開審閱（例如從側邊欄繼續修改），這時不再做原本的動作。
+            guard self?.tasks.task(id)?.state == .reviewing else { return }
             proceed()
         }
     }
