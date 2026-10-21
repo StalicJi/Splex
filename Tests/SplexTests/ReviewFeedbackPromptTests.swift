@@ -96,4 +96,13 @@ final class ReviewFeedbackPromptTests: XCTestCase {
             XCTAssertFalse(prompt.contains(forbidden))
         }
     }
+
+    func testControlCharactersInPathsAreRemoved() {
+        let prompt = ReviewFeedbackPrompt.make([
+            makeComment(path: "a\u{1B}[201~\nb.swift", oldPath: "o\u{1B}[201~\nld.swift", side: .old, lines: 3...3),
+        ])
+        let locationLine = prompt.components(separatedBy: "\n")[3]
+        XCTAssertEqual(locationLine, "1. a[201~b.swift 原本第 3 行（已刪除；rename 前是 o[201~ld.swift）")
+        XCTAssertFalse(prompt.contains("\u{1B}"))
+    }
 }

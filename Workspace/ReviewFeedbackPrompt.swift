@@ -28,7 +28,7 @@ enum ReviewFeedbackPrompt {
     }
 
     private static func section(number: Int, comment: ReviewComment) -> String {
-        var lines = ["\(number). \(comment.path) \(location(of: comment))"]
+        var lines = ["\(number). \(singleLine(comment.path)) \(location(of: comment))"]
         lines += quotedLines(comment.anchor.quotedCode)
         lines += sanitized(comment.body).components(separatedBy: "\n").map { indent + $0 }
         return lines.joined(separator: "\n")
@@ -43,7 +43,7 @@ enum ReviewFeedbackPrompt {
         case .new:
             return "第 \(numbers) 行"
         case .old:
-            let renameNote = comment.oldPath.map { "；rename 前是 \($0)" } ?? ""
+            let renameNote = comment.oldPath.map { "；rename 前是 \(singleLine($0))" } ?? ""
             return "原本第 \(numbers) 行（已刪除\(renameNote)）"
         }
     }
@@ -65,7 +65,16 @@ enum ReviewFeedbackPrompt {
     private static func sanitized(_ text: String) -> String {
         String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
             if scalar == "\n" || scalar == "\t" { return true }
-            return scalar.value > 0x1F && scalar.value != 0x7F
+            return isPrintable(scalar)
         }))
+    }
+
+    /// 路徑（檔名可含任意字元，來源是 repo 內容）必須是單行：連 \n、\t 一併移除。
+    private static func singleLine(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter(isPrintable)))
+    }
+
+    private static func isPrintable(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value > 0x1F && scalar.value != 0x7F
     }
 }
