@@ -208,6 +208,44 @@ final class ReviewCommentsViewTests: XCTestCase {
         XCTAssertTrue(texts(in: try XCTUnwrap(review.commentList).view).contains("檔案已無修改"))
     }
 
+    func testOpenListUpdatesAfterRefreshedDiffLoads() throws {
+        let (review, window, task) = try makeReview()
+        book.save(try comment(path: "f0.txt", line: 11, body: "b 要改"), for: task.id)
+        try button("意見 (1)", in: window).performClick(nil)
+        let list = try XCTUnwrap(review.commentList)
+        XCTAssertEqual(list.entries.map(\.state), [.current])
+
+        git.diff = Self.changedDiff
+        try button("重新整理", in: window).performClick(nil)
+
+        waitUntil("diff 載入後清單改成位置已變動") { list.entries.map(\.state) == [.moved] }
+        XCTAssertTrue(review.commentList === list, "清單仍開著")
+    }
+
+    func testAllScopeJudgesLoadedFilesForMovedComments() throws {
+        let (review, window, task) = try makeReview(files: 2)
+        let scopeControl = try XCTUnwrap(descendants(of: NSSegmentedControl.self, in: window.contentView)
+            .first { $0.segmentCount == 2 && $0.label(forSegment: 1) == "全部" })
+        scopeControl.selectedSegment = 1
+        scopeControl.sendAction(scopeControl.action, to: scopeControl.target)
+        book.save(try comment(path: "f1.txt", line: 11, body: "b 要改"), for: task.id)
+        try button("意見 (1)", in: window).performClick(nil)
+        let list = try XCTUnwrap(review.commentList)
+
+        git.diff = Self.changedDiff
+        try button("重新整理", in: window).performClick(nil)
+        var f1DiffView: GitDiffView?
+        waitUntil("「全部」清單裡 f1.txt 的新側第 11 行換成 B") {
+            f1DiffView = self.descendants(of: GitDiffView.self, in: window.contentView)
+                .first { !$0.isHiddenOrHasHiddenAncestor && $0.commentChange?.path == "f1.txt" }
+            guard let f1DiffView, let row = f1DiffView.row(ofLine: 11, side: .new) else { return false }
+            return self.marker(in: f1DiffView, row: row) == .stale
+        }
+
+        XCTAssertEqual(review.commentListEntries().map(\.state), [.moved], "和格子的 .stale 一致")
+        waitUntil("開著的清單也更新") { list.entries.map(\.state) == [.moved] }
+    }
+
     func testListEntryRevealsLine() throws {
         let (review, window, task) = try makeReview(files: 2)
         book.save(try comment(path: "f1.txt", line: 12, body: "看這裡"), for: task.id)

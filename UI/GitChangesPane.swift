@@ -56,6 +56,9 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         let side: ReviewCommentAnchor.Side
     }
 
+    /// 逐檔或「全部」清單裡某個檔案的 diff 載入完成。
+    var onDiffLoad: (() -> Void)?
+
     /// 傳給逐檔與「全部」清單裡的每個 diff 檢視器；Git 歷史不設定。
     weak var commenting: GitDiffCommenting? {
         didSet {
@@ -123,6 +126,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
             self?.setScope(.singleFile)
             self?.select(change)
         }
+        expandedList.onDiffLoad = { [weak self] in self?.onDiffLoad?() }
 
         scopeControl.target = self
         scopeControl.action = #selector(scopeChanged)
@@ -241,6 +245,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
             case .failure(let error):
                 self.diffView.showMessage(GitStyle.message(for: error))
             }
+            self.onDiffLoad?()
         }
     }
 
@@ -251,9 +256,13 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         expandedList.reloadCommentMarkers()
     }
 
-    /// 逐檔 diff 已經載入 `path` 時回傳它目前的列，否則 nil（審閱畫面判斷意見位置是否變動）。
+    /// 逐檔或「全部」清單已經載入 `path` 的 diff 時回傳它目前的列，否則 nil（審閱畫面判斷意見位置是否變動）。
+    /// 不為了判斷而另外讀 diff。
     func displayedRows(forPath path: String) -> [GitDiffRow]? {
-        loadedChange?.path == path ? diffView.rows : nil
+        if loadedChange?.path == path { return diffView.rows }
+        // 「全部」清單只在顯示時才依目前的變更重建；還沒重建時裡面是上一次的 diff，不能拿來判斷。
+        guard !expandedListNeedsReload else { return nil }
+        return expandedList.loadedRows(forPath: path)
     }
 
     /// 切到逐檔、選取該檔案，diff 載入後捲到那一行。路徑不在目前的變更裡時什麼都不做。

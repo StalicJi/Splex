@@ -14,6 +14,8 @@ final class GitExpandedChangesList: NSObject {
     var view: NSView { scrollView }
     /// 「逐檔檢視」：切到逐檔模式並選取該檔案。
     var onOpenChange: ((GitFileChange) -> Void)?
+    /// 某個檔案的 diff 載入完成（成功或失敗）。
+    var onDiffLoad: (() -> Void)?
 
     private let scrollView = NSScrollView()
     private let stack = NSStackView()
@@ -98,6 +100,11 @@ final class GitExpandedChangesList: NSObject {
         sections.forEach { $0.reloadCommentMarkers() }
     }
 
+    /// `path` 的 diff 已經載入成功時回傳它的列，否則 nil。
+    func loadedRows(forPath path: String) -> [GitDiffRow]? {
+        sections.first { $0.change.path == path }?.loadedRows
+    }
+
     /// 並排／單欄切換時，已展開的 diff 一起換；之後才展開的會從 UserDefaults 讀到同一個模式。
     func setDiffMode(_ mode: GitDiffView.Mode) {
         sections.forEach { $0.setDiffMode(mode) }
@@ -134,7 +141,10 @@ final class GitExpandedChangesList: NSObject {
         guard let source, !sections.contains(where: \.isLoading),
               let next = sections.first(where: { $0.isExpanded && !$0.isLoaded })
         else { return }
-        next.load(from: source) { [weak self] in self?.loadNextDiff() }
+        next.load(from: source) { [weak self] in
+            self?.onDiffLoad?()
+            self?.loadNextDiff()
+        }
     }
 
     private func updateExpandAllTitle() {
@@ -165,8 +175,10 @@ final class GitCommitFileSection: NSObject {
     private(set) var isExpanded = false
     private(set) var isLoaded = false
     private(set) var isLoading = false
+    /// diff 載入成功後的列；還沒載入或載入失敗時為 nil。收合後仍保留。
+    private(set) var loadedRows: [GitDiffRow]?
 
-    private let change: GitFileChange
+    let change: GitFileChange
     private let disclosure = NSImageView()
     /// 第一次展開時才建立：大型 commit 有幾百個檔案，每個都先建好 diff 檢視器會讓排版卡住。
     private lazy var diffView = makeDiffView()
@@ -225,8 +237,11 @@ final class GitCommitFileSection: NSObject {
             self.isLoading = false
             self.isLoaded = true
             switch result {
-            case .success(let diff): self.diffView.show(diff, path: change.path)
-            case .failure(let error): self.diffView.showMessage(GitStyle.message(for: error))
+            case .success(let diff):
+                self.diffView.show(diff, path: change.path)
+                self.loadedRows = self.diffView.rows
+            case .failure(let error):
+                self.diffView.showMessage(GitStyle.message(for: error))
             }
             completion()
         }

@@ -33,6 +33,8 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         self.comments = comments
         super.init(nibName: nil, bundle: nil)
         changes.commenting = self
+        // ⌘R 後清單先於 diff 更新；diff 載入後再更新一次，「位置已變動」才對得上。
+        changes.onDiffLoad = { [weak self] in self?.refreshCommentList() }
         comments.onChange = { [weak self] id in
             guard let self, id == task?.id else { return }
             commentsDidChange()
@@ -175,7 +177,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         }
     }
 
-    /// 清單每則意見的狀態。`.moved` 要比對 diff，只判斷逐檔目前顯示的檔案，其他檔案視為 `.current`。
+    /// 清單每則意見的狀態。`.moved` 要比對 diff，只判斷逐檔或「全部」清單已載入 diff 的檔案，其他檔案視為 `.current`。
     func commentListEntries() -> [ReviewCommentList.Entry] {
         guard let task else { return [] }
         return comments.comments(for: task.id).map { comment in
