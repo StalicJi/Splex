@@ -516,8 +516,9 @@ private final class GitDiffTableView: NSTableView {
 }
 
 /// diff 的一格：整格底色加一行等寬字。未修改的行不畫底色，選取列時看得到系統的選取色。
+/// 繼承 NSTableCellView 是為了收到 row view 傳下來的 `backgroundStyle`（一般 NSView 收不到）。
 @MainActor
-final class GitDiffCellView: NSView {
+final class GitDiffCellView: NSTableCellView {
     enum Style {
         case context, added, deleted, filler, hunk
     }
@@ -542,6 +543,24 @@ final class GitDiffCellView: NSView {
     /// 只有行號格會有標記，畫在行號左邊。
     fileprivate(set) var commentMarker: GitDiffCommentMarker? {
         didSet { if commentMarker != oldValue { needsDisplay = true } }
+    }
+
+    /// NSTableRowView 依選取狀態設定（列被選取且表格是 key 時為 `.emphasized`）；此時底色是強調色，標記要換色才看得到。
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { if backgroundStyle != oldValue, commentMarker != nil { needsDisplay = true } }
+    }
+
+    /// 標記的顏色；選取且強調時改用選取文字的顏色（白色），stale 再調淡。
+    var commentMarkerColor: NSColor? {
+        guard let commentMarker else { return nil }
+        let isOnEmphasizedSelection = backgroundStyle == .emphasized
+        switch commentMarker {
+        case .current:
+            return isOnEmphasizedSelection ? .alternateSelectedControlTextColor : .controlAccentColor
+        case .stale:
+            return isOnEmphasizedSelection
+                ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.6) : .secondaryLabelColor
+        }
     }
 
     func configure(_ content: Content, language: GitSyntaxLanguage?, commentMarker: GitDiffCommentMarker? = nil) {
@@ -581,8 +600,7 @@ final class GitDiffCellView: NSView {
     private static let markerSize: CGFloat = 11
 
     private func drawCommentMarker() {
-        guard let commentMarker else { return }
-        let color: NSColor = commentMarker == .current ? .controlAccentColor : .secondaryLabelColor
+        guard let color = commentMarkerColor else { return }
         let configuration = NSImage.SymbolConfiguration(pointSize: Self.markerSize, weight: .regular)
             .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
         guard let image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: "有意見")?

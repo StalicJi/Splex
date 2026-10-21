@@ -144,6 +144,42 @@ final class GitDiffCommentingTests: XCTestCase {
         XCTAssertNil(marker(in: view, column: "newNumber", row: 4), "取消 commenting 後不畫標記")
     }
 
+    /// 表格是 key 時選取列的底色是強調色，強調色的標記會看不見：選取且強調時改用白色，stale 用半透明白色。
+    func testMarkerColorStaysVisibleOnEmphasizedSelection() throws {
+        let cell = GitDiffCellView()
+        cell.configure(.number(11, style: .context), language: nil, commentMarker: .current)
+        XCTAssertEqual(cell.commentMarkerColor, .controlAccentColor)
+        cell.backgroundStyle = .emphasized
+        XCTAssertEqual(cell.commentMarkerColor, .alternateSelectedControlTextColor)
+
+        cell.configure(.number(11, style: .context), language: nil, commentMarker: .stale)
+        XCTAssertEqual(cell.commentMarkerColor, NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.6))
+        cell.backgroundStyle = .normal
+        XCTAssertEqual(cell.commentMarkerColor, .secondaryLabelColor)
+
+        cell.configure(.number(11, style: .context), language: nil, commentMarker: nil)
+        XCTAssertNil(cell.commentMarkerColor)
+
+        // 選取狀態由 NSTableRowView 傳給格子。
+        let view = makeView()
+        let commenting = RecordingCommenting()
+        commenting.markers = [11: .current]
+        view.commenting = commenting
+        view.commentChange = change
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        self.window = window
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        let table = view.tableView
+        table.selectRowIndexes([2], byExtendingSelection: false)
+        let rowView = try XCTUnwrap(table.rowView(atRow: 2, makeIfNecessary: true))
+        rowView.isEmphasized = true
+        let newNumber = try XCTUnwrap(table.tableColumns.firstIndex { $0.identifier.rawValue == "newNumber" })
+        let markedCell = try XCTUnwrap(table.view(atColumn: newNumber, row: 2, makeIfNecessary: true) as? GitDiffCellView)
+        XCTAssertEqual(markedCell.backgroundStyle, .emphasized)
+        XCTAssertEqual(markedCell.commentMarkerColor, .alternateSelectedControlTextColor)
+    }
+
     func testRevealSelectsFileAndScrollsToLine() throws {
         let pane = GitChangesPane()
         let window = NSWindow(
