@@ -186,17 +186,31 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         return comment.anchor.matches(rows) ? .current : .stale
     }
 
-    /// 選取的第一列已經有意見就編輯那則，否則依選取範圍建新的。
+    /// 只選一列且那一列已經有意見就編輯那則，否則依選取範圍建新的。
     func requestComment(rows: [GitDiffRow], selection: IndexSet, clickedSide: ReviewCommentAnchor.Side?,
                         change: GitFileChange, anchorView: NSView, anchorRect: NSRect) {
         guard let task else { return }
-        let firstRow = selection.first { rows.indices.contains($0) && !rows[$0].isHunkHeader }
-        if let firstRow, let existing = comments.comment(for: task.id, path: change.path, covering: rows[firstRow]) {
+        let anchor = ReviewCommentAnchor(rows: rows, selection: selection, clickedSide: clickedSide)
+        let selectedRows = selection.filter { rows.indices.contains($0) && !rows[$0].isHunkHeader }
+        if selectedRows.count == 1, let index = selectedRows.first,
+           let existing = existingComment(on: rows[index], anchorSide: clickedSide == nil ? nil : anchor?.side,
+                                          taskID: task.id, path: change.path) {
             openEditor(for: existing, isNew: false, relativeTo: anchorRect, of: anchorView)
-        } else if let anchor = ReviewCommentAnchor(rows: rows, selection: selection, clickedSide: clickedSide) {
+        } else if let anchor {
             openEditor(for: ReviewComment(change: change, anchor: anchor, body: ""), isNew: true,
                        relativeTo: anchorRect, of: anchorView)
         }
+    }
+
+    /// anchorSide：並排時新意見會錨定的那一側，只用這一側找既有意見，點左欄的刪除行才不會打開右欄新增行的意見；
+    /// 單欄時為 nil，整列都算。
+    private func existingComment(
+        on row: GitDiffRow, anchorSide: ReviewCommentAnchor.Side?, taskID: TaskID, path: String
+    ) -> ReviewComment? {
+        let searchedRow = anchorSide.map { side in
+            GitDiffRow(kind: row.kind, old: side == .old ? row.old : nil, new: side == .new ? row.new : nil)
+        } ?? row
+        return comments.comment(for: taskID, path: path, covering: searchedRow)
     }
 
     /// 清單每則意見的狀態。`.moved` 要比對 diff，只判斷逐檔或「全部」清單已載入 diff 的檔案，其他檔案視為 `.current`。

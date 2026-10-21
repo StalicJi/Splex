@@ -116,6 +116,58 @@ final class ReviewCommentsViewTests: XCTestCase {
         XCTAssertEqual(comments.first?.body, "改那裡")
     }
 
+    func testSideBySideOldSideDoesNotReopenNewSideComment() throws {
+        let (review, window, task) = try makeReview()
+        let rows = GitDiffLayout.sideBySide(GitOutputParser.diff(from: "@@ -40,1 +45,1 @@ f\n-x\n+y\n", isTruncated: false))
+        let row = try XCTUnwrap(rows.firstIndex { $0.old?.number == 40 && $0.new?.number == 45 })
+        try request(review, rows: rows, row: row, clickedSide: .new, in: window)
+        try XCTUnwrap(review.editor).text = "新側"
+        review.editor?.save()
+
+        try request(review, rows: rows, row: row, clickedSide: .old, in: window)
+        let editor = try XCTUnwrap(review.editor)
+        XCTAssertEqual(editor.text, "", "左欄的刪除行是新的一則")
+        XCTAssertEqual(editor.title, "f0.txt 原本第 40 行")
+        editor.text = "舊側"
+        editor.save()
+        XCTAssertEqual(book.comments(for: task.id).map(\.anchor.side), [.new, .old])
+
+        try request(review, rows: rows, row: row, clickedSide: .new, in: window)
+        XCTAssertEqual(review.editor?.text, "新側", "右欄仍打開新側那則")
+    }
+
+    func testSideBySideContextRowReopensFromEitherSide() throws {
+        let (review, window, task) = try makeReview()
+        let rows = GitDiffLayout.sideBySide(GitOutputParser.diff(from: "@@ -40,2 +45,2 @@ f\n a\n-x\n+y\n", isTruncated: false))
+        let row = try XCTUnwrap(rows.firstIndex { $0.kind == .context && $0.old?.number == 40 })
+        try request(review, rows: rows, row: row, clickedSide: .new, in: window)
+        try XCTUnwrap(review.editor).text = "未修改的行"
+        review.editor?.save()
+
+        // 未修改的行點左欄也錨定新側，所以打開同一則，不會在同一行多出第二則。
+        try request(review, rows: rows, row: row, clickedSide: .old, in: window)
+        XCTAssertEqual(review.editor?.text, "未修改的行")
+        XCTAssertEqual(book.comments(for: task.id).count, 1)
+    }
+
+    func testMultiRowSelectionAddsNewCommentEvenIfFirstRowHasOne() throws {
+        let (review, window, task) = try makeReview()
+        let diffView = try diffView(in: window)
+        let row11 = try XCTUnwrap(diffView.row(ofLine: 11, side: .new))
+        let row12 = try XCTUnwrap(diffView.row(ofLine: 12, side: .new))
+        diffView.requestComment(selection: IndexSet(integer: row11), clickedSide: nil)
+        try XCTUnwrap(review.editor).text = "單行"
+        review.editor?.save()
+
+        diffView.requestComment(selection: IndexSet([row11, row12]), clickedSide: nil)
+        let editor = try XCTUnwrap(review.editor)
+        XCTAssertEqual(editor.text, "", "多列選取一律新增")
+        XCTAssertEqual(editor.title, "f0.txt 第 11–12 行")
+        editor.text = "兩行"
+        editor.save()
+        XCTAssertEqual(book.comments(for: task.id).map(\.body), ["單行", "兩行"])
+    }
+
     // MARK: - 草稿
 
     func testDraftKeptWhenEditorClosesOutsideAndDroppedOnCancel() throws {
@@ -339,6 +391,17 @@ final class ReviewCommentsViewTests: XCTestCase {
         let row = try XCTUnwrap(rows.firstIndex { $0.new?.number == line })
         let anchor = try XCTUnwrap(ReviewCommentAnchor(rows: rows, selection: IndexSet(integer: row), clickedSide: nil))
         return ReviewComment(change: GitFileChange(status: .modified, path: path, oldPath: nil), anchor: anchor, body: body)
+    }
+
+    /// 不經過 diff 檢視器，直接對審閱畫面要求意見（並排的列由測試自己排）。
+    private func request(
+        _ review: TaskReviewViewController, rows: [GitDiffRow], row: Int, clickedSide: ReviewCommentAnchor.Side?,
+        in window: NSWindow
+    ) throws {
+        review.requestComment(
+            rows: rows, selection: IndexSet(integer: row), clickedSide: clickedSide,
+            change: GitFileChange(status: .modified, path: "f0.txt", oldPath: nil),
+            anchorView: try XCTUnwrap(window.contentView), anchorRect: .zero)
     }
 
     /// 模擬點 popover 外面關閉（`.transient`）：不經過「取消」或「儲存」。

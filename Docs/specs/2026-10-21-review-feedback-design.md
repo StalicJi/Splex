@@ -56,7 +56,7 @@
 - **多行**：拖選或 Shift 點選幾列，在選取範圍上按右鍵，選「加入意見…」。右鍵單一列也有同一個選項。
 - 跳出錨定在該列的 `NSPopover`：上方一行顯示 `路徑 第 N 行` 或 `第 N–M 行`，下方是多行文字框。⌘↩ 儲存、Esc 取消；內容空白時「儲存」不能按。
 - 點 popover 外面關閉時保留草稿：下次在同一個位置新增（或打開同一則意見）時帶回；按「取消」或 Esc 丟掉草稿，儲存後清掉，離開審閱時全部清空。
-- 已經有意見的列，雙擊會打開那則意見編輯，不會新增第二則。
+- 已經有意見的列，雙擊（或右鍵單一列）會打開那則意見編輯，不會新增第二則；並排時只看新意見會錨定的那一側（3.2），點左欄的刪除行不會打開右欄新增行的意見。選取多列時一律新增。
 - 有意見的列在行號欄畫一個小標記（`text.bubble` SF Symbol，沿用強調色），選取或捲動時都看得到。
 
 ### 3.2 對應到哪一側的行號
@@ -166,7 +166,7 @@
 
 `AgentMonitor` 的修改：新增 `refreshedActivity(for:) async`，立刻讀一次再回傳該窗格的狀態（3.6 的「貼上前再讀一次」）。目前 `refresh(completion:)` 被下一次 refresh 取代時，前一次的 completion 不會被呼叫；改成保留尚未呼叫的 completion，在取代它的那次讀完時一起呼叫，否則定時器剛好觸發時，等狀態的一方會永遠等不到。
 
-`ReviewFeedbackDelivery` 依賴 `WorkspaceManager`（找窗格與 live session）和一個讀狀態的閉包（正式環境接 `AgentMonitor.refreshedActivity`）。貼上成功後也由它把該窗格設為作用中窗格（`WorkspaceManager.setActivePane`），UI 只需要聚焦作用中的終端機。不放進 `TaskManager`，因為 `TaskManager` 管的是 git 與任務狀態，不認識 `AgentMonitor`；回到進行中仍由 UI 在 `.sent` 之後呼叫 `TaskManager.resumeWork`。
+`ReviewFeedbackDelivery` 依賴 `WorkspaceManager`（找窗格與 live session）和一個讀狀態的閉包（正式環境接 `AgentMonitor.refreshedActivity`）。貼上成功後也由它把該窗格設為作用中窗格（`WorkspaceManager.setActivePane`），UI 只需要聚焦作用中的終端機。不放進 `TaskManager`，因為 `TaskManager` 管的是 git 與任務狀態，不認識 `AgentMonitor`；回到進行中仍由 UI 在 `.pasted` 之後呼叫 `TaskManager.resumeWork`。
 
 ### 5.2 Terminal 層
 
