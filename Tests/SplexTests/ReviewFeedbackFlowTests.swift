@@ -195,6 +195,27 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         XCTAssertTrue(book.comments(for: task.id).isEmpty)
     }
 
+    func testOpeningGitHistoryWithCommentsConfirmsFirst() throws {
+        let (window, task, _) = try makeController()
+        let controller = try XCTUnwrap(controller)
+        try saveComment(for: task)
+
+        controller.toggleGitHistory(nil)
+        var sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
+        try button("取消", in: sheet.contentView).performClick(nil)
+        waitUntil("取消後關閉") { window.attachedSheet == nil }
+        XCTAssertFalse(controller.isShowingGitHistory, "取消時不開 Git 歷史")
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+        XCTAssertEqual(book.comments(for: task.id).count, 1)
+
+        controller.toggleGitHistory(nil)
+        sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
+        try button("丟掉", in: sheet.contentView).performClick(nil)
+        waitUntil("丟掉後打開 Git 歷史") { controller.isShowingGitHistory }
+        XCTAssertEqual(tasks.task(task.id)?.state, .working)
+        XCTAssertTrue(book.comments(for: task.id).isEmpty)
+    }
+
     func testDiscardDoesNotAskAboutComments() throws {
         let (window, task, _) = try makeController()
         try saveComment(for: task)
