@@ -16,6 +16,9 @@ final class GhosttyTerminalSession: TerminalSession {
     /// 由 `GhosttyRuntime` 設定，主題改變時會更新。
     var unfocusedPaneOverlay: NSColor?
 
+    /// 這個窗格的捲動緩衝搜尋；測試會讀它的 `state`。
+    let search: TerminalSearchController
+
     private let surfaceView: GhosttySurfaceView
     private let containerView: GhosttyTerminalContainerView
 
@@ -23,10 +26,14 @@ final class GhosttyTerminalSession: TerminalSession {
     private nonisolated(unsafe) var surface: ghostty_surface_t?
 
     init(app: ghostty_app_t, configuration: TerminalSessionConfiguration) throws {
-        surfaceView = GhosttySurfaceView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
-        // 容器要在 makeSurface 前建立（userdata 需要完整初始化的 self）；surface 這時還沒有 layer，
-        // libghostty 之後照樣能把它設成 layer-hosting。
-        containerView = GhosttyTerminalContainerView(surfaceView: surfaceView)
+        let surfaceView = GhosttySurfaceView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        self.surfaceView = surfaceView
+        // controller 與容器要在 makeSurface 前建立（userdata 需要完整初始化的 self）；surface 這時還沒有 layer，
+        // libghostty 之後照樣能把它設成 layer-hosting。binding action 送出時才讀 attach 後的 surface。
+        search = TerminalSearchController(perform: { [weak surfaceView] action in
+            surfaceView?.performBindingAction(action)
+        })
+        containerView = GhosttyTerminalContainerView(surfaceView: surfaceView, search: search)
         let userdata = Unmanaged.passUnretained(self).toOpaque()
         let surface = try Self.makeSurface(
             app: app, view: surfaceView, userdata: userdata, configuration: configuration)
@@ -35,6 +42,9 @@ final class GhosttyTerminalSession: TerminalSession {
         surfaceView.onBecomeFirstResponder = { [weak self] in
             guard let self else { return }
             self.delegate?.terminalSessionDidBecomeFocused(self)
+        }
+        surfaceView.onApplicationDidBecomeActive = { [weak self] in
+            self?.search.refreshFromPasteboard()
         }
     }
 
@@ -89,6 +99,7 @@ final class GhosttyTerminalSession: TerminalSession {
 
     func close() {
         guard let surface else { return }
+        search.stop()
         surfaceView.detachSurface()
         ghostty_surface_free(surface)
         self.surface = nil
@@ -193,6 +204,23 @@ final class GhosttyTerminalSession: TerminalSession {
                 title: notification.title.map { String(cString: $0) } ?? "",
                 body: notification.body.map { String(cString: $0) } ?? "")
             _ = delegate?.terminalSession(self, didRequestAttention: attention)
+            return true
+
+        case GHOSTTY_ACTION_START_SEARCH:
+            // needle 只有「使用所選範圍尋找」會帶；NULL 表示沿用尋找剪貼簿。
+            search.begin(needle: action.action.start_search.needle.map { String(cString: $0) })
+            return true
+
+        case GHOSTTY_ACTION_END_SEARCH:
+            search.end()
+            return true
+
+        case GHOSTTY_ACTION_SEARCH_TOTAL:
+            search.update(total: Int(action.action.search_total.total))
+            return true
+
+        case GHOSTTY_ACTION_SEARCH_SELECTED:
+            search.update(selected: Int(action.action.search_selected.selected))
             return true
 
         default:

@@ -228,7 +228,94 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitForLine(in: session, description: "窄窗格的 stty size") { $0 == "\(grid.rows) \(grid.columns)" }
     }
 
+    // MARK: - 搜尋
+
+    /// 從容器開始搜尋、打字、導覽到結束，整條路都經過 libghostty 的 binding action 與搜尋回呼。
+    func testSearchRoundTripThroughLibghostty() throws {
+        let savedFind = NSPasteboard.find.string(forType: .string)
+        defer { restoreFindPasteboard(savedFind) }
+        let session = try startSession(Self.isolatedShell)
+        let window = try XCTUnwrap(session.view.window)
+        let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
+
+        // 指令本身不含 needle，畫面上只有輸出的 3 筆。
+        run("printf 'nee%sdle-%s\\n' '' 1 '' 2 '' 3; echo other", in: session)
+        waitForLine(in: session, description: "輸出完成") { $0 == "other" }
+
+        container.startSearch(nil)
+        waitUntil("搜尋列顯示且輸入框有焦點") {
+            guard let bar = container.searchBar, !bar.isHidden else { return false }
+            return isFocusInside(bar, of: window)
+        }
+        let bar = try XCTUnwrap(container.searchBar)
+
+        bar.searchField.stringValue = "needle"
+        bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: bar.searchField))
+        waitUntil("libghostty 回報 3 筆") { session.search.state?.total == 3 } onTimeout: {
+            "狀態：\(String(describing: session.search.state))"
+        }
+
+        XCTAssertTrue(isFocusInside(bar, of: window), "打字後焦點仍在搜尋框")
+        let fieldEditor = try XCTUnwrap(window.firstResponder)
+        let findNext = #selector(GhosttyTerminalContainerView.findNext(_:))
+        // 第一次 findNext 後的計數不寫死（實測打字後不會自動選取，顯示 -/3，但這不是本測試要固定的行為）。
+        var attempts = 0
+        while bar.counterText != "3/3" && attempts < 5 {
+            let before = session.search.state?.selected
+            XCTAssertTrue(fieldEditor.tryToPerform(findNext, with: nil), "responder chain 從 field editor 到得了容器")
+            waitUntil("選取的結果改變") { session.search.state?.selected != before } onTimeout: {
+                "狀態：\(String(describing: session.search.state))"
+            }
+            attempts += 1
+        }
+        XCTAssertEqual(bar.counterText, "3/3")
+        XCTAssertFalse(bar.isOlderEnabled, "已在最舊一筆")
+
+        // 不測「最舊一筆再往上找」：實測 libghostty 會循環回 1/3，與 spec 3.3 的假設不同，待決定。
+        XCTAssertTrue(session.focusView.tryToPerform(
+            #selector(GhosttyTerminalContainerView.findPrevious(_:)), with: nil), "surface 的 responder chain 到得了容器")
+        waitUntil("往下找到 2/3") { bar.counterText == "2/3" } onTimeout: { "計數：\(bar.counterText)" }
+
+        session.search.requestEnd()
+        waitUntil("搜尋列隱藏、焦點回到終端機") {
+            bar.isHidden && window.firstResponder === session.focusView
+        } onTimeout: {
+            "isHidden=\(bar.isHidden) firstResponder=\(String(describing: window.firstResponder))"
+        }
+        XCTAssertNil(session.search.state)
+    }
+
+    func testSearchFieldFocusReportsTerminalFocus() throws {
+        let savedFind = NSPasteboard.find.string(forType: .string)
+        defer { restoreFindPasteboard(savedFind) }
+        let session = try startSession(Self.isolatedShell)
+        let window = try XCTUnwrap(session.view.window)
+        let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
+        let delegate = FocusRecordingDelegate()
+        session.delegate = delegate
+
+        container.startSearch(nil)
+
+        waitUntil("輸入框有焦點並通知 delegate") {
+            guard let bar = container.searchBar else { return false }
+            return isFocusInside(bar, of: window) && delegate.focusCount > 0
+        } onTimeout: {
+            "focusCount=\(delegate.focusCount) firstResponder=\(String(describing: window.firstResponder))"
+        }
+    }
+
     // MARK: - 輔助
+
+    private func isFocusInside(_ view: NSView, of window: NSWindow) -> Bool {
+        (window.firstResponder as? NSView)?.isDescendant(of: view) ?? false
+    }
+
+    private func restoreFindPasteboard(_ string: String?) {
+        NSPasteboard.find.clearContents()
+        if let string {
+            NSPasteboard.find.setString(string, forType: .string)
+        }
+    }
 
     private func startSession(_ configuration: TerminalSessionConfiguration) throws -> GhosttyTerminalSession {
         let engine = self.engine ?? GhosttyTerminalEngine()
@@ -263,6 +350,17 @@ private final class CloseRecordingDelegate: TerminalSessionDelegate {
     func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool) {
         closeRequestCount += 1
     }
+}
+
+@MainActor
+private final class FocusRecordingDelegate: TerminalSessionDelegate {
+    private(set) var focusCount = 0
+
+    func terminalSessionDidBecomeFocused(_ session: TerminalSession) {
+        focusCount += 1
+    }
+
+    func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool) {}
 }
 
 @MainActor

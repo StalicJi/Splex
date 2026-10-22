@@ -21,6 +21,15 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     /// 取得鍵盤焦點時呼叫，讓 Session 通知上層更新目前作用中的 Pane。
     var onBecomeFirstResponder: (() -> Void)?
+    /// 從別的 App 切回 Splex 時呼叫，讓搜尋中的 controller 重新讀尋找剪貼簿。只在 View 放進視窗後才會觸發。
+    var onApplicationDidBecomeActive: (() -> Void)?
+
+    var hasSurface: Bool { surface != nil }
+
+    var hasSelection: Bool {
+        guard let surface else { return false }
+        return ghostty_surface_has_selection(surface)
+    }
 
     /// 非 nil 表示正在 keyDown 中；interpretKeyEvents 產生的文字先累積在這裡，再隨按鍵事件一起送出。
     private var keyTextAccumulator: [String]?
@@ -151,7 +160,12 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         }
         focusObservers = names.map { name, object in
             center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updateSurfaceFocus() }
+                MainActor.assumeIsolated {
+                    self?.updateSurfaceFocus()
+                    if name == NSApplication.didBecomeActiveNotification {
+                        self?.onApplicationDidBecomeActive?()
+                    }
+                }
             }
         }
         updateSurfaceFocus()
@@ -468,8 +482,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)):
-            guard let surface else { return false }
-            return ghostty_surface_has_selection(surface)
+            return hasSelection
         case #selector(paste(_:)):
             return surface != nil && NSPasteboard.general.string(forType: .string) != nil
         case #selector(selectAll(_:)):
@@ -479,7 +492,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    private func performBindingAction(_ action: String) {
+    func performBindingAction(_ action: String) {
         guard let surface else { return }
         let succeeded = action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
         if !succeeded {
