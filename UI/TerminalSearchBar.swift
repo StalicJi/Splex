@@ -39,6 +39,8 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate {
         self.controller = controller
         super.init(frame: .zero)
         setUp()
+        // 加進容器到第一次排版之間，frame 會變成 autoresizing 約束；寬度為 0 會和內容的最小寬度衝突。
+        setFrameSize(NSSize(width: Self.preferredWidth, height: fittingSize.height))
     }
 
     @available(*, unavailable)

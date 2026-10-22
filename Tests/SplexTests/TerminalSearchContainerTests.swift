@@ -68,6 +68,16 @@ final class TerminalSearchContainerTests: XCTestCase {
         XCTAssertFalse(bar.isHidden)
     }
 
+    /// 搜尋列一加進容器、還沒排版前，寬度就要放得下內容；寬度為 0 時排版會出現
+    /// 「Unable to simultaneously satisfy constraints」（2026-10-22 實機 log 發現）。
+    func testNewSearchBarFitsItsContentBeforeLayout() throws {
+        controller.begin(needle: "abc")
+        let bar = try XCTUnwrap(container.searchBar)
+
+        XCTAssertGreaterThanOrEqual(bar.frame.width, bar.fittingSize.width, "建立時的寬度要容得下輸入框、計數與按鈕")
+        XCTAssertGreaterThanOrEqual(bar.frame.height, bar.fittingSize.height)
+    }
+
     func testSearchBarStaysInsideNarrowPane() throws {
         controller.begin(needle: "abc")
         let bar = try XCTUnwrap(container.searchBar)
