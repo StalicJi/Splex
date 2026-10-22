@@ -116,30 +116,34 @@ final class PaneHeaderTests: XCTestCase {
         let (manager, workspaceID, firstPane) = try makeWorkspace()
         manager.split(firstPane, placement: .right, in: workspaceID)
         let window = try openWindow(manager)
+        // 結束全部後只重啟第二個窗格，讓畫面上恰好只有 firstPane 一個佔位畫面，按下的是哪個窗格才確定。
         manager.terminateSessions(in: workspaceID)
+        let tabBefore = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        let secondPane = try XCTUnwrap(tabBefore.layout.paneIDs.first { $0 != firstPane })
+        manager.restartSession(in: secondPane, workspaceID: workspaceID)
         window.contentView?.layoutSubtreeIfNeeded()
+
+        let tabStopped = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        let oldSession = try XCTUnwrap(tabStopped.paneSessions[firstPane])
+        let secondSession = try XCTUnwrap(tabStopped.paneSessions[secondPane])
+        XCTAssertNil(manager.liveSession(oldSession))
+        XCTAssertNotNil(manager.liveSession(secondSession))
 
         let placeholders = descendants(of: SessionPlaceholderView.self, in: window.contentView)
             .filter { !$0.isHiddenOrHasHiddenAncestor }
-        XCTAssertFalse(placeholders.isEmpty, "結束的窗格要顯示佔位畫面")
-        let restartButtons = placeholders.flatMap { descendants(of: NSButton.self, in: $0) }.filter { $0.title == "重新啟動" }
-        XCTAssertEqual(restartButtons.count, placeholders.count)
-        let texts = placeholders.flatMap { texts(in: $0) }
-        XCTAssertTrue(texts.contains("終端機未執行"), "佔位畫面要說明窗格的狀態")
-
-        let tabBefore = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
-        let oldSession = try XCTUnwrap(tabBefore.paneSessions[firstPane])
-        XCTAssertNil(manager.liveSession(oldSession))
-        let firstPlaceholder = try XCTUnwrap(placeholders.first { $0.identifier?.rawValue == firstPane.description }
-            ?? placeholders.first)
-        try XCTUnwrap(descendants(of: NSButton.self, in: firstPlaceholder).first { $0.title == "重新啟動" }).performClick(nil)
+        let placeholder = try XCTUnwrap(placeholders.first)
+        XCTAssertEqual(placeholders.count, 1, "只有結束的那個窗格顯示佔位畫面")
+        // 原因文字（failureReason）只在啟動失敗時才有，這裡只鎖住狀態標題與按鈕。
+        XCTAssertTrue(texts(in: placeholder).contains("終端機未執行"))
+        let restartButton = try XCTUnwrap(descendants(of: NSButton.self, in: placeholder).first { $0.title == "重新啟動" })
+        restartButton.performClick(nil)
 
         let tabAfter = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
         XCTAssertEqual(tabAfter.layout.paneIDs, tabBefore.layout.paneIDs, "版面不變，窗格 ID 不變")
-        let restartedPanes = tabAfter.layout.paneIDs.filter { pane in
-            tabAfter.paneSessions[pane].flatMap { manager.liveSession($0) } != nil
-        }
-        XCTAssertEqual(restartedPanes.count, 1, "只重新啟動按下的那個窗格")
+        let newSession = try XCTUnwrap(tabAfter.paneSessions[firstPane])
+        XCTAssertNotEqual(newSession, oldSession, "同一個窗格換成新的 session")
+        XCTAssertNotNil(manager.liveSession(newSession))
+        XCTAssertEqual(tabAfter.paneSessions[secondPane], secondSession, "另一個窗格不受影響")
     }
 
     func testHeaderShowsIconOfRunningCodingAgent() throws {
