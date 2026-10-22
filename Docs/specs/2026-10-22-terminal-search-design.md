@@ -2,6 +2,7 @@
 
 日期：2026-10-22
 狀態：設計已確認，待寫實作計畫
+修訂：2026-10-22 搜尋列改放在容器 View，不放進 surface view（surface 是 layer-hosting view，見第 5 節）
 
 ## 1. 目的
 
@@ -95,10 +96,10 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 情境 | 行為 |
 |---|---|
 | ⌘F 開啟，或搜尋中再按 ⌘F | 焦點移到輸入框，字全選 |
-| 搜尋框有焦點時發生 reload（標題變動、需要注意、版面變動等） | 不搶焦點：`focusActiveTerminal` 把「first responder 是作用中終端機的 View，或是它的子 View」都當作已經有焦點 |
-| 點另一個窗格還開著的搜尋框 | 那個窗格變成作用中窗格，並清除它的「需要注意」：輸入框取得焦點時呼叫 surface 的 `onBecomeFirstResponder`，走既有的 `terminalSessionDidBecomeFocused` |
+| 搜尋框有焦點時發生 reload（標題變動、需要注意、版面變動等） | 不搶焦點：`focusActiveTerminal` 把「first responder 是作用中 session 的 `view`（容器），或是它的子 View」都當作已經有焦點；搜尋框與 surface 都在容器底下 |
+| 點另一個窗格還開著的搜尋框 | 那個窗格變成作用中窗格，並清除它的「需要注意」：輸入框取得焦點時由容器呼叫 surface 的 `onBecomeFirstResponder`，走既有的 `terminalSessionDidBecomeFocused` |
 | 焦點在搜尋框時 libghostty 看到的焦點 | surface 失去焦點（游標變空心；開了 focus reporting 的程式會收到 `\e[O`）。沿用 `SurfaceFocusTracker`，不特別處理，和 upstream 一致 |
-| 關閉搜尋列 | 焦點原本在搜尋列裡，就還給該窗格的終端機；原本在別處（例如 Sidebar），就不動 |
+| 關閉搜尋列 | 焦點原本在搜尋列裡，就還給該窗格的終端機（surface）；原本在別處（例如 Sidebar），就不動 |
 | 搜尋中切換 Tab 或 Workspace 再切回來 | 搜尋列、反白、計數都還在；焦點回到終端機，不是搜尋框 |
 | 點終端機 | 終端機取得焦點，搜尋列與反白保留 |
 
@@ -126,7 +127,7 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 
 ### 4.1 「編輯 > 尋找」子選單
 
-放在「全選」之後，中間一條分隔線。action 送往 first responder，由 `GhosttySurfaceView` 轉成 binding action，和現有的拷貝、貼上相同。
+放在「全選」之後，中間一條分隔線。action 送往 first responder；surface 不處理這四個 action，沿 responder chain 交給它的 superview `GhosttyTerminalContainerView`，由容器轉成 binding action 或呼叫 controller（5.1）。
 
 | 項目 | 快捷鍵 | action | binding action | 何時可用 |
 |---|---|---|---|---|
@@ -135,14 +136,14 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 尋找上一個 | ⌘⇧G | `findPrevious(_:)` | `navigate_search:previous` | 該窗格搜尋中 |
 | 使用所選範圍尋找 | ⌘E | `searchSelection(_:)` | `search_selection` | 終端機有選取文字 |
 
-- 可用與否由 `GhosttySurfaceView.validateUserInterfaceItem` 判斷。焦點在 Sidebar、Git 歷史、審閱畫面時 responder chain 上沒有終端機，四項自動停用。
+- 可用與否由 `GhosttyTerminalContainerView.validateUserInterfaceItem` 判斷。焦點在 Sidebar、Git 歷史、審閱畫面時 responder chain 上沒有終端機，四項自動停用。
 - 「結束搜尋」不進選單；Ghostty 預設的 ⌘⇧F 沒被 Splex 選單占用，照樣由 libghostty 處理。
 - 選單快捷鍵優先於使用者在 Ghostty 設定裡的同一組按鍵（和現有拷貝、貼上相同）；綁到其他按鍵的 `start_search` 仍然有效。
 
 ### 4.2 焦點在搜尋框時的按鍵
 
 - ⌘C、⌘V、⌘A 由 field editor 處理，作用在輸入框的文字。
-- ⌘F、⌘G、⌘⇧G、⌘E 輸入框不處理，沿 responder chain 經 `TerminalSearchBar` 傳到 `GhosttySurfaceView`，所以在搜尋框裡也能導覽。
+- ⌘F、⌘G、⌘⇧G、⌘E 輸入框不處理，沿 responder chain 經 `TerminalSearchBar` 傳到 `GhosttyTerminalContainerView`，所以在搜尋框裡也能導覽。
 
 ### 4.3 「Git 歷史」改成 ⌘⌥G
 
@@ -158,26 +159,49 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 
 ## 5. 架構
 
-採「AppKit 搜尋列放進 surface view」：搜尋列是 `GhosttySurfaceView` 的子 View，因此搜尋框有焦點時，選單指令經 responder chain 自然到達所屬窗格的 surface，不必另外轉送；搜尋列也跟著窗格移動、隱藏、縮放。`TerminalSession` protocol 不變，`FakeTerminalEngine` 不受影響。
+採「AppKit 搜尋列與 surface 放在同一個容器 View」：`GhosttyTerminalSession.view` 改成回傳新的 `GhosttyTerminalContainerView`，裡面是填滿的 `GhosttySurfaceView` 和右上角的 `TerminalSearchBar`，兩者是兄弟 View。
 
-### 5.1 Terminal 層（`Terminal/TerminalSearch.swift`，新）
+**為什麼不把搜尋列直接放進 surface view**：libghostty 在 macOS 會把 `GhosttySurfaceView` 設成 layer-hosting view（先指定 `layer` 再設 `wantsLayer = true`，見 `Vendor/ghostty/src/renderer/Metal.zig:96-107`），layer 內容由 libghostty 自己控制。Apple 的規範是 layer-hosting view 不應有子 View，AppKit 不替它管理子 View 的 layer，繪製順序與更新都不保證。upstream 的搜尋框也是和 surface 同層的兄弟 View（SwiftUI ZStack）。
 
-**`TerminalSearchState`**（純值型別，不依賴 AppKit）
+**為什麼放在容器裡仍能用 responder chain**：surface 和搜尋列的 `nextResponder` 都是容器，所以四個搜尋指令放在容器上，焦點在終端機或搜尋框都收得到，不必另外轉送；搜尋列也跟著容器移動、隱藏、縮放、被圓角裁切。
+
+### 5.1 Terminal 層
+
+**`TerminalSession` protocol**（修改，`Terminal/TerminalSession.swift`）
+
+- 新增 `var focusView: NSView { get }`：要取得鍵盤焦點時交給 `makeFirstResponder` 的 View。protocol extension 預設回傳 `view`，`FakeTerminalSession` 不用改；`GhosttyTerminalSession` 回傳 surface。
+- `view` 的意義不變：放進版面的那個 View（Ghostty 版現在是容器）。
+
+**`TerminalSearchState`**（`Terminal/TerminalSearch.swift`，新；純值型別，不依賴 AppKit）
 
 - 欄位：`needle: String`、`total: Int?`、`selected: Int?`（`nil` 對應 C 介面的 `-1`）。
 - 推導：計數文字、`canGoOlder`（↑）、`canGoNewer`（↓），規則見 3.2 表格。
 - 靜態規則：`normalizedNeedle(_:)`（換行改空白）、`sendDelay(for:)`（空字串或 3 個字以上為 0，否則 0.3 秒）。
 
-**`TerminalSearchController`**（每個 session 一個，深模組）
+**`TerminalSearchController`**（同檔；每個 session 一個，深模組）
 
 - 對外介面：`begin(needle:)`、`end()`、`needleDidChange(_:)`、`next()`、`previous()`、`update(total:)`、`update(selected:)`、`refreshFromPasteboard()`、`stop()`，以及唯讀的 `state: TerminalSearchState?`（`nil` 表示沒在搜尋）。
 - 內部負責：延遲送出與取消、換行正規化、尋找剪貼簿讀寫、組 binding action 字串、搜尋結束後忽略遲到的回呼。
 - 依賴從 init 注入：`perform: (String) -> Void`（送 binding action）、`NSPasteboard`（預設 `.find`）、可手動觸發的計時器。
-- 透過 `presenter`（弱參考，由 surface view 實作）通知：顯示或更新、要求輸入框取得焦點並全選、隱藏。
+- 透過 `presenter`（弱參考，由容器實作）通知：顯示或更新、要求輸入框取得焦點並全選、隱藏。
+
+**`GhosttyTerminalContainerView`**（`Terminal/Ghostty/GhosttyTerminalContainerView.swift`，新）
+
+- 一般的 layer-backed `NSView`，`isFlipped` 與 surface 相同（`false`），`acceptsFirstResponder` 為 `false`（焦點一律給 surface 或輸入框）；surface 以 autoresizing 填滿 bounds。
+- 實作 presenter：需要時建立 `TerminalSearchBar` 並加為子 View，放在 surface 之上、右上角（內距 `Spacing.gutter`），在 `layout()` 依 bounds 決定寬度（6 節）；隱藏時若焦點在搜尋列內就把焦點交給 surface。
+- 新增 `@objc` 指令 `startSearch(_:)`、`findNext(_:)`、`findPrevious(_:)`、`searchSelection(_:)`，實作 `NSUserInterfaceValidations` 判斷可用與否（4.1）。`startSearch`、`searchSelection` 經 surface 送 binding action；`findNext`、`findPrevious` 呼叫 controller。
+- 圓角：`TerminalAreaView.roundCardCorners` 原本就作用在 `session.view`，現在變成容器；`roundCorners` 會設 `masksToBounds`，連同 surface 的 layer 一起裁切。
+
+**`GhosttySurfaceView`**（修改）
+
+- 原本 private 的 `performBindingAction(_:)` 改成 internal，供容器與 controller 使用。
+- 不加子 View；拷貝、貼上、全選維持原樣。
+- 監聽 `NSApplication.didBecomeActiveNotification` 的地方（`observeFocusChanges`）另外通知容器，讓搜尋中的 controller 呼叫 `refreshFromPasteboard()`。
 
 **`GhosttyTerminalSession`**（修改）
 
-- 建立 surface 時建立 controller，`perform` 接到 surface view 的 binding action。
+- 建立 surface 時一併建立容器與 controller，`perform` 接到 surface 的 `performBindingAction`。
+- `view` 回傳容器，`focusView` 回傳 surface。
 - `handle(action:)` 新增：`START_SEARCH` → `begin(needle:)`；`END_SEARCH` → `end()`；`SEARCH_TOTAL` → `update(total:)`；`SEARCH_SELECTED` → `update(selected:)`。四者都回傳 true。
 - `close()` 時呼叫 `controller.stop()`。
 
@@ -186,27 +210,27 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 **`TerminalSearchBar`**（`UI/TerminalSearchBar.swift`，新）
 
 - AppKit View：輸入框（placeholder「搜尋」）、計數文字、↑ ↓ ✕ 三個按鈕；用 DesignTokens 的間距、字型、顏色，淺色與深色模式都要清楚。
-- 只把使用者操作轉給 controller（`needleDidChange`、`next`、`previous`、結束），以及「Esc 且有字」時請 surface 取回焦點；自己不保存搜尋狀態。
-- 輸入框取得焦點時呼叫 surface 的 `onBecomeFirstResponder`（3.4）。
+- 只把使用者操作轉給 controller（`needleDidChange`、`next`、`previous`、結束），以及「Esc 且有字」時請容器把焦點交給 surface；自己不保存搜尋狀態。
+- 輸入框取得焦點時呼叫 surface 原本的 `onBecomeFirstResponder`（3.4），由容器接線。
 
-**`GhosttySurfaceView`**（修改）
+**`TerminalAreaView`**（修改）
 
-- 實作 presenter：需要時建立 `TerminalSearchBar` 並加為子 View，以 autoresizing 固定在右上角（內距 `Spacing.gutter`）；隱藏時若焦點在搜尋列內就 `makeFirstResponder(self)`。
-- 新增 `@objc` 指令 `startSearch(_:)`、`findNext(_:)`、`findPrevious(_:)`、`searchSelection(_:)`，並在 `validateUserInterfaceItem` 判斷可用與否（4.1）。
-- 從 App 回到前景時，若搜尋中就呼叫 `controller.refreshFromPasteboard()`。
+- `activeTerminalView` 維持回傳作用中 session 的 `view`（容器），用來判斷焦點是否已在這個終端機裡。
+- 新增 `activeTerminalFocusView`，回傳作用中 session 的 `focusView`，給 `makeFirstResponder` 使用。
 
 **`WorkspaceContentViewController.focusActiveTerminal`**（修改，`UI/WorkspaceContentViewController.swift:254-262`）
 
-- 「已經有焦點」的判斷從 `window.firstResponder === target` 改成「是 target 或 target 的子 View」。
+- 「已經有焦點」的判斷從 `window.firstResponder === target` 改成「first responder 是 `activeTerminalView` 或它的子 View」；搜尋框（field editor）與 surface 都在容器底下。
+- 需要移動焦點時改成 `makeFirstResponder(activeTerminalFocusView)`。
 
 **`MainMenu`**（修改）：新增 4.1 的子選單、4.3 的改鍵。
 
 ### 5.3 資料流
 
 ```
-⌘F → GhosttySurfaceView.startSearch → binding "start_search" → libghostty
+⌘F → surface（first responder）不處理 → 容器.startSearch → binding "start_search" → libghostty
    → START_SEARCH(needle) → GhosttyRuntime.handleAction → session.handle → controller.begin
-   → presenter：顯示搜尋列、輸入框取得焦點並全選
+   → presenter（容器）：顯示搜尋列、輸入框取得焦點並全選
 
 打字 → TerminalSearchBar → controller.needleDidChange →（延遲）binding "search:<字>" ＋ 寫尋找剪貼簿
    → libghostty 背景搜尋、反白 → SEARCH_TOTAL / SEARCH_SELECTED → controller.update → presenter 更新計數
@@ -228,7 +252,8 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | `END_SEARCH` 之後才收到 `SEARCH_TOTAL` / `SEARCH_SELECTED` | 不在搜尋中，忽略 |
 | 窗格比搜尋列窄 | 搜尋列寬度固定 280pt；窗格較窄時改成「窗格寬度減左右內距」，只縮輸入框，計數與按鈕不縮 |
 | 非作用中窗格 | 搜尋列跟著變暗；變暗覆蓋層 `hitTest` 回傳 nil，搜尋列照樣點得到 |
-| 縮放窗格、Focus Mode、調整分割比例 | 搜尋列以 autoresizing 跟著 surface，不另外處理 |
+| 縮放窗格、Focus Mode、調整分割比例 | 搜尋列是容器的子 View，容器在 `layout()` 重新擺放，不另外處理 |
+| 卡片模式的圓角 | `roundCardCorners` 作用在容器並設 `masksToBounds`，surface 與搜尋列一起被裁切；搜尋列在右上角內距內，不會被圓角切到 |
 | 審閱畫面或 Git 歷史開著 | 終端機隱藏，搜尋列一起隱藏；狀態保留；選單四項停用 |
 | binding action 執行失敗 | 沿用 `performBindingAction`：只寫 warning log，不跳提示 |
 | surface 已釋放 | 直接略過 |
@@ -244,15 +269,19 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | `TerminalSearchBarTests` | ↩ 呼叫 next、⇧↩ 呼叫 previous；Esc 有字時要求回到終端機、沒字時結束；計數文字與按鈕停用對應 state；窄於 280pt 時不超出邊界 |
 | `MainMenuShortcutTests`（新） | 「編輯 > 尋找」四項與快捷鍵；「Git 歷史」為 ⌘⌥G；**整個主選單沒有重複的快捷鍵組合** |
 | 焦點同步（加在現有的 Workspace UI 測試） | 用 `FakeTerminalEngine`，在假 session 的 view 裡放文字框並取得焦點，reload 後焦點仍在文字框；修正前此測試應失敗 |
+| `focusView` 預設值 | `FakeTerminalSession` 沒有覆寫時 `focusView === view`；`focusActiveTerminal(force: true)` 讓 `focusView` 成為 first responder |
 
 **整合測試（真的 libghostty，新增 `GhosttySearchIntegrationTests`，沿用 `TerminalTestHelpers`）**
 
 1. `/bin/zsh -f` 裡 `echo` 三行含 `needle`、一行不含。
-2. `startSearch(nil)` 後等搜尋列出現且輸入框有焦點。
+2. 對容器呼叫 `startSearch(nil)`，等搜尋列出現且輸入框有焦點。
 3. 輸入 `needle`，等 `total == 3`；`findNext` 後等計數為 `1/3`。
 4. 往上走到最舊一筆，↑ 停用且不循環。
-5. 結束搜尋，搜尋列隱藏、焦點回到 surface。
+5. 結束搜尋，搜尋列隱藏、焦點回到 surface（`focusView`）。
 6. 輸入框取得焦點時 `onBecomeFirstResponder` 被呼叫。
+7. 容器結構：`session.view` 是 `GhosttyTerminalContainerView`、`session.focusView` 是 `GhosttySurfaceView`，surface 是容器的子 View 且 frame 等於容器 bounds；surface 沒有任何子 View。
+
+**既有測試的調整**：`GhosttyTerminalIntegrationTests` 把 `session.view` 當成 surface 的地方改用 `focusView`（第 62、135、227-228 行）；第 203 行的 `masksToBounds` 檢查保留在 `session.view`（容器，經 `roundCorners` 或容器自己設定），並加一條檢查 surface 的 `masksToBounds`。
 
 **Debug 版實機驗收（不碰穩定版）**
 
@@ -292,3 +321,4 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | field editor 是否會攔下 ⌘E | 低 | 預期 field editor 不實作 `searchSelection(_:)`，會往上傳；實機驗收確認 |
 | 注音組字中按 ↩ 是否誤跳結果 | 低 | 預期輸入法先處理；實機驗收確認 |
 | 從別的 App 切回時剪貼簿換掉正在看的搜尋字 | 低 | 只在剪貼簿內容不同時才換，和 upstream 一致 |
+| `session.view` 從 surface 改成容器 | 中 | 用到 `session.view` 的版面、隱藏、變暗覆蓋層、`WorkspaceManager.swift:924` 的 `superview.bounds` 位置不變；只有給焦點的地方要改用 `focusView`，以及整合測試把 `view` 轉型成 surface 的地方。漏改的焦點呼叫會讓 `makeFirstResponder` 落在容器（不接受焦點）而失敗，由第 7 節的焦點測試與整合測試抓到 |
