@@ -74,9 +74,6 @@ extension TerminalSessionDelegate {
 
 extension TerminalSession {
     var focusView: NSView { view }
-}
-
-extension TerminalSession {
     var unfocusedPaneOverlay: NSColor? { nil }
     /// 預設取不到；Ghostty 的實作從 surface 讀取。
     var foregroundProcessID: Int32? { nil }

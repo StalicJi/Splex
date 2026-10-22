@@ -750,19 +750,22 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(responder === session.view, "不能被搶回終端機 View 本身")
     }
 
+    /// 跟 Ghostty 一樣，放進版面的 View 不接受焦點、focusView 在它裡面：焦點要交給 focusView，
+    /// 交給外層的 View 會失敗，終端機就打不了字。
     func testFocusActiveTerminalUsesFocusView() throws {
-        engine.makeView = { FocusableView() }
+        engine.makeFocusView = { FocusableView() }
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
         let (_, window) = try makeController(manager)
         waitForLayout()
         let session = try XCTUnwrap(engine.createdSessions.last)
+        XCTAssertFalse(session.focusView === session.view, "focusView 與放進版面的 View 不同")
+        XCTAssertFalse(session.view.acceptsFirstResponder, "外層的 View 不接受焦點")
         window.makeFirstResponder(nil)
 
         try contentController(of: window).focusActiveTerminal(force: true)
 
         XCTAssertTrue(window.firstResponder === session.focusView, "焦點移到 Session 的 focusView")
-        XCTAssertTrue(session.focusView === session.view, "預設的 focusView 就是 view")
     }
 
     // MARK: - 輔助

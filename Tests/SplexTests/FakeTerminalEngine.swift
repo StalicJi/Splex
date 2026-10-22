@@ -10,13 +10,15 @@ final class FakeTerminalEngine: TerminalEngine {
     var onTerminalThemeChange: ((TerminalTheme) -> Void)?
     /// 交給新建的 Session 當 `view`；需要能取得焦點的 View 時換掉。
     var makeView: () -> NSView = { NSView() }
+    /// 設定時，新建的 Session 另有一個放在 `view` 裡的 focusView，模擬 Ghostty 的容器加 surface。
+    var makeFocusView: (() -> NSView)?
 
     func makeSession(configuration: TerminalSessionConfiguration) throws -> TerminalSession {
         if failNextSession {
             failNextSession = false
             throw GhosttyError.surfaceCreationFailed
         }
-        let session = FakeTerminalSession(configuration: configuration, view: makeView())
+        let session = FakeTerminalSession(configuration: configuration, view: makeView(), focusView: makeFocusView?())
         createdSessions.append(session)
         return session
     }
@@ -32,6 +34,7 @@ final class FakeTerminalEngine: TerminalEngine {
 final class FakeTerminalSession: TerminalSession {
     let configuration: TerminalSessionConfiguration
     let view: NSView
+    private let distinctFocusView: NSView?
     var title = "zsh"
     var workingDirectory: String?
     weak var delegate: TerminalSessionDelegate?
@@ -46,10 +49,18 @@ final class FakeTerminalSession: TerminalSession {
 
     var isClosed: Bool { closeCount > 0 }
 
-    init(configuration: TerminalSessionConfiguration, view: NSView = NSView()) {
+    init(configuration: TerminalSessionConfiguration, view: NSView = NSView(), focusView: NSView? = nil) {
         self.configuration = configuration
         self.view = view
+        distinctFocusView = focusView
+        if let focusView {
+            focusView.frame = view.bounds
+            focusView.autoresizingMask = [.width, .height]
+            view.addSubview(focusView)
+        }
     }
+
+    var focusView: NSView { distinctFocusView ?? view }
 
     func sendText(_ text: String) {
         sentTexts.append(text)
