@@ -274,7 +274,7 @@ final class PaneHeaderView: NSView {
         applyBackground()
     }
 
-    private static func iconButton(_ symbol: String) -> NSButton {
+    static func iconButton(_ symbol: String) -> NSButton {
         let button = NSButton(
             image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(),
             target: nil, action: nil)
