@@ -1,7 +1,7 @@
 # 終端機 scrollback 搜尋設計
 
 日期：2026-10-22
-狀態：已實作（實作計畫 `Docs/plans/2026-10-22-terminal-search.md`）；實機驗收待執行
+狀態：已實作（實作計畫 `Docs/plans/2026-10-22-terminal-search.md`）；2026-10-22 Debug 版實機驗收完成（見 9.1）
 修訂：2026-10-22 搜尋列改放在容器 View，不放進 surface view（surface 是 layer-hosting view，見第 5 節）
 
 ## 1. 目的
@@ -322,10 +322,31 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 搜尋中在終端機按 Esc，第一下只關搜尋 | 低 | Ghostty 原本設計，只在搜尋列看得到時發生 |
 | 搜尋框有焦點時 claude 收到 focus-out | 低 | 事實上鍵盤確實不在終端機，和 upstream 一致 |
 | 使用者已習慣 ⌘⇧G 開 Git 歷史 | 低 | 使用者已同意改成 ⌘⌥G；選單與 tooltip 都會顯示新快捷鍵 |
-| field editor 是否會攔下 ⌘E | 低 | 預期 field editor 不實作 `searchSelection(_:)`，會往上傳；實機驗收確認 |
-| 注音組字中按 ↩ 是否誤跳結果 | 低 | 預期輸入法先處理；實機驗收確認 |
-| 從別的 App 切回時剪貼簿換掉正在看的搜尋字 | 低 | 只在剪貼簿內容不同時才換，和 upstream 一致 |
+| field editor 是否會攔下 ⌘E | 低（已確認） | field editor 不實作 `searchSelection(_:)`，會往上傳；2026-10-22 實機確認焦點在搜尋框時 ⌘E 改用終端機選取的文字搜尋 |
+| 注音組字中按 ↩ 是否誤跳結果 | 低（已確認） | 輸入法先處理；2026-10-22 實機確認組字中的 ↩ 只確認組字，計數仍是 `-/N` |
+| 在別的 App 換了尋找剪貼簿，切回時正在看的搜尋字被換掉 | 低 | 刻意的行為，和 upstream、macOS 尋找列一致；只在其他 App 改過剪貼簿、內容又不同時才換，同一次改動只套用一次（Splex 自己的寫入見下一列） |
 | 組字中結果更新改寫輸入框 | 低（已處理） | `update(with:)` 在 field editor 有 marked text 時不改寫文字 |
 | 窗格之間經尋找剪貼簿互相覆蓋搜尋字 | 低（已處理） | `TerminalFindPasteboard` 記住 Splex 最後寫入的 changeCount，只套用外部 App 的改動 |
 | libghostty 的導覽會循環（與原本設計假設相反） | 低 | 實作照引擎行為接受循環；若之後要不循環，在 controller 的 next()／previous() 依 canGoOlder／canGoNewer 擋下即可 |
 | `session.view` 從 surface 改成容器 | 中 | 用到 `session.view` 的版面、隱藏、變暗覆蓋層、`WorkspaceManager.swift:924` 的 `superview.bounds` 位置不變；只有給焦點的地方要改用 `focusView`，以及整合測試把 `view` 轉型成 surface 的地方。漏改的焦點呼叫會讓 `makeFirstResponder` 落在容器（不接受焦點）而失敗，由第 7 節的焦點測試與整合測試抓到 |
+
+### 9.1 2026-10-22 實機驗收結果
+
+在 Debug 版的任務 Review Lab 3 驗收，左窗格是持續輸出的 claude，右窗格是 shell。
+
+| 第 7 節項目 | 結果 | 實測內容 |
+|---|---|---|
+| claude 輸出中搜尋 | 通過 | 打字期間焦點一直在搜尋框，計數即時更新 |
+| 注音 | 通過 | 以注音鍵碼輸入「錯誤」：組字的 3 秒內計數從 `-/30` 增加到 `-/35`，輸入框始終保留組字中的「錯」；↩ 只確認組字；尋找剪貼簿只有「錯誤」 |
+| 分割窗格 | 通過 | 左右各搜「錯誤」與「warning」；點非作用中窗格的搜尋框，該窗格變成作用中 |
+| 分割窗格與尋找剪貼簿 | 通過 | ⌘Tab 到 Finder 再回來，兩邊的字都不變；在 Finder 期間把尋找剪貼簿改成「lab3」，回來後兩邊都換成「lab3」，再切一次不重複套用 |
+| Esc | 通過 | 3.5 表格四種情況；claude 忙碌時，搜尋列開著的兩次 Esc 都沒有中斷 claude，搜尋列關閉後的 Esc 才中斷 |
+| 快捷鍵 | 通過 | ⌘⌥G 開關 Git 歷史；⌘⇧G 是往下找、不開 Git 歷史；焦點在 Workspace 清單時 ⌘F 不動作；↩／⇧↩／⌘G 導覽正常，到頭會循環（`1/26` 往下 → `26/26`） |
+| 外觀 | 通過 | 使用者目視確認淺色、深色與卡片模式 |
+| 審閱畫面 | 通過 | 審閱中與 Git 歷史開著時搜尋列隱藏；回到終端機後搜尋列與搜尋字還在 |
+
+驗收中發現並修正：搜尋列建立時寬度為 0，第一次排版前和內容的最小寬度衝突，log 出現 `Unable to simultaneously satisfy constraints`；改成建立時就給 preferred width 與 fitting height（`b2438a6`），重建後兩個窗格開搜尋都沒有衝突訊息。窗格窄到約 150pt 以下時仍可能衝突，沒有處理。
+
+其他觀察：
+- ⌘E 寫進尋找剪貼簿的是原始選取文字（保留換行），輸入框顯示的是換行改成空白後的版本；不影響搜尋。
+- claude 窗格的計數會變少（例如 35 → 26），看起來是 Claude Code 在輸出或窗格變寬窄時重繪、清掉了舊內容，libghostty 照畫面內容計數。
