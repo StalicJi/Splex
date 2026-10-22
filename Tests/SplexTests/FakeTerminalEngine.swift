@@ -8,13 +8,15 @@ final class FakeTerminalEngine: TerminalEngine {
     private(set) var isShutDown = false
     var failNextSession = false
     var onTerminalThemeChange: ((TerminalTheme) -> Void)?
+    /// 交給新建的 Session 當 `view`；需要能取得焦點的 View 時換掉。
+    var makeView: () -> NSView = { NSView() }
 
     func makeSession(configuration: TerminalSessionConfiguration) throws -> TerminalSession {
         if failNextSession {
             failNextSession = false
             throw GhosttyError.surfaceCreationFailed
         }
-        let session = FakeTerminalSession(configuration: configuration)
+        let session = FakeTerminalSession(configuration: configuration, view: makeView())
         createdSessions.append(session)
         return session
     }
@@ -29,7 +31,7 @@ final class FakeTerminalEngine: TerminalEngine {
 @MainActor
 final class FakeTerminalSession: TerminalSession {
     let configuration: TerminalSessionConfiguration
-    let view = NSView()
+    let view: NSView
     var title = "zsh"
     var workingDirectory: String?
     weak var delegate: TerminalSessionDelegate?
@@ -44,8 +46,9 @@ final class FakeTerminalSession: TerminalSession {
 
     var isClosed: Bool { closeCount > 0 }
 
-    init(configuration: TerminalSessionConfiguration) {
+    init(configuration: TerminalSessionConfiguration, view: NSView = NSView()) {
         self.configuration = configuration
+        self.view = view
     }
 
     func sendText(_ text: String) {

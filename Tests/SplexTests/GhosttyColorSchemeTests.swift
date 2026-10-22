@@ -109,7 +109,7 @@ final class GhosttyColorSchemeTests: XCTestCase {
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = session.view
-        window.makeFirstResponder(session.view)
+        window.makeFirstResponder(session.focusView)
         windows.append(window)
         return engine
     }

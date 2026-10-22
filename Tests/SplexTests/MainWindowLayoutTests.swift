@@ -731,12 +731,51 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(manager.selectedWorkspace?.workingDirectory, "/work/other")
     }
 
+    /// 焦點在終端機 View 裡的文字框時，重繪畫面不能把焦點搶回終端機 View 本身（例如之後的搜尋列）。
+    func testReloadKeepsFocusInsideActiveTerminal() throws {
+        engine.makeView = { FocusableView() }
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        waitForLayout()
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+        session.view.addSubview(textField)
+        XCTAssertTrue(window.makeFirstResponder(textField))
+
+        try contentController(of: window).reload()
+
+        let responder = window.firstResponder as? NSView
+        XCTAssertEqual(responder?.isDescendant(of: session.view), true, "焦點仍在作用中終端機的 View 裡")
+        XCTAssertFalse(responder === session.view, "不能被搶回終端機 View 本身")
+    }
+
+    func testFocusActiveTerminalUsesFocusView() throws {
+        engine.makeView = { FocusableView() }
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        waitForLayout()
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        window.makeFirstResponder(nil)
+
+        try contentController(of: window).focusActiveTerminal(force: true)
+
+        XCTAssertTrue(window.firstResponder === session.focusView, "焦點移到 Session 的 focusView")
+        XCTAssertTrue(session.focusView === session.view, "預設的 focusView 就是 view")
+    }
+
     // MARK: - 輔助
 
     /// 收合 Sidebar / Inspector 有動畫，等版面更新完成。
     private func waitForLayout() {
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         controller?.window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func contentController(of window: NSWindow) throws -> WorkspaceContentViewController {
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
     }
 
     private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
@@ -775,4 +814,9 @@ private final class FakeDraggingInfo: NSObject, @MainActor NSDraggingInfo {
         searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
         using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
     ) {}
+}
+
+/// 能取得鍵盤焦點的 View；一般 NSView 不接受焦點，makeFirstResponder 會直接失敗。
+private final class FocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
 }

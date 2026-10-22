@@ -57,9 +57,24 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitForLine(in: session, description: "stty size 與 grid 一致") { $0 == "\(large.rows) \(large.columns)" }
     }
 
+    /// libghostty 讓 surface 成為 layer-hosting View，子 View 不會顯示，所以 surface 外包一層容器。
+    func testContainerHostsSurfaceWithoutSubviews() throws {
+        let session = try startSession(Self.isolatedShell)
+        XCTAssertTrue(session.view is GhosttyTerminalContainerView, "放進版面的是容器")
+        let focusView = session.focusView
+        XCTAssertTrue(focusView is GhosttySurfaceView, "鍵盤焦點交給 surface")
+        XCTAssertTrue(focusView.superview === session.view)
+        XCTAssertEqual(focusView.frame, session.view.bounds, "surface 填滿容器")
+        XCTAssertTrue(focusView.subviews.isEmpty, "surface 裡不放任何子 View")
+
+        let window = try XCTUnwrap(session.view.window)
+        window.setContentSize(NSSize(width: 600, height: 300))
+        XCTAssertEqual(focusView.frame, session.view.bounds, "容器改變尺寸後 surface 仍填滿")
+    }
+
     func testCopyAndPasteThroughSystemPasteboard() throws {
         let session = try startSession(Self.isolatedShell)
-        let surfaceView = try XCTUnwrap(session.view as? GhosttySurfaceView)
+        let surfaceView = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
         let savedClipboard = NSPasteboard.general.string(forType: .string)
         defer { restoreClipboard(savedClipboard) }
 
@@ -132,7 +147,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         try Data().write(to: file)
 
         let session = try startSession(Self.isolatedShell)
-        let surfaceView = try XCTUnwrap(session.view as? GhosttySurfaceView)
+        let surfaceView = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
         XCTAssertTrue(surfaceView.registeredDraggedTypes.contains(.fileURL), "終端機要登記接收檔案拖放")
         run("echo ready", in: session)
         waitForLine(in: session, description: "Shell 就緒") { $0 == "ready" }
@@ -201,6 +216,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         let paneFrame = session.view.frame
         XCTAssertEqual(paneFrame.maxX, terminalArea.bounds.maxX, "右側窗格應貼齊容器右緣，不超出")
         XCTAssertEqual(session.view.layer?.masksToBounds, true, "終端機 layer 應裁切在窗格範圍內")
+        XCTAssertEqual(session.focusView.layer?.masksToBounds, true, "surface 自己的 layer 也要裁切")
 
         let paneWidthInPixels = Int(session.view.convertToBacking(session.view.bounds.size).width)
         XCTAssertEqual(session.surfaceWidthInPixels, paneWidthInPixels, "libghostty 的畫面寬度應等於窗格寬度")
@@ -225,7 +241,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = session.view
-        window.makeFirstResponder(session.view)
+        window.makeFirstResponder(session.focusView)
         openedWindows.append(window)
         return session
     }

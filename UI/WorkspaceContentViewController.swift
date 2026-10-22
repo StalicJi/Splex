@@ -254,8 +254,10 @@ final class WorkspaceContentViewController: NSViewController {
     /// force 為 false 時，只在目前焦點本來就在終端機上（或沒有焦點）時移動，避免打斷 Sidebar 的鍵盤操作。
     func focusActiveTerminal(force: Bool) {
         guard !isShowingGitHistory else { return }
-        guard let window = view.window, let target = terminalArea.activeTerminalView,
-              window.firstResponder !== target else { return }
+        guard let window = view.window, let terminalView = terminalArea.activeTerminalView,
+              let target = terminalArea.activeTerminalFocusView else { return }
+        // 焦點已在這個終端機裡（surface 或疊在上面的輸入框）就不動，避免搶走輸入框的焦點。
+        guard (window.firstResponder as? NSView)?.isDescendant(of: terminalView) != true else { return }
         let focusIsInTerminalArea = (window.firstResponder as? NSView)?.isDescendant(of: terminalArea) ?? true
         if force || focusIsInTerminalArea || window.firstResponder === window {
             window.makeFirstResponder(target)

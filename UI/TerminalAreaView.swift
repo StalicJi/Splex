@@ -107,10 +107,15 @@ final class TerminalAreaView: NSView {
     /// 目前覆蓋變暗顏色的 Pane。
     var dimmedPanes: Set<PaneID> { Set(unfocusedOverlays.keys) }
 
-    /// 目前作用中 Pane 的終端機 View（用來設定鍵盤焦點）。
-    var activeTerminalView: NSView? {
+    /// 目前作用中 Pane 放在版面中的終端機 View（用來判斷焦點是否已在這個終端機裡）。
+    var activeTerminalView: NSView? { activeSession?.view }
+
+    /// 目前作用中 Pane 要接收鍵盤焦點的 View。
+    var activeTerminalFocusView: NSView? { activeSession?.focusView }
+
+    private var activeSession: TerminalSession? {
         guard let displayed, case .live(_, let session)? = displayed.panes[displayed.activePane] else { return nil }
-        return session.view
+        return session
     }
 
     override func layout() {

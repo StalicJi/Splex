@@ -73,6 +73,10 @@ extension TerminalSessionDelegate {
 }
 
 extension TerminalSession {
+    var focusView: NSView { view }
+}
+
+extension TerminalSession {
     var unfocusedPaneOverlay: NSColor? { nil }
     /// 預設取不到；Ghostty 的實作從 surface 讀取。
     var foregroundProcessID: Int32? { nil }
@@ -84,8 +88,11 @@ extension TerminalSession {
 /// 只有呼叫 `close()` 才會結束程序。
 @MainActor
 protocol TerminalSession: AnyObject {
-    /// 放入視窗中的終端機 View，負責輸入、繪製與尺寸調整。
+    /// 放入版面中的終端機 View，由終端機區域設定 frame、圓角與顯示狀態。
     var view: NSView { get }
+
+    /// 接收鍵盤焦點的 View，必定是 `view` 本身或它的子孫。
+    var focusView: NSView { get }
 
     var title: String { get }
 

@@ -6,7 +6,8 @@ import GhosttyKit
 ///
 /// 職責：建立與釋放 `ghostty_surface_t`（包含 Shell 程序與 PTY）、處理 libghostty 送來的
 /// surface 事件（標題、游標、剪貼簿、關閉要求），並轉成 `TerminalSessionDelegate` 呼叫。
-/// 鍵盤、滑鼠、尺寸與焦點等 AppKit 事件由 `GhosttySurfaceView` 處理。
+/// 鍵盤、滑鼠、尺寸與焦點等 AppKit 事件由 `GhosttySurfaceView` 處理；放進版面的是包住 surface 的
+/// `GhosttyTerminalContainerView`。
 @MainActor
 final class GhosttyTerminalSession: TerminalSession {
     weak var delegate: TerminalSessionDelegate?
@@ -16,12 +17,16 @@ final class GhosttyTerminalSession: TerminalSession {
     var unfocusedPaneOverlay: NSColor?
 
     private let surfaceView: GhosttySurfaceView
+    private let containerView: GhosttyTerminalContainerView
 
     /// 正常情況下由 `close()` 釋放；deinit 只作為漏關時的保險，因此需要 nonisolated 存取。
     private nonisolated(unsafe) var surface: ghostty_surface_t?
 
     init(app: ghostty_app_t, configuration: TerminalSessionConfiguration) throws {
         surfaceView = GhosttySurfaceView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        // 容器要在 makeSurface 前建立（userdata 需要完整初始化的 self）；surface 這時還沒有 layer，
+        // libghostty 之後照樣能把它設成 layer-hosting。
+        containerView = GhosttyTerminalContainerView(surfaceView: surfaceView)
         let userdata = Unmanaged.passUnretained(self).toOpaque()
         let surface = try Self.makeSurface(
             app: app, view: surfaceView, userdata: userdata, configuration: configuration)
@@ -48,7 +53,9 @@ final class GhosttyTerminalSession: TerminalSession {
 
     // MARK: - TerminalSession
 
-    var view: NSView { surfaceView }
+    var view: NSView { containerView }
+
+    var focusView: NSView { surfaceView }
 
     var needsCloseConfirmation: Bool {
         guard let surface else { return false }
