@@ -189,6 +189,24 @@ final class ReviewCommentsViewTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(review.editor).text, "", "按取消丟掉草稿")
     }
 
+    /// popover 不會成為 key window，「取消」按鈕的 Esc 快捷鍵收不到；文字框收到的 Esc 要自己走取消，
+    /// 不能讓 NSPopover 當成點外面關閉而留下草稿（2026-10-22 實機驗收發現）。
+    func testEscapeInEditorTextDropsDraft() throws {
+        let (review, window, _) = try makeReview()
+        let diffView = try diffView(in: window)
+        let selection = IndexSet(integer: try XCTUnwrap(diffView.row(ofLine: 12, side: .new)))
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        let editor = try XCTUnwrap(review.editor)
+        editor.text = "按 Esc 丟掉"
+        let textView = try XCTUnwrap(descendants(of: NSTextView.self, in: editor.view).first)
+
+        textView.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+
+        XCTAssertNil(review.editor, "Esc 關掉編輯框")
+        diffView.requestComment(selection: selection, clickedSide: nil)
+        XCTAssertEqual(try XCTUnwrap(review.editor).text, "", "Esc 丟掉草稿")
+    }
+
     func testDraftClearedAfterSaveAndWhenLeavingReview() throws {
         let (review, window, task) = try makeReview()
         let diffView = try diffView(in: window)

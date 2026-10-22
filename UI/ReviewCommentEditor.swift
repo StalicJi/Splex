@@ -109,6 +109,14 @@ final class ReviewCommentEditor: NSViewController, NSTextViewDelegate {
         updateSaveButton()
     }
 
+    /// popover 不會成為 key window，「取消」按鈕的 Esc 快捷鍵收不到；文字框收到的 Esc 直接走取消，
+    /// 不交給 NSPopover（它會當成點外面關閉而留下草稿）。輸入法組字中的 Esc 由輸入法先處理，不會到這裡。
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        cancel()
+        return true
+    }
+
     @objc private func saveFromButton() { save() }
     @objc private func cancel() { onCancel?() }
 
@@ -130,15 +138,23 @@ extension ReviewCommentAnchor {
 /// 刻意不設 `keyEquivalent`：快捷鍵是 Return 的按鈕（即使要求 ⌘）會變成視窗的預設按鈕，畫成藍色，
 /// 依 macOS 慣例代表「按 Return 就觸發」；第一回應者不處理 Return 時，沒按 ⌘ 的 Return 也真的會觸發它，
 /// App 在背景時快捷鍵還會被暫時拿掉。`NSWindow.performKeyEquivalent` 會走訪所有 View，
-/// 所以由這裡自己判斷：只有送到自己視窗的 ⌘↩ 才算。快捷鍵寫在 tooltip。
+/// 所以由這裡自己判斷：只有鍵盤焦點在自己視窗時的 ⌘↩ 才算。快捷鍵寫在 tooltip。
 final class CommandReturnButton: NSButton {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // 只比對 ⌘⌥⌃⇧；Caps Lock、數字鍵盤等旗標不影響。
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        // 只接受送到自己視窗的按鍵：編輯 popover 沒處理的 ⌘↩ 不能落到主視窗的「貼到 claude」。
+        // 焦點在編輯 popover 時，⌘↩ 只能儲存，不能落到主視窗的「貼到 claude」。
         guard event.type == .keyDown, event.charactersIgnoringModifiers == "\r", modifiers == .command,
-              event.windowNumber == window?.windowNumber, isEnabled, !isHiddenOrHasHiddenAncestor else { return false }
+              let window, Self.focusedWindow(for: event) === window, isEnabled, !isHiddenOrHasHiddenAncestor
+        else { return false }
         performClick(nil)
         return true
+    }
+
+    /// 鍵盤焦點所在的視窗。NSPopover 不會成為 key window：按鍵標記的是主視窗，主視窗的 first responder
+    /// 卻是 popover 裡的文字框，所以看 first responder 屬於哪個視窗，不看事件標記的視窗。
+    private static func focusedWindow(for event: NSEvent) -> NSWindow? {
+        guard let receiving = NSApp.window(withWindowNumber: event.windowNumber) else { return nil }
+        return (receiving.firstResponder as? NSView)?.window ?? receiving
     }
 }
