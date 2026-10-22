@@ -1,7 +1,7 @@
 # 終端機 scrollback 搜尋設計
 
 日期：2026-10-22
-狀態：設計已確認，待寫實作計畫
+狀態：已實作（實作計畫 `Docs/plans/2026-10-22-terminal-search.md`）；實機驗收待執行
 修訂：2026-10-22 搜尋列改放在容器 View，不放進 surface view（surface 是 layer-hosting view，見第 5 節）
 
 ## 1. 目的
@@ -71,22 +71,22 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 - 同一次送出時寫入尋找剪貼簿，不是每打一個字就寫一次。
 - `search:` 後面原樣接搜尋字，不修剪頭尾空白；字裡的冒號不影響（libghostty 取第一個冒號後的整段）。
 - 空字串會讓 libghostty 清掉反白和計數，但搜尋列不關閉。
-- 計數由 `SEARCH_TOTAL`（`total`）與 `SEARCH_SELECTED`（`selected`）決定，C 介面以 `-1` 表示沒有值。`selected` 從最新（最下面）一筆算起，0 是最新的。
+- 計數由 `SEARCH_TOTAL`（`total`）與 `SEARCH_SELECTED`（`selected`）決定，C 介面以 `-1` 表示沒有值。`selected` 從最新（最下面）一筆算起，0 是最新的。輸入後 libghostty 不會自動選取任何一筆（計數顯示 `-/N`），`SEARCH_TOTAL` 到達時也不會導覽。
 
 | 狀態 | 計數文字 | ↑（往上、較舊） | ↓（往下、較新） |
 |---|---|---|---|
 | `total == -1`（還沒算完） | 不顯示 | 可用 | 可用 |
 | `total == 0` | 「無結果」（次要文字色） | 停用 | 停用 |
 | `total > 0`，`selected == -1` | `-/12` | 可用 | 可用 |
-| `selected + 1 == total`（最舊一筆） | `12/12` | 停用 | 可用 |
-| `selected == 0`（最新一筆） | `1/12` | 可用 | 停用 |
+| `selected + 1 == total`（最舊一筆） | `12/12` | 可用 | 可用 |
+| `selected == 0`（最新一筆） | `1/12` | 可用 | 可用 |
 | 其他 | `(selected + 1)/total` | 可用 | 可用 |
 
-只有一筆結果（`total == 1`、`selected == 0`）時兩個按鈕都停用。
+導覽會循環（3.3），所以只有 `total == 0` 時兩個按鈕才停用。
 
 ### 3.3 導覽
 
-- libghostty 的 `navigate_search:next` 從新往舊（畫面往上）走，`previous` 從舊往新，都不循環；走到盡頭時不做任何事，對應的按鈕依 3.2 停用。
+- libghostty 的 `navigate_search:next` 從新往舊（畫面往上）走，`previous` 從舊往新，到盡頭會循環（在最舊一筆再 next 會到最新一筆，在最新一筆再 previous 會到最舊一筆），和 upstream Ghostty 與 macOS 的尋找列一致；按鈕只在沒有結果時停用（3.2）。
 - 搜尋框裡：↩ 是 next，⇧↩ 是 previous。
 - 按鈕：↑ 是 next（tooltip「往上找（⌘G）」），↓ 是 previous（tooltip「往下找（⇧⌘G）」），✕ 是結束搜尋（tooltip「結束搜尋（Esc）」）。
 - 選單「尋找下一個」⌘G、「尋找上一個」⌘⇧G：焦點在終端機或搜尋框時都可用（4.2）。選單名稱照 macOS 慣例，方向照 Ghostty：「下一個」是往上（較舊）。
@@ -121,7 +121,7 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 開始搜尋，沒帶字 | 讀 `NSPasteboard.find`，有內容就帶入並全選 |
 | 開始搜尋，帶了字（⌘E） | 用帶來的字，寫回剪貼簿 |
 | 輸入框內容改變 | 和送出搜尋同一時間寫入（3.2） |
-| 從別的 App 切回 Splex、搜尋列開著 | 剪貼簿上的字和輸入框不同時，換成剪貼簿的字並全選，並送出搜尋（和 upstream 一樣） |
+| 從別的 App 切回 Splex、搜尋列開著 | 剪貼簿上的字和輸入框不同時，換成剪貼簿的字並送出搜尋，不強制全選（此時焦點不一定在輸入框）；只刷新 surface 在視窗內的窗格 |
 
 ## 4. 快捷鍵與選單
 
@@ -269,14 +269,17 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | `TerminalSearchBarTests` | ↩ 呼叫 next、⇧↩ 呼叫 previous；Esc 有字時要求回到終端機、沒字時結束；計數文字與按鈕停用對應 state；窄於 280pt 時不超出邊界 |
 | `MainMenuShortcutTests`（新） | 「編輯 > 尋找」四項與快捷鍵；「Git 歷史」為 ⌘⌥G；**整個主選單沒有重複的快捷鍵組合** |
 | 焦點同步（加在現有的 Workspace UI 測試） | 用 `FakeTerminalEngine`，在假 session 的 view 裡放文字框並取得焦點，reload 後焦點仍在文字框；修正前此測試應失敗 |
-| `focusView` 預設值 | `FakeTerminalSession` 沒有覆寫時 `focusView === view`；`focusActiveTerminal(force: true)` 讓 `focusView` 成為 first responder |
+| `focusView` 預設值 | `FakeTerminalSession` 沒有覆寫時 `focusView === view`；`focusActiveTerminal(force: true)` 讓 `focusView` 成為 first responder；焦點測試用的假 session 其 `focusView` 與 `view` 不同（不可成為焦點的 View 裡含可成為焦點的子 View） |
 
-**整合測試（真的 libghostty，新增 `GhosttySearchIntegrationTests`，沿用 `TerminalTestHelpers`）**
+**整合測試（真的 libghostty，加在既有的 `GhosttyTerminalIntegrationTests`，沿用 `TerminalTestHelpers`）**
+
+註：該類別的 `startSession` 與 tearDown 是 private，所以不另開新類別。
+
 
 1. `/bin/zsh -f` 裡 `echo` 三行含 `needle`、一行不含。
 2. 對容器呼叫 `startSearch(nil)`，等搜尋列出現且輸入框有焦點。
 3. 輸入 `needle`，等 `total == 3`；`findNext` 後等計數為 `1/3`。
-4. 往上走到最舊一筆，↑ 停用且不循環。
+4. 走到最舊一筆後再往上，循環到最新一筆（3/3 → 1/3），再往下回到 3/3。
 5. 結束搜尋，搜尋列隱藏、焦點回到 surface（`focusView`）。
 6. 輸入框取得焦點時 `onBecomeFirstResponder` 被呼叫。
 7. 容器結構：`session.view` 是 `GhosttyTerminalContainerView`、`session.focusView` 是 `GhosttySurfaceView`，surface 是容器的子 View 且 frame 等於容器 bounds；surface 沒有任何子 View。
@@ -321,4 +324,5 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | field editor 是否會攔下 ⌘E | 低 | 預期 field editor 不實作 `searchSelection(_:)`，會往上傳；實機驗收確認 |
 | 注音組字中按 ↩ 是否誤跳結果 | 低 | 預期輸入法先處理；實機驗收確認 |
 | 從別的 App 切回時剪貼簿換掉正在看的搜尋字 | 低 | 只在剪貼簿內容不同時才換，和 upstream 一致 |
+| libghostty 的導覽會循環（與原本設計假設相反） | 低 | 實作照引擎行為接受循環；若之後要不循環，在 controller 的 next()／previous() 依 canGoOlder／canGoNewer 擋下即可 |
 | `session.view` 從 surface 改成容器 | 中 | 用到 `session.view` 的版面、隱藏、變暗覆蓋層、`WorkspaceManager.swift:924` 的 `superview.bounds` 位置不變；只有給焦點的地方要改用 `focusView`，以及整合測試把 `view` 轉型成 surface 的地方。漏改的焦點呼叫會讓 `makeFirstResponder` 落在容器（不接受焦點）而失敗，由第 7 節的焦點測試與整合測試抓到 |
