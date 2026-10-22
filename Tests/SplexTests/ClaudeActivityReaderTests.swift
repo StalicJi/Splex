@@ -29,6 +29,15 @@ final class ClaudeActivityReaderTests: XCTestCase {
         XCTAssertEqual(activity.statusChangedAt, Date(timeIntervalSince1970: 1_792_000_000))
     }
 
+    /// Claude Code 執行 Bash 指令期間 status 是 "shell"（2026-10-22 實機觀察）；它還在工作，要當成忙碌，
+    /// 審閱意見才會被擋下而不是問「無法確認是否閒置」。
+    func testShellStatusCountsAsBusy() async throws {
+        try fixture.register(pid: 4242, sessionId: "s1", status: "shell")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        let activities = await reader.activities(forPids: [4242])
+        XCTAssertEqual(try XCTUnwrap(activities[4242]).status, .busy)
+    }
+
     func testMissingOrMalformedRegistration() async throws {
         let missing = await reader.activities(forPids: [1])
         XCTAssertNil(missing[1])

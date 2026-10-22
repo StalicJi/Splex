@@ -95,10 +95,10 @@ private struct Registration: Decodable {
 
     var processStartedAt: Date? { startedAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
 
-    /// 不認得的 status（Claude Code 之後新增的）當作沒有資訊。
+    /// 不認得的 status（Claude Code 之後新增的）當作沒有資訊。"shell" 是正在執行 Bash 指令，仍在工作。
     var activityStatus: AgentActivity.Status? {
         switch status {
-        case "busy": .busy
+        case "busy", "shell": .busy
         case "idle": .idle
         case "waiting": .waiting(waitingFor ?? "")
         default: nil
