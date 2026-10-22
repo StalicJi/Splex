@@ -868,9 +868,9 @@ final class MainWindowLayoutTests: XCTestCase {
         let badge = try XCTUnwrap(sidebarBadges().first { $0.status == .waiting }, "背景列顯示 WAIT")
         XCTAssertTrue(badge.isShowingPlate)
 
-        // Sidebar 整張表重載時 cell 是新建的（不是同一個 Workspace 的重用），所以這裡不會閃；
-        // 閃爍的規則改鎖在掛進視窗的狀態欄位上：RUN 變 WAIT 時播放一次。
-        XCTAssertFalse(badge.isFlashing, "目前 Sidebar 重載後的新 cell 不閃")
+        // 已知落差：提示出現時 Sidebar 會用全新的 cell 重載，同一列不會以 animated == true 呼叫
+        // setStatus(_:animated:)，所以 Sidebar 的 WAIT 色塊目前不會閃（與 DESIGN.md 不符，Phase 0 不修）。
+        // 閃爍規則改鎖在掛進視窗的狀態欄位上：RUN 變 WAIT 時播放一次。
         let standalone = StatusBadge()
         window.contentView?.addSubview(standalone)
         standalone.setStatus(.running, animated: false)
