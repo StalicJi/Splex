@@ -112,6 +112,36 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertEqual(terminal.frame.minY, 0)
     }
 
+    func testStoppedPaneShowsReasonAndRestartsInPlace() throws {
+        let (manager, workspaceID, firstPane) = try makeWorkspace()
+        manager.split(firstPane, placement: .right, in: workspaceID)
+        let window = try openWindow(manager)
+        manager.terminateSessions(in: workspaceID)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let placeholders = descendants(of: SessionPlaceholderView.self, in: window.contentView)
+            .filter { !$0.isHiddenOrHasHiddenAncestor }
+        XCTAssertFalse(placeholders.isEmpty, "結束的窗格要顯示佔位畫面")
+        let restartButtons = placeholders.flatMap { descendants(of: NSButton.self, in: $0) }.filter { $0.title == "重新啟動" }
+        XCTAssertEqual(restartButtons.count, placeholders.count)
+        let texts = placeholders.flatMap { texts(in: $0) }
+        XCTAssertTrue(texts.contains("終端機未執行"), "佔位畫面要說明窗格的狀態")
+
+        let tabBefore = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        let oldSession = try XCTUnwrap(tabBefore.paneSessions[firstPane])
+        XCTAssertNil(manager.liveSession(oldSession))
+        let firstPlaceholder = try XCTUnwrap(placeholders.first { $0.identifier?.rawValue == firstPane.description }
+            ?? placeholders.first)
+        try XCTUnwrap(descendants(of: NSButton.self, in: firstPlaceholder).first { $0.title == "重新啟動" }).performClick(nil)
+
+        let tabAfter = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        XCTAssertEqual(tabAfter.layout.paneIDs, tabBefore.layout.paneIDs, "版面不變，窗格 ID 不變")
+        let restartedPanes = tabAfter.layout.paneIDs.filter { pane in
+            tabAfter.paneSessions[pane].flatMap { manager.liveSession($0) } != nil
+        }
+        XCTAssertEqual(restartedPanes.count, 1, "只重新啟動按下的那個窗格")
+    }
+
     func testHeaderShowsIconOfRunningCodingAgent() throws {
         let (manager, workspaceID, firstPane) = try makeWorkspace()
         manager.split(firstPane, placement: .right, in: workspaceID)

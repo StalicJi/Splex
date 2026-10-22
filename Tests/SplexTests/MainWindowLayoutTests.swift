@@ -670,6 +670,63 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(manager.workspace(id)?.selectedTabID, secondTab, "沒有選單時 ⌃2 也能切換 Tab")
     }
 
+    // MARK: - 選單動作
+
+    func testAppearanceItemsSelectMode() throws {
+        let savedMode = AppearanceMode.current
+        defer { AppearanceMode.select(savedMode) }
+        let (controller, _) = try makeController(makeManager())
+        let viewMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "顯示方式" }?.submenu)
+        let items = viewMenu.items.filter { $0.title.hasPrefix("外觀：") }
+        XCTAssertEqual(items.count, AppearanceMode.allCases.count)
+
+        for (index, mode) in AppearanceMode.allCases.enumerated() {
+            let item = items[index]
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+            XCTAssertEqual(AppearanceMode.current, mode)
+            for other in items { _ = controller.validateMenuItem(other) }
+            XCTAssertEqual(items.filter { $0.state == .on }.map(\.title), [item.title], "只有選中的外觀打勾")
+        }
+    }
+
+    func testResizeAndEqualizeMenuActions() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let firstPane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
+        manager.split(firstPane, placement: .right, in: id)
+        manager.setActivePane(firstPane, in: id)
+        let (controller, window) = try makeController(manager)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        func ratio() throws -> Double {
+            try XCTUnwrap(manager.workspace(id)?.selectedTab?.layout.ratio(at: []))
+        }
+        XCTAssertEqual(try ratio(), 0.5, accuracy: 0.0001)
+
+        let rightIndex = try XCTUnwrap(PaneDirection.allCases.firstIndex(of: .right))
+        let resizeItem = NSMenuItem(title: "分隔線往右移", action: #selector(MainWindowController.resizePane(_:)), keyEquivalent: "")
+        resizeItem.tag = rightIndex
+        controller.resizePane(resizeItem)
+        XCTAssertGreaterThan(try ratio(), 0.5, "分隔線往右移，左邊的窗格變寬")
+
+        controller.equalizePanes(nil)
+        XCTAssertEqual(try ratio(), 0.5, accuracy: 0.0001)
+    }
+
+    func testCloseWorkspaceMenuEnabledOnlyWithRunningSessions() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, _) = try makeController(manager)
+        let item = NSMenuItem(title: "關閉 Workspace", action: #selector(MainWindowController.closeWorkspace(_:)), keyEquivalent: "")
+
+        XCTAssertTrue(controller.validateMenuItem(item), "有執行中的終端機時可以關閉")
+        manager.terminateSessions(in: id)
+        XCTAssertFalse(controller.validateMenuItem(item), "全部結束後不能再關閉")
+        let pane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        manager.restartSession(in: pane, workspaceID: id)
+        XCTAssertTrue(controller.validateMenuItem(item))
+    }
+
     // MARK: - Quick Access
 
     /// 切換淺色／深色後終端機換了主題，窗格背景與外觀要跟著換，標題列文字才不會深字配深底。

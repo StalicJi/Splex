@@ -69,4 +69,98 @@ final class MainMenuShortcutTests: XCTestCase {
         let duplicates = titlesByShortcut.values.filter { $0.count > 1 }
         XCTAssertTrue(duplicates.isEmpty, "快捷鍵重複的項目：\(duplicates)")
     }
+
+    // MARK: - 既有快捷鍵
+
+    /// 遞迴找出 `MainMenu.make()` 裡鍵位與修飾鍵都相符的第一個項目。
+    static func shortcut(_ key: String, _ modifiers: NSEvent.ModifierFlags) -> NSMenuItem? {
+        shortcut(key, modifiers, in: MainMenu.make())
+    }
+
+    private static func shortcut(_ key: String, _ modifiers: NSEvent.ModifierFlags, in menu: NSMenu) -> NSMenuItem? {
+        let relevant: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+        for item in menu.items {
+            if item.keyEquivalent == key, item.keyEquivalentModifierMask.intersection(relevant) == modifiers {
+                return item
+            }
+            if let submenu = item.submenu, let found = shortcut(key, modifiers, in: submenu) { return found }
+        }
+        return nil
+    }
+
+    private static func arrowKey(_ code: Int) -> String { String(Character(UnicodeScalar(code)!)) }
+
+    func testExistingShortcutsArePreserved() throws {
+        let cmd: NSEvent.ModifierFlags = .command
+        let up = Self.arrowKey(NSUpArrowFunctionKey), down = Self.arrowKey(NSDownArrowFunctionKey)
+        let left = Self.arrowKey(NSLeftArrowFunctionKey), right = Self.arrowKey(NSRightArrowFunctionKey)
+        let expected: [(key: String, modifiers: NSEvent.ModifierFlags, action: Selector)] = [
+            ("n", cmd, #selector(MainWindowController.newWorkspace(_:))),
+            ("[", [.control, .command], #selector(MainWindowController.selectPreviousWorkspace(_:))),
+            ("]", [.control, .command], #selector(MainWindowController.selectNextWorkspace(_:))),
+            ("l", [.shift, .command], #selector(MainWindowController.focusWorkspaceList(_:))),
+            ("r", [.shift, .command], #selector(MainWindowController.renameWorkspace(_:))),
+            ("i", cmd, #selector(MainWindowController.editWorkspaceSettings(_:))),
+            ("w", [.shift, .command], #selector(MainWindowController.closeWorkspace(_:))),
+            ("o", [.shift, .command], #selector(MainWindowController.openFromProject(_:))),
+            ("o", [.option, .command], #selector(MainWindowController.openFromWorktree(_:))),
+            ("t", cmd, #selector(MainWindowController.newTab(_:))),
+            ("[", [.shift, .command], #selector(MainWindowController.selectPreviousTab(_:))),
+            ("]", [.shift, .command], #selector(MainWindowController.selectNextTab(_:))),
+            ("w", [.option, .command], #selector(MainWindowController.closeTab(_:))),
+            ("d", cmd, #selector(MainWindowController.splitRight(_:))),
+            ("d", [.shift, .command], #selector(MainWindowController.splitDown(_:))),
+            ("[", cmd, #selector(MainWindowController.focusPreviousPane(_:))),
+            ("]", cmd, #selector(MainWindowController.focusNextPane(_:))),
+            (up, [.option, .command], #selector(MainWindowController.focusPaneInDirection(_:))),
+            (down, [.option, .command], #selector(MainWindowController.focusPaneInDirection(_:))),
+            (left, [.option, .command], #selector(MainWindowController.focusPaneInDirection(_:))),
+            (right, [.option, .command], #selector(MainWindowController.focusPaneInDirection(_:))),
+            (up, [.control, .command], #selector(MainWindowController.resizePane(_:))),
+            (down, [.control, .command], #selector(MainWindowController.resizePane(_:))),
+            (left, [.control, .command], #selector(MainWindowController.resizePane(_:))),
+            (right, [.control, .command], #selector(MainWindowController.resizePane(_:))),
+            ("=", [.control, .command], #selector(MainWindowController.equalizePanes(_:))),
+            ("\r", [.shift, .command], #selector(MainWindowController.togglePaneZoom(_:))),
+            ("w", cmd, #selector(MainWindowController.closePane(_:))),
+            ("f", cmd, #selector(GhosttyTerminalContainerView.startSearch(_:))),
+            ("g", cmd, #selector(GhosttyTerminalContainerView.findNext(_:))),
+            ("g", [.shift, .command], #selector(GhosttyTerminalContainerView.findPrevious(_:))),
+            ("e", cmd, #selector(GhosttyTerminalContainerView.searchSelection(_:))),
+            ("b", cmd, #selector(NSSplitViewController.toggleSidebar(_:))),
+            ("i", [.control, .command], #selector(MainWindowController.toggleInspectorPanel(_:))),
+            ("g", [.option, .command], #selector(MainWindowController.toggleGitHistory(_:))),
+            ("f", [.option, .command], #selector(MainWindowController.toggleFocusMode(_:))),
+            (",", cmd, #selector(MainWindowController.showSettings(_:))),
+            ("q", cmd, #selector(NSApplication.terminate(_:))),
+        ]
+        for entry in expected {
+            let item = try XCTUnwrap(Self.shortcut(entry.key, entry.modifiers), "找不到快捷鍵 \(entry.modifiers) \(entry.key)")
+            XCTAssertEqual(item.action, entry.action, "\(item.title) 的 action")
+        }
+
+        // 方向鍵項目的 tag 是 PaneDirection 的索引
+        let arrows: [(String, PaneDirection)] = [(up, .up), (down, .down), (left, .left), (right, .right)]
+        for (key, direction) in arrows {
+            let expectedTag = try XCTUnwrap(PaneDirection.allCases.firstIndex(of: direction))
+            XCTAssertEqual(Self.shortcut(key, [.option, .command])?.tag, expectedTag)
+            XCTAssertEqual(Self.shortcut(key, [.control, .command])?.tag, expectedTag)
+        }
+
+        for number in 1...9 {
+            let workspaceItem = try XCTUnwrap(Self.shortcut("\(number)", cmd), "⌘\(number)")
+            XCTAssertEqual(workspaceItem.action, #selector(MainWindowController.selectWorkspaceByNumber(_:)))
+            XCTAssertEqual(workspaceItem.tag, number)
+            let tabItem = try XCTUnwrap(Self.shortcut("\(number)", .control), "⌃\(number)")
+            XCTAssertEqual(tabItem.action, #selector(MainWindowController.selectTabByNumber(_:)))
+            XCTAssertEqual(tabItem.tag, number)
+        }
+
+        // ⇧⌘N 目前在 Workspace 選單（Task 20 會搬到「任務」）
+        let workspaceMenu = try submenu("Workspace", in: MainMenu.make())
+        let newTask = try XCTUnwrap(workspaceMenu.items.first {
+            $0.keyEquivalent == "n" && $0.keyEquivalentModifierMask == [.command, .shift]
+        })
+        XCTAssertEqual(newTask.action, #selector(MainWindowController.newTask(_:)))
+    }
 }
