@@ -28,15 +28,11 @@ final class InheritedClaudeEnvironmentTests: XCTestCase {
     }
 
     func testRemoveFromProcessUnsetsMatchingVariablesAndKeepsOthers() {
-        let removedName = "CLAUDE_CODE_SPLEX_TEST"
-        let keptName = "SPLEX_TEST_KEEP"
-        setenv(removedName, "1", 1)
-        setenv(keptName, "1", 1)
-        defer { unsetenv(keptName) }
+        let environment = ["CLAUDE_CODE_SPLEX_TEST": "1", "SPLEX_TEST_KEEP": "1", "CLAUDECODE": "1"]
+        var unsetNames: [String] = []
 
-        InheritedClaudeEnvironment.removeFromProcess()
+        InheritedClaudeEnvironment.removeFromProcess(environment: environment, unset: { unsetNames.append($0) })
 
-        XCTAssertNil(getenv(removedName))
-        XCTAssertNotNil(getenv(keptName))
+        XCTAssertEqual(unsetNames, ["CLAUDECODE", "CLAUDE_CODE_SPLEX_TEST"])
     }
 }

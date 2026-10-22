@@ -11,9 +11,13 @@ enum InheritedClaudeEnvironment {
     private static let namePrefix = "CLAUDE_CODE_"
 
     /// 從目前行程移除這些變數，之後建立的 pane 都不會再繼承。
-    static func removeFromProcess() {
-        for name in names(in: ProcessInfo.processInfo.environment) {
-            unsetenv(name)
+    /// `environment` 與 `unset` 可注入，測試才不必改動真正的行程環境。
+    static func removeFromProcess(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        unset: (String) -> Void = { unsetenv($0) }
+    ) {
+        for name in names(in: environment) {
+            unset(name)
         }
     }
 
