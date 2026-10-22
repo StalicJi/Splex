@@ -20,19 +20,11 @@ struct TerminalSearchState: Equatable {
         return "\(selected + 1)/\(total)"
     }
 
-    /// 往上找（navigate_search:next）：已經在最舊一筆就不能再往上。
-    var canGoOlder: Bool {
-        if total == 0 { return false }
-        guard let total, let selected else { return true }
-        return selected < total - 1
-    }
+    /// 往上找（navigate_search:next）。libghostty 的導覽頭尾循環，所以只有確定沒有結果時才停用。
+    var canGoOlder: Bool { total != 0 }
 
-    /// 往下找（navigate_search:previous）：已經在最新一筆就不能再往下。
-    var canGoNewer: Bool {
-        if total == 0 { return false }
-        guard let selected else { return true }
-        return selected > 0
-    }
+    /// 往下找（navigate_search:previous）。與往上找相同，頭尾循環。
+    var canGoNewer: Bool { total != 0 }
 
     static func normalizedNeedle(_ raw: String) -> String {
         raw.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")

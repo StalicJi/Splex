@@ -7,10 +7,10 @@ final class TerminalSearchStateTests: XCTestCase {
             (nil, nil, "", true, true),
             (0, nil, "無結果", false, false),
             (12, nil, "-/12", true, true),
-            (12, 11, "12/12", false, true),
-            (12, 0, "1/12", true, false),
+            (12, 11, "12/12", true, true),
+            (12, 0, "1/12", true, true),
             (12, 4, "5/12", true, true),
-            (1, 0, "1/1", false, false),
+            (1, 0, "1/1", true, true),
         ]
         for item in cases {
             let state = TerminalSearchState(needle: "x", total: item.total, selected: item.selected)

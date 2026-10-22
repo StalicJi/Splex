@@ -82,7 +82,7 @@ final class TerminalSearchBarTests: XCTestCase {
     func testCounterAndButtonsFollowState() {
         bar.update(with: .init(needle: "abc", total: 12, selected: 11))
         XCTAssertEqual(bar.counterText, "12/12")
-        XCTAssertFalse(bar.isOlderEnabled)
+        XCTAssertTrue(bar.isOlderEnabled, "導覽會循環，盡頭也可用")
         XCTAssertTrue(bar.isNewerEnabled)
 
         bar.update(with: .init(needle: "abc", total: 0))

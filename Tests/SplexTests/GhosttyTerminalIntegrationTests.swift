@@ -269,12 +269,14 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
             attempts += 1
         }
         XCTAssertEqual(bar.counterText, "3/3")
-        XCTAssertFalse(bar.isOlderEnabled, "已在最舊一筆")
+        XCTAssertTrue(bar.isOlderEnabled, "導覽會循環，最舊一筆仍可往上找")
 
-        // 不測「最舊一筆再往上找」：實測 libghostty 會循環回 1/3，與 spec 3.3 的假設不同，待決定。
+        // libghostty 的導覽頭尾循環：最舊一筆再往上回到最新一筆，最新一筆再往下回到最舊一筆。
+        XCTAssertTrue(fieldEditor.tryToPerform(findNext, with: nil))
+        waitUntil("往上找循環到 1/3") { bar.counterText == "1/3" } onTimeout: { "計數：\(bar.counterText)" }
         XCTAssertTrue(session.focusView.tryToPerform(
             #selector(GhosttyTerminalContainerView.findPrevious(_:)), with: nil), "surface 的 responder chain 到得了容器")
-        waitUntil("往下找到 2/3") { bar.counterText == "2/3" } onTimeout: { "計數：\(bar.counterText)" }
+        waitUntil("往下找循環到 3/3") { bar.counterText == "3/3" } onTimeout: { "計數：\(bar.counterText)" }
 
         session.search.requestEnd()
         waitUntil("搜尋列隱藏、焦點回到終端機") {
