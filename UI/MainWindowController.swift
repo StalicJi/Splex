@@ -311,8 +311,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     var isGitHistoryVisible: Bool { content.isShowingGitHistory }
 
-    /// ⇧⌘G：中央區塊在終端機與 Git 歷史之間切換；每個 Workspace 各自記住。
-    /// 選單（⌘⇧G）與工具列都走這裡。審閱與 Git 歷史互斥，打開 Git 歷史會讓審閱中的任務回到進行中，
+    /// ⌥⌘G：中央區塊在終端機與 Git 歷史之間切換；每個 Workspace 各自記住。
+    /// 選單（⌥⌘G）與工具列都走這裡。審閱與 Git 歷史互斥，打開 Git 歷史會讓審閱中的任務回到進行中，
     /// 所以有未貼上的意見時和「繼續修改」一樣先確認。
     @objc func toggleGitHistory(_ sender: Any?) {
         guard !content.isShowingGitHistory, let workspaceID = manager.selectedWorkspace?.id,
@@ -395,7 +395,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             // 跟 Inspector 一樣用系統的工具列項目，icon 大小與間距由系統決定，兩顆才會一致。
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.label = "Git 歷史"
-            item.toolTip = "Git 歷史（⇧⌘G）"
+            item.toolTip = "Git 歷史（⌥⌘G）"
             item.action = #selector(toggleGitHistory(_:))
             item.isBordered = false
             // 啟用狀態自己管（沒有 Workspace 時停用），不讓工具列的自動驗證覆蓋。

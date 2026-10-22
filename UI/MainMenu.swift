@@ -74,11 +74,25 @@ enum MainMenu {
 
     @MainActor
     private static func makeEditMenu() -> NSMenu {
-        // action 送往 first responder（終端機 View），由它轉成 libghostty 的 binding action。
+        // action 送往 first responder（終端機 View），由它轉成 libghostty 的 binding action；
+        // 「尋找」項目由終端機的容器 View 處理，沒有搜尋可導覽時項目會停用。
         let menu = NSMenu(title: "編輯")
         menu.addItem(withTitle: "拷貝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         menu.addItem(withTitle: "貼上", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         menu.addItem(withTitle: "全選", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        menu.addItem(.separator())
+        menu.addItem(submenuItem(makeFindMenu()))
+        return menu
+    }
+
+    @MainActor
+    private static func makeFindMenu() -> NSMenu {
+        let menu = NSMenu(title: "尋找")
+        menu.addItem(item("尋找…", #selector(GhosttyTerminalContainerView.startSearch(_:)), "f"))
+        menu.addItem(item("尋找下一個", #selector(GhosttyTerminalContainerView.findNext(_:)), "g"))
+        menu.addItem(item("尋找上一個", #selector(GhosttyTerminalContainerView.findPrevious(_:)), "g",
+                          [.command, .shift]))
+        menu.addItem(item("使用所選範圍尋找", #selector(GhosttyTerminalContainerView.searchSelection(_:)), "e"))
         return menu
     }
 
@@ -141,7 +155,7 @@ enum MainMenu {
         menu.addItem(item("顯示或隱藏 Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "b"))
         menu.addItem(item("顯示或隱藏 Inspector", #selector(MainWindowController.toggleInspectorPanel(_:)), "i",
                           [.command, .control]))
-        menu.addItem(item("Git 歷史", #selector(MainWindowController.toggleGitHistory(_:)), "g", [.command, .shift]))
+        menu.addItem(item("Git 歷史", #selector(MainWindowController.toggleGitHistory(_:)), "g", [.command, .option]))
         menu.addItem(.separator())
         for (index, mode) in AppearanceMode.allCases.enumerated() {
             let appearanceItem = item("外觀：\(mode.title)", #selector(MainWindowController.selectAppearance(_:)), "")
