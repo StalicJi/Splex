@@ -105,6 +105,33 @@ final class TerminalSearchBarTests: XCTestCase {
         XCTAssertEqual(bar.searchField.stringValue, "zzz")
     }
 
+    /// 注音等輸入法組字中，stringValue 已含組字文字但 controlTextDidChange 還沒觸發；
+    /// 這時 libghostty 回報結果造成的 update(with:) 不能改寫輸入框，否則組字被提前確認並送出搜尋。
+    func testUpdateKeepsMarkedTextWhileComposing() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        addTeardownBlock { window.close() }
+        window.contentView?.addSubview(bar)
+        bar.frame = NSRect(x: 0, y: 0, width: TerminalSearchBar.preferredWidth, height: 30)
+        bar.focusField()
+        let editor = try XCTUnwrap(bar.searchField.currentEditor() as? NSTextView)
+        editor.insertText("ab", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(controller.state?.needle, "ab")
+        editor.setMarkedText("ㄘㄨㄛ", selectedRange: NSRange(location: 3, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        let searchCount = actions.filter { $0.hasPrefix("search:") }.count
+
+        bar.update(with: .init(needle: "ab", total: 5, selected: 0))
+
+        XCTAssertTrue(editor.hasMarkedText(), "組字不能被結果更新打斷")
+        XCTAssertEqual(actions.filter { $0.hasPrefix("search:") }.count, searchCount, "組字中不能送出搜尋")
+        XCTAssertEqual(bar.counterText, "1/5")
+        XCTAssertTrue(bar.isOlderEnabled)
+        XCTAssertTrue(bar.isNewerEnabled)
+    }
+
     func testFieldFocusNotifies() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100),
                               styleMask: [.titled], backing: .buffered, defer: false)

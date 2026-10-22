@@ -46,12 +46,18 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate {
 
     func update(with state: TerminalSearchState) {
         // 輸入框的字正規化後與狀態相同就不改寫，避免打字時游標跳動、貼上的換行被換掉。
-        if TerminalSearchState.normalizedNeedle(inputField.stringValue) != state.needle {
+        // 輸入法組字中 stringValue 已含組字文字、但 controlTextDidChange 還沒觸發，和狀態必然不同；
+        // 這時改寫會提前確認組字並送出半成品搜尋，所以只更新計數與按鈕。
+        if !isComposing, TerminalSearchState.normalizedNeedle(inputField.stringValue) != state.needle {
             inputField.stringValue = state.needle
         }
         counterLabel.stringValue = state.counterText
         olderButton.isEnabled = state.canGoOlder
         newerButton.isEnabled = state.canGoNewer
+    }
+
+    private var isComposing: Bool {
+        (inputField.currentEditor() as? NSTextView)?.hasMarkedText() == true
     }
 
     func focusField() {
