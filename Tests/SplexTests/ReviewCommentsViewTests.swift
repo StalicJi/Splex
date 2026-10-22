@@ -312,6 +312,24 @@ final class ReviewCommentsViewTests: XCTestCase {
         XCTAssertEqual(actions.count, 2, "沒按 ⌘ 的 Return 不會貼上")
     }
 
+    /// popover 不會成為 key window，清單開著時的 Esc 會落到審閱畫面的 cancelOperation；
+    /// 這時只關清單，不離開審閱（2026-10-22 實機驗收發現）。
+    func testEscapeWithListOpenClosesListOnly() throws {
+        let (review, window, task) = try makeReview()
+        var actions: [TaskBarAction] = []
+        review.onAction = { actions.append($0) }
+        book.save(try comment(path: "f0.txt", line: 12, body: "改這裡"), for: task.id)
+        try button("意見 (1)", in: window).performClick(nil)
+        XCTAssertNotNil(review.commentList)
+
+        review.view.cancelOperation(nil)
+
+        XCTAssertNil(review.commentList, "Esc 關掉清單")
+        XCTAssertEqual(actions, [], "清單開著時 Esc 不離開審閱")
+        review.view.cancelOperation(nil)
+        XCTAssertEqual(actions, [.resume], "沒有開著的 popover 時 Esc 照舊離開審閱")
+    }
+
     func testStaleCommentShownInList() throws {
         let (review, window, task) = try makeReview()
         book.save(try comment(path: "f0.txt", line: 11, body: "b 要改"), for: task.id)

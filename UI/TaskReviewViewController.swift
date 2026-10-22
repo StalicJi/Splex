@@ -70,7 +70,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     override func loadView() {
         let root = ReviewRootView()
         root.identifier = NSUserInterfaceItemIdentifier("TaskReview")
-        root.onCancel = { [weak self] in self?.onAction?(.resume) }
+        root.onCancel = { [weak self] in self?.cancelOperation() }
 
         summaryLabel.font = Typography.text
         summaryLabel.lineBreakMode = .byTruncatingTail
@@ -248,6 +248,18 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         editor.onCancel = { [weak self] in self?.finishEditing() }
         guard showPopover(editor, relativeTo: rect, of: positioningView) else { return }
         editing = Editing(editor: editor, draftKey: draftKey)
+    }
+
+    /// Esc：先關開著的 popover，沒有才離開審閱。popover 不會成為 key window，它收不到 Esc，
+    /// Esc 會落到審閱畫面；編輯 popover 視同按「取消」丟掉草稿。
+    private func cancelOperation() {
+        if editing != nil {
+            finishEditing()
+        } else if popover != nil {
+            closePopover()
+        } else {
+            onAction?(.resume)
+        }
     }
 
     /// 按「儲存」或「取消」：草稿不再需要，關掉 popover。
