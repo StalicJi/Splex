@@ -21,7 +21,7 @@ final class TerminalSearchContainerTests: XCTestCase {
         pasteboard = NSPasteboard(name: .init("SplexTests.find.\(UUID().uuidString)"))
         controller = TerminalSearchController(
             perform: { [unowned self] in actions.append($0) },
-            pasteboard: pasteboard,
+            findPasteboard: TerminalFindPasteboard(pasteboard: pasteboard),
             scheduler: NoopScheduler()
         )
         surfaceView = GhosttySurfaceView(frame: NSRect(x: 0, y: 0, width: 800, height: 400))

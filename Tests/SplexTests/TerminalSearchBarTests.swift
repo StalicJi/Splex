@@ -19,7 +19,7 @@ final class TerminalSearchBarTests: XCTestCase {
         pasteboard = NSPasteboard(name: .init("SplexTests.find.\(UUID().uuidString)"))
         controller = TerminalSearchController(
             perform: { [unowned self] in actions.append($0) },
-            pasteboard: pasteboard,
+            findPasteboard: TerminalFindPasteboard(pasteboard: pasteboard),
             scheduler: NoopScheduler()
         )
         controller.begin(needle: "abc")

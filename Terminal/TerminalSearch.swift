@@ -64,6 +64,38 @@ extension NSPasteboard {
     static var find: NSPasteboard { NSPasteboard(name: .find) }
 }
 
+/// 所有窗格共用的尋找剪貼簿，分得出內容是 Splex 自己寫的還是別的 App 改的。
+///
+/// 每個窗格各自搜尋（分割窗格互不影響），但都會把搜尋字寫進同一個尋找剪貼簿；
+/// 切回 Splex 時若照剪貼簿內容換字，最後寫入的窗格會蓋掉其他窗格的字。
+/// 所以記下 Splex 最後一次寫入後的 changeCount：changeCount 沒變代表內容是 Splex 自己寫的，
+/// 只有別的 App 之後又改過（例如 Safari 的 ⌘E），才算外部改動。
+@MainActor
+final class TerminalFindPasteboard {
+    static let shared = TerminalFindPasteboard(pasteboard: .find)
+
+    private let pasteboard: NSPasteboard
+    private var changeCountAfterLastWrite: Int?
+
+    init(pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+    }
+
+    var string: String? { pasteboard.string(forType: .string) }
+
+    func write(_ string: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(string, forType: .string)
+        changeCountAfterLastWrite = pasteboard.changeCount
+    }
+
+    /// 目前內容來自別的 App 時回傳它的 changeCount（每次改動各不相同）；內容是 Splex 自己最後寫的則為 nil。
+    var externalChangeCount: Int? {
+        let current = pasteboard.changeCount
+        return current == changeCountAfterLastWrite ? nil : current
+    }
+}
+
 /// 單一 Pane 的捲動緩衝搜尋狀態機：把使用者操作與 libghostty 回呼轉成 binding action 字串。
 @MainActor
 final class TerminalSearchController {
@@ -71,18 +103,20 @@ final class TerminalSearchController {
     private(set) var state: TerminalSearchState?
 
     private let perform: (String) -> Void
-    private let pasteboard: NSPasteboard
+    private let findPasteboard: TerminalFindPasteboard
     private let scheduler: TerminalSearchScheduling
     private var cancelPendingSend: (() -> Void)?
     private var isStopped = false
+    /// 這個窗格已經看過（讀過或套用過）的外部改動。
+    private var seenExternalChangeCount: Int?
 
     init(
         perform: @escaping (String) -> Void,
-        pasteboard: NSPasteboard = .find,
+        findPasteboard: TerminalFindPasteboard = .shared,
         scheduler: TerminalSearchScheduling = MainQueueSearchScheduler()
     ) {
         self.perform = perform
-        self.pasteboard = pasteboard
+        self.findPasteboard = findPasteboard
         self.scheduler = scheduler
     }
 
@@ -92,6 +126,8 @@ final class TerminalSearchController {
         guard !isStopped else { return }
         let requested = needle.map(Self.nonEmptyNormalized) ?? nil
         if state == nil {
+            // 開始搜尋時剪貼簿的內容已經讀進來（或馬上被帶來的字取代），之後切回 Splex 不算新的外部改動。
+            seenExternalChangeCount = findPasteboard.externalChangeCount
             let initial = requested ?? pasteboardNeedle() ?? ""
             state = TerminalSearchState(needle: initial)
             if requested != nil { writePasteboard(initial) }
@@ -153,9 +189,15 @@ final class TerminalSearchController {
         perform("end_search")
     }
 
+    /// 切回 Splex 時呼叫：只套用別的 App 改過、而且這個窗格還沒套用過的尋找剪貼簿內容。
+    /// 外部改動會套用到每個搜尋中的窗格（和 upstream 一致）；Splex 自己的寫入不換字，
+    /// 已套用過的同一次改動也不再套用，否則之後打的字（含延遲中的 1–2 個字）會被舊內容蓋掉。
     func refreshFromPasteboard() {
-        guard !isStopped, let current = state, let fromPasteboard = pasteboardNeedle(),
-              fromPasteboard != current.needle else { return }
+        guard !isStopped, let current = state,
+              let externalChange = findPasteboard.externalChangeCount,
+              externalChange != seenExternalChangeCount else { return }
+        seenExternalChangeCount = externalChange
+        guard let fromPasteboard = pasteboardNeedle(), fromPasteboard != current.needle else { return }
         replaceNeedleImmediately(fromPasteboard)
         showCurrentState()
     }
@@ -176,12 +218,11 @@ final class TerminalSearchController {
     }
 
     private func pasteboardNeedle() -> String? {
-        pasteboard.string(forType: .string).flatMap(Self.nonEmptyNormalized)
+        findPasteboard.string.flatMap(Self.nonEmptyNormalized)
     }
 
     private func writePasteboard(_ needle: String) {
-        pasteboard.clearContents()
-        pasteboard.setString(needle, forType: .string)
+        findPasteboard.write(needle)
     }
 
     /// 換字後立刻送出，不套延遲，也取消先前排程中的搜尋。

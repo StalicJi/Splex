@@ -306,6 +306,34 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         }
     }
 
+    /// session 把 surface 的「切回 Splex」回呼接到 controller：別的 App 改過尋找剪貼簿，搜尋中的窗格換成新字。
+    func testApplicationActivationAdoptsExternalFindPasteboard() throws {
+        let savedFind = NSPasteboard.find.string(forType: .string)
+        defer { restoreFindPasteboard(savedFind) }
+        let session = try startSession(Self.isolatedShell)
+        let window = try XCTUnwrap(session.view.window)
+        let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
+        let surface = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
+
+        container.startSearch(nil)
+        waitUntil("搜尋列顯示且輸入框有焦點") {
+            guard let bar = container.searchBar, !bar.isHidden else { return false }
+            return isFocusInside(bar, of: window)
+        }
+        let bar = try XCTUnwrap(container.searchBar)
+        bar.searchField.stringValue = "error"
+        bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: bar.searchField))
+        XCTAssertEqual(session.search.state?.needle, "error")
+
+        surface.onApplicationDidBecomeActive?()
+        XCTAssertEqual(session.search.state?.needle, "error", "剪貼簿是 Splex 自己寫的，不換字")
+
+        NSPasteboard.find.clearContents()
+        NSPasteboard.find.setString("fatal", forType: .string)
+        surface.onApplicationDidBecomeActive?()
+        XCTAssertEqual(session.search.state?.needle, "fatal")
+    }
+
     // MARK: - 輔助
 
     private func isFocusInside(_ view: NSView, of window: NSWindow) -> Bool {

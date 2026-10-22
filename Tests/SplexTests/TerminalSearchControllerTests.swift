@@ -35,6 +35,7 @@ private final class FakePresenter: TerminalSearchPresenting {
 final class TerminalSearchControllerTests: XCTestCase {
     private var actions: [String] = []
     private var pasteboard: NSPasteboard!
+    private var findPasteboard: TerminalFindPasteboard!
     private var scheduler: ManualScheduler!
     private var presenter: FakePresenter!
     private var controller: TerminalSearchController!
@@ -43,11 +44,12 @@ final class TerminalSearchControllerTests: XCTestCase {
         super.setUp()
         actions = []
         pasteboard = NSPasteboard(name: .init("SplexTests.find.\(UUID().uuidString)"))
+        findPasteboard = TerminalFindPasteboard(pasteboard: pasteboard)
         scheduler = ManualScheduler()
         presenter = FakePresenter()
         controller = TerminalSearchController(
             perform: { [unowned self] in actions.append($0) },
-            pasteboard: pasteboard,
+            findPasteboard: findPasteboard,
             scheduler: scheduler
         )
         controller.presenter = presenter
@@ -199,5 +201,68 @@ final class TerminalSearchControllerTests: XCTestCase {
         XCTAssertEqual(controller.state?.needle, "def")
         controller.refreshFromPasteboard()
         XCTAssertEqual(actions, ["search:def"])
+    }
+
+    /// 另一個窗格共用同一個尋找剪貼簿；回傳的記錄器收集它送出的 binding action。
+    private func makeOtherPane() -> (TerminalSearchController, () -> [String]) {
+        var otherActions: [String] = []
+        let other = TerminalSearchController(
+            perform: { otherActions.append($0) },
+            findPasteboard: findPasteboard,
+            scheduler: scheduler
+        )
+        return (other, { otherActions })
+    }
+
+    func testRefreshKeepsNeedleWrittenByAnotherPane() {
+        let (other, _) = makeOtherPane()
+        controller.begin(needle: "error")
+        other.begin(needle: "warning")
+        actions.removeAll()
+
+        controller.refreshFromPasteboard()
+
+        XCTAssertEqual(controller.state?.needle, "error", "Splex 自己另一個窗格的寫入不能覆蓋這個窗格的字")
+        XCTAssertEqual(actions, [])
+    }
+
+    func testRefreshKeepsPendingShortNeedle() {
+        pasteboard.clearContents()
+        pasteboard.setString("older", forType: .string)
+        controller.begin(needle: nil)
+        controller.needleDidChange("ab")
+        actions.removeAll()
+
+        controller.refreshFromPasteboard()
+
+        XCTAssertEqual(controller.state?.needle, "ab", "開始搜尋時已讀過的剪貼簿內容不算新的外部改動")
+        XCTAssertEqual(actions, [])
+    }
+
+    func testRefreshAdoptsExternalChangeInEveryPaneOnce() {
+        let (other, otherActions) = makeOtherPane()
+        controller.begin(needle: "error")
+        other.begin(needle: "warning")
+        actions.removeAll()
+        let otherSentBefore = otherActions().count
+
+        // 繞過 TerminalFindPasteboard 直接寫，模擬別的 App（例如 Safari 的 ⌘E）改了尋找剪貼簿。
+        pasteboard.clearContents()
+        pasteboard.setString("fatal", forType: .string)
+        controller.refreshFromPasteboard()
+        other.refreshFromPasteboard()
+
+        XCTAssertEqual(controller.state?.needle, "fatal")
+        XCTAssertEqual(other.state?.needle, "fatal")
+        XCTAssertEqual(actions, ["search:fatal"])
+        XCTAssertEqual(Array(otherActions().dropFirst(otherSentBefore)), ["search:fatal"])
+
+        // 套用後打了延遲中的 1–2 個字（還沒寫回剪貼簿），再切回 Splex 也不能被同一次外部改動蓋掉。
+        controller.needleDidChange("ab")
+        controller.refreshFromPasteboard()
+        other.refreshFromPasteboard()
+        XCTAssertEqual(controller.state?.needle, "ab")
+        XCTAssertEqual(actions, ["search:fatal"], "同一次外部改動只套用一次")
+        XCTAssertEqual(Array(otherActions().dropFirst(otherSentBefore)), ["search:fatal"])
     }
 }
