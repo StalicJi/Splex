@@ -101,6 +101,10 @@ final class TerminalSearchContainerTests: XCTestCase {
         XCTAssertEqual(actions.last, "navigate_search:next")
         container.findPrevious(nil)
         XCTAssertEqual(actions.last, "navigate_search:previous")
+
+        controller.update(total: 0)
+        XCTAssertFalse(validate(#selector(GhosttyTerminalContainerView.findNext(_:))), "沒有結果時與搜尋列的按鈕一致")
+        XCTAssertFalse(validate(#selector(GhosttyTerminalContainerView.findPrevious(_:))))
     }
 
     func testHideReturnsFocusFromBarToSurface() throws {

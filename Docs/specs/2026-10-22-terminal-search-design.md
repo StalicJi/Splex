@@ -113,6 +113,7 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 終端機，沒在搜尋 | Esc | 照舊送進程式（例如中斷 claude） |
 | 搜尋框 | ↩ / ⇧↩ | next / previous；在 `control(_:textView:doCommandBy:)` 攔截 `insertNewline:`，以目前事件是否按著 ⇧ 區分 |
 | 搜尋框，注音等輸入法組字中 | ↩ | 只確認組字，不跳結果（組字時輸入法先處理按鍵，`doCommandBy` 不會被呼叫） |
+| 搜尋框，注音等輸入法組字中 | （結果更新） | 計數與按鈕照常更新，但不改寫輸入框的字，避免組字被提前確認、送出半成品搜尋 |
 
 ### 3.6 尋找剪貼簿
 
@@ -121,7 +122,7 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 開始搜尋，沒帶字 | 讀 `NSPasteboard.find`，有內容就帶入並全選 |
 | 開始搜尋，帶了字（⌘E） | 用帶來的字，寫回剪貼簿 |
 | 輸入框內容改變 | 和送出搜尋同一時間寫入（3.2） |
-| 從別的 App 切回 Splex、搜尋列開著 | 剪貼簿上的字和輸入框不同時，換成剪貼簿的字並送出搜尋，不強制全選（此時焦點不一定在輸入框）；只刷新 surface 在視窗內的窗格 |
+| 從別的 App 切回 Splex、搜尋列開著 | 只有別的 App 在 Splex 最後一次寫入後改過尋找剪貼簿，才把每個搜尋中的窗格（包括藏在其他 Tab、Workspace 裡的）換成剪貼簿的字並送出搜尋；同一次改動每個窗格只套用一次，不強制全選（此時焦點不一定在輸入框）。Splex 某個窗格自己寫入的字不會蓋掉其他窗格的字 |
 
 ## 4. 快捷鍵與選單
 
@@ -132,8 +133,8 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 項目 | 快捷鍵 | action | binding action | 何時可用 |
 |---|---|---|---|---|
 | 尋找… | ⌘F | `startSearch(_:)` | `start_search` | responder chain 上有終端機 |
-| 尋找下一個 | ⌘G | `findNext(_:)` | `navigate_search:next` | 該窗格搜尋中 |
-| 尋找上一個 | ⌘⇧G | `findPrevious(_:)` | `navigate_search:previous` | 該窗格搜尋中 |
+| 尋找下一個 | ⌘G | `findNext(_:)` | `navigate_search:next` | 該窗格搜尋中、且不是確定沒有結果（與搜尋列 ↑ 相同，`canGoOlder`） |
+| 尋找上一個 | ⌘⇧G | `findPrevious(_:)` | `navigate_search:previous` | 該窗格搜尋中、且不是確定沒有結果（與搜尋列 ↓ 相同，`canGoNewer`） |
 | 使用所選範圍尋找 | ⌘E | `searchSelection(_:)` | `search_selection` | 終端機有選取文字 |
 
 - 可用與否由 `GhosttyTerminalContainerView.validateUserInterfaceItem` 判斷。焦點在 Sidebar、Git 歷史、審閱畫面時 responder chain 上沒有終端機，四項自動停用。
@@ -182,7 +183,7 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 
 - 對外介面：`begin(needle:)`、`end()`、`needleDidChange(_:)`、`next()`、`previous()`、`update(total:)`、`update(selected:)`、`refreshFromPasteboard()`、`stop()`，以及唯讀的 `state: TerminalSearchState?`（`nil` 表示沒在搜尋）。
 - 內部負責：延遲送出與取消、換行正規化、尋找剪貼簿讀寫、組 binding action 字串、搜尋結束後忽略遲到的回呼。
-- 依賴從 init 注入：`perform: (String) -> Void`（送 binding action）、`NSPasteboard`（預設 `.find`）、可手動觸發的計時器。
+- 依賴從 init 注入：`perform: (String) -> Void`（送 binding action）、`TerminalFindPasteboard`（預設 `.shared`，包住 `NSPasteboard.find`，記住 Splex 最後一次寫入的 changeCount，分辨外部 App 的改動；3.6）、可手動觸發的計時器。
 - 透過 `presenter`（弱參考，由容器實作）通知：顯示或更新、要求輸入框取得焦點並全選、隱藏。
 
 **`GhosttyTerminalContainerView`**（`Terminal/Ghostty/GhosttyTerminalContainerView.swift`，新）
@@ -265,8 +266,8 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 測試類別 | 內容 |
 |---|---|
 | `TerminalSearchStateTests` | 3.2 表格每一列的計數文字與 ↑↓ 可用狀態；`sendDelay` 對空字串、1、2、3 個字；`normalizedNeedle("a\nb\r") == "a b "` |
-| `TerminalSearchControllerTests` | 用 `perform` 記錄器、獨立名稱的 `NSPasteboard`（tearDown `releaseGlobally`）、手動計時器：`begin(needle: "x")` 寫剪貼簿並送 `search:x`；沒帶字時讀剪貼簿；1–2 個字連續修改只送最後一次；3 個字立刻送；`next()` 送 `navigate_search:next`、`previous()` 送 `navigate_search:previous`；`end()` 取消延遲且之後的 `update(total:)` 被忽略；`stop()` 取消延遲；`refreshFromPasteboard()` 只在內容不同時換字 |
-| `TerminalSearchBarTests` | ↩ 呼叫 next、⇧↩ 呼叫 previous；Esc 有字時要求回到終端機、沒字時結束；計數文字與按鈕停用對應 state；窄於 280pt 時不超出邊界 |
+| `TerminalSearchControllerTests` | 用 `perform` 記錄器、獨立名稱的 `NSPasteboard`（tearDown `releaseGlobally`）、手動計時器：`begin(needle: "x")` 寫剪貼簿並送 `search:x`；沒帶字時讀剪貼簿；1–2 個字連續修改只送最後一次；3 個字立刻送；`next()` 送 `navigate_search:next`、`previous()` 送 `navigate_search:previous`；`end()` 取消延遲且之後的 `update(total:)` 被忽略；`stop()` 取消延遲；`refreshFromPasteboard()` 只套用別的 App 的改動且內容不同時才換字，兩個 controller 共用同一個 `TerminalFindPasteboard` 時互不覆蓋 |
+| `TerminalSearchBarTests` | ↩ 呼叫 next、⇧↩ 呼叫 previous；Esc 有字時要求回到終端機、沒字時結束；計數文字與按鈕停用對應 state；組字中（有 marked text）更新不改寫輸入框；窄於 280pt 時不超出邊界 |
 | `MainMenuShortcutTests`（新） | 「編輯 > 尋找」四項與快捷鍵；「Git 歷史」為 ⌘⌥G；**整個主選單沒有重複的快捷鍵組合** |
 | 焦點同步（加在現有的 Workspace UI 測試） | 用 `FakeTerminalEngine`，在假 session 的 view 裡放文字框並取得焦點，reload 後焦點仍在文字框；修正前此測試應失敗 |
 | `focusView` 預設值 | `FakeTerminalSession` 沒有覆寫時 `focusView === view`；`focusActiveTerminal(force: true)` 讓 `focusView` 成為 first responder；焦點測試用的假 session 其 `focusView` 與 `view` 不同（不可成為焦點的 View 裡含可成為焦點的子 View） |
@@ -274,7 +275,6 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 **整合測試（真的 libghostty，加在既有的 `GhosttyTerminalIntegrationTests`，沿用 `TerminalTestHelpers`）**
 
 註：該類別的 `startSession` 與 tearDown 是 private，所以不另開新類別。
-
 
 1. `/bin/zsh -f` 裡 `echo` 三行含 `needle`、一行不含。
 2. 對容器呼叫 `startSearch(nil)`，等搜尋列出現且輸入框有焦點。
@@ -291,15 +291,16 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | 項目 | 驗證方式 |
 |---|---|
 | claude 輸出中搜尋 | claude 忙碌、標題持續變動時打字不被打斷，計數即時更新 |
-| 注音 | 搜尋框用注音輸入「錯誤」，↩ 只確認組字 |
+| 注音 | 在 claude 持續輸出的窗格裡，搜尋框用注音輸入「錯誤」，↩ 只確認組字、組字不被結果更新打斷 |
 | 分割窗格 | 兩個窗格各自搜尋；點非作用中窗格的搜尋框，該窗格變成作用中 |
+| 分割窗格與尋找剪貼簿 | 分割窗格各搜不同的字，⌘Tab 到別的 App 再回來，兩邊的字都不變；在別的 App 用 ⌘E 換字後回來，兩邊都換成新字 |
 | Esc | 3.5 表格四種情況；搜尋中在終端機按 Esc，claude 沒收到 |
 | 尋找剪貼簿 | Safari 用 ⌘E 選字，回 Splex 按 ⌘F 帶入該字 |
 | 快捷鍵 | ⌘⌥G 開關 Git 歷史；⌘⇧G 往下找；焦點在 Sidebar 時 ⌘F 停用 |
 | 外觀 | 淺色、深色、卡片模式下搜尋列清楚 |
 | 審閱畫面 | 審閱中搜尋列跟著隱藏，回到終端機後還在 |
 
-**完成標準**：完整測試套件通過；已知偶發失敗（`GitHistoryViewTests.testLogColumnCollapsesAndRestores`、`GhosttyColorSchemeTests`）若出現，照實列出名稱。實機驗收每項附結果。
+**完成標準**：完整測試套件通過；`GitHistoryViewTests.testLogColumnCollapsesAndRestores` 在基準 commit 上就固定失敗（不是偶發，與本功能無關），`GhosttyColorSchemeTests` 仍偶發失敗，出現時照實列出名稱。實機驗收每項附結果。
 
 ## 8. 預設值
 
@@ -324,5 +325,7 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 | field editor 是否會攔下 ⌘E | 低 | 預期 field editor 不實作 `searchSelection(_:)`，會往上傳；實機驗收確認 |
 | 注音組字中按 ↩ 是否誤跳結果 | 低 | 預期輸入法先處理；實機驗收確認 |
 | 從別的 App 切回時剪貼簿換掉正在看的搜尋字 | 低 | 只在剪貼簿內容不同時才換，和 upstream 一致 |
+| 組字中結果更新改寫輸入框 | 低（已處理） | `update(with:)` 在 field editor 有 marked text 時不改寫文字 |
+| 窗格之間經尋找剪貼簿互相覆蓋搜尋字 | 低（已處理） | `TerminalFindPasteboard` 記住 Splex 最後寫入的 changeCount，只套用外部 App 的改動 |
 | libghostty 的導覽會循環（與原本設計假設相反） | 低 | 實作照引擎行為接受循環；若之後要不循環，在 controller 的 next()／previous() 依 canGoOlder／canGoNewer 擋下即可 |
 | `session.view` 從 surface 改成容器 | 中 | 用到 `session.view` 的版面、隱藏、變暗覆蓋層、`WorkspaceManager.swift:924` 的 `superview.bounds` 位置不變；只有給焦點的地方要改用 `focusView`，以及整合測試把 `view` 轉型成 surface 的地方。漏改的焦點呼叫會讓 `makeFirstResponder` 落在容器（不接受焦點）而失敗，由第 7 節的焦點測試與整合測試抓到 |

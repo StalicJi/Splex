@@ -102,8 +102,10 @@ final class GhosttyTerminalContainerView: NSView, TerminalSearchPresenting, NSUs
         switch item.action {
         case #selector(startSearch(_:)):
             return surfaceView.hasSurface
-        case #selector(findNext(_:)), #selector(findPrevious(_:)):
-            return search.state != nil
+        case #selector(findNext(_:)):
+            return search.state?.canGoOlder == true
+        case #selector(findPrevious(_:)):
+            return search.state?.canGoNewer == true
         case #selector(searchSelection(_:)):
             return surfaceView.hasSelection
         default:
