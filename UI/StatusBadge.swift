@@ -49,6 +49,9 @@ final class StatusBadge: NSView {
     /// 只有 WAIT 在完整樣式下是色塊（One Plate Rule）。
     var isShowingPlate: Bool { style == .full && indicator?.tone == .waiting }
 
+    /// 測試用：WAIT 色塊的閃爍動畫是否正在播放。
+    var isFlashing: Bool { plate.animation(forKey: "flash") != nil }
+
     private let glyphView = NSImageView()
     private let tokenLabel = NSTextField(labelWithString: "")
     private let plate = CALayer()

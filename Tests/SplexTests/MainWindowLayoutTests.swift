@@ -12,6 +12,7 @@ final class MainWindowLayoutTests: XCTestCase {
     override func tearDown() async throws {
         controller?.window?.orderOut(nil)
         controller = nil
+        NSApp.dockTile.badgeLabel = nil
         try await super.tearDown()
     }
 
@@ -825,7 +826,103 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === session.focusView, "焦點移到 Session 的 focusView")
     }
 
+    // MARK: - 需要注意的提示
+
+    /// 子代理失敗也進需要注意：⇧⌘U 跳到它所在的終端機，清單的標題寫出失敗的子代理名稱。
+    func testJumpAndMenuReachSubagentFailure() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let appSession = try XCTUnwrap(engine.createdSessions.last)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        let (controller, _) = try makeController(manager)
+        XCTAssertTrue(manager.raiseAgentAlert(.failed(agentID: "a1", name: "lint", reason: nil), for: try sessionID(of: app, in: manager)))
+
+        let menu = controller.attentionMenu.menu
+        controller.attentionMenu.menuNeedsUpdate(menu)
+        XCTAssertTrue(menu.items.contains { $0.title.contains("子代理失敗：lint") }, menu.items.map(\.title).joined())
+
+        XCTAssertTrue(NSApp.sendAction(#selector(MainWindowController.jumpToAttention(_:)), to: controller, from: nil))
+        XCTAssertEqual(manager.selectedWorkspace?.id, app)
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.activePaneID,
+                       manager.workspace(app)?.selectedTab?.paneSessions.first { $0.value == (try? sessionID(of: app, in: manager)) }?.key)
+        XCTAssertEqual(manager.attentionCount, 0)
+    }
+
+    /// 背景 Workspace 的回答完成：Sidebar 列變成 WAIT 色塊，而且從 RUN 變過來時閃一次。
+    func testAnsweredNoticeShowsWaitPlateAndFlashes() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        waitForLayout()
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController.view)
+        func sidebarBadges() -> [StatusBadge] { descendants(of: StatusBadge.self, in: sidebar) }
+        XCTAssertFalse(sidebarBadges().contains { $0.status == .waiting }, "還沒有提示時沒有 WAIT")
+
+        XCTAssertTrue(manager.raiseAgentAlert(.answered("改好了", at: Date()), for: try sessionID(of: app, in: manager)))
+        // 閃爍動畫只有 0.12 秒，不能等版面動畫結束再檢查；提示改變時 Sidebar 已同步重畫。
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let badge = try XCTUnwrap(sidebarBadges().first { $0.status == .waiting }, "背景列顯示 WAIT")
+        XCTAssertTrue(badge.isShowingPlate)
+
+        // Sidebar 整張表重載時 cell 是新建的（不是同一個 Workspace 的重用），所以這裡不會閃；
+        // 閃爍的規則改鎖在掛進視窗的狀態欄位上：RUN 變 WAIT 時播放一次。
+        XCTAssertFalse(badge.isFlashing, "目前 Sidebar 重載後的新 cell 不閃")
+        let standalone = StatusBadge()
+        window.contentView?.addSubview(standalone)
+        standalone.setStatus(.running, animated: false)
+        XCTAssertFalse(standalone.isFlashing)
+        standalone.setStatus(.waiting, animated: true)
+        XCTAssertTrue(standalone.isFlashing)
+    }
+
+    /// Dock 數字只算還沒看過的提示；點開一個就少一個。
+    func testDockBadgeCountsUnseenNoticesOnly() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let appSession = try XCTUnwrap(engine.createdSessions.last)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        let otherSession = try XCTUnwrap(engine.createdSessions.last)
+        _ = try manager.createWorkspace(name: "Third", workingDirectory: "/work/app", linkToProject: false)
+        _ = try makeController(manager)
+
+        appSession.simulateAttention(.bell)
+        otherSession.simulateAttention(.bell)
+        XCTAssertEqual(NSApp.dockTile.badgeLabel, "2")
+
+        XCTAssertTrue(manager.revealSession(try sessionID(of: app, in: manager)))
+        XCTAssertEqual(NSApp.dockTile.badgeLabel, "1")
+    }
+
+    /// 從需要注意清單跳過去時，Git 歷史開著要先收起來，焦點才會回到那個終端機。
+    func testJumpToAttentionMenuActionClosesGitHistory() throws {
+        engine.makeFocusView = { FocusableView() }
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let appSession = try XCTUnwrap(engine.createdSessions.last)
+        let (controller, window) = try makeController(manager)
+        controller.toggleGitHistory(nil)
+        XCTAssertTrue(controller.isGitHistoryVisible)
+        let other = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        XCTAssertEqual(manager.selectedWorkspace?.id, other)
+        XCTAssertTrue(manager.raiseAgentAlert(.waiting("等你授權"), for: try sessionID(of: app, in: manager)))
+
+        XCTAssertTrue(NSApp.sendAction(#selector(MainWindowController.jumpToAttention(_:)), to: controller, from: nil))
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, app)
+        XCTAssertFalse(controller.isGitHistoryVisible)
+        waitForLayout()
+        XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: appSession.view), true)
+    }
+
     // MARK: - 輔助
+
+    private func sessionID(of workspaceID: WorkspaceID, in manager: WorkspaceManager) throws -> SessionID {
+        try XCTUnwrap(manager.workspace(workspaceID)?.sessions.keys.first)
+    }
 
     /// 收合 Sidebar / Inspector 有動畫，等版面更新完成。
     private func waitForLayout() {
