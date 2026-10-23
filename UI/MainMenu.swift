@@ -17,6 +17,9 @@ enum MainMenu {
         let windowMenu = makeWindowMenu()
         mainMenu.addItem(submenuItem(windowMenu))
         NSApp.windowsMenu = windowMenu
+        let helpMenu = makeHelpMenu()
+        mainMenu.addItem(submenuItem(helpMenu))
+        NSApp.helpMenu = helpMenu
         return mainMenu
     }
 
@@ -173,6 +176,13 @@ enum MainMenu {
         let menu = NSMenu(title: "視窗")
         menu.addItem(withTitle: "縮到最小", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         menu.addItem(withTitle: "縮放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        return menu
+    }
+
+    @MainActor
+    private static func makeHelpMenu() -> NSMenu {
+        let menu = NSMenu(title: "說明")
+        menu.addItem(withTitle: "狀態與數字說明…", action: #selector(MainWindowController.showStatusLegend(_:)), keyEquivalent: "")
         return menu
     }
 

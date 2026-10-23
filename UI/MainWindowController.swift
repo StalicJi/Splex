@@ -50,6 +50,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var notificationsItem: NSToolbarItem?
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
     private lazy var settingsWindowController = SettingsWindowController()
+    private lazy var statusLegendWindowController = StatusLegendWindowController()
     private var workspaceNumberShortcut: NumberKeyShortcut?
     private var tabNumberShortcut: NumberKeyShortcut?
 
@@ -297,6 +298,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// Splex › 設定…（⌘,）：外觀等 App 層級的設定。
     @objc func showSettings(_ sender: Any?) {
         settingsWindowController.showWindow(sender)
+    }
+
+    /// 說明 › 狀態與數字說明…：非 modal 的圖例面板。
+    @objc func showStatusLegend(_ sender: Any?) {
+        statusLegendWindowController.showWindow(sender)
     }
 
     var settingsWindow: NSWindow? { settingsWindowController.window }

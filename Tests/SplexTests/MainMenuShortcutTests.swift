@@ -49,6 +49,24 @@ final class MainMenuShortcutTests: XCTestCase {
         XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .option])
     }
 
+    func testHelpMenuHasSingleLegendItem() throws {
+        let savedMainMenu = NSApp.mainMenu
+        let savedWindowsMenu = NSApp.windowsMenu
+        let savedHelpMenu = NSApp.helpMenu
+        defer {
+            NSApp.mainMenu = savedMainMenu
+            NSApp.windowsMenu = savedWindowsMenu
+            NSApp.helpMenu = savedHelpMenu
+        }
+        let mainMenu = MainMenu.make()
+        let helpItem = try XCTUnwrap(mainMenu.items.last)
+        let helpMenu = try XCTUnwrap(helpItem.submenu)
+        XCTAssertEqual(helpMenu.title, "說明")
+        XCTAssertTrue(NSApp.helpMenu === helpMenu)
+        XCTAssertEqual(helpMenu.items.map(\.title), ["狀態與數字說明…"])
+        XCTAssertEqual(helpMenu.items.first?.action, #selector(MainWindowController.showStatusLegend(_:)))
+    }
+
     func testMainMenuHasNoDuplicateShortcuts() {
         let relevantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
         var titlesByShortcut: [String: [String]] = [:]
