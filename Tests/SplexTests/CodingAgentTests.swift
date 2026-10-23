@@ -44,6 +44,15 @@ final class CodingAgentTests: XCTestCase {
         XCTAssertEqual(CodingAgent.codex.headerTitle(from: "test123 | splex"), "test123 | splex", "沒有符號時不變")
     }
 
+    func testStatusGlyphIsNonASCIISymbolOnly() {
+        for glyph: Character in ["✳", "✶", "◐", "◑", "·", "⠋"] {
+            XCTAssertTrue(CodingAgent.isStatusGlyph(glyph), "「\(glyph)」是狀態符號")
+        }
+        for ordinary: Character in ["a", "Z", "3", "中", "３", "Ⅳ", "*", "-", " "] {
+            XCTAssertFalse(CodingAgent.isStatusGlyph(ordinary), "「\(ordinary)」不是狀態符號")
+        }
+    }
+
     func testHeaderTitleKeepsOrdinaryTitles() {
         XCTAssertEqual(CodingAgent.claude.headerTitle(from: "✳"), "✳", "只有符號時保留，不顯示空白標題")
         XCTAssertEqual(CodingAgent.claude.headerTitle(from: "* notes"), "* notes", "ASCII 符號可能是標題的一部分")

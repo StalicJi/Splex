@@ -34,13 +34,17 @@ enum CodingAgent: String, CaseIterable, Codable, Sendable {
     ///
     /// 只拿掉「非 ASCII、非文字數字的單一字元＋空白」；ASCII 符號（如 `* notes`）可能是標題本身，保留。
     func headerTitle(from title: String) -> String {
-        guard let first = title.first, title.dropFirst().first?.isWhitespace == true,
-              first.unicodeScalars.allSatisfy({
-                  !$0.isASCII && !$0.properties.isAlphabetic && $0.properties.numericType == nil
-              })
+        guard let first = title.first, title.dropFirst().first?.isWhitespace == true, Self.isStatusGlyph(first)
         else { return title }
         let rest = title.dropFirst().drop(while: \.isWhitespace)
         return rest.isEmpty ? title : String(rest)
+    }
+
+    /// AI CLI 加在標題前的狀態符號：非 ASCII、不是文字也不是數字的字元（例如 `✳`、`◐`）。
+    static func isStatusGlyph(_ character: Character) -> Bool {
+        character.unicodeScalars.allSatisfy {
+            !$0.isASCII && !$0.properties.isAlphabetic && $0.properties.numericType == nil
+        }
     }
 
     private static let scriptRunners: Set<String> = ["node", "bun", "deno"]

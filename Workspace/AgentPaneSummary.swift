@@ -116,16 +116,8 @@ extension WorkspaceManager {
     private static func cardTitle(_ title: String?, agent: CodingAgent) -> String? {
         guard let title else { return nil }
         let cleaned = agent.headerTitle(from: title).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, !isStatusGlyph(cleaned) else { return nil }
+        guard let first = cleaned.first, !(cleaned.count == 1 && CodingAgent.isStatusGlyph(first)) else { return nil }
         return cleaned
-    }
-
-    /// 和 `CodingAgent.headerTitle` 認定的狀態符號同一個條件：單一個非 ASCII、不是文字也不是數字的字元。
-    private static func isStatusGlyph(_ text: String) -> Bool {
-        guard text.count == 1, let glyph = text.first else { return false }
-        return glyph.unicodeScalars.allSatisfy {
-            !$0.isASCII && !$0.properties.isAlphabetic && $0.properties.numericType == nil
-        }
     }
 
     private func noticeText(for sessionID: SessionID) -> String? {
