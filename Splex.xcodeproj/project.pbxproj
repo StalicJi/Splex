@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		D0E100000000000000000101 /* GhosttyKit.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = D0E100000000000000000100 /* GhosttyKit.xcframework */; };
+		D0E100000000000000000541 /* splex in Copy splex CLI */ = {isa = PBXBuildFile; fileRef = D0E100000000000000000501 /* splex */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -18,12 +19,34 @@
 			remoteGlobalIDString = D0E100000000000000000200;
 			remoteInfo = Splex;
 		};
+		D0E100000000000000000530 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D0E100000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D0E100000000000000000500;
+			remoteInfo = "splex-cli";
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		D0E100000000000000000540 /* Copy splex CLI */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
+			files = (
+				D0E100000000000000000541 /* splex in Copy splex CLI */,
+			);
+			name = "Copy splex CLI";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		D0E100000000000000000100 /* GhosttyKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = GhosttyKit.xcframework; path = Vendor/GhosttyKit.xcframework; sourceTree = "<group>"; };
 		D0E100000000000000000110 /* Splex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Splex.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D0E100000000000000000111 /* SplexTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SplexTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		D0E100000000000000000501 /* splex */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = splex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -57,6 +80,11 @@
 			path = Shared;
 			sourceTree = "<group>";
 		};
+		D0E100000000000000000027 /* SplexCLI */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Tools/SplexCLI;
+			sourceTree = "<group>";
+		};
 		D0E100000000000000000023 /* SplexTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Tests/SplexTests;
@@ -80,6 +108,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D0E100000000000000000511 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -92,6 +127,7 @@
 				D0E100000000000000000024 /* Workspace */,
 				D0E100000000000000000025 /* Control */,
 				D0E100000000000000000026 /* Shared */,
+				D0E100000000000000000027 /* SplexCLI */,
 				D0E100000000000000000023 /* SplexTests */,
 				D0E100000000000000000011 /* Frameworks */,
 				D0E100000000000000000012 /* Products */,
@@ -111,6 +147,7 @@
 			children = (
 				D0E100000000000000000110 /* Splex.app */,
 				D0E100000000000000000111 /* SplexTests.xctest */,
+				D0E100000000000000000501 /* splex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -126,10 +163,12 @@
 				D0E100000000000000000211 /* Frameworks */,
 				D0E100000000000000000212 /* Resources */,
 				D0E100000000000000000213 /* Copy Ghostty Resources */,
+				D0E100000000000000000540 /* Copy splex CLI */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				D0E100000000000000000531 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				D0E100000000000000000020 /* App */,
@@ -165,6 +204,26 @@
 			productReference = D0E100000000000000000111 /* SplexTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		D0E100000000000000000500 /* splex-cli */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D0E100000000000000000520 /* Build configuration list for PBXNativeTarget "splex-cli" */;
+			buildPhases = (
+				D0E100000000000000000510 /* Sources */,
+				D0E100000000000000000511 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				D0E100000000000000000026 /* Shared */,
+				D0E100000000000000000027 /* SplexCLI */,
+			);
+			name = "splex-cli";
+			productName = splex;
+			productReference = D0E100000000000000000501 /* splex */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -181,6 +240,9 @@
 					D0E100000000000000000240 = {
 						CreatedOnToolsVersion = 27.0;
 						TestTargetID = D0E100000000000000000200;
+					};
+					D0E100000000000000000500 = {
+						CreatedOnToolsVersion = 27.0;
 					};
 				};
 			};
@@ -201,6 +263,7 @@
 			targets = (
 				D0E100000000000000000200 /* Splex */,
 				D0E100000000000000000240 /* SplexTests */,
+				D0E100000000000000000500 /* splex-cli */,
 			);
 		};
 /* End PBXProject section */
@@ -260,6 +323,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D0E100000000000000000510 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -267,6 +337,11 @@
 			isa = PBXTargetDependency;
 			target = D0E100000000000000000200 /* Splex */;
 			targetProxy = D0E100000000000000000301 /* PBXContainerItemProxy */;
+		};
+		D0E100000000000000000531 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D0E100000000000000000500 /* splex-cli */;
+			targetProxy = D0E100000000000000000530 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -385,6 +460,24 @@
 			};
 			name = Release;
 		};
+		D0E100000000000000000521 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_MODULE_NAME = SplexCLI;
+				PRODUCT_NAME = splex;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		D0E100000000000000000522 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_MODULE_NAME = SplexCLI;
+				PRODUCT_NAME = splex;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -411,6 +504,15 @@
 			buildConfigurations = (
 				D0E100000000000000000431 /* Debug */,
 				D0E100000000000000000432 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D0E100000000000000000520 /* Build configuration list for PBXNativeTarget "splex-cli" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D0E100000000000000000521 /* Debug */,
+				D0E100000000000000000522 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
