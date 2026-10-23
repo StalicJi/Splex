@@ -31,20 +31,10 @@ extension XCTestCase {
 final class MenuKeyEquivalentHarnessTests: XCTestCase {
     private var engine = FakeTerminalEngine()
     private var controller: MainWindowController?
-    private var savedMainMenu: NSMenu?
-    private var savedWindowsMenu: NSMenu?
-
-    override func setUp() async throws {
-        try await super.setUp()
-        savedMainMenu = NSApp.mainMenu
-        savedWindowsMenu = NSApp.windowsMenu
-    }
 
     override func tearDown() async throws {
         controller?.window?.orderOut(nil)
         controller = nil
-        NSApp.mainMenu = savedMainMenu
-        NSApp.windowsMenu = savedWindowsMenu
         try await super.tearDown()
     }
 
@@ -61,7 +51,7 @@ final class MenuKeyEquivalentHarnessTests: XCTestCase {
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         window.setFrameAutosaveName("")
-        NSApp.mainMenu = MainMenu.make()
+        installMainMenuRestoringAppState()
         window.makeKeyAndOrderFront(nil)
 
         XCTAssertTrue(pressMenuKey("g", [.command, .option], in: window), "主選單接手 ⌥⌘G")

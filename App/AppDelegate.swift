@@ -17,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = MainMenu.make()
+        MainMenu.install(on: NSApp)
 
         // 作為單元測試的 Host App 時不開啟視窗，測試會自行建立需要的物件。
         guard !Self.isRunningUnitTests else { return }

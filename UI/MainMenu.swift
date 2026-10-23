@@ -6,8 +6,23 @@ import AppKit
 /// ⌘ 組合鍵會先由選單處理，所以這裡的快捷鍵優先於 Ghostty 設定檔中的同名 keybind；
 /// 選單沒有綁定的組合鍵仍會送進終端機，由 libghostty 處理（例如 ⌘K 清除畫面）。
 enum MainMenu {
+    /// 只建立選單，不改動 App 的全域狀態（測試會反覆呼叫）；裝到 App 上用 `install(on:)`。
     @MainActor
     static func make() -> NSMenu {
+        makeMenus().main
+    }
+
+    /// 裝上主選單，並把視窗、說明選單交給 App，讓系統自動補上視窗清單與說明搜尋。
+    @MainActor
+    static func install(on app: NSApplication) {
+        let menus = makeMenus()
+        app.mainMenu = menus.main
+        app.windowsMenu = menus.window
+        app.helpMenu = menus.help
+    }
+
+    @MainActor
+    private static func makeMenus() -> (main: NSMenu, window: NSMenu, help: NSMenu) {
         let mainMenu = NSMenu()
         mainMenu.addItem(submenuItem(makeApplicationMenu()))
         mainMenu.addItem(submenuItem(makeWorkspaceMenu()))
@@ -17,11 +32,9 @@ enum MainMenu {
         mainMenu.addItem(submenuItem(makeViewMenu()))
         let windowMenu = makeWindowMenu()
         mainMenu.addItem(submenuItem(windowMenu))
-        NSApp.windowsMenu = windowMenu
         let helpMenu = makeHelpMenu()
         mainMenu.addItem(submenuItem(helpMenu))
-        NSApp.helpMenu = helpMenu
-        return mainMenu
+        return (mainMenu, windowMenu, helpMenu)
     }
 
     @MainActor

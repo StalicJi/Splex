@@ -72,7 +72,7 @@ final class MenuCoverageTests: XCTestCase {
         }
         XCTAssertFalse((window.toolbar?.items ?? []).compactMap(\.action).isEmpty, "工具列應該有帶 action 的項目")
 
-        let menuActions = Self.allActions(in: makeMainMenuRestoringAppState())
+        let menuActions = Self.allActions(in: MainMenu.make())
         let missing = onScreen.filter { !menuActions.contains($0.value) }.map(\.key).sorted()
         XCTAssertTrue(missing.isEmpty, "沒有選單項目的畫面動作：\(missing)")
     }

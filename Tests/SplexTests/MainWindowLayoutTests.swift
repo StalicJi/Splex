@@ -431,7 +431,7 @@ final class MainWindowLayoutTests: XCTestCase {
 
     /// 新任務的兩個入口：任務選單（⇧⌘N）與 Quick Access 按鈕；Worktrees 選單只列既有的 worktree。
     func testNewTaskMenuItemAndQuickAccessButton() throws {
-        let taskMenu = try XCTUnwrap(makeMainMenuRestoringAppState().items.first { $0.title == "任務" }?.submenu)
+        let taskMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "任務" }?.submenu)
         let item = try XCTUnwrap(taskMenu.items.first { $0.title == "新任務…" })
         XCTAssertEqual(item.keyEquivalent, "n")
         XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])

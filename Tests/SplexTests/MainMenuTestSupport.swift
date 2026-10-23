@@ -3,9 +3,10 @@ import XCTest
 @testable import Splex
 
 extension XCTestCase {
-    /// 建立主選單；`MainMenu.make()` 會改寫 `NSApp.windowsMenu`／`helpMenu`，測試結束時一併還原，避免影響後面的測試。
+    /// 把主選單裝到 App 上；`MainMenu.install(on:)` 會改寫 `NSApp.mainMenu`／`windowsMenu`／`helpMenu`，
+    /// 測試結束時一併還原，避免影響後面的測試。只看選單結構時用 `MainMenu.make()` 就好。
     @MainActor
-    func makeMainMenuRestoringAppState() -> NSMenu {
+    func installMainMenuRestoringAppState() {
         let savedMainMenu = NSApp.mainMenu
         let savedWindowsMenu = NSApp.windowsMenu
         let savedHelpMenu = NSApp.helpMenu
@@ -14,6 +15,6 @@ extension XCTestCase {
             NSApp.windowsMenu = savedWindowsMenu
             NSApp.helpMenu = savedHelpMenu
         }
-        return MainMenu.make()
+        MainMenu.install(on: NSApp)
     }
 }

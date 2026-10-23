@@ -62,7 +62,7 @@ final class MainMenuShortcutTests: XCTestCase {
     }
 
     func testTaskMenuItems() throws {
-        let mainMenu = makeMainMenuRestoringAppState()
+        let mainMenu = MainMenu.make()
         let titles = mainMenu.items.map(\.title)
         let taskIndex = try XCTUnwrap(titles.firstIndex(of: "任務"))
         XCTAssertEqual(titles[taskIndex - 1], "Workspace")
@@ -93,21 +93,40 @@ final class MainMenuShortcutTests: XCTestCase {
     }
 
     func testHelpMenuHasSingleLegendItem() throws {
-        let savedMainMenu = NSApp.mainMenu
-        let savedWindowsMenu = NSApp.windowsMenu
-        let savedHelpMenu = NSApp.helpMenu
-        defer {
-            NSApp.mainMenu = savedMainMenu
-            NSApp.windowsMenu = savedWindowsMenu
-            NSApp.helpMenu = savedHelpMenu
-        }
         let mainMenu = MainMenu.make()
         let helpItem = try XCTUnwrap(mainMenu.items.last)
         let helpMenu = try XCTUnwrap(helpItem.submenu)
         XCTAssertEqual(helpMenu.title, "說明")
-        XCTAssertTrue(NSApp.helpMenu === helpMenu)
         XCTAssertEqual(helpMenu.items.map(\.title), ["狀態與數字說明…"])
         XCTAssertEqual(helpMenu.items.first?.action, #selector(MainWindowController.showStatusLegend(_:)))
+    }
+
+    func testInstallHandsWindowAndHelpMenusToApplication() throws {
+        installMainMenuRestoringAppState()
+
+        let mainMenu = try XCTUnwrap(NSApp.mainMenu)
+        XCTAssertTrue(NSApp.windowsMenu === (try submenu("視窗", in: mainMenu)))
+        XCTAssertTrue(NSApp.helpMenu === (try submenu("說明", in: mainMenu)))
+    }
+
+    /// 測試裡到處都呼叫 `make()`；它若改寫 App 的全域選單，會影響後面的測試。
+    func testMakeLeavesApplicationMenusAlone() {
+        let savedWindowsMenu = NSApp.windowsMenu
+        let savedHelpMenu = NSApp.helpMenu
+        // 先放一組跟 `make()` 無關的選單；AppKit 不一定接受設定的視窗選單，所以以設定後實際讀到的為準。
+        NSApp.windowsMenu = NSMenu(title: "測試前的視窗選單")
+        NSApp.helpMenu = NSMenu(title: "測試前的說明選單")
+        let windowsMenuBefore = NSApp.windowsMenu
+        let helpMenuBefore = NSApp.helpMenu
+        defer {
+            NSApp.windowsMenu = savedWindowsMenu
+            NSApp.helpMenu = savedHelpMenu
+        }
+
+        _ = MainMenu.make()
+
+        XCTAssertTrue(NSApp.windowsMenu === windowsMenuBefore)
+        XCTAssertTrue(NSApp.helpMenu === helpMenuBefore)
     }
 
     func testMainMenuHasNoDuplicateShortcuts() {
