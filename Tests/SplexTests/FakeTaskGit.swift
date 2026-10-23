@@ -114,8 +114,10 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         return existingBranches.contains(branch)
     }
 
-    /// 設為 true 時 `addWorktree` 一直等到被取消（模擬卡住的 git）。
+    /// 設為 true 時 `addWorktree` 建了一半後一直等到被取消（模擬卡住的 git）。
     var addWorktreeHangs = false
+    /// 設為 true 時 `removeWorktree`／`deleteBranch` 在已取消的 Task 裡拋出取消（模擬 `GitCommandRunner` 不啟動子程序）。
+    var cleanupHonorsCancellation = false
 
     func addWorktree(repository: String, path: String, branch: String, baseCommit: String) async throws {
         try record("addWorktree", "\(branch) \(baseCommit) \(path)")
@@ -124,12 +126,12 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
             return _heldAddWorktree
         }
         await held?.wait()
-        if addWorktreeHangs {
-            try await Task.sleep(for: .seconds(60))
-        }
         lock.withLock {
             _ = _existingBranches.insert(branch)
             if addWorktreeCreatesFolder { _ = _worktrees.insert(path) }
+        }
+        if addWorktreeHangs {
+            try await Task.sleep(for: .seconds(60))
         }
     }
 
@@ -146,11 +148,18 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
 
     func removeWorktree(repository: String, path: String) async throws {
         try record("removeWorktree", path)
+        try checkCleanupCancellation()
         lock.withLock { _ = _worktrees.remove(path) }
     }
 
     func deleteBranch(_ branch: String, repository: String) async throws {
         try record("deleteBranch", branch)
+        try checkCleanupCancellation()
+        lock.withLock { _ = _existingBranches.remove(branch) }
+    }
+
+    private func checkCleanupCancellation() throws {
+        if cleanupHonorsCancellation, Task.isCancelled { throw CancellationError() }
     }
 
     func review(worktree: String, baseBranch: String) async throws -> TaskReview {

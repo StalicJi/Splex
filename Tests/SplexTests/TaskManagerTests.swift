@@ -600,6 +600,27 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertTrue(manager.tasks.isEmpty)
     }
 
+    /// 呼叫端在 git 卡住時取消：回滾不繼承取消，真的 git 才會執行，建了一半的 worktree 與 branch 確實移除後才拋出取消。
+    func testCancelledCreateRollsBackOutsideTheCancelledTask() async throws {
+        let manager = makeManager()
+        git.addWorktreeHangs = true
+        git.cleanupHonorsCancellation = true
+
+        let creation = Task { try await manager.create(draft) }
+        while !git.callNames().contains("addWorktree") { await Task.yield() }
+        while !git.worktrees.contains(Self.worktreePath) { await Task.yield() }
+        creation.cancel()
+        do {
+            _ = try await creation.value
+            XCTFail("應拋出取消")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(Array(git.calls.suffix(2)), ["removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login"])
+        XCTAssertFalse(git.worktrees.contains(Self.worktreePath), "worktree 已移除")
+        XCTAssertFalse(git.existingBranches.contains("task/fix-login"), "branch 已刪除")
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
     // MARK: - 輔助
 
     private func Draft(

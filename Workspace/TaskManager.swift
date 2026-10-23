@@ -229,10 +229,16 @@ final class TaskManager {
         return task.id
     }
 
-    /// 倒序移除這次建立的 worktree 與 branch。
+    /// 倒序移除這次建立的 worktree 與 branch，完成後才返回。
+    ///
+    /// 使用者取消時這裡在已取消的 Task 裡，git 指令會繼承取消、還沒啟動就被中止（`GitCommandRunner`），
+    /// 所以另開一個不繼承取消的 Task 跑完回滾。
     private func rollBack(_ draft: Draft, _ preview: TaskPreview) async {
-        try? await git.removeWorktree(repository: draft.repositoryRoot, path: preview.worktreePath)
-        try? await git.deleteBranch(preview.branch, repository: draft.repositoryRoot)
+        let git = git
+        await Task {
+            try? await git.removeWorktree(repository: draft.repositoryRoot, path: preview.worktreePath)
+            try? await git.deleteBranch(preview.branch, repository: draft.repositoryRoot)
+        }.value
     }
 
     // MARK: - 狀態
