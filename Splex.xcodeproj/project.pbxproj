@@ -47,6 +47,11 @@
 			path = Workspace;
 			sourceTree = "<group>";
 		};
+		D0E100000000000000000025 /* Control */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Control;
+			sourceTree = "<group>";
+		};
 		D0E100000000000000000023 /* SplexTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Tests/SplexTests;
@@ -80,6 +85,7 @@
 				D0E100000000000000000021 /* Terminal */,
 				D0E100000000000000000022 /* UI */,
 				D0E100000000000000000024 /* Workspace */,
+				D0E100000000000000000025 /* Control */,
 				D0E100000000000000000023 /* SplexTests */,
 				D0E100000000000000000011 /* Frameworks */,
 				D0E100000000000000000012 /* Products */,
@@ -124,6 +130,7 @@
 				D0E100000000000000000021 /* Terminal */,
 				D0E100000000000000000022 /* UI */,
 				D0E100000000000000000024 /* Workspace */,
+				D0E100000000000000000025 /* Control */,
 			);
 			name = Splex;
 			productName = Splex;

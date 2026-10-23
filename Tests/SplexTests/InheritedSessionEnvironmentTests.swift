@@ -1,8 +1,8 @@
 import XCTest
 @testable import Splex
 
-/// 啟動時清除繼承自 Claude Code session 的環境變數。
-final class InheritedClaudeEnvironmentTests: XCTestCase {
+/// 啟動時清除繼承自 Claude Code session 與上層 Splex 的環境變數。
+final class InheritedSessionEnvironmentTests: XCTestCase {
     func testSelectsClaudeSessionVariablesOnly() {
         let environment = [
             "CLAUDECODE": "1",
@@ -17,7 +17,7 @@ final class InheritedClaudeEnvironmentTests: XCTestCase {
             "MY_CLAUDE_CODE_FLAG": "1",
         ]
 
-        XCTAssertEqual(InheritedClaudeEnvironment.names(in: environment), [
+        XCTAssertEqual(InheritedSessionEnvironment.names(in: environment), [
             "CLAUDECODE",
             "CLAUDE_CODE_CHILD_SESSION",
             "CLAUDE_CODE_MESSAGING_SOCKET",
@@ -31,8 +31,26 @@ final class InheritedClaudeEnvironmentTests: XCTestCase {
         let environment = ["CLAUDE_CODE_SPLEX_TEST": "1", "SPLEX_TEST_KEEP": "1", "CLAUDECODE": "1"]
         var unsetNames: [String] = []
 
-        InheritedClaudeEnvironment.removeFromProcess(environment: environment, unset: { unsetNames.append($0) })
+        InheritedSessionEnvironment.removeFromProcess(environment: environment, unset: { unsetNames.append($0) })
 
         XCTAssertEqual(unsetNames, ["CLAUDECODE", "CLAUDE_CODE_SPLEX_TEST"])
+    }
+
+    func testListsInheritedSplexVariables() {
+        let environment = [
+            "SPLEX_SESSION_TOKEN": "token",
+            "SPLEX_SOCKET": "/tmp/splex.sock",
+            "SPLEX_CLI": "/Applications/Splex.app/Contents/Helpers/splex",
+            "SPLEX_TASK_PROMPT": "prompt",
+            "SPLEX_TEST_KEEP": "1",
+            "PATH": "/usr/bin",
+        ]
+
+        XCTAssertEqual(InheritedSessionEnvironment.names(in: environment), [
+            "SPLEX_CLI",
+            "SPLEX_SESSION_TOKEN",
+            "SPLEX_SOCKET",
+            "SPLEX_TASK_PROMPT",
+        ])
     }
 }
