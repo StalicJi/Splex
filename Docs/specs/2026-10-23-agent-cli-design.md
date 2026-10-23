@@ -402,7 +402,7 @@ claude：splex task new --name fix-login --prompt-file - <<'EOF' … EOF
 | 6 Splex 以外 | 通過：沒有憑證時結束碼 3（訊息為第 5 節的「沒有可用的 Splex 服務」）；錯誤 token 為 `unauthorized`、結束碼 1 |
 | 7 上限 | 通過：預先放入 5 個 CLI 任務，第 6 個回 `limit_reached`、結束碼 1，訊息逐列列出 5 個任務 |
 | 8 重開 App | 通過：還原的終端機拿到新 token，`task list` 結束碼 0 |
-| 9 claude 實際使用 | 通過：使用者在 Debug 版的 claude 裡要求「用 splex 開兩個任務並在背景等」。claude 先讀 `splex --help`、`splex task --help`，用 `--prompt-file - <<'EOF'` 開出 essay-a、essay-b，以 `run_in_background` 執行 `splex task wait`，返回後回報兩個都是 idle、結束碼 0。這次子任務沒有出現信任資料夾對話框，所以「unknown 時請使用者處理」的說明沒有被觸發（unknown 的返回行為見第 5 步） |
+| 9 claude 實際使用 | 通過：使用者在 Debug 版的 claude 裡要求「用 splex 開兩個任務並在背景等」。claude 先讀 `splex --help`、`splex task --help`；執行 `splex task new` 前 Claude Code 先詢問授權，使用者允許後，用 `--prompt-file - <<'EOF'` 開出 essay-a、essay-b，以 `run_in_background` 執行 `splex task wait`，返回後回報兩個都是 idle、結束碼 0。這次子任務沒有出現信任資料夾對話框，所以「unknown 時請使用者處理」的說明沒有被觸發（unknown 的返回行為見第 5 步） |
 | 10 執行中重建 | 通過：`dev.sh build` 後 `task list` 結束碼 0，App 未崩潰 |
 | 11 從正式版啟動 Debug 版 | 未驗：目前的正式版還沒有這個功能，終端機沒有 `SPLEX_*` 可繼承；由 `InheritedSessionEnvironmentTests` 涵蓋 |
 | 12 install | 通過：正式版正在執行（裡面有其他 session），所以用 `SPLEX_INSTALL_DIR=<暫存目錄> ./Scripts/dev.sh install` 走同一條 Release 建置與 `ditto` 安裝。安裝後 bundle id 為 `dev.splex.Splex`，`Contents/Helpers/splex` 存在，`codesign --verify --strict`（helper）與 `--deep --strict`（App）通過，`splex --version` 印出協定 1，只連結 Foundation 與系統 Swift 函式庫。`~/Applications/Splex.app` 未動 |
