@@ -459,25 +459,23 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
 private final class KeyViewLoopSearchField: NSSearchField, KeyViewLoopMember {
     weak var keyViewLoop: KeyViewLoop?
 
-    override var nextKeyView: NSView? {
-        get { keyViewLoop?.next(after: self) ?? super.nextKeyView }
-        set { super.nextKeyView = newValue }
+    override var nextValidKeyView: NSView? {
+        keyViewLoop?.next(after: self) ?? super.nextValidKeyView
     }
 
-    override var previousKeyView: NSView? {
-        keyViewLoop?.previous(before: self) ?? super.previousKeyView
+    override var previousValidKeyView: NSView? {
+        keyViewLoop?.previous(before: self) ?? super.previousValidKeyView
     }
 }
 
 private final class KeyViewLoopOutlineView: NSOutlineView, KeyViewLoopMember {
     weak var keyViewLoop: KeyViewLoop?
 
-    override var nextKeyView: NSView? {
-        get { keyViewLoop?.next(after: self) ?? super.nextKeyView }
-        set { super.nextKeyView = newValue }
+    override var nextValidKeyView: NSView? {
+        keyViewLoop?.next(after: self) ?? super.nextValidKeyView
     }
 
-    override var previousKeyView: NSView? {
-        keyViewLoop?.previous(before: self) ?? super.previousKeyView
+    override var previousValidKeyView: NSView? {
+        keyViewLoop?.previous(before: self) ?? super.previousValidKeyView
     }
 }

@@ -1,6 +1,9 @@
 import AppKit
 
-/// 加入 `KeyViewLoop` 的 View：覆寫 `nextKeyView`／`previousKeyView`，先問 loop，loop 沒意見時照 AppKit 排的順序。
+/// 加入 `KeyViewLoop` 的 View：覆寫 `nextValidKeyView`／`previousValidKeyView`，先問 loop，loop 沒意見時照 AppKit 排的順序。
+///
+/// 不覆寫 `nextKeyView`／`previousKeyView`：AppKit 排順序時用它們維護雙向指標，回傳 loop 的鄰居會讓它存錯；
+/// 覆寫 valid 版本，AppKit 存的指標完全不受影響。
 @MainActor
 protocol KeyViewLoopMember: NSView {
     var keyViewLoop: KeyViewLoop? { get set }
@@ -8,7 +11,7 @@ protocol KeyViewLoopMember: NSView {
 
 /// 一組 View 都在畫面上時，Tab／⇧Tab 只在它們之間依序循環；有任何一個不在畫面上時照 AppKit 排的順序走。
 ///
-/// 不直接設定 `nextKeyView`，原因有二：視窗第一次顯示時 AppKit 會依位置重算整個視窗的順序、蓋掉設定；
+/// 不直接設定或覆寫 `nextKeyView`，原因有二：視窗第一次顯示時 AppKit 會依位置重算整個視窗的順序、蓋掉設定；
 /// 而且元件隱藏時，封閉的 loop 會截斷整個視窗的 Tab 鏈（指進 loop 的 View 再也走不出來）。
 @MainActor
 final class KeyViewLoop {

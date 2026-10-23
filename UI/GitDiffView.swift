@@ -525,13 +525,12 @@ private final class GitDiffTableView: NSTableView, KeyViewLoopMember {
     var pasteboard = NSPasteboard.general
     weak var keyViewLoop: KeyViewLoop?
 
-    override var nextKeyView: NSView? {
-        get { keyViewLoop?.next(after: self) ?? super.nextKeyView }
-        set { super.nextKeyView = newValue }
+    override var nextValidKeyView: NSView? {
+        keyViewLoop?.next(after: self) ?? super.nextValidKeyView
     }
 
-    override var previousKeyView: NSView? {
-        keyViewLoop?.previous(before: self) ?? super.previousKeyView
+    override var previousValidKeyView: NSView? {
+        keyViewLoop?.previous(before: self) ?? super.previousValidKeyView
     }
     /// 只有可以留言時才設定；nil 時 Return 照原本交給 NSTableView（Git 歷史）。
     var onReturn: (() -> Void)?

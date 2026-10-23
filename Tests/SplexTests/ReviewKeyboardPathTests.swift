@@ -45,8 +45,8 @@ final class ReviewKeyboardPathTests: XCTestCase {
         try await super.tearDown()
     }
 
-    /// 選取進行中的任務「Fix Login」，用任務選單的動作進入審閱，等第一個檔案（f0.txt）的 diff 載入。
-    private func enterReview() throws -> (NSWindow, TaskModel, TaskReviewViewController) {
+    /// 建立「App」與任務「Fix Login」兩個 Workspace，選取任務那個；視窗還沒顯示。
+    private func makeController(taskState: TaskState) throws -> (MainWindowController, NSWindow, TaskModel) {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
@@ -56,11 +56,16 @@ final class ReviewKeyboardPathTests: XCTestCase {
         let task = TaskModel(
             id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
-            worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: .working, createdAt: Date())
+            worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let controller = MainWindowController(manager: workspaces, tasks: tasks, reviewComments: book)
         self.controller = controller
-        let window = try XCTUnwrap(controller.window)
+        return (controller, try XCTUnwrap(controller.window), task)
+    }
+
+    /// 選取進行中的任務「Fix Login」，視窗顯示後用任務選單的動作進入審閱，等第一個檔案（f0.txt）的 diff 載入。
+    private func enterReview() throws -> (NSWindow, TaskModel, TaskReviewViewController) {
+        let (controller, window, task) = try makeController(taskState: .working)
         window.orderFront(nil)
 
         controller.toggleReview(nil)
@@ -110,15 +115,37 @@ final class ReviewKeyboardPathTests: XCTestCase {
         let (window, task, _) = try enterReview()
         controller?.toggleReview(nil)
         XCTAssertEqual(tasks.task(task.id)?.state, .working)
+
+        try assertTabLeavesSidebar(in: window)
+    }
+
+    /// 上次結束時停在審閱中：視窗第一次顯示（AppKit 第一次排 Tab 順序）時審閱畫面正顯示著，之後才離開審閱
+    /// （實際 App 是啟動時 `reconcileOnLaunch` 把任務改回進行中）。Sidebar 照樣 Tab／⇧Tab 得出去。
+    func testTabLeavesSidebarWhenReviewWasShownAtFirstDisplay() throws {
+        engine.makeFocusView = { FocusableView() }
+        let (controller, window, task) = try makeController(taskState: .reviewing)
+        window.orderFront(nil)
+        XCTAssertFalse(try reviewRoot(in: window).isHiddenOrHasHiddenAncestor, "第一次顯示時審閱畫面在畫面上")
+        // App 啟動時 `showWindow` 讓視窗成為 key，AppKit 這時第一次排 Tab 順序；測試行程的視窗成不了 key，
+        // `orderFront` 不一定會排，這裡明確做 AppKit 的那一步。
+        window.recalculateKeyViewLoop()
+
+        controller.toggleReview(nil)
+        XCTAssertEqual(tasks.task(task.id)?.state, .working)
+
+        try assertTabLeavesSidebar(in: window)
+    }
+
+    private func assertTabLeavesSidebar(in window: NSWindow, line: UInt = #line) throws {
         let sidebar = try sidebarTable(in: window)
-        XCTAssertNotNil(sidebar.nextValidKeyView, "Tab 有下一個")
-        XCTAssertNotNil(sidebar.previousValidKeyView, "⇧Tab 有上一個")
+        XCTAssertNotNil(sidebar.nextValidKeyView, "Tab 有下一個", line: line)
+        XCTAssertNotNil(sidebar.previousValidKeyView, "⇧Tab 有上一個", line: line)
         for shift in [false, true] {
-            XCTAssertTrue(window.makeFirstResponder(sidebar))
+            XCTAssertTrue(window.makeFirstResponder(sidebar), line: line)
             pressTab(shift: shift, in: window)
             let landed = window.firstResponder as? NSView
-            XCTAssertFalse(landed === sidebar, shift ? "⇧Tab 離開 Sidebar" : "Tab 離開 Sidebar")
-            XCTAssertEqual(landed?.isHiddenOrHasHiddenAncestor, false, "落在看得到的 View")
+            XCTAssertFalse(landed === sidebar, shift ? "⇧Tab 離開 Sidebar" : "Tab 離開 Sidebar", line: line)
+            XCTAssertEqual(landed?.isHiddenOrHasHiddenAncestor, false, "落在看得到的 View", line: line)
         }
     }
 
