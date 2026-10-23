@@ -34,6 +34,7 @@ final class AgentWorkbenchView: NSView {
     private var cardsBySession: [SessionID: AgentPaneCardView] = [:]
     private var activeSessionID: SessionID?
     private var needsScrollToActive = false
+    private var isScrollToActiveScheduled = false
 
     override init(frame frameRect: NSRect) {
         header = NSStackView(views: [titleLabel, NSView(), countGroup])
@@ -149,11 +150,22 @@ final class AgentWorkbenchView: NSView {
 
     override func layout() {
         super.layout()
-        scrollActiveCardIntoViewIfNeeded()
+        scheduleScrollToActiveCard()
     }
 
-    /// 作用中窗格改變後的第一次排版：等卡片排好位置再捲。
-    /// 不在視窗裡或 Inspector 收起（寬度是 0）時那次排版不算，留到展開後的排版再捲。
+    /// 作用中窗格改變後的排版：排版途中不能再強制排版（巢狀排版曾讓 App 卡住），
+    /// 等這次排版結束、卡片都排好位置後再捲；同一輪只排一次。
+    private func scheduleScrollToActiveCard() {
+        guard needsScrollToActive, !isScrollToActiveScheduled, window != nil else { return }
+        isScrollToActiveScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            isScrollToActiveScheduled = false
+            scrollActiveCardIntoViewIfNeeded()
+        }
+    }
+
+    /// 不在視窗裡或 Inspector 收起（寬度是 0）時不算捲過，留到展開後的排版再捲。
     private func scrollActiveCardIntoViewIfNeeded() {
         guard needsScrollToActive, window != nil, let activeSessionID, let card = cardsBySession[activeSessionID] else { return }
         scroll.layoutSubtreeIfNeeded()

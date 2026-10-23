@@ -47,6 +47,12 @@ final class AgentWorkbenchViewTests: XCTestCase {
         return workbench
     }
 
+    /// 排版後讓 run loop 轉一下：捲到作用中卡片延到排版結束後才做。
+    private func layOutAndSettle(_ workbench: AgentWorkbenchView) {
+        workbench.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    }
+
     private func isVisible(_ card: AgentPaneCardView, in workbench: AgentWorkbenchView) throws -> Bool {
         let scroll = try scrollView(in: workbench)
         let documentView = try XCTUnwrap(scroll.documentView)
@@ -185,10 +191,10 @@ final class AgentWorkbenchViewTests: XCTestCase {
         let workbench = laidOut(AgentWorkbenchView(), height: 300)
         let ids = (0..<10).map { _ in SessionID() }
         workbench.show(summaries(ids, activeIndex: 0), now: now)
-        workbench.layoutSubtreeIfNeeded()
+        layOutAndSettle(workbench)
 
         workbench.show(summaries(ids, activeIndex: 9), now: now)
-        workbench.layoutSubtreeIfNeeded()
+        layOutAndSettle(workbench)
 
         let scroll = try scrollView(in: workbench)
         let documentView = try XCTUnwrap(scroll.documentView)
@@ -198,12 +204,29 @@ final class AgentWorkbenchViewTests: XCTestCase {
         XCTAssertTrue(scroll.documentVisibleRect.intersects(lastFrame), "作用中窗格改變時捲到它的卡片")
     }
 
+    /// 排版途中不強制排版也不捲動（避免巢狀排版）；這次排版結束、run loop 轉回來後才捲到作用中卡片。
+    func testScrollToActiveCardWaitsUntilLayoutPassEnds() throws {
+        let workbench = laidOut(AgentWorkbenchView(), height: 300)
+        let ids = (0..<10).map { _ in SessionID() }
+        workbench.show(summaries(ids, activeIndex: 0), now: now)
+        layOutAndSettle(workbench)
+
+        workbench.show(summaries(ids, activeIndex: 9), now: now)
+        workbench.layoutSubtreeIfNeeded()
+        let last = try XCTUnwrap(workbench.cards.last)
+        XCTAssertFalse(try isVisible(last, in: workbench), "排版當下還沒捲")
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(try isVisible(last, in: workbench), "排版結束後捲到作用中窗格的卡片")
+    }
+
     /// 使用者往下捲後，作用中窗格沒變的更新不能把畫面捲回去。
     func testRefreshKeepsScrollPositionWhenActiveUnchanged() throws {
         let workbench = laidOut(AgentWorkbenchView(), height: 300)
         let ids = (0..<10).map { _ in SessionID() }
         workbench.show(summaries(ids, activeIndex: 0), now: now)
-        workbench.layoutSubtreeIfNeeded()
+        layOutAndSettle(workbench)
         let scroll = try scrollView(in: workbench)
         let documentView = try XCTUnwrap(scroll.documentView)
         let bottom = documentView.frame.height - scroll.contentView.bounds.height
@@ -213,7 +236,7 @@ final class AgentWorkbenchViewTests: XCTestCase {
         let before = scroll.documentVisibleRect.origin.y
 
         workbench.show(summaries(ids, activeIndex: 0, changedAgo: 32), now: now)
-        workbench.layoutSubtreeIfNeeded()
+        layOutAndSettle(workbench)
 
         XCTAssertEqual(scroll.documentVisibleRect.origin.y, before, accuracy: 0.5, "作用中窗格沒變時不捲動")
     }
@@ -223,13 +246,13 @@ final class AgentWorkbenchViewTests: XCTestCase {
         let workbench = laidOut(AgentWorkbenchView(), height: 300)
         let ids = (0..<10).map { _ in SessionID() }
         workbench.show(summaries(ids, activeIndex: 0), now: now)
-        workbench.layoutSubtreeIfNeeded()
+        layOutAndSettle(workbench)
         try scrollToBottom(workbench)
         let first = try XCTUnwrap(workbench.cards.first)
         XCTAssertFalse(try isVisible(first, in: workbench))
 
         workbench.revealActiveCard()
-        workbench.layoutSubtreeIfNeeded()
+        layOutAndSettle(workbench)
 
         XCTAssertTrue(try isVisible(first, in: workbench), "捲回作用中窗格的卡片")
     }
@@ -246,7 +269,7 @@ final class AgentWorkbenchViewTests: XCTestCase {
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
 
-        _ = laidOut(workbench, height: 300)
+        layOutAndSettle(laidOut(workbench, height: 300))
 
         XCTAssertTrue(try isVisible(workbench.cards[5], in: workbench), "放進視窗後捲到作用中窗格的卡片")
     }
