@@ -39,6 +39,8 @@ final class AgentPaneCardView: NSView {
         answerLabel.identifier = NSUserInterfaceItemIdentifier("agentPaneAnswer")
         answerLabel.font = Typography.text
         answerLabel.textColor = .labelColor
+        // 不可選取，點到回答區也會由整張卡片處理 mouseDown。
+        answerLabel.isSelectable = false
         answerLabel.maximumNumberOfLines = 3
         answerLabel.lineBreakMode = .byTruncatingTail
         answerLabel.setAccessibilityElement(false)
@@ -225,6 +227,7 @@ private final class MainConversationHeaderView: NSView {
             detailLabel.stringValue = "Tab \(summary.tabNumber)"
             detailLabel.textColor = .secondaryLabelColor
         }
+        detailLabel.toolTip = detailLabel.stringValue
     }
 }
 

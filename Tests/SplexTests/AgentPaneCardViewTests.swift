@@ -53,7 +53,7 @@ final class AgentPaneCardViewTests: XCTestCase {
         card.show(summary(activity: activity(), isActive: true), now: now)
         XCTAssertEqual(try view(identifier: "agentPaneTitle", in: card, as: NSTextField.self).font, Typography.textEmphasized)
         XCTAssertNil(card.layer?.backgroundColor)
-        let activeFill = try cardFill(of: card)
+        let activeFill = try XCTUnwrap(try cardFill(of: card), "卡片有底色")
 
         card.show(summary(activity: activity(), isActive: false), now: now)
         XCTAssertEqual(try view(identifier: "agentPaneTitle", in: card, as: NSTextField.self).font, Typography.text)
@@ -67,6 +67,7 @@ final class AgentPaneCardViewTests: XCTestCase {
         let detail = try view(identifier: "agentPaneDetail", in: card, as: NSTextField.self)
         XCTAssertEqual(detail.stringValue, "Tab 1 · 回答完成")
         XCTAssertEqual(detail.textColor, .labelColor)
+        XCTAssertEqual(detail.toolTip, "Tab 1 · 回答完成", "tooltip 是完整的第二行")
 
         card.show(summary(tab: 1, activity: activity()), now: now)
         XCTAssertEqual(detail.textColor, .secondaryLabelColor)
@@ -95,6 +96,26 @@ final class AgentPaneCardViewTests: XCTestCase {
         let lineHeight = try XCTUnwrap(answer.font).boundingRectForFont.height
         XCTAssertLessThanOrEqual(answer.frame.height, ceil(lineHeight) * 3 + 1)
         XCTAssertGreaterThan(answer.frame.height, 0)
+    }
+
+    /// 點到回答區（不可選取的 label）時，仍由整張卡片處理。
+    func testClickOnAnswerActivatesCard() throws {
+        let card = laidOut(AgentPaneCardView())
+        var activated = 0
+        card.onActivate = { activated += 1 }
+        card.show(summary(activity: activity(answer: "已把寬度改成 320")), now: now)
+        card.layoutSubtreeIfNeeded()
+        let answer = try view(identifier: "agentPaneAnswer", in: card, as: NSTextField.self)
+        XCTAssertFalse(answer.isSelectable)
+        let center = card.convert(NSPoint(x: answer.bounds.midX, y: answer.bounds.midY), from: answer)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: center, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let hit = try XCTUnwrap(card.hitTest(card.convert(center, to: card.superview)) ?? card.hitTest(center))
+        hit.mouseDown(with: event)
+        XCTAssertEqual(activated, 1)
+        card.mouseDown(with: event)
+        XCTAssertEqual(activated, 2)
     }
 
     func testNoActivityShowsUnreadableNote() {
