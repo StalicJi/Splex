@@ -1,6 +1,6 @@
 import AppKit
 
-/// 中央內容區：終端機區域與底部狀態列，Tab 列由這裡管理但放在標題列。只顯示目前選取的 Workspace。
+/// 中央內容區：終端機區域與底部狀態列，Tab 列與搜尋列由這裡管理但放在標題列。只顯示目前選取的 Workspace。
 ///
 /// 終端機是畫面主角，所以沒有獨立標頭，
 /// 狀態列像 tmux／vim 的分段狀態列：左邊是作用中終端機的狀態欄位與標題，右邊以細線分隔 branch、目錄與動作。
@@ -26,6 +26,25 @@ final class WorkspaceContentViewController: NSViewController {
     private let agentUsage = AgentUsageStatusView()
     private let agentUsageSeparator = GitInlineSeparator()
     private let tabStrip = TabStripView()
+    /// 作用中窗格的捲動緩衝搜尋列，在標題列 Tab 列的右端；只在那個窗格搜尋中時出現。
+    let searchBar = TerminalSearchBar()
+    /// 標題列的內容：左邊 Tab 列撐滿剩下的寬度（點擊範圍與以前相同），右邊搜尋列。
+    private lazy var titlebarContent: NSStackView = {
+        // 平常寬度為 0；Tab 列隱藏（Git 歷史蓋住、Focus Mode 只有一個 Tab）時由它撐開，搜尋列才會留在右端。
+        let spacer = NSView()
+        let preferNoSpacer = spacer.widthAnchor.constraint(equalToConstant: 0)
+        preferNoSpacer.priority = .init(3)
+        NSLayoutConstraint.activate([preferNoSpacer, spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)])
+        let stack = NSStackView(views: [tabStrip, spacer, searchBar])
+        stack.orientation = .horizontal
+        stack.distribution = .fill
+        stack.alignment = .centerY
+        stack.spacing = 0
+        stack.setCustomSpacing(Spacing.small, after: spacer)
+        // 寬度由工具列決定，stack 不要縮成內容的寬度。
+        stack.setHuggingPriority(.init(1), for: .horizontal)
+        return stack
+    }()
     private let statusBarSeparator = WorkspaceContentViewController.separator()
     private let terminalArea = TerminalAreaView()
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
@@ -92,8 +111,11 @@ final class WorkspaceContentViewController: NSViewController {
         set { terminalArea.paneBackground = newValue }
     }
 
-    /// Tab 列；由主視窗放進標題列的工具列項目，內容與顯示規則仍由這裡管理。
+    /// Tab 列。
     var tabStripView: NSView { tabStrip }
+
+    /// Tab 列加搜尋列；由主視窗放進標題列的工具列項目，內容與顯示規則仍由這裡管理。
+    var titlebarView: NSView { titlebarContent }
 
     /// Focus Mode：隱藏狀態列；只有一個 Tab 時也隱藏 Tab 列。
     var isChromeHidden = false {
@@ -242,6 +264,7 @@ final class WorkspaceContentViewController: NSViewController {
             setChrome(tabStripVisible: false, statusBarVisible: false)
             reloadTaskBar(for: nil)
             reloadReview(for: nil)
+            searchBar.bind(to: nil)
             reportCoverageChange()
             return
         }
@@ -260,6 +283,8 @@ final class WorkspaceContentViewController: NSViewController {
         } else {
             showEmptyState(message: "這個 Workspace 沒有開啟的終端機。", buttonTitle: "開啟終端機")
         }
+        // 終端機被蓋住時看不到搜尋結果，搜尋列一起收起；搜尋狀態留在窗格裡，露出來時照原樣顯示。
+        searchBar.bind(to: isTerminalCovered ? nil : activeSession(of: tab)?.searchTarget)
         reportCoverageChange()
         focusActiveTerminal(force: false)
     }
@@ -271,8 +296,11 @@ final class WorkspaceContentViewController: NSViewController {
         guard !isTerminalCovered else { return }
         guard let window = view.window, let terminalView = terminalArea.activeTerminalView,
               let target = terminalArea.activeTerminalFocusView else { return }
-        // 焦點已在這個終端機裡（surface 或疊在上面的輸入框）就不動，避免搶走輸入框的焦點。
-        guard (window.firstResponder as? NSView)?.isDescendant(of: terminalView) != true else { return }
+        // 焦點已在這個終端機裡，或在標題列它的搜尋框裡，就不動，避免搶走輸入框的焦點。
+        // 搜尋列只綁定作用中窗格，換窗格時會先交出焦點，所以焦點在搜尋列就代表在作用中窗格的搜尋框。
+        let focusedView = window.firstResponder as? NSView
+        guard focusedView?.isDescendant(of: terminalView) != true, focusedView?.isDescendant(of: searchBar) != true
+        else { return }
         let focusIsInTerminalArea = (window.firstResponder as? NSView)?.isDescendant(of: terminalArea) ?? true
         if force || focusIsInTerminalArea || window.firstResponder === window {
             window.makeFirstResponder(target)
@@ -527,6 +555,10 @@ final class WorkspaceContentViewController: NSViewController {
     private func title(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> String {
         guard let sessionID = tab.paneSessions[tab.activePaneID] else { return "終端機" }
         return manager.liveSession(sessionID)?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機"
+    }
+
+    private func activeSession(of tab: TerminalTabModel?) -> TerminalSession? {
+        tab.flatMap { $0.paneSessions[$0.activePaneID] }.flatMap(manager.liveSession)
     }
 
     private func paneContents(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> [PaneID: PaneContent] {

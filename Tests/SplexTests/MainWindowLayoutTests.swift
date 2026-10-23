@@ -371,6 +371,59 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(strip.isHiddenOrHasHiddenAncestor)
     }
 
+    /// 搜尋列在標題列 Tab 列的右端（Git 按鈕左邊），跟著作用中窗格顯示它自己的搜尋；Git 歷史蓋住終端機時收起。
+    func testTitlebarSearchBarFollowsActivePane() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        manager.newTab(in: id)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.orderFront(nil)
+        window.setContentSize(NSSize(width: 1180, height: 600))
+        let findPasteboard = NSPasteboard(name: .init("SplexTests.find.\(UUID().uuidString)"))
+        addTeardownBlock { findPasteboard.releaseGlobally() }
+        let searches = engine.createdSessions.map { session in
+            let search = TerminalSearchController(
+                perform: { _ in }, findPasteboard: TerminalFindPasteboard(pasteboard: findPasteboard))
+            session.searchTarget = TerminalSearchTarget(
+                controller: search, terminalFocusView: session.focusView, commandResponder: session.view,
+                onFieldFocus: {})
+            return search
+        }
+        XCTAssertEqual(searches.count, 2, "建立 Workspace 時的 Tab 加上新開的 Tab")
+        let content = try contentController(of: window)
+        content.reload()
+        waitForLayout()
+
+        let bar = content.searchBar
+        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        let itemView = try XCTUnwrap(item.view)
+        XCTAssertTrue(bar.isDescendant(of: itemView), "搜尋列在 Tab 那個工具列項目裡")
+        XCTAssertTrue(bar.isHidden, "沒在搜尋時不出現")
+
+        searches[1].begin(needle: "abc")
+        waitForLayout()
+        XCTAssertFalse(bar.isHiddenOrHasHiddenAncestor)
+        let strip = try XCTUnwrap(content.tabStripView as? TabStripView)
+        let barFrame = bar.convert(bar.bounds, to: itemView)
+        XCTAssertEqual(barFrame.maxX, itemView.bounds.maxX, accuracy: 1, "排在項目右端，緊鄰 Git 按鈕")
+        XCTAssertEqual(barFrame.width, TerminalSearchBar.preferredWidth, accuracy: 1)
+        XCTAssertEqual(barFrame.height, TerminalSearchBar.height, accuracy: 1)
+        XCTAssertLessThanOrEqual(strip.convert(strip.bounds, to: itemView).maxX, barFrame.minX, "不蓋住 Tab 列")
+
+        manager.selectTab(try XCTUnwrap(manager.workspace(id)?.tabs.first?.id), in: id)
+        XCTAssertTrue(bar.isHidden, "作用中窗格沒在搜尋就收起")
+        manager.selectTab(try XCTUnwrap(manager.workspace(id)?.tabs.last?.id), in: id)
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertEqual(bar.searchField.stringValue, "abc", "換回來顯示原本的搜尋")
+
+        controller.toggleGitHistory(nil)
+        XCTAssertTrue(bar.isHidden, "Git 歷史蓋住終端機時收起")
+        controller.toggleGitHistory(nil)
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertNotNil(searches[1].state, "搜尋狀態一直留在窗格裡")
+    }
+
     // MARK: - Sidebar 版面
 
     /// Quick Access 要撐滿 Sidebar 寬度；標題、Workspace 列圖示與 Quick Access 圖示對齊同一條左側線。

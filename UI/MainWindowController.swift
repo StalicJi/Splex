@@ -435,7 +435,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             // Sidebar 收起時系統會自動把它排到 Sidebar 切換鈕後面。Tab 搬進標題列，終端機多出原本 Tab 列的高度。
             // 不加邊框，macOS 26 才不會替它畫膠囊形的 glass 背景。
             let item = NSToolbarItem(itemIdentifier: identifier)
-            let strip = content.tabStripView
+            // 搜尋列也在這個項目裡（Tab 列的右端），搜尋時剛好排在 Git 按鈕左邊。
+            let strip = content.titlebarView
             strip.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumTabStripWidth).isActive = true
             strip.setContentHuggingPriority(.defaultLow, for: .horizontal)
             item.view = strip

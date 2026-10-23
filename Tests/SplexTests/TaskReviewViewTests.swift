@@ -133,7 +133,9 @@ final class TaskReviewViewTests: XCTestCase {
         let terminalArea = try XCTUnwrap(descendants(of: TerminalAreaView.self, in: window.contentView).first)
         let frame = terminalArea.frame
 
-        let tabStrip = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem }?.view)
+        // 工具列項目裡是 Tab 列加搜尋列，Tab 列本身在裡面。
+        let tabsItemView = window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem }?.view
+        let tabStrip = try XCTUnwrap(descendants(of: TabStripView.self, in: tabsItemView).first)
         XCTAssertFalse(tabStrip.isHidden)
 
         tasks.startReview(task.id)

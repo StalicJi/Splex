@@ -67,6 +67,13 @@ final class GhosttyTerminalSession: TerminalSession {
 
     var focusView: NSView { surfaceView }
 
+    var searchTarget: TerminalSearchTarget? {
+        TerminalSearchTarget(
+            controller: search, terminalFocusView: surfaceView, commandResponder: containerView,
+            // 沿用 surface 的焦點通知，讓上層記下造訪時間、清除「需要注意」。
+            onFieldFocus: { [weak surfaceView] in surfaceView?.onBecomeFirstResponder?() })
+    }
+
     var needsCloseConfirmation: Bool {
         guard let surface else { return false }
         return ghostty_surface_needs_confirm_quit(surface)

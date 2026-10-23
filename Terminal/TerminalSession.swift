@@ -77,6 +77,7 @@ extension TerminalSession {
     var unfocusedPaneOverlay: NSColor? { nil }
     /// 預設取不到；Ghostty 的實作從 surface 讀取。
     var foregroundProcessID: Int32? { nil }
+    var searchTarget: TerminalSearchTarget? { nil }
 }
 
 /// 單一終端機 Session：一個 Shell 程序與其顯示用的 AppKit View。
@@ -113,6 +114,9 @@ protocol TerminalSession: AnyObject {
     /// PTY 前景行程群組的 leader（使用者在 Shell 裡執行的指令）；取不到時為 nil。
     /// 用來對應 AI CLI 自己用 pid 記下的狀態檔，例如 Claude Code 的 `~/.claude/sessions/<pid>.json`。
     var foregroundProcessID: Int32? { get }
+
+    /// 標題列搜尋列綁定這個窗格時用的接線；nil 表示不支援捲動緩衝搜尋。
+    var searchTarget: TerminalSearchTarget? { get }
 
     /// 以貼上的方式送出文字：遵循 bracketed paste，不會自動執行（不含 Return）。
     func sendText(_ text: String)

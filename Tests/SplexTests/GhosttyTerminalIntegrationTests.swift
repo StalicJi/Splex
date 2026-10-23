@@ -234,7 +234,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     func testSearchRoundTripThroughLibghostty() throws {
         let savedFind = NSPasteboard.find.string(forType: .string)
         defer { restoreFindPasteboard(savedFind) }
-        let session = try startSession(Self.isolatedShell)
+        let (session, bar) = try startSessionWithSearchBar()
         let window = try XCTUnwrap(session.view.window)
         let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
 
@@ -243,11 +243,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitForLine(in: session, description: "輸出完成") { $0 == "other" }
 
         container.startSearch(nil)
-        waitUntil("搜尋列顯示且輸入框有焦點") {
-            guard let bar = container.searchBar, !bar.isHidden else { return false }
-            return isFocusInside(bar, of: window)
-        }
-        let bar = try XCTUnwrap(container.searchBar)
+        waitUntil("搜尋列顯示且輸入框有焦點") { !bar.isHidden && isFocusInside(bar, of: window) }
 
         bar.searchField.stringValue = "needle"
         bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: bar.searchField))
@@ -262,7 +258,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         var attempts = 0
         while bar.counterText != "3/3" && attempts < 5 {
             let before = session.search.state?.selected
-            XCTAssertTrue(fieldEditor.tryToPerform(findNext, with: nil), "responder chain 從 field editor 到得了容器")
+            XCTAssertTrue(fieldEditor.tryToPerform(findNext, with: nil), "焦點在搜尋框時，搜尋列把指令轉給容器")
             waitUntil("選取的結果改變") { session.search.state?.selected != before } onTimeout: {
                 "狀態：\(String(describing: session.search.state))"
             }
@@ -290,7 +286,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     func testSearchFieldFocusReportsTerminalFocus() throws {
         let savedFind = NSPasteboard.find.string(forType: .string)
         defer { restoreFindPasteboard(savedFind) }
-        let session = try startSession(Self.isolatedShell)
+        let (session, bar) = try startSessionWithSearchBar()
         let window = try XCTUnwrap(session.view.window)
         let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
         let delegate = FocusRecordingDelegate()
@@ -298,10 +294,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
 
         container.startSearch(nil)
 
-        waitUntil("輸入框有焦點並通知 delegate") {
-            guard let bar = container.searchBar else { return false }
-            return isFocusInside(bar, of: window) && delegate.focusCount > 0
-        } onTimeout: {
+        waitUntil("輸入框有焦點並通知 delegate") { isFocusInside(bar, of: window) && delegate.focusCount > 0 } onTimeout: {
             "focusCount=\(delegate.focusCount) firstResponder=\(String(describing: window.firstResponder))"
         }
     }
@@ -310,17 +303,13 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     func testApplicationActivationAdoptsExternalFindPasteboard() throws {
         let savedFind = NSPasteboard.find.string(forType: .string)
         defer { restoreFindPasteboard(savedFind) }
-        let session = try startSession(Self.isolatedShell)
+        let (session, bar) = try startSessionWithSearchBar()
         let window = try XCTUnwrap(session.view.window)
         let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
         let surface = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
 
         container.startSearch(nil)
-        waitUntil("搜尋列顯示且輸入框有焦點") {
-            guard let bar = container.searchBar, !bar.isHidden else { return false }
-            return isFocusInside(bar, of: window)
-        }
-        let bar = try XCTUnwrap(container.searchBar)
+        waitUntil("搜尋列顯示且輸入框有焦點") { !bar.isHidden && isFocusInside(bar, of: window) }
         bar.searchField.stringValue = "error"
         bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: bar.searchField))
         XCTAssertEqual(session.search.state?.needle, "error")
@@ -347,7 +336,17 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         }
     }
 
-    private func startSession(_ configuration: TerminalSessionConfiguration) throws -> GhosttyTerminalSession {
+    /// 照 App 的做法把搜尋列放在終端機旁邊（兄弟 View，不在終端機的 responder chain 上），並綁定這個窗格。
+    private func startSessionWithSearchBar() throws -> (GhosttyTerminalSession, TerminalSearchBar) {
+        let bar = TerminalSearchBar()
+        let session = try startSession(Self.isolatedShell, besides: bar)
+        bar.bind(to: session.searchTarget)
+        return (session, bar)
+    }
+
+    private func startSession(
+        _ configuration: TerminalSessionConfiguration, besides sibling: NSView? = nil
+    ) throws -> GhosttyTerminalSession {
         let engine = self.engine ?? GhosttyTerminalEngine()
         self.engine = engine
         let session = try engine.makeGhosttySession(configuration: configuration)
@@ -357,7 +356,17 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
             styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = session.view
+        if let sibling {
+            let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+            session.view.frame = root.bounds
+            session.view.autoresizingMask = [.width, .height]
+            root.addSubview(session.view)
+            sibling.frame = NSRect(x: 0, y: 0, width: TerminalSearchBar.preferredWidth, height: TerminalSearchBar.height)
+            root.addSubview(sibling)
+            window.contentView = root
+        } else {
+            window.contentView = session.view
+        }
         window.makeFirstResponder(session.focusView)
         openedWindows.append(window)
         return session

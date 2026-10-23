@@ -36,6 +36,18 @@ struct TerminalSearchState: Equatable {
     }
 }
 
+/// 標題列搜尋列目前服務的窗格。整個視窗只有一條搜尋列，跟著作用中窗格換綁定。
+@MainActor
+struct TerminalSearchTarget {
+    let controller: TerminalSearchController
+    /// 結束搜尋或按 Esc 時把焦點還給它。
+    let terminalFocusView: NSView
+    /// 搜尋列不在終端機的 responder chain 上；焦點在搜尋框時，選單的搜尋指令轉給它處理。
+    let commandResponder: NSResponder
+    /// 輸入框取得焦點，視同這個窗格取得焦點。
+    let onFieldFocus: () -> Void
+}
+
 @MainActor
 protocol TerminalSearchPresenting: AnyObject {
     /// 顯示或更新搜尋列。

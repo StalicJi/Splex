@@ -12,10 +12,12 @@ final class TerminalSearchBarTests: XCTestCase {
     private var pasteboard: NSPasteboard!
     private var controller: TerminalSearchController!
     private var bar: TerminalSearchBar!
+    private var fieldFocusCount = 0
 
     override func setUp() async throws {
         try await super.setUp()
         actions = []
+        fieldFocusCount = 0
         pasteboard = NSPasteboard(name: .init("SplexTests.find.\(UUID().uuidString)"))
         controller = TerminalSearchController(
             perform: { [unowned self] in actions.append($0) },
@@ -23,7 +25,10 @@ final class TerminalSearchBarTests: XCTestCase {
             scheduler: NoopScheduler()
         )
         controller.begin(needle: "abc")
-        bar = TerminalSearchBar(controller: controller)
+        bar = TerminalSearchBar()
+        bar.bind(to: TerminalSearchTarget(
+            controller: controller, terminalFocusView: NSView(), commandResponder: NSResponder(),
+            onFieldFocus: { [unowned self] in fieldFocusCount += 1 }))
     }
 
     override func tearDown() {
@@ -52,18 +57,31 @@ final class TerminalSearchBarTests: XCTestCase {
         XCTAssertEqual(actions.last, "navigate_search:previous")
     }
 
-    func testEscapeWithTextReturnsFocusAndWithoutTextEnds() {
-        var focusRequests = 0
-        bar.onRequestTerminalFocus = { focusRequests += 1 }
+    /// 有字時按 Esc 只還焦點（還給終端機由 `TerminalSearchContainerTests` 驗證），沒字時才結束搜尋。
+    func testEscapeEndsOnlyWithoutText() {
         bar.searchField.stringValue = "abc"
         XCTAssertTrue(command(#selector(NSResponder.cancelOperation(_:))))
-        XCTAssertEqual(focusRequests, 1)
         XCTAssertFalse(actions.contains("end_search"))
 
         bar.searchField.stringValue = ""
         XCTAssertTrue(command(#selector(NSResponder.cancelOperation(_:))))
         XCTAssertEqual(actions.last, "end_search")
-        XCTAssertEqual(focusRequests, 1)
+    }
+
+    func testUnboundBarIgnoresInput() {
+        bar.bind(to: nil)
+        let count = actions.count
+        bar.searchField.stringValue = "error"
+        bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: bar.searchField))
+        try? XCTUnwrap(button(labeled: "往上找")).performClick(nil)
+        XCTAssertEqual(actions.count, count)
+    }
+
+    /// 標題列上比外框大一級：加高、字與按鈕放大。
+    func testSizedForTitlebar() {
+        XCTAssertEqual(bar.fittingSize.height, TerminalSearchBar.height)
+        XCTAssertEqual(bar.searchField.font?.pointSize, 13)
+        XCTAssertGreaterThanOrEqual(bar.fittingSize.width, TerminalSearchBar.minimumWidth)
     }
 
     func testOtherCommandsAreNotHandled() {
@@ -143,12 +161,10 @@ final class TerminalSearchBarTests: XCTestCase {
         window.contentView?.addSubview(bar)
         bar.frame = NSRect(x: 0, y: 0, width: TerminalSearchBar.preferredWidth, height: 30)
         bar.update(with: .init(needle: "abc"))
-        var focusCount = 0
-        bar.onFieldFocus = { focusCount += 1 }
 
         bar.focusField()
 
-        XCTAssertEqual(focusCount, 1)
+        XCTAssertEqual(fieldFocusCount, 1)
         let editor = try XCTUnwrap(bar.searchField.currentEditor())
         XCTAssertEqual(editor.selectedRange, NSRange(location: 0, length: 3))
     }
