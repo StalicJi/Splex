@@ -56,6 +56,8 @@ final class WorkspaceManager {
     /// 終端機前景 AI CLI 目前的對話；不是 AI CLI 或對不上時回傳 nil。
     private let locateConversation: @MainActor (TerminalSession) -> AgentConversation?
     private var pendingAttention = AttentionQueue()
+    /// claude 仍在等使用者的終端機；以 SessionID 記錄，搬到別的 Workspace 時不用改。
+    private var agentWaitingBySession: [SessionID: AgentWaiting] = [:]
     /// 每個 Session 上次查對話的時間：標題變動很頻繁（AI CLI 工作中會一直更新），不必每次都讀狀態檔。
     private var conversationCheckedAt: [SessionID: Date] = [:]
     static let conversationCheckInterval: TimeInterval = 10
@@ -587,10 +589,13 @@ final class WorkspaceManager {
         pendingAttention.notice(for: sessionID)
     }
 
-    /// 終端機的顯示狀態：需要注意優先（子代理失敗是 FAIL，其餘是 WAIT），其次是程序是否還活著。
+    /// 終端機的顯示狀態：取「提示的狀態」（子代理失敗是 FAIL，其餘是 WAIT）與「claude 仍在等 ? WAIT」較高的；
+    /// 兩者都沒有才看程序是否還活著。看過提示但 claude 還在等時仍是 WAIT。
     func status(of sessionID: SessionID, in workspaceID: WorkspaceID) -> SessionStatus {
-        if let notice = pendingAttention.notice(for: sessionID) {
-            return notice.reason.status
+        let noticeStatus = pendingAttention.notice(for: sessionID)?.reason.status
+        let waitingStatus: SessionStatus? = agentWaiting(for: sessionID) == nil ? nil : .waiting
+        if let needsUser = [noticeStatus, waitingStatus].compactMap({ $0 }).max() {
+            return needsUser
         }
         if sessions.isLive(sessionID) {
             return .running
@@ -620,6 +625,32 @@ final class WorkspaceManager {
         raiseAttention(AttentionNotice(
             sessionID: sessionID, workspaceID: workspaceID, reason: .agent(alert), receivedAt: Date()))
         return true
+    }
+
+    /// `AgentMonitor` 每一輪寫入 claude 是否仍在等使用者；nil 表示不在等。有變動才通知 UI。
+    /// 程序已不在的終端機不記，不然結束後還會顯示 WAIT。
+    func setAgentWaiting(_ waiting: AgentWaiting?, for sessionID: SessionID) {
+        let waiting = sessions.isLive(sessionID) ? waiting : nil
+        guard agentWaitingBySession[sessionID] != waiting else { return }
+        agentWaitingBySession[sessionID] = waiting
+        onChange?(.attention)
+    }
+
+    func agentWaiting(for sessionID: SessionID) -> AgentWaiting? {
+        sessions.isLive(sessionID) ? agentWaitingBySession[sessionID] : nil
+    }
+
+    /// Workspace 中依 Tab、窗格順序第一個「claude 仍在等、但提示已看過」的終端機（Sidebar 第二行）。
+    /// 還有沒看的提示時由提示摘要優先顯示，所以這裡跳過。
+    func stillWaiting(in workspaceID: WorkspaceID) -> AgentWaiting? {
+        guard let workspace = workspace(workspaceID) else { return nil }
+        let sessionIDs = workspace.tabs.flatMap { tab in tab.layout.paneIDs.compactMap { tab.paneSessions[$0] } }
+        for sessionID in sessionIDs where !pendingAttention.contains(sessionID) {
+            if let waiting = agentWaiting(for: sessionID) {
+                return waiting
+            }
+        }
+        return nil
     }
 
     /// 主對話不再等待時，撤掉使用者還沒看到的等待提示；其他種類的提示（響鈴、失敗）不受影響。
@@ -718,10 +749,13 @@ final class WorkspaceManager {
     }
 
     /// 移除已不需要的提示：Session 已結束（關閉窗格、結束 Workspace、Shell exit），
-    /// 或是使用者正在看的終端機。回傳是否有變動。
+    /// 或是使用者正在看的終端機。已結束的 Session 也一併忘掉「仍在等」。回傳是否有變動。
     private func reconcileAttention() -> Bool {
         let viewed = viewedSessionID
-        return pendingAttention.removeAll { !sessions.isLive($0.sessionID) || $0.sessionID == viewed }
+        let removedNotices = pendingAttention.removeAll { !sessions.isLive($0.sessionID) || $0.sessionID == viewed }
+        let waitingCount = agentWaitingBySession.count
+        agentWaitingBySession = agentWaitingBySession.filter { sessions.isLive($0.key) }
+        return removedNotices || agentWaitingBySession.count != waitingCount
     }
 
     private func mutateWorkspace(_ id: WorkspaceID, _ body: (inout WorkspaceModel) -> Void) {

@@ -196,6 +196,105 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertEqual(manager.attentionCount, 0)
     }
 
+    // MARK: - claude 仍在等你
+
+    /// 背景 Workspace A 的 claude 在等授權：有一筆還沒看的等待提示，也記下「仍在等」。
+    private func makeWaitingClaude(
+        in manager: WorkspaceManager
+    ) throws -> (background: WorkspaceID, selected: WorkspaceID, sessionID: SessionID) {
+        let (a, b, _) = try makeBackgroundSession(in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        XCTAssertTrue(manager.raiseAgentAlert(.waiting("等你授權"), for: sessionID))
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date(timeIntervalSince1970: 100)), for: sessionID)
+        return (a, b, sessionID)
+    }
+
+    func testAgentWaitingKeepsWaitStatusAfterNoticeIsSeen() throws {
+        let manager = makeManager()
+        let (a, _, sessionID) = try makeWaitingClaude(in: manager)
+
+        XCTAssertTrue(manager.revealSession(sessionID))
+
+        XCTAssertEqual(manager.attentionCount, 0, "看過的提示不再計入")
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .waiting, "claude 還在等，維持 WAIT")
+        XCTAssertEqual(manager.status(ofWorkspace: a), .waiting)
+        XCTAssertEqual(manager.stillWaiting(in: a), AgentWaiting(text: "等你授權", since: Date(timeIntervalSince1970: 100)))
+    }
+
+    func testStillWaitingSkipsSessionsWithUnseenNotice() throws {
+        let manager = makeManager()
+        let (a, _, sessionID) = try makeWaitingClaude(in: manager)
+
+        XCTAssertNil(manager.stillWaiting(in: a), "還有沒看的提示時，第二行先顯示提示")
+        XCTAssertEqual(manager.agentWaiting(for: sessionID)?.text, "等你授權")
+    }
+
+    func testSettingSameAgentWaitingSendsNoChange() throws {
+        let manager = makeManager()
+        let (_, _, sessionID) = try makeWaitingClaude(in: manager)
+        changes.removeAll()
+
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date(timeIntervalSince1970: 100)), for: sessionID)
+        XCTAssertFalse(changes.contains(.attention), "沒有變動不通知")
+
+        manager.setAgentWaiting(nil, for: sessionID)
+        XCTAssertTrue(changes.contains(.attention))
+        XCTAssertNil(manager.agentWaiting(for: sessionID))
+    }
+
+    func testWaitingOutranksFailedNotice() throws {
+        let manager = makeManager()
+        let (a, _, _) = try makeBackgroundSession(in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        XCTAssertTrue(manager.raiseAgentAlert(.failed(agentID: "a1", name: "建置", reason: nil), for: sessionID))
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .failed)
+
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: sessionID)
+
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .waiting)
+    }
+
+    func testAgentWaitingClearsWhenSessionEnds() throws {
+        let manager = makeManager()
+        let (a, _, sessionID) = try makeWaitingClaude(in: manager)
+
+        manager.terminateSessions(in: a)
+
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .exited)
+        XCTAssertNil(manager.agentWaiting(for: sessionID))
+        XCTAssertNil(manager.stillWaiting(in: a))
+    }
+
+    func testLaunchFailedSessionIsNotCounted() throws {
+        let manager = makeManager()
+        engine.failNextSession = true
+        let a = try createWorkspace("A", in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        _ = try createWorkspace("B", in: manager)
+
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: sessionID)
+
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .failed)
+        XCTAssertEqual(manager.attentionCount, 0)
+        XCTAssertNil(manager.agentWaiting(for: sessionID), "程序不在就不算在等")
+    }
+
+    /// Review Focus 3：仍在等的終端機拖到別的 Workspace，到了那裡仍是 WAIT。
+    func testTransferredWaitingSessionStaysWaiting() throws {
+        let manager = makeManager()
+        let (a, _, sessionID) = try makeWaitingClaude(in: manager)
+        let c = try createWorkspace("C", in: manager)
+        let tab = try XCTUnwrap(manager.workspace(a)?.selectedTab?.id)
+
+        XCTAssertTrue(manager.transfer(.tab(tab), to: c))
+
+        XCTAssertEqual(manager.attentionCount, 0, "搬過去後選取並顯示它，提示算看過")
+        XCTAssertEqual(manager.status(ofWorkspace: c), .waiting)
+        XCTAssertEqual(manager.stillWaiting(in: c)?.text, "等你授權")
+        XCTAssertNil(manager.stillWaiting(in: a))
+        XCTAssertEqual(manager.status(of: sessionID, in: c), .waiting)
+    }
+
     // MARK: - 跳轉（⌘⇧U）
 
     func testJumpVisitsNewestAttentionFirst() throws {

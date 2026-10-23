@@ -8,6 +8,8 @@ import Foundation
 /// - 新出現的提示（主對話在等你、子代理失敗、回答完成）交給 `WorkspaceManager` 進「需要注意」；
 ///   同一件事只提示一次，使用者看過、清掉之後不會每次讀取又冒出來。主對話不再等待時撤掉還沒看到的等待提示。
 /// - 第一次對應到某個終端機時，只記下當時已有的提示、不提示：那些多半是很久以前的事，不是剛發生的。
+/// - 每一輪都把 claude 是否仍在等你寫給 `WorkspaceManager.setAgentWaiting(_:for:)`：提示看過就清掉，
+///   但只要 claude 還在等就維持 WAIT。Codex 沒有等授權的狀態，永遠寫 nil。
 @MainActor
 final class AgentMonitor {
     static let refreshInterval: TimeInterval = 2
@@ -30,6 +32,8 @@ final class AgentMonitor {
     private var badges: [SessionID: AgentBadge] = [:]
     /// 每個終端機上次讀到的提示，用來找出新出現的。
     private var knownAlerts: [SessionID: Set<AgentAlert>] = [:]
+    /// 上一輪監看的終端機；這一輪不再是監看對象（回到 Shell、換成別的程式）時要清掉它的「仍在等」。
+    private var previousTargets: Set<SessionID> = []
 
     init(
         manager: WorkspaceManager, reader: ClaudeActivityReader = ClaudeActivityReader(),
@@ -81,7 +85,7 @@ final class AgentMonitor {
         pendingRead?.cancel()
         if let completion { pendingCompletions.append(completion) }
         guard !targets.isEmpty else {
-            apply([:], targets: [])
+            apply([:], targets: [:])
             finishPendingCompletions()
             return
         }
@@ -96,7 +100,8 @@ final class AgentMonitor {
             let matches = targets.reduce(into: [SessionID: AgentActivity]()) { matches, target in
                 matches[target.sessionID] = byPid[target.pid]
             }
-            self.apply(matches, targets: targets.map(\.sessionID))
+            let agents = Dictionary(targets.map { ($0.sessionID, $0.agent) }) { first, _ in first }
+            self.apply(matches, targets: agents)
             self.finishPendingCompletions()
         }
     }
@@ -128,20 +133,26 @@ final class AgentMonitor {
         }
     }
 
-    private func apply(_ matches: [SessionID: AgentActivity], targets: [SessionID]) {
+    private func apply(_ matches: [SessionID: AgentActivity], targets: [SessionID: CodingAgent]) {
         let previous = activities
         activities = matches
         let newBadges = matches.compactMapValues(\.badge)
         // 不再是 Claude Code 的終端機：忘掉它的提示，下次對應到時重新記錄。
-        knownAlerts = knownAlerts.filter { targets.contains($0.key) }
-        for sessionID in targets {
+        knownAlerts = knownAlerts.filter { targets.keys.contains($0.key) }
+        for sessionID in previousTargets.subtracting(targets.keys) {
+            manager.setAgentWaiting(nil, for: sessionID)
+        }
+        previousTargets = Set(targets.keys)
+        for (sessionID, agent) in targets {
             guard let activity = matches[sessionID] else {
                 // 讀不到登記檔：Claude Code 已結束，或剛啟動還沒寫出來。忘掉已知的提示，
                 // 下次讀到時當成第一次看到，舊的回答與失敗才不會被當成剛發生。
                 knownAlerts.removeValue(forKey: sessionID)
                 manager.withdrawAgentWaiting(for: sessionID)
+                manager.setAgentWaiting(nil, for: sessionID)
                 continue
             }
+            manager.setAgentWaiting(agentWaiting(of: activity, agent: agent, sessionID: sessionID), for: sessionID)
             let alerts = activity.alerts(after: previous[sessionID])
             defer { knownAlerts[sessionID] = alerts }
             guard let known = knownAlerts[sessionID] else { continue }
@@ -157,6 +168,14 @@ final class AgentMonitor {
             onBadgesChange?()
         }
         onRefresh?()
+    }
+
+    /// claude 在等你時回傳在等什麼、從何時開始；Codex 一律 nil。
+    /// 舊版 Claude Code 沒有 status 時間時沿用上一輪記下的時間，「已等 N 分鐘」才不會每輪歸零。
+    private func agentWaiting(of activity: AgentActivity, agent: CodingAgent, sessionID: SessionID) -> AgentWaiting? {
+        guard agent == .claude, case .waiting(let waitingFor) = activity.status else { return nil }
+        let since = activity.statusChangedAt ?? manager.agentWaiting(for: sessionID)?.since ?? Date()
+        return AgentWaiting(text: AgentActivity.waitingText(waitingFor), since: since)
     }
 }
 

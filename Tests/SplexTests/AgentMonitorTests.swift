@@ -122,6 +122,8 @@ final class AgentMonitorTests: XCTestCase {
         refresh(monitor)
         XCTAssertEqual(manager.attentionCount, 0, "使用者正在看的窗格不提示")
         XCTAssertEqual(manager.selectedWorkspace?.id, a)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .waiting, "沒有提示，但 claude 在等，仍是 WAIT")
     }
 
     func testNonClaudeSessionsAreIgnored() throws {
@@ -181,11 +183,52 @@ final class AgentMonitorTests: XCTestCase {
         refresh(monitor)
         XCTAssertNotNil(monitor.badge(for: sessionID))
         XCTAssertEqual(manager.attentionCount, 1)
+        XCTAssertEqual(manager.agentWaiting(for: sessionID)?.text, "等你授權")
 
         try fixture.unregister(pid: Self.pid)
         refresh(monitor)
         XCTAssertNil(monitor.badge(for: sessionID), "Claude Code 結束後不顯示計數")
         XCTAssertEqual(manager.attentionCount, 0, "也撤掉在等你的提示")
+        XCTAssertNil(manager.agentWaiting(for: sessionID), "讀不到登記檔就不算在等")
+    }
+
+    /// 等待開始的時間取自登記檔的 statusUpdatedAt，每一輪讀取都一樣，「已等 N 分鐘」才不會歸零。
+    func testAgentWaitingSinceComesFromStatusChange() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        refresh(monitor)
+        XCTAssertNil(manager.agentWaiting(for: sessionID))
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "waiting", waitingFor: "permission prompt",
+                             statusUpdatedAt: 1_792_000_100_000)
+        refresh(monitor)
+        let expected = AgentWaiting(text: "等你授權", since: Date(timeIntervalSince1970: 1_792_000_100))
+        XCTAssertEqual(manager.agentWaiting(for: sessionID), expected)
+
+        XCTAssertTrue(manager.revealSession(sessionID))
+        refresh(monitor)
+        XCTAssertEqual(manager.agentWaiting(for: sessionID), expected, "看過之後仍在等，時間不變")
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .waiting)
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        refresh(monitor)
+        XCTAssertNil(manager.agentWaiting(for: sessionID), "claude 開始忙就不再等")
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .running)
+    }
+
+    /// 離開 claude 回到 Shell（不再是監看對象）時，也要清掉「仍在等」。
+    func testLeavingClaudeClearsAgentWaiting() throws {
+        let manager = makeManager()
+        let (_, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "waiting", waitingFor: "input needed")
+        refresh(monitor)
+        XCTAssertEqual(manager.agentWaiting(for: sessionID)?.text, "等你回覆")
+
+        engine.createdSessions.first?.codingAgent = nil
+        refresh(monitor)
+        XCTAssertNil(manager.agentWaiting(for: sessionID))
     }
 
     /// 重開 App 接回對話時，claude 已在前景但還沒寫出登記檔；之後才讀到的舊回答與舊失敗不是剛發生的事。
@@ -261,6 +304,27 @@ final class AgentMonitorTests: XCTestCase {
         refresh(monitor)
         XCTAssertEqual(raised, 1, "5 秒內的第二筆只更新內容")
         XCTAssertEqual(manager.attentionCount, 1)
+    }
+
+    /// Codex 的紀錄沒有「等授權」事件；同一個窗格從 claude 換成 Codex 時，claude 留下的「仍在等」也要清掉。
+    func testCodexPaneNeverSetsAgentWaiting() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundCodex(in: manager)
+        let session = try XCTUnwrap(engine.createdSessions.first)
+        session.codingAgent = .claude
+        session.foregroundProcessID = Self.pid
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "waiting", waitingFor: "permission prompt")
+        refresh(monitor)
+        XCTAssertNotNil(manager.agentWaiting(for: sessionID), "前提：claude 在等")
+
+        session.codingAgent = .codex
+        session.foregroundProcessID = 4343
+        let main = try codexFixture.addThread(id: "th1", cwd: "/work/a", createdAt: codexStart + 1, updatedAt: codexStart + 2)
+        try codexFixture.appendRollout(main, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        refresh(monitor)
+        XCTAssertNotNil(monitor.activity(for: sessionID), "前提：讀得到 Codex 的狀態")
+        XCTAssertNil(manager.agentWaiting(for: sessionID))
+        XCTAssertNil(manager.stillWaiting(in: a))
     }
 
     func testAmbiguousCodexPaneHasNoActivity() throws {
