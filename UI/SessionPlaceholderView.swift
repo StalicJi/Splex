@@ -8,7 +8,7 @@ final class SessionPlaceholderView: NSView {
 
     private let titleLabel = NSTextField(labelWithString: "")
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
-    private lazy var restartButton = NSButton(title: "重新啟動", target: self, action: #selector(restart))
+    private lazy var restartButton = NSButton(title: "重新啟動這個終端機", target: self, action: #selector(restart))
 
     /// 與終端機主題一致的背景色；nil 表示沿用系統顏色。
     /// 文字與按鈕的深淺依背景亮度決定，主題與系統外觀不同時（例如深色主題配淺色系統）才看得清楚。
@@ -24,7 +24,7 @@ final class SessionPlaceholderView: NSView {
         wantsLayer = true
         applyBackground()
 
-        titleLabel.font = .systemFont(ofSize: NSFont.systemFontSize + 1, weight: .semibold)
+        titleLabel.font = Typography.textEmphasized
         detailLabel.textColor = .secondaryLabelColor
         detailLabel.alignment = .center
         restartButton.bezelStyle = .rounded

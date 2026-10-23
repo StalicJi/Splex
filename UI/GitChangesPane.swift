@@ -7,6 +7,9 @@ import AppKit
 /// 範圍與並排／單欄的切換放在 `accessoryView`，由外層放到分頁列右側；範圍記在 UserDefaults。
 @MainActor
 final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
+    /// 並排檢視的圖示；窗格分割用另一個圖示（`PaneHeaderView.splitSymbolName`），避免同一個符號代表兩件事。
+    static let sideBySideSymbolName = "rectangle.split.2x1"
+
     enum Scope: String {
         case singleFile, all
     }
@@ -324,7 +327,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
 
         modeControl.segmentCount = 2
         modeControl.trackingMode = .selectOne
-        modeControl.setImage(NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: "並排"), forSegment: 0)
+        modeControl.setImage(NSImage(systemSymbolName: Self.sideBySideSymbolName, accessibilityDescription: "並排"), forSegment: 0)
         modeControl.setImage(NSImage(systemSymbolName: "rectangle", accessibilityDescription: "單欄"), forSegment: 1)
         modeControl.setToolTip("左右並排", forSegment: 0)
         modeControl.setToolTip("單欄", forSegment: 1)

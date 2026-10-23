@@ -135,7 +135,9 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertEqual(placeholders.count, 1, "只有結束的那個窗格顯示佔位畫面")
         // 原因文字（failureReason）只在啟動失敗時才有，這裡只鎖住狀態標題與按鈕。
         XCTAssertTrue(texts(in: placeholder).contains("終端機未執行"))
-        let restartButton = try XCTUnwrap(descendants(of: NSButton.self, in: placeholder).first { $0.title == "重新啟動" })
+        let titleLabel = try XCTUnwrap(descendants(of: NSTextField.self, in: placeholder).first { $0.stringValue == "終端機未執行" })
+        XCTAssertEqual(titleLabel.font?.pointSize, 12)
+        let restartButton = try XCTUnwrap(descendants(of: NSButton.self, in: placeholder).first { $0.title == "重新啟動這個終端機" })
         restartButton.performClick(nil)
 
         let tabAfter = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
@@ -144,6 +146,14 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertNotEqual(newSession, oldSession, "同一個窗格換成新的 session")
         XCTAssertNotNil(manager.liveSession(newSession))
         XCTAssertEqual(tabAfter.paneSessions[secondPane], secondSession, "另一個窗格不受影響")
+    }
+
+    func testPaneSplitButtonUsesSplitSymbol() throws {
+        XCTAssertNotEqual(PaneHeaderView.splitSymbolName, GitChangesPane.sideBySideSymbolName)
+        XCTAssertNotNil(NSImage(systemSymbolName: PaneHeaderView.splitSymbolName, accessibilityDescription: nil))
+        let header = PaneHeaderView(pane: PaneID())
+        let splitButton = try XCTUnwrap(descendants(of: NSButton.self, in: header).first { $0.accessibilityLabel() == "向右分割" })
+        XCTAssertNotNil(splitButton.image)
     }
 
     func testHeaderShowsIconOfRunningCodingAgent() throws {

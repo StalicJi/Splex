@@ -50,6 +50,8 @@ extension CodingAgent {
 final class PaneHeaderView: NSView {
     static let height: CGFloat = 24
     private static let agentIconSize: CGFloat = 12
+    /// 分割專用圖示；`plus` 已用在新增 Workspace 與 Tab，`rectangle.split.2x1` 是 diff 並排。
+    static let splitSymbolName = "rectangle.righthalf.inset.filled"
 
     var onAction: ((PaneHeaderAction) -> Void)?
 
@@ -60,7 +62,7 @@ final class PaneHeaderView: NSView {
     private let directoryLabel = Typography.dataLabel()
     private let moreButton = PaneHeaderView.iconButton("ellipsis")
     private let zoomButton = PaneHeaderView.iconButton("arrow.up.left.and.arrow.down.right")
-    private let splitButton = PaneHeaderView.iconButton("plus")
+    private let splitButton = PaneHeaderView.iconButton(PaneHeaderView.splitSymbolName)
     private let closeButton = PaneHeaderView.iconButton("xmark")
     private let moreMenu = NSMenu()
     private let zoomMenuItem = NSMenuItem(title: "放大窗格", action: nil, keyEquivalent: "")
@@ -242,6 +244,7 @@ final class PaneHeaderView: NSView {
             button.setAccessibilityLabel(label)
         }
         splitButton.toolTip = "向右分割（⌘D）"
+        splitButton.image?.accessibilityDescription = "向右分割"
         closeButton.toolTip = "關閉窗格（⌘W）"
     }
 
