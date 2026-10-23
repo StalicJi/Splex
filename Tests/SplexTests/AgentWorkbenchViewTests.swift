@@ -131,6 +131,27 @@ final class AgentWorkbenchViewTests: XCTestCase {
         XCTAssertEqual(scroll.documentVisibleRect.origin.y, before, accuracy: 0.5, "作用中窗格沒變時不捲動")
     }
 
+    /// 子代理很多的卡片不在卡片內捲動，而是由區段本身捲動。
+    func testCardWithManySubagentsScrollsWithWorkbench() throws {
+        let workbench = laidOut(AgentWorkbenchView(), height: 300)
+        let subagents = (0..<40).map {
+            Subagent(id: "a\($0)", name: "子代理 \($0)", state: .running, activity: "思考中",
+                     startedAt: now.addingTimeInterval(-100), lastActivityAt: now.addingTimeInterval(-10))
+        }
+        let activity = AgentActivity(sessionId: "s", status: .busy, statusChangedAt: now.addingTimeInterval(-30),
+                                     lastAnswer: nil, subagents: subagents)
+        workbench.show([AgentPaneSummary(sessionID: SessionID(), tabNumber: 1, title: "Claude Code", codingAgent: .claude,
+                                         status: .running, notice: nil, activity: activity, isActive: true)], now: now)
+        workbench.layoutSubtreeIfNeeded()
+
+        let scrolls = descendants(of: NSScrollView.self, in: workbench)
+        XCTAssertEqual(scrolls.count, 1, "只有區段本身捲動")
+        let scroll = try XCTUnwrap(scrolls.first)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.frame.height, "放不下的子代理隨區段捲動")
+        let card = try XCTUnwrap(workbench.cards.first)
+        XCTAssertEqual(card.frame.height, card.fittingSize.height, accuracy: 1, "卡片跟內容一樣高")
+    }
+
     func testCompactPropagatesToCards() {
         let workbench = laidOut(AgentWorkbenchView())
         workbench.show([summary(), summary()], now: now)

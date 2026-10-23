@@ -209,6 +209,26 @@ final class AgentPaneCardViewTests: XCTestCase {
         XCTAssertFalse(visibleTexts(in: card).contains(where: isElapsedTime))
     }
 
+    /// 卡片不自己捲動（spec 4.1）：子代理再多也全部排出來，卡片跟內容一樣高，只有 Inspector 的區段捲動。
+    func testManySubagentsGrowCardInsteadOfScrolling() {
+        let many = (0..<40).map { subagent("子代理 \($0)", .running) }
+        let card = AgentPaneCardView()
+        card.show(summary(activity: activity(.busy, subagents: many)), now: now)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 296, height: 300))
+        host.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: host.topAnchor),
+            card.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+        ])
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(descendants(of: NSScrollView.self, in: card).isEmpty, "卡片內沒有捲動區")
+        XCTAssertEqual(card.frame.height, card.fittingSize.height, accuracy: 1, "卡片高度等於全部內容")
+        XCTAssertGreaterThan(card.frame.height, host.frame.height, "40 個子代理全部排出來")
+    }
+
     // MARK: - 輔助
 
     private func isElapsedTime(_ text: String) -> Bool {

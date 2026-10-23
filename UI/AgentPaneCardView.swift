@@ -258,11 +258,8 @@ private final class SubagentTreeView: NSView {
         rows.setAccessibilityElement(true)
         rows.setAccessibilityRole(.list)
         rows.setAccessibilityLabel("子代理")
-        let scroll = VerticalScrollView(content: rows)
-        // 空間不夠時比名冊先讓出高度，在卡片內捲動。
-        scroll.prefersContentHeight(priority: VerticalScrollView.contentHeightPriority - 10)
-
-        let stack = NSStackView(views: [separator, titleLine, scroll])
+        // 不在卡片內捲動：子代理再多卡片也跟內容一樣高，捲動交給 Inspector 的「AI 窗格」區段。
+        let stack = NSStackView(views: [separator, titleLine, rows])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = Spacing.small
@@ -400,6 +397,10 @@ private final class SubagentRowView: NSView {
             // 分支線從列的最上緣畫到最下緣，與上下列連成一條。
             branch.topAnchor.constraint(equalTo: topAnchor),
             branch.bottomAnchor.constraint(equalTo: bottomAnchor),
+            // stack 的上下內距在交叉軸上不是必要條件；外層捲動區想貼合高度時會把它壓掉，
+            // 第一行就和分支橫線（畫在 `rowPadding` 之下）對不齊，所以明確鎖住。
+            content.topAnchor.constraint(equalTo: topAnchor, constant: TreeBranchView.rowPadding),
+            bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: TreeBranchView.rowPadding),
             firstLine.widthAnchor.constraint(equalTo: content.widthAnchor),
             detailLine.widthAnchor.constraint(equalTo: content.widthAnchor),
         ])
