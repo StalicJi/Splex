@@ -139,11 +139,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.tasks = self.tasks
         content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
+        sidebar.unpastedComments = { [reviewComments] in reviewComments.comments(for: $0).count }
         self.tasks.onChange = { [weak self] in
             guard let self else { return }
-            // 意見只屬於這一次審閱；任務不在審閱中就丟掉。
-            let reviewing = self.tasks.tasks.filter { $0.state == .reviewing }.map(\.id)
-            reviewComments.keepOnly(Set(reviewing))
+            // 離開審閱（繼續修改、Esc、開 Git 歷史）意見都保留，回到審閱再貼；
+            // 任務紀錄消失（丟棄或合併完成）才丟掉它的意見。
+            reviewComments.keepOnly(Set(self.tasks.tasks.map(\.id)))
             reloadAll()
         }
         content.agentBadge = { [agentMonitor] in agentMonitor.badge(for: $0) }
@@ -319,15 +320,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var isGitHistoryVisible: Bool { content.isShowingGitHistory }
 
     /// ⌥⌘G：中央區塊在終端機與 Git 歷史之間切換；每個 Workspace 各自記住。
-    /// 選單（⌥⌘G）與工具列都走這裡。審閱與 Git 歷史互斥，打開 Git 歷史會讓審閱中的任務回到進行中，
-    /// 所以有未貼上的意見時和「繼續修改」一樣先確認。
+    /// 選單（⌥⌘G）與工具列都走這裡。審閱與 Git 歷史互斥，打開 Git 歷史會讓審閱中的任務回到進行中；
+    /// 未貼上的意見會保留，所以不用確認。
     @objc func toggleGitHistory(_ sender: Any?) {
-        guard !content.isShowingGitHistory, let workspaceID = manager.selectedWorkspace?.id,
-              let task = tasks.task(forWorkspace: workspaceID), task.state == .reviewing else {
-            content.toggleGitHistory()
-            return
-        }
-        confirmDroppingComments(of: task.id) { [weak self] in self?.content.setGitHistoryVisible(true) }
+        content.toggleGitHistory()
     }
 
     private func updateGitHistoryButton() {
@@ -541,13 +537,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 manager.clearAnsweredNotices(in: task.workspaceID)
             }
         case .resume:
-            confirmDroppingComments(of: id) { [weak self] in
-                self?.tasks.resumeWork(id)
-                self?.content.focusActiveTerminal(force: true)
-            }
+            tasks.resumeWork(id)
+            content.focusActiveTerminal(force: true)
         case .discard: discardTask(id)
         case .retryCleanup: Task { await tasks.retryCleanup(id) }
-        case .merge: confirmDroppingComments(of: id) { [weak self] in self?.mergeTask(id) }
+        case .merge: confirmMergingWithComments(of: id) { [weak self] in self?.mergeTask(id) }
         case .forget: forgetTask(id)
         case .pasteFeedback: pasteFeedback(for: id)
         }
@@ -555,19 +549,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: - 審閱意見
 
-    /// 有未貼上的意見時，先確認要丟掉才繼續；丟棄任務不經過這裡（丟棄本身已有確認）。
+    /// 合併會結束任務，是唯一會丟掉未貼上意見的離開方式，所以有意見時先確認；
+    /// 其他離開審閱的方式都保留意見，丟棄任務本身已有確認，都不經過這裡。
     ///
     /// 確認後不直接清掉意見：合併可能被擋下、取消或失敗而留在審閱中，
-    /// 意見由 `tasks.onChange` 在任務真的離開審閱時清除。
-    private func confirmDroppingComments(of id: TaskID, then proceed: @escaping @MainActor () -> Void) {
+    /// 意見由 `tasks.onChange` 在任務紀錄真的移除（合併完成）時清除。
+    private func confirmMergingWithComments(of id: TaskID, then proceed: @escaping @MainActor () -> Void) {
         let count = reviewComments.comments(for: id).count
         guard count > 0, let window else {
             proceed()
             return
         }
         WorkspaceActions.confirm(
-            on: window, message: "丟掉 \(count) 則未貼上的意見？", detail: "意見還沒貼到 claude，離開審閱後不會保留。",
-            confirmTitle: "丟掉"
+            on: window, message: "合併會結束任務，\(count) 則意見還沒貼，要丟掉嗎？",
+            detail: "意見還沒貼到 claude，合併完成後不會保留。", confirmTitle: "丟掉"
         ) { [weak self] in
             // 確認期間任務可能已離開審閱（例如從側邊欄繼續修改），這時不再做原本的動作。
             guard self?.tasks.task(id)?.state == .reviewing else { return }

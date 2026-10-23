@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// 主視窗的審閱意見流程：貼到 claude（依 claude 狀態）、離開審閱前確認丟掉意見、任務離開審閱時清掉意見。
+/// 主視窗的審閱意見流程：貼到 claude（依 claude 狀態）、離開審閱保留意見、只有合併時確認丟掉意見。
 /// claude 的狀態由 `ClaudeHomeFixture` 模擬，git 與終端機都是假的。
 @MainActor
 final class ReviewFeedbackFlowTests: XCTestCase {
@@ -170,15 +170,31 @@ final class ReviewFeedbackFlowTests: XCTestCase {
 
     // MARK: - 有未貼上意見時離開審閱
 
-    func testResumeWithCommentsConfirmsFirst() throws {
-        let (window, task, _) = try makeController()
-        try assertResumeConfirms(task: task, in: window) { try self.button("繼續修改", in: self.reviewView(in: window)) }
-    }
-
-    func testTaskBarResumeAlsoConfirms() throws {
+    func testResumeKeepsCommentsWithoutAsking() throws {
         let (window, task, _) = try makeController()
         let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
-        try assertResumeConfirms(task: task, in: window) { try self.button("繼續修改", in: bar) }
+        try saveComment(for: task)
+
+        try button("繼續修改", in: bar).performClick(nil)
+
+        XCTAssertNil(window.attachedSheet, "離開審閱不再詢問")
+        XCTAssertEqual(tasks.task(task.id)?.state, .working)
+        XCTAssertEqual(book.comments(for: task.id).count, 1, "意見保留")
+    }
+
+    func testEscapeKeepsCommentsThroughWindowDispatch() throws {
+        let (window, task, _) = try makeController()
+        try saveComment(for: task)
+        XCTAssertTrue(window.makeFirstResponder(try reviewView(in: window)))
+
+        // Esc 要由 key window 轉成 cancelOperation；測試行程不在前景，視窗成不了 key window，
+        // `window.sendEvent` 送的 Esc 只會變成 keyDown。這裡從視窗的 first responder 沿 responder chain
+        // 送出 cancelOperation，也就是 AppKit 轉換按鍵之後做的那一步。
+        try XCTUnwrap(window.firstResponder).doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+
+        XCTAssertEqual(tasks.task(task.id)?.state, .working, "Esc 離開審閱")
+        XCTAssertNil(window.attachedSheet, "離開審閱不再詢問")
+        XCTAssertEqual(book.comments(for: task.id).count, 1, "意見保留")
     }
 
     func testMergeWithCommentsConfirmsFirst() throws {
@@ -186,7 +202,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         try saveComment(for: task)
 
         try button("合併…", in: reviewView(in: window)).performClick(nil)
-        let sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
+        let sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         XCTAssertFalse(git.callNames().contains("branchExists"), "確認前不開始合併檢查")
 
@@ -203,7 +219,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         try saveComment(for: task)
 
         try button("合併…", in: reviewView(in: window)).performClick(nil)
-        let sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
+        let sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
         tasks.resumeWork(task.id)
         try button("丟掉", in: sheet.contentView).performClick(nil)
         waitUntil("關閉確認") { window.attachedSheet == nil }
@@ -211,27 +227,20 @@ final class ReviewFeedbackFlowTests: XCTestCase {
 
         XCTAssertFalse(git.callNames().contains("branchExists"), "任務已不在審閱中，不開始合併")
         XCTAssertEqual(tasks.task(task.id)?.state, .working)
+        XCTAssertEqual(book.comments(for: task.id).count, 1, "沒有合併，意見保留")
     }
 
-    func testOpeningGitHistoryWithCommentsConfirmsFirst() throws {
+    func testOpeningGitHistoryKeepsComments() throws {
         let (window, task, _) = try makeController()
         let controller = try XCTUnwrap(controller)
         try saveComment(for: task)
 
         controller.toggleGitHistory(nil)
-        var sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
-        try button("取消", in: sheet.contentView).performClick(nil)
-        waitUntil("取消後關閉") { window.attachedSheet == nil }
-        XCTAssertFalse(controller.isShowingGitHistory, "取消時不開 Git 歷史")
-        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
-        XCTAssertEqual(book.comments(for: task.id).count, 1)
 
-        controller.toggleGitHistory(nil)
-        sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
-        try button("丟掉", in: sheet.contentView).performClick(nil)
-        waitUntil("丟掉後打開 Git 歷史") { controller.isShowingGitHistory }
+        XCTAssertNil(window.attachedSheet, "開 Git 歷史不再詢問")
+        XCTAssertTrue(controller.isShowingGitHistory)
         XCTAssertEqual(tasks.task(task.id)?.state, .working)
-        XCTAssertTrue(book.comments(for: task.id).isEmpty)
+        XCTAssertEqual(book.comments(for: task.id).count, 1, "意見保留")
     }
 
     func testDiscardDoesNotAskAboutComments() throws {
@@ -258,37 +267,16 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         XCTAssertNoThrow(try button("意見 (1)", in: reviewView(in: window)))
     }
 
-    func testCommentsClearedWhenTaskLeavesReview() throws {
+    func testCommentsKeptWhenTaskLeavesReview() throws {
         let (_, task, _) = try makeController()
         try saveComment(for: task)
 
         tasks.resumeWork(task.id)
 
-        XCTAssertTrue(book.comments(for: task.id).isEmpty)
+        XCTAssertEqual(book.comments(for: task.id).count, 1, "回到進行中意見保留，之後回到審閱再貼")
     }
 
     // MARK: - 輔助
-
-    /// 按一次取消：仍在審閱、意見還在；再按一次並按「丟掉」：回到進行中、意見清空。
-    private func assertResumeConfirms(
-        task: TaskModel, in window: NSWindow, resumeButton: () throws -> NSButton,
-        file: StaticString = #filePath, line: UInt = #line
-    ) throws {
-        try saveComment(for: task)
-
-        try resumeButton().performClick(nil)
-        var sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
-        try button("取消", in: sheet.contentView).performClick(nil)
-        waitUntil("取消後關閉") { window.attachedSheet == nil }
-        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing, file: file, line: line)
-        XCTAssertEqual(book.comments(for: task.id).count, 1, file: file, line: line)
-
-        try resumeButton().performClick(nil)
-        sheet = try expectSheet(containing: "丟掉 1 則未貼上的意見？", in: window)
-        try button("丟掉", in: sheet.contentView).performClick(nil)
-        waitUntil("丟掉後回到進行中") { self.tasks.task(task.id)?.state == .working }
-        XCTAssertTrue(book.comments(for: task.id).isEmpty, file: file, line: line)
-    }
 
     @discardableResult
     private func expectSheet(

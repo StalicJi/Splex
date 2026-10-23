@@ -50,6 +50,8 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     /// 任務紀錄；任務 Workspace 的第二行顯示任務狀態，刪除改走丟棄任務。
     weak var tasks: TaskManager?
+    /// 任務還沒貼到 claude 的審閱意見數，寫在第二行的任務狀態後面。
+    var unpastedComments: (TaskID) -> Int = { _ in 0 }
     /// 丟棄、重試清理等任務動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
     /// Workspace 已不存在的任務：清理沒做完，或啟動時發現遺失（只有這種任務存在時才顯示）。
@@ -360,7 +362,7 @@ final class WorkspaceSidebarViewController: NSViewController {
             return .notice(notice.reason.summary)
         }
         if let task = tasks?.task(forWorkspace: workspace.id) {
-            return .task("任務 · \(task.state.title)")
+            return .task("任務 · \(task.state.title(unpastedComments: unpastedComments(task.id)))")
         }
         let directory = manager.currentDirectory(in: workspace.id) ?? workspace.workingDirectory
         if let branch = branches.branch(for: directory) {

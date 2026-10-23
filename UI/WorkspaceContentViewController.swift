@@ -56,6 +56,8 @@ final class WorkspaceContentViewController: NSViewController {
     private var taskBarTaskID: TaskID?
     /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥。
     private let review: TaskReviewViewController
+    /// 審閱意見；任務列在進行中寫出還沒貼的意見數。
+    private let reviewComments: ReviewCommentBook
     /// 審閱畫面目前載入的任務；離開審閱或換任務時才重新讀取。
     private var reviewLoadedTaskID: TaskID?
     /// 上次告訴 manager 的覆蓋狀態；只在改變時通知，避免每次重繪都重算提示。
@@ -69,6 +71,7 @@ final class WorkspaceContentViewController: NSViewController {
         self.manager = manager
         gitHistory = GitHistoryViewController(makeRepository: makeGitRepository)
         review = TaskReviewViewController(comments: reviewComments)
+        self.reviewComments = reviewComments
         super.init(nibName: nil, bundle: nil)
         terminalArea.paneBackground = terminalBackground
         branches.onUpdate = { [weak self] in self?.reload() }
@@ -424,7 +427,7 @@ final class WorkspaceContentViewController: NSViewController {
             return
         }
         taskBarTaskID = task.id
-        taskBar.update(task)
+        taskBar.update(task, unpastedComments: reviewComments.comments(for: task.id).count)
         taskBar.isHidden = false
     }
 

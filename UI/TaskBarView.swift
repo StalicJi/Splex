@@ -22,6 +22,14 @@ extension TaskState {
         }
     }
 
+    /// 任務列、Sidebar 的狀態文字加上未貼上的意見數。
+    ///
+    /// 只在進行中顯示：離開審閱會保留意見，要提醒回到審閱後再貼；審閱中摘要列已有「意見 (N)」。
+    func title(unpastedComments: Int) -> String {
+        guard self == .working, unpastedComments > 0 else { return title }
+        return "\(title) · 意見 \(unpastedComments)"
+    }
+
     /// 狀態的白話說明（tooltip 用）；進行中與審閱中不需要說明。
     var explanation: String? {
         switch self {
@@ -118,10 +126,10 @@ final class TaskBarView: NSView {
         fatalError("TaskBarView 不支援從 Interface Builder 建立")
     }
 
-    func update(_ task: TaskModel) {
+    func update(_ task: TaskModel, unpastedComments: Int = 0) {
         nameLabel.stringValue = task.name
         branchLabel.stringValue = "\(task.branch) ← \(task.baseBranch)"
-        stateLabel.stringValue = task.state.title
+        stateLabel.stringValue = task.state.title(unpastedComments: unpastedComments)
         stateLabel.toolTip = task.state.tooltip
         switch task.state {
         case .working: primaryAction = .review
@@ -143,7 +151,7 @@ final class TaskBarView: NSView {
         } else {
             errorLabel.isHidden = true
         }
-        setAccessibilityLabel("任務 \(task.name)，\(task.state.title)")
+        setAccessibilityLabel("任務 \(task.name)，\(stateLabel.stringValue)")
         rebuildMoreMenu(for: task.state)
     }
 
