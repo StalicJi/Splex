@@ -112,16 +112,24 @@ final class AgentWorkbenchView: NSView {
         }
     }
 
+    /// 作用中窗格沒變也捲到它的卡片，例如點作用中窗格的「子代理 N」、Inspector 展開時。
+    func revealActiveCard() {
+        guard activeSessionID != nil else { return }
+        needsScrollToActive = true
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         scrollActiveCardIntoViewIfNeeded()
     }
 
-    /// 作用中窗格改變後的第一次排版：等卡片排好位置再捲。Inspector 收起（沒有可見高度）時留到展開後。
+    /// 作用中窗格改變後的第一次排版：等卡片排好位置再捲。
+    /// 不在視窗裡或 Inspector 收起（寬度是 0）時那次排版不算，留到展開後的排版再捲。
     private func scrollActiveCardIntoViewIfNeeded() {
-        guard needsScrollToActive, let activeSessionID, let card = cardsBySession[activeSessionID] else { return }
+        guard needsScrollToActive, window != nil, let activeSessionID, let card = cardsBySession[activeSessionID] else { return }
         scroll.layoutSubtreeIfNeeded()
-        guard scroll.contentView.bounds.height > 0 else { return }
+        guard scroll.contentView.bounds.width > 0, scroll.contentView.bounds.height > 0 else { return }
         needsScrollToActive = false
         card.scrollToVisible(card.bounds)
     }

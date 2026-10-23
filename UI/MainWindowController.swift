@@ -281,7 +281,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// 視窗標題是目前的 Workspace（不顯示在標題列，只用在「視窗」選單與 Mission Control）；
-    /// 標題列上看到的是品牌項目的 App 名稱，Workspace 名稱在 Sidebar 與 Inspector。
+    /// 標題列上看到的是品牌項目的 App 名稱，Workspace 名稱在 Sidebar。
     private func updateWindowTitle() {
         window?.title = manager.selectedWorkspace?.name ?? "Splex"
         window?.subtitle = ""
@@ -295,15 +295,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func toggleInspectorPanel(_ sender: Any?) {
         setInspectorCollapsed(isInspectorVisible)
-        if isInspectorVisible {
-            inspector.reload()
-        }
     }
 
+    /// 點窗格標題列的「子代理 N」：打開 Inspector，已經打開時也把作用中窗格的卡片捲出來。
     private func showInspector() {
-        guard !isInspectorVisible else { return }
-        setInspectorCollapsed(false)
-        inspector.reload()
+        if !isInspectorVisible {
+            setInspectorCollapsed(false)
+        }
+        inspector.revealActivePane()
     }
 
     /// 打開時一律用最寬（`InspectorViewController.preferredWidth`）：拖窄只影響這一次，下次打開又是最寬。
@@ -313,6 +312,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             inspector.view.setFrameSize(NSSize(width: InspectorViewController.preferredWidth, height: inspector.view.frame.height))
         }
         inspectorItem.animator().isCollapsed = collapsed
+        // 收起時 Inspector 不更新，展開時馬上換成目前的資料（含離開 Focus Mode 還原）。
+        if !collapsed {
+            inspector.reload()
+        }
     }
 
     /// ⇧⌘L：把焦點移到 Workspace 清單（不用 ⌘0，那是 Ghostty 的重設字型大小）。
@@ -870,7 +873,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.focusActiveTerminal(force: true)
     }
 
-    /// 所有跳轉入口共用（spec C4）：⇧⌘U、需要注意清單、系統通知、Inspector 名冊。
+    /// 所有跳轉入口共用（spec C4）：⇧⌘U、需要注意清單、系統通知、Inspector 的 AI 窗格卡片。
     /// 要處理的是終端機，所以先切過去並清掉提示，再收起 Git 歷史、讓審閱中的任務回到進行中（意見保留，沒有代價），
     /// 最後才交出焦點：`focusActiveTerminal` 不會把焦點給被蓋住的終端機，順序不能換。
     /// 造訪時間由 `revealSession` 記下。

@@ -100,18 +100,22 @@ final class AgentPaneCardViewTests: XCTestCase {
 
     /// 點到回答區（不可選取的 label）時，仍由整張卡片處理。
     func testClickOnAnswerActivatesCard() throws {
-        let card = laidOut(AgentPaneCardView())
+        let card = AgentPaneCardView()
         var activated = 0
         card.onActivate = { activated += 1 }
         card.show(summary(activity: activity(answer: "已把寬度改成 320")), now: now)
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 296, height: 600))
+        host.addSubview(card)
+        card.frame = host.bounds
         card.layoutSubtreeIfNeeded()
         let answer = try view(identifier: "agentPaneAnswer", in: card, as: NSTextField.self)
         XCTAssertFalse(answer.isSelectable)
-        let center = card.convert(NSPoint(x: answer.bounds.midX, y: answer.bounds.midY), from: answer)
+        let center = host.convert(NSPoint(x: answer.bounds.midX, y: answer.bounds.midY), from: answer)
         let event = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDown, location: center, modifierFlags: [], timestamp: 0, windowNumber: 0,
             context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-        let hit = try XCTUnwrap(card.hitTest(card.convert(center, to: card.superview)) ?? card.hitTest(center))
+        let hit = try XCTUnwrap(host.hitTest(center))
+        XCTAssertTrue(hit.isDescendant(of: answer), "點到的是回答，現在是 \(hit)")
         hit.mouseDown(with: event)
         XCTAssertEqual(activated, 1)
         card.mouseDown(with: event)
@@ -183,7 +187,7 @@ final class AgentPaneCardViewTests: XCTestCase {
         XCTAssertTrue(rows.allSatisfy { $0.isAccessibilityElement() })
     }
 
-    func testCardIsAccessibilityButton() {
+    func testCardIsAccessibilityButton() throws {
         let card = AgentPaneCardView()
         var activated = 0
         card.onActivate = { activated += 1 }
@@ -194,6 +198,18 @@ final class AgentPaneCardViewTests: XCTestCase {
         XCTAssertTrue(card.isAccessibilitySelected())
         XCTAssertTrue(card.accessibilityPerformPress())
         XCTAssertEqual(activated, 1)
+        XCTAssertEqual(card.accessibilityChildren()?.count, 0, "標題、狀態與回答只由卡片念一次")
+
+        card.show(summary(activity: nil), now: now)
+        XCTAssertEqual(card.accessibilityChildren()?.count, 0, "讀不到狀態的說明也只由卡片念")
+
+        card.show(summary(activity: activity(.busy, subagents: [subagent("跑", .running), subagent("壞", .failed("x"))])), now: now)
+        let list = try XCTUnwrap(card.accessibilityChildren()?.first as? NSView)
+        XCTAssertEqual(card.accessibilityChildren()?.count, 1, "只剩子代理清單")
+        XCTAssertEqual(list.accessibilityRole(), .list)
+        let rows = descendants(of: NSView.self, in: list).filter { $0.identifier?.rawValue == "subagentRow" }
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertTrue(rows.allSatisfy { $0.isAccessibilityElement() }, "子代理列仍各自是元素")
 
         card.show(summary(activity: activity(), isActive: false), now: now)
         XCTAssertFalse(card.isAccessibilitySelected())
@@ -252,12 +268,6 @@ final class AgentPaneCardViewTests: XCTestCase {
     private static func clockTime(_ date: Date) -> String {
         let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
         return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-    }
-
-    private func texts(in root: NSView) -> [String] {
-        root.subviews.flatMap { subview in
-            ((subview as? NSTextField).map { [$0.stringValue] } ?? []) + texts(in: subview)
-        }
     }
 
     private func visibleTexts(in root: NSView) -> [String] {

@@ -117,6 +117,12 @@ final class AgentPaneCardView: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func isAccessibilitySelected() -> Bool { summary?.isActive ?? false }
 
+    /// 標題、狀態、第二行、回答與「讀不到狀態」都已經在卡片的語音名稱裡；label 即使設成不是元素，
+    /// 它們的 cell 仍會出現在按鈕底下被再念一次。所以只留子代理清單，讓 VoiceOver 逐列念。
+    override func accessibilityChildren() -> [Any]? {
+        subagentTree.isHidden ? [] : [subagentTree.list]
+    }
+
     override func accessibilityPerformPress() -> Bool {
         onActivate?()
         return true
@@ -243,6 +249,8 @@ private final class SubagentTreeView: NSView {
 
     private let countLabel = Typography.dataLabel()
     private let rows = NSStackView()
+    /// 子代理清單（accessibility list），每列各自是一個元素。
+    var list: NSView { rows }
 
     init() {
         super.init(frame: .zero)

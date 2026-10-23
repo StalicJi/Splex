@@ -5,7 +5,7 @@ enum AttentionReason: Equatable {
     case terminal(TerminalAttention)
     case agent(AgentAlert)
 
-    /// Sidebar 第二行與 Inspector 名冊的說明文字。
+    /// Sidebar 第二行與 Inspector 卡片第二行的說明文字。
     var summary: String {
         switch self {
         case .terminal(let attention): attention.summary

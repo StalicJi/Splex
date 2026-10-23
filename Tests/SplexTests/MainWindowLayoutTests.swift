@@ -227,6 +227,37 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertGreaterThan(cardFrame.minY, inspector.bounds.height / 2, "卡片下方留白，不吃滿 Inspector 的高度")
     }
 
+    /// Inspector 已經打開時點作用中窗格的「子代理 N」（`onShowInspector`）：作用中沒變，也捲到它的卡片。
+    func testShowingInspectorAgainRevealsActiveCard() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        for _ in 1..<20 { manager.newTab(in: id) }
+        engine.createdSessions.forEach(markAsClaude)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1200, height: 500))
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        let inspector = try inspectorView(in: window)
+        let workbench = try XCTUnwrap(descendants(of: AgentWorkbenchView.self, in: inspector).first)
+        let scroll = try XCTUnwrap(descendants(of: VerticalScrollView.self, in: workbench).first)
+        let documentView = try XCTUnwrap(scroll.documentView)
+        let active = try XCTUnwrap(workbench.cards.last)
+        XCTAssertEqual(active.summary?.isActive, true)
+        func activeIsVisible() -> Bool {
+            scroll.documentVisibleRect.intersects(active.convert(active.bounds, to: documentView))
+        }
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        XCTAssertFalse(activeIsVisible())
+
+        try contentController(of: window).onShowInspector?()
+        waitForLayout()
+
+        XCTAssertTrue(controller.isInspectorVisible)
+        XCTAssertTrue(activeIsVisible(), "捲到作用中窗格的卡片")
+    }
+
     private func markAsClaude(_ session: FakeTerminalSession) {
         session.codingAgent = .claude
         session.foregroundProcessID = 4242

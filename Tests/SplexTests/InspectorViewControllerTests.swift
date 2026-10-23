@@ -144,7 +144,62 @@ final class InspectorViewControllerTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.frame.height, "放不下的卡片在區段內捲動")
     }
 
+    /// 收起時不更新（內容沒變時卡片不重畫）；展開後第一次 reload 換成目前的資料，
+    /// 作用中窗格沒變也捲到它的卡片（收起前使用者捲到了最上面）。
+    func testCollapsedInspectorSkipsUpdatesAndRevealsActiveCardWhenExpanded() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
+        for _ in 0..<11 {
+            manager.newTab(in: id)
+            try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
+        }
+        let (inspector, item, window) = makeSplitInspector(manager)
+        defer { window.orderOut(nil) }
+        inspector.reload()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let workbench = try workbench(in: inspector)
+        XCTAssertEqual(workbench.cards.count, 12)
+        XCTAssertEqual(workbench.cards.last?.summary?.isActive, true)
+        let scroll = try XCTUnwrap(descendants(of: NSScrollView.self, in: workbench).first)
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+
+        item.isCollapsed = true
+        window.contentView?.layoutSubtreeIfNeeded()
+        engine.createdSessions[0].title = "改過的標題"
+        inspector.reload()
+        XCTAssertEqual(workbench.cards.first?.summary?.title, "Claude Code", "收起時不更新")
+
+        item.isCollapsed = false
+        inspector.reload()
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(workbench.cards.first?.summary?.title, "改過的標題", "展開後換成目前的資料")
+        let active = try XCTUnwrap(workbench.cards.last)
+        XCTAssertEqual(active.summary?.isActive, true)
+        let documentView = try XCTUnwrap(scroll.documentView)
+        XCTAssertTrue(scroll.documentVisibleRect.intersects(active.convert(active.bounds, to: documentView)),
+                      "展開後捲到作用中窗格的卡片")
+    }
+
     // MARK: - 輔助
+
+    /// 放進 split view 的 Inspector，可以收起、展開（主視窗的做法）。
+    private func makeSplitInspector(_ manager: WorkspaceManager) -> (InspectorViewController, NSSplitViewItem, NSWindow) {
+        let inspector = InspectorViewController(manager: manager, agentActivity: { [idle] _ in idle })
+        let split = NSSplitViewController()
+        split.addSplitViewItem(NSSplitViewItem(viewController: NSViewController.placeholder()))
+        let item = NSSplitViewItem(viewController: inspector)
+        item.canCollapse = true
+        split.addSplitViewItem(item)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = split
+        window.setContentSize(NSSize(width: 900, height: 500))
+        return (inspector, item, window)
+    }
 
     private func workbench(in inspector: InspectorViewController) throws -> AgentWorkbenchView {
         try XCTUnwrap(descendants(of: AgentWorkbenchView.self, in: inspector.view).first)
@@ -161,5 +216,13 @@ final class InspectorViewControllerTests: XCTestCase {
 
     private func descendants<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
         root.subviews.flatMap { subview in ((subview as? T).map { [$0] } ?? []) + descendants(of: type, in: subview) }
+    }
+}
+
+private extension NSViewController {
+    static func placeholder() -> NSViewController {
+        let controller = NSViewController()
+        controller.view = NSView()
+        return controller
     }
 }

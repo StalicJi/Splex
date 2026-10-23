@@ -14,6 +14,8 @@ final class InspectorViewController: NSViewController {
     var onRevealSession: ((SessionID) -> Void)?
 
     private let workbench = AgentWorkbenchView()
+    /// 收起時略過的更新；展開後第一次顯示時把作用中窗格的卡片捲出來。
+    private var skippedWhileCollapsed = false
     /// 某個終端機目前的 AI CLI 狀態（來自 `AgentMonitor`）；預設都沒有。
     private let agentActivity: (SessionID) -> AgentActivity?
     /// 打開時的寬度，也是可以拖到的最寬。
@@ -59,7 +61,7 @@ final class InspectorViewController: NSViewController {
         workbench.isCompact = view.bounds.width < InspectorGroup.compactWidth
     }
 
-    /// 切換 Workspace、Tab、窗格或窗格開關時呼叫。
+    /// 切換 Workspace、Tab、窗格或窗格開關，以及 Inspector 展開時呼叫。
     func reload() {
         showAgentPanes()
     }
@@ -69,14 +71,33 @@ final class InspectorViewController: NSViewController {
         showAgentPanes()
     }
 
+    /// 作用中窗格沒變也把它的卡片捲出來（點作用中窗格的「子代理 N」）。
+    func revealActivePane() {
+        workbench.revealActiveCard()
+    }
+
+    /// 放在主視窗的 split view 裡、而且被收起；單獨使用（測試）時不算收起。
+    private var isCollapsed: Bool {
+        (parent as? NSSplitViewController)?.splitViewItem(for: self)?.isCollapsed ?? false
+    }
+
+    /// 收起時看不到，略過更新，卡片不必每 2 秒重畫；展開時主視窗會呼叫 `reload()`。
     private func showAgentPanes() {
         guard isViewLoaded else { return }
+        guard !isCollapsed else {
+            skippedWhileCollapsed = true
+            return
+        }
         guard let workspace = manager.selectedWorkspace else {
             workbench.isHidden = true
             return
         }
         workbench.isHidden = false
         workbench.show(manager.agentPaneSummaries(in: workspace.id, activity: agentActivity), now: Date())
+        if skippedWhileCollapsed {
+            skippedWhileCollapsed = false
+            workbench.revealActiveCard()
+        }
     }
 
     /// 有接主視窗的 `reveal` 時交給它（離開審閱、交出焦點）；沒接時只切換到那個窗格。

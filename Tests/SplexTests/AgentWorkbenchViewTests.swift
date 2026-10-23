@@ -21,10 +21,38 @@ final class AgentWorkbenchViewTests: XCTestCase {
         }
     }
 
+    /// 放進視窗才會捲到作用中的卡片（收起或不在畫面上時不捲）。
+    private var windows: [NSWindow] = []
+
+    override func tearDown() {
+        windows.forEach { $0.orderOut(nil) }
+        windows = []
+        super.tearDown()
+    }
+
     private func laidOut(_ workbench: AgentWorkbenchView, width: CGFloat = 296, height: CGFloat = 600) -> AgentWorkbenchView {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 700), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSView()
+        window.contentView?.addSubview(workbench)
+        windows.append(window)
         workbench.frame = NSRect(x: 0, y: 0, width: width, height: height)
         workbench.layoutSubtreeIfNeeded()
         return workbench
+    }
+
+    private func isVisible(_ card: AgentPaneCardView, in workbench: AgentWorkbenchView) throws -> Bool {
+        let scroll = try scrollView(in: workbench)
+        let documentView = try XCTUnwrap(scroll.documentView)
+        return scroll.documentVisibleRect.intersects(card.convert(card.bounds, to: documentView))
+    }
+
+    private func scrollToBottom(_ workbench: AgentWorkbenchView) throws {
+        let scroll = try scrollView(in: workbench)
+        let documentView = try XCTUnwrap(scroll.documentView)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: documentView.frame.height - scroll.contentView.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     func testHeaderShowsTitleAndCount() throws {
@@ -129,6 +157,39 @@ final class AgentWorkbenchViewTests: XCTestCase {
         workbench.layoutSubtreeIfNeeded()
 
         XCTAssertEqual(scroll.documentVisibleRect.origin.y, before, accuracy: 0.5, "作用中窗格沒變時不捲動")
+    }
+
+    /// 點作用中窗格的「子代理 N」：作用中沒變，也要捲到它的卡片。
+    func testRevealActiveCardScrollsEvenWhenActiveUnchanged() throws {
+        let workbench = laidOut(AgentWorkbenchView(), height: 300)
+        let ids = (0..<10).map { _ in SessionID() }
+        workbench.show(summaries(ids, activeIndex: 0), now: now)
+        workbench.layoutSubtreeIfNeeded()
+        try scrollToBottom(workbench)
+        let first = try XCTUnwrap(workbench.cards.first)
+        XCTAssertFalse(try isVisible(first, in: workbench))
+
+        workbench.revealActiveCard()
+        workbench.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(try isVisible(first, in: workbench), "捲回作用中窗格的卡片")
+    }
+
+    /// 不在畫面上（不在視窗裡）時的排版不算捲過：放進視窗後才捲到作用中窗格的卡片。
+    func testPendingScrollWaitsUntilWorkbenchIsInWindow() throws {
+        let workbench = AgentWorkbenchView()
+        workbench.frame = NSRect(x: 0, y: 0, width: 296, height: 300)
+        let ids = (0..<10).map { _ in SessionID() }
+        // 選中間那張：停在最上面時看不到它，只有真的捲到它才看得到。
+        workbench.show(summaries(ids, activeIndex: 5), now: now)
+        workbench.layoutSubtreeIfNeeded()
+        let scroll = try scrollView(in: workbench)
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+
+        _ = laidOut(workbench, height: 300)
+
+        XCTAssertTrue(try isVisible(workbench.cards[5], in: workbench), "放進視窗後捲到作用中窗格的卡片")
     }
 
     /// 子代理很多的卡片不在卡片內捲動，而是由區段本身捲動。
