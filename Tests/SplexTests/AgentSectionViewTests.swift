@@ -146,17 +146,6 @@ final class AgentSectionViewTests: XCTestCase {
         XCTAssertTrue(rows.allSatisfy { $0.isAccessibilityElement() })
     }
 
-    /// 標頭第二行：閒置時寫「閒置 N」，在忙或在等你時寫「N 前有動作」；幾秒內才動過就寫「剛剛有動作」。
-    func testLastActionText() {
-        let lastAction = Date(timeIntervalSince1970: 1_792_233_290)
-        let soon = Date(timeIntervalSince1970: 1_792_233_291)
-        let later = Date(timeIntervalSince1970: 1_792_233_320)
-        XCTAssertEqual(AgentSectionView.lastActionText(since: lastAction, now: soon, isIdle: true), "剛剛有動作")
-        XCTAssertEqual(AgentSectionView.lastActionText(since: lastAction, now: soon, isIdle: false), "剛剛有動作")
-        XCTAssertEqual(AgentSectionView.lastActionText(since: lastAction, now: later, isIdle: true), "閒置 30 秒")
-        XCTAssertEqual(AgentSectionView.lastActionText(since: lastAction, now: later, isIdle: false), "30 秒前有動作")
-    }
-
     // MARK: - 在 Inspector 裡
 
     /// 卡片標題是作用中窗格所在的 Tab；窗格標題拿掉 Claude Code 加在前面的狀態符號（名冊也是）。

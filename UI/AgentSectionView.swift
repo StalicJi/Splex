@@ -107,25 +107,6 @@ final class AgentSectionView: NSView {
         case .activity: nil
         }
     }
-
-    // MARK: - 時間文字
-
-    /// 第二行：多久沒有動作（主對話與子代理都算）。幾秒內才動過就寫「剛剛有動作」，不顯示跳動的 0～2 秒。
-    static let recentActionInterval: TimeInterval = 3
-
-    /// 閒置時寫「閒置 N」；在忙或在等你時不算閒置，寫「N 前有動作」。
-    static func lastActionText(since lastAction: Date, now: Date, isIdle: Bool) -> String {
-        guard now.timeIntervalSince(lastAction) >= recentActionInterval else { return "剛剛有動作" }
-        let elapsed = elapsed(from: lastAction, to: now)
-        return isIdle ? "閒置 \(elapsed)" : "\(elapsed)前有動作"
-    }
-
-    static func elapsed(from start: Date, to end: Date) -> String {
-        let seconds = max(Int(end.timeIntervalSince(start)), 0)
-        if seconds < 60 { return "\(seconds) 秒" }
-        if seconds < 3_600 { return "\(seconds / 60) 分 \(seconds % 60) 秒" }
-        return "\(seconds / 3_600) 小時 \(seconds % 3_600 / 60) 分"
-    }
 }
 
 // MARK: - 主對話
@@ -140,11 +121,6 @@ extension AgentActivity {
         case .idle: .idle
         case nil: nil
         }
-    }
-
-    /// 最後一次有動作的時間：主對話狀態改變與子代理的活動中最新的。
-    var lastActionDate: Date? {
-        ([statusChangedAt] + subagents.map(\.lastActivityAt)).compactMap { $0 }.max()
     }
 }
 
@@ -218,7 +194,7 @@ private final class MainConversationHeaderView: NSView {
         titleLabel.toolTip = pane.title
         badge.indicator = activity.conversationIndicator
         let lastAction = activity.lastActionDate.map {
-            AgentSectionView.lastActionText(since: $0, now: now, isIdle: activity.isIdle)
+            AgentPaneSummary.lastActionText(since: $0, now: now, isIdle: activity.isIdle)
         }
         lastActionLabel.stringValue = lastAction ?? ""
         lastActionLine.isHidden = lastAction == nil
@@ -439,7 +415,7 @@ private final class SubagentRowView: NSView {
     /// 執行中算到現在；已結束的算到最後一筆紀錄。
     private static func elapsed(of subagent: Subagent, now: Date) -> String? {
         let end = subagent.state == .running ? now : (subagent.lastActivityAt ?? now)
-        return subagent.startedAt.map { AgentSectionView.elapsed(from: $0, to: end) }
+        return subagent.startedAt.map { AgentPaneSummary.elapsed(from: $0, to: end) }
     }
 
     /// 第二行：執行中是目前動作，失敗是原因。已結束的不顯示最後一個工具：多半是 SubagentHandback 這種
