@@ -41,8 +41,10 @@ final class AgentPaneCardView: NSView {
         answerLabel.textColor = .labelColor
         // 不可選取，點到回答區也會由整張卡片處理 mouseDown。
         answerLabel.isSelectable = false
+        // 換行排到 3 行，第 3 行尾端截斷；`.byTruncatingTail` 會讓 label 只排一行。
         answerLabel.maximumNumberOfLines = 3
-        answerLabel.lineBreakMode = .byTruncatingTail
+        answerLabel.lineBreakMode = .byWordWrapping
+        answerLabel.cell?.truncatesLastVisibleLine = true
         answerLabel.setAccessibilityElement(false)
         noActivityLabel.font = Typography.text
         noActivityLabel.textColor = .secondaryLabelColor

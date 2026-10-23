@@ -98,6 +98,33 @@ final class AgentPaneCardViewTests: XCTestCase {
         XCTAssertGreaterThan(answer.frame.height, 0)
     }
 
+    /// spec 4.2：回答摘要最多 3 行。長回答要真的換行排滿 3 行，不能只剩一行截斷；短回答維持一行；卡片高度仍等於內容。
+    func testLongAnswerWrapsToThreeLines() throws {
+        let longAnswer = "已把 Inspector 改成 AI 工作台：拿掉 Workspace 卡片與 TERMINALS 名冊，每個 Claude Code／Codex 窗格一張卡片，"
+            + "顯示狀態、最後回答與執行中的子代理。另外修正了點「子代理 N」時不會捲到卡片的問題，全套 696 個測試都通過。"
+        for isCompact in [false, true] {
+            let (card, host) = hosted(answer: longAnswer, isCompact: isCompact)
+            let answer = try view(identifier: "agentPaneAnswer", in: card, as: NSTextField.self)
+            let lineHeight = try XCTUnwrap(answer.font).boundingRectForFont.height
+            XCTAssertGreaterThan(answer.frame.height, lineHeight * 2, "compact=\(isCompact)：長回答換到第 3 行")
+            XCTAssertLessThanOrEqual(answer.frame.height, ceil(lineHeight) * 3 + 1, "compact=\(isCompact)：最多 3 行")
+            XCTAssertLessThanOrEqual(host.convert(answer.bounds, from: answer).maxX, host.bounds.width, "compact=\(isCompact)：不超出卡片")
+            XCTAssertEqual(card.frame.height, card.fittingSize.height, accuracy: 1, "compact=\(isCompact)：卡片高度等於內容")
+            XCTAssertEqual(answer.toolTip, longAnswer, "tooltip 是完整回答")
+        }
+
+        let (shortCard, _) = hosted(answer: "好了，已經 push。")
+        let shortAnswer = try view(identifier: "agentPaneAnswer", in: shortCard, as: NSTextField.self)
+        let lineHeight = try XCTUnwrap(shortAnswer.font).boundingRectForFont.height
+        XCTAssertGreaterThan(shortAnswer.frame.height, 0)
+        XCTAssertLessThanOrEqual(shortAnswer.frame.height, ceil(lineHeight) + 1, "短回答只有一行")
+
+        let (noSpaceCard, noSpaceHost) = hosted(answer: String(repeating: "a", count: 200))
+        let noSpaceAnswer = try view(identifier: "agentPaneAnswer", in: noSpaceCard, as: NSTextField.self)
+        XCTAssertLessThanOrEqual(noSpaceAnswer.frame.height, ceil(lineHeight) * 3 + 1, "沒有空白的長字串也最多 3 行")
+        XCTAssertLessThanOrEqual(noSpaceHost.convert(noSpaceAnswer.bounds, from: noSpaceAnswer).maxX, noSpaceHost.bounds.width)
+    }
+
     /// 點到回答區（不可選取的 label）時，仍由整張卡片處理。
     func testClickOnAnswerActivatesCard() throws {
         let card = AgentPaneCardView()
@@ -246,6 +273,23 @@ final class AgentPaneCardViewTests: XCTestCase {
     }
 
     // MARK: - 輔助
+
+    /// 像 Inspector 一樣：卡片寬度跟著外層、高度由內容決定。
+    private func hosted(answer: String, isCompact: Bool = false, width: CGFloat = 296) -> (AgentPaneCardView, NSView) {
+        let card = AgentPaneCardView()
+        card.isCompact = isCompact
+        card.show(summary(activity: activity(answer: answer)), now: now)
+        card.translatesAutoresizingMaskIntoConstraints = false
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 600))
+        host.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.topAnchor.constraint(equalTo: host.topAnchor),
+            card.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+        ])
+        host.layoutSubtreeIfNeeded()
+        return (card, host)
+    }
 
     private func isElapsedTime(_ text: String) -> Bool {
         text.range(of: #"^\d+ (秒|分 \d+ 秒|小時 \d+ 分)$"#, options: .regularExpression) != nil
