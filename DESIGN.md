@@ -181,7 +181,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 間距以 4pt 為基準：`hairline` 2、`tight` 4、`small` 8、`gutter` 12、`section` 16。
 
-- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側只有 Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
+- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側由左至右是三顆按鈕：Git 歷史、通知（需要注意的終端機清單）、Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
 - **Sidebar：** 內容左起點 16pt；Workspace 清單的捲軸只在超出版面時顯示；每個 Workspace 一列 48pt（通知列 62pt）、兩行；選取列是自繪的 8pt 圓角強調色底，左右各外推 4pt、上下內縮 4pt，帶 3pt 模糊、向下 1pt 的陰影，內容左右留白一致、上下各約 7pt；第一行為狀態欄位＋名稱＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
 - **終端機區域：** 每個窗格是一張卡片：上方 24pt 窗格標題列＋下方終端機。卡片之間、卡片與終端機區域四邊都留 `PaneCard.gap` 8pt 間隙，間隙就是可拖曳的分隔，拖曳範圍再往兩側各多 3pt。Focus Mode 沒有標題列，不畫卡片：終端機滿版貼齊邊緣，窗格之間只留 1pt `separatorColor` 分隔線。
@@ -217,7 +217,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **符號：** WAIT `circle.fill`、RUN `circle.lefthalf.filled`、EXIT `circle.slash`、FAIL `xmark.circle.fill`。狀態永遠由符號＋文字表達，不只靠顏色。
 - **Agent 狀態**（Inspector，`StatusIndicator`）：主對話閒置 IDLE `circle`；子代理 RUN／FAIL 沿用上面的符號，完成 DONE `checkmark.circle`、停止 STOP `stop.circle`。IDLE、DONE、STOP 用 EXIT 的灰，顏色規則與終端機狀態相同。
 - **樣式：** 完整版（符號＋狀態字，52pt）與只有符號版（16pt，WAIT 不畫色塊）；同一個元件可在執行中切換（Inspector 變窄時）。
-- **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。
+- **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。語音名稱與 tooltip 是「輪到你」（畫面上仍是 WAIT）。
+- **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出狀態字、Agent 狀態與數量的意思。
 - **RUN／EXIT／FAIL：** 彩色文字，依 Legible Text Rule 調整到 4.5:1。
 - **放在有色底上**（選取中 Tab、強調選取列）：非色塊狀態改用 `foregroundOverride`；WAIT 色塊不受影響。
 - **閃爍：** 同一個對象的狀態真的從非 WAIT 變成 WAIT 時，色塊以 `labelColor` 起始反白閃一次（120ms，ease-out）。cell 重用換對象時不閃；系統「減少動態效果」開啟時不播放。
@@ -232,7 +233,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Sidebar Row（prompt 式列）
 - **第一行：** 狀態欄位、名稱（選取或 WAIT 時 600）、⌘N 快捷鍵（Data）。
 - **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。
-- **數量欄：** `執行中/全部`；全部執行中時只顯示總數（`2`），否則顯示 `1/2`。有 tooltip「執行中／全部終端機」，並寫入該列的 accessibility label。
+- **數量欄：** `執行中/全部`；全部執行中時只顯示總數（`2`），否則顯示 `1/2`。格式只有一個定義（`RunningCount`），Sidebar 與 Inspector 共用，不各自拼字串。有 tooltip「執行中／全部終端機」，並寫入該列的 accessibility label。
 - **強調選取（Sidebar 取得焦點）：** 文字與符號改 `alternateSelectedControlTextColor`，數量與快捷鍵為其 0.85 不透明度。
 
 ### Pane Card（終端機窗格，`TerminalAreaView`）

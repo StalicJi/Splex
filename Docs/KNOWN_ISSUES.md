@@ -39,7 +39,7 @@
 - Quick Access 的 Worktrees 可以開啟既有的 worktree；建立與刪除 worktree 只透過任務（新任務、合併、丟棄）。需要系統有 `/usr/bin/git`。
 - 任務的啟動指令透過 `"${SHELL:-/bin/zsh}" -lic` 執行 claude；登入 shell 是 fish 等不支援這組參數的 shell 時無法啟動。任務 Workspace 最後的 shell 結束時，窗格會停在 libghostty 的「按任意鍵關閉」畫面。
 - 任務紀錄（`tasks.json`）無法讀取時只記錄 log 並改用空白紀錄，原檔會備份；已建立的 worktree 與 `task/` branch 需要手動清理。
-- Inspector 尚未顯示 Agent 狀態；之後以新的區段加入。
+- Inspector 的 Agent 狀態只涵蓋 Claude Code 與 Codex；其他 AI CLI 或讀不到狀態時，卡片內只有一行說明。
 - Focus Mode 與 Inspector 的展開狀態不會保存，重新開啟 App 時回到預設（Inspector 收起）。
 - 整合測試在系統忙碌時偶爾會等待逾時而失敗（曾出現一次 2 個失敗、耗時 52 秒，重跑即通過）。
 - 刪除 Workspace 不會刪除它參照的 Project；沒有任何 Workspace 參照的 Project 目前會留在設定檔中。
