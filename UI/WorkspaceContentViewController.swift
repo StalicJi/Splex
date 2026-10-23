@@ -45,13 +45,15 @@ final class WorkspaceContentViewController: NSViewController {
     /// Git 歷史檢視開啟或關閉（包含切換 Workspace 造成的變化）時呼叫，讓工具列更新按鈕狀態。
     var onGitHistoryVisibilityChange: (() -> Void)?
 
-    /// 窗格標題列的子代理計數與 WAIT（來自 `AgentMonitor`）；預設都沒有。
+    /// 窗格標題列的子代理計數（來自 `AgentMonitor`）；預設沒有。
     var agentBadge: (SessionID) -> AgentBadge? = { _ in nil }
 
     /// 任務紀錄；Workspace 是任務時在終端機上方顯示任務列。
     weak var tasks: TaskManager?
     /// 任務列上的動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
+    /// 點窗格標題列的子代理計數：請主視窗打開 Inspector。
+    var onShowInspector: (() -> Void)?
     /// 任務 Workspace 裡 claude 的狀態（和 Sidebar 讀同一個來源），給任務列判斷下一步。
     var taskClaudeState: (WorkspaceID) -> TaskClaudeState = { _ in .none }
     private let taskBar = TaskBarView()
@@ -224,6 +226,9 @@ final class WorkspaceContentViewController: NSViewController {
         case .close:
             guard let window = view.window else { return }
             WorkspaceActions.closePane(pane, manager: manager, window: window)
+        case .showSubagents:
+            manager.setActivePane(pane, in: workspaceID)
+            onShowInspector?()
         }
         focusActiveTerminal(force: true)
     }
@@ -274,10 +279,18 @@ final class WorkspaceContentViewController: NSViewController {
         }
     }
 
-    /// 只更新 Tab 列的「需要注意」標示，不重繪終端機區域，也不移動焦點。
+    /// 只更新 Tab 列、狀態列與窗格標題列的狀態，不重新排版終端機，也不移動焦點。
+    ///
+    /// claude 等你／忙碌切換不會改變子代理計數，不會走 `reload()`；
+    /// 但狀態（WAIT／RUN）要在各處同步變，所以這裡要一起更新。
     func reloadAttentionMarks() {
         guard let workspace = manager.selectedWorkspace else { return }
         reloadTabStrip(for: workspace)
+        guard let tab = workspace.selectedTab else { return }
+        reloadStatusBar(for: workspace, activeTab: tab)
+        if !isChromeHidden {
+            terminalArea.refreshHeaders(paneHeaders(of: tab, in: workspace), activePane: tab.activePaneID)
+        }
     }
 
     /// 目前選取的 Workspace 的終端機被 Git 歷史或審閱畫面蓋住；選單、焦點與「正在看」都以它為準。

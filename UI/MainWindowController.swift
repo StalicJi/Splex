@@ -148,6 +148,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             reviewComments.keepOnly(Set(self.tasks.tasks.map(\.id)))
             reloadAll()
         }
+        content.onShowInspector = { [weak self] in self?.showInspector() }
         content.agentBadge = { [agentMonitor] in agentMonitor.badge(for: $0) }
         let taskClaudeState: (WorkspaceID) -> TaskClaudeState = { [manager, agentMonitor] workspaceID in
             let pane = manager.claudePane(in: workspaceID)
@@ -274,6 +275,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if isInspectorVisible {
             inspector.reload()
         }
+    }
+
+    private func showInspector() {
+        guard !isInspectorVisible else { return }
+        setInspectorCollapsed(false)
+        inspector.reload()
     }
 
     /// 打開時一律用最寬（`InspectorViewController.preferredWidth`）：拖窄只影響這一次，下次打開又是最寬。

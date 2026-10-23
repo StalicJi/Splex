@@ -61,10 +61,8 @@ struct Subagent: Equatable, Sendable {
 struct AgentBadge: Equatable, Sendable {
     /// 執行中的子代理數。
     let running: Int
-    /// 主對話在等使用者（授權、回答問題等）。
-    let isWaitingForUser: Bool
 
-    var isEmpty: Bool { running == 0 && !isWaitingForUser }
+    var isEmpty: Bool { running == 0 }
 }
 
 /// 需要使用者處理或知道的事，會進「需要注意」（Sidebar、Dock 數字、⌘⇧U、系統通知）。
@@ -89,11 +87,9 @@ enum AgentAlert: Hashable, Sendable {
 }
 
 extension AgentActivity {
-    /// 沒有執行中的子代理、也沒有在等使用者時為 nil，不顯示。
+    /// 沒有執行中的子代理時為 nil，不顯示。等你由 `agentWaiting` 表達，不在計數裡。
     var badge: AgentBadge? {
-        let badge = AgentBadge(
-            running: subagents.filter { $0.state == .running }.count,
-            isWaitingForUser: { if case .waiting = status { return true } else { return false } }())
+        let badge = AgentBadge(running: subagents.filter { $0.state == .running }.count)
         return badge.isEmpty ? nil : badge
     }
 

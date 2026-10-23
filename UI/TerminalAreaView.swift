@@ -104,6 +104,16 @@ final class TerminalAreaView: NSView {
         layoutSubtreeIfNeeded()
     }
 
+    /// 只更新已顯示的標題列內容（狀態變了），不動版面與終端機。
+    func refreshHeaders(_ headers: [PaneID: PaneHeader], activePane: PaneID) {
+        guard let current = displayed, !current.headers.isEmpty else { return }
+        displayed = (current.layout, current.panes, headers, current.activePane)
+        for (pane, view) in headerViews {
+            guard let header = headers[pane] else { continue }
+            view.update(header, isActive: pane == activePane)
+        }
+    }
+
     /// 目前覆蓋變暗顏色的 Pane。
     var dimmedPanes: Set<PaneID> { Set(unfocusedOverlays.keys) }
 

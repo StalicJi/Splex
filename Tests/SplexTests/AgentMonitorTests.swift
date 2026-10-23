@@ -30,7 +30,7 @@ final class AgentMonitorTests: XCTestCase {
     func testBadgeAndAlertsFromActivity() {
         let busy = activity(status: .busy)
         let waiting = activity(status: .waiting("permission prompt"), subagents: [running("a1")])
-        XCTAssertEqual(waiting.badge, AgentBadge(running: 1, isWaitingForUser: true))
+        XCTAssertEqual(waiting.badge, AgentBadge(running: 1))
         XCTAssertEqual(waiting.alerts(after: busy), [.waiting("等你授權")])
         XCTAssertEqual(activity(status: .waiting("input needed")).alerts(after: busy), [.waiting("等你回覆")])
         XCTAssertEqual(activity(status: .waiting("dialog open")).alerts(after: busy), [.waiting("等你處理（dialog open）")])
@@ -61,7 +61,7 @@ final class AgentMonitorTests: XCTestCase {
         try fixture.appendTranscript(sessionId: "s1", [])
         try fixture.addSubagent(sessionId: "s1", id: "a1", description: "讀程式", toolUseId: "t1", finished: false, lines: [])
         refresh(monitor)
-        XCTAssertEqual(monitor.badge(for: sessionID), AgentBadge(running: 1, isWaitingForUser: false))
+        XCTAssertEqual(monitor.badge(for: sessionID), AgentBadge(running: 1))
         XCTAssertEqual(badgeChanges, 1)
         XCTAssertEqual(manager.attentionCount, 0)
 
@@ -272,7 +272,7 @@ final class AgentMonitorTests: XCTestCase {
         try codexFixture.appendRollout(main, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
         try codexFixture.appendRollout(child, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:01.000Z")])
         refresh(monitor)
-        XCTAssertEqual(monitor.badge(for: sessionID), AgentBadge(running: 1, isWaitingForUser: false))
+        XCTAssertEqual(monitor.badge(for: sessionID), AgentBadge(running: 1))
         XCTAssertEqual(monitor.activity(for: sessionID)?.status, .busy)
     }
 
@@ -359,7 +359,7 @@ final class AgentMonitorTests: XCTestCase {
 
     // MARK: - 標題列
 
-    func testPaneHeaderShowsAgentBadge() {
+    func testPaneHeaderShowsSubagentCount() {
         let header = PaneHeaderView(pane: PaneID())
         func show(_ badge: AgentBadge?) -> [String] {
             header.update(PaneHeader(title: "claude", status: .running, codingAgent: .claude, agentBadge: badge,
@@ -367,12 +367,9 @@ final class AgentMonitorTests: XCTestCase {
             return visibleTexts(in: header)
         }
 
-        XCTAssertFalse(show(nil).contains { $0.contains("●") || $0.contains("WAIT") }, "沒有子代理時不顯示")
-        XCTAssertTrue(show(AgentBadge(running: 2, isWaitingForUser: false)).contains("●2"))
-        let waiting = show(AgentBadge(running: 2, isWaitingForUser: true))
-        XCTAssertTrue(waiting.contains("WAIT"), "在等你時只顯示 WAIT")
-        XCTAssertFalse(waiting.contains("●2"))
-        XCTAssertTrue(header.accessibilityLabel()?.contains("Claude Code 在等你") ?? false)
+        XCTAssertFalse(show(nil).contains { $0.contains("子代理") || $0.contains("WAIT") }, "沒有子代理時不顯示")
+        XCTAssertTrue(show(AgentBadge(running: 2)).contains("子代理 2"))
+        XCTAssertTrue(header.accessibilityLabel()?.contains("子代理：2 個執行中") ?? false)
     }
 
     // MARK: - 輔助

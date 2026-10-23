@@ -6,7 +6,7 @@ struct PaneHeader: Equatable {
     let status: SessionStatus?
     /// 前景正在執行的 AI CLI；nil 時不顯示 icon。
     let codingAgent: CodingAgent?
-    /// Claude Code 執行中的子代理數與 WAIT（來自 `AgentMonitor`）；nil 時不顯示。
+    /// Claude Code 執行中的子代理數（來自 `AgentMonitor`）；nil 時不顯示。
     var agentBadge: AgentBadge? = nil
     /// 已縮寫成 `~` 開頭的目前目錄。
     let directory: String
@@ -22,6 +22,8 @@ enum PaneHeaderAction {
     case splitDown
     case toggleZoom
     case close
+    /// 點子代理計數：把這個窗格設為作用中並打開 Inspector。
+    case showSubagents
 }
 
 extension CodingAgent {
@@ -57,7 +59,7 @@ final class PaneHeaderView: NSView {
 
     private let badge = StatusBadge(style: .glyph)
     private let agentIcon = NSImageView()
-    private let agentBadge = AgentBadgeView()
+    private let subagentCount = SubagentCountView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let directoryLabel = Typography.dataLabel()
     private let moreButton = PaneHeaderView.iconButton("ellipsis")
@@ -107,7 +109,7 @@ final class PaneHeaderView: NSView {
         configureButtons()
         configureMoreMenu()
 
-        let texts = NSStackView(views: [badge, agentIcon, agentBadge, titleLabel, directoryLabel])
+        let texts = NSStackView(views: [badge, agentIcon, subagentCount, titleLabel, directoryLabel])
         texts.spacing = Spacing.tight
         let buttons = NSStackView(views: [moreButton, zoomButton, splitButton, closeButton])
         buttons.spacing = Spacing.hairline
@@ -133,6 +135,7 @@ final class PaneHeaderView: NSView {
             bottomRule.heightAnchor.constraint(equalToConstant: 1),
         ])
 
+        subagentCount.onClick = { [weak self] in self?.onAction?(.showSubagents) }
         badge.setAccessibilityElement(false)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
@@ -157,18 +160,20 @@ final class PaneHeaderView: NSView {
         header = newHeader
 
         badge.status = newHeader.status
+        // 標題列只有 WAIT 有色塊（One Plate Rule），其他狀態維持只有符號。
+        badge.style = newHeader.status == .waiting ? .full : .glyph
         agentIcon.image = newHeader.codingAgent?.icon
         agentIcon.contentTintColor = newHeader.codingAgent?.iconTint
         agentIcon.toolTip = newHeader.codingAgent?.displayName
         agentIcon.setAccessibilityLabel(newHeader.codingAgent?.displayName)
         agentIcon.isHidden = newHeader.codingAgent == nil
-        agentBadge.badge = newHeader.agentBadge
+        subagentCount.badge = newHeader.agentBadge
         titleLabel.stringValue = newHeader.title
         titleLabel.toolTip = newHeader.title
         directoryLabel.stringValue = newHeader.directory
         directoryLabel.toolTip = newHeader.directory
         setAccessibilityLabel(
-            [newHeader.codingAgent?.displayName, agentBadge.spokenText, newHeader.title,
+            [newHeader.codingAgent?.displayName, subagentCount.spokenText, newHeader.title,
              newHeader.status?.spokenName, newHeader.directory]
                 .compactMap { $0 }.joined(separator: "，"))
 

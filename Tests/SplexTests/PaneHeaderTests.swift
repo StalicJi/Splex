@@ -195,6 +195,56 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertNil(agentIcon(of: firstPane, in: window), "離開 AI 回到 Shell 後 icon 消失")
     }
 
+    func testWaitingPaneHeaderShowsExactlyOneWaitPlate() throws {
+        let header = PaneHeaderView(pane: PaneID())
+        header.update(PaneHeader(title: "claude", status: .waiting, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
+                                 directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
+        let visible = visibleTexts(in: header)
+
+        XCTAssertEqual(visible.filter { $0 == "WAIT" }.count, 1, "\(visible)")
+        XCTAssertTrue(visible.contains("子代理 2"), "等你時子代理數也顯示")
+        let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: header).first)
+        XCTAssertTrue(badge.isShowingPlate)
+    }
+
+    func testRunningPaneHeaderStaysGlyphOnly() throws {
+        let header = PaneHeaderView(pane: PaneID())
+        header.update(PaneHeader(title: "claude", status: .running, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
+                                 directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
+
+        XCTAssertFalse(visibleTexts(in: header).contains("RUN"), "執行中只有符號")
+        let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: header).first)
+        XCTAssertEqual(badge.style, .glyph)
+        XCTAssertFalse(badge.isShowingPlate)
+    }
+
+    func testSubagentCountOpensInspectorOnThatPane() throws {
+        let (manager, workspaceID, firstPane) = try makeWorkspace()
+        manager.split(firstPane, placement: .right, in: workspaceID)
+        let window = try openWindow(manager)
+        let activePane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
+        XCTAssertNotEqual(activePane, firstPane)
+        engine.createdSessions[0].codingAgent = .claude
+        try contentController(of: window).agentBadge = { _ in AgentBadge(running: 1) }
+        engine.createdSessions[0].simulateTitleChange("✳ Claude Code")
+        XCTAssertFalse(try XCTUnwrap(controller).isInspectorVisible)
+
+        let target = try XCTUnwrap(
+            descendants(of: SubagentCountView.self, in: header(of: firstPane, in: window)).first { !$0.isHiddenOrHasHiddenAncestor })
+        XCTAssertEqual(target.identifier?.rawValue, "subagentCount")
+        let point = target.convert(NSPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { target.mouseDown(with: event) } else { target.mouseUp(with: event) }
+        }
+        waitForInspector()
+
+        XCTAssertTrue(try XCTUnwrap(controller).isInspectorVisible)
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.activePaneID, firstPane)
+    }
+
     func testAllCodingAgentIconsAreBundled() {
         for agent in CodingAgent.allCases {
             XCTAssertNotNil(agent.icon, "\(agent.displayName) 的 icon 不在 asset catalog 裡")
@@ -244,6 +294,16 @@ final class PaneHeaderTests: XCTestCase {
         return try XCTUnwrap(
             descendants(of: NSButton.self, in: header).first { ($0.accessibilityLabel() ?? "").hasPrefix(labelPrefix) },
             "標題列沒有「\(labelPrefix)」按鈕")
+    }
+
+    private func visibleTexts(in root: NSView) -> [String] {
+        descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
+
+    private func waitForInspector() {
+        let done = expectation(description: "Inspector 動畫")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { done.fulfill() }
+        wait(for: [done], timeout: 2)
     }
 
     private func texts(in view: NSView) -> [String] {
