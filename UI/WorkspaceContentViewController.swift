@@ -434,9 +434,11 @@ final class WorkspaceContentViewController: NSViewController {
         }
     }
 
-    /// Focus Mode 時與 Tab 列一樣隱藏。
+    /// Focus Mode 時與 Tab 列一樣隱藏；但審閱畫面在 Focus Mode 照樣顯示，審閱中要留著任務列，
+    /// 生命週期按鈕（繼續修改、合併…）才不會從畫面上消失。
     private func reloadTaskBar(for workspace: WorkspaceModel?) {
-        guard !isChromeHidden, let workspace, let task = tasks?.task(forWorkspace: workspace.id) else {
+        guard let workspace, let task = tasks?.task(forWorkspace: workspace.id),
+              !isChromeHidden || task.state == .reviewing else {
             taskBar.isHidden = true
             taskBarTaskID = nil
             return

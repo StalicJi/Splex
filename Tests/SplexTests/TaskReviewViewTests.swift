@@ -108,6 +108,25 @@ final class TaskReviewViewTests: XCTestCase {
         waitUntil("基底沒有前進時不顯示那一段") { self.texts(in: window).contains("修改 1 個檔案  +2 −0") }
     }
 
+    /// 生命週期動作只在任務列；審閱摘要列只負責內容（貼到 claude、重新整理）。
+    func testReviewShowsEachTaskActionExactlyOnce() throws {
+        let (_, window, _) = try makeController()
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        let review = try XCTUnwrap(descendants(of: NSView.self, in: window.contentView)
+            .first { $0.identifier?.rawValue == "TaskReview" && !$0.isHiddenOrHasHiddenAncestor })
+
+        for title in ["繼續修改", "合併…"] {
+            let matches = visibleButtons(in: window.contentView).filter { $0.title == title }
+            XCTAssertEqual(matches.count, 1, "「\(title)」只出現一次")
+            XCTAssertTrue(matches.allSatisfy { $0.isDescendant(of: bar) }, "「\(title)」在任務列")
+        }
+        let reviewTitles = visibleButtons(in: review).map(\.title)
+        for title in ["繼續修改", "合併…", "丟棄任務…"] {
+            XCTAssertFalse(reviewTitles.contains(title), "審閱畫面沒有「\(title)」：\(reviewTitles)")
+        }
+        XCTAssertTrue(reviewTitles.contains("貼到 claude") && reviewTitles.contains("重新整理"), "\(reviewTitles)")
+    }
+
     func testReviewHidesTerminalsWithoutResizing() throws {
         let (_, window, task) = try makeController(state: .working)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -345,8 +364,11 @@ final class TaskReviewViewTests: XCTestCase {
 
     private func button(_ title: String, in root: Any) throws -> NSButton {
         let view = (root as? NSWindow)?.contentView ?? root as? NSView
-        return try XCTUnwrap(descendants(of: NSButton.self, in: view)
-            .first { $0.title == title && !$0.isHiddenOrHasHiddenAncestor }, "找不到按鈕「\(title)」")
+        return try XCTUnwrap(visibleButtons(in: view).first { $0.title == title }, "找不到按鈕「\(title)」")
+    }
+
+    private func visibleButtons(in root: NSView?) -> [NSButton] {
+        descendants(of: NSButton.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
     private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {

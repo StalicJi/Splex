@@ -201,7 +201,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         let (window, task, _) = try makeController()
         try saveComment(for: task)
 
-        try button("合併…", in: reviewView(in: window)).performClick(nil)
+        try button("合併…", in: taskBar(in: window)).performClick(nil)
         let sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         XCTAssertFalse(git.callNames().contains("branchExists"), "確認前不開始合併檢查")
@@ -218,7 +218,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         let (window, task, _) = try makeController()
         try saveComment(for: task)
 
-        try button("合併…", in: reviewView(in: window)).performClick(nil)
+        try button("合併…", in: taskBar(in: window)).performClick(nil)
         let sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
         tasks.resumeWork(task.id)
         try button("丟掉", in: sheet.contentView).performClick(nil)
@@ -247,7 +247,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         let (window, task, _) = try makeController()
         try saveComment(for: task)
 
-        try button("丟棄任務…", in: reviewView(in: window)).performClick(nil)
+        try chooseFromMoreMenu("丟棄任務…", in: window)
 
         let sheet = try expectSheet(containing: "要丟棄任務「Fix Login」嗎？", in: window)
         XCTAssertFalse(texts(in: sheet.contentView).contains { $0.contains("未貼上的意見") })
@@ -299,6 +299,19 @@ final class ReviewFeedbackFlowTests: XCTestCase {
     private func reviewView(in window: NSWindow) throws -> NSView {
         try XCTUnwrap(descendants(of: NSView.self, in: window.contentView)
             .first { $0.identifier?.rawValue == "TaskReview" && !$0.isHiddenOrHasHiddenAncestor }, "找不到審閱畫面")
+    }
+
+    private func taskBar(in window: NSWindow) throws -> TaskBarView {
+        try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first, "找不到任務列")
+    }
+
+    /// 生命週期動作只在任務列；「丟棄任務…」在任務列的 ⋯ 選單。
+    private func chooseFromMoreMenu(_ title: String, in window: NSWindow) throws {
+        let more = try XCTUnwrap(descendants(of: NSButton.self, in: try taskBar(in: window))
+            .first { $0.accessibilityLabel() == "更多" }, "找不到 ⋯ 按鈕")
+        let menu = try XCTUnwrap(more.menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title }, "⋯ 選單沒有「\(title)」")
+        menu.performActionForItem(at: index)
     }
 
     private func texts(in root: NSView?) -> [String] {

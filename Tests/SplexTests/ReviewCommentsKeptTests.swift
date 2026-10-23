@@ -83,7 +83,7 @@ final class ReviewCommentsKeptTests: XCTestCase {
         // 丟棄任務。
         (window, task, _) = try makeController()
         try saveComment(for: task)
-        try button("丟棄任務…", in: reviewView(in: window)).performClick(nil)
+        try chooseFromMoreMenu("丟棄任務…", in: window)
         var sheet = try expectSheet(containing: "要丟棄任務「Fix Login」嗎？", in: window)
         try button("丟棄", in: sheet.contentView).performClick(nil)
         waitUntil("丟棄後任務紀錄移除") { self.tasks.task(task.id) == nil }
@@ -93,7 +93,7 @@ final class ReviewCommentsKeptTests: XCTestCase {
         (window, task, _) = try makeController()
         git.headBranches[Self.worktreePath] = task.branch
         try saveComment(for: task)
-        try button("合併…", in: reviewView(in: window)).performClick(nil)
+        try button("合併…", in: taskBar(in: window)).performClick(nil)
         sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
         try button("丟掉", in: sheet.contentView).performClick(nil)
         waitUntil("確認後出現合併 sheet") { self.findButton("合併", in: window.attachedSheet?.contentView) != nil }
@@ -108,7 +108,7 @@ final class ReviewCommentsKeptTests: XCTestCase {
         try saveComment(for: task)
 
         // 確認 sheet 按取消：不合併，意見保留。
-        try button("合併…", in: reviewView(in: window)).performClick(nil)
+        try button("合併…", in: taskBar(in: window)).performClick(nil)
         var sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
         try button("取消", in: sheet.contentView).performClick(nil)
         waitUntil("取消後關閉") { window.attachedSheet == nil }
@@ -117,7 +117,7 @@ final class ReviewCommentsKeptTests: XCTestCase {
         XCTAssertEqual(book.comments(for: task.id).count, 1)
 
         // 假 git 沒設任務 branch 的 HEAD：合併檢查回 `.blocked`，任務沒有合併。
-        try button("合併…", in: reviewView(in: window)).performClick(nil)
+        try button("合併…", in: taskBar(in: window)).performClick(nil)
         sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
         try button("丟掉", in: sheet.contentView).performClick(nil)
         try expectSheet(containing: "還不能合併「Fix Login」", in: window)
@@ -127,7 +127,7 @@ final class ReviewCommentsKeptTests: XCTestCase {
 
         // 合併 sheet 按取消：還原 squash，任務留在審閱中，意見保留。
         git.headBranches[Self.worktreePath] = task.branch
-        try button("合併…", in: reviewView(in: window)).performClick(nil)
+        try button("合併…", in: taskBar(in: window)).performClick(nil)
         sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
         try button("丟掉", in: sheet.contentView).performClick(nil)
         waitUntil("出現合併 sheet") { self.findButton("合併", in: window.attachedSheet?.contentView) != nil }
@@ -286,6 +286,15 @@ final class ReviewCommentsKeptTests: XCTestCase {
 
     private func taskBar(in window: NSWindow) throws -> TaskBarView {
         try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first, "找不到任務列")
+    }
+
+    /// 生命週期動作只在任務列；「丟棄任務…」在任務列的 ⋯ 選單。
+    private func chooseFromMoreMenu(_ title: String, in window: NSWindow) throws {
+        let more = try XCTUnwrap(descendants(of: NSButton.self, in: try taskBar(in: window))
+            .first { $0.accessibilityLabel() == "更多" }, "找不到 ⋯ 按鈕")
+        let menu = try XCTUnwrap(more.menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title }, "⋯ 選單沒有「\(title)」")
+        menu.performActionForItem(at: index)
     }
 
     private func rowTexts(_ table: NSTableView, row: Int) -> [String] {

@@ -1,7 +1,8 @@
 import AppKit
 
-/// 任務的審閱畫面：上方摘要列（檔案數、增刪行數、基底前進了幾個 commit）與動作，下方沿用 Git 歷史的「變更」分頁。
+/// 任務的審閱畫面：上方摘要列（檔案數、增刪行數、基底前進了幾個 commit），下方沿用 Git 歷史的「變更」分頁。
 ///
+/// 只負責內容（看 diff、留意見、貼回）；「繼續修改」「合併…」「丟棄任務…」等生命週期動作只在任務列。
 /// 比較範圍是任務 worktree 目前的內容對上它和基底的分岔點，包含尚未 commit 與未追蹤的檔案。
 /// 不自動輪詢；進入審閱與按重新整理（⌘R）時才讀取。Esc 等同「繼續修改」。
 ///
@@ -9,7 +10,7 @@ import AppKit
 /// 摘要列的「意見 (N)」打開清單，「貼到 claude」（⌘↩）交給外層處理。
 @MainActor
 final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPopoverDelegate {
-    /// 摘要列上的動作；`.resume`、`.discard`、`.merge`、`.pasteFeedback`。
+    /// 摘要列的「貼到 claude」送 `.pasteFeedback`；Esc（沒有開著的 popover 時）送 `.resume`。
     var onAction: ((TaskBarAction) -> Void)?
     /// 測試用：目前開著的編輯 popover。
     var editor: ReviewCommentEditor? { editing?.editor }
@@ -81,23 +82,18 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         refreshButton.keyEquivalent = "r"
         refreshButton.keyEquivalentModifierMask = .command
         refreshButton.toolTip = "重新整理（⌘R）"
-        let resumeButton = NSButton(title: "繼續修改", target: self, action: #selector(resume))
-        resumeButton.toolTip = "回到任務的終端機（Esc）"
-        let discardButton = NSButton(title: "丟棄任務…", target: self, action: #selector(discard))
-        let mergeButton = NSButton(title: "合併…", target: self, action: #selector(merge))
         commentsButton.target = self
         commentsButton.action = #selector(showCommentList)
         commentsButton.toolTip = "列出這次審閱的意見"
         pasteButton.target = self
         pasteButton.action = #selector(pasteFeedback)
         pasteButton.toolTip = "把意見貼到任務的 claude（⌘↩）"
-        for button in [commentsButton, pasteButton, refreshButton, resumeButton, discardButton, mergeButton] {
+        for button in [commentsButton, pasteButton, refreshButton] {
             button.bezelStyle = .rounded
             button.controlSize = .small
         }
         let header = NSStackView(views: [
             summaryLabel, NSView(), changes.accessoryView, commentsButton, pasteButton, refreshButton,
-            GitInlineSeparator(), resumeButton, discardButton, mergeButton,
         ])
         header.spacing = Spacing.small
         header.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
@@ -197,9 +193,6 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     }
 
     @objc private func refresh() { reload() }
-    @objc private func resume() { onAction?(.resume) }
-    @objc private func discard() { onAction?(.discard) }
-    @objc private func merge() { onAction?(.merge) }
     @objc private func pasteFeedback() { onAction?(.pasteFeedback) }
 
     // MARK: - 意見

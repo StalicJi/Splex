@@ -119,6 +119,26 @@ final class TaskBarTests: XCTestCase {
 
         let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
         XCTAssertTrue(texts(in: bar).contains("下一步：審閱（⌥⌘R）"), "claude 在其他 Tab：\(texts(in: bar))")
+        XCTAssertEqual(bar.accessibilityLabel(), "任務 Fix Login，進行中，下一步：審閱（⌥⌘R）", "VoiceOver 也念出下一步")
+    }
+
+    /// 每 2 秒更新一次任務列；狀態沒變時不重建 ⋯ 選單，避免換掉使用者正打開的選單。
+    func testMoreMenuIsKeptWhileStateIsUnchanged() throws {
+        let bar = TaskBarView()
+        var task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
+            workspaceID: WorkspaceID(), state: .working, createdAt: Date())
+        bar.update(task, context: TaskBarContext(unpastedComments: 0, claude: .busy))
+        let more = try XCTUnwrap(descendants(of: NSButton.self, in: bar).first { $0.accessibilityLabel() == "更多" })
+        let menu = try XCTUnwrap(more.menu)
+
+        bar.update(task, context: TaskBarContext(unpastedComments: 2, claude: .idle))
+        XCTAssertTrue(more.menu === menu, "狀態沒變，沿用同一個選單")
+
+        task.state = .missing
+        bar.update(task, context: TaskBarContext(unpastedComments: 0, claude: .idle))
+        XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄任務…", "只移除紀錄…"], "狀態改變時重建")
     }
 
     func testPrimaryButtonTooltipShowsShortcut() throws {
@@ -149,6 +169,68 @@ final class TaskBarTests: XCTestCase {
 
         let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
         XCTAssertTrue(bar.isHiddenOrHasHiddenAncestor)
+    }
+
+    /// Focus Mode 只收終端機的外框；審閱畫面照樣顯示，所以審閱中要留著任務列，才有生命週期按鈕。
+    func testFocusModeKeepsTaskBarWhileReviewing() throws {
+        let (controller, window, task) = try makeController(taskState: .reviewing)
+        controller.toggleFocusMode(nil)
+
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        XCTAssertFalse(bar.isHiddenOrHasHiddenAncestor, "審閱中保留任務列")
+        XCTAssertNoThrow(try button("繼續修改", in: bar))
+        XCTAssertNoThrow(try button("合併…", in: bar))
+
+        tasks.resumeWork(task.id)
+        XCTAssertTrue(bar.isHiddenOrHasHiddenAncestor, "離開審閱後照舊隱藏")
+    }
+
+    /// 最小視窗、Sidebar 展開、下一步是最長的一句：先截斷下一步，狀態字與兩顆按鈕完整顯示。
+    func testReviewTaskBarFitsAt640() throws {
+        let fixture = try ClaudeHomeFixture()
+        defer { fixture.remove() }
+        let (controller, window, task) = try makeController(
+            taskState: .reviewing, agentReader: ClaudeActivityReader(home: fixture.home))
+        let tab = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTab)
+        let session = try XCTUnwrap(workspaces.liveSession(try XCTUnwrap(tab.paneSessions[tab.activePaneID]))
+            as? FakeTerminalSession)
+        session.codingAgent = .claude
+        session.foregroundProcessID = 4244
+        session.title = "claude"
+        try fixture.register(pid: 4244, sessionId: "s1", status: "waiting", waitingFor: "permission prompt")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 640, height: 480))
+        let done = expectation(description: "讀完 claude 狀態")
+        controller.refreshAgentActivity { done.fulfill() }
+        wait(for: [done], timeout: 5)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(window.contentView?.frame.width ?? 0, 640, accuracy: 1)
+        let sidebar = try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+        XCTAssertFalse(sidebar.isHiddenOrHasHiddenAncestor, "Sidebar 展開")
+        let longest = "claude 在等你授權 · ⌥⌘R 回到終端機（意見保留）"
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        let nextStep = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == longest }, "\(texts(in: bar))")
+        XCTAssertGreaterThan(nextStep.fittingSize.width, nextStep.frame.width, "下一步最先被截斷")
+        let branch = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "task/fix-login ← main" })
+        XCTAssertGreaterThan(branch.fittingSize.width, branch.frame.width, "下一步壓完才截斷 branch")
+        let name = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "Fix Login" })
+        XCTAssertLessThanOrEqual(name.fittingSize.width, name.frame.width + 0.5, "名稱最後才截斷")
+        let state = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "審閱中" })
+        XCTAssertLessThanOrEqual(state.fittingSize.width, state.frame.width + 0.5, "狀態字不壓縮")
+
+        var frames: [CGRect] = []
+        for title in ["繼續修改", "合併…"] {
+            let lifecycleButton = try button(title, in: bar)
+            let frame = bar.convert(lifecycleButton.frame, from: lifecycleButton.superview)
+            XCTAssertTrue(bar.bounds.contains(frame), "「\(title)」完整在任務列內：\(frame) / \(bar.bounds)")
+            XCTAssertGreaterThanOrEqual(frame.width + 0.5, lifecycleButton.fittingSize.width, "「\(title)」不壓縮")
+            frames.append(frame)
+        }
+        XCTAssertFalse(frames[0].intersects(frames[1]), "兩顆按鈕不重疊：\(frames)")
     }
 
     // MARK: - Sidebar
@@ -282,7 +364,11 @@ final class TaskBarTests: XCTestCase {
     }
 
     private func texts(in root: NSView?) -> [String] {
-        descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+        visibleLabels(in: root).map(\.stringValue)
+    }
+
+    private func visibleLabels(in root: NSView?) -> [NSTextField] {
+        descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }
     }
 
     private func visibleButtons(in root: NSView?) -> [NSButton] {

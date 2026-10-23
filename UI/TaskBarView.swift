@@ -3,7 +3,7 @@ import AppKit
 /// 任務列上的動作，交給 `MainWindowController` 處理。
 enum TaskBarAction: Equatable {
     case review, resume, discard, retryCleanup
-    /// 審閱畫面的「合併…」。
+    /// 審閱中任務列的「合併…」（任務選單 ⇧⌘M 也走這裡）。
     case merge
     /// 清理一直失敗或任務遺失時，只移除紀錄。
     case forget
@@ -62,8 +62,8 @@ struct TaskBarContext: Equatable {
 
 /// 任務 Workspace 內容區最上方的一列：任務名稱、`task/<slug> ← 基底`、狀態，右側是主要動作與更多選單。
 ///
-/// 主要動作依狀態切換：進行中是「審閱變更」、審閱中是「繼續修改」、清理未完成是「重試清理」，遺失時沒有；
-/// 「丟棄任務…」一律放在更多選單。
+/// 任務的生命週期動作只放在這裡（審閱畫面只負責內容）。主要動作依狀態切換：進行中是「審閱變更」、
+/// 審閱中是「繼續修改」再加「合併…」、清理未完成是「重試清理」，遺失時沒有；「丟棄任務…」一律放在更多選單。
 @MainActor
 final class TaskBarView: NSView {
     static let height: CGFloat = 28
@@ -76,32 +76,52 @@ final class TaskBarView: NSView {
     private let nextStepLabel = NSTextField(labelWithString: "")
     private let errorLabel = NSTextField(labelWithString: "")
     private let primaryButton = NSButton(title: "", target: nil, action: nil)
+    private let mergeButton = NSButton(title: "合併…", target: nil, action: nil)
     private let moreButton = NSButton(
         image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "更多") ?? NSImage(),
         target: nil, action: nil)
     private var primaryAction: TaskBarAction?
+    /// 目前 ⋯ 選單有沒有「只移除紀錄…」；任務列每 2 秒更新一次，內容沒變就不重建，不會換掉使用者正打開的選單。
+    private var moreMenuIncludesForget: Bool?
+
+    /// 視窗窄時的壓縮順序，數字越小越先被截斷：下一步 → 錯誤訊息 → branch → 名稱；狀態字與按鈕不壓縮。
+    private enum CompressionOrder {
+        static let nextStep = NSLayoutConstraint.Priority(240)
+        static let error = NSLayoutConstraint.Priority(245)
+        static let branch = NSLayoutConstraint.Priority(250)
+        static let name = NSLayoutConstraint.Priority(255)
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         nameLabel.font = Typography.textEmphasized
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(CompressionOrder.name, for: .horizontal)
         branchLabel.font = Typography.data
         branchLabel.textColor = .secondaryLabelColor
+        // 頭尾（task/ 前綴與基底）比中段好辨認，從中間截斷。
+        branchLabel.lineBreakMode = .byTruncatingMiddle
+        branchLabel.setContentCompressionResistancePriority(CompressionOrder.branch, for: .horizontal)
         stateLabel.font = Typography.text
         stateLabel.textColor = .secondaryLabelColor
+        stateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         nextStepLabel.font = Typography.text
         nextStepLabel.textColor = .secondaryLabelColor
         nextStepLabel.lineBreakMode = .byTruncatingTail
-        // 下一步是輔助說明，視窗窄時最先被壓縮（Task 23 再調整截斷順序）。
-        nextStepLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(240), for: .horizontal)
+        nextStepLabel.setContentCompressionResistancePriority(CompressionOrder.nextStep, for: .horizontal)
         errorLabel.font = Typography.text
         errorLabel.textColor = .systemRed
         errorLabel.lineBreakMode = .byTruncatingTail
-        errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        errorLabel.setContentCompressionResistancePriority(CompressionOrder.error, for: .horizontal)
 
-        primaryButton.bezelStyle = .rounded
-        primaryButton.controlSize = .small
-        primaryButton.target = self
+        for button in [primaryButton, mergeButton] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.target = self
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
         primaryButton.action = #selector(primaryPressed)
+        mergeButton.action = #selector(mergePressed)
         // NSButton(image:) 的預設標題是「按鈕」，只顯示圖示時要清掉。
         moreButton.title = ""
         moreButton.imagePosition = .imageOnly
@@ -116,7 +136,8 @@ final class TaskBarView: NSView {
         let icon = NSImageView(image: NSImage(systemSymbolName: "checklist", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = .secondaryLabelColor
         let stack = NSStackView(views: [
-            icon, nameLabel, branchLabel, GitInlineSeparator(), stateLabel, nextStepLabel, errorLabel, NSView(), primaryButton, moreButton,
+            icon, nameLabel, branchLabel, GitInlineSeparator(), stateLabel, nextStepLabel, errorLabel, NSView(),
+            primaryButton, mergeButton, moreButton,
         ])
         stack.spacing = Spacing.small
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
@@ -187,6 +208,8 @@ final class TaskBarView: NSView {
         default: nil
         }
         primaryButton.isHidden = primaryAction == nil
+        mergeButton.isHidden = task.state != .reviewing
+        mergeButton.toolTip = "合併回 \(task.baseBranch)，會先確認（⇧⌘M）"
         if case .cleanupFailed(_, let message) = task.state {
             errorLabel.stringValue = message
             errorLabel.toolTip = message
@@ -194,25 +217,31 @@ final class TaskBarView: NSView {
         } else {
             errorLabel.isHidden = true
         }
-        setAccessibilityLabel("任務 \(task.name)，\(stateLabel.stringValue)")
-        rebuildMoreMenu(for: task.state)
+        setAccessibilityLabel((["任務 \(task.name)", stateLabel.stringValue] + [nextStep].compactMap { $0 })
+            .joined(separator: "，"))
+        updateMoreMenu(for: task.state)
     }
 
     /// 「丟棄任務…」一律都有；清理未完成或遺失時多一個「只移除紀錄…」作為最後的出口。
-    private func rebuildMoreMenu(for state: TaskState) {
+    private func updateMoreMenu(for state: TaskState) {
+        let includesForget = switch state {
+        case .cleanupFailed, .missing: true
+        case .working, .reviewing: false
+        }
+        guard includesForget != moreMenuIncludesForget else { return }
+        moreMenuIncludesForget = includesForget
         let menu = NSMenu()
-        let discardItem = NSMenuItem(title: "丟棄任務…", action: #selector(discardPressed), keyEquivalent: "")
-        discardItem.target = self
-        menu.addItem(discardItem)
-        switch state {
-        case .cleanupFailed, .missing:
-            let forgetItem = NSMenuItem(title: "只移除紀錄…", action: #selector(forgetPressed), keyEquivalent: "")
-            forgetItem.target = self
-            menu.addItem(forgetItem)
-        case .working, .reviewing:
-            break
+        menu.addItem(menuItem("丟棄任務…", action: #selector(discardPressed)))
+        if includesForget {
+            menu.addItem(menuItem("只移除紀錄…", action: #selector(forgetPressed)))
         }
         moreButton.menu = menu
+    }
+
+    private func menuItem(_ title: String, action: Selector) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
     }
 
     @objc private func forgetPressed() {
@@ -221,6 +250,10 @@ final class TaskBarView: NSView {
 
     @objc private func primaryPressed() {
         primaryAction.map { onAction?($0) }
+    }
+
+    @objc private func mergePressed() {
+        onAction?(.merge)
     }
 
     @objc private func discardPressed() {
