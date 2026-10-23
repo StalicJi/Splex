@@ -139,13 +139,13 @@ final class TerminologyTests: XCTestCase {
 
     func testTaskStatesExplainThemselves() throws {
         let bar = TaskBarView()
-        bar.update(makeTask(state: .missing))
+        bar.update(makeTask(state: .missing), context: TaskBarContext(unpastedComments: 0, claude: .none))
         let missingLabel = try XCTUnwrap(descendants(of: NSTextField.self, in: bar).first { $0.stringValue == TaskState.missing.title })
         XCTAssertEqual(missingLabel.toolTip, TaskState.missing.explanation)
         XCTAssertNotNil(TaskState.missing.explanation)
 
         let failed = TaskState.cleanupFailed(step: .removeWorktree, message: "rm 失敗")
-        bar.update(makeTask(state: failed))
+        bar.update(makeTask(state: failed), context: TaskBarContext(unpastedComments: 0, claude: .none))
         let failedLabel = try XCTUnwrap(descendants(of: NSTextField.self, in: bar).first { $0.stringValue == failed.title })
         let tip = try XCTUnwrap(failedLabel.toolTip)
         XCTAssertTrue(tip.contains(try XCTUnwrap(failed.explanation)) && tip.contains("失敗訊息：rm 失敗"), tip)

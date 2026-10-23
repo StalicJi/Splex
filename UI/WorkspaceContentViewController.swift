@@ -442,8 +442,14 @@ final class WorkspaceContentViewController: NSViewController {
             return
         }
         taskBarTaskID = task.id
-        taskBar.update(task, unpastedComments: reviewComments.comments(for: task.id).count)
+        taskBar.update(task, context: TaskBarContext(
+            unpastedComments: reviewComments.comments(for: task.id).count, claude: taskClaudeState(workspace.id)))
         taskBar.isHidden = false
+    }
+
+    /// claude 的狀態每一輪都可能變，只更新任務列，不動終端機排版與焦點。
+    func refreshTaskBar() {
+        reloadTaskBar(for: manager.selectedWorkspace)
     }
 
     private func setChrome(tabStripVisible: Bool, statusBarVisible: Bool) {

@@ -21,7 +21,9 @@ final class TaskBarTests: XCTestCase {
     }
 
     /// 建立「App」與任務「Fix Login」兩個 Workspace，選取任務那個。
-    private func makeController(taskState: TaskState = .working) throws -> (MainWindowController, NSWindow, TaskModel) {
+    private func makeController(
+        taskState: TaskState = .working, agentReader: ClaudeActivityReader = ClaudeActivityReader()
+    ) throws -> (MainWindowController, NSWindow, TaskModel) {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
@@ -33,7 +35,7 @@ final class TaskBarTests: XCTestCase {
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, agentReader: agentReader)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window), task)
     }
@@ -63,20 +65,74 @@ final class TaskBarTests: XCTestCase {
             id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
             baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
             workspaceID: WorkspaceID(), state: .missing, createdAt: Date())
-        bar.update(task)
+        bar.update(task, context: TaskBarContext(unpastedComments: 0, claude: .none))
         XCTAssertTrue(texts(in: bar).contains("worktree 遺失"))
+        XCTAssertNil(TaskBarView.nextStep(for: .missing, claude: .idle), "遺失時不加下一步")
         XCTAssertTrue(visibleButtons(in: bar).filter { $0.title != "" }.isEmpty, "遺失時沒有主要按鈕，只能從更多選單丟棄")
         let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
         XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄任務…", "只移除紀錄…"])
 
         task.state = .cleanupFailed(step: .removeWorktree, message: "fatal: locked")
-        bar.update(task)
+        bar.update(task, context: TaskBarContext(unpastedComments: 0, claude: .idle))
         XCTAssertTrue(texts(in: bar).contains("清理未完成"))
+        XCTAssertNil(TaskBarView.nextStep(for: task.state, claude: .idle), "清理未完成時不加下一步")
         XCTAssertTrue(texts(in: bar).contains { $0.contains("fatal: locked") })
         var actions: [TaskBarAction] = []
         bar.onAction = { actions.append($0) }
         try button("重試清理", in: bar).performClick(nil)
         XCTAssertEqual(actions, [.retryCleanup])
+    }
+
+    func testTaskBarShowsNextStep() throws {
+        let cases: [(TaskState, TaskClaudeState, String)] = [
+            (.working, .idle, "下一步：審閱（⌥⌘R）"),
+            (.working, .busy, "claude 在做，等它做完再審閱"),
+            (.working, .waiting("等你回覆"), "claude 在等你回覆"),
+            (.working, .waiting("等你授權"), "claude 在等你授權"),
+            (.working, .unknown, "claude 啟動中…"),
+            (.working, .none, "沒有執行中的 claude，可以審閱"),
+            (.reviewing, .idle, "下一步：貼意見（⌘↩）或合併（⇧⌘M）"),
+            (.reviewing, .busy, "claude 在做，等它做完再貼意見"),
+            (.reviewing, .waiting("等你授權"), "claude 在等你授權 · ⌥⌘R 回到終端機（意見保留）"),
+        ]
+        for (state, claude, expected) in cases {
+            XCTAssertEqual(TaskBarView.nextStep(for: state, claude: claude), expected, "\(state) / \(claude)")
+        }
+
+        let fixture = try ClaudeHomeFixture()
+        defer { fixture.remove() }
+        let (controller, window, task) = try makeController(agentReader: ClaudeActivityReader(home: fixture.home))
+        workspaces.newTab(in: task.workspaceID)
+        let tab = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTab)
+        let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+        let session = try XCTUnwrap(workspaces.liveSession(sessionID) as? FakeTerminalSession)
+        session.codingAgent = .claude
+        session.foregroundProcessID = 4243
+        session.title = "claude"
+        workspaces.selectTab(workspaces.workspace(task.workspaceID)?.tabs.first?.id ?? tab.id, in: task.workspaceID)
+        try fixture.register(pid: 4243, sessionId: "s1", status: "idle", waitingFor: nil)
+        try fixture.appendTranscript(sessionId: "s1", [])
+        let done = expectation(description: "讀完 claude 狀態")
+        controller.refreshAgentActivity { done.fulfill() }
+        wait(for: [done], timeout: 5)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        XCTAssertTrue(texts(in: bar).contains("下一步：審閱（⌥⌘R）"), "claude 在其他 Tab：\(texts(in: bar))")
+    }
+
+    func testPrimaryButtonTooltipShowsShortcut() throws {
+        let bar = TaskBarView()
+        var task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
+            workspaceID: WorkspaceID(), state: .working, createdAt: Date())
+        let context = TaskBarContext(unpastedComments: 0, claude: .none)
+        bar.update(task, context: context)
+        XCTAssertEqual(try button("審閱變更", in: bar).toolTip, "審閱變更（⌥⌘R）")
+        task.state = .reviewing
+        bar.update(task, context: context)
+        XCTAssertEqual(try button("繼續修改", in: bar).toolTip, "回到終端機，意見會保留（Esc／⌥⌘R）")
     }
 
     func testNonTaskWorkspaceHasNoTaskBar() throws {

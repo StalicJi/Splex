@@ -54,6 +54,12 @@ extension TaskState {
     }
 }
 
+/// 任務列需要的、不屬於任務紀錄本身的資訊。
+struct TaskBarContext: Equatable {
+    let unpastedComments: Int
+    let claude: TaskClaudeState
+}
+
 /// 任務 Workspace 內容區最上方的一列：任務名稱、`task/<slug> ← 基底`、狀態，右側是主要動作與更多選單。
 ///
 /// 主要動作依狀態切換：進行中是「審閱變更」、審閱中是「繼續修改」、清理未完成是「重試清理」，遺失時沒有；
@@ -67,6 +73,7 @@ final class TaskBarView: NSView {
     private let nameLabel = NSTextField(labelWithString: "")
     private let branchLabel = NSTextField(labelWithString: "")
     private let stateLabel = NSTextField(labelWithString: "")
+    private let nextStepLabel = NSTextField(labelWithString: "")
     private let errorLabel = NSTextField(labelWithString: "")
     private let primaryButton = NSButton(title: "", target: nil, action: nil)
     private let moreButton = NSButton(
@@ -81,6 +88,11 @@ final class TaskBarView: NSView {
         branchLabel.textColor = .secondaryLabelColor
         stateLabel.font = Typography.text
         stateLabel.textColor = .secondaryLabelColor
+        nextStepLabel.font = Typography.text
+        nextStepLabel.textColor = .secondaryLabelColor
+        nextStepLabel.lineBreakMode = .byTruncatingTail
+        // 下一步是輔助說明，視窗窄時最先被壓縮（Task 23 再調整截斷順序）。
+        nextStepLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(240), for: .horizontal)
         errorLabel.font = Typography.text
         errorLabel.textColor = .systemRed
         errorLabel.lineBreakMode = .byTruncatingTail
@@ -104,7 +116,7 @@ final class TaskBarView: NSView {
         let icon = NSImageView(image: NSImage(systemSymbolName: "checklist", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = .secondaryLabelColor
         let stack = NSStackView(views: [
-            icon, nameLabel, branchLabel, GitInlineSeparator(), stateLabel, errorLabel, NSView(), primaryButton, moreButton,
+            icon, nameLabel, branchLabel, GitInlineSeparator(), stateLabel, nextStepLabel, errorLabel, NSView(), primaryButton, moreButton,
         ])
         stack.spacing = Spacing.small
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
@@ -133,11 +145,30 @@ final class TaskBarView: NSView {
         fatalError("TaskBarView 不支援從 Interface Builder 建立")
     }
 
-    func update(_ task: TaskModel, unpastedComments: Int = 0) {
+    /// 狀態字後面的一句下一步；清理未完成、worktree 遺失沒有下一步。
+    static func nextStep(for state: TaskState, claude: TaskClaudeState) -> String? {
+        switch (state, claude) {
+        case (.working, .idle): "下一步：審閱（⌥⌘R）"
+        case (.working, .busy): "claude 在做，等它做完再審閱"
+        case (.working, .waiting(let text)): text == "等你授權" ? "claude 在等你授權" : "claude 在等你回覆"
+        case (.working, .unknown): "claude 啟動中…"
+        case (.working, .none): "沒有執行中的 claude，可以審閱"
+        case (.reviewing, .idle): "下一步：貼意見（⌘↩）或合併（⇧⌘M）"
+        case (.reviewing, .busy): "claude 在做，等它做完再貼意見"
+        case (.reviewing, .waiting): "claude 在等你授權 · ⌥⌘R 回到終端機（意見保留）"
+        // 審閱中沒有 claude 或讀不到狀態時，spec 沒有對應句子，不顯示。
+        case (.reviewing, .none), (.reviewing, .unknown), (.cleanupFailed, _), (.missing, _): nil
+        }
+    }
+
+    func update(_ task: TaskModel, context: TaskBarContext) {
         nameLabel.stringValue = task.name
         branchLabel.stringValue = "\(task.branch) ← \(task.baseBranch)"
-        stateLabel.stringValue = task.state.title(unpastedComments: unpastedComments)
+        stateLabel.stringValue = task.state.title(unpastedComments: context.unpastedComments)
         stateLabel.toolTip = task.state.tooltip
+        let nextStep = Self.nextStep(for: task.state, claude: context.claude)
+        nextStepLabel.stringValue = nextStep ?? ""
+        nextStepLabel.isHidden = nextStep == nil
         switch task.state {
         case .working: primaryAction = .review
         case .reviewing: primaryAction = .resume
@@ -149,6 +180,11 @@ final class TaskBarView: NSView {
         case .resume: "繼續修改"
         case .retryCleanup: "重試清理"
         default: ""
+        }
+        primaryButton.toolTip = switch primaryAction {
+        case .review: "審閱變更（⌥⌘R）"
+        case .resume: "回到終端機，意見會保留（Esc／⌥⌘R）"
+        default: nil
         }
         primaryButton.isHidden = primaryAction == nil
         if case .cleanupFailed(_, let message) = task.state {

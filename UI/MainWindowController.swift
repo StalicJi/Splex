@@ -162,6 +162,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         agentMonitor.onRefresh = { [weak self] in
             self?.inspector.refreshAgents()
             self?.sidebar.reload()
+            self?.content.refreshTaskBar()
         }
         agentMonitor.start()
         workspaceNumberShortcut = NumberKeyShortcut(window: window, modifier: .command) { [weak self] number in
