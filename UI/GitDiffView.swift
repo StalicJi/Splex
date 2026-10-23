@@ -82,8 +82,11 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         didSet { if commentChange != oldValue { reloadCommentMarkers() } }
     }
 
-    /// 外層串 key view loop 用，測試也會讀取。
+    /// 測試用。
     var tableView: NSTableView { table }
+
+    /// 外層把 diff 表格加進 Tab 循環（`KeyViewLoop`）用。
+    var keyViewLoopMember: any KeyViewLoopMember { table }
 
     private lazy var commentMenu: NSMenu = {
         let menu = NSMenu()
@@ -517,9 +520,19 @@ private final class PassthroughScrollView: NSScrollView {
 
 /// 支援 ⌘C 複製選取列，可以留言時 Return（含數字鍵盤的 Enter）＝「加入意見…」的表格。
 @MainActor
-private final class GitDiffTableView: NSTableView {
+private final class GitDiffTableView: NSTableView, KeyViewLoopMember {
     var copyText: ((IndexSet) -> String)?
     var pasteboard = NSPasteboard.general
+    weak var keyViewLoop: KeyViewLoop?
+
+    override var nextKeyView: NSView? {
+        get { keyViewLoop?.next(after: self) ?? super.nextKeyView }
+        set { super.nextKeyView = newValue }
+    }
+
+    override var previousKeyView: NSView? {
+        keyViewLoop?.previous(before: self) ?? super.previousKeyView
+    }
     /// 只有可以留言時才設定；nil 時 Return 照原本交給 NSTableView（Git 歷史）。
     var onReturn: (() -> Void)?
 

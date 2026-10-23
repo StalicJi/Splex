@@ -102,6 +102,26 @@ final class ReviewKeyboardPathTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === fileList, "⇧Tab 反向：diff → 檔案清單")
     }
 
+    /// 審閱畫面隱藏時，它的 Tab 循環不能截斷主視窗的 Tab 鏈：離開審閱後 Sidebar 照樣 Tab／⇧Tab 得出去，
+    /// 而且不會落到隱藏的審閱畫面裡。
+    func testTabLeavesSidebarAfterLeavingReview() throws {
+        // 假終端機預設不接受焦點，視窗裡就只剩 Sidebar 能成為 key；換成能取得焦點的 surface，Tab 才有地方去。
+        engine.makeFocusView = { FocusableView() }
+        let (window, task, _) = try enterReview()
+        controller?.toggleReview(nil)
+        XCTAssertEqual(tasks.task(task.id)?.state, .working)
+        let sidebar = try sidebarTable(in: window)
+        XCTAssertNotNil(sidebar.nextValidKeyView, "Tab 有下一個")
+        XCTAssertNotNil(sidebar.previousValidKeyView, "⇧Tab 有上一個")
+        for shift in [false, true] {
+            XCTAssertTrue(window.makeFirstResponder(sidebar))
+            pressTab(shift: shift, in: window)
+            let landed = window.firstResponder as? NSView
+            XCTAssertFalse(landed === sidebar, shift ? "⇧Tab 離開 Sidebar" : "Tab 離開 Sidebar")
+            XCTAssertEqual(landed?.isHiddenOrHasHiddenAncestor, false, "落在看得到的 View")
+        }
+    }
+
     func testEscapeFromDiffTableLeavesReview() throws {
         let (window, task, _) = try enterReview()
         let rows = GitDiffLayout.sideBySide(Self.diff)
@@ -229,6 +249,11 @@ final class ReviewKeyboardPathTests: XCTestCase {
             .first { !$0.isHiddenOrHasHiddenAncestor })
     }
 
+    private func sidebarTable(in window: NSWindow) throws -> NSTableView {
+        try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+    }
+
     private func reviewController(in root: NSViewController) -> TaskReviewViewController? {
         if let review = root as? TaskReviewViewController { return review }
         return root.children.lazy.compactMap { self.reviewController(in: $0) }.first
@@ -240,4 +265,8 @@ final class ReviewKeyboardPathTests: XCTestCase {
             [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
         }
     }
+}
+
+private final class FocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
 }
