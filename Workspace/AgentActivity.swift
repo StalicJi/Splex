@@ -42,35 +42,47 @@ struct AgentActivity: Equatable, Sendable {
             .replacingOccurrences(of: "**", with: "")
     }
 
-    /// 依出現順序配對圍欄：單數次是開頭圍欄，拿掉緊接的語言標籤；雙數次是結尾圍欄，只拿掉反引號，
-    /// 後面緊接的文字（例如「```。」「```Done」）是回答內容，要保留。
+    /// 照 CommonMark 分辨圍欄：只有行首（最多縮排 3 格）的 ``` 能開始程式碼區塊，拿掉緊接的語言標籤；
+    /// 區塊裡下一個 ``` 是結尾圍欄，只拿掉反引號，後面緊接的文字（例如「```。」「```Done」）是回答內容，要保留。
+    /// 行中的 ``` 是行內程式碼的界線，只拿掉反引號、每個字都保留；同一行後面的 ``` 是它的結尾，一起拿掉，
+    /// 不會被當成區塊圍欄而打亂後面區塊的開頭、結尾配對。
     ///
     /// 語言標籤是緊接在開頭圍欄後、後面跟著空白或行尾的那個字；直接接著結尾圍欄（「```make```」）時那是內容，不是標籤。
-    /// 圍欄在行首、同一行沒有結尾圍欄時是程式碼區塊，標籤後到行尾都是資訊字串（例如 `title=x`），不是程式碼，一併拿掉；
-    /// 同一行有結尾圍欄（「```swift let a = 1```」）或圍欄不在行首時，後面可能是內容，保留。
+    /// 開頭圍欄那一行沒有結尾圍欄時，標籤後到行尾都是資訊字串（例如 `title=x`），不是程式碼，一併拿掉；
+    /// 同一行有結尾圍欄（「```swift let a = 1```」）時後面是程式碼，保留。
     private static func withoutCodeFences(_ text: String) -> String {
         let fence = "```"
         var result = ""
         var rest = Substring(text)
-        var isInsideFence = false
+        var isInsideBlock = false
         while let fenceRange = rest.range(of: fence) {
             result += rest[..<fenceRange.lowerBound]
             rest = rest[fenceRange.upperBound...]
-            isInsideFence.toggle()
-            guard isInsideFence else { continue }
+            if isInsideBlock {
+                isInsideBlock = false
+                continue
+            }
+            guard isAtLineStart(result) else {
+                if let inlineClosing = rest.prefix(while: { !$0.isNewline }).range(of: fence) {
+                    result += rest[..<inlineClosing.lowerBound]
+                    rest = rest[inlineClosing.upperBound...]
+                }
+                continue
+            }
+            isInsideBlock = true
             let tag = rest.prefix { !$0.isWhitespace && $0 != "`" }
             let afterTag = rest.dropFirst(tag.count)
             guard afterTag.first?.isWhitespace ?? true else { continue }
             let lineRemainder = afterTag.prefix { !$0.isNewline }
-            let opensBlock = isAtLineStart(result) && !lineRemainder.contains(fence)
-            rest = opensBlock ? afterTag.dropFirst(lineRemainder.count) : afterTag
+            rest = lineRemainder.contains(fence) ? afterTag : afterTag.dropFirst(lineRemainder.count)
         }
         return result + rest
     }
 
-    /// 文字結尾那一行只有空白（或是空字串），下一個字就在行首。
+    /// 文字結尾那一行只有最多 3 個空格（或是空字串），下一個字算在行首。
     private static func isAtLineStart(_ text: String) -> Bool {
-        text.reversed().prefix { !$0.isNewline }.allSatisfy(\.isWhitespace)
+        let indent = text.reversed().prefix { !$0.isNewline }
+        return indent.count <= 3 && indent.allSatisfy { $0 == " " }
     }
 }
 

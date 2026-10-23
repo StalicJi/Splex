@@ -31,14 +31,26 @@ struct AgentActivityPreviewTests {
     @Test("開頭圍欄的語言標籤移除，結尾圍欄只移除反引號")
     func removesLanguageTagOnlyAfterOpeningFence() {
         #expect(AgentActivity.preview("```objective-c\n[a b];\n```") == "[a b];")
-        #expect(AgentActivity.preview("說明：```swift\nlet a = 1\n```") == "說明： let a = 1")
+        #expect(AgentActivity.preview("說明：\n   ```swift\nlet a = 1\n```") == "說明： let a = 1", "縮排 3 格以內仍是行首")
         #expect(AgentActivity.preview("```swift let a = 1```") == "let a = 1")
     }
 
     @Test("程式碼區塊開頭那行的資訊字串（語言標籤後的屬性）整行移除")
     func removesInfoStringOfFencedBlock() {
         #expect(AgentActivity.preview("```swift title=x\ncode\n```") == "code")
-        #expect(AgentActivity.preview("請執行 ```npm install") == "請執行 install", "不在行首不是程式碼區塊，只拿掉標籤")
+    }
+
+    @Test("行中的三個反引號是行內程式碼：只移除反引號，每個字都保留")
+    func keepsWordsAfterMidLineTripleBackticks() {
+        #expect(AgentActivity.preview("請執行 ```npm install```") == "請執行 npm install")
+        #expect(AgentActivity.preview("請執行 ```npm install") == "請執行 npm install")
+        #expect(AgentActivity.preview("說明：```swift\nlet a = 1") == "說明：swift let a = 1")
+    }
+
+    @Test("行中的三個反引號不影響後面程式碼區塊的開頭與結尾判斷")
+    func midLineTripleBackticksDoNotShiftFencePairing() {
+        let text = "用 ```ls``` 看，或 ```npm test\n```sh\nls -la\n```。\n完成"
+        #expect(AgentActivity.preview(text) == "用 ls 看，或 npm test ls -la 。 完成")
     }
 
     @Test("單一 * 與 _ 保留")
