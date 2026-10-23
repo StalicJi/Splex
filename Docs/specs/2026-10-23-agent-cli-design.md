@@ -1,7 +1,7 @@
 # Agent CLI（`splex` 指令與 Unix Socket）設計
 
 日期：2026-10-23
-狀態：已實作（實作計畫 `Docs/plans/2026-10-23-agent-cli.md`）；實機驗收待完成。2026-10-23 經兩隊對抗審查修訂（裁決見第 12 節），實作期間的調整見第 13 節
+狀態：已實作（實作計畫 `Docs/plans/2026-10-23-agent-cli.md`）；2026-10-24 Debug 版實機驗收大部分完成（見 9.1），第 4 步後半、第 9、12 步待使用者驗收。2026-10-23 經兩隊對抗審查修訂（裁決見第 12 節），實作期間的調整見第 13 節
 
 ## 1. 目的
 
@@ -388,13 +388,38 @@ claude：splex task new --name fix-login --prompt-file - <<'EOF' … EOF
 12. `./Scripts/dev.sh install` 之後，正式版的 `Contents/Helpers/splex` 存在且簽章有效。
 13. 驗收完丟棄驗收用的任務，清掉 worktree 與 branch。
 
+### 9.1 2026-10-24 實機驗收結果（Debug 版，14124b2）
+
+這台機器沒有螢幕錄製與輔助使用權限，所以改由 Workspace 的預設指令在真的 Splex 終端機裡執行驗收腳本，把結果寫到暫存檔；需要外部呼叫時，用那個終端機的 token 執行 `Contents/Helpers/splex`（同一條 socket 與憑證路徑）。驗收用暫存的 git repo，Debug 版資料先備份，結束後還原並以 shasum 比對一致。
+
+| 步驟 | 結果 |
+|---|---|
+| 1 建置 | 通過：`xcodebuild -list` 有 `splex-cli`；`Splex.swiftmodule` 與 `SplexCLI.swiftmodule` 並存；`Contents/Helpers/splex` 存在，`codesign --verify --deep` 通過（ad-hoc） |
+| 2 環境 | 通過：`SPLEX_SOCKET` 指向 `dev.splex.Splex.debug/control/control.sock`；`control/` 0700、`control.sock` 0600；token 64 碼；Workspace 設定的假 `SPLEX_SESSION_TOKEN` 被覆蓋；Workspace 設定的 `/custom/bin` 保留在 PATH；login shell 的 `path_helper` 把系統目錄排到前面，Helpers 仍在 PATH，`command -v splex` 找得到 |
+| 3 開任務 | 通過：`task new --prompt-file -` 結束碼 0，輸出 `agent starting`、`reason claude 尚未啟動`；畫面與焦點未經目視（沒有螢幕權限），由 `SidebarTaskTooltipTests.testCLITaskKeepsSelectionAndFocus` 涵蓋 |
+| 4 list／status／wait | 部分通過：`list`、`status`、`--json` 正常；「claude 停下來後約 2 秒返回」需要使用者先在畫面上信任資料夾，未驗 |
+| 5 信任資料夾 | 通過：新 worktree 的 claude 卡在信任對話框時**不寫** `~/.claude/sessions/<pid>.json`，狀態為 `unknown`；`wait --timeout 150` 在 30 秒時以結束碼 0 返回並附上原因（第 10 節的待驗證事項因此確認） |
+| 6 Splex 以外 | 通過：沒有憑證時結束碼 3（訊息為第 5 節的「沒有可用的 Splex 服務」）；錯誤 token 為 `unauthorized`、結束碼 1 |
+| 7 上限 | 通過：預先放入 5 個 CLI 任務，第 6 個回 `limit_reached`、結束碼 1，訊息逐列列出 5 個任務 |
+| 8 重開 App | 通過：還原的終端機拿到新 token，`task list` 結束碼 0 |
+| 9 claude 實際使用 | 未驗：需要在 Debug 版終端機與 claude 互動並授權，留給使用者 |
+| 10 執行中重建 | 通過：`dev.sh build` 後 `task list` 結束碼 0，App 未崩潰 |
+| 11 從正式版啟動 Debug 版 | 未驗：目前的正式版還沒有這個功能，終端機沒有 `SPLEX_*` 可繼承；由 `InheritedSessionEnvironmentTests` 涵蓋 |
+| 12 install | 未驗：正式版正在執行（`install` 會拒絕），留給使用者 |
+| 13 清理 | 完成：worktree、branch、token 檔都已刪除，Debug 資料還原 |
+
+另外觀察到：
+- 結束 App 時 `control.sock` 會被刪除，只留 `control.lock`。
+- App 被強制結束（SIGTERM，沒有走 `applicationWillTerminate`）後殘留的 `control.sock`，下次啟動會被清掉重建。
+- 驗收腳本把終端機的指令換掉後，App 結束時會跳出既有的「仍有程式在執行」確認框；這是原本的行為，與本功能無關。
+
 ## 10. 風險、已知限制與待驗證事項
 
 **待驗證**
 
 - **手寫 pbxproj 新增 target**：synchronized group 同時屬於兩個 target、Copy Files 階段與簽章；驗證方式見 9 第 1 步。
 - **libghostty 的環境變數合併**：`TerminalSessionConfiguration.environment` 會覆蓋同名變數（現有註解如此），PATH 以 9 第 2 步確認。
-- **信任資料夾對話框**：Claude Code 在對話框期間是否寫出 `~/.claude/sessions/<pid>.json`、`status`／`waitingFor` 是什麼；依結果調整 4.3 的 `unknown` 規則（9 第 5 步）。
+- ~~**信任資料夾對話框**~~：2026-10-24 確認對話框期間不寫 `~/.claude/sessions/<pid>.json`，4.3 的 `unknown` 規則照原設計生效（9.1 第 5 步）。
 - **Claude Code 沙箱**：開啟沙箱時連 Unix socket 的結果。
 - **App Nap**：Splex 被完全遮住數分鐘後，`wait` 返回的延遲。
 - **Claude Code Bash 工具的 stdin**：`--prompt-file -` 與 heredoc 在 Bash 工具裡的行為（9 第 9 步）。
