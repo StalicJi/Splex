@@ -114,16 +114,16 @@ components:
 
 **Creative North Star: "The Status Line"**
 
-Splex 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。它拒絕 macOS source list 常見的「彩色圓點＋說明文字」，改成一欄可以由上而下一眼掃完的狀態字（WAIT／RUN／EXIT／FAIL），讓「哪個 agent 在等我」成為整個畫面唯一大聲的東西。
+Splex 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。它拒絕 macOS source list 常見的「彩色圓點＋說明文字」，改成一欄可以由上而下一眼掃完的狀態字（WAIT／RUN／IDLE／EXIT／FAIL），讓「哪個 agent 在等我」成為整個畫面唯一大聲的東西。
 
 外框是系統原生的：半透明側欄材質、系統語意色、SF Pro 與 SF Mono、SF Symbols，自動跟隨淺色／深色外觀與輔助功能設定。狀態色不是 App 自己挑的，而是直接取自使用者 Ghostty 主題的 ANSI 色盤，所以外框與任何終端機配色都屬於同一個世界；沒有主題時退回系統色。外框整體只用一個字級（12pt），層次只靠字重、大寫、反白與細分隔線。
 
-密度高而安靜：執行中是預設狀態，不需要被強調；顏色只出現在狀態與可操作元素上；唯一的有色色塊是 WAIT。
+密度高而安靜：開著（RUN、IDLE）是預設狀態，不需要被強調；顏色只出現在狀態與可操作元素上；唯一的有色色塊是 WAIT。
 
 **Key Characteristics:**
 - 單一字級（12pt SF Pro），等寬字（11pt SF Mono）只用於狀態字與資料。
 - 全 App 共用同一個狀態欄位元件：SF Symbol＋等寬狀態字，固定寬度上下對齊。
-- 狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝EXIT）。
+- 狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝IDLE／EXIT）。
 - WAIT 是唯一的有色反白色塊；選取中的 Tab 與 Sidebar 選取列同樣是無彩的淺灰底。
 - 原生材質與系統語意色，無自訂陰影、無漸層。
 
@@ -137,7 +137,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Secondary
 - **Running Green**（RUN，主題 ANSI green，退回 `systemGreen`）：Sidebar、狀態列、Inspector 的 RUN 狀態字與符號。
 - **Failure Red**（FAIL，主題 ANSI red，退回 `systemRed`）：啟動失敗的狀態字與符號。
-- **Exited Gray**（EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：已結束的狀態字與符號。
+- **Exited Gray**（IDLE／EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：閒置與已結束的狀態字與符號。
 
 ### Neutral
 - **Label**（`labelColor`）：名稱與主要文字；選取中 Tab 的底色（0.88 不透明度）。
@@ -149,7 +149,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Named Rules
 **The Borrowed Palette Rule.** 狀態色一律從 `ANSIPalette` 解析（`StatusColors.resolve`），沒有主題時退回對應的系統色。不要為狀態寫死自訂色值。
 
-**The Legible Text Rule.** 非色塊的狀態字（RUN／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。
+**The Legible Text Rule.** 非色塊的狀態字（RUN／IDLE／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。
 
 **The One Plate Rule.** WAIT 是唯一的有色色塊。其他狀態只有彩色文字，選取中的 Tab 與 Sidebar 選取列是無彩的淺灰底；新增狀態或元件不得再引入第二種有色色塊。
 
@@ -214,12 +214,13 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Status Column（招牌元件，`StatusBadge`）
 終端機狀態列式的狀態欄位，Sidebar、Tab 列、狀態列、Inspector 共用同一個元件，狀態在全 App 長得一樣。
 - **結構：** SF Symbol（9pt semibold）＋3pt 間距＋Token 狀態字；高 16pt，左右內距 4pt。
-- **符號：** WAIT `circle.fill`、RUN `circle.lefthalf.filled`、EXIT `circle.slash`、FAIL `xmark.circle.fill`。狀態永遠由符號＋文字表達，不只靠顏色。
-- **Agent 狀態**（Inspector，`StatusIndicator`）：主對話閒置 IDLE `circle`；子代理 RUN／FAIL 沿用上面的符號，完成 DONE `checkmark.circle`、停止 STOP `stop.circle`。IDLE、DONE、STOP 用 EXIT 的灰，顏色規則與終端機狀態相同。
+- **符號：** WAIT `circle.fill`、RUN `circle.lefthalf.filled`、IDLE `circle`、EXIT `circle.slash`、FAIL `xmark.circle.fill`。狀態永遠由符號＋文字表達，不只靠顏色。
+- **RUN 與 IDLE：** 終端機開著時，前景有指令在跑、或 AI CLI 主對話在忙是 RUN；Shell 停在提示字元（前景程序是 Shell 本身、不是 `-c` 執行指令）、或 AI CLI 主對話閒置是 IDLE。
+- **Agent 狀態**（Inspector，`StatusIndicator`）：主對話閒置 IDLE（與終端機的 IDLE 相同）；子代理 RUN／FAIL 沿用上面的符號，完成 DONE `checkmark.circle`、停止 STOP `stop.circle`。IDLE、DONE、STOP 用 EXIT 的灰，顏色規則與終端機狀態相同。
 - **樣式：** 完整版（符號＋狀態字，52pt）與只有符號版（16pt，WAIT 不畫色塊）；同一個元件可在執行中切換（Inspector 變窄時）。窗格標題列平時用只有符號版，WAIT 時切成完整版（色塊＋狀態字），所以標題列上只有這一個 WAIT。
 - **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。語音名稱與 tooltip 是「輪到你」（畫面上仍是 WAIT）。
 - **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出狀態字、Agent 狀態與數量的意思。
-- **RUN／EXIT／FAIL：** 彩色文字，依 Legible Text Rule 調整到 4.5:1。
+- **RUN／IDLE／EXIT／FAIL：** 彩色文字，依 Legible Text Rule 調整到 4.5:1。
 - **放在有色底上**（選取中 Tab、強調選取列）：非色塊狀態改用 `foregroundOverride`；WAIT 色塊不受影響。
 - **閃爍：** 同一個對象的狀態真的從非 WAIT 變成 WAIT 時，色塊以 `labelColor` 起始反白閃一次（120ms，ease-out）。cell 重用換對象時不閃；系統「減少動態效果」開啟時不播放。
 - **輔助功能：** 元件本身不是無障礙元素，狀態的語音名稱併入所在列的 accessibility label；tooltip 為語音名稱。
@@ -228,7 +229,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 窗格標題列 AI icon 旁的子代理計數，只有文字「子代理 N」（Token 字型，N 是執行中的子代理數），0 個時隱藏。它不畫色塊（色塊只給 WAIT），WAIT 時照樣顯示；點一下打開 Inspector 並把這個窗格設為作用中。
 
 ### Tab（tmux window list）
-- **內容：** Data 字型的編號＋名稱，非 RUN 時加只有符號的狀態旗標；關閉鈕僅在選取或滑過時顯示（以透明度切換，不影響排版與鍵盤操作）。
+- **內容：** Data 字型的編號＋名稱，不是 RUN、IDLE 時加只有符號的狀態旗標；關閉鈕僅在選取或滑過時顯示（以透明度切換，不影響排版與鍵盤操作）。
 - **預設：** 無底色，名稱 `labelColor`，編號 `secondaryLabelColor`。
 - **滑過：** `quaternaryLabelColor` 底。
 - **選取：** 與 Sidebar 選取列相同——`unemphasizedSelectedContentBackgroundColor` 底、6pt 圓角與同樣的淡陰影，文字維持 `labelColor`，名稱改 600 字重。
@@ -236,7 +237,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Sidebar Row（prompt 式列）
 - **第一行：** 狀態欄位、名稱（選取或 WAIT 時 600）、⌘N 快捷鍵（Data）。
 - **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。
-- **數量欄：** `執行中/全部`；全部執行中時只顯示總數（`2`），否則顯示 `1/2`。格式只有一個定義（`RunningCount`），Sidebar 與 Inspector 共用，不各自拼字串。有 tooltip「執行中／全部終端機」，並寫入該列的 accessibility label。
+- **數量欄：** `還開著/全部`（還開著＝程序活著，RUN 或 IDLE 都算）；全部開著時只顯示總數（`2`），否則顯示 `1/2`。格式只有一個定義（`RunningCount`），Sidebar 與 Inspector 共用，不各自拼字串。有 tooltip「還開著／全部終端機」，並寫入該列的 accessibility label。
 - **強調選取（Sidebar 取得焦點）：** 文字與符號改 `alternateSelectedControlTextColor`，數量與快捷鍵為其 0.85 不透明度。
 
 ### Pane Card（終端機窗格，`TerminalAreaView`）
@@ -280,11 +281,11 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 畫面以外的行為約定，新增功能時一併遵守。
 
-**The Single Source of State Rule.** 一個終端機的狀態只有一個答案：`WorkspaceManager.status(of:)` 取「提示的狀態」與「claude 仍在等（`agentWaiting`）」較高者，Sidebar、Tab、窗格標題列、狀態列、Inspector 都讀它。claude 還在等，所有層級就都是 WAIT，看過一眼不會讓它消失；不要在某一層自己再推一個「在等你」。
+**The Single Source of State Rule.** 一個終端機的狀態只有一個答案：`WorkspaceManager.status(of:)` 取「提示的狀態」與「claude 仍在等（`agentWaiting`）」較高者，兩者都沒有時再分 RUN／IDLE／EXIT／FAIL，Sidebar、Tab、窗格標題列、狀態列、Inspector 都讀它。前景指令開始、結束沒有事件，`AgentMonitor` 每一輪（2 秒）呼叫 `refreshStatuses()` 重算，有變才重繪。claude 還在等，所有層級就都是 WAIT，看過一眼不會讓它消失；不要在某一層自己再推一個「在等你」。
 
 **The Cover Rule.** 終端機被 Git 歷史或審閱蓋住時（`isTerminalCovered`），終端機選單指令停用、不交出鍵盤焦點、不算「正在看」（提示照常進來）。跳轉（`reveal`）一律先離開審閱與 Git 歷史再交焦點，意見保留。
 
-**The One Count Rule.** 終端機計數只有一個定義（`RunningCount`）：全部執行中只寫總數（`2`），否則 `1/2`；語音念成「2 個終端機，1 個執行中」。Sidebar 與 Inspector 共用；子代理計數是另一個格式（「1 執行中/3」）。
+**The One Count Rule.** 終端機計數只有一個定義（`RunningCount`）：全部開著只寫總數（`2`），否則 `1/2`；語音念成「2 個終端機，1 個還開著」。Sidebar 與 Inspector 共用；子代理計數是另一個格式（「1 執行中/3」）。
 
 **The Task Actions Live in the Task Bar Rule.** 任務的生命週期動作（審閱、繼續修改、合併、重試清理、丟棄、只移除紀錄）只放在任務列與「任務」選單，審閱畫面不重複。
 
@@ -296,7 +297,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Do** 所有狀態顯示都使用 `StatusBadge`，不要另做圓點或彩色標籤。
 - **Do** 狀態色從 `StatusBadge.palette`（主題 ANSI 色盤）解析，退回系統色。
 - **Do** 非色塊狀態字對 `windowBackgroundColor` 維持 ≥4.5:1。
-- **Do** 讓 RUN 保持安靜：Tab 列不為 RUN 顯示旗標。
+- **Do** 讓 RUN、IDLE 保持安靜：Tab 列不為它們顯示旗標。
 - **Do** 層次只用字重、大寫、反白與細分隔線，字級固定 12pt（等寬 11pt）。
 - **Do** 每個狀態都搭配 SF Symbol 與文字，並把語音名稱寫進所在列的 accessibility label。
 - **Do** 遵守「減少動態效果」與「提高對比」：前者停用閃爍，後者為 WAIT 色塊加 1pt `labelColor` 描邊、為 Inspector 分組卡片加 1pt `separatorColor` 外框。

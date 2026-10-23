@@ -56,4 +56,18 @@ final class CodingAgentTests: XCTestCase {
         XCTAssertEqual(arguments, CommandLine.arguments, "讀到的參數與程序自己看到的一致")
         XCTAssertNil(ProcessArguments.read(pid: 0))
     }
+
+    /// 前景是 Shell 本身才算停在提示字元；Shell 以 `-c` 執行指令、或前景是其他程式都不算。
+    func testRecognizesInteractiveShell() {
+        XCTAssertTrue(ProcessArguments.isInteractiveShell(["-zsh"]), "登入 Shell 的 argv[0] 開頭是 -")
+        XCTAssertTrue(ProcessArguments.isInteractiveShell(["-/bin/zsh"]), "Ghostty 以 exec -l 啟動的登入 Shell")
+        XCTAssertTrue(ProcessArguments.isInteractiveShell(["/bin/zsh", "-l"]))
+        XCTAssertTrue(ProcessArguments.isInteractiveShell(["/bin/bash", "--login"]))
+        XCTAssertTrue(ProcessArguments.isInteractiveShell(["/opt/homebrew/bin/fish"]))
+        XCTAssertFalse(ProcessArguments.isInteractiveShell(["/bin/sh", "-c", "npm run dev"]), "用 Shell 執行指令")
+        XCTAssertFalse(ProcessArguments.isInteractiveShell(["-/bin/zsh", "-lic", "claude --resume x"]), "合併寫法的 -c")
+        XCTAssertFalse(ProcessArguments.isInteractiveShell(["vim", "README.md"]))
+        XCTAssertFalse(ProcessArguments.isInteractiveShell(["node", "/usr/local/bin/claude"]))
+        XCTAssertFalse(ProcessArguments.isInteractiveShell([]))
+    }
 }

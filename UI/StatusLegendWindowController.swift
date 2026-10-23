@@ -48,14 +48,14 @@ final class StatusLegendWindowController: NSWindowController {
             switch status {
             case .waiting: (status, "輪到你：claude 等你授權或回覆、回答完成、響鈴或送出通知")
             case .failed: (status, "啟動失敗或子代理失敗")
-            case .running: (status, "程序還在跑（claude 閒置也算，任務會另外寫「claude 閒置」）")
+            case .running: (status, "前景有指令在跑，或 claude 在忙")
+            case .idle: (status, "開著但沒在做事：Shell 停在提示字元，或 claude 閒置")
             case .exited: (status, "已結束，可以重新啟動")
             }
         })
 
     private func subagentRows() -> [NSView] {
         [
-            badgeRow(StatusIndicator.idle, "主對話閒置，等你下指令"),
             badgeRow(Subagent.State.completed.indicator, "子代理完成"),
             badgeRow(Subagent.State.stopped.indicator, "子代理被停止"),
         ]
@@ -63,7 +63,7 @@ final class StatusLegendWindowController: NSWindowController {
 
     private func numberRows() -> [NSView] {
         [
-            dataRow("1/2", "執行中／全部終端機"),
+            dataRow("1/2", "還開著／全部終端機"),
             dataRow("子代理 2", "窗格標題列：這是第 2 個子代理"),
             dataRow("1 執行中/3", "Inspector：執行中的子代理／全部"),
             dataRow("新的 N、仍在等你 M", "工具列「需要注意」；Dock 只算新的"),

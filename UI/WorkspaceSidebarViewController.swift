@@ -683,7 +683,7 @@ private final class WorkspaceRowView: NSTableCellView {
         }
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
         countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        countLabel.toolTip = "執行中／全部終端機"
+        countLabel.toolTip = "還開著／全部終端機"
         shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
 
         let firstLine = NSStackView(views: [badge, nameLabel, NSView(), shortcutLabel])

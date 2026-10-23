@@ -21,7 +21,7 @@ final class StatusLegendTests: XCTestCase {
         XCTAssertTrue(drawn.contains(Subagent.State.stopped.indicator))
 
         let visibleText = allSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }.joined(separator: "\\n")
-        XCTAssertTrue(visibleText.contains("claude 閒置也算"))
+        XCTAssertTrue(visibleText.contains("Shell 停在提示字元，或 claude 閒置"), "IDLE 說明兩種閒置")
         XCTAssertTrue(visibleText.contains("Dock 只算"))
         XCTAssertTrue(visibleText.contains("splex-usage.json"))
     }

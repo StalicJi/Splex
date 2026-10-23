@@ -36,6 +36,53 @@ final class SessionStatusTests: XCTestCase {
         XCTAssertEqual(SessionStatus.summary(of: [.exited]), .exited)
     }
 
+    func testSummaryRanksIdleBetweenRunningAndExited() {
+        XCTAssertEqual(SessionStatus.summary(of: [.idle, .running]), .running, "有終端機在跑就是 RUN")
+        XCTAssertEqual(SessionStatus.summary(of: [.exited, .idle]), .idle, "還開著的終端機不被結束的蓋過")
+        XCTAssertEqual(SessionStatus.summary(of: [.idle, .waiting]), .waiting)
+        XCTAssertEqual(SessionStatus.summary(of: [.idle]), .idle)
+    }
+
+    /// Shell 停在提示字元、或 AI CLI 主對話閒置是 IDLE；前景有指令在跑才是 RUN。
+    func testLiveSessionIsIdleUntilSomethingRuns() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+
+        session.isAtShellPrompt = true
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .idle)
+        XCTAssertEqual(manager.status(ofWorkspace: a), .idle)
+
+        session.isAtShellPrompt = false
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .running, "前景執行指令")
+
+        manager.setAgentIdle(true, for: sessionID)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .idle, "claude 主對話閒置")
+        manager.setAgentIdle(false, for: sessionID)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .running, "claude 開始忙")
+
+        manager.terminateSessions(in: a)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .exited)
+    }
+
+    /// 前景指令開始、結束沒有事件，定期重算時狀態有變才通知畫面重繪。
+    func testRefreshStatusesNotifiesOnlyWhenSomethingChanged() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        manager.refreshStatuses()
+        var changes: [WorkspaceChange] = []
+        manager.onChange = { changes.append($0) }
+
+        manager.refreshStatuses()
+        XCTAssertTrue(changes.isEmpty, "狀態沒變不重繪")
+
+        session.isAtShellPrompt = true
+        manager.refreshStatuses()
+        XCTAssertEqual(changes, [.attention])
+    }
+
     func testWorkspaceStatusFollowsAttentionAndProcessLifecycle() throws {
         let manager = makeManager()
         let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)

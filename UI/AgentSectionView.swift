@@ -142,15 +142,10 @@ extension AgentActivity {
         }
     }
 
-    /// 跟狀態欄位的 IDLE 同一個條件：主對話閒置，也沒有子代理在跑。
-    var isIdle: Bool { status == .idle && !hasRunningSubagent }
-
     /// 最後一次有動作的時間：主對話狀態改變與子代理的活動中最新的。
     var lastActionDate: Date? {
         ([statusChangedAt] + subagents.map(\.lastActivityAt)).compactMap { $0 }.max()
     }
-
-    private var hasRunningSubagent: Bool { subagents.contains { $0.state == .running } }
 }
 
 /// 卡片的標題列：AI icon、窗格標題、右側狀態欄位；第二行是多久前有動作。

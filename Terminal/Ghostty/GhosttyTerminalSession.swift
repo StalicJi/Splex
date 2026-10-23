@@ -93,6 +93,13 @@ final class GhosttyTerminalSession: TerminalSession {
         return pid > 0 && pid <= UInt64(Int32.max) ? Int32(pid) : nil
     }
 
+    /// 每次都重讀 argv，不能用 pid 快取：exec 換程式時 pid 不變。Shell 執行指令時，fork 出的子程序
+    /// 先成為前景、exec 前 argv 仍是 Shell；`zsh -lic '…; exec zsh -l'` 也是同一個 pid 從執行指令變回提示字元。
+    var isAtShellPrompt: Bool {
+        guard let pid = foregroundProcessID, let arguments = ProcessArguments.read(pid: pid) else { return false }
+        return ProcessArguments.isInteractiveShell(arguments)
+    }
+
     var codingAgent: CodingAgent? {
         guard let pid = foregroundProcessID, let arguments = ProcessArguments.read(pid: pid) else { return nil }
         return CodingAgent.detect(arguments: arguments)

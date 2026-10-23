@@ -199,8 +199,8 @@ private final class TabItemView: NSStackView {
         closeButton.identifier = identifier
         closeButton.setAccessibilityLabel("關閉 Tab：\(item.title)")
 
-        // 執行中是常態，不標示；其他狀態才在名稱後面加符號。
-        badge.status = item.status == .running ? nil : item.status
+        // 開著（執行中或閒置）是常態，不標示；其他狀態才在名稱後面加符號。
+        badge.status = item.status?.isAlive == true ? nil : item.status
         badge.isHidden = badge.status == nil
 
         // 與 Sidebar 選取列相同的陰影，讓選取中的 Tab 浮在 Tab 列上。
@@ -223,7 +223,7 @@ private final class TabItemView: NSStackView {
     }
 
     static func spokenLabel(for item: Item) -> String {
-        guard let status = item.status, status != .running else { return item.title }
+        guard let status = item.status, !status.isAlive else { return item.title }
         return "\(item.title)，\(status.spokenName)"
     }
 

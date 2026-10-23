@@ -5,7 +5,7 @@ import QuartzCore
 /// 除了終端機狀態（`status`），也顯示 Inspector 的主對話與子代理狀態（`indicator`，例如 IDLE、DONE、STOP）。
 ///
 /// 像終端機狀態列：固定寬度的等寬狀態字，前面是符號，不只靠顏色辨識。
-/// 顏色取自終端機主題的 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝EXIT）。
+/// 顏色取自終端機主題的 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝IDLE／EXIT）。
 /// WAIT 是唯一的反白色塊，直接用主題的黃色，色塊上的字選黑或白中對比較高的一個；
 /// 其他狀態是彩色文字，對比不足 4.5:1 時往遠離背景的方向混色（主題色常為深色背景設計，淺色外觀下會太淡）。
 @MainActor
@@ -214,8 +214,8 @@ extension SessionStatus {
 }
 
 extension StatusIndicator {
-    /// Claude Code 主對話閒置：空心圓（還沒結束、只是沒在動），顏色同 EXIT。
-    static let idle = StatusIndicator(token: "IDLE", symbolName: "circle", spokenName: "閒置", tone: .exited)
+    /// Claude Code 主對話閒置：與終端機的 IDLE 同一個樣子。
+    static let idle = SessionStatus.idle.indicator
 }
 
 extension Subagent.State {
@@ -235,6 +235,7 @@ extension SessionStatus {
     var token: String {
         switch self {
         case .waiting: "WAIT"
+        case .idle: "IDLE"
         case .running: "RUN"
         case .exited: "EXIT"
         case .failed: "FAIL"
@@ -244,16 +245,18 @@ extension SessionStatus {
     var spokenName: String {
         switch self {
         case .waiting: "輪到你"
+        case .idle: "閒置"
         case .running: "執行中"
         case .exited: "已結束"
         case .failed: "失敗"
         }
     }
 
-    /// 實心＝等你、半圈＝執行中、斜線＝已結束、叉＝失敗。
+    /// 實心＝等你、空心＝閒置（還開著、只是沒在動）、半圈＝執行中、斜線＝已結束、叉＝失敗。
     var symbolName: String {
         switch self {
         case .waiting: "circle.fill"
+        case .idle: "circle"
         case .running: "circle.lefthalf.filled"
         case .exited: "circle.slash"
         case .failed: "xmark.circle.fill"
@@ -297,7 +300,7 @@ enum StatusColors {
         case .waiting: palette?.yellow ?? .systemYellow
         case .running: palette?.green ?? .systemGreen
         case .failed: palette?.red ?? .systemRed
-        case .exited: palette?.brightBlack ?? .secondaryLabelColor
+        case .idle, .exited: palette?.brightBlack ?? .secondaryLabelColor
         }
     }
 }

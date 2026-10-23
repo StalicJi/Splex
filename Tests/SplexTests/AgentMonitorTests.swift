@@ -218,6 +218,26 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(manager.status(of: sessionID, in: a), .running)
     }
 
+    /// claude 主對話閒置時終端機是 IDLE，開始忙回到 RUN；離開 claude 後不再沿用閒置。
+    func testIdleConversationMakesTerminalIdle() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        refresh(monitor)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .idle)
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        refresh(monitor)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .running)
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle")
+        refresh(monitor)
+        engine.createdSessions.first?.codingAgent = nil
+        refresh(monitor)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .running, "回到 Shell 後看前景程序，不沿用 claude 的閒置")
+    }
+
     /// 離開 claude 回到 Shell（不再是監看對象）時，也要清掉「仍在等」。
     func testLeavingClaudeClearsAgentWaiting() throws {
         let manager = makeManager()

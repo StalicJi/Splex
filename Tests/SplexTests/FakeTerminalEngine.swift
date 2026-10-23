@@ -44,6 +44,8 @@ final class FakeTerminalSession: TerminalSession {
     var codingAgent: CodingAgent?
     /// 模擬前景程序的 pid（對應 Claude Code 登記檔用）。
     var foregroundProcessID: Int32?
+    /// 模擬 Shell 停在提示字元。
+    var isAtShellPrompt = false
     /// 模擬支援捲動緩衝搜尋的窗格。
     var searchTarget: TerminalSearchTarget?
     private(set) var closeCount = 0

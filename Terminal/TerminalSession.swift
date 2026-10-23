@@ -77,6 +77,7 @@ extension TerminalSession {
     var unfocusedPaneOverlay: NSColor? { nil }
     /// 預設取不到；Ghostty 的實作從 surface 讀取。
     var foregroundProcessID: Int32? { nil }
+    var isAtShellPrompt: Bool { false }
     var searchTarget: TerminalSearchTarget? { nil }
 }
 
@@ -114,6 +115,9 @@ protocol TerminalSession: AnyObject {
     /// PTY 前景行程群組的 leader（使用者在 Shell 裡執行的指令）；取不到時為 nil。
     /// 用來對應 AI CLI 自己用 pid 記下的狀態檔，例如 Claude Code 的 `~/.claude/sessions/<pid>.json`。
     var foregroundProcessID: Int32? { get }
+
+    /// 前景是 Shell 本身（停在提示字元，沒有在跑指令）；取不到前景程序時為 false。
+    var isAtShellPrompt: Bool { get }
 
     /// 標題列搜尋列綁定這個窗格時用的接線；nil 表示不支援捲動緩衝搜尋。
     var searchTarget: TerminalSearchTarget? { get }

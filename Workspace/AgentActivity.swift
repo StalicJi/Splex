@@ -87,6 +87,11 @@ enum AgentAlert: Hashable, Sendable {
 }
 
 extension AgentActivity {
+    /// 主對話閒置，也沒有子代理在跑：狀態欄位與終端機狀態都顯示 IDLE。
+    var isIdle: Bool { status == .idle && !hasRunningSubagent }
+
+    var hasRunningSubagent: Bool { subagents.contains { $0.state == .running } }
+
     /// 沒有執行中的子代理時為 nil，不顯示。等你由 `agentWaiting` 表達，不在計數裡。
     var badge: AgentBadge? {
         let badge = AgentBadge(running: subagents.filter { $0.state == .running }.count)

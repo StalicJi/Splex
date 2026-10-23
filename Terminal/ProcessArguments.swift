@@ -1,4 +1,5 @@
 import Darwin
+import Foundation
 
 /// 讀取其他程序的啟動參數（argv）。只能讀同一個使用者的程序。
 enum ProcessArguments {
@@ -30,5 +31,25 @@ enum ProcessArguments {
             index = end + 1
         }
         return arguments.count == argc ? arguments : nil
+    }
+}
+
+extension ProcessArguments {
+    private static let interactiveShells: Set<String> = [
+        "zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh",
+    ]
+
+    /// 前景程序是互動式 Shell 本身，也就是停在提示字元、沒有在跑指令。
+    /// 程式名稱是常見 Shell（登入 Shell 的 argv[0] 開頭有 `-`，例如 `-zsh`、`-/bin/zsh`）；
+    /// 帶 `-c` 是用 Shell 執行一段指令，不算。Splex 接回 claude 對話時用的是合併寫法 `-lic`，也要認得。
+    static func isInteractiveShell(_ arguments: [String]) -> Bool {
+        guard let program = arguments.first else { return false }
+        let name = (program as NSString).lastPathComponent
+        let shellName = name.hasPrefix("-") ? String(name.dropFirst()) : name
+        return interactiveShells.contains(shellName) && !arguments.dropFirst().contains(where: isCommandFlag)
+    }
+
+    private static func isCommandFlag(_ argument: String) -> Bool {
+        argument.hasPrefix("-") && !argument.hasPrefix("--") && argument.contains("c")
     }
 }

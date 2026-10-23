@@ -58,6 +58,10 @@ final class WorkspaceManager {
     private var pendingAttention = AttentionQueue()
     /// claude 仍在等使用者的終端機；以 SessionID 記錄，搬到別的 Workspace 時不用改。
     private var agentWaitingBySession: [SessionID: AgentWaiting] = [:]
+    /// AI CLI 主對話閒置的終端機，由 `AgentMonitor` 每一輪寫入。
+    private var idleAgentSessions: Set<SessionID> = []
+    /// 上一輪算出的終端機狀態。前景指令開始、結束沒有事件，靠 `refreshStatuses()` 定期比對，有變才重繪。
+    private var lastStatuses: [SessionID: SessionStatus] = [:]
     /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
     private var lastVisitedAt: [SessionID: Date] = [:]
     private let now: () -> Date
@@ -595,7 +599,8 @@ final class WorkspaceManager {
     }
 
     /// 終端機的顯示狀態：取「提示的狀態」（子代理失敗是 FAIL，其餘是 WAIT）與「claude 仍在等 ? WAIT」較高的；
-    /// 兩者都沒有才看程序是否還活著。看過提示但 claude 還在等時仍是 WAIT。
+    /// 兩者都沒有才看程序：還活著時，AI CLI 主對話閒置或 Shell 停在提示字元是 IDLE，其餘是 RUN。
+    /// 看過提示但 claude 還在等時仍是 WAIT。
     func status(of sessionID: SessionID, in workspaceID: WorkspaceID) -> SessionStatus {
         let noticeStatus = pendingAttention.notice(for: sessionID)?.reason.status
         let waitingStatus: SessionStatus? = agentWaiting(for: sessionID) == nil ? nil : .waiting
@@ -603,9 +608,25 @@ final class WorkspaceManager {
             return needsUser
         }
         if sessions.isLive(sessionID) {
-            return .running
+            return isIdle(sessionID) ? .idle : .running
         }
         return workspace(workspaceID)?.sessions[sessionID]?.state == .failed ? .failed : .exited
+    }
+
+    private func isIdle(_ sessionID: SessionID) -> Bool {
+        idleAgentSessions.contains(sessionID) || sessions.session(for: sessionID)?.isAtShellPrompt == true
+    }
+
+    /// 重算所有終端機的狀態，和上一輪不同時通知 UI。`AgentMonitor` 每一輪讀完呼叫。
+    func refreshStatuses() {
+        let statuses = document.workspaces.reduce(into: [SessionID: SessionStatus]()) { statuses, workspace in
+            for sessionID in workspace.tabs.flatMap(\.paneSessions.values) {
+                statuses[sessionID] = status(of: sessionID, in: workspace.id)
+            }
+        }
+        guard statuses != lastStatuses else { return }
+        lastStatuses = statuses
+        onChange?(.attention)
     }
 
     /// Workspace 所有終端機合併後的狀態；沒有終端機時為 nil。
@@ -663,6 +684,15 @@ final class WorkspaceManager {
         guard agentWaitingBySession[sessionID] != waiting else { return }
         agentWaitingBySession[sessionID] = waiting
         onChange?(.attention)
+    }
+
+    /// `AgentMonitor` 每一輪寫入 AI CLI 主對話是否閒置；畫面由同一輪結束時的 `refreshStatuses()` 更新。
+    func setAgentIdle(_ isIdle: Bool, for sessionID: SessionID) {
+        if isIdle {
+            idleAgentSessions.insert(sessionID)
+        } else {
+            idleAgentSessions.remove(sessionID)
+        }
     }
 
     func agentWaiting(for sessionID: SessionID) -> AgentWaiting? {

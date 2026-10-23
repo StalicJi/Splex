@@ -141,6 +141,7 @@ final class AgentMonitor {
         knownAlerts = knownAlerts.filter { targets.keys.contains($0.key) }
         for sessionID in previousTargets.subtracting(targets.keys) {
             manager.setAgentWaiting(nil, for: sessionID)
+            manager.setAgentIdle(false, for: sessionID)
         }
         previousTargets = Set(targets.keys)
         for (sessionID, agent) in targets {
@@ -150,9 +151,11 @@ final class AgentMonitor {
                 knownAlerts.removeValue(forKey: sessionID)
                 manager.withdrawAgentWaiting(for: sessionID)
                 manager.setAgentWaiting(nil, for: sessionID)
+                manager.setAgentIdle(false, for: sessionID)
                 continue
             }
             manager.setAgentWaiting(agentWaiting(of: activity, agent: agent, sessionID: sessionID), for: sessionID)
+            manager.setAgentIdle(activity.isIdle, for: sessionID)
             let alerts = activity.alerts(after: previous[sessionID])
             defer { knownAlerts[sessionID] = alerts }
             guard let known = knownAlerts[sessionID] else { continue }
@@ -167,6 +170,7 @@ final class AgentMonitor {
             badges = newBadges
             onBadgesChange?()
         }
+        manager.refreshStatuses()
         onRefresh?()
     }
 
