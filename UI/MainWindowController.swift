@@ -345,6 +345,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         #selector(splitRight(_:)), #selector(splitDown(_:)), #selector(focusNextPane(_:)),
         #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)), #selector(resizePane(_:)),
         #selector(equalizePanes(_:)), #selector(togglePaneZoom(_:)), #selector(closePane(_:)),
+        #selector(selectTabByNumber(_:)),
     ]
 
     @objc func toggleFocusMode(_ sender: Any?) {
@@ -825,8 +826,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         selectTab(number: sender.tag)
     }
 
+    /// 選單與 ⌃1～9（`NumberKeyShortcut`）共用；終端機被蓋住時不切換 Tab，⌘1～9 切換 Workspace 不受影響。
     private func selectTab(number: Int) {
-        guard let id = manager.selectedWorkspace?.id else { return }
+        guard !content.isTerminalCovered, let id = manager.selectedWorkspace?.id else { return }
         manager.selectTab(atIndex: number - 1, in: id)
         content.focusActiveTerminal(force: true)
     }

@@ -187,6 +187,33 @@ final class TaskReviewViewTests: XCTestCase {
         XCTAssertTrue(controller.validateMenuItem(menuItem(#selector(MainWindowController.closePane(_:)))))
     }
 
+    /// ⌃1～9 切換 Tab 走 `NumberKeyShortcut`，不經過選單；審閱中一樣擋下。⌘1～9 切換 Workspace 不受影響。
+    func testControlDigitDoesNotSwitchTabWhileReviewing() throws {
+        let (controller, window, task, _) = try makeClaudeTask(state: .reviewing)
+        let firstTab = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTabID)
+        workspaces.newTab(in: task.workspaceID)
+        let secondTab = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTabID)
+        workspaces.selectTab(firstTab, in: task.workspaceID)
+        let tabItem = menuItem(#selector(MainWindowController.selectTabByNumber(_:)))
+        tabItem.tag = 2
+        let savedMenu = NSApp.mainMenu
+        NSApp.mainMenu = nil
+        defer { NSApp.mainMenu = savedMenu }
+
+        XCTAssertFalse(controller.validateMenuItem(tabItem), "審閱中停用切換 Tab")
+        try sendDigit(2, modifier: .control, to: window)
+        XCTAssertEqual(workspaces.workspace(task.workspaceID)?.selectedTabID, firstTab, "審閱中 ⌃2 不切換 Tab")
+
+        tasks.resumeWork(task.id)
+        XCTAssertTrue(controller.validateMenuItem(tabItem))
+        try sendDigit(2, modifier: .control, to: window)
+        XCTAssertEqual(workspaces.workspace(task.workspaceID)?.selectedTabID, secondTab, "離開審閱後 ⌃2 照常切換")
+
+        tasks.startReview(task.id)
+        try sendDigit(1, modifier: .command, to: window)
+        XCTAssertEqual(workspaces.selectedWorkspace?.id, appWorkspaceID, "審閱中 ⌘1 仍可切換 Workspace")
+    }
+
     func testCoveredTerminalNeverBecomesFirstResponder() throws {
         engine.makeFocusView = { FocusableView() }
         let (controller, window, task) = try makeController(state: .working)
@@ -286,6 +313,17 @@ final class TaskReviewViewTests: XCTestCase {
     }
 
     // MARK: - 輔助
+
+    /// 跟 `MainWindowLayoutTests.testControlDigitSwitchesTabWithoutMenu` 一樣從 App 的事件分派送出，
+    /// `NumberKeyShortcut` 的本地監看才收得到。
+    private func sendDigit(_ digit: Int, modifier: NSEvent.ModifierFlags, to window: NSWindow) throws {
+        let keyCodes: [Int: UInt16] = [1: 18, 2: 19]
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifier, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\(digit)",
+            charactersIgnoringModifiers: "\(digit)", isARepeat: false, keyCode: try XCTUnwrap(keyCodes[digit])))
+        NSApp.sendEvent(event)
+    }
 
     private func menuItem(_ action: Selector) -> NSMenuItem {
         NSMenuItem(title: "", action: action, keyEquivalent: "")
