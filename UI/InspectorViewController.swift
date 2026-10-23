@@ -87,6 +87,7 @@ final class InspectorViewController: NSViewController {
     /// 拖分隔線展開不會經過主視窗的 `reload()`，由展開後的第一次排版補上收起時略過的更新。
     /// 排版途中換卡片內容會再觸發排版，所以延到這次排版結束後；選單或快速鍵展開時主視窗已經 `reload()` 過，
     /// 到時 `skippedWhileCollapsed` 已清掉，不會再更新一次。
+    /// 不用 KVO 觀察 `isCollapsed`：文件沒保證拖曳改變時會發出通知，展開後的排版則一定會發生。
     private func scheduleCatchUpIfExpanded() {
         guard skippedWhileCollapsed, !isCatchUpScheduled, !isCollapsed else { return }
         isCatchUpScheduled = true

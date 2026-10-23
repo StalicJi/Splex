@@ -47,10 +47,21 @@ final class AgentWorkbenchViewTests: XCTestCase {
         return workbench
     }
 
-    /// 排版後讓 run loop 轉一下：捲到作用中卡片延到排版結束後才做。
-    private func layOutAndSettle(_ workbench: AgentWorkbenchView) {
+    /// 排版後等主佇列上已排定的工作（排版時延後的捲動）跑完；主佇列依序執行，排在後面的這一個跑到就代表前面的都跑完了。
+    private func layOutAndDrainMainQueue(_ workbench: AgentWorkbenchView) {
         workbench.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        let drained = expectation(description: "主佇列已排定的工作跑完")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+    }
+
+    /// 捲到作用中卡片延到排版結束後才做：一邊排版一邊等到卡片看得到。
+    private func waitUntilVisible(_ card: AgentPaneCardView, in workbench: AgentWorkbenchView, _ description: String,
+                                  file: StaticString = #filePath, line: UInt = #line) {
+        waitUntil(description, timeout: 2, file: file, line: line) {
+            workbench.layoutSubtreeIfNeeded()
+            return (try? isVisible(card, in: workbench)) == true
+        }
     }
 
     private func isVisible(_ card: AgentPaneCardView, in workbench: AgentWorkbenchView) throws -> Bool {
@@ -191,34 +202,29 @@ final class AgentWorkbenchViewTests: XCTestCase {
         let workbench = laidOut(AgentWorkbenchView(), height: 300)
         let ids = (0..<10).map { _ in SessionID() }
         workbench.show(summaries(ids, activeIndex: 0), now: now)
-        layOutAndSettle(workbench)
+        layOutAndDrainMainQueue(workbench)
 
         workbench.show(summaries(ids, activeIndex: 9), now: now)
-        layOutAndSettle(workbench)
+        workbench.layoutSubtreeIfNeeded()
 
         let scroll = try scrollView(in: workbench)
-        let documentView = try XCTUnwrap(scroll.documentView)
-        XCTAssertGreaterThan(documentView.frame.height, scroll.frame.height, "卡片放不下，要捲動")
-        let last = try XCTUnwrap(workbench.cards.last)
-        let lastFrame = last.convert(last.bounds, to: documentView)
-        XCTAssertTrue(scroll.documentVisibleRect.intersects(lastFrame), "作用中窗格改變時捲到它的卡片")
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.frame.height, "卡片放不下，要捲動")
+        waitUntilVisible(try XCTUnwrap(workbench.cards.last), in: workbench, "作用中窗格改變時捲到它的卡片")
     }
 
-    /// 排版途中不強制排版也不捲動（避免巢狀排版）；這次排版結束、run loop 轉回來後才捲到作用中卡片。
+    /// 排版途中不強制排版也不捲動（避免巢狀排版）；這次排版結束、主佇列輪到時才捲到作用中卡片。
     func testScrollToActiveCardWaitsUntilLayoutPassEnds() throws {
         let workbench = laidOut(AgentWorkbenchView(), height: 300)
         let ids = (0..<10).map { _ in SessionID() }
         workbench.show(summaries(ids, activeIndex: 0), now: now)
-        layOutAndSettle(workbench)
+        layOutAndDrainMainQueue(workbench)
 
         workbench.show(summaries(ids, activeIndex: 9), now: now)
         workbench.layoutSubtreeIfNeeded()
         let last = try XCTUnwrap(workbench.cards.last)
         XCTAssertFalse(try isVisible(last, in: workbench), "排版當下還沒捲")
 
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-
-        XCTAssertTrue(try isVisible(last, in: workbench), "排版結束後捲到作用中窗格的卡片")
+        waitUntilVisible(last, in: workbench, "排版結束後捲到作用中窗格的卡片")
     }
 
     /// 使用者往下捲後，作用中窗格沒變的更新不能把畫面捲回去。
@@ -226,7 +232,7 @@ final class AgentWorkbenchViewTests: XCTestCase {
         let workbench = laidOut(AgentWorkbenchView(), height: 300)
         let ids = (0..<10).map { _ in SessionID() }
         workbench.show(summaries(ids, activeIndex: 0), now: now)
-        layOutAndSettle(workbench)
+        layOutAndDrainMainQueue(workbench)
         let scroll = try scrollView(in: workbench)
         let documentView = try XCTUnwrap(scroll.documentView)
         let bottom = documentView.frame.height - scroll.contentView.bounds.height
@@ -236,7 +242,7 @@ final class AgentWorkbenchViewTests: XCTestCase {
         let before = scroll.documentVisibleRect.origin.y
 
         workbench.show(summaries(ids, activeIndex: 0, changedAgo: 32), now: now)
-        layOutAndSettle(workbench)
+        layOutAndDrainMainQueue(workbench)
 
         XCTAssertEqual(scroll.documentVisibleRect.origin.y, before, accuracy: 0.5, "作用中窗格沒變時不捲動")
     }
@@ -246,15 +252,15 @@ final class AgentWorkbenchViewTests: XCTestCase {
         let workbench = laidOut(AgentWorkbenchView(), height: 300)
         let ids = (0..<10).map { _ in SessionID() }
         workbench.show(summaries(ids, activeIndex: 0), now: now)
-        layOutAndSettle(workbench)
+        layOutAndDrainMainQueue(workbench)
         try scrollToBottom(workbench)
         let first = try XCTUnwrap(workbench.cards.first)
         XCTAssertFalse(try isVisible(first, in: workbench))
 
         workbench.revealActiveCard()
-        layOutAndSettle(workbench)
+        workbench.layoutSubtreeIfNeeded()
 
-        XCTAssertTrue(try isVisible(first, in: workbench), "捲回作用中窗格的卡片")
+        waitUntilVisible(first, in: workbench, "捲回作用中窗格的卡片")
     }
 
     /// 不在畫面上（不在視窗裡）時的排版不算捲過：放進視窗後才捲到作用中窗格的卡片。
@@ -269,9 +275,9 @@ final class AgentWorkbenchViewTests: XCTestCase {
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
 
-        layOutAndSettle(laidOut(workbench, height: 300))
+        _ = laidOut(workbench, height: 300)
 
-        XCTAssertTrue(try isVisible(workbench.cards[5], in: workbench), "放進視窗後捲到作用中窗格的卡片")
+        waitUntilVisible(workbench.cards[5], in: workbench, "放進視窗後捲到作用中窗格的卡片")
     }
 
     /// 子代理很多的卡片不在卡片內捲動，而是由區段本身捲動。

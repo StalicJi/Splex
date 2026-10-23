@@ -154,9 +154,8 @@ final class InspectorViewControllerTests: XCTestCase {
 
         collapsed.item.isCollapsed = false
         collapsed.inspector.reload()
-        waitForLayout(collapsed.window)
 
-        try assertShowsCurrentDataAndRevealsActiveCard(collapsed)
+        try waitUntilShowsCurrentDataAndRevealsActiveCard(collapsed)
     }
 
     /// 拖分隔線展開不會經過主視窗的 `reload()`；Inspector 自己發現展開，馬上換成目前的資料、捲到作用中窗格。
@@ -165,12 +164,33 @@ final class InspectorViewControllerTests: XCTestCase {
         defer { collapsed.window.orderOut(nil) }
 
         collapsed.item.isCollapsed = false
-        waitForLayout(collapsed.window)
 
-        try assertShowsCurrentDataAndRevealsActiveCard(collapsed)
+        try waitUntilShowsCurrentDataAndRevealsActiveCard(collapsed)
+    }
+
+    /// 選單或快速鍵展開時主視窗先展開再 `reload()`（`setInspectorCollapsed(false)`）：
+    /// 展開後的排版排定的補更新看到已經更新過，不再讀一次狀態、重畫一次。
+    func testExpandingThroughToggleDoesNotCatchUpAgain() throws {
+        let collapsed = try makeCollapsedInspectorWithStaleCards()
+        defer { collapsed.window.orderOut(nil) }
+
+        collapsed.item.isCollapsed = false
+        // 先排版，讓展開後的補更新在 reload() 之前就排定，才測得到兩條路徑重疊的情況。
+        collapsed.window.contentView?.layoutSubtreeIfNeeded()
+        collapsed.inspector.reload()
+        let readsAfterReload = collapsed.activityReads.count
+        layOutAndDrainMainQueue(collapsed.window)
+
+        XCTAssertEqual(collapsed.activityReads.count, readsAfterReload, "reload() 已經更新過，不再補更新")
+        try waitUntilShowsCurrentDataAndRevealsActiveCard(collapsed)
     }
 
     // MARK: - 輔助
+
+    /// 數 Inspector 讀了幾次 AI 狀態：每次更新卡片都會每個窗格讀一次。
+    private final class CallCounter {
+        var count = 0
+    }
 
     private struct CollapsedInspector {
         let inspector: InspectorViewController
@@ -178,6 +198,7 @@ final class InspectorViewControllerTests: XCTestCase {
         let window: NSWindow
         let workbench: AgentWorkbenchView
         let scroll: NSScrollView
+        let activityReads: CallCounter
     }
 
     /// 12 個 AI 窗格、捲到最上面後收起，收起期間第一個窗格改了標題（卡片還是舊的）。
@@ -189,9 +210,10 @@ final class InspectorViewControllerTests: XCTestCase {
             manager.newTab(in: id)
             try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
         }
-        let (inspector, item, window) = makeSplitInspector(manager)
+        let activityReads = CallCounter()
+        let (inspector, item, window) = makeSplitInspector(manager, activityReads: activityReads)
         inspector.reload()
-        waitForLayout(window)
+        layOutAndDrainMainQueue(window)
         let workbench = try workbench(in: inspector)
         XCTAssertEqual(workbench.cards.count, 12)
         XCTAssertEqual(workbench.cards.last?.summary?.isActive, true)
@@ -200,34 +222,47 @@ final class InspectorViewControllerTests: XCTestCase {
         scroll.reflectScrolledClipView(scroll.contentView)
 
         item.isCollapsed = true
-        waitForLayout(window)
+        layOutAndDrainMainQueue(window)
         engine.createdSessions[0].title = "改過的標題"
         inspector.reload()
         XCTAssertEqual(workbench.cards.first?.summary?.title, "Claude Code", "收起時不更新")
-        return CollapsedInspector(inspector: inspector, item: item, window: window, workbench: workbench, scroll: scroll)
+        return CollapsedInspector(inspector: inspector, item: item, window: window, workbench: workbench, scroll: scroll,
+                                  activityReads: activityReads)
     }
 
-    private func assertShowsCurrentDataAndRevealsActiveCard(_ collapsed: CollapsedInspector,
-                                                            file: StaticString = #filePath, line: UInt = #line) throws {
+    /// 展開後的補更新與捲到作用中卡片都延到排版之後，一邊排版一邊等到條件成立。
+    private func waitUntilShowsCurrentDataAndRevealsActiveCard(_ collapsed: CollapsedInspector,
+                                                               file: StaticString = #filePath, line: UInt = #line) throws {
         let workbench = collapsed.workbench
+        let active = try XCTUnwrap(workbench.cards.last, file: file, line: line)
+        let documentView = try XCTUnwrap(collapsed.scroll.documentView, file: file, line: line)
+        func isActiveCardVisible() -> Bool {
+            collapsed.scroll.documentVisibleRect.intersects(active.convert(active.bounds, to: documentView))
+        }
+        waitUntil("展開後換成目前的資料並捲到作用中窗格", timeout: 2, file: file, line: line) {
+            collapsed.window.contentView?.layoutSubtreeIfNeeded()
+            return workbench.cards.first?.summary?.title == "改過的標題" && isActiveCardVisible()
+        }
         XCTAssertEqual(workbench.cards.first?.summary?.title, "改過的標題", "展開後換成目前的資料", file: file, line: line)
-        let active = try XCTUnwrap(workbench.cards.last)
         XCTAssertEqual(active.summary?.isActive, true, file: file, line: line)
-        let documentView = try XCTUnwrap(collapsed.scroll.documentView)
-        XCTAssertTrue(collapsed.scroll.documentVisibleRect.intersects(active.convert(active.bounds, to: documentView)),
-                      "展開後捲到作用中窗格的卡片", file: file, line: line)
+        XCTAssertTrue(isActiveCardVisible(), "展開後捲到作用中窗格的卡片", file: file, line: line)
     }
 
-    /// 讓延到排版之後的工作（展開後的更新、捲到作用中卡片）跑完。
-    private func waitForLayout(_ window: NSWindow) {
+    /// 排版後等主佇列上已排定的工作（排版時延後的補更新、捲動）跑完；主佇列依序執行，排在後面的這一個跑到就代表前面的都跑完了。
+    private func layOutAndDrainMainQueue(_ window: NSWindow) {
         window.contentView?.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        window.contentView?.layoutSubtreeIfNeeded()
+        let drained = expectation(description: "主佇列已排定的工作跑完")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
     }
 
     /// 放進 split view 的 Inspector，可以收起、展開（主視窗的做法）。
-    private func makeSplitInspector(_ manager: WorkspaceManager) -> (InspectorViewController, NSSplitViewItem, NSWindow) {
-        let inspector = InspectorViewController(manager: manager, agentActivity: { [idle] _ in idle })
+    private func makeSplitInspector(_ manager: WorkspaceManager,
+                                    activityReads: CallCounter) -> (InspectorViewController, NSSplitViewItem, NSWindow) {
+        let inspector = InspectorViewController(manager: manager, agentActivity: { [idle] _ in
+            activityReads.count += 1
+            return idle
+        })
         let split = NSSplitViewController()
         split.addSplitViewItem(NSSplitViewItem(viewController: NSViewController.placeholder()))
         let item = NSSplitViewItem(viewController: inspector)
