@@ -592,4 +592,4 @@ Phase 1 驗證方式是離屏截圖（淺色與深色），圖例面板與設定
 
 ### 整體驗收（Task 24）
 
-最後一次完整 `$TEST` 的結果見 Task 24 報告；第 11 節的測試名稱逐一核對，只有 `testPaneHeaderShowsAgentBadge` 因改名對不上（已由 `testPaneHeaderShowsSubagentCount` 與 `testWaitingPaneHeaderShowsExactlyOneWaitPlate` 取代）。
+Task 24 的完整 `$TEST`：645 個測試，1 個略過（`MenuKeyEquivalentHarnessTests.testOptionCommandGTogglesGitHistoryThroughMenu`，支架不可用），0 個失敗。整體審閱後的修正（⇧⌘U 可跳到被審閱或 Git 歷史蓋住的作用中終端機、`MainMenu.make()` 不再改寫 `NSApp` 的視窗與說明選單）加了 4 個測試；2026-10-23 最後一次完整 `$TEST`（不篩選）：649 個測試，1 個略過（同上），0 個失敗。第 11 節的測試名稱逐一核對，只有 `testPaneHeaderShowsAgentBadge` 因改名對不上（已由 `testPaneHeaderShowsSubagentCount` 與 `testWaitingPaneHeaderShowsExactlyOneWaitPlate` 取代）。
