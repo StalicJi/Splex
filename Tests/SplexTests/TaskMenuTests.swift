@@ -87,19 +87,20 @@ final class TaskMenuTests: XCTestCase {
 
     func testReviewMenuDisabledForCleanupFailedAndMissing() throws {
         for state in [TaskState.missing, .cleanupFailed(step: .removeWorktree, message: "locked")] {
-            _ = try makeController(taskState: state)
+            let (_, window, _) = try makeController(taskState: state)
+            defer { closeWindow(window) }
             XCTAssertFalse(validate(#selector(MainWindowController.toggleReview(_:))).isEnabled, "\(state)")
             XCTAssertFalse(validate(#selector(MainWindowController.mergeSelectedTask(_:))).isEnabled)
             XCTAssertTrue(validate(#selector(MainWindowController.discardSelectedTask(_:))).isEnabled)
             XCTAssertTrue(validate(#selector(MainWindowController.forgetSelectedTask(_:))).isEnabled)
-            controller = nil
         }
     }
 
     func testRetryCleanupOnlyWhenCleanupFailed() throws {
-        _ = try makeController(taskState: .cleanupFailed(step: .removeWorktree, message: "locked"))
+        let (_, failedWindow, _) = try makeController(
+            taskState: .cleanupFailed(step: .removeWorktree, message: "locked"))
         XCTAssertTrue(validate(#selector(MainWindowController.retrySelectedTaskCleanup(_:))).isEnabled)
-        controller = nil
+        closeWindow(failedWindow)
         _ = try makeController(taskState: .missing)
         XCTAssertFalse(validate(#selector(MainWindowController.retrySelectedTaskCleanup(_:))).isEnabled)
     }
@@ -107,7 +108,7 @@ final class TaskMenuTests: XCTestCase {
     // MARK: - 合併
 
     func testMergeMenuOnlyEnabledWhileReviewing() throws {
-        let (_, _, task) = try makeController()
+        let (_, window, task) = try makeController()
         let merge = #selector(MainWindowController.mergeSelectedTask(_:))
         XCTAssertFalse(validate(merge).isEnabled, "進行中不能合併")
         XCTAssertFalse(validate(#selector(MainWindowController.forgetSelectedTask(_:))).isEnabled)
@@ -116,6 +117,9 @@ final class TaskMenuTests: XCTestCase {
         XCTAssertTrue(validate(merge).isEnabled)
         send(merge)
         waitUntil("開始合併檢查") { self.git.callNames().contains("branchExists") }
+        // 合併檢查結束後會留下 sheet 或結果；等它出現並關閉，避免 tearDown 時才冒出來。
+        waitUntil("合併流程停下來（出現 sheet）") { window.attachedSheet != nil }
+        window.attachedSheet.map(window.endSheet)
     }
 
     // MARK: - 貼到 claude
@@ -146,6 +150,11 @@ final class TaskMenuTests: XCTestCase {
         waitUntil("顯示丟棄任務的確認") { window.attachedSheet != nil }
         let sheet = try XCTUnwrap(window.attachedSheet)
         XCTAssertTrue(texts(in: sheet.contentView).contains { $0.contains("要丟棄任務「Fix Login」嗎？") })
+    }
+
+    private func closeWindow(_ window: NSWindow) {
+        window.attachedSheet.map(window.endSheet)
+        window.orderOut(nil)
     }
 
     private func texts(in root: NSView?) -> [String] {

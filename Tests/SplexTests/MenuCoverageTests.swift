@@ -46,6 +46,11 @@ final class MenuCoverageTests: XCTestCase {
         }
     }
 
+    // 這兩份清單要涵蓋 enum 的每個 case；menuAction(for:) 的 switch 在新增 case 時會編譯失敗，
+    // 提醒同時補上這裡（enum 不是 CaseIterable，所以清單手寫）。
+    private static let taskBarActions: [TaskBarAction] = [.review, .resume, .discard, .retryCleanup, .merge, .forget, .pasteFeedback]
+    private static let paneHeaderActions: [PaneHeaderAction] = [.activate, .splitRight, .splitDown, .toggleZoom, .close, .showSubagents]
+
     func testEveryOnScreenActionHasMenuEquivalent() throws {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
@@ -56,10 +61,10 @@ final class MenuCoverageTests: XCTestCase {
         let window = try XCTUnwrap(controller.window)
 
         var onScreen: [String: Selector] = [:]
-        for action in [TaskBarAction.review, .resume, .discard, .retryCleanup, .merge, .forget, .pasteFeedback] {
+        for action in Self.taskBarActions {
             onScreen["任務列 \(action)"] = Self.menuAction(for: action)
         }
-        for action in [PaneHeaderAction.activate, .splitRight, .splitDown, .toggleZoom, .close, .showSubagents] {
+        for action in Self.paneHeaderActions {
             Self.menuAction(for: action).map { onScreen["窗格標題列 \(action)"] = $0 }
         }
         for item in window.toolbar?.items ?? [] {
@@ -67,7 +72,7 @@ final class MenuCoverageTests: XCTestCase {
         }
         XCTAssertFalse((window.toolbar?.items ?? []).compactMap(\.action).isEmpty, "工具列應該有帶 action 的項目")
 
-        let menuActions = Self.allActions(in: MainMenu.make())
+        let menuActions = Self.allActions(in: makeMainMenuRestoringAppState())
         let missing = onScreen.filter { !menuActions.contains($0.value) }.map(\.key).sorted()
         XCTAssertTrue(missing.isEmpty, "沒有選單項目的畫面動作：\(missing)")
     }

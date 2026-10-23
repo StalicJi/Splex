@@ -62,7 +62,7 @@ final class MainMenuShortcutTests: XCTestCase {
     }
 
     func testTaskMenuItems() throws {
-        let mainMenu = MainMenu.make()
+        let mainMenu = makeMainMenuRestoringAppState()
         let titles = mainMenu.items.map(\.title)
         let taskIndex = try XCTUnwrap(titles.firstIndex(of: "任務"))
         XCTAssertEqual(titles[taskIndex - 1], "Workspace")
