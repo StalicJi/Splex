@@ -59,6 +59,26 @@ final class TaskBarTests: XCTestCase {
         XCTAssertNoThrow(try button("繼續修改", in: bar))
     }
 
+    /// 由 CLI 開啟的任務：名稱標籤的 tooltip 多一行開啟者；列上的文字不變。手動建立的維持原樣。
+    func testOriginShowsInNameTooltip() throws {
+        let bar = TaskBarView()
+        var task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
+            workspaceID: WorkspaceID(), state: .working, createdAt: Date())
+        let context = TaskBarContext(unpastedComments: 0, claude: .busy)
+        bar.update(task, context: context)
+        let nameLabel = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "Fix Login" })
+        XCTAssertNil(nameLabel.toolTip, "手動建立的任務沒有 tooltip")
+        let textsWithoutOrigin = texts(in: bar)
+
+        task.origin = TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "主控")
+        bar.update(task, context: context)
+
+        XCTAssertEqual(nameLabel.toolTip, "由「主控」的終端機以 splex 開啟")
+        XCTAssertEqual(texts(in: bar), textsWithoutOrigin, "列上的文字不變")
+    }
+
     func testTaskBarForMissingAndCleanupFailedTasks() throws {
         let bar = TaskBarView()
         var task = TaskModel(

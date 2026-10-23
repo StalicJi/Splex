@@ -150,10 +150,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         content.onShowInspector = { [weak self] in self?.showInspector() }
         content.agentBadge = { [agentMonitor] in agentMonitor.badge(for: $0) }
-        let taskClaudeState: (WorkspaceID) -> TaskClaudeState = { [manager, agentMonitor] workspaceID in
-            let pane = manager.claudePane(in: workspaceID)
-            return TaskClaudeState.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
-        }
+        let taskClaudeState: (WorkspaceID) -> TaskClaudeState = { [weak self] in self?.claudeState(ofWorkspace: $0) ?? .none }
         sidebar.taskClaudeState = taskClaudeState
         content.taskClaudeState = taskClaudeState
         agentMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
@@ -270,6 +267,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 測試用：立刻讀一輪 AI CLI 的狀態，讀完並更新畫面後呼叫 `completion`（不等下一次定時讀取）。
     func refreshAgentActivity(completion: @escaping () -> Void) {
+        agentMonitor.refresh(completion: completion)
+    }
+
+    /// Workspace 裡 claude 的狀態；Sidebar、任務列與控制通道（`TaskAgentState`）共用。
+    func claudeState(ofWorkspace workspaceID: WorkspaceID) -> TaskClaudeState {
+        let pane = manager.claudePane(in: workspaceID)
+        return TaskClaudeState.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
+    }
+
+    /// 控制通道的 `task.wait` 用：立刻讀一輪，讀完呼叫 `completion` 一次（沒有 AI 終端機時當下就呼叫）。
+    func refreshAgents(completion: @escaping () -> Void) {
         agentMonitor.refresh(completion: completion)
     }
 

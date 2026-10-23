@@ -8,6 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let terminalEngine: TerminalEngine
     private var workspaceManager: WorkspaceManager?
     private var windowController: MainWindowController?
+    private var taskManager: TaskManager?
+    /// `splex` 指令的控制通道；作為單元測試 host 時不建立（不碰使用者的 socket）。
+    private var controlService: ControlServiceAssembly?
     /// App 不在前景時把需要注意的終端機送成系統通知。
     private var attentionNotifier: AttentionNotifier?
 
@@ -22,7 +25,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 作為單元測試的 Host App 時不開啟視窗，測試會自行建立需要的物件。
         guard !Self.isRunningUnitTests else { return }
 
-        let (manager, loadProblem) = makeWorkspaceManager()
+        // 任何終端機啟動前先準備好 socket，還原的終端機才拿得到 token。
+        let control = makeControlService()
+        controlService = control
+        let (manager, loadProblem) = makeWorkspaceManager(sessionEnvironment: control.sessionEnvironment)
         workspaceManager = manager
         manager.restoreSessionsFromLastRun()
         if manager.workspaces.isEmpty {
@@ -30,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let tasks = makeTaskManager(workspaces: manager)
+        taskManager = tasks
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
         let controller = MainWindowController(manager: manager, tasks: tasks)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
@@ -38,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         controller.showWindow(nil)
         windowController = controller
+        control.start(workspaces: manager, tasks: tasks, window: controller)
         let notifier = AttentionNotifier(manager: manager, isAppActive: isUserViewingWindow)
         notifier.reveal = { [weak controller] in controller?.reveal($0) }
         notifier.onPermissionMissing = { [weak controller] in
@@ -92,13 +100,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return alert
     }
 
-    /// 先存檔並結束所有 Session（釋放 surface），最後才釋放引擎全域資源。
+    /// 先停止控制通道（等待中的 `splex` 看到連線中斷）並等任務紀錄寫完，再存檔並結束所有 Session（釋放 surface），
+    /// 最後才釋放引擎全域資源；socket 最後關，結束途中另一個 Splex 不會接手服務。
     func applicationWillTerminate(_ notification: Notification) {
+        controlService?.stop()
+        taskManager?.flush()
         if let workspaceManager {
             workspaceManager.prepareForTermination()
         } else {
             terminalEngine.shutdown()
         }
+        controlService?.closeSocket()
     }
 
     // MARK: - Workspace 初始化
@@ -108,7 +120,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         { [weak self] in WindowViewing.isUserViewing(self?.windowController?.window) }
     }
 
-    private func makeWorkspaceManager() -> (WorkspaceManager, loadProblem: String?) {
+    /// 準備 `~/Library/Application Support/<bundle id>/control/` 的 socket；不能服務時由 assembly 記下原因。
+    private func makeControlService() -> ControlServiceAssembly {
+        let preparation: ControlEndpoint.Preparation
+        do {
+            let applicationSupport = try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            let directory = ControlEndpoint.socketDirectory(
+                applicationSupport: applicationSupport, bundleID: Bundle.main.bundleIdentifier ?? "Splex")
+            preparation = ControlEndpoint.prepare(directory: directory)
+        } catch {
+            preparation = .unavailable("找不到 Application Support 資料夾：\(error.localizedDescription)")
+        }
+        return ControlServiceAssembly(
+            preparation: preparation,
+            helpersPath: Bundle.main.bundleURL.appending(path: "Contents/Helpers").path,
+            processPath: ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+    }
+
+    private func makeWorkspaceManager(
+        sessionEnvironment: @escaping @MainActor (SessionID, [String: String]) -> [String: String]
+    ) -> (WorkspaceManager, loadProblem: String?) {
         let sessions = TerminalSessionManager(engine: terminalEngine)
         let repository: WorkspaceRepository
         do {
@@ -116,7 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             Self.logger.error("無法建立設定檔目錄：\(error.localizedDescription, privacy: .public)")
             let manager = WorkspaceManager(
-                document: WorkspaceDocument(), sessions: sessions, autosaver: nil, isAppActive: isUserViewingWindow)
+                document: WorkspaceDocument(), sessions: sessions, autosaver: nil, isAppActive: isUserViewingWindow,
+                sessionEnvironment: sessionEnvironment)
             return (manager, "無法建立設定檔目錄，這次的 Workspace 變更不會被保存。\n\(error.localizedDescription)")
         }
 
@@ -134,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let manager = WorkspaceManager(
             document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository),
-            isAppActive: isUserViewingWindow)
+            isAppActive: isUserViewingWindow, sessionEnvironment: sessionEnvironment)
         return (manager, loadProblem)
     }
 

@@ -54,6 +54,14 @@ extension TaskState {
     }
 }
 
+extension TaskModel {
+    /// 由 CLI 開啟的任務在 tooltip 最後加一行開啟者；手動建立的任務原樣回傳。
+    func tooltip(addingOriginTo tooltip: String?) -> String? {
+        guard let origin else { return tooltip }
+        return [tooltip, "由「\(origin.workspaceName)」的終端機以 splex 開啟"].compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
 /// 任務列需要的、不屬於任務紀錄本身的資訊。
 struct TaskBarContext: Equatable {
     let unpastedComments: Int
@@ -184,6 +192,7 @@ final class TaskBarView: NSView {
 
     func update(_ task: TaskModel, context: TaskBarContext) {
         nameLabel.stringValue = task.name
+        nameLabel.toolTip = task.tooltip(addingOriginTo: nil)
         branchLabel.stringValue = "\(task.branch) ← \(task.baseBranch)"
         stateLabel.stringValue = task.state.title(unpastedComments: context.unpastedComments)
         stateLabel.toolTip = task.state.tooltip

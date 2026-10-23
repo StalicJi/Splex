@@ -1,0 +1,150 @@
+import Darwin
+import XCTest
+@testable import Splex
+
+/// App 怎麼接起控制通道：還原終端機之前就套用控制用的環境變數，啟動服務後還原的終端機都能用自己的 token，
+/// 結束時停止服務並移除 socket（spec 5、6.2）。
+@MainActor
+final class ControlServiceAssemblyTests: XCTestCase {
+    private static let helpersPath = "/Applications/Splex.app/Contents/Helpers"
+    private static let processPath = "/usr/bin:/bin"
+
+    private var engine = FakeTerminalEngine()
+    private var temporaryDirectory: String?
+    private var assemblies: [ControlServiceAssembly] = []
+    private var controller: MainWindowController?
+
+    override func tearDown() async throws {
+        for assembly in assemblies {
+            assembly.stop()
+            assembly.closeSocket()
+        }
+        assemblies = []
+        controller?.window?.orderOut(nil)
+        controller = nil
+        if let temporaryDirectory { try? FileManager.default.removeItem(atPath: temporaryDirectory) }
+        try await super.tearDown()
+    }
+
+    private func makeAssembly(_ preparation: ControlEndpoint.Preparation) -> ControlServiceAssembly {
+        let assembly = ControlServiceAssembly(
+            preparation: preparation, helpersPath: Self.helpersPath, processPath: Self.processPath)
+        assemblies.append(assembly)
+        return assembly
+    }
+
+    /// 暫存目錄裡真的 bind 好的 socket；回傳 assembly 與 socket 路徑。
+    private func makeReadyAssembly() throws -> (ControlServiceAssembly, String) {
+        let directory = try ControlSocketTestSupport.makeTemporaryDirectory()
+        temporaryDirectory = directory
+        let preparation = ControlEndpoint.prepare(directory: URL(fileURLWithPath: directory).appendingPathComponent("control"))
+        guard case .ready(let socket) = preparation else {
+            XCTFail("暫存目錄應該準備得起來：\(preparation)")
+            throw ControlSocketTestSupport.SocketError(operation: "prepare", code: 0)
+        }
+        return (makeAssembly(preparation), socket.path)
+    }
+
+    /// 上次結束時還開著兩個 Workspace 的終端機。
+    private func documentFromLastRun() throws -> WorkspaceDocument {
+        let previous = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
+            autosaver: nil, directoryExists: { _ in true })
+        _ = try previous.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        _ = try previous.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        previous.prepareForTermination()
+        return previous.document
+    }
+
+    /// AppDelegate 的順序：先有 `sessionEnvironment`，才建 `WorkspaceManager` 並還原終端機。
+    private func restoreLastRun(with assembly: ControlServiceAssembly) throws -> WorkspaceManager {
+        let manager = WorkspaceManager(
+            document: try documentFromLastRun(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true }, sessionEnvironment: assembly.sessionEnvironment)
+        manager.restoreSessionsFromLastRun()
+        return manager
+    }
+
+    func testDelegateWiresEnvironmentBeforeRestoring() throws {
+        let (ready, socketPath) = try makeReadyAssembly()
+        _ = try restoreLastRun(with: ready)
+
+        XCTAssertEqual(engine.createdSessions.count, 2, "兩個終端機都還原")
+        let tokens = engine.createdSessions.compactMap { $0.configuration.environment["SPLEX_SESSION_TOKEN"] }
+        XCTAssertEqual(tokens.count, 2, "還原的終端機都有 token")
+        XCTAssertEqual(Set(tokens).count, 2, "每個終端機的 token 不同")
+        for session in engine.createdSessions {
+            let environment = session.configuration.environment
+            XCTAssertEqual(environment["SPLEX_SOCKET"], socketPath)
+            XCTAssertEqual(environment["SPLEX_CLI"], Self.helpersPath + "/splex")
+            XCTAssertEqual(environment["PATH"], Self.helpersPath + ":" + Self.processPath)
+        }
+
+        engine = FakeTerminalEngine()
+        let unavailable = makeAssembly(.unavailable("同一個 bundle id 的另一個 Splex 正在服務"))
+        _ = try restoreLastRun(with: unavailable)
+
+        XCTAssertEqual(engine.createdSessions.count, 2)
+        for session in engine.createdSessions {
+            let splexKeys = session.configuration.environment.keys.filter { $0.hasPrefix("SPLEX_") }
+            XCTAssertEqual(splexKeys, ["SPLEX_CLI"], "不服務時只注入 SPLEX_CLI 與 PATH")
+            XCTAssertEqual(session.configuration.environment["PATH"], Self.helpersPath + ":" + Self.processPath)
+        }
+    }
+
+    /// 還原時發的 token 在服務開始後都還有效（還原途中不能把前一個終端機的 token 清掉）；
+    /// 結束時先停止 accept，最後才移除 socket。
+    func testStartServesEveryRestoredTerminalAndQuitRemovesSocket() throws {
+        let (assembly, socketPath) = try makeReadyAssembly()
+        let workspaces = try restoreLastRun(with: assembly)
+        let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
+        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        self.controller = controller
+
+        assembly.start(workspaces: workspaces, tasks: tasks, window: controller)
+
+        XCTAssertNotNil(workspaces.afterStatusRefresh, "每輪狀態刷新後檢查等待中的 task wait")
+        let tokens = engine.createdSessions.compactMap { $0.configuration.environment["SPLEX_SESSION_TOKEN"] }
+        XCTAssertEqual(tokens.count, 2)
+        for token in tokens {
+            let response = try send(.taskList, token: token, to: socketPath)
+            XCTAssertEqual(response, .tasks([]), "還原的終端機 token 有效")
+        }
+
+        assembly.stop()
+        // socket 還在 listen（最後才關），連得上但沒有人 accept，也就收不到回應。
+        let late = try ControlTestClient(path: socketPath, receiveTimeout: 0.3)
+        try late.send(ControlRequest(version: ControlProtocol.version, token: tokens[0], cwd: "/work/a", command: .taskList))
+        XCTAssertTrue(late.readToEnd().isEmpty, "停止後不再處理請求")
+        late.close()
+        assembly.closeSocket()
+        XCTAssertNil(ControlSocketTestSupport.identity(of: socketPath), "結束時移除自己的 socket")
+    }
+
+    /// handler 在主執行緒，client 要在背景送，等待期間主執行緒的 run loop 照常跑。
+    private func send(_ command: ControlCommand, token: String, to socketPath: String) throws -> ControlResponse {
+        let request = ControlRequest(version: ControlProtocol.version, token: token, cwd: "/work/a", command: command)
+        let received = expectation(description: "收到回應")
+        let result = ResultBox()
+        DispatchQueue.global().async {
+            result.value = Result {
+                let client = try ControlTestClient(path: socketPath)
+                try client.send(request)
+                return try JSONDecoder().decode(ControlResponse.self, from: client.readToEnd().dropLast())
+            }
+            received.fulfill()
+        }
+        wait(for: [received], timeout: 5)
+        return try XCTUnwrap(result.value).get()
+    }
+
+    private final class ResultBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Result<ControlResponse, Error>?
+
+        var value: Result<ControlResponse, Error>? {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+}

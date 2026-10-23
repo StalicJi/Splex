@@ -45,12 +45,18 @@ final class WorkspaceSidebarViewController: NSViewController {
         case branch(String)
         case directory(String)
         case notice(String)
-        case task(String)
+        /// 任務狀態；tooltip 是同一句，CLI 開的任務再加一行開啟者。
+        case task(String, tooltip: String)
 
         var text: String {
             switch self {
-            case .branch(let text), .directory(let text), .notice(let text), .task(let text): text
+            case .branch(let text), .directory(let text), .notice(let text), .task(let text, _): text
             }
+        }
+
+        var tooltip: String {
+            if case .task(_, let tooltip) = self { return tooltip }
+            return text
         }
     }
 
@@ -386,7 +392,8 @@ final class WorkspaceSidebarViewController: NSViewController {
             // 走到這裡代表 Workspace 沒有提示（第 1 層沒成立），閒置才值得提醒：claude 做完了、在等下一步。
             let isClaudeIdle = taskClaudeState(workspace.id) == .idle
             let state = task.state.title(unpastedComments: unpastedComments(task.id), isClaudeIdle: isClaudeIdle)
-            return .task("任務 · \(state)")
+            let text = "任務 · \(state)"
+            return .task(text, tooltip: task.tooltip(addingOriginTo: text) ?? text)
         }
         let directory = manager.currentDirectory(in: workspace.id) ?? workspace.workingDirectory
         if let branch = branches.branch(for: directory) {
@@ -733,7 +740,7 @@ private final class WorkspaceRowView: NSTableCellView {
         detail = row.detail
         nameLabel.stringValue = row.name
         detailLabel.stringValue = row.detail.text
-        detailLabel.toolTip = row.detail.text
+        detailLabel.toolTip = row.detail.tooltip
         let isNotice: Bool
         switch row.detail {
         case .branch:

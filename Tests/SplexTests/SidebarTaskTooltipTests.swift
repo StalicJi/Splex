@@ -1,0 +1,97 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// Sidebar 的任務列與 CLI 開的任務：tooltip 寫出開啟者，建立時不搶選取與焦點（spec 6.2、8）。
+/// 使用主視窗、假 git 與假終端機引擎。
+@MainActor
+final class SidebarTaskTooltipTests: XCTestCase {
+    private static let repositoryRoot = "/w/splex"
+    private static let origin = TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "主控")
+
+    private var engine = FakeTerminalEngine()
+    private let git = FakeTaskGit()
+    private var controller: MainWindowController?
+    private var workspaces: WorkspaceManager!
+    private var tasks: TaskManager!
+
+    override func tearDown() async throws {
+        controller?.window?.orderOut(nil)
+        controller = nil
+        try await super.tearDown()
+    }
+
+    /// 主控 Workspace（主工作目錄）；`existingTasks` 的 Workspace 也一起建立。
+    private func makeController(existingTasks: [TaskOrigin?] = []) throws -> NSWindow {
+        workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { [git] in $0 == Self.repositoryRoot || git.worktrees.contains($0) || $0.hasPrefix("/work/") })
+        _ = try workspaces.createWorkspace(name: "主控", workingDirectory: Self.repositoryRoot, linkToProject: false)
+        let records = try existingTasks.enumerated().map { index, origin in
+            let path = "/work/task-\(index)"
+            let workspaceID = try workspaces.createWorkspace(name: "Task \(index)", workingDirectory: path, linkToProject: false)
+            return TaskModel(
+                id: TaskID(), name: "Task \(index)", prompt: "p", repositoryRoot: Self.repositoryRoot, baseBranch: "main",
+                baseCommit: String(repeating: "a", count: 40), branch: "task/task-\(index)", worktreePath: path,
+                workspaceID: workspaceID, state: .working, createdAt: Date(), origin: origin)
+        }
+        tasks = TaskManager(
+            workspaces: workspaces, git: git, document: TaskDocument(tasks: records), save: { _ in },
+            directoryExists: { [git] in $0 == Self.repositoryRoot || git.worktrees.contains($0) })
+        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        self.controller = controller
+        return try XCTUnwrap(controller.window)
+    }
+
+    func testOriginShowsInTaskTooltip() throws {
+        let window = try makeController(existingTasks: [nil, Self.origin])
+        let table = try sidebarTable(in: window)
+
+        XCTAssertEqual(try taskLabel(table, row: 1).toolTip, "任務 · 進行中", "手動建立的任務 tooltip 不變")
+        XCTAssertEqual(try taskLabel(table, row: 2).toolTip, "任務 · 進行中\n由「主控」的終端機以 splex 開啟")
+        XCTAssertEqual(try taskLabel(table, row: 2).stringValue, "任務 · 進行中", "列上的文字不變")
+    }
+
+    /// 在主控的終端機裡以 splex 開任務：Sidebar 多一列，但選取與鍵盤焦點都留在原本的終端機。
+    func testCLITaskKeepsSelectionAndFocus() async throws {
+        engine.makeFocusView = { FocusableView() }
+        let window = try makeController()
+        let terminal = try XCTUnwrap(engine.createdSessions.last)
+        XCTAssertTrue(window.makeFirstResponder(terminal.focusView))
+        let selected = workspaces.document.selectedWorkspaceID
+
+        let id = try await tasks.create(
+            TaskManager.Draft(repositoryRoot: Self.repositoryRoot, baseBranch: "main", name: "Fix Login", prompt: "把登入修好"),
+            origin: Self.origin)
+        // 讓建立之後排進主執行緒的重載、版面更新都跑完。
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertNotNil(tasks.task(id))
+        XCTAssertEqual(workspaces.workspaces.count, 2, "任務 Workspace 已建立")
+        XCTAssertEqual(workspaces.document.selectedWorkspaceID, selected, "不切換到新任務")
+        XCTAssertTrue(window.firstResponder === terminal.focusView, "焦點留在原本的終端機：\(String(describing: window.firstResponder))")
+    }
+
+    // MARK: - 輔助
+
+    private func sidebarTable(in window: NSWindow) throws -> NSTableView {
+        try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+    }
+
+    private func taskLabel(_ table: NSTableView, row: Int) throws -> NSTextField {
+        let labels = descendants(of: NSTextField.self, in: table.view(atColumn: 0, row: row, makeIfNecessary: true))
+        return try XCTUnwrap(labels.first { $0.stringValue.hasPrefix("任務 · ") }, "第 \(row) 列沒有任務狀態")
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+}
+
+private final class FocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
