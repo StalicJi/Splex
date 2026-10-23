@@ -466,7 +466,7 @@ final class MainWindowLayoutTests: XCTestCase {
 
         XCTAssertEqual(strip.accessibilityRole(), .tabGroup)
         XCTAssertTrue(buttons.contains {
-            $0.title == "1 Backend" && $0.accessibilityLabel() == "Backend，需要注意"
+            $0.title == "1 Backend" && $0.accessibilityLabel() == "Backend，輪到你"
                 && $0.accessibilityRole() == .radioButton && $0.state == .on
         }, "狀態以語音標籤表達，不把符號寫進標題；Tab 以選項按鈕呈現")
         XCTAssertTrue(buttons.contains { $0.title == "2 Frontend" && $0.accessibilityLabel() == "Frontend" },

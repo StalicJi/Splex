@@ -238,7 +238,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         let (window, task, _) = try makeController()
         try saveComment(for: task)
 
-        try button("丟棄…", in: reviewView(in: window)).performClick(nil)
+        try button("丟棄任務…", in: reviewView(in: window)).performClick(nil)
 
         let sheet = try expectSheet(containing: "要丟棄任務「Fix Login」嗎？", in: window)
         XCTAssertFalse(texts(in: sheet.contentView).contains { $0.contains("未貼上的意見") })

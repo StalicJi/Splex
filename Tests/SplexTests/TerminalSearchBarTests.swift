@@ -70,6 +70,11 @@ final class TerminalSearchBarTests: XCTestCase {
         XCTAssertFalse(command(#selector(NSResponder.moveUp(_:))))
     }
 
+    func testButtonTooltipsNameDirectionAndShortcut() throws {
+        XCTAssertEqual(try XCTUnwrap(button(labeled: "往上找")).toolTip, "尋找下一個：往上（⌘G）")
+        XCTAssertEqual(try XCTUnwrap(button(labeled: "往下找")).toolTip, "尋找上一個：往下（⇧⌘G）")
+    }
+
     func testButtonsDriveController() throws {
         try XCTUnwrap(button(labeled: "往上找")).performClick(nil)
         XCTAssertEqual(actions.last, "navigate_search:next")

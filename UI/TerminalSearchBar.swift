@@ -128,8 +128,8 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate {
         counterLabel.setContentHuggingPriority(.required, for: .horizontal)
         counterLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        configure(olderButton, tooltip: "往上找（⌘G）", label: "往上找", action: #selector(findOlder))
-        configure(newerButton, tooltip: "往下找（⇧⌘G）", label: "往下找", action: #selector(findNewer))
+        configure(olderButton, tooltip: "尋找下一個：往上（⌘G）", label: "往上找", action: #selector(findOlder))
+        configure(newerButton, tooltip: "尋找上一個：往下（⇧⌘G）", label: "往下找", action: #selector(findNewer))
         configure(closeButton, tooltip: "結束搜尋（Esc）", label: "結束搜尋", action: #selector(endSearch))
 
         let stack = NSStackView(views: [inputField, counterLabel, olderButton, newerButton, closeButton])

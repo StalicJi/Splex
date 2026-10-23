@@ -225,7 +225,7 @@ extension SessionStatus {
 
     var spokenName: String {
         switch self {
-        case .waiting: "需要注意"
+        case .waiting: "輪到你"
         case .running: "執行中"
         case .exited: "已結束"
         case .failed: "失敗"

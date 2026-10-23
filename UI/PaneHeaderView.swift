@@ -175,12 +175,12 @@ final class PaneHeaderView: NSView {
             systemSymbolName: newHeader.isZoomed
                 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
             accessibilityDescription: zoomTitle)
-        zoomButton.toolTip = "\(zoomTitle)（⌘⇧↩）"
+        zoomButton.toolTip = "\(zoomTitle)（⇧⌘↩）"
         zoomButton.setAccessibilityLabel(zoomTitle)
         zoomButton.isEnabled = newHeader.canZoom
         zoomMenuItem.title = zoomTitle
         zoomMenuItem.isEnabled = newHeader.canZoom
-        closeButton.setAccessibilityLabel("關閉終端機：\(newHeader.title)")
+        closeButton.setAccessibilityLabel("關閉窗格：\(newHeader.title)")
     }
 
     // MARK: - 互動
@@ -233,7 +233,7 @@ final class PaneHeaderView: NSView {
             (moreButton, "更多窗格動作"),
             (zoomButton, "放大窗格"),
             (splitButton, "向右分割"),
-            (closeButton, "關閉終端機"),
+            (closeButton, "關閉窗格"),
         ]
         for (button, label) in buttons {
             button.target = self
@@ -242,7 +242,7 @@ final class PaneHeaderView: NSView {
             button.setAccessibilityLabel(label)
         }
         splitButton.toolTip = "向右分割（⌘D）"
-        closeButton.toolTip = "關閉終端機（⌘W）"
+        closeButton.toolTip = "關閉窗格（⌘W）"
     }
 
     private func configureMoreMenu() {
@@ -251,7 +251,7 @@ final class PaneHeaderView: NSView {
             NSMenuItem(title: "向右分割", action: nil, keyEquivalent: ""),
             NSMenuItem(title: "向下分割", action: nil, keyEquivalent: ""),
             zoomMenuItem,
-            NSMenuItem(title: "關閉終端機", action: nil, keyEquivalent: ""),
+            NSMenuItem(title: "關閉窗格", action: nil, keyEquivalent: ""),
         ]
         for (tag, item) in items.enumerated() {
             item.tag = tag

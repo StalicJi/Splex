@@ -168,14 +168,14 @@ final class WorkspaceSidebarViewController: NSViewController {
             let name = NSTextField(labelWithString: "\(task.name)（\(task.state.title)）")
             name.font = Typography.text
             name.lineBreakMode = .byTruncatingTail
-            if case .cleanupFailed(_, let message) = task.state { name.toolTip = message }
+            name.toolTip = task.state.tooltip
             // 清理未完成的重試清理；其他（遺失）只能丟棄。兩者都可以只移除紀錄。
             let primary: (String, TaskBarAction) = if case .cleanupFailed = task.state {
                 ("重試清理", .retryCleanup)
             } else {
-                ("丟棄…", .discard)
+                ("丟棄任務…", .discard)
             }
-            let buttons = [primary, ("移除紀錄…", TaskBarAction.forget)].map { title, action in
+            let buttons = [primary, ("只移除紀錄…", TaskBarAction.forget)].map { title, action in
                 let button = NSButton(title: title, target: self, action: #selector(orphanedTaskButtonPressed(_:)))
                 button.bezelStyle = .rounded
                 button.controlSize = .small
@@ -393,16 +393,28 @@ final class WorkspaceSidebarViewController: NSViewController {
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "重新命名…", action: #selector(renameClickedWorkspace), keyEquivalent: "")
-        menu.addItem(withTitle: "設定…", action: #selector(editClickedWorkspaceSettings), keyEquivalent: "")
+        menu.addItem(withTitle: "Workspace 設定…", action: #selector(editClickedWorkspaceSettings), keyEquivalent: "")
         menu.addItem(withTitle: "關閉（結束其中的終端機）", action: #selector(closeClickedWorkspace), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "刪除 Workspace…", action: #selector(deleteClickedWorkspace), keyEquivalent: "")
         menu.items.forEach { $0.target = self }
+        menu.delegate = self
         return menu
     }
 
+    /// 右鍵點到的列；選單開啟時記下，動作執行時 `clickedRow` 可能已失效。
+    private var contextMenuRow = -1
+
+    /// 任務 Workspace 的「刪除」其實是丟棄任務（只刪 Workspace 會留下 worktree 與 branch），標題要照實寫。
+    func prepareContextMenu(_ menu: NSMenu, forRow row: Int) {
+        contextMenuRow = row
+        let isTaskRow = rows.indices.contains(row) && tasks?.task(forWorkspace: rows[row].id) != nil
+        menu.items.first { $0.action == #selector(deleteClickedWorkspace) }?.title =
+            isTaskRow ? "丟棄任務…" : "刪除 Workspace…"
+    }
+
     private var clickedWorkspaceID: WorkspaceID? {
-        rows.indices.contains(tableView.clickedRow) ? rows[tableView.clickedRow].id : nil
+        rows.indices.contains(contextMenuRow) ? rows[contextMenuRow].id : nil
     }
 
     @objc private func createWorkspace() {
@@ -752,5 +764,11 @@ private final class WorkspaceRowView: NSTableCellView {
         detailIcon.contentTintColor = emphasized ? onAccent : .secondaryLabelColor
         countLabel.textColor = emphasized ? onAccent.withAlphaComponent(0.85) : .secondaryLabelColor
         shortcutLabel.textColor = emphasized ? onAccent.withAlphaComponent(0.85) : .secondaryLabelColor
+    }
+}
+
+extension WorkspaceSidebarViewController: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        prepareContextMenu(menu, forRow: tableView.clickedRow)
     }
 }

@@ -21,12 +21,28 @@ extension TaskState {
         case .cleanupFailed: "清理未完成"
         }
     }
+
+    /// 狀態的白話說明（tooltip 用）；進行中與審閱中不需要說明。
+    var explanation: String? {
+        switch self {
+        case .missing: "找不到這個任務的 Workspace、worktree 資料夾或 branch，只能丟棄或只移除紀錄"
+        case .cleanupFailed: "合併或丟棄後，刪除 worktree 或 branch 失敗；可以重試清理"
+        case .working, .reviewing: nil
+        }
+    }
+
+    /// 說明加上失敗訊息（清理未完成時），以空行隔開。
+    var tooltip: String? {
+        var parts = [explanation].compactMap { $0 }
+        if case .cleanupFailed(_, let message) = self { parts.append("失敗訊息：\(message)") }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
 }
 
 /// 任務 Workspace 內容區最上方的一列：任務名稱、`task/<slug> ← 基底`、狀態，右側是主要動作與更多選單。
 ///
-/// 主要動作依狀態切換：進行中是「審閱」、審閱中是「繼續修改」、清理未完成是「重試清理」，遺失時沒有；
-/// 「丟棄…」一律放在更多選單。
+/// 主要動作依狀態切換：進行中是「審閱變更」、審閱中是「繼續修改」、清理未完成是「重試清理」，遺失時沒有；
+/// 「丟棄任務…」一律放在更多選單。
 @MainActor
 final class TaskBarView: NSView {
     static let height: CGFloat = 28
@@ -106,6 +122,7 @@ final class TaskBarView: NSView {
         nameLabel.stringValue = task.name
         branchLabel.stringValue = "\(task.branch) ← \(task.baseBranch)"
         stateLabel.stringValue = task.state.title
+        stateLabel.toolTip = task.state.tooltip
         switch task.state {
         case .working: primaryAction = .review
         case .reviewing: primaryAction = .resume
@@ -113,7 +130,7 @@ final class TaskBarView: NSView {
         case .missing: primaryAction = nil
         }
         primaryButton.title = switch primaryAction {
-        case .review: "審閱"
+        case .review: "審閱變更"
         case .resume: "繼續修改"
         case .retryCleanup: "重試清理"
         default: ""
@@ -130,15 +147,15 @@ final class TaskBarView: NSView {
         rebuildMoreMenu(for: task.state)
     }
 
-    /// 「丟棄…」一律都有；清理未完成或遺失時多一個「移除紀錄…」作為最後的出口。
+    /// 「丟棄任務…」一律都有；清理未完成或遺失時多一個「只移除紀錄…」作為最後的出口。
     private func rebuildMoreMenu(for state: TaskState) {
         let menu = NSMenu()
-        let discardItem = NSMenuItem(title: "丟棄…", action: #selector(discardPressed), keyEquivalent: "")
+        let discardItem = NSMenuItem(title: "丟棄任務…", action: #selector(discardPressed), keyEquivalent: "")
         discardItem.target = self
         menu.addItem(discardItem)
         switch state {
         case .cleanupFailed, .missing:
-            let forgetItem = NSMenuItem(title: "移除紀錄…", action: #selector(forgetPressed), keyEquivalent: "")
+            let forgetItem = NSMenuItem(title: "只移除紀錄…", action: #selector(forgetPressed), keyEquivalent: "")
             forgetItem.target = self
             menu.addItem(forgetItem)
         case .working, .reviewing:

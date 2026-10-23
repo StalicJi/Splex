@@ -14,7 +14,7 @@ final class WorkspaceContentViewController: NSViewController {
 
     private let statusBadge = StatusBadge()
     private let statusTerminalLabel = NSTextField(labelWithString: "")
-    private let zoomLabel = NSTextField(labelWithString: "已放大窗格（⌘⇧↩ 還原）")
+    private let zoomLabel = NSTextField(labelWithString: "已放大窗格（⇧⌘↩ 還原）")
     private let branchIcon = NSImageView()
     private let branchLabel = Typography.dataLabel()
     private lazy var branchGroup = NSStackView(views: [branchIcon, branchLabel])

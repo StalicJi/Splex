@@ -49,7 +49,7 @@ final class TaskBarTests: XCTestCase {
         XCTAssertEqual(bar.frame.height, 28)
         XCTAssertTrue(texts(in: bar).contains("task/fix-login ← main"), "\(texts(in: bar))")
         XCTAssertTrue(texts(in: bar).contains("進行中"))
-        let primary = try button("審閱", in: bar)
+        let primary = try button("審閱變更", in: bar)
 
         primary.performClick(nil)
         XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
@@ -67,7 +67,7 @@ final class TaskBarTests: XCTestCase {
         XCTAssertTrue(texts(in: bar).contains("worktree 遺失"))
         XCTAssertTrue(visibleButtons(in: bar).filter { $0.title != "" }.isEmpty, "遺失時沒有主要按鈕，只能從更多選單丟棄")
         let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
-        XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄…", "移除紀錄…"])
+        XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄任務…", "只移除紀錄…"])
 
         task.state = .cleanupFailed(step: .removeWorktree, message: "fatal: locked")
         bar.update(task)
@@ -184,18 +184,18 @@ final class TaskBarTests: XCTestCase {
         let window = try XCTUnwrap(controller?.window)
 
         XCTAssertTrue(texts(in: window.contentView).contains { $0.contains("遺失任務") })
-        try button("丟棄…", in: window.contentView).performClick(nil)
+        try button("丟棄任務…", in: window.contentView).performClick(nil)
         waitUntil("顯示丟棄確認") { window.attachedSheet != nil }
         try button("丟棄", in: window.attachedSheet?.contentView).performClick(nil)
         waitUntil("丟棄後移除") { self.tasks.tasks.isEmpty }
     }
 
-    /// 清理一直失敗時的出口：「移除紀錄…」先確認並列出要手動清掉的 branch 與資料夾。
+    /// 清理一直失敗時的出口：「只移除紀錄…」先確認並列出要手動清掉的 branch 與資料夾。
     func testForgetFromTaskBarListsManualCleanupThenRemovesRecord() throws {
         let (_, window, task) = try makeController(taskState: .cleanupFailed(step: .removeWorktree, message: "fatal: x"))
         let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
         let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
-        let forget = try XCTUnwrap(more.menu?.items.first { $0.title == "移除紀錄…" })
+        let forget = try XCTUnwrap(more.menu?.items.first { $0.title == "只移除紀錄…" })
         more.menu?.performActionForItem(at: try XCTUnwrap(more.menu?.index(of: forget)))
 
         waitUntil("顯示確認") { window.attachedSheet != nil }

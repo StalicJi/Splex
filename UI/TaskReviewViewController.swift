@@ -81,7 +81,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         refreshButton.toolTip = "重新整理（⌘R）"
         let resumeButton = NSButton(title: "繼續修改", target: self, action: #selector(resume))
         resumeButton.toolTip = "回到任務的終端機（Esc）"
-        let discardButton = NSButton(title: "丟棄…", target: self, action: #selector(discard))
+        let discardButton = NSButton(title: "丟棄任務…", target: self, action: #selector(discard))
         let mergeButton = NSButton(title: "合併…", target: self, action: #selector(merge))
         commentsButton.target = self
         commentsButton.action = #selector(showCommentList)

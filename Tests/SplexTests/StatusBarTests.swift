@@ -44,7 +44,7 @@ final class StatusBarTests: XCTestCase {
         let visibleTexts = descendants(of: NSTextField.self, in: window.contentView)
             .filter { !$0.isHiddenOrHasHiddenAncestor }
             .map(\.stringValue)
-        XCTAssertTrue(visibleTexts.contains("已放大窗格（⌘⇧↩ 還原）"))
+        XCTAssertTrue(visibleTexts.contains("已放大窗格（⇧⌘↩ 還原）"))
         XCTAssertTrue(visibleTexts.contains("/work/app"))
 
         let restartButton = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView).first {

@@ -40,7 +40,7 @@ final class PaneHeaderTests: XCTestCase {
         let window = try openWindow(manager)
         XCTAssertNotEqual(manager.selectedWorkspace?.selectedTab?.activePaneID, firstPane, "前提：第一個窗格不是作用中")
 
-        try button("關閉終端機", of: firstPane, in: window).performClick(nil)
+        try button("關閉窗格", of: firstPane, in: window).performClick(nil)
 
         let remaining = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.layout.paneIDs)
         XCTAssertEqual(remaining.count, 1, "只關閉按下的那一個終端機")
@@ -81,7 +81,7 @@ final class PaneHeaderTests: XCTestCase {
         let window = try openWindow(manager)
 
         XCTAssertFalse(try button("放大窗格", of: firstPane, in: window).isEnabled, "只有一個窗格時沒有可放大的對象")
-        XCTAssertTrue(try button("關閉終端機", of: firstPane, in: window).isEnabled)
+        XCTAssertTrue(try button("關閉窗格", of: firstPane, in: window).isEnabled)
     }
 
     func testMoreButtonOffersPaneActions() throws {
@@ -90,7 +90,7 @@ final class PaneHeaderTests: XCTestCase {
 
         let menu = try XCTUnwrap(try button("更多窗格動作", of: firstPane, in: window).menu)
         let titles = menu.items.map(\.title)
-        XCTAssertEqual(titles.filter { !$0.isEmpty }, ["向右分割", "向下分割", "放大窗格", "關閉終端機"])
+        XCTAssertEqual(titles.filter { !$0.isEmpty }, ["向右分割", "向下分割", "放大窗格", "關閉窗格"])
 
         let splitDown = try XCTUnwrap(menu.items.first { $0.title == "向下分割" })
         menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex(of: splitDown)))

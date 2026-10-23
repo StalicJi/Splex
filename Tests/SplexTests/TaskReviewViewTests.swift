@@ -81,7 +81,7 @@ final class TaskReviewViewTests: XCTestCase {
         XCTAssertEqual(tasks.task(task.id)?.state, .working, "開 Git 歷史時審閱回到進行中")
 
         let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
-        try button("審閱", in: bar).performClick(nil)
+        try button("審閱變更", in: bar).performClick(nil)
         XCTAssertFalse(controller.isShowingGitHistory, "審閱時關掉 Git 歷史")
         XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
     }
