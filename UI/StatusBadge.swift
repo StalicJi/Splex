@@ -144,8 +144,12 @@ final class StatusBadge: NSView {
 
     private func applyStyle() {
         contentStack.setViews(style == .full ? [glyphView, tokenLabel] : [glyphView], in: .leading)
+        let size = NSSize(width: style == .full ? Self.fullWidth : Self.height, height: Self.height)
+        // 直接 addSubview 時 frame 會換算成約束；frame 和寬高約束不一致就會互相衝突，
+        // 所以先拿掉舊寬度、改好 frame，再加上新寬度
         widthConstraint?.isActive = false
-        widthConstraint = widthAnchor.constraint(equalToConstant: style == .full ? Self.fullWidth : Self.height)
+        setFrameSize(size)
+        widthConstraint = widthAnchor.constraint(equalToConstant: size.width)
         widthConstraint?.isActive = true
         applyColors()
     }
