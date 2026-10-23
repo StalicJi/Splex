@@ -34,7 +34,7 @@ enum Typography {
         return label
     }
 
-    /// 區段標題的文字樣式；標題會變的地方（例如「作用中窗格 · Tab N」）用它換字。
+    /// 區段標題的文字樣式；不是由 `sectionHeader` 建立的 label（例如 Inspector 的「AI 窗格」）用它設定文字。
     static func sectionHeaderText(_ text: String) -> NSAttributedString {
         NSAttributedString(string: text, attributes: [
             .font: textEmphasized,
@@ -83,9 +83,6 @@ enum InspectorGroup {
     static let fillStrength: CGFloat = 0.5
     /// 「提高對比」開啟時的外框寬度。
     static let increasedContrastBorderWidth: CGFloat = 1
-    /// 卡片內作用中的一列（例如名冊上的作用中窗格）：與選取中 Tab 相同的無彩灰底與圓角。
-    static let selectedRowBackground = NSColor.unemphasizedSelectedContentBackgroundColor
-    static let selectedRowCornerRadius: CGFloat = 6
     /// 樹狀線（子代理從屬於主對話）占的寬度；線在這段寬度的中間偏左。
     static let treeIndent: CGFloat = 14
     static let compactTreeIndent: CGFloat = 8

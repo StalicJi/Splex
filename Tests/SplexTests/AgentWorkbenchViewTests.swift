@@ -1,0 +1,162 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// Inspector「AI 窗格」區段：標題與數量、每個 AI 窗格一張卡片、依 sessionID 重用卡片，以及捲到作用中卡片。
+@MainActor
+final class AgentWorkbenchViewTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_792_000_100)
+
+    private func summary(_ sessionID: SessionID = SessionID(), tab: Int = 1, title: String = "Claude Code",
+                         isActive: Bool = false, changedAgo: TimeInterval = 30) -> AgentPaneSummary {
+        let activity = AgentActivity(sessionId: "s", status: .idle, statusChangedAt: now.addingTimeInterval(-changedAgo),
+                                     lastAnswer: "好了", subagents: [])
+        return AgentPaneSummary(sessionID: sessionID, tabNumber: tab, title: title, codingAgent: .claude, status: .idle,
+                                notice: nil, activity: activity, isActive: isActive)
+    }
+
+    private func summaries(_ sessionIDs: [SessionID], activeIndex: Int? = nil, changedAgo: TimeInterval = 30) -> [AgentPaneSummary] {
+        sessionIDs.enumerated().map { index, sessionID in
+            summary(sessionID, tab: index + 1, title: "窗格 \(index + 1)", isActive: index == activeIndex, changedAgo: changedAgo)
+        }
+    }
+
+    private func laidOut(_ workbench: AgentWorkbenchView, width: CGFloat = 296, height: CGFloat = 600) -> AgentWorkbenchView {
+        workbench.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        workbench.layoutSubtreeIfNeeded()
+        return workbench
+    }
+
+    func testHeaderShowsTitleAndCount() throws {
+        let workbench = laidOut(AgentWorkbenchView())
+        workbench.show([summary(), summary()], now: now)
+
+        XCTAssertTrue(visibleTexts(in: workbench).contains("AI 窗格"))
+        let count = try countLabel(in: workbench)
+        XCTAssertEqual(count.stringValue, "2")
+        XCTAssertFalse(count.isHiddenOrHasHiddenAncestor)
+    }
+
+    func testEmptyState() throws {
+        let workbench = laidOut(AgentWorkbenchView())
+        workbench.show([], now: now)
+
+        XCTAssertTrue(visibleTexts(in: workbench).contains("這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。"))
+        XCTAssertTrue(try countLabel(in: workbench).isHiddenOrHasHiddenAncestor, "沒有卡片時不顯示數量")
+        XCTAssertTrue(workbench.cards.isEmpty)
+
+        workbench.show([summary()], now: now)
+        XCTAssertFalse(visibleTexts(in: workbench).contains("這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。"))
+    }
+
+    /// 每 2 秒更新、窗格組成不變時，卡片 View 是同一個物件，不拆掉重建（避免閃爍）。
+    func testRefreshReusesCardViews() {
+        let workbench = laidOut(AgentWorkbenchView())
+        let ids = [SessionID(), SessionID(), SessionID()]
+        workbench.show(summaries(ids, changedAgo: 30), now: now)
+        let before = workbench.cards
+
+        workbench.show(summaries(ids, changedAgo: 32), now: now)
+
+        XCTAssertEqual(workbench.cards.count, 3)
+        for (old, new) in zip(before, workbench.cards) {
+            XCTAssertTrue(old === new, "同一個窗格沿用同一張卡片")
+        }
+        XCTAssertEqual(workbench.cards.map { $0.summary?.sessionID }, ids)
+    }
+
+    func testRemovesCardsForGonePanes() {
+        let workbench = laidOut(AgentWorkbenchView())
+        let ids = [SessionID(), SessionID(), SessionID()]
+        workbench.show(summaries(ids), now: now)
+        let gone = workbench.cards[1]
+
+        workbench.show(summaries([ids[0], ids[2]]), now: now)
+
+        XCTAssertEqual(workbench.cards.count, 2)
+        XCTAssertEqual(workbench.cards.map { $0.summary?.sessionID }, [ids[0], ids[2]])
+        XCTAssertNil(gone.superview, "關閉的窗格不留卡片")
+        XCTAssertFalse(descendants(of: AgentPaneCardView.self, in: workbench).contains { $0 === gone })
+    }
+
+    /// 兩個窗格標題相同時仍各有一張卡片，點了跳到各自的窗格。
+    func testSameTitlesKeepSeparateCards() {
+        let workbench = laidOut(AgentWorkbenchView())
+        let first = SessionID()
+        let second = SessionID()
+        var revealed: [SessionID] = []
+        workbench.onReveal = { revealed.append($0) }
+
+        workbench.show([summary(first, tab: 1), summary(second, tab: 2)], now: now)
+
+        XCTAssertEqual(workbench.cards.count, 2)
+        XCTAssertTrue(workbench.cards[1].accessibilityPerformPress())
+        XCTAssertEqual(revealed, [second])
+    }
+
+    func testScrollsActiveCardIntoViewWhenActiveChanges() throws {
+        let workbench = laidOut(AgentWorkbenchView(), height: 300)
+        let ids = (0..<10).map { _ in SessionID() }
+        workbench.show(summaries(ids, activeIndex: 0), now: now)
+        workbench.layoutSubtreeIfNeeded()
+
+        workbench.show(summaries(ids, activeIndex: 9), now: now)
+        workbench.layoutSubtreeIfNeeded()
+
+        let scroll = try scrollView(in: workbench)
+        let documentView = try XCTUnwrap(scroll.documentView)
+        XCTAssertGreaterThan(documentView.frame.height, scroll.frame.height, "卡片放不下，要捲動")
+        let last = try XCTUnwrap(workbench.cards.last)
+        let lastFrame = last.convert(last.bounds, to: documentView)
+        XCTAssertTrue(scroll.documentVisibleRect.intersects(lastFrame), "作用中窗格改變時捲到它的卡片")
+    }
+
+    /// 使用者往下捲後，作用中窗格沒變的更新不能把畫面捲回去。
+    func testRefreshKeepsScrollPositionWhenActiveUnchanged() throws {
+        let workbench = laidOut(AgentWorkbenchView(), height: 300)
+        let ids = (0..<10).map { _ in SessionID() }
+        workbench.show(summaries(ids, activeIndex: 0), now: now)
+        workbench.layoutSubtreeIfNeeded()
+        let scroll = try scrollView(in: workbench)
+        let documentView = try XCTUnwrap(scroll.documentView)
+        let bottom = documentView.frame.height - scroll.contentView.bounds.height
+        XCTAssertGreaterThan(bottom, 0)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let before = scroll.documentVisibleRect.origin.y
+
+        workbench.show(summaries(ids, activeIndex: 0, changedAgo: 32), now: now)
+        workbench.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(scroll.documentVisibleRect.origin.y, before, accuracy: 0.5, "作用中窗格沒變時不捲動")
+    }
+
+    func testCompactPropagatesToCards() {
+        let workbench = laidOut(AgentWorkbenchView())
+        workbench.show([summary(), summary()], now: now)
+
+        workbench.isCompact = true
+        XCTAssertTrue(workbench.cards.allSatisfy(\.isCompact))
+
+        workbench.show([summary(), summary(), summary()], now: now)
+        XCTAssertTrue(workbench.cards.allSatisfy(\.isCompact), "之後新增的卡片也是精簡版面")
+    }
+
+    // MARK: - 輔助
+
+    private func countLabel(in root: NSView) throws -> NSTextField {
+        try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.identifier?.rawValue == "agentPaneCount" })
+    }
+
+    private func scrollView(in root: NSView) throws -> NSScrollView {
+        try XCTUnwrap(descendants(of: NSScrollView.self, in: root).first)
+    }
+
+    private func visibleTexts(in root: NSView) -> [String] {
+        descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
+
+    private func descendants<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        root.subviews.flatMap { subview in ((subview as? T).map { [$0] } ?? []) + descendants(of: type, in: subview) }
+    }
+}

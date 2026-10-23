@@ -167,9 +167,9 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 **Character:** 一個 12pt 字級撐起整個外框，像終端機狀態列一樣只靠字重、大寫與反白分層；11pt SF Mono 與 12pt SF Pro 在視覺上等高，所以資料與名稱能同列並排而不跳動。
 
 ### Hierarchy
-- **Text**（400，12pt）：Workspace／Tab／終端機名稱、Inspector 的鍵名、狀態列標題、WAIT 通知摘要。
-- **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab、作用中終端機）、Inspector 的 Workspace 名稱（即該欄標題）。
-- **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES、QUICK ACCESS、TERMINALS，以及 Inspector 分組卡片外的標題（「作用中窗格 · Tab N」這種中文標題不必大寫）。用 SF Pro 而不是等寬字，因為標題不是資料。
+- **Text**（400，12pt）：Workspace／Tab／終端機名稱、Inspector 卡片的標題與最後回答、狀態列標題、WAIT 通知摘要。
+- **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab、作用中終端機）、Inspector 作用中窗格卡片的標題。
+- **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES、QUICK ACCESS，以及 Inspector 分組卡片外的標題（「AI 窗格」這種中文標題不必大寫）。用 SF Pro 而不是等寬字，因為標題不是資料。
 - **Subsection Title**（400，12pt，`secondaryLabelColor`，不全大寫，`Typography.subsectionTitle`）：卡片內的 L2 小標（Inspector 的「子代理」）。比 Section Header 低一階，靠字重與大小寫區分，不換字級；右側可放數量。
 - **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號。
 - **Token**（SF Mono 600，11pt）：狀態字 WAIT／RUN／EXIT／FAIL。
@@ -190,7 +190,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
 - **終端機區域：** 每個窗格是一張卡片：上方 24pt 窗格標題列＋下方終端機。卡片之間、卡片與終端機區域四邊都留 `PaneCard.gap` 8pt 間隙，間隙就是可拖曳的分隔，拖曳範圍再往兩側各多 3pt。Focus Mode 沒有標題列，不畫卡片：終端機滿版貼齊邊緣，窗格之間只留 1pt `separatorColor` 分隔線。
 - **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜目錄｜動作，區段之間以 12pt 高的細分隔線隔開。
-- **Inspector：** 四周 12pt 內距，分組卡片之間 12pt；卡片內距 8pt（精簡版面 4pt）；終端機名冊每列上下各 4pt。寬度窄於 260pt 時改用精簡版面（見 Inspector 分組卡片）。
+- **Inspector：** 四周 12pt 內距，只有「AI 窗格」一個區段，卡片之間 12pt；卡片內距 8pt（精簡版面 4pt）。寬度窄於 260pt 時改用精簡版面（見 Inspector 分組卡片）。
 
 **The Fixed Column Rule.** 狀態欄位固定寬 52pt（只有符號時 16pt）；沒有終端機時保留寬度但隱藏，同一欄的名稱永遠上下對齊。
 
@@ -210,7 +210,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 - **終端機窗格卡片：** 8pt 圓角（`PaneCard.cornerRadius`），標題列負責上方兩角、終端機負責下方兩角，非作用中窗格的變暗覆蓋層也跟著圓角。Focus Mode 不做圓角。
 - **Sidebar 選取卡片：** 10pt 圓角（`WorkspaceTableRowView.cornerRadius`），只有選取列有，未選取的列沒有底色與外框。
-- **Inspector 分組卡片：** 8pt 圓角（`InspectorGroup.cornerRadius`），無彩淺灰底、無陰影；提高對比時加 1pt `separatorColor` 外框。卡片內作用中的一列用選取中 Tab 的無彩灰底與 6pt 圓角。
+- **Inspector 分組卡片：** 8pt 圓角（`InspectorGroup.cornerRadius`），無彩淺灰底、無陰影；提高對比時加 1pt `separatorColor` 外框。作用中窗格的卡片不加底色，只有標題改用 Text Emphasized。
 
 **The Neutral Container Rule.** Inspector 的分組卡片底色是 `quaternaryLabelColor` 的一半濃度，屬於無彩的灰，跟選取中的 Tab、Sidebar 選取卡片同一類；它表示「這些資訊是一組」或「選取中」，不表示狀態，所以不違反 One Plate Rule。卡片不得改用有色底、不得加陰影；Sidebar 除了選取卡片、內容區除了窗格卡片，都不用圓角容器。
 
@@ -221,7 +221,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **結構：** SF Symbol（9pt semibold）＋3pt 間距＋Token 狀態字；高 16pt，左右內距 4pt。
 - **符號：** WAIT `circle.fill`、RUN `circle.lefthalf.filled`、IDLE `circle`、EXIT `circle.slash`、FAIL `xmark.circle.fill`。狀態永遠由符號＋文字表達，不只靠顏色。
 - **RUN 與 IDLE：** 終端機開著時，前景有指令在跑、或 AI CLI 主對話在忙是 RUN；Shell 停在提示字元（前景程序是 Shell 本身、不是 `-c` 執行指令）、或 AI CLI 主對話閒置是 IDLE。
-- **Agent 狀態**（Inspector，`StatusIndicator`）：主對話閒置 IDLE（與終端機的 IDLE 相同）；子代理 RUN／FAIL 沿用上面的符號，完成 DONE `checkmark.circle`、停止 STOP `stop.circle`。IDLE、DONE、STOP 用 EXIT 的灰，顏色規則與終端機狀態相同。
+- **Agent 狀態**（Inspector）：卡片的主對話狀態欄位與其他層一樣讀 `WorkspaceManager.status(of:)`，不另外推算（只有子代理在跑時可能是 IDLE，子代理樹裡仍看得到 RUN）；子代理只列 RUN／FAIL（`StatusIndicator`），沿用上面的符號與顏色。
 - **樣式：** 完整版（符號＋狀態字，52pt）與只有符號版（16pt，WAIT 不畫色塊）；同一個元件可在執行中切換（Inspector 變窄時）。窗格標題列平時用只有符號版，WAIT 時切成完整版（色塊＋狀態字），所以標題列上只有這一個 WAIT。
 - **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。語音名稱與 tooltip 是「輪到你」（畫面上仍是 WAIT）。
 - **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出狀態字、Agent 狀態與數量的意思。
@@ -242,7 +242,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Sidebar Row（prompt 式列）
 - **第一行：** 狀態欄位、名稱（選取或 WAIT 時 600）、⌘N 快捷鍵（Data）。
 - **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。
-- **數量欄：** `還開著/全部`（還開著＝程序活著，RUN 或 IDLE 都算）；全部開著時只顯示總數（`2`），否則顯示 `1/2`。格式只有一個定義（`RunningCount`），Sidebar 與 Inspector 共用，不各自拼字串。有 tooltip「還開著／全部終端機」，並寫入該列的 accessibility label。
+- **數量欄：** `還開著/全部`（還開著＝程序活著，RUN 或 IDLE 都算）；全部開著時只顯示總數（`2`），否則顯示 `1/2`。格式只有一個定義（`RunningCount`），只顯示在 Sidebar，不在別處自己拼字串。有 tooltip「還開著／全部終端機」，並寫入該列的 accessibility label。
 - **選取：** 淺灰卡片（見 Layout 的 Sidebar），文字顏色不反白；Sidebar 取得鍵盤焦點時只有細框改成強調色。
 
 ### Pane Card（終端機窗格，`TerminalAreaView`）
@@ -260,16 +260,21 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Inspector 分組卡片（`InspectorGroupView`）
 - **結構：** 卡片外的 L1 標題（Section Header，可省略）與右側附件（例如數量），下面是圓角卡片；標題與卡片內文字從同一條線開始。accessibility 是 group，名稱等於標題。
 - **高度：** 卡片跟內容一樣高；內容超過可用高度時在卡片內捲動，不撐高視窗。
-- **精簡版面（Inspector 窄於 260pt）：** 內距 4pt、狀態欄位只有符號、子代理經過時間移到 tooltip、Branch／Project 分兩行、樹狀縮排變小。
+- **精簡版面（Inspector 窄於 260pt）：** 內距 4pt、狀態欄位只有符號、子代理經過時間移到 tooltip、樹狀縮排變小；回答摘要仍是最多 3 行。
 
-### Inspector Roster
-由上而下三張卡片：
-1. **Workspace**（沒有外部標題）：Workspace 名稱（Text Emphasized）、路徑、Branch 與 Project 並排一行（精簡版面分兩行）。
-2. **TERMINALS**（右側為數量）：每個窗格一列：狀態欄位＋Tab 編號（Data）＋標題（作用中 600），標題拿掉 AI CLI 加在前面的狀態符號；作用中那列是選取中 Tab 的無彩灰底，VoiceOver 念成已選取。可有第二行細節或 WAIT 通知摘要。點選切換到該終端機。最多占 Inspector 高度的三分之一，超過時在卡片內捲動。
-3. **作用中窗格 · Tab N**（沒有 Workspace 時不顯示）：卡片標題列是主對話——AI icon（tint 同窗格標題列）＋清理後的標題＋右側狀態欄位（在等你是 WAIT 色塊，在忙 RUN、閒置 IDLE 為文字），第二行是「N 前有動作／閒置 N」。下面以分隔線隔開子代理段：L2 小標「子代理」＋右側「執行中數/總數」；每列一個 1pt `separatorColor` 樹狀分支（最後一列 └），狀態欄位＋名稱＋右側經過時間，執行中的第二行是目前動作、失敗的是原因。執行中在前，已結束的由新到舊列 5 筆，其餘寫「另有 N 個已結束」。沒有子代理時整段不顯示；不是 AI CLI 或讀不到狀態時，卡片內只有一行灰字說明。每列的 tooltip 與語音名稱是「名稱，狀態，經過時間」，已結束的再加「HH:mm 結束」。
+### Inspector AI 工作台
+只有一個「AI 窗格」區段（`AgentWorkbenchView`）：目前 Workspace 每個 Claude Code／Codex 窗格一張卡片（`AgentPaneCardView`）；一般 shell 窗格與其他 Workspace 的窗格不列。
+- **區段：** 卡片外的 Section Header「AI 窗格」，右側是卡片數（Data）；標題與卡片內文字從同一條線開始。卡片之間 12pt，沿用分組卡片的圓角、底色與內距。區段跟內容一樣高，下方留白；卡片多時整個區段在 Inspector 內捲動，不撐高視窗。
+- **順序與更新：** 照 Tab 順序（同一 Tab 內照窗格版面順序）固定排列，狀態變化時不跳動。卡片依終端機保留，每 2 秒更新、組成不變時只換內容不重建，畫面不閃爍；窗格關閉或 AI CLI 結束時，下一次更新就移除那張卡片。作用中窗格改變時（切 Tab、切窗格、點窗格標題列的「子代理 N」）把它的卡片捲到可見範圍；沒變時保留使用者自己捲到的位置。
+- **第一行：** AI icon（12pt，tint 同窗格標題列）＋標題（拿掉 AI CLI 加在前面的狀態符號；作用中 Text Emphasized，其他 Text）＋右側完整版狀態欄位（在等你是 WAIT 色塊，在忙 RUN、閒置 IDLE 為文字）。
+- **第二行：** `Tab N · 說明`，一行、結尾截斷，tooltip 為完整文字。說明依序取第一個成立的：有提示時寫提示摘要（「回答完成」只寫這四個字，回答已在下一行）；claude 仍在等你時寫「在等你：…」，兩者都是 `labelColor`；讀得到狀態時寫「N 前有動作／閒置 N／剛剛有動作」（`secondaryLabelColor`）；都沒有時只寫 `Tab N`。
+- **最後回答：** Text、`labelColor`，最多 3 行、結尾截斷，tooltip 為完整預覽；沒有回答時整段隱藏。第二行與回答都跟標題文字對齊，icon 像懸掛標點。
+- **子代理：** 以分隔線隔開，L2 小標「子代理」＋右側「N 執行中/M」（M 含已完成、停止）。只列 RUN 與 FAIL，執行中在前、失敗的由新到舊；每列一個 1pt `separatorColor` 樹狀分支（最後一列 └），狀態欄位＋名稱＋右側經過時間，執行中的第二行是目前動作、失敗的是原因。沒有 RUN 也沒有 FAIL 時整段不顯示。每列的 tooltip 與語音名稱是「名稱，狀態，經過時間」，已結束的再加「HH:mm 結束」。
+- **特殊狀態：** 讀不到狀態時第一、二行照常，下面一行灰字「讀不到 Claude Code 的狀態。」（依 CLI 換名稱）；Workspace 沒有 AI 窗格時區段標題右側不顯示數量，只有一行灰字「這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。」；沒有選取 Workspace 時整個區段隱藏。
+- **點選與 VoiceOver：** 整張卡片可點，tooltip「切換到這個終端機」，結果與 ⇧⌘U、需要注意清單、系統通知相同（共用 `reveal`）。每張卡片是一個按鈕，語音名稱依序是 AI CLI 名稱、標題、`Tab N`、狀態、第二行說明、最後回答；作用中那張念成已選取。子代理清單維持獨立的 list，可逐列念出。
 
 ### 說明面板與設定視窗的提示
-- **說明面板**（說明 › 狀態與數字說明…，`StatusLegendWindowController`）：非強制回應的小面板，分「終端機」「主對話與子代理（Inspector）」「數字」三段，用真的 `StatusBadge` 畫，內容由 `SessionStatus.allCases` 與 `StatusIndicator` 產生，新增狀態時不會漏。「說明」選單只放這一個項目。
+- **說明面板**（說明 › 狀態與數字說明…，`StatusLegendWindowController`）：非強制回應的小面板，分「終端機」「數字」兩段，用真的 `StatusBadge` 畫，內容由 `SessionStatus.allCases` 與 `StatusIndicator` 產生，新增狀態時不會漏。「說明」選單只放這一個項目。
 - **設定視窗的用量提示：** 勾選了某家 AI CLI 卻讀不到用量時，在用量選項下逐家寫一行原因（Claude Code 需要 statusline 寫出 `~/.claude/splex-usage.json`；Codex 是 `~/.codex/sessions` 沒有紀錄）；讀得到就不顯示。
 
 ### 任務列與審閱畫面（職責分工）
@@ -292,7 +297,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 **The Answered Rule.** 回答完成（`.agent(.answered)`）代表「輪到你」，不是「有事發生、看一眼就好」：使用者正在看那個窗格也照樣顯示 WAIT（但不發系統通知），之後只有兩件事會清掉它——在那個窗格按下會送進終端機的鍵（含貼上，只按修飾鍵不算），或 AI CLI 開始新的一輪（狀態不再是閒置，例如審閱意見自動貼進去送出）。點進窗格、⇧⌘U 跳過去、回到 App、進入審閱都只算「看到」，不清掉。響鈴、通知、等你授權、子代理失敗仍照舊在使用者看到時清掉。
 
-**The One Count Rule.** 終端機計數只有一個定義（`RunningCount`）：全部開著只寫總數（`2`），否則 `1/2`；語音念成「2 個終端機，1 個還開著」。Sidebar 與 Inspector 共用；子代理計數是另一個格式（「1 執行中/3」）。
+**The One Count Rule.** 終端機計數只有一個定義（`RunningCount`）：全部開著只寫總數（`2`），否則 `1/2`；語音念成「2 個終端機，1 個還開著」。只顯示在 Sidebar，Inspector 不顯示終端機數量；子代理計數是另一個格式（「1 執行中/3」）。
 
 **The Task Actions Live in the Task Bar Rule.** 任務的生命週期動作（審閱、繼續修改、合併、重試清理、丟棄、只移除紀錄）只放在任務列與「任務」選單，審閱畫面不重複。
 
@@ -311,7 +316,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Don't:
 - **Don't** 在 WAIT 以外引入任何有色色塊或有色選取底（Sidebar 選取卡片是無彩灰底，焦點只改細框顏色）。
-- **Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 的 Workspace 名稱本身就是標題。卡片內的 L2 小標（Subsection Title）是區段的標題，不是 eyebrow。
+- **Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 最上層的標題就是區段標題「AI 窗格」。卡片內的 L2 小標（Subsection Title）是區段的標題，不是 eyebrow。
 - **Don't** 把 Inspector 分組卡片的無彩底換成有色底，或在 Inspector 以外的地方套用分組卡片。
 - **Don't** 把等寬字用在標題、名稱或說明文字上。
 - **Don't** 用字級大小製造層次。

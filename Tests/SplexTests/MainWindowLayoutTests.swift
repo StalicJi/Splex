@@ -95,8 +95,8 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(highlighted.size, try expectedSize("arrow.triangle.branch"), "強調時大小不變")
     }
 
-    /// 一個正常、一個活著但有失敗提示、一個已結束：Sidebar 與 Inspector 都算「程序存活」，顯示 2/3。
-    func testSidebarAndInspectorShowSameTerminalCount() throws {
+    /// 一個正常、一個活著但有失敗提示、一個已結束：Sidebar 算「程序存活」，顯示 2/3；Inspector 不再顯示終端機數量。
+    func testSidebarShowsLiveTerminalCount() throws {
         let manager = makeManager()
         let id = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let first = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
@@ -116,11 +116,10 @@ final class MainWindowLayoutTests: XCTestCase {
 
         let expected = RunningCount(running: 2, total: 3)
         XCTAssertEqual(manager.sessionCounts(in: id), expected)
-        let inspectorCount = try XCTUnwrap(descendants(of: NSTextField.self, in: window.contentView).first {
-            $0.identifier?.rawValue == "inspectorTerminalCount"
-        })
-        XCTAssertEqual(inspectorCount.stringValue, "2/3")
-        XCTAssertEqual(inspectorCount.accessibilityLabel(), expected.spokenText)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let inspector = try XCTUnwrap(split.splitViewItems.last).viewController.view
+        XCTAssertFalse(descendants(of: NSTextField.self, in: inspector).filter { !$0.isHiddenOrHasHiddenAncestor }
+            .map(\.stringValue).contains("2/3"), "終端機數量只在 Sidebar（One Count Rule）")
         let sidebarRow = try XCTUnwrap(descendants(of: NSView.self, in: window.contentView).first {
             ($0.accessibilityLabel() ?? "").hasPrefix("App，")
         })
@@ -139,16 +138,11 @@ final class MainWindowLayoutTests: XCTestCase {
 
         XCTAssertTrue(controller.isInspectorVisible)
         let texts = visibleTexts(in: window)
-        XCTAssertTrue(texts.contains("TERMINALS"))
-        XCTAssertFalse(texts.contains("WORKSPACE"), "名稱本身就是標題，不加小標")
-        XCTAssertTrue(texts.contains("未關聯"))
-        let terminalCount = try XCTUnwrap(descendants(of: NSTextField.self, in: window.contentView).first {
-            $0.identifier?.rawValue == "inspectorTerminalCount"
-        })
-        XCTAssertEqual(terminalCount.stringValue, "1", "名冊標題右側顯示終端機數量")
-        let rosterRows = descendants(of: NSView.self, in: window.contentView)
-            .filter { $0.accessibilityRole() == .button && ($0.accessibilityLabel() ?? "").hasPrefix("Tab 1，") }
-        XCTAssertEqual(rosterRows.count, 1, "名冊每個窗格一列")
+        XCTAssertTrue(texts.contains("AI 窗格"))
+        XCTAssertTrue(texts.contains("這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。"), "只有 shell 窗格時是空狀態")
+        for removed in ["TERMINALS", "Branch", "Project", "未關聯"] {
+            XCTAssertFalse(texts.contains(removed), "不該再有「\(removed)」")
+        }
         XCTAssertFalse(texts.contains("WAIT"), "沒有提示時不顯示 WAIT")
         XCTAssertFalse(texts.contains { $0.contains("尚未支援") }, "不顯示開發中的佔位文字")
     }
@@ -186,11 +180,12 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(inspector.frame.width, InspectorViewController.preferredWidth, accuracy: 1, "離開 Focus Mode 還原時也是最寬")
     }
 
-    /// 終端機很多時，Inspector 的名冊在卡片內捲動、最多占三分之一高度，不能把視窗撐高到超出螢幕。
-    func testInspectorRosterScrollsInsteadOfGrowingWindow() throws {
+    /// AI 窗格很多時，卡片在 Inspector 的區段內捲動，不能把視窗撐高到超出螢幕。
+    func testInspectorAgentCardsScrollInsteadOfGrowingWindow() throws {
         let manager = makeManager()
         let id = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
         for _ in 1..<40 { manager.newTab(in: id) }
+        engine.createdSessions.forEach(markAsClaude)
         let (controller, window) = try makeController(manager)
         window.setFrameAutosaveName("")
         window.setContentSize(NSSize(width: 1200, height: 600))
@@ -199,15 +194,48 @@ final class MainWindowLayoutTests: XCTestCase {
         controller.toggleInspectorPanel(nil)
         waitForLayout()
 
-        XCTAssertEqual(try XCTUnwrap(window.contentView).frame.height, heightBefore, accuracy: 1, "名冊再長也不改變視窗高度")
+        XCTAssertEqual(try XCTUnwrap(window.contentView).frame.height, heightBefore, accuracy: 1, "卡片再多也不改變視窗高度")
+        let inspector = try inspectorView(in: window)
+        let workbench = try XCTUnwrap(descendants(of: AgentWorkbenchView.self, in: inspector).first)
+        XCTAssertEqual(workbench.cards.count, 40)
+        let frame = workbench.convert(workbench.bounds, to: inspector)
+        XCTAssertGreaterThanOrEqual(frame.minY, -0.5, "卡片區段不超出 Inspector 下緣")
+        XCTAssertLessThanOrEqual(frame.maxY, inspector.bounds.height + 0.5, "卡片區段不超出 Inspector 上緣")
+        let scroll = try XCTUnwrap(descendants(of: VerticalScrollView.self, in: workbench).first)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.frame.height, "放不下的卡片在區段內捲動")
+    }
+
+    /// 內容少時卡片貼合內容，下方留白，視窗高度不變；卡片在 Inspector 範圍內。
+    func testInspectorAgentCardFitsContent() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        engine.createdSessions.forEach(markAsClaude)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1200, height: 700))
+        waitForLayout()
+        let heightBefore = try XCTUnwrap(window.contentView).frame.height
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+
+        XCTAssertEqual(try XCTUnwrap(window.contentView).frame.height, heightBefore, accuracy: 1)
+        let inspector = try inspectorView(in: window)
+        let card = try XCTUnwrap(descendants(of: AgentPaneCardView.self, in: inspector).first)
+        XCTAssertEqual(card.frame.height, card.fittingSize.height, accuracy: 1, "卡片高度等於內容高度")
+        let cardFrame = card.convert(card.bounds, to: inspector)
+        XCTAssertTrue(inspector.bounds.contains(cardFrame), "卡片在 Inspector 範圍內")
+        XCTAssertGreaterThan(cardFrame.minY, inspector.bounds.height / 2, "卡片下方留白，不吃滿 Inspector 的高度")
+    }
+
+    private func markAsClaude(_ session: FakeTerminalSession) {
+        session.codingAgent = .claude
+        session.foregroundProcessID = 4242
+        session.title = "Claude Code"
+    }
+
+    private func inspectorView(in window: NSWindow) throws -> NSView {
         let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
-        let inspector = try XCTUnwrap(split.splitViewItems.last).viewController.view
-        let roster = try XCTUnwrap(descendants(of: VerticalScrollView.self, in: inspector).first {
-            $0.documentView.map { descendants(of: NSView.self, in: $0).contains { $0.accessibilityRole() == .list } } ?? false
-        })
-        XCTAssertLessThanOrEqual(roster.frame.height, inspector.bounds.height * InspectorViewController.rosterMaximumShare + 1,
-                                 "名冊最多占三分之一高度")
-        XCTAssertGreaterThan(try XCTUnwrap(roster.documentView).frame.height, roster.frame.height, "放不下的列在區塊內捲動")
+        return try XCTUnwrap(split.splitViewItems.last).viewController.view
     }
 
     func testFocusModeHidesEverythingButTerminalAndRestoresPreviousState() throws {
@@ -1125,10 +1153,10 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(controller.validateMenuItem(item), "唯一在等的已在畫面上")
     }
 
-    /// spec 12.3 C4：四個跳轉入口（⇧⌘U、需要注意清單、系統通知、Inspector 名冊）都走同一個 reveal：
+    /// spec 12.3 C4：四個跳轉入口（⇧⌘U、需要注意清單、系統通知、Inspector 卡片）都走同一個 reveal：
     /// 任務 X 審閱中有 1 則意見、X 的 claude 有提示、畫面在別的 Workspace 而且 Git 歷史開著；
     /// 每輪之後 Git 歷史關閉、X 回到進行中、沒有 sheet、意見還在、終端機露出來而且拿到焦點。
-    /// 名冊只列目前 Workspace 的窗格，所以名冊那一輪改成畫面停在審閱中的 X。
+    /// Inspector 只列目前 Workspace 的 AI 窗格，所以卡片那一輪改成畫面停在審閱中的 X，X 的終端機執行 claude。
     func testEveryRevealEntryLeavesReviewAndFocusesVisibleTerminal() throws {
         engine.makeFocusView = { FocusableView() }
         let manager = makeManager()
@@ -1214,15 +1242,16 @@ final class MainWindowLayoutTests: XCTestCase {
         withExtendedLifetime(notifier) { onOpen(taskSessionID.description) }
         assertRevealed("系統通知")
 
+        markAsClaude(taskSession)
         try reset(screen: taskWorkspace)
         if !controller.isInspectorVisible {
             controller.toggleInspectorPanel(nil)
         }
         waitForLayout()
-        let row = try XCTUnwrap(descendants(of: NSView.self, in: window.contentView)
-            .first { $0.toolTip == "切換到這個終端機" && !$0.isHiddenOrHasHiddenAncestor }, "找不到名冊列")
-        XCTAssertTrue(row.accessibilityPerformPress())
-        assertRevealed("Inspector 名冊")
+        let card = try XCTUnwrap(descendants(of: AgentPaneCardView.self, in: window.contentView)
+            .first { $0.summary?.sessionID == taskSessionID && !$0.isHiddenOrHasHiddenAncestor }, "找不到 X 的卡片")
+        XCTAssertTrue(card.accessibilityPerformPress())
+        assertRevealed("Inspector 卡片")
     }
 
     // MARK: - 輔助

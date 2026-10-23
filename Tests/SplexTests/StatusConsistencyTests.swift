@@ -233,7 +233,7 @@ final class StatusConsistencyTests: XCTestCase {
             .first { $0.identifier?.rawValue == scene.claudePane.description && !$0.isHiddenOrHasHiddenAncestor })
         XCTAssertEqual(descendants(of: StatusBadge.self, in: header).first?.status, status, "窗格標題列", file: file, line: line)
         XCTAssertEqual(try statusBarBadge(in: scene.window).status, status, "狀態列", file: file, line: line)
-        XCTAssertEqual(try rosterBadge(tabNumber: 2, in: scene.window).status, status, "Inspector 名冊", file: file, line: line)
+        XCTAssertEqual(try agentCardBadge(tabNumber: 2, in: scene.window).status, status, "Inspector 卡片", file: file, line: line)
     }
 
     private func sidebarTable(in window: NSWindow) throws -> NSTableView {
@@ -266,13 +266,13 @@ final class StatusConsistencyTests: XCTestCase {
         return try XCTUnwrap(badges.first)
     }
 
-    private func rosterBadge(tabNumber: Int, in window: NSWindow) throws -> StatusBadge {
+    private func agentCardBadge(tabNumber: Int, in window: NSWindow) throws -> StatusBadge {
         let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
         let inspector = try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? InspectorViewController }.first)
-        let row = try XCTUnwrap(descendants(of: NSView.self, in: inspector.view).first {
-            $0.accessibilityRole() == .button && ($0.accessibilityLabel() ?? "").hasPrefix("Tab \(tabNumber)，")
+        let card = try XCTUnwrap(descendants(of: AgentPaneCardView.self, in: inspector.view).first {
+            $0.summary?.tabNumber == tabNumber
         })
-        return try XCTUnwrap(descendants(of: StatusBadge.self, in: row).first)
+        return try XCTUnwrap(descendants(of: StatusBadge.self, in: card).first { $0.identifier?.rawValue == "mainConversationStatus" })
     }
 
     private func contentController(of window: NSWindow) throws -> WorkspaceContentViewController {

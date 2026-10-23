@@ -28,7 +28,7 @@ Splex 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty�
 
 ## Capabilities and Constraints
 
-- 已有：多 Workspace、Tab、水平／垂直分割、Sidebar（含 Quick Access：Projects / Worktrees）、工具列、底部狀態列、右側 Inspector（終端機名冊、作用中窗格的 Agent 狀態與子代理）、Focus Mode、「需要注意」提示（Sidebar／Tab 標示、Dock 數量、⇧⌘U 跳轉）、Workspace／Project 設定、拖放檔案路徑。
+- 已有：多 Workspace、Tab、水平／垂直分割、Sidebar（含 Quick Access：Projects / Worktrees）、工具列、底部狀態列、右側 Inspector（AI 工作台：每個 AI 窗格的狀態、最後回答與子代理）、Focus Mode、「需要注意」提示（Sidebar／Tab 標示、Dock 數量、⇧⌘U 跳轉）、Workspace／Project 設定、拖放檔案路徑。
 - 規劃中：Mission Control、CLI / Unix Socket API。
 - 終端機區的字型與配色由使用者的 Ghostty 設定決定，外框 UI 不可覆蓋，必須與任意終端機配色搭配。
 - 單一主視窗；不支援多視窗。

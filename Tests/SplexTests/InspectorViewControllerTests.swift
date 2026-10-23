@@ -1,0 +1,165 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// 右側 Inspector：只剩「AI 窗格」區段，列出目前 Workspace 每個 Claude Code／Codex 窗格，點卡片跳到那個窗格。
+@MainActor
+final class InspectorViewControllerTests: XCTestCase {
+    private let engine = FakeTerminalEngine()
+
+    private var idle: AgentActivity {
+        AgentActivity(sessionId: "s1", status: .idle, statusChangedAt: Date().addingTimeInterval(-30), lastAnswer: "好了",
+                      subagents: [
+                          Subagent(id: "a1", name: "讀程式", state: .running, activity: "Read App.swift",
+                                   startedAt: Date().addingTimeInterval(-60), lastActivityAt: Date().addingTimeInterval(-50)),
+                      ])
+    }
+
+    private func makeManager() -> WorkspaceManager {
+        WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { ["/work/a", "/work/b"].contains($0) })
+    }
+
+    private func markAsAgent(_ session: FakeTerminalSession?, _ agent: CodingAgent, title: String) throws {
+        let session = try XCTUnwrap(session)
+        session.codingAgent = agent
+        session.foregroundProcessID = 4242
+        session.title = title
+    }
+
+    private func makeInspector(_ manager: WorkspaceManager, activity: AgentActivity? = nil) -> InspectorViewController {
+        let activity = activity ?? idle
+        let inspector = InspectorViewController(manager: manager, agentActivity: { _ in activity })
+        _ = inspector.view
+        inspector.reload()
+        layOut(inspector, width: InspectorViewController.preferredWidth, height: 700)
+        return inspector
+    }
+
+    private func layOut(_ inspector: InspectorViewController, width: CGFloat, height: CGFloat) {
+        inspector.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        inspector.view.layoutSubtreeIfNeeded()
+        // 寬度改變後切換精簡版面會更動內容，再排一次。
+        inspector.view.layoutSubtreeIfNeeded()
+    }
+
+    func testInspectorShowsOnlyAgentPaneCards() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        try markAsAgent(engine.createdSessions.last, .claude, title: "◐ App 內 supervisor 測試")
+        manager.newTab(in: id)
+
+        let inspector = makeInspector(manager)
+
+        XCTAssertEqual(try workbench(in: inspector).cards.count, 1, "shell 窗格沒有卡片")
+        let texts = visibleTexts(in: inspector.view)
+        XCTAssertTrue(texts.contains("App 內 supervisor 測試"))
+        for removed in ["TERMINALS", "Branch", "Project"] {
+            XCTAssertFalse(texts.contains(removed), "不該再有「\(removed)」")
+        }
+        XCTAssertFalse(texts.contains { $0.contains("◐") }, "標題拿掉 AI CLI 的狀態符號")
+    }
+
+    func testHiddenWithoutWorkspace() throws {
+        let inspector = makeInspector(makeManager())
+
+        XCTAssertTrue(try workbench(in: inspector).isHidden, "沒有選取 Workspace 時整個區段隱藏")
+    }
+
+    func testSwitchingWorkspaceReplacesCards() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        try markAsAgent(engine.createdSessions.last, .codex, title: "Codex")
+        manager.selectWorkspace(manager.workspaces[0].id)
+        let inspector = makeInspector(manager)
+        XCTAssertEqual(try workbench(in: inspector).cards.map { $0.summary?.codingAgent }, [.claude])
+
+        manager.selectWorkspace(b)
+        inspector.reload()
+
+        XCTAssertEqual(try workbench(in: inspector).cards.map { $0.summary?.codingAgent }, [.codex], "只剩新 Workspace 的卡片")
+    }
+
+    func testClickingCardRevealsSession() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
+        let claudePane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        manager.newTab(in: id)
+        let inspector = makeInspector(manager)
+        let card = try XCTUnwrap(try workbench(in: inspector).cards.first)
+        let sessionID = try XCTUnwrap(card.summary?.sessionID)
+
+        var revealed: [SessionID] = []
+        inspector.onRevealSession = { revealed.append($0) }
+        XCTAssertTrue(card.accessibilityPerformPress())
+        XCTAssertEqual(revealed, [sessionID], "有接主視窗的 reveal 時交給它")
+        XCTAssertNotEqual(manager.selectedWorkspace?.selectedTab?.activePaneID, claudePane)
+
+        inspector.onRevealSession = nil
+        XCTAssertTrue(card.accessibilityPerformPress())
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.activePaneID, claudePane, "沒接時由 manager 切到那個窗格")
+    }
+
+    /// Inspector 窄於 260pt 時：狀態欄位只有符號，子代理的經過時間移到 tooltip。
+    func testCompactInspectorShowsGlyphBadgesWithoutElapsedTime() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
+        let inspector = makeInspector(manager)
+
+        layOut(inspector, width: 200, height: 700)
+        let badges = descendants(of: StatusBadge.self, in: inspector.view).filter { !$0.isHiddenOrHasHiddenAncestor }
+        XCTAssertFalse(badges.isEmpty)
+        XCTAssertTrue(badges.allSatisfy { $0.style == .glyph }, "窄的時候狀態欄位只有符號")
+        XCTAssertFalse(visibleTexts(in: inspector.view).contains(where: isElapsedTime), "經過時間移到 tooltip")
+
+        layOut(inspector, width: 320, height: 700)
+        let wideBadges = descendants(of: StatusBadge.self, in: inspector.view).filter { !$0.isHiddenOrHasHiddenAncestor }
+        XCTAssertTrue(wideBadges.allSatisfy { $0.style == .full }, "變寬後換回完整的狀態欄位")
+        XCTAssertTrue(visibleTexts(in: inspector.view).contains(where: isElapsedTime))
+    }
+
+    /// AI 窗格很多時整個區段在 Inspector 內捲動，不超出 Inspector。
+    func testCardsScrollWithinInspector() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
+        for _ in 0..<12 {
+            manager.newTab(in: id)
+            try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
+        }
+        let inspector = makeInspector(manager)
+        layOut(inspector, width: InspectorViewController.preferredWidth, height: 500)
+
+        let workbench = try workbench(in: inspector)
+        XCTAssertEqual(workbench.cards.count, 13)
+        let frame = workbench.convert(workbench.bounds, to: inspector.view)
+        XCTAssertGreaterThanOrEqual(frame.minY, -0.5, "區段不超出 Inspector 下緣")
+        XCTAssertLessThanOrEqual(frame.maxY, inspector.view.bounds.height + 0.5, "區段不超出 Inspector 上緣")
+        let scroll = try XCTUnwrap(descendants(of: NSScrollView.self, in: workbench).first)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.frame.height, "放不下的卡片在區段內捲動")
+    }
+
+    // MARK: - 輔助
+
+    private func workbench(in inspector: InspectorViewController) throws -> AgentWorkbenchView {
+        try XCTUnwrap(descendants(of: AgentWorkbenchView.self, in: inspector.view).first)
+    }
+
+    /// Inspector 用目前時間計算，所以只認格式（「50 秒」「1 分 2 秒」「3 小時 4 分」）。
+    private func isElapsedTime(_ text: String) -> Bool {
+        text.range(of: #"^\d+ (秒|分 \d+ 秒|小時 \d+ 分)$"#, options: .regularExpression) != nil
+    }
+
+    private func visibleTexts(in root: NSView) -> [String] {
+        descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
+
+    private func descendants<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        root.subviews.flatMap { subview in ((subview as? T).map { [$0] } ?? []) + descendants(of: type, in: subview) }
+    }
+}

@@ -1,0 +1,158 @@
+import AppKit
+
+/// Inspector 的「AI 窗格」區段：卡片外的區段標題與數量，下面每個 Claude Code／Codex 窗格一張 `AgentPaneCardView`。
+///
+/// 卡片依 `sessionID` 保留：每 2 秒更新、窗格組成不變時只更新每張卡片的內容，不拆掉重建，畫面不閃爍；
+/// 組成或順序改變時才重排。卡片多時整個區段在 Inspector 內捲動，不撐高視窗。
+/// 作用中窗格改變時把它的卡片捲到可見範圍；沒變時保留使用者自己捲到的位置。
+@MainActor
+final class AgentWorkbenchView: NSView {
+    /// Inspector 很窄時：標題列縮排變小，卡片改用精簡版面。
+    var isCompact = false {
+        didSet {
+            guard isCompact != oldValue else { return }
+            applyCompact()
+        }
+    }
+
+    /// 點卡片（或 VoiceOver 按下）時呼叫，帶那張卡片的終端機。
+    var onReveal: ((SessionID) -> Void)?
+
+    /// 顯示順序（Tab 順序，同一 Tab 內照窗格版面順序）。
+    private(set) var cards: [AgentPaneCardView] = []
+
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let countLabel = Typography.dataLabel()
+    private let header: NSStackView
+    private let emptyLabel = NSTextField(wrappingLabelWithString: "這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。")
+    private let cardStack = NSStackView()
+    private let scroll: VerticalScrollView
+    /// 標題列與空狀態說明左右各縮排一個卡片內距，與卡片內文字從同一條線開始。
+    private var insetWidthConstraints: [NSLayoutConstraint] = []
+    private var cardsBySession: [SessionID: AgentPaneCardView] = [:]
+    private var activeSessionID: SessionID?
+    private var needsScrollToActive = false
+
+    override init(frame frameRect: NSRect) {
+        header = NSStackView(views: [titleLabel, NSView(), countLabel])
+        scroll = VerticalScrollView(content: cardStack)
+        super.init(frame: frameRect)
+
+        titleLabel.attributedStringValue = Typography.sectionHeaderText("AI 窗格")
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // 區段名稱已經是整個區段的語音名稱，不再單獨念一次。
+        titleLabel.setAccessibilityElement(false)
+        countLabel.identifier = NSUserInterfaceItemIdentifier("agentPaneCount")
+        countLabel.setContentHuggingPriority(.required, for: .horizontal)
+        header.spacing = Spacing.tight
+        header.alignment = .firstBaseline
+
+        emptyLabel.font = Typography.text
+        emptyLabel.textColor = .secondaryLabelColor
+        emptyLabel.isSelectable = false
+
+        cardStack.orientation = .vertical
+        cardStack.alignment = .leading
+        cardStack.spacing = Spacing.gutter
+        scroll.prefersContentHeight()
+
+        let column = NSStackView(views: [header, emptyLabel, scroll])
+        column.orientation = .vertical
+        column.alignment = .centerX
+        column.spacing = Spacing.tight
+        column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(column)
+        insetWidthConstraints = [header, emptyLabel].map { $0.widthAnchor.constraint(equalTo: column.widthAnchor) }
+        NSLayoutConstraint.activate(insetWidthConstraints + [
+            column.topAnchor.constraint(equalTo: topAnchor),
+            column.leadingAnchor.constraint(equalTo: leadingAnchor),
+            column.trailingAnchor.constraint(equalTo: trailingAnchor),
+            column.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.widthAnchor.constraint(equalTo: column.widthAnchor),
+        ])
+
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("AI 窗格")
+        applyCompact()
+        show([], now: Date())
+    }
+
+    convenience init() {
+        self.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("AgentWorkbenchView 不支援從 Interface Builder 建立")
+    }
+
+    /// `InspectorViewController` 在切換 Workspace／Tab／窗格時，以及 `AgentMonitor` 每讀完一輪時呼叫。
+    func show(_ summaries: [AgentPaneSummary], now: Date) {
+        let sessionIDs = summaries.map(\.sessionID)
+        if sessionIDs != cards.compactMap(\.summary?.sessionID) {
+            arrangeCards(for: sessionIDs)
+        }
+        for (card, summary) in zip(cards, summaries) {
+            card.show(summary, now: now)
+        }
+
+        countLabel.stringValue = "\(summaries.count)"
+        countLabel.setAccessibilityLabel("\(summaries.count) 個 AI 窗格")
+        countLabel.isHidden = summaries.isEmpty
+        emptyLabel.isHidden = !summaries.isEmpty
+        scroll.isHidden = summaries.isEmpty
+
+        let active = summaries.first(where: \.isActive)?.sessionID
+        if active != activeSessionID {
+            activeSessionID = active
+            needsScrollToActive = active != nil
+            needsLayout = true
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        scrollActiveCardIntoViewIfNeeded()
+    }
+
+    /// 作用中窗格改變後的第一次排版：等卡片排好位置再捲。Inspector 收起（沒有可見高度）時留到展開後。
+    private func scrollActiveCardIntoViewIfNeeded() {
+        guard needsScrollToActive, let activeSessionID, let card = cardsBySession[activeSessionID] else { return }
+        scroll.layoutSubtreeIfNeeded()
+        guard scroll.contentView.bounds.height > 0 else { return }
+        needsScrollToActive = false
+        card.scrollToVisible(card.bounds)
+    }
+
+    /// 依新的順序重排；沿用既有的卡片，新的窗格才建立，消失的窗格移除卡片。
+    private func arrangeCards(for sessionIDs: [SessionID]) {
+        let remaining = Set(sessionIDs)
+        for (sessionID, card) in cardsBySession where !remaining.contains(sessionID) {
+            card.removeFromSuperview()
+            cardsBySession[sessionID] = nil
+        }
+        cards = sessionIDs.map { cardsBySession[$0] ?? makeCard(for: $0) }
+        cardStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for card in cards {
+            cardStack.addArrangedSubview(card)
+            // 垂直 NSStackView 不保證子 View 撐滿寬度，明確指定。
+            card.widthAnchor.constraint(equalTo: cardStack.widthAnchor).isActive = true
+        }
+    }
+
+    private func makeCard(for sessionID: SessionID) -> AgentPaneCardView {
+        let card = AgentPaneCardView()
+        card.isCompact = isCompact
+        card.onActivate = { [weak self] in self?.onReveal?(sessionID) }
+        cardsBySession[sessionID] = card
+        return card
+    }
+
+    private func applyCompact() {
+        let padding = isCompact ? InspectorGroup.compactPadding : InspectorGroup.padding
+        insetWidthConstraints.forEach { $0.constant = -padding * 2 }
+        cards.forEach { $0.isCompact = isCompact }
+    }
+}
