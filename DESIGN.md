@@ -258,7 +258,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 左：狀態欄位＋終端機標題（Text）＋縮放提示；右：branch 群組（符號＋Data）｜路徑（Data，中段截斷，tooltip 完整路徑）｜文字動作（`controlAccentColor`）。區段以 `Rule.vertical` 分隔。
 
 ### Inspector 分組卡片（`InspectorGroupView`）
-- **結構：** 卡片外的 L1 標題（Section Header，可省略）與右側附件（例如數量），下面是圓角卡片；標題與卡片內文字從同一條線開始。accessibility 是 group，名稱等於標題。
+- **結構：** 只有圓角卡片與內距（一般 8pt），不帶標題；需要標題時由外層區段放在卡片外（例如「AI 窗格」）。本身不是 accessibility 元素，由裝它的 View 決定怎麼念（`AgentPaneCardView` 整張是一個按鈕）。
 - **高度：** 卡片跟內容一樣高，本身不捲動；放不下時由外層區段（例如「AI 窗格」）整體捲動，不撐高視窗。
 - **精簡版面（Inspector 窄於 260pt）：** 內距 4pt、狀態欄位只有符號、子代理經過時間移到 tooltip、樹狀縮排變小；回答摘要仍是最多 3 行。
 

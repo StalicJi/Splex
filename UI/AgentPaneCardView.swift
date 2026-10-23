@@ -70,8 +70,6 @@ final class AgentPaneCardView: NSView {
             group.trailingAnchor.constraint(equalTo: trailingAnchor),
             group.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        // 卡片本身是按鈕；內部的群組不再單獨成為輔助功能元素。
-        group.setAccessibilityElement(false)
         toolTip = "切換到這個終端機"
     }
 
