@@ -994,6 +994,125 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: appSession.view), true)
     }
 
+    /// 提示看過、但 claude 仍在等：⇧⌘U 仍可用；跳到它之後它就在畫面上，沒有下一個時停用。
+    func testJumpMenuItemEnabledWhileAgentStillWaiting() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        let (controller, _) = try makeController(manager)
+        let item = NSMenuItem(
+            title: "跳到下一個需要注意的終端機", action: #selector(MainWindowController.jumpToAttention(_:)),
+            keyEquivalent: "")
+        XCTAssertFalse(controller.validateMenuItem(item), "沒有人在等時停用")
+
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: try sessionID(of: app, in: manager))
+
+        XCTAssertEqual(manager.attentionCount, 0, "沒有還沒看的提示")
+        XCTAssertTrue(controller.validateMenuItem(item), "claude 仍在等就可以跳過去")
+        XCTAssertTrue(NSApp.sendAction(#selector(MainWindowController.jumpToAttention(_:)), to: controller, from: nil))
+        XCTAssertEqual(manager.selectedWorkspace?.id, app)
+        XCTAssertFalse(controller.validateMenuItem(item), "唯一在等的已在畫面上")
+    }
+
+    /// spec 12.3 C4：四個跳轉入口（⇧⌘U、需要注意清單、系統通知、Inspector 名冊）都走同一個 reveal：
+    /// 任務 X 審閱中有 1 則意見、X 的 claude 有提示、畫面在別的 Workspace 而且 Git 歷史開著；
+    /// 每輪之後 Git 歷史關閉、X 回到進行中、沒有 sheet、意見還在、終端機露出來而且拿到焦點。
+    /// 名冊只列目前 Workspace 的窗格，所以名冊那一輪改成畫面停在審閱中的 X。
+    func testEveryRevealEntryLeavesReviewAndFocusesVisibleTerminal() throws {
+        engine.makeFocusView = { FocusableView() }
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let taskWorkspace = try manager.createWorkspace(
+            name: "Fix Login", workingDirectory: "/work/other", linkToProject: false)
+        let taskSessionID = try sessionID(of: taskWorkspace, in: manager)
+        let taskSession = try XCTUnwrap(manager.liveSession(taskSessionID) as? FakeTerminalSession)
+        let task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: "/work/other", workspaceID: taskWorkspace, state: .working, createdAt: Date())
+        let tasks = TaskManager(
+            workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
+        let book = ReviewCommentBook()
+        let diff = GitOutputParser.diff(from: "@@ -10,3 +10,4 @@ f\n a\n b\n+c\n d\n", isTruncated: false)
+        let rows = GitDiffLayout.unified(diff)
+        let anchor = try XCTUnwrap(ReviewCommentAnchor(
+            rows: rows, selection: IndexSet(integer: try XCTUnwrap(rows.firstIndex { $0.new?.number == 12 })),
+            clickedSide: nil))
+        book.save(ReviewComment(
+            change: GitFileChange(status: .modified, path: "f0.txt", oldPath: nil), anchor: anchor, body: "處理錯誤"),
+            for: task.id)
+        let controller = MainWindowController(manager: manager, tasks: tasks, reviewComments: book)
+        self.controller = controller
+        let window = try XCTUnwrap(controller.window)
+
+        let poster = FakeNotificationPoster()
+        let preferenceKeys = ["SplexSystemNotifications", "SplexNotificationPermissionReminderShown"]
+        let savedPreferences = preferenceKeys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { zip(preferenceKeys, savedPreferences).forEach { UserDefaults.standard.set($1, forKey: $0) } }
+        let notifier = AttentionNotifier(
+            manager: manager, poster: poster, authorization: FakeNotificationAuthorization(), isAppActive: { false })
+        notifier.reveal = { [weak controller] in controller?.reveal($0) }
+        notifier.start()
+
+        let sidebarTable = try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+
+        /// 每輪重設：X 回到審閱、X 的 claude 有新提示，畫面停在 `screen`（App 時 Git 歷史開著）。
+        /// 焦點放在 Sidebar：內容區重載時只會把焦點從終端機區域或視窗本身移回終端機，
+        /// 焦點在別處時只有 reveal 先離開審閱、再交出焦點，終端機才拿得到。
+        func reset(screen: WorkspaceID) throws {
+            manager.selectWorkspace(app)
+            if !controller.isGitHistoryVisible {
+                controller.toggleGitHistory(nil)
+            }
+            tasks.startReview(task.id)
+            manager.selectWorkspace(screen)
+            XCTAssertTrue(manager.raiseAgentAlert(.waiting("等你授權"), for: taskSessionID))
+            XCTAssertTrue(window.makeFirstResponder(sidebarTable))
+            XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+        }
+
+        func assertRevealed(_ entry: String, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(manager.selectedWorkspace?.id, taskWorkspace, entry, file: file, line: line)
+            XCTAssertFalse(controller.isGitHistoryVisible, entry, file: file, line: line)
+            XCTAssertEqual(tasks.task(task.id)?.state, .working, entry, file: file, line: line)
+            XCTAssertNil(window.attachedSheet, entry, file: file, line: line)
+            XCTAssertEqual(book.comments(for: task.id).count, 1, entry, file: file, line: line)
+            XCTAssertEqual(manager.attentionCount, 0, entry, file: file, line: line)
+            XCTAssertFalse(taskSession.view.isHiddenOrHasHiddenAncestor, "\(entry)：終端機可見", file: file, line: line)
+            XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: taskSession.view), true,
+                           "\(entry)：焦點在 X 的終端機，現在是 \(String(describing: window.firstResponder))",
+                           file: file, line: line)
+        }
+
+        try reset(screen: app)
+        XCTAssertTrue(controller.isGitHistoryVisible)
+        XCTAssertTrue(NSApp.sendAction(#selector(MainWindowController.jumpToAttention(_:)), to: controller, from: nil))
+        assertRevealed("⇧⌘U")
+
+        try reset(screen: app)
+        let menu = controller.attentionMenu.menu
+        controller.attentionMenu.menuNeedsUpdate(menu)
+        let menuIndex = try XCTUnwrap(menu.items.firstIndex { $0.representedObject as? SessionID == taskSessionID })
+        menu.performActionForItem(at: menuIndex)
+        assertRevealed("需要注意清單")
+
+        try reset(screen: app)
+        let onOpen = try XCTUnwrap(poster.onOpen)
+        onOpen(taskSessionID.description)
+        assertRevealed("系統通知")
+
+        try reset(screen: taskWorkspace)
+        if !controller.isInspectorVisible {
+            controller.toggleInspectorPanel(nil)
+        }
+        waitForLayout()
+        let row = try XCTUnwrap(descendants(of: NSView.self, in: window.contentView)
+            .first { $0.toolTip == "切換到這個終端機" && !$0.isHiddenOrHasHiddenAncestor }, "找不到名冊列")
+        XCTAssertTrue(row.accessibilityPerformPress())
+        assertRevealed("Inspector 名冊")
+    }
+
     // MARK: - 輔助
 
     private func sessionID(of workspaceID: WorkspaceID, in manager: WorkspaceManager) throws -> SessionID {

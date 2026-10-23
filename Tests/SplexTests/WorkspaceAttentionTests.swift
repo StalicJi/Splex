@@ -7,14 +7,20 @@ final class WorkspaceAttentionTests: XCTestCase {
     private var engine = FakeTerminalEngine()
     private var appIsActive = true
     private var changes: [WorkspaceChange] = []
+    /// 每次讀時間就往後 1 秒，造訪先後才分得出來。
+    private var clockTicks: TimeInterval = 0
 
     private func makeManager() -> WorkspaceManager {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { ["/work/a", "/work/b", "/work/c"].contains($0) },
-            isAppActive: { [unowned self] in self.appIsActive })
+            directoryExists: { ["/work/a", "/work/b", "/work/c", "/work/d"].contains($0) },
+            isAppActive: { [unowned self] in self.appIsActive },
+            now: { [unowned self] in
+                self.clockTicks += 1
+                return Date(timeIntervalSince1970: self.clockTicks)
+            })
         manager.onChange = { [unowned self] in self.changes.append($0) }
         return manager
     }
@@ -334,4 +340,79 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertEqual(manager.workspace(a)?.selectedTab?.activePaneID, firstTab.activePaneID)
         XCTAssertEqual(manager.attentionCount, 0)
     }
+
+    /// spec C4：先跑沒看過的提示，再依上次造訪由舊到新繞「仍在等」的 claude，跳過目前畫面上的那一個。
+    func testJumpRotatesThroughStillWaitingAgents() throws {
+        let manager = makeManager()
+        let (s1, s2, s3, d) = try makeFourWorkspaces(in: manager)
+        XCTAssertTrue(manager.revealSession(s1), "s1 較早造訪")
+        XCTAssertTrue(manager.revealSession(s3))
+        manager.selectWorkspace(d)
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: s1)
+        manager.setAgentWaiting(AgentWaiting(text: "等你回覆", since: Date()), for: s3)
+        XCTAssertTrue(try XCTUnwrap(fakeSession(s2, in: manager)).simulateAttention(.bell))
+        XCTAssertEqual(manager.stillWaitingSessions, [s1, s3])
+
+        var visited: [SessionID?] = []
+        for _ in 0..<4 {
+            XCTAssertTrue(manager.jumpToLatestAttention())
+            visited.append(displayedSession(in: manager))
+        }
+        XCTAssertEqual(visited, [s2, s1, s3, s1], "新提示在前，之後最久沒去看的在前，目前畫面上的跳過")
+
+        manager.setAgentWaiting(nil, for: s1)
+        manager.setAgentWaiting(nil, for: s3)
+        XCTAssertNil(manager.nextAttentionTarget())
+        XCTAssertFalse(manager.jumpToLatestAttention(), "都不再等時不做任何事")
+    }
+
+    func testJumpSkipsCurrentlyDisplayedSession() throws {
+        let manager = makeManager()
+        let a = try createWorkspace("A", in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: sessionID)
+
+        XCTAssertEqual(manager.stillWaitingSessions, [sessionID])
+        XCTAssertNil(manager.nextAttentionTarget(), "只有畫面上的那一個在等時沒有下一個")
+        XCTAssertFalse(manager.jumpToLatestAttention())
+    }
+
+    /// Review Focus 2：直接點進終端機也算去看過，⇧⌘U 改去另一個比較久沒看的。
+    func testFocusingTerminalCountsAsVisit() throws {
+        let manager = makeManager()
+        let (s1, _, s3, d) = try makeFourWorkspaces(in: manager)
+        XCTAssertTrue(manager.revealSession(s1))
+        XCTAssertTrue(manager.revealSession(s3))
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: s1)
+        manager.setAgentWaiting(AgentWaiting(text: "等你回覆", since: Date()), for: s3)
+
+        try XCTUnwrap(fakeSession(s1, in: manager)).simulateFocus()
+        manager.selectWorkspace(d)
+
+        XCTAssertEqual(manager.stillWaitingSessions, [s3, s1])
+        XCTAssertEqual(manager.nextAttentionTarget(), s3)
+    }
+
+    // MARK: - 輔助
+
+    /// A、B、C 各一個終端機，最後選取空著的 D；回傳 A、B、C 的 SessionID 與 D。
+    private func makeFourWorkspaces(
+        in manager: WorkspaceManager
+    ) throws -> (SessionID, SessionID, SessionID, WorkspaceID) {
+        let ids = try ["A", "B", "C"].map { name in
+            let id = try createWorkspace(name, in: manager)
+            return try XCTUnwrap(manager.workspace(id)?.selectedTab?.paneSessions.values.first)
+        }
+        let d = try createWorkspace("D", in: manager)
+        return (ids[0], ids[1], ids[2], d)
+    }
+
+    private func fakeSession(_ sessionID: SessionID, in manager: WorkspaceManager) -> FakeTerminalSession? {
+        manager.liveSession(sessionID) as? FakeTerminalSession
+    }
+
+    private func displayedSession(in manager: WorkspaceManager) -> SessionID? {
+        manager.selectedWorkspace?.selectedTab.flatMap { $0.paneSessions[$0.activePaneID] }
+    }
 }
+

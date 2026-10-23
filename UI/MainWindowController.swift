@@ -132,7 +132,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
-        attentionMenu.onReveal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
+        attentionMenu.onSelect = { [weak self] in self?.reveal($0) }
+        inspector.onRevealSession = { [weak self] in self?.reveal($0) }
         manager.onChange = { [weak self] change in self?.handle(change) }
         manager.isTerminalCovered = { [weak content] in content?.isTerminalCovered ?? false }
         content.tasks = self.tasks
@@ -790,11 +791,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.focusActiveTerminal(force: true)
     }
 
-    @objc func jumpToAttention(_ sender: Any?) {
-        guard manager.jumpToLatestAttention() else { return }
-        // 要處理的是終端機，Git 歷史開著就先收起來。
+    /// 所有跳轉入口共用（spec C4）：⇧⌘U、需要注意清單、系統通知、Inspector 名冊。
+    /// 要處理的是終端機，所以先切過去並清掉提示，再收起 Git 歷史、讓審閱中的任務回到進行中（意見保留，沒有代價），
+    /// 最後才交出焦點：`focusActiveTerminal` 不會把焦點給被蓋住的終端機，順序不能換。
+    /// 造訪時間由 `revealSession` 記下。
+    func reveal(_ sessionID: SessionID) {
+        guard manager.revealSession(sessionID), let workspaceID = manager.selectedWorkspace?.id else { return }
         content.setGitHistoryVisible(false)
+        if let task = tasks.task(forWorkspace: workspaceID), task.state == .reviewing {
+            tasks.resumeWork(task.id)
+        }
         content.focusActiveTerminal(force: true)
+    }
+
+    @objc func jumpToAttention(_ sender: Any?) {
+        if let target = manager.nextAttentionTarget() {
+            reveal(target)
+        }
     }
 
     @objc func restartStoppedSessions(_ sender: Any?) {
@@ -932,7 +945,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(selectWorkspaceByNumber(_:)):
             return manager.workspaces.indices.contains(menuItem.tag - 1)
         case #selector(jumpToAttention(_:)):
-            return manager.attentionCount > 0
+            return manager.nextAttentionTarget() != nil
         case #selector(restartStoppedSessions(_:)):
             return workspace.map { workspace in
                 workspace.tabs.contains { $0.paneSessions.values.contains { manager.liveSession($0) == nil } }

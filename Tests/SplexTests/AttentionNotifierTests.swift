@@ -94,6 +94,21 @@ final class AttentionNotifierTests: XCTestCase {
         XCTAssertEqual(poster.removeAllCount, 1, "回到 App 時清掉已送出的通知")
     }
 
+    /// spec C4：點通知改走主視窗共用的 reveal（離開審閱、收起 Git 歷史、交出焦點），notifier 自己不再切換。
+    func testOpeningNotificationUsesSharedReveal() throws {
+        let (notifier, manager, session) = try makeNotifier()
+        var revealed: [SessionID] = []
+        notifier.reveal = { revealed.append($0) }
+        session.simulateAttention(.bell)
+        let sessionID = try XCTUnwrap(manager.workspace(try XCTUnwrap(manager.workspaces.first?.id))?.sessions.keys.first)
+        let posted = try XCTUnwrap(poster.posted.first)
+
+        poster.onOpen?(posted.identifier)
+
+        XCTAssertEqual(revealed, [sessionID])
+        XCTAssertEqual(manager.selectedWorkspace?.name, "Splex", "切換交給 reveal，notifier 不自己再切一次")
+    }
+
     func testTurningPreferenceOnRequestsAuthorization() throws {
         NotificationPreferences.isEnabled = false
         _ = try makeNotifier()
@@ -157,8 +172,9 @@ final class AttentionNotifierTests: XCTestCase {
     }
 }
 
+/// 主視窗的跳轉測試也用它觸發點通知。
 @MainActor
-private final class FakeNotificationPoster: SystemNotificationPosting {
+final class FakeNotificationPoster: SystemNotificationPosting {
     var onOpen: ((String) -> Void)?
     private(set) var posted: [SystemNotification] = []
     private(set) var removeAllCount = 0
@@ -169,7 +185,7 @@ private final class FakeNotificationPoster: SystemNotificationPosting {
 
 /// 立即回覆的權限：真的 UserNotifications 會在背景執行緒回覆，這裡同步回覆讓測試不用等待。
 @MainActor
-private final class FakeNotificationAuthorization: NotificationAuthorizing {
+final class FakeNotificationAuthorization: NotificationAuthorizing {
     var isAuthorized = true
     private(set) var requests = 0
 

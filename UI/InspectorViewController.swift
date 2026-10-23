@@ -15,6 +15,8 @@ import AppKit
 final class InspectorViewController: NSViewController {
     private let manager: WorkspaceManager
     private let branches = GitBranchCache()
+    /// 點名冊的一列時呼叫，主視窗接到共用的 `reveal`。
+    var onRevealSession: ((SessionID) -> Void)?
 
     private let workspaceName = NSTextField(labelWithString: "—")
     private let workspaceDirectory = Typography.dataLabel()
@@ -208,6 +210,7 @@ final class InspectorViewController: NSViewController {
 
     fileprivate struct RosterEntry: Equatable {
         let pane: PaneID
+        let sessionID: SessionID
         let tabNumber: Int
         let title: String
         let status: SessionStatus
@@ -228,7 +231,7 @@ final class InspectorViewController: NSViewController {
                 let directory = live?.workingDirectory ?? metadata?.lastWorkingDirectory
                     ?? metadata?.configuration.workingDirectory ?? workspace.workingDirectory
                 return RosterEntry(
-                    pane: pane, tabNumber: index + 1,
+                    pane: pane, sessionID: sessionID, tabNumber: index + 1,
                     title: paneTitle(of: sessionID, in: workspace),
                     status: manager.status(of: sessionID, in: workspace.id),
                     detail: manager.attention(for: sessionID)?.reason.summary
@@ -245,14 +248,18 @@ final class InspectorViewController: NSViewController {
         for entry in newEntries {
             let row = RosterRowView(entry: entry)
             row.isCompact = isCompact
-            row.onActivate = { [weak self] in self?.activate(entry.pane) }
+            row.onActivate = { [weak self] in self?.activate(entry) }
             roster.addArrangedSubview(row)
         }
     }
 
-    private func activate(_ pane: PaneID) {
-        guard let workspaceID = manager.selectedWorkspace?.id else { return }
-        manager.setActivePane(pane, in: workspaceID)
+    /// 有接主視窗的 `reveal` 時交給它（離開審閱、交出焦點）；沒接時只切換作用中窗格。
+    private func activate(_ entry: RosterEntry) {
+        if let onRevealSession {
+            onRevealSession(entry.sessionID)
+        } else if let workspaceID = manager.selectedWorkspace?.id {
+            manager.setActivePane(entry.pane, in: workspaceID)
+        }
     }
 
     // MARK: - 版面輔助

@@ -66,6 +66,9 @@ final class AttentionNotifier {
 
     /// 新裝後第一次啟動時沒有通知權限：提醒使用者打開系統設定。整個安裝期間只呼叫一次。
     var onPermissionMissing: (() -> Void)?
+    /// 點通知時切到那個終端機的方式：App 裡接主視窗的 `reveal`（離開審閱、收起 Git 歷史、交出焦點）；
+    /// 沒設定時只切換選取。
+    var reveal: ((SessionID) -> Void)?
 
     init(
         manager: WorkspaceManager, poster: SystemNotificationPosting = UserNotificationPoster(),
@@ -120,7 +123,12 @@ final class AttentionNotifier {
 
     private func open(_ identifier: String) {
         guard let uuid = UUID(uuidString: identifier) else { return }
-        manager.revealSession(SessionID(uuid))
+        let sessionID = SessionID(uuid)
+        if let reveal {
+            reveal(sessionID)
+        } else {
+            manager.revealSession(sessionID)
+        }
     }
 }
 

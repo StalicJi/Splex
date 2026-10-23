@@ -6,8 +6,8 @@ import AppKit
 @MainActor
 final class AttentionMenu: NSObject, NSMenuDelegate {
     let menu = NSMenu()
-    /// 點了某一筆、已經切過去之後呼叫，讓焦點交給那個終端機。
-    var onReveal: (() -> Void)?
+    /// 點了某一筆時呼叫，由主視窗的 `reveal` 切過去並交出焦點；沒設定時只切到那個終端機。
+    var onSelect: ((SessionID) -> Void)?
 
     private let manager: WorkspaceManager
     private static let timeFormatter: DateFormatter = {
@@ -51,7 +51,11 @@ final class AttentionMenu: NSObject, NSMenuDelegate {
     }
 
     @objc private func reveal(_ sender: NSMenuItem) {
-        guard let sessionID = sender.representedObject as? SessionID, manager.revealSession(sessionID) else { return }
-        onReveal?()
+        guard let sessionID = sender.representedObject as? SessionID else { return }
+        if let onSelect {
+            onSelect(sessionID)
+        } else {
+            manager.revealSession(sessionID)
+        }
     }
 }

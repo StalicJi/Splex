@@ -58,6 +58,9 @@ final class WorkspaceManager {
     private var pendingAttention = AttentionQueue()
     /// claude 仍在等使用者的終端機；以 SessionID 記錄，搬到別的 Workspace 時不用改。
     private var agentWaitingBySession: [SessionID: AgentWaiting] = [:]
+    /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
+    private var lastVisitedAt: [SessionID: Date] = [:]
+    private let now: () -> Date
     /// 每個 Session 上次查對話的時間：標題變動很頻繁（AI CLI 工作中會一直更新），不必每次都讀狀態檔。
     private var conversationCheckedAt: [SessionID: Date] = [:]
     static let conversationCheckInterval: TimeInterval = 10
@@ -68,7 +71,8 @@ final class WorkspaceManager {
         autosaver: WorkspaceAutosaver?,
         directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory,
         isAppActive: @escaping () -> Bool = { true },
-        locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation? = WorkspaceManager.foregroundAgentConversation
+        locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation? = WorkspaceManager.foregroundAgentConversation,
+        now: @escaping () -> Date = Date.init
     ) {
         self.document = Self.normalizedForLaunch(document)
         self.sessions = sessions
@@ -76,6 +80,7 @@ final class WorkspaceManager {
         self.directoryExists = directoryExists
         self.isAppActive = isAppActive
         self.locateConversation = locateConversation
+        self.now = now
     }
 
     // MARK: - 查詢
@@ -709,21 +714,45 @@ final class WorkspaceManager {
         }
     }
 
-    /// 切換到最新一筆提示所在的 Workspace、Tab 與窗格，並清除該提示（⌘⇧U）。
-    /// 沒有提示時回傳 false，不做任何事。
-    @discardableResult
-    func jumpToLatestAttention() -> Bool {
-        guard let notice = pendingAttention.newest else { return false }
-        return revealSession(notice.sessionID)
+    /// claude 仍在等、而且沒有還沒看的提示的終端機；依上次造訪由舊到新，沒造訪過的排最前（同樣沒造訪過時依
+    /// Workspace、Tab、窗格順序）。
+    var stillWaitingSessions: [SessionID] {
+        let sessionIDs = document.workspaces.flatMap { workspace in
+            workspace.tabs.flatMap { tab in tab.layout.paneIDs.compactMap { tab.paneSessions[$0] } }
+        }
+        let waiting = sessionIDs.filter { !pendingAttention.contains($0) && agentWaiting(for: $0) != nil }
+        return waiting.enumerated()
+            .sorted { lhs, rhs in
+                let lhsVisit = lastVisitedAt[lhs.element] ?? .distantPast
+                let rhsVisit = lastVisitedAt[rhs.element] ?? .distantPast
+                return lhsVisit == rhsVisit ? lhs.offset < rhs.offset : lhsVisit < rhsVisit
+            }
+            .map(\.element)
     }
 
-    /// 切換到這個終端機所在的 Workspace、Tab 與窗格，並清除它的提示（通知列表、點系統通知）。
-    /// 找不到終端機時回傳 false，不做任何事。
+    /// ⇧⌘U 的下一站（spec C4）：先是還沒看的提示（不分種類，新的在前），再是看過但 claude 仍在等的
+    /// （最久沒去看的在前）；跳過目前畫面上的那一個，連按才能把所有在等你的繞完，刻意擱著的不會卡住後面的。
+    /// 「畫面上」指選取的 Workspace 的選取 Tab 的作用中窗格，不管它是否被蓋住、App 是否在前景。
+    func nextAttentionTarget() -> SessionID? {
+        let displayed = selectedWorkspace?.selectedTab.flatMap { $0.paneSessions[$0.activePaneID] }
+        let unseen = attentionNotices.map(\.sessionID)
+        return (unseen + stillWaitingSessions).first { $0 != displayed }
+    }
+
+    /// 切換到 ⇧⌘U 的下一站並清除它的提示；沒有下一站時回傳 false，不做任何事。
+    @discardableResult
+    func jumpToLatestAttention() -> Bool {
+        nextAttentionTarget().map(revealSession) ?? false
+    }
+
+    /// 切換到這個終端機所在的 Workspace、Tab 與窗格，清除它的提示並記下造訪時間
+    /// （`MainWindowController.reveal` 的第 1、5 步）。找不到終端機時回傳 false，不做任何事。
     @discardableResult
     func revealSession(_ sessionID: SessionID) -> Bool {
         guard let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id,
               let pane = pane(of: sessionID, in: workspaceID) else { return false }
         pendingAttention.remove(sessionID)
+        lastVisitedAt[sessionID] = now()
         mutateWorkspace(workspaceID) { workspace in
             guard let tabIndex = workspace.tabIndex(containing: pane) else { return }
             workspace.selectedTabID = workspace.tabs[tabIndex].id
@@ -773,12 +802,13 @@ final class WorkspaceManager {
     }
 
     /// 移除已不需要的提示：Session 已結束（關閉窗格、結束 Workspace、Shell exit），
-    /// 或是使用者正在看的終端機。已結束的 Session 也一併忘掉「仍在等」。回傳是否有變動。
+    /// 或是使用者正在看的終端機。已結束的 Session 也一併忘掉「仍在等」與造訪時間。回傳是否有變動。
     private func reconcileAttention() -> Bool {
         let viewed = viewedSessionID
         let removedNotices = pendingAttention.removeAll { !sessions.isLive($0.sessionID) || $0.sessionID == viewed }
         let waitingCount = agentWaitingBySession.count
         agentWaitingBySession = agentWaitingBySession.filter { sessions.isLive($0.key) }
+        lastVisitedAt = lastVisitedAt.filter { sessions.isLive($0.key) }
         return removedNotices || agentWaitingBySession.count != waitingCount
     }
 
@@ -975,9 +1005,11 @@ extension WorkspaceManager: TerminalSessionDelegate {
     }
 
     /// 取得焦點的終端機成為作用中窗格；被蓋住時使用者看不到它，提示保留。
+    /// 點進終端機也算造訪過（Review Focus 2），⇧⌘U 繞「仍在等」時改去比較久沒看的。
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {
         guard let (workspaceID, sessionID) = location(of: session),
               let pane = pane(of: sessionID, in: workspaceID) else { return }
+        lastVisitedAt[sessionID] = now()
         let cleared = !isTerminalCovered() && pendingAttention.remove(sessionID)
         setActivePane(pane, in: workspaceID)
         if cleared {

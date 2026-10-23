@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controller.showWindow(nil)
         windowController = controller
         let notifier = AttentionNotifier(manager: manager, isAppActive: isUserViewingWindow)
+        notifier.reveal = { [weak controller] in controller?.reveal($0) }
         notifier.onPermissionMissing = { [weak controller] in
             guard let window = controller?.window else { return }
             NotificationPermissionReminder.present(on: window)
