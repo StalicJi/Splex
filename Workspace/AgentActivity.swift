@@ -36,9 +36,11 @@ struct AgentActivity: Equatable, Sendable {
     }
 
     /// 只處理粗體與程式碼標記；單一 `*`、`_` 可能是乘號、檔名或清單符號，不動。
+    /// 語言標籤只出現在開頭圍欄，寫到行尾為止；結尾圍欄後面緊接的文字（例如「```。」的「。」）要保留，
+    /// 所以只拿掉「圍欄＋到行尾都是標籤字元」的部分，其餘圍欄反引號交給下一步移除。
     private static func withoutMarkdownMarkers(_ text: String) -> String {
         text
-            .replacingOccurrences(of: #"```[^\s`]*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"(?m)```[A-Za-z0-9_+#.-]*[ \t]*$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "`", with: "")
             .replacingOccurrences(of: "**", with: "")
     }

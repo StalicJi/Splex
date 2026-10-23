@@ -19,6 +19,18 @@ struct AgentActivityPreviewTests {
         #expect(AgentActivity.preview(text) == "範例： let a = 1 let b = 2 結束")
     }
 
+    @Test("結尾圍欄後面緊接的文字保留")
+    func keepsTextGluedToClosingFence() {
+        #expect(AgentActivity.preview("```swift\nlet a = 1\n```。") == "let a = 1 。")
+        #expect(AgentActivity.preview("跑 ```make```。") == "跑 make。")
+    }
+
+    @Test("開頭圍欄的語言標籤到行尾為止都移除")
+    func removesLanguageTagUpToLineEnd() {
+        #expect(AgentActivity.preview("```objective-c\n[a b];\n```") == "[a b];")
+        #expect(AgentActivity.preview("說明：```swift\nlet a = 1\n```") == "說明： let a = 1")
+    }
+
     @Test("單一 * 與 _ 保留")
     func keepsSingleAsteriskAndUnderscore() {
         #expect(AgentActivity.preview("a * b 與 snake_case_name") == "a * b 與 snake_case_name")
