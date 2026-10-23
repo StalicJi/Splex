@@ -617,22 +617,74 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(item.isBordered, "跟其他工具列 icon 一樣沒有背景")
         XCTAssertFalse(item is NSMenuToolbarItem, "下拉選單型的項目 icon 會被畫得比較小，跟 Git、Inspector 不一致")
         XCTAssertNotNil(item.action, "點下去彈出通知列表")
-        XCTAssertEqual(item.image?.accessibilityDescription, "通知")
+        XCTAssertEqual(item.image?.accessibilityDescription, "需要注意")
         let menu = controller.attentionMenu.menu
         menu.delegate?.menuNeedsUpdate?(menu)
-        XCTAssertEqual(menu.items.map(\.title), ["沒有需要注意的終端機"])
+        XCTAssertEqual(menu.items.first?.title, "沒有需要注意的終端機")
         XCTAssertFalse(menu.items[0].isEnabled)
 
         appSession.simulateAttention(.notification(title: "Claude Code", body: "等待你的回覆"))
-        XCTAssertEqual(item.image?.accessibilityDescription, "通知（1 則需要注意）")
+        XCTAssertEqual(item.image?.accessibilityDescription, "需要注意（新的 1、仍在等你 0）")
         menu.delegate?.menuNeedsUpdate?(menu)
-        let entry = try XCTUnwrap(menu.items.first)
+        let entryIndex = try XCTUnwrap(menu.items.firstIndex { $0.isEnabled && $0.representedObject != nil }, "跳過停用的分段標題")
+        let entry = menu.items[entryIndex]
         XCTAssertTrue(entry.title.contains("App · claude") && entry.title.contains("等待你的回覆"), entry.title)
 
-        menu.performActionForItem(at: 0)
+        menu.performActionForItem(at: entryIndex)
         XCTAssertEqual(manager.selectedWorkspace?.id, app, "點一筆切到那個終端機")
         XCTAssertEqual(manager.attentionCount, 0)
-        XCTAssertEqual(item.image?.accessibilityDescription, "通知")
+        XCTAssertEqual(item.image?.accessibilityDescription, "需要注意")
+    }
+
+    func testToolbarItemDescribesNewAndStillWaitingCounts() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let appSession = try XCTUnwrap(engine.createdSessions.last)
+        let other = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
+        XCTAssertEqual(item.label, "需要注意")
+        XCTAssertEqual(item.toolTip, "需要注意")
+
+        appSession.simulateAttention(.bell)
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: try sessionID(of: other, in: manager))
+
+        XCTAssertEqual(item.toolTip, "需要注意（新的 1、仍在等你 1）")
+        XCTAssertEqual(item.image?.accessibilityDescription, "需要注意（新的 1、仍在等你 1）")
+
+        manager.setAgentWaiting(nil, for: try sessionID(of: other, in: manager))
+        XCTAssertTrue(manager.revealSession(try sessionID(of: app, in: manager)))
+        XCTAssertEqual(item.toolTip, "需要注意")
+    }
+
+    func testKeyboardInvokedListAnchorsAtContentTopRight() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        var presented: (menu: NSMenu, point: NSPoint, view: NSView?)?
+        controller.presentAttentionMenu = { presented = ($0, $1, $2) }
+
+        XCTAssertTrue(NSApp.sendAction(#selector(MainWindowController.showAttentionMenu(_:)), to: controller, from: nil))
+
+        let shown = try XCTUnwrap(presented)
+        XCTAssertTrue(shown.view === window.contentView)
+        XCTAssertEqual(shown.point.y, window.contentLayoutRect.maxY - Spacing.small)
+        XCTAssertLessThanOrEqual(shown.point.x + shown.menu.size.width, window.contentLayoutRect.maxX)
+    }
+
+    func testToolbarClickedListUsesMouseLocation() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
+        var presented: (point: NSPoint, view: NSView?)?
+        controller.presentAttentionMenu = { _, point, view in presented = (point, view) }
+
+        controller.showAttentionMenu(item)
+
+        let shown = try XCTUnwrap(presented)
+        XCTAssertNil(shown.view)
+        XCTAssertEqual(shown.point, NSEvent.mouseLocation)
     }
 
     /// ⌘1～⌘9、⌃1～⌃9 在選單之前處理；多按了其他修飾鍵或數字 0 不算。

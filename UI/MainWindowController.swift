@@ -216,17 +216,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         updateNotificationsButton()
     }
 
-    /// 工具列的通知 icon：在滑鼠位置下方彈出通知列表。
+    /// 彈出需要注意清單；測試換成記錄用，不真的開選單。參數是選單、位置、位置所屬的 View（nil 代表螢幕座標）。
+    var presentAttentionMenu: (NSMenu, NSPoint, NSView?) -> Void = { menu, location, view in
+        menu.popUp(positioning: nil, at: location, in: view)
+    }
+
+    /// 工具列的「需要注意」：點擊時在滑鼠位置彈出；從選單（⌥⌘U）叫出時，工具列項目不一定看得到，
+    /// 改貼在內容區右上角，固定、不會跑到游標附近。
     @objc func showAttentionMenu(_ sender: Any?) {
-        attentionMenu.menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        let menu = attentionMenu.menu
+        if sender is NSToolbarItem {
+            presentAttentionMenu(menu, NSEvent.mouseLocation, nil)
+            return
+        }
+        guard let window, let contentView = window.contentView else { return }
+        // 先填好內容才量得到寬度。
+        attentionMenu.menuNeedsUpdate(menu)
+        let layoutRect = window.contentLayoutRect
+        let point = NSPoint(
+            x: layoutRect.maxX - menu.size.width - Spacing.gutter,
+            y: layoutRect.maxY - Spacing.small)
+        presentAttentionMenu(menu, point, contentView)
     }
 
     private func updateNotificationsButton() {
-        let count = manager.attentionCount
+        let newCount = manager.attentionCount
+        let stillWaitingCount = manager.stillWaitingSessions.count
+        let description = newCount + stillWaitingCount > 0
+            ? "需要注意（新的 \(newCount)、仍在等你 \(stillWaitingCount)）" : "需要注意"
         notificationsItem?.image = Self.toolbarImage(
-            symbol: count > 0 ? "bell.badge" : "bell",
-            description: count > 0 ? "通知（\(count) 則需要注意）" : "通知",
-            isHighlighted: count > 0)
+            symbol: newCount > 0 ? "bell.badge" : "bell",
+            description: description,
+            isHighlighted: newCount + stillWaitingCount > 0)
+        notificationsItem?.toolTip = description
     }
 
     /// 工具列 icon 統一的尺寸，比系統預設小一號。工具列高度由系統固定，這只改變 icon 的視覺大小。
@@ -436,8 +458,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             // 跟 Git、Inspector 一樣用一般的工具列項目，icon 大小才一致（NSMenuToolbarItem 的 icon 會畫得比較小）；
             // 按下去自己彈出通知列表，列表在打開時才依目前的提示重建。
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "通知"
-            item.toolTip = "需要注意的終端機"
+            item.label = "需要注意"
             item.action = #selector(showAttentionMenu(_:))
             item.isBordered = false
             notificationsItem = item

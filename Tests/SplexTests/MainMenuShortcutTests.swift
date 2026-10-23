@@ -49,6 +49,18 @@ final class MainMenuShortcutTests: XCTestCase {
         XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .option])
     }
 
+    func testWorkspaceMenuHasAttentionEntries() throws {
+        let workspaceMenu = try submenu("Workspace", in: MainMenu.make())
+        let jump = try XCTUnwrap(workspaceMenu.items.first { $0.title == "跳到下一個需要注意的終端機" })
+        XCTAssertEqual(jump.keyEquivalent, "u")
+        XCTAssertEqual(jump.keyEquivalentModifierMask, [.command, .shift])
+        XCTAssertEqual(jump.action, #selector(MainWindowController.jumpToAttention(_:)))
+        let list = try XCTUnwrap(workspaceMenu.items.first { $0.title == "顯示需要注意清單" })
+        XCTAssertEqual(list.keyEquivalent, "u")
+        XCTAssertEqual(list.keyEquivalentModifierMask, [.command, .option])
+        XCTAssertEqual(list.action, #selector(MainWindowController.showAttentionMenu(_:)))
+    }
+
     func testHelpMenuHasSingleLegendItem() throws {
         let savedMainMenu = NSApp.mainMenu
         let savedWindowsMenu = NSApp.windowsMenu
