@@ -15,12 +15,19 @@ final class SettingsWindowController: NSWindowController {
     private lazy var notificationCheckbox = NSButton(
         checkboxWithTitle: "App 不在前景時發出通知", target: self, action: #selector(notificationsChanged(_:)))
     private let authorization: NotificationAuthorizing
+    private let usageReader: (AgentUsageProvider) -> AgentUsage?
+    private let usageEmptyNote = NSTextField(wrappingLabelWithString: "")
+    private var usageEmptyNoteRow: NSGridRow?
     private let permissionWarning = NSStackView()
     private var permissionWarningRow: NSGridRow?
     private var activationObserver: NSObjectProtocol?
 
-    init(authorization: NotificationAuthorizing = UserNotificationAuthorization()) {
+    init(
+        authorization: NotificationAuthorizing = UserNotificationAuthorization(),
+        usageReader: @escaping (AgentUsageProvider) -> AgentUsage? = { AgentUsageReader.standard.read($0) }
+    ) {
         self.authorization = authorization
+        self.usageReader = usageReader
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 120),
             styleMask: [.titled, .closable], backing: .buffered, defer: true)
@@ -49,6 +56,11 @@ final class SettingsWindowController: NSWindowController {
         usageNote.textColor = .secondaryLabelColor
         usageNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
+
+        usageEmptyNote.font = Typography.text
+        usageEmptyNote.textColor = .secondaryLabelColor
+        usageEmptyNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
+
         let notificationLabel = NSTextField(labelWithString: "系統通知：")
         notificationLabel.font = Typography.text
         let notificationNote = NSTextField(wrappingLabelWithString:
@@ -62,17 +74,20 @@ final class SettingsWindowController: NSWindowController {
         let grid = NSGridView(views: [
             [label, appearanceControl], [NSGridCell.emptyContentView, note],
             [usageLabel, usageBoxes], [NSGridCell.emptyContentView, usageNote],
+            [NSGridCell.emptyContentView, usageEmptyNote],
             [notificationLabel, notificationCheckbox], [NSGridCell.emptyContentView, notificationNote],
             [NSGridCell.emptyContentView, permissionWarning],
         ])
-        permissionWarningRow = grid.row(at: 6)
+        usageEmptyNoteRow = grid.row(at: 4)
+        usageEmptyNoteRow?.isHidden = true
+        permissionWarningRow = grid.row(at: 7)
         permissionWarningRow?.isHidden = true
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = Spacing.small
         // 外觀、用量、通知三組之間多留一點距離。
         grid.row(at: 2).topPadding = Spacing.gutter
-        grid.row(at: 4).topPadding = Spacing.gutter
+        grid.row(at: 5).topPadding = Spacing.gutter
         grid.columnSpacing = Spacing.small
         note.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
@@ -109,6 +124,7 @@ final class SettingsWindowController: NSWindowController {
         let enabled = AgentUsagePreferences.enabledProviders
         for (provider, checkbox) in usageCheckboxes { checkbox.state = enabled.contains(provider) ? .on : .off }
         notificationCheckbox.state = NotificationPreferences.isEnabled ? .on : .off
+        reloadUsageEmptyNote()
         reloadPermissionWarning()
         super.showWindow(sender)
     }
@@ -155,6 +171,20 @@ final class SettingsWindowController: NSWindowController {
     @objc private func usageChanged(_ sender: NSButton) {
         guard let provider = usageCheckboxes.first(where: { $0.1 === sender })?.0 else { return }
         AgentUsagePreferences.setEnabled(sender.state == .on, for: provider)
+        reloadUsageEmptyNote()
+    }
+
+    /// 勾選了卻讀不到資料時狀態列會直接不顯示，這裡逐家說明原因，避免使用者不知道為什麼沒東西。
+    private func reloadUsageEmptyNote() {
+        let lines = usageCheckboxes.compactMap { provider, checkbox -> String? in
+            guard checkbox.state == .on, usageReader(provider) == nil else { return nil }
+            switch provider {
+            case .claude: return "目前讀不到 Claude Code 用量：需要 statusline 寫出 ~/.claude/splex-usage.json"
+            case .codex: return "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"
+            }
+        }
+        usageEmptyNote.stringValue = lines.joined(separator: "\n")
+        usageEmptyNoteRow?.isHidden = lines.isEmpty
     }
 
     @objc private func appearanceChanged() {

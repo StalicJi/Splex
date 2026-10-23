@@ -163,7 +163,38 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(AgentUsagePreferences.enabledProviders, [.claude, .codex])
     }
 
+    func testSettingsExplainsProviderWithoutData() throws {
+        let claudeUsage = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: Date())
+        var claudeHasData = false
+        let settings = SettingsWindowController(usageReader: { provider in
+            provider == .claude && claudeHasData ? claudeUsage : nil
+        })
+        defer { settings.close() }
+        let claudeText = "目前讀不到 Claude Code 用量：需要 statusline 寫出 ~/.claude/splex-usage.json"
+        let codexText = "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"
+
+        settings.showWindow(nil)
+        var texts = visibleLabelTexts(in: settings.window?.contentView)
+        XCTAssertTrue(texts.contains { $0.contains(claudeText) })
+        XCTAssertTrue(texts.contains { $0.contains(codexText) })
+
+        claudeHasData = true
+        settings.showWindow(nil)
+        texts = visibleLabelTexts(in: settings.window?.contentView)
+        XCTAssertFalse(texts.contains { $0.contains(claudeText) }, "有資料就不說讀不到")
+        XCTAssertTrue(texts.contains { $0.contains(codexText) })
+
+        let codex = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView).first { $0.title == "Codex" })
+        codex.performClick(nil)
+        texts = visibleLabelTexts(in: settings.window?.contentView)
+        XCTAssertFalse(texts.contains { $0.contains(codexText) }, "取消勾選後不再說明")
+    }
+
     // MARK: - 輔助
+
+    private func visibleLabelTexts(in root: NSView?) -> [String] {
+        descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
 
     /// 暫存目錄裡的 Claude 快照與兩天的 Codex 紀錄：較新的一天沒有用量事件。
     private func makeReader() throws -> AgentUsageReader {
