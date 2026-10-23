@@ -40,6 +40,31 @@ final class StatusBadgeTests: XCTestCase {
     }
 
     /// 精簡樣式只有符號，WAIT 也不畫色塊（與 Tab 列相同）；可以在執行中切換。
+    /// 清單剛建立的 cell 還沒放進視窗就設定狀態；變成 WAIT 的閃爍要等放進視窗才播放。
+    func testFlashRequestedBeforeWindowPlaysOnceInWindow() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 40), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+
+        let badge = StatusBadge()
+        badge.setStatus(.waiting, previous: .running)
+        XCTAssertFalse(badge.isFlashing, "還沒放進視窗，先不播放")
+        window.contentView?.addSubview(badge)
+        XCTAssertTrue(badge.isFlashing, "放進視窗時補播")
+
+        let firstShown = StatusBadge()
+        firstShown.setStatus(.waiting, previous: nil)
+        window.contentView?.addSubview(firstShown)
+        XCTAssertFalse(firstShown.isFlashing, "第一次顯示就是 WAIT 不閃")
+
+        let resolved = StatusBadge()
+        resolved.setStatus(.waiting, previous: .running)
+        resolved.setStatus(.running, previous: .waiting)
+        window.contentView?.addSubview(resolved)
+        XCTAssertFalse(resolved.isFlashing, "放進視窗前已經不是 WAIT，就不播放")
+    }
+
     func testStyleCanSwitchToGlyph() {
         let badge = StatusBadge()
         badge.status = .waiting

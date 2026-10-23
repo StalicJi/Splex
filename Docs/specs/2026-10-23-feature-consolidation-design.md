@@ -622,7 +622,7 @@ C2 是 C3、C4 的前提（離開審閱與跳轉都要靠覆蓋判斷保證焦�
 ### 實作備註（與設計不同或刻意保留的地方）
 
 - WAIT 的語音名稱與 tooltip 是「輪到你」，畫面上的狀態字仍是 WAIT。
-- Sidebar 的 WAIT 色塊不會閃爍（既有缺口，這次沒修；DESIGN.md 描述 WAIT 變化時應該閃一次）。
+- Sidebar 的 WAIT 色塊原本不會閃爍（重載時換成新的 cell，狀態的前後比較記在 cell 上而遺失）。2026-10-23 另行修正：由 Sidebar 記住每個 Workspace 上一輪的狀態交給 `StatusBadge.setStatus(_:previous:)`，還沒放進視窗時先記下、放進視窗再播放；由 `testAnsweredNoticeShowsWaitPlateAndFlashes`、`testSidebarFlashesOnlyOnTransitionToWait`、`testFlashRequestedBeforeWindowPlaysOnceInWindow` 鎖住。
 - diff 裡的 hunk 標頭列不能選取（Git 歷史的 diff 也一樣），鍵盤 ↓ 才會直接落在程式碼行，Return 才能加入意見；滑鼠點 hunk 標頭不再選取它。
 - 審閱中的任務若 claude 狀態是 none／unknown，任務列不顯示「下一步」。
 - 選單快捷鍵（⌥⌘R、⇧⌘M、⌥⌘U、⇧⌘U 等）只測 `MainMenu.make()` 結構、`NSApp.sendAction` 與 `validateMenuItem`；實際按鍵（Phase 0 支架在測試環境不可用）列入實機驗收。

@@ -111,10 +111,9 @@ final class StatusConsistencyTests: XCTestCase {
         XCTAssertNil(NSApp.dockTile.badgeLabel, "Dock 只算還沒看過的提示")
     }
 
-    /// Sidebar 是唯一用 `setStatus(_:animated: true)` 的地方，只有「同一列由非 WAIT 變成 WAIT」才閃。
-    /// 已知落差：Sidebar 重載時換成新的 cell，目前連該閃的時候也不閃（Phase 0 記錄，不在這裡修），
-    /// 所以主要鎖住交給 Sidebar 的狀態：看過之後每一次重繪都維持 WAIT，沒有掉成 RUN 再回到 WAIT 的轉換，
-    /// 修好閃爍之後也不會因為每輪 refresh 重閃。
+    /// Sidebar 只在「同一個 Workspace 由非 WAIT 變成 WAIT」時閃（`setStatus(_:previous:)`）。
+    /// 鎖住交給 Sidebar 的狀態：看過之後每一次重繪都維持 WAIT，沒有掉成 RUN 再回到 WAIT 的轉換，
+    /// 所以每輪 refresh 都不會重閃。
     /// 一開始由 RUN 變 WAIT 那次本來就該閃；測試視窗沒有實際繪製，動畫結束後也不會從 layer 移除，
     /// 所以 refresh 前就在閃的狀態欄位不算，只檢查 refresh 後才開始閃的。
     func testSeenStillWaitingDoesNotFlashAgain() throws {

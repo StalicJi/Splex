@@ -58,6 +58,8 @@ final class StatusBadge: NSView {
     private let contentStack = NSStackView()
 
     private var widthConstraint: NSLayoutConstraint?
+    /// 還沒放進視窗就要求閃爍（清單剛建立的 cell）；放進視窗時再播放。
+    private var isFlashPending = false
 
     /// 終端機狀態；nil 表示沒有終端機。直接設定不播放進場效果。
     /// 顯示的是子代理或主對話這類非終端機狀態時讀回 nil。
@@ -66,13 +68,14 @@ final class StatusBadge: NSView {
         set { indicator = newValue?.indicator }
     }
 
-    /// `animated` 只在同一個對象的狀態真的變成 WAIT 時傳 true；
-    /// 清單重用 cell 時是換了對象，不是狀態改變，不應該閃。
-    func setStatus(_ newStatus: SessionStatus?, animated: Bool) {
-        let previous = status
+    /// `previous` 是同一個對象上一次顯示的狀態，由持有對象的一方提供：清單重載時常換成新的 cell，
+    /// 欄位自己記得的狀態不可靠。只有由非 WAIT 變成 WAIT 才閃；第一次顯示（previous 為 nil）不閃。
+    func setStatus(_ newStatus: SessionStatus?, previous: SessionStatus?) {
         status = newStatus
-        if animated, newStatus == .waiting, previous != nil, previous != .waiting {
+        if newStatus == .waiting, previous != nil, previous != .waiting {
             flash()
+        } else {
+            isFlashPending = false
         }
     }
 
@@ -132,6 +135,13 @@ final class StatusBadge: NSView {
         applyColors()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if isFlashPending, window != nil {
+            flash()
+        }
+    }
+
     private func applyStyle() {
         contentStack.setViews(style == .full ? [glyphView, tokenLabel] : [glyphView], in: .leading)
         widthConstraint?.isActive = false
@@ -168,8 +178,12 @@ final class StatusBadge: NSView {
 
     /// WAIT 出現時反白閃一次，吸引視線但不持續閃爍；系統設定「減少動態效果」時不播放。
     private func flash() {
-        guard style == .full, window != nil,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        isFlashPending = false
+        guard style == .full, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        guard window != nil else {
+            isFlashPending = true
+            return
+        }
         let animation = CABasicAnimation(keyPath: "backgroundColor")
         effectiveAppearance.performAsCurrentDrawingAppearance {
             animation.fromValue = NSColor.labelColor.cgColor

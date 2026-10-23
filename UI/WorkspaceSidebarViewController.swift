@@ -16,6 +16,9 @@ final class WorkspaceSidebarViewController: NSViewController {
     private let manager: WorkspaceManager
     private let tableView = SidebarTableView()
     private var rows: [Row] = []
+    /// 這一輪重載前狀態有改變的 Workspace 原本的狀態；建立 cell 時交給狀態欄位判斷要不要閃，用過就拿掉。
+    /// 重載會換成新的 cell，所以狀態的前後比較只能由這裡記，不能靠 cell。
+    private var previousStatuses: [WorkspaceID: SessionStatus?] = [:]
     private var isApplyingSelection = false
     /// Sidebar 內容的左側起點。source list 的列本身從 16pt 開始，標題與 Quick Access 對齊到同一條線。
     fileprivate static let contentLeading: CGFloat = 16
@@ -153,6 +156,10 @@ final class WorkspaceSidebarViewController: NSViewController {
                 shortcutNumber: index < 9 ? index + 1 : nil)
         }
         if newRows != rows {
+            let oldStatuses = Dictionary(rows.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
+            previousStatuses = newRows.reduce(into: [:]) { changes, row in
+                if let old = oldStatuses[row.id], old != row.status { changes[row.id] = old }
+            }
             rows = newRows
             tableView.reloadData()
         }
@@ -485,7 +492,9 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         let identifier = NSUserInterfaceItemIdentifier("WorkspaceRow")
         let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? WorkspaceRowView
             ?? WorkspaceRowView(identifier: identifier)
-        cell.configure(rows[row])
+        let current = rows[row]
+        let previous = previousStatuses.removeValue(forKey: current.id) ?? current.status
+        cell.configure(current, previousStatus: previous)
         cell.isSelectedRow = row == tableView.selectedRow
         return cell
     }
@@ -645,7 +654,6 @@ private final class WorkspaceRowView: NSTableCellView {
     private let countLabel = Typography.dataLabel()
     private let shortcutLabel = Typography.dataLabel()
     private var detail: WorkspaceSidebarViewController.Detail = .directory("")
-    private var workspaceID: WorkspaceID?
     private var detailBelowName: NSLayoutConstraint!
     private var detailBelowBadge: NSLayoutConstraint!
     private weak var secondLine: NSStackView?
@@ -721,10 +729,9 @@ private final class WorkspaceRowView: NSTableCellView {
         }
     }
 
-    fileprivate func configure(_ row: WorkspaceSidebarViewController.Row) {
-        // 同一個 Workspace 的狀態變成 WAIT 才閃；cell 被重用到別的 Workspace 時不算。
-        badge.setStatus(row.status, animated: workspaceID == row.id)
-        workspaceID = row.id
+    /// previousStatus：這個 Workspace 上一輪的狀態（由清單提供，不看 cell 自己顯示過什麼）。
+    fileprivate func configure(_ row: WorkspaceSidebarViewController.Row, previousStatus: SessionStatus?) {
+        badge.setStatus(row.status, previous: previousStatus)
         detail = row.detail
         nameLabel.stringValue = row.name
         detailLabel.stringValue = row.detail.text
