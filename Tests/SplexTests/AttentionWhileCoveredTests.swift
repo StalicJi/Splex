@@ -104,7 +104,46 @@ final class AttentionWhileCoveredTests: XCTestCase {
         XCTAssertEqual(manager.attentionCount, 1, "被蓋住時取得焦點不算看過")
     }
 
+    /// 被蓋住的作用中終端機不算「畫面上」：它有提示時 ⇧⌘U 要能跳過去（離開審閱、關掉 Git 歷史）。
+    func testJumpTargetsCoveredActiveTerminalWithNotice() throws {
+        let manager = makeManager()
+        let (_, active) = try makeSelectedWorkspace(in: manager)
+        manager.isTerminalCovered = { true }
+        XCTAssertTrue(manager.raiseAgentAlert(.waiting("等你授權"), for: active))
+
+        XCTAssertEqual(manager.nextAttentionTarget(), active)
+    }
+
     // MARK: - 主視窗整合
+
+    /// 唯一的任務審閱中、它的 claude 要授權：⇧⌘U 離開審閱，終端機露出來而且拿到焦點。
+    func testJumpFromReviewRevealsCoveredTaskTerminal() throws {
+        engine.makeFocusView = { FocusableView() }
+        let manager = makeManager()
+        let (id, active) = try makeSelectedWorkspace(in: manager)
+        let task = TaskModel(
+            id: TaskID(), name: "A", prompt: "把登入修好", repositoryRoot: "/work/a", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/a",
+            worktreePath: "/work/a", workspaceID: id, state: .working, createdAt: Date())
+        let tasks = TaskManager(
+            workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
+        let controller = MainWindowController(
+            manager: manager, tasks: tasks, makeGitRepository: { _ in NotARepository() })
+        self.controller = controller
+        let window = try XCTUnwrap(controller.window)
+        let session = try XCTUnwrap(manager.liveSession(active) as? FakeTerminalSession)
+        tasks.startReview(task.id)
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+        XCTAssertTrue(manager.raiseAgentAlert(.waiting("等你授權"), for: active), "審閱蓋住終端機，提示照常記下")
+
+        XCTAssertTrue(NSApp.sendAction(#selector(MainWindowController.jumpToAttention(_:)), to: controller, from: nil))
+
+        XCTAssertEqual(tasks.task(task.id)?.state, .working)
+        XCTAssertEqual(manager.attentionCount, 0)
+        XCTAssertFalse(session.view.isHiddenOrHasHiddenAncestor, "終端機露出來")
+        XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: session.view), true,
+                       "焦點在終端機，現在是 \(String(describing: window.firstResponder))")
+    }
 
     func testBellWhileGitHistoryOpenIsRaisedAndClearedOnClose() throws {
         let manager = makeManager()
@@ -127,6 +166,10 @@ final class AttentionWhileCoveredTests: XCTestCase {
         let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
         return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
     }
+}
+
+private final class FocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
 }
 
 /// 不是 repo 的目錄：Git 歷史只顯示空狀態，不跑真的 git。

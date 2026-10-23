@@ -732,9 +732,12 @@ final class WorkspaceManager {
 
     /// ⇧⌘U 的下一站（spec C4）：先是還沒看的提示（不分種類，新的在前），再是看過但 claude 仍在等的
     /// （最久沒去看的在前）；跳過目前畫面上的那一個，連按才能把所有在等你的繞完，刻意擱著的不會卡住後面的。
-    /// 「畫面上」指選取的 Workspace 的選取 Tab 的作用中窗格，不管它是否被蓋住、App 是否在前景。
+    /// 「畫面上」指選取的 Workspace 的選取 Tab 的作用中窗格（不管 App 是否在前景）；終端機被審閱或 Git 歷史
+    /// 蓋住時沒有「畫面上」的終端機，蓋住的作用中窗格也是下一站，跳過去會離開審閱、關掉 Git 歷史（spec C2）。
     func nextAttentionTarget() -> SessionID? {
-        let displayed = selectedWorkspace?.selectedTab.flatMap { $0.paneSessions[$0.activePaneID] }
+        let displayed = isTerminalCovered()
+            ? nil
+            : selectedWorkspace?.selectedTab.flatMap { $0.paneSessions[$0.activePaneID] }
         let unseen = attentionNotices.map(\.sessionID)
         return (unseen + stillWaitingSessions).first { $0 != displayed }
     }
