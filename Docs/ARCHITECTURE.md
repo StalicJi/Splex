@@ -151,6 +151,30 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 | `UI/MainWindowController.swift` 等 | 主視窗、Sidebar、內容區、終端機區域；詳見 `WORKSPACE_ARCHITECTURE.md` |
 | `UI/MainMenu.swift` | 以程式碼建立主選單（不使用 Storyboard） |
 
+### Control 層與 `splex` 指令
+
+讓 Splex 終端機裡的 claude 呼叫 `splex` 開任務、查詢與等待任務。設計與決定見 `Docs/specs/2026-10-23-agent-cli-design.md`。
+
+```
+splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─► Control/（只屬於 Splex）
+ argv → 一行 JSON 請求 → 一行 JSON 回應 → 輸出與結束碼            ControlServer → ControlCommandHandler
+                                                                  → TaskManager／TaskWaitCoordinator
+```
+
+| 檔案 | 職責 |
+|---|---|
+| `Shared/ControlProtocol.swift`、`ControlCommandLine.swift`、`ControlClient.swift` | App 與 CLI 共用（兩個 target 編譯同一份檔案）：請求與回應型別、錯誤碼、協定版本；argv 與輸出的純函式；socket 用戶端 |
+| `Tools/SplexCLI/main.swift` | `splex` 主程式：讀環境變數與描述，串起上面三者；只依賴 Foundation，不連結 GhosttyKit 與 AppKit |
+| `Control/ControlEndpoint.swift` | 啟動時準備 `~/Library/Application Support/<bundle id>/control/control.sock`（0700 目錄、flock、殘留 socket、bind／listen）；服務不了時回 `.unavailable`，終端機就不注入憑證 |
+| `Control/ControlServer.swift` | accept、uid 檢查、同時連線與讀取逾時、解碼請求交給 handler；`task.wait` 期間監看連線，斷線就取消 |
+| `Control/ControlCommandHandler.swift` | `@MainActor` 轉換層：token → 請求者的 Workspace 與窗格 → 呼叫 `TaskManager` 或 `TaskWaitCoordinator` → 回應；稽核記錄 |
+| `Control/SessionTokenRegistry.swift` | 每個終端機 session 一把 token（只在記憶體）；終端機結束後立即失效 |
+| `Control/ControlEnvironment.swift`、`ControlServiceAssembly.swift` | 注入終端機的 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`、`SPLEX_CLI` 與 `PATH`；組裝端點、registry、handler 與 server，並提供 `stop()`／`closeSocket()` 給結束流程 |
+| `Control/TaskAgentState.swift` | 依 `TaskClaudeState`（與 Sidebar 同一個來源）算出任務的 claude 狀態與是否停下來（含 `starting`／`unknown`／`exited` 的時間規則） |
+| `Control/TaskWaitCoordinator.swift` | 登記 `wait` 的等待；每輪 Agent 狀態刷新後判斷、處理逾時與取消，保證只回應一次 |
+
+建置：`splex-cli` 是 command-line tool target（產物 `splex`），Splex target 依賴它，以 Copy Files 放進 `Splex.app/Contents/Helpers/splex`；`Shared/` 同時屬於兩個 target。
+
 ### 物件生命週期與記憶體管理
 
 | 物件 | 建立 | 釋放 | 說明 |
@@ -190,5 +214,5 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 | Phase 2 | Tabs、Split | `GhosttyTerminalSession.handle(action:)` 目前把 `NEW_TAB`、`NEW_SPLIT` 等 action 交回 libghostty；屆時在 UI 層新增 Workspace / Pane 模型，由 delegate 接收這些要求 |
 | Phase 2 | Sidebar、快捷鍵 | `MainMenu` 與新的 Workspace 視窗控制器 |
 | Phase 3 | Claude Code 偵測、Agent 狀態 | `GhosttyTerminalSession.visibleText()`、`ghostty_surface_foreground_pid`、`PWD` / `SET_TITLE` / `COMMAND_FINISHED` action |
-| Phase 3 | CLI / Unix Socket API | `GhosttyTerminalSession.sendText(_:)`、`sendReturnKey()` 已提供程式化輸入（目前供整合測試使用） |
+| Phase 3 | CLI / Unix Socket API：送出指令、讀取輸出 | 開任務、列出、查狀態、等待已完成（見上方 Control 層）；送出指令可建在 `GhosttyTerminalSession.sendText(_:)`、`sendReturnKey()`（目前供整合測試使用），讀取輸出可建在 `visibleText()` |
 | Phase 4 | Session Restore | `TerminalSessionConfiguration`（工作目錄、指令、環境變數）已可序列化 |

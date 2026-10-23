@@ -1,7 +1,7 @@
 # Agent CLI（`splex` 指令與 Unix Socket）設計
 
 日期：2026-10-23
-狀態：設計（使用者授權依建議實作）；2026-10-23 經兩隊對抗審查修訂（裁決見第 12 節）
+狀態：已實作（實作計畫 `Docs/plans/2026-10-23-agent-cli.md`）；實機驗收待完成。2026-10-23 經兩隊對抗審查修訂（裁決見第 12 節），實作期間的調整見第 13 節
 
 ## 1. 目的
 
@@ -82,9 +82,9 @@ Roadmap Phase 3 列了「CLI / Unix Socket API」。這份設計只做其中一�
 | `running` | `TaskClaudeState.busy` | 否 |
 | `idle` | `TaskClaudeState.idle`（含回答完成） | 是，但見下方「太早返回」 |
 | `waiting` | `TaskClaudeState.waiting(text)`；`reason` 是 text（例如「等你授權」） | 是 |
-| `unknown` | `TaskClaudeState.unknown`：claude 在前景，但讀不到狀態（登記檔還沒寫、舊版 Claude Code、可能卡在信任資料夾的對話框） | 持續超過 30 秒才算，回報時 `reason` 為「讀不到 claude 的狀態，可能在等你確認（例如信任資料夾），請到 Splex 查看」 |
-| `starting` | `TaskClaudeState.none`，而且任務 Workspace 的狀態是 RUN（啟動指令 `zsh -lic …` 還在跑 `.zshrc`，claude 還沒成為前景） | 任務建立後超過 60 秒才算，`reason` 為「claude 尚未啟動」 |
-| `exited` | `TaskClaudeState.none`，而且任務 Workspace 不是 RUN（claude 已結束，終端機回到 shell；或全部終端機都已結束） | 是，`reason` 為「claude 已結束，終端機回到 shell」 |
+| `unknown` | `TaskClaudeState.unknown`：claude 在前景，但讀不到狀態（登記檔還沒寫、舊版 Claude Code、可能卡在信任資料夾的對話框） | 持續超過 30 秒才算（從第一次看到 `unknown` 起算，期間看到其他狀態就重新計時），回報時 `reason` 為「讀不到 claude 的狀態，可能在等你確認（例如信任資料夾），請到 Splex 查看」 |
+| `starting` | `TaskClaudeState.none`，而且任務 Workspace 的狀態是 RUN（Workspace 狀態為 nil 時不算 RUN；啟動指令 `zsh -lic …` 還在跑 `.zshrc`，claude 還沒成為前景） | 任務建立後超過 60 秒才算，`reason` 為「claude 尚未啟動」 |
+| `exited` | `TaskClaudeState.none`，而且任務 Workspace 不是 RUN（含狀態為 nil；claude 已結束，終端機回到 shell；或全部終端機都已結束） | 是，`reason` 為「claude 已結束，終端機回到 shell」 |
 
 **任務本身的狀態**：`TaskModel.state` 不是 `working`（進入審閱、`missing`、`cleanupFailed`）也算停下來；任務已不在清單裡（合併、丟棄完成後被移除）列入 `gone`，算停下來。
 
@@ -94,7 +94,7 @@ Roadmap Phase 3 列了「CLI / Unix Socket API」。這份設計只做其中一�
 
 ### 4.4 輸出與結束碼
 
-預設輸出給 claude 解析的固定欄位文字：`list` 是 tab 分隔，第一列是欄名；單一任務與 `new` 的結果是一行一個 `key<TAB>value`。欄位值裡的 `\`、tab、換行、CR 與其他控制字元跳脫成 `\\`、`\t`、`\n`、`\r`、`\u{XX}` 這種字面字串，不做顯示寬度對齊。`--help` 建議 claude 需要程式化處理時用 `--json`。
+預設輸出給 claude 解析的固定欄位文字：`list` 是 tab 分隔，第一列是欄名；單一任務與 `new` 的結果是一行一個 `key<TAB>value`，欄位依序為 `id`、`name`、`branch`、`worktree`、`state`、`agent`、`reason`、`openedBy`、`createdAt`（`createdAt` 精確到秒，例如 `2026-10-23T14:00:00Z`），任務進行中時再加 `next`、`note`；沒有值的欄位印空字串。`wait` 的文字輸出和 `list` 同欄位，已不在清單的 ID 另起一列 `gone<TAB><ID><TAB>已不在清單（可能已合併或丟棄，或 ID 有誤）`。欄位值裡的 `\`、tab、換行、CR 與其他控制字元跳脫成 `\\`、`\t`、`\n`、`\r`、`\u{XX}` 這種字面字串，不做顯示寬度對齊。`--help` 建議 claude 需要程式化處理時用 `--json`。
 
 ```
 $ splex task new --name fix-login --prompt-file - <<'EOF'
@@ -104,8 +104,13 @@ id	5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33
 name	fix-login
 branch	task/fix-login
 worktree	/Users/me/Projects/app.worktrees/fix-login
+state	working
+agent	
+reason	
+openedBy	app
+createdAt	2026-10-23T14:00:00Z
 next	splex task wait 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 --timeout 540
-note	審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。
+note	審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。
 
 $ splex task list
 id	name	state	agent	reason	openedBy
@@ -117,10 +122,10 @@ id	name	state	agent	reason	openedBy
 | 0 | 成功（`wait` 全部停下來，包括全部 `gone`） |
 | 1 | Splex 拒絕請求（`invalid_draft`、`limit_reached`、`not_found`、`unauthorized` 等） |
 | 2 | 參數錯誤（CLI 自己判斷，不送出請求） |
-| 3 | 連不到 Splex：沒有 `SPLEX_SOCKET`／`SPLEX_SESSION_TOKEN`、socket 不存在、連線被拒、`busy`、中途斷線、App 結束 |
+| 3 | 連不到 Splex：沒有 `SPLEX_SOCKET`／`SPLEX_SESSION_TOKEN`、socket 不存在、連線被拒、`busy`、中途斷線、App 結束、回應解析失敗（提示重開 Splex） |
 | 4 | `wait` 逾時（仍印出每個任務當下的狀態） |
 
-錯誤訊息寫到 stderr，第一行是 `splex: <訊息>`；`--json` 時錯誤也以 JSON 寫到 stdout，stderr 不另外輸出。連線錯誤依 errno 給不同說明：`ENOENT`／`ECONNREFUSED`（「Splex 沒有在執行，或這個終端機屬於已經結束的 Splex」）、`EPERM`／`EACCES`（「無法連線到 <socket 路徑>：權限被拒；若在 Claude Code 沙箱中，請允許這個 Unix socket」）。
+錯誤訊息寫到 stderr，第一行是 `splex: <訊息>`；`--json` 時錯誤也以 JSON 寫到 stdout，stderr 不另外輸出。CLI 自己產生的錯誤（參數錯誤、連線錯誤）在 `--json` 時輸出 `{"ok":false,"error":{"code":"usage_error"|"connection_failed",…}}`（見 4.6）。連線錯誤依 errno 給不同說明：`ENOENT`／`ECONNREFUSED`（「Splex 沒有在執行，或這個終端機屬於已經結束的 Splex（<socket 路徑>）」）、`EPERM`／`EACCES`（「無法連線到 <socket 路徑>：權限被拒；若在 Claude Code 沙箱中，請允許這個 Unix socket」）。
 
 ### 4.5 傳輸格式
 
@@ -134,7 +139,7 @@ id	name	state	agent	reason	openedBy
 
   `command` 是 `task.new`、`task.list`、`task.status`、`task.wait`；`arguments`：`task.list` 為 `{}`，`task.status` 為 `{"id":"…"}`，`task.wait` 為 `{"ids":["…"],"timeout":1800}`。
 - 回應：成功是 `{"ok":true,"result":{…}}`，失敗是 `{"ok":false,"error":{"code":"…","message":"…"}}`。
-- 任務的 JSON：
+- 任務的 JSON（`agent`、`reason`、`openedBy` 沒有值時明確寫 `null`；`createdAt` 精確到秒的 ISO 8601）：
 
   ```json
   {"id":"…","name":"fix-login","branch":"task/fix-login","worktreePath":"/…",
@@ -143,8 +148,9 @@ id	name	state	agent	reason	openedBy
   ```
 
   `state` 為 `working`／`reviewing`／`missing`／`cleanupFailed`；`agent` 見 4.3；手動建立的任務 `openedBy` 為 `null`。
+- `task.list` 的結果是 `{"tasks":[…]}`。
 - `task.wait` 的結果：`{"tasks":[…],"gone":["<ID>"],"timedOut":false}`。逾時時 `ok` 仍為 `true`、`timedOut` 為 `true`，CLI 以結束碼 4 結束。全部 ID 都不在時也是 `ok`，全部列入 `gone`；文字輸出說明「已不在清單（可能已合併或丟棄，或 ID 有誤）」。
-- 協定版本目前是 1，CLI 與 App 共用 `Shared/ControlProtocol.swift` 裡的常數。App 遇到看不懂的 `version` 或 `command` 回 `unsupported`，訊息附 App 支援的協定版本與請求的版本，並寫「請重開 Splex」（Debug 版重新建置會換掉 Helpers 裡的 CLI，執行中的 App 仍是舊版）。JSON 中多出的欄位忽略。
+- 協定版本目前是 1，CLI 與 App 共用 `Shared/ControlProtocol.swift` 裡的常數。App 遇到看不懂的 `version` 或 `command` 回 `unsupported`，訊息附 App 支援的協定版本與請求的版本，並寫「請重開 Splex」（Debug 版重新建置會換掉 Helpers 裡的 CLI，執行中的 App 仍是舊版）。JSON 中多出的欄位忽略。CLI 解析回應時，不認得的錯誤碼當成 `internal`（保留訊息）。回應沒有大小上限，`connect` 遇到 `EINTR` 不重試。
 - 一行請求最多 256 KiB，超過回 `too_large` 並關閉連線。
 
 ### 4.6 錯誤碼
@@ -156,17 +162,21 @@ id	name	state	agent	reason	openedBy
 | `unauthorized` | token 查不到，或對應的終端機已經不在 | 「這個終端機沒有 Splex 的授權，請在 Splex 開啟的終端機裡執行。」 |
 | `too_large` | 請求超過 256 KiB 或描述超過 64 KiB | 固定訊息 |
 | `busy` | 同時連線超過 16 條；server 先寫這一行再關閉 | 「Splex 忙碌中，稍後再試」 |
-| `limit_reached` | CLI 任務已有 5 個 | 列出目前 5 個任務的名稱與狀態 |
+| `limit_reached` | CLI 任務已有 5 個 | 「已有 5 個由 CLI 開啟的任務：」後面每個任務一行「<name>（<state>）」 |
 | `not_a_repository` | `formDefaults` 回 nil（不在 git repo 裡，或 repo 沒有任何本機 branch） | 附上解析後的路徑 |
 | `invalid_draft` | 名稱不合規則、基底不合規則、`TaskManager.preview` 的問題、branch 或路徑被外部搶先建立 | 沿用 `TaskManager` 的中文訊息 |
 | `git_failed` | 建立 worktree、讀基底 commit 等其他 git 失敗 | `TaskManager.describe(error)` |
 | `not_found` | `status` 的 ID 不存在 | 附上 ID |
 | `internal` | 其他未預期的錯誤 | 錯誤描述 |
+| `usage_error` | **只由 CLI 產生，App 不會回**：本機參數錯誤（結束碼 2） | 說明哪裡錯，並附 `splex task <指令> --help` 或 heredoc 範例 |
+| `connection_failed` | **只由 CLI 產生，App 不會回**：連不到 Splex、缺少環境變數、中途斷線、回應解析失敗（結束碼 3） | 依 errno 的說明（4.4） |
+
+`--json` 模式下這兩個錯誤也輸出到 stdout，讓 claude 只需解析一種格式。
 
 ### 4.7 `--help` 必須說明的事
 
 - 審閱、合併、丟棄由使用者在 Splex 操作，CLI 做不到。
-- `wait` 在 Claude Code 裡請用背景執行（`run_in_background`）；在前景執行時 `--timeout` 要小於 Bash 工具的逾時（例如 540），結束碼 4 時再呼叫一次。兩種寫法各附範例。
+- `wait` 在 Claude Code 裡請用背景執行（`run_in_background`）；在前景執行時 `--timeout` 要小於 Bash 工具的逾時（例如 540），並把 Bash 工具的 `timeout` 設成 600000（10 分鐘，Bash 工具預設 120 秒就會逾時），結束碼 4 時再呼叫一次。兩種寫法各附範例。`task new` 的 `note` 也有同樣的前景執行提醒。
 - CLI 在 `task new` 中途被中斷時，任務可能已經建立；請先 `splex task list` 確認，再決定要不要重開。
 - 描述用 `--prompt-file - <<'EOF' … EOF`；名稱建議用英文。
 - 建議只把 `Bash(splex task list:*)`、`Bash(splex task status:*)`、`Bash(splex task wait:*)` 加進 Claude Code 的允許清單；`task new` 保留詢問，因為新任務會把描述交給一個新的 claude 執行。
@@ -213,7 +223,7 @@ login shell 的 `path_helper` 會把系統目錄排到前面，Helpers 目錄仍
 - `TaskModel` 新增選填欄位 `origin: TaskOrigin?`，內容是 `workspaceID`、`paneID`（restart 時不變）與 `workspaceName`（建立當下的名稱）。舊的 `tasks.json` 沒有這個欄位時解碼成 nil，視為手動建立，不改 schema 版本。
 - 上限：`tasks.filter { $0.origin != nil }.count`，包含 `missing` 與 `cleanupFailed`（丟棄或清理完成後才釋出名額）。手動建立的任務不計入。在 `TaskManager.create` 的佇列裡檢查（6.3），不會有兩個請求同時通過。
 - 子任務裡的 claude 也有自己的 token，可以開任務，與其他 CLI 任務共用 5 個名額。
-- 稽核：每次 `task.new` 成功或被拒，以 `Logger`（category `Control`）記一行：請求者 `SessionID`、開啟者 Workspace、peer pid（`LOCAL_PEERPID`）、任務名稱、branch、結果；描述以 `privacy: .private` 記錄。任務合併或丟棄後，紀錄仍可在系統記錄中查到。
+- 稽核：每次已通過授權的 `task.new` 成功或被拒（`ControlCommandHandler` 記錄），以 `Logger`（category `Control`）記一行：請求者 `SessionID`、開啟者 Workspace、peer pid（`LOCAL_PEERPID`）、任務名稱、branch、結果；描述以 `privacy: .private` 記錄。未通過授權（`unauthorized`）與版本或指令不支援（`unsupported`）的請求不會進到 handler 的稽核，改由 `ControlServer` 在寫回應時以 `Logger`（category `Control`）記一行 `拒絕請求 code=… command=… peer=<pid>`。peer pid 由 `ControlServer` 以 `getsockopt(SOL_LOCAL, LOCAL_PEERPID)` 取得，補進 `ControlRequest.peerPID`（不屬於 JSON，不信任請求內容）。任務合併或丟棄後，紀錄仍可在系統記錄中查到。
 
 ## 6. 架構
 
@@ -227,7 +237,7 @@ login shell 的 `path_helper` 會把系統目錄排到前面，Helpers 目錄仍
 | `splex` 主程式 | `Tools/SplexCLI/main.swift`（CLI） | 讀環境變數、讀描述（上限 64 KiB＋1）、串起 `ControlCommandLine` 與 `ControlClient`、印出結果、設定結束碼 | 以上三者 |
 | `ControlEndpoint` | `Control/ControlEndpoint.swift`（App） | 啟動時一次做完：計算路徑、長度檢查、建立／檢查 `control/`、取得 flock、處理殘留 socket、bind、listen；回傳 `.ready(listeningSocket, path)` 或 `.unavailable(原因)`；結束時只 unlink 自己的 socket。路徑計算是純函式，測試只測它與暫存目錄裡的行為 | Darwin |
 | `ControlServer` | `Control/ControlServer.swift`（App） | 對 `.ready` 的 socket accept、檢查 uid、限制同時連線數（16）與讀取逾時（5 秒）、背景讀到換行或 256 KiB、解碼成 `Sendable` 的請求後交給 handler；`task.wait` 期間持續監看 fd，EOF 或錯誤時取消該筆請求；寫回應 | `ControlProtocol`、handler |
-| `ControlCommandHandler` | `Control/ControlCommandHandler.swift`（App，`@MainActor`） | 轉換層：token → `SessionID` → 請求者的 `PaneID` 與 Workspace；請求 → 呼叫 `TaskManager`／`TaskWaitCoordinator` → 回應；名稱與基底檢查；稽核記錄。對外 `handle(_ request:) async -> ControlResponse` | `SessionTokenRegistry`、`TaskManager`、`WorkspaceManager`、`TaskAgentState`、`TaskWaitCoordinator` |
+| `ControlCommandHandler` | `Control/ControlCommandHandler.swift`（App，`@MainActor`） | 轉換層：先檢查版本，再 token → `SessionID` → 請求者的 `PaneID` 與 Workspace；請求 → 呼叫 `TaskManager`／`TaskWaitCoordinator` → 回應；名稱與基底檢查；稽核記錄。對外 `handle(_ request:) async -> ControlResponse` | `SessionTokenRegistry`、`TaskManager`、`WorkspaceManager`、`TaskAgentState`、`TaskWaitCoordinator` |
 | `TaskAgentState` | `Control/TaskAgentState.swift`（App，`@MainActor`） | 依 4.3 算出每個任務的 `agent`、`reason`、是否停下來；持有「看過 running／waiting」的記錄；時間可注入 | `TaskClaudeState` 閉包、`WorkspaceManager`、`TaskManager` |
 | `TaskWaitCoordinator` | `Control/TaskWaitCoordinator.swift`（App，`@MainActor`） | 登記等待（waiter ID → ids、截止時間、continuation）；`check(now:)` 在每輪狀態刷新後判斷；逾時、完成、取消三條路徑都先從字典 `removeValue` 再回應，保證只回應一次；有等待中或建立中的請求時持有 App Nap 的 activity | `TaskAgentState` |
 | `SessionTokenRegistry` | `Control/SessionTokenRegistry.swift`（App，`@MainActor`） | `issue(for:) -> String?`、`sessionID(for token:) -> SessionID?`；只在記憶體 | Security |
@@ -241,13 +251,13 @@ login shell 的 `path_helper` 會把系統目錄排到前面，Helpers 目錄仍
 | 檔案 | 改動 |
 |---|---|
 | `App/main.swift` | 改呼叫 `InheritedSessionEnvironment.removeFromProcess()` |
-| `App/AppDelegate.swift` | 啟動順序改成三步：(1) `applicationDidFinishLaunching` 一開始呼叫 `ControlEndpoint.prepare`；(2) 建 `SessionTokenRegistry`，把 `sessionEnvironment` 傳進 `WorkspaceManager.init`（`.unavailable` 時只注入 `SPLEX_CLI` 與 PATH），然後才 `restoreSessionsFromLastRun()`／`createDefaultWorkspace`；(3) `TaskManager` 與 `MainWindowController` 組好之後，建 handler 與 server 並開始 accept（空窗期的連線在 backlog 排隊）。`applicationWillTerminate` 依序：停止 accept、關閉所有連線、`TaskManager.flush()`、`prepareForTermination()`、`ControlEndpoint.close()` |
+| `App/AppDelegate.swift` | 啟動順序改成三步：(1) `applicationDidFinishLaunching` 一開始呼叫 `ControlEndpoint.prepare`；(2) 建 `SessionTokenRegistry`，把 `sessionEnvironment` 傳進 `WorkspaceManager.init`（`.unavailable` 時只注入 `SPLEX_CLI` 與 PATH），然後才 `restoreSessionsFromLastRun()`／`createDefaultWorkspace`；(3) `TaskManager` 與 `MainWindowController` 組好之後，建 handler 與 server 並開始 accept（空窗期的連線在 backlog 排隊）。`applicationWillTerminate` 依序：`stop()`（停止 accept、關閉所有連線）、`TaskManager.flush()`、`prepareForTermination()`、`closeSocket()`（`ControlEndpoint.close()`：unlink 自己的 socket、釋放 flock）。`sessionEnvironment` 為 `@MainActor` |
 | `Workspace/WorkspaceManager.swift` | `init` 新增 `sessionEnvironment: ((SessionID, [String: String]) -> [String: String])? = nil`：輸入合併好的環境，回傳最終環境；`startSession` 在合併 `launch.environment` 之後呼叫，只影響傳給 `sessions.start` 的區域 configuration。`createWorkspace` 新增 `select: Bool = true`。新增 `afterStatusRefresh: (() -> Void)?`，在 `refreshStatuses()` 尾端每輪呼叫（不論有沒有變），給 `TaskWaitCoordinator` 用，不和 `onChange` 搶 |
 | `Workspace/TaskModel.swift` | 新增 `TaskOrigin`（`workspaceID`、`paneID`、`workspaceName`）與 `TaskModel.origin` |
 | `Workspace/TaskManager.swift` | `create(_ draft:, origin: TaskOrigin? = nil)`：內部以序列化（前一個建立完成才開始下一個）涵蓋從 `preview` 到 `append` 的整段，表單與 CLI 共用；`origin != nil` 時在佇列裡檢查上限（拋 `TaskManagerError.limitReached([TaskModel])`），並以 `select: false` 建 Workspace。回滾規則見 6.3。`preview` 的 existing slug 加上 `git.localBranches` 中 `task/` 開頭的名稱，並在 `TaskSlug.resolve` 的日期編號迴圈中跳過已存在的資料夾。新增 `flush()`：同步等背景寫入完成 |
 | `App/AppDelegate.swift` 的 `makeTaskManager` | 存檔佇列提供給 `flush()` 等待 |
 | `UI/MainWindowController.swift` | 對外提供 `claudeState(ofWorkspace:) -> TaskClaudeState`（現有 `taskClaudeState` 閉包的同一個實作）與 `refreshAgents(completion:)`（轉呼叫 `AgentMonitor.refresh(completion:)`），給 handler 與 `TaskAgentState` 用；`AgentMonitor` 仍是私有 |
-| `UI/WorkspaceSidebarViewController.swift` | 任務列 tooltip 加一行「由「<workspaceName>」的終端機以 splex 開啟」 |
+| `UI/WorkspaceSidebarViewController.swift` | 任務列「任務 · 狀態」那一行的 tooltip 加一行「由「<workspaceName>」的終端機以 splex 開啟」；通知列與無 Workspace 的區塊不加 |
 | `UI/TaskBarView.swift` | 名稱標籤的 tooltip 加同樣一行；列上的文字不變（28pt 一列放不下） |
 | `Splex.xcodeproj/project.pbxproj` | 新 target `splex-cli`（`com.apple.product-type.tool`）：`PRODUCT_NAME = splex`、`PRODUCT_MODULE_NAME = SplexCLI`、`SKIP_INSTALL = YES`，其他沿用專案層級設定；三個 synchronized group；Splex 對 `splex-cli` 的 target dependency；Copy Files 建置階段（Wrapper、`Contents/Helpers`、`CodeSignOnCopy`） |
 
@@ -266,7 +276,7 @@ claude：splex task new --name fix-login --prompt-file - <<'EOF' … EOF
 ```
 
 - **不受斷線影響**：`task.new` 一旦交給 handler，就以獨立的 `Task` 跑完，不把連線的取消傳進 `TaskManager.create`（否則 `CancellationError` 的清理會刪掉建到一半的任務）。回應寫不出去就丟掉，結果仍寫進稽核記錄。
-- **回滾規則**：以 `TaskManager` 內的序列化為前提，preview 確認過的 branch 與路徑在建立前不會被 Splex 自己的另一個建立搶走。`addWorktree` 的錯誤若是「branch 或路徑已存在」（git 以 `LC_ALL=C` 執行，訊息可判斷），表示被外部程序搶先，Splex 什麼都沒建，不回滾，回 `invalid_draft`；其他錯誤與取消才 `removeWorktree` 與 `deleteBranch`。`createWorkspace` 失敗照現有流程回滾。
+- **回滾規則**：以 `TaskManager` 內的序列化為前提，preview 確認過的 branch 與路徑在建立前不會被 Splex 自己的另一個建立搶走。`addWorktree` 的錯誤若是「branch 已存在」（git 以 `LC_ALL=C` 執行，訊息可判斷），表示被外部程序搶先，Splex 什麼都沒建，不回滾，回 `invalid_draft`；若是「路徑已存在」，真 git 會先建好 branch 再檢查路徑，所以 `TaskGit.addWorktree` 先刪掉這次剛建的 branch（資料夾是別人的，不動）再拋出 `alreadyExists`；`TaskManager` 一律不回滾。其他錯誤與取消才 `removeWorktree` 與 `deleteBranch`，而且回滾在另開的、不繼承取消的 `Task` 裡跑完（否則已取消的 Task 裡 git 指令一啟動就被中止，回滾無效，會留下 worktree 與 branch）。`createWorkspace` 失敗照現有流程回滾。
 - **App 結束時正在建立**：不延後結束；可能留下 worktree 與 branch，列為已知限制（第 10 節）。`tasks.json` 由 `flush()` 保證已完成的任務會寫完。
 
 ### 6.4 `list`／`status`
@@ -279,8 +289,8 @@ claude：splex task new --name fix-login --prompt-file - <<'EOF' … EOF
 
 - handler 收到請求時，先呼叫 `refreshAgents(completion:)` 讓 `AgentMonitor` 立刻讀一次，在 completion 裡做第一次判斷；全部停下來或 `timeout` 是 0 就立刻回應。
 - 否則交給 `TaskWaitCoordinator` 登記。之後每輪 `AgentMonitor` 刷新（約 2 秒）時，`WorkspaceManager.afterStatusRefresh` 觸發 `check(now:)`：把所有等待中的 ID 去除重複後各算一次 `TaskAgentState`，再分發給各筆等待；`TaskManager.onChange` 不另外接（任務被移除、進入審閱時，下一輪就會看到）。
-- 逾時：只對最近的截止時間排一個計時器（`RunLoop.main`、`.common` 模式，`runModal` 期間也會觸發）。
-- 取消：`ControlServer` 在等待期間持續監看 fd，讀到 EOF、`ECONNRESET` 或 `EPIPE` 時通知 handler 取消那筆 waiter ID；只有 `task.wait` 會被取消。
+- 逾時：每筆 waiter 各排一個計時器（`RunLoop.main`、`.common` 模式，`runModal` 期間也會觸發）；已完成或已取消的 waiter，計時器觸發時什麼都不做。同時等待多筆時會有多個計時器，最長殘留到原截止時間。
+- 取消：取消的那筆等待以當下快照、`timedOut: true` 完成（連線已斷，不會寫出）。`ControlServer` 在等待期間持續監看 fd，讀到 EOF、`ECONNRESET` 或 `EPIPE` 時通知 handler 取消那筆 waiter ID；只有 `task.wait` 會被取消。
 - 只回應一次：逾時、完成、取消三條路徑都先 `waiters.removeValue(forKey:)`，取到值的那條路徑才能 resume continuation 或寫回應。
 - App Nap：有等待中或建立中的請求時，以 `ProcessInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason:)` 持有 activity，最後一筆結束時 `endActivity`，避免 Splex 被遮住時計時器延後。
 - 「停下來」到 `wait` 返回最多約 2 秒（一輪刷新）。
@@ -298,7 +308,8 @@ claude：splex task new --name fix-login --prompt-file - <<'EOF' … EOF
 | 情況 | 行為 |
 |---|---|
 | 不是在 Splex 終端機裡，或這個 Splex 沒有在服務 | CLI 不連線，說明見第 5 節，結束碼 3 |
-| Splex 沒在執行、socket 不存在、連線被拒 | 結束碼 3，訊息依 errno（4.4） |
+| Splex 沒在執行、socket 不存在、連線被拒 | 結束碼 3，訊息依 errno（4.4），`ENOENT`／`ECONNREFUSED` 附 socket 路徑 |
+| Splex 的回應解析失敗（CLI 與 App 版本不一致） | 結束碼 3，提示重開 Splex |
 | Claude Code 沙箱擋住 Unix socket | `EPERM`／`EACCES` 的說明，結束碼 3；實際行為待驗證（第 10 節） |
 | 啟動時有殘留的 `control.sock` | 拿到 flock 才處理：是 socket 就 unlink 重建，不是 socket 就拒絕服務 |
 | 同一個 bundle id 有兩個 Splex | 先拿到 flock 的服務，另一個不服務、不注入、不碰檔案；結束時只 unlink 自己 bind 的 socket |
@@ -313,7 +324,8 @@ claude：splex task new --name fix-login --prompt-file - <<'EOF' … EOF
 | `--base` 不是本機 branch、是任務 branch | `invalid_draft`（4.2） |
 | 名稱太長、含控制字元 | CLI 結束碼 2；繞過 CLI 時 App 回 `invalid_draft` |
 | 名稱轉成 slug 後和現有任務或 `task/` branch 撞名 | 英數字名稱：`invalid_draft`；日期編號：自動往下編 |
-| branch 或路徑在建立前一刻被外部搶先 | 不回滾，`invalid_draft` |
+| branch 在建立前一刻被外部搶先 | 不回滾，`invalid_draft` |
+| 路徑在建立前一刻被外部搶先 | 只刪掉 git 剛建的 branch，`invalid_draft` |
 | 表單與 CLI 同時建立 | `TaskManager` 依序處理，第二個看得到第一個 |
 | CLI 在 `task new` 中被中斷（Bash 逾時、使用者中斷） | 任務照樣建好；`--help` 提醒先 `list` |
 | 任務剛建立、claude 還沒啟動 | `starting`，60 秒內不算停下來 |
@@ -435,3 +447,22 @@ A 隊（安全與穩健）與 B 隊（精簡與可用）各自起草、查證定
 | PATH 被覆蓋（X1） | 採用：保留使用者的 PATH，只前置 Helpers |
 | 名稱限制（X2） | 採用 |
 | App Nap（X3）、稽核記錄（X4）、token 說法（X6）、多個 claude（Y3） | 採用（Y3 列為已知限制） |
+
+## 13. 實作備註（2026-10-24）
+
+實作期間與上面設計不同、或原文沒定的決定，已直接寫回各節；這裡列出來源（Ruling 見 `.superpowers/sdd/2026-10-23-agent-cli/progress.md`）。
+
+- Ruling 5：6.3、7 路徑衝突時由 `TaskGit.addWorktree` 刪掉 git 先建好的 branch；branch 衝突時什麼都不刪。
+- Ruling 9：4.4、4.6 新增只由 CLI 產生的 `usage_error`（結束碼 2）與 `connection_failed`（結束碼 3），`--json` 下也走 stdout。
+- Ruling 10：4.4、4.7 前景執行 `wait` 時，Bash 工具 `timeout` 設 600000、`--timeout` 用 540。
+- Ruling 11：4.4、4.5 文字與 JSON 輸出是原範例的超集合；`list` 的 result 是 `{"tasks":[…]}`；`createdAt` 精確到秒；新增 `ControlDecodingError.unsupportedCommand`。
+- Ruling 13：4.3 `TaskClaudeState.none` 時 Workspace 為 RUN → `starting`，其他（含 nil）→ `exited`；`unknown` 的 30 秒從第一次看到起算、看到其他狀態重置。
+- Ruling 14：6.5 逾時計時器改為每筆 waiter 各一個。
+- Ruling 15：4.6 `limit_reached` 的訊息格式；`task.new` 在獨立 Task 裡跑完（6.3）；版本檢查最先做。
+- Ruling 16：5 `peerPID` 由 server 補進請求；`unauthorized`／`unsupported` 由 server 記錄。
+- Ruling 17：5 稽核只記已授權的請求，未授權由 server 記。
+- Ruling 18：4.4、4.5、7 先 parse 再查環境變數；回應解析失敗算結束碼 3；`ENOENT`／`ECONNREFUSED` 訊息附路徑。
+- Ruling 19：6.2 結束流程拆成 `stop()` 與 `closeSocket()`；開啟者 tooltip 只加在「任務 · 狀態」那一行。
+- Ruling 2：6.5 取消的等待以 `timedOut: true` 的快照完成。
+- Ruling 6：6.3 回滾在不繼承取消的 `Task` 裡執行。
+- Ruling 20：5 終端機結束後 token 立即失效，有測試守著。

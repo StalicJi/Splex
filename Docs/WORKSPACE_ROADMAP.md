@@ -27,5 +27,5 @@
 - **Mission Control**：Workspace 下的 Mission（AI Agent + Git Worktree + Sessions + Task State）。設計原則見 `WORKSPACE_ARCHITECTURE.md` 第 8 節。
 - **Git Worktree Manager**：從 Workspace 建立 worktree，並自動開啟對應的終端機。
 - **Claude Code Session 偵測與 Agent 狀態**：利用前景程序、終端機標題、`COMMAND_FINISHED` 事件。
-- **CLI / Unix Socket API**：以 `WorkspaceID` / `SessionID` 定址，建立 Workspace、送出指令、讀取輸出。
+- **CLI / Unix Socket API**：開任務、列出、查狀態、等待（完成；見 `Docs/specs/2026-10-23-agent-cli-design.md`）。以 `WorkspaceID` / `SessionID` 定址的建立 Workspace、送出指令、讀取輸出留待之後。
 - **Session Reattach**：tmux 整合或 Persistent Session Host（見 `WORKSPACE_LIFECYCLE.md` 第 6 節）。

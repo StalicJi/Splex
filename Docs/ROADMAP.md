@@ -34,7 +34,7 @@ Workspace 的後續規劃見 [WORKSPACE_ROADMAP.md](WORKSPACE_ROADMAP.md)。
 - Claude Code Session 偵測（前景程序 pid、終端機標題、畫面內容）
 - Agent 狀態顯示（執行中、等待輸入、完成）
 - Git Worktree Manager：為每個 Agent 建立獨立 worktree 與終端機
-- CLI / Unix Socket API：從外部建立 Session、送出指令、讀取輸出
+- CLI / Unix Socket API：開任務、列出、查狀態、等待（完成）；送出指令、讀取輸出留待之後
 
 ## Phase 4：進階管理
 

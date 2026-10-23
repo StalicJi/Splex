@@ -36,6 +36,44 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 後續規劃見 [Docs/ROADMAP.md](Docs/ROADMAP.md) 與 [Docs/WORKSPACE_ROADMAP.md](Docs/WORKSPACE_ROADMAP.md)。
 
+## 在 Splex 裡讓 claude 開任務
+
+Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3）。重開 Splex 後還原的終端機也照樣能用。
+
+讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 claude，開的時候畫面不切換、焦點不被搶走。審閱、合併與丟棄仍然只能由你在畫面上操作，CLI 做不到。
+
+| 指令 | 說明 |
+|---|---|
+| `splex task new --name <名稱> (--prompt <文字> \| --prompt-file <路徑\|->) [--base <branch>] [--repo <路徑>]` | 開任務；`--base` 只能是主工作目錄的本機 branch |
+| `splex task list` | 列出所有任務與 claude 的狀態 |
+| `splex task status <ID>` | 查一個任務 |
+| `splex task wait <ID>… [--timeout <秒>]` | 等任務的 claude 停下來（閒置、在等你、已結束，或任務離開進行中）才返回 |
+| `splex --help`、`splex <指令> --help`、`splex --version` | 說明（寫給 claude 看的）與版本 |
+
+所有指令都接受 `--json`。預設輸出是固定欄位文字（`list` 與 `wait` 以 tab 分隔、第一列是欄名；`new` 與 `status` 是一行一個 `key<TAB>value`）。結束碼：0 成功、1 Splex 拒絕（例如已有 5 個由 CLI 開啟的任務）、2 參數錯誤、3 連不到 Splex 或忙碌中、4 `wait` 逾時。
+
+任務描述建議用 heredoc 從 stdin 傳入，內容照原樣交給新任務的 claude，不經 shell 跳脫：
+
+```bash
+splex task new --name fix-login --prompt-file - <<'EOF'
+修正登入頁在 Safari 上按 Enter 沒反應的問題
+EOF
+```
+
+**等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
+
+**允許清單**：建議只把這三條加進 Claude Code 的允許清單，`task new` 保留詢問（新任務會把描述交給一個新的 claude 執行）：
+
+```
+Bash(splex task list:*)
+Bash(splex task status:*)
+Bash(splex task wait:*)
+```
+
+注意 `"$SPLEX_CLI"`（`PATH` 被 shell 設定蓋掉時的備援，值是 Helpers 裡 `splex` 的完整路徑）不符合 `Bash(splex task:*)` 這類規則，會重新詢問。`SPLEX_SESSION_TOKEN` 是這個終端機的憑證，不要印出或寫下。
+
+設計細節見 [Docs/specs/2026-10-23-agent-cli-design.md](Docs/specs/2026-10-23-agent-cli-design.md)。
+
 ## 常用快捷鍵
 
 | 功能 | 快捷鍵 |
@@ -143,6 +181,9 @@ Splex/
 ├── Terminal/                終端機抽象層（TerminalEngine / TerminalSession）
 │   └── Ghostty/             libghostty 實作（Runtime、Session、SurfaceView、輸入、剪貼簿）
 ├── Workspace/               Workspace 模型、SplitTree、WorkspaceManager、Session 管理、JSON 持久化
+├── Control/                 `splex` 指令的 App 端：Unix socket 端點與伺服器、指令處理、token、等待協調
+├── Shared/                  App 與 `splex` 共用的協定、命令列解析與 socket 用戶端
+├── Tools/SplexCLI/          `splex` 指令（command-line tool target `splex-cli`）
 ├── UI/                      主視窗與工具列、Sidebar（含 Quick Access）、內容區、Inspector、Tab 列、分割版面、主選單、間距與字級（DesignTokens）
 ├── Tests/SplexTests/       單元測試與整合測試
 ├── Scripts/                 建置腳本
