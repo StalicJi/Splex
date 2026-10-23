@@ -143,15 +143,15 @@
     "typographyMeta": {
       "text": {
         "displayName": "Text",
-        "purpose": "名稱、鍵名、狀態列標題、WAIT 通知摘要。"
+        "purpose": "名稱、Inspector 卡片的標題與最後回答、狀態列標題、WAIT 通知摘要。"
       },
       "text-emphasized": {
         "displayName": "Text Emphasized",
-        "purpose": "選取中或需要注意的名稱；Inspector 的 Workspace 名稱。"
+        "purpose": "選取中或需要注意的名稱；Inspector 作用中窗格卡片的標題。"
       },
       "section-header": {
         "displayName": "Section Header",
-        "purpose": "WORKSPACES／QUICK ACCESS／TERMINALS；全大寫、secondaryLabelColor。"
+        "purpose": "WORKSPACES／QUICK ACCESS，以及 Inspector 的「AI 窗格」；全大寫（中文不必）、secondaryLabelColor。"
       },
       "data": {
         "displayName": "Data",
@@ -298,7 +298,7 @@
     ],
     "donts": [
       "**Don't** 在 WAIT 以外引入任何有色色塊或有色選取底。",
-      "**Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 的 Workspace 名稱本身就是標題。",
+      "**Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 最上層的標題就是區段標題「AI 窗格」。",
       "**Don't** 把等寬字用在標題、名稱或說明文字上。",
       "**Don't** 用字級大小製造層次。",
       "**Don't** 覆寫終端機區的字型或配色；外框必須與任意主題相容。",

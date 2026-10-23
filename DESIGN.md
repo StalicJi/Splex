@@ -224,7 +224,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Agent 狀態**（Inspector）：卡片的主對話狀態欄位與其他層一樣讀 `WorkspaceManager.status(of:)`，不另外推算（只有子代理在跑時可能是 IDLE，子代理樹裡仍看得到 RUN）；子代理只列 RUN／FAIL（`StatusIndicator`），沿用上面的符號與顏色。
 - **樣式：** 完整版（符號＋狀態字，52pt）與只有符號版（16pt，WAIT 不畫色塊）；同一個元件可在執行中切換（Inspector 變窄時）。窗格標題列平時用只有符號版，WAIT 時切成完整版（色塊＋狀態字），所以標題列上只有這一個 WAIT。
 - **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。語音名稱與 tooltip 是「輪到你」（畫面上仍是 WAIT）。
-- **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出狀態字、Agent 狀態與數量的意思。
+- **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出狀態字與數量的意思（子代理的 RUN／FAIL 與終端機共用同一套說明）。
 - **RUN／IDLE／EXIT／FAIL：** 彩色文字，依 Legible Text Rule 調整到 4.5:1。
 - **放在有色底上**（選取中 Tab）：非色塊狀態改用 `foregroundOverride`；WAIT 色塊不受影響。
 - **閃爍：** 同一個對象的狀態真的從非 WAIT 變成 WAIT 時，色塊以 `labelColor` 起始反白閃一次（120ms，ease-out）。cell 重用換對象時不閃；系統「減少動態效果」開啟時不播放。
@@ -259,7 +259,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Inspector 分組卡片（`InspectorGroupView`）
 - **結構：** 卡片外的 L1 標題（Section Header，可省略）與右側附件（例如數量），下面是圓角卡片；標題與卡片內文字從同一條線開始。accessibility 是 group，名稱等於標題。
-- **高度：** 卡片跟內容一樣高；內容超過可用高度時在卡片內捲動，不撐高視窗。
+- **高度：** 卡片跟內容一樣高，本身不捲動；放不下時由外層區段（例如「AI 窗格」）整體捲動，不撐高視窗。
 - **精簡版面（Inspector 窄於 260pt）：** 內距 4pt、狀態欄位只有符號、子代理經過時間移到 tooltip、樹狀縮排變小；回答摘要仍是最多 3 行。
 
 ### Inspector AI 工作台

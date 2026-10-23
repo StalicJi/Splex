@@ -20,7 +20,7 @@ OWN-WORLD：系統半透明側欄上的文字列；狀態色直接取自使用�
 
 STORY：使用者掃左欄的狀態欄位 → 看到反白的 WAIT 與通知摘要 → ⌘⇧U 或點選切過去 → 狀態列確認自己在哪個 branch、哪個目錄。
 
-FIRST VIEWPORT：左欄每列兩行：第一行是固定寬度的狀態欄位＋Workspace 名稱＋⌘N；第二行是 branch（或 WAIT 時的通知摘要）。中欄頂端是 tmux window list 式的 Tab 列：編號、名稱、狀態旗標，選取中反白。底部是分段狀態列：左邊是狀態欄位＋終端機標題，右邊是 branch｜目錄｜動作。右欄 Inspector 是 agent 名冊：目前 Workspace 的每個窗格一列，一樣有狀態欄位。
+FIRST VIEWPORT：左欄每列兩行：第一行是固定寬度的狀態欄位＋Workspace 名稱＋⌘N；第二行是 branch（或 WAIT 時的通知摘要）。中欄頂端是 tmux window list 式的 Tab 列：編號、名稱、狀態旗標，選取中反白。底部是分段狀態列：左邊是狀態欄位＋終端機標題，右邊是 branch｜目錄｜動作。右欄 Inspector 是 AI 工作台：目前 Workspace 每個 Claude Code／Codex 窗格一張卡片，一樣有狀態欄位，下面是最後回答與執行中、失敗的子代理。
 
 FORM：候選清單第 3 名（終端機狀態列語法）；seed key a4a829d7。招牌互動：狀態欄位全 App 共用同一個元件，WAIT 出現時以一次 120ms 反白閃爍進場（遵守減少動態效果設定）。
 
