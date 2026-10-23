@@ -21,6 +21,7 @@ final class TabStripView: NSView {
 
     private let stack = NSStackView()
     private let scrollView = NSScrollView()
+    /// 測試用：目前顯示的 Tab 與各自的旗標（執行中不畫符號，只看 View 分不出來）。
     private(set) var items: [Item] = []
     private var selectedID: TabID?
     /// 依序對應 `items` 的 Tab View。切換 Workspace 時重用這些 View 只換內容，不重新建立。

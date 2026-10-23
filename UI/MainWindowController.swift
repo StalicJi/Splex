@@ -243,7 +243,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return tinted
     }
 
-    /// 立刻讀一輪 AI CLI 的狀態，讀完並更新畫面後呼叫 `completion`（不等下一次定時讀取）。
+    /// 測試用：立刻讀一輪 AI CLI 的狀態，讀完並更新畫面後呼叫 `completion`（不等下一次定時讀取）。
     func refreshAgentActivity(completion: @escaping () -> Void) {
         agentMonitor.refresh(completion: completion)
     }
