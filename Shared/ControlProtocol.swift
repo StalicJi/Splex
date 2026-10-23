@@ -235,6 +235,9 @@ enum ControlErrorCode: String, Codable, Sendable, Equatable {
     case gitFailed = "git_failed"
     case notFound = "not_found"
     case `internal`
+    /// 以下兩個只由 CLI 自己產生，App 不會回：本機參數錯誤（結束碼 2）與連不到 Splex（結束碼 3）。
+    case usageError = "usage_error"
+    case connectionFailed = "connection_failed"
 }
 
 /// 一行回應：成功 `{"ok":true,"result":{…}}`，失敗 `{"ok":false,"error":{"code":…,"message":…}}`。

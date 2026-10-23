@@ -11,7 +11,8 @@ enum ParseOutcome: Sendable, Equatable {
     case request(ControlCommand, json: Bool)
     case help(String)
     case version(String)
-    case usageError(String)
+    /// `json` 是 argv 裡有沒有 `--json` 旗標（當成選項值的 `--json` 不算），讓 main 決定錯誤用哪種格式輸出。
+    case usageError(String, json: Bool)
 }
 
 /// `splex` 命令列的純函式：argv → 指令、回應 → 輸出文字與結束碼。
@@ -51,9 +52,9 @@ enum ControlCommandLine {
             let command = try makeCommand(from: parsed, cwd: cwd, readPrompt: readPrompt)
             return .request(command, json: parsed.json)
         } catch let error as UsageError {
-            return .usageError(error.message)
+            return .usageError(error.message, json: parsed.json)
         } catch {
-            return .usageError(error.localizedDescription)
+            return .usageError(error.localizedDescription, json: parsed.json)
         }
     }
 
@@ -262,9 +263,16 @@ enum ControlCommandLine {
     private static let listHeader = ["id", "name", "state", "agent", "reason", "openedBy"]
     private static let goneDescription = "已不在清單（可能已合併或丟棄，或 ID 有誤）"
     private static let foregroundWaitTimeout = 540
-    private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。"
+    /// 原文來自 spec 4.4；Ruling 10 補上 Bash 工具預設 120 秒逾時的寫法。
+    private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。"
 
-    /// 結束碼依 spec 4.4：Splex 拒絕 1、忙碌 3（和連不到同一類）、`wait` 逾時 4。
+    /// CLI 自己產生的錯誤（參數錯誤、連不到 Splex），格式與結束碼和 App 回的失敗一致：
+    /// JSON 模式在 stdout 寫一行 `{"ok":false,"error":…}`、stderr 空；文字模式在 stderr 寫 `splex: <message>`。
+    static func renderLocalError(_ code: ControlErrorCode, message: String, json: Bool) -> (stdout: String, stderr: String, exitCode: Int32) {
+        render(.failure(code, message), json: json)
+    }
+
+    /// 結束碼依 spec 4.4：Splex 拒絕 1、參數錯誤 2、連不到或忙碌 3、`wait` 逾時 4。
     static func render(_ response: ControlResponse, json: Bool) -> (stdout: String, stderr: String, exitCode: Int32) {
         let exitCode = exitCode(for: response)
         if json {
@@ -290,7 +298,8 @@ enum ControlCommandLine {
         switch response {
         case .task, .tasks: 0
         case .wait(let result): result.timedOut ? 4 : 0
-        case .failure(.busy, _): 3
+        case .failure(.usageError, _): 2
+        case .failure(.busy, _), .failure(.connectionFailed, _): 3
         case .failure: 1
         }
     }
@@ -446,7 +455,8 @@ enum ControlCommandLine {
           --timeout 預設 1800 秒，範圍 0–86400，0 表示立刻檢查一次。逾時時結束碼 4，仍印出每個任務當下的狀態。
           在 Claude Code 裡請用背景執行：Bash 工具設定 run_in_background: true，再執行
             splex task wait <ID> <ID>
-          若在前景執行，--timeout 要小於 Bash 工具的逾時，結束碼 4 時再呼叫一次：
+          若在前景執行，--timeout 要小於 Bash 工具的逾時，結束碼 4 時再呼叫一次。
+          Bash 工具預設 120 秒就逾時，前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540：
             splex task wait <ID> --timeout 540
         """
 

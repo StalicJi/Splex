@@ -112,10 +112,12 @@ final class ControlProtocolTests: XCTestCase {
         let codes: [ControlErrorCode] = [
             .badRequest, .unsupported, .unauthorized, .tooLarge, .busy, .limitReached,
             .notARepository, .invalidDraft, .gitFailed, .notFound, .internal,
+            .usageError, .connectionFailed,
         ]
         XCTAssertEqual(codes.map(\.rawValue), [
             "bad_request", "unsupported", "unauthorized", "too_large", "busy", "limit_reached",
             "not_a_repository", "invalid_draft", "git_failed", "not_found", "internal",
+            "usage_error", "connection_failed",
         ])
     }
 

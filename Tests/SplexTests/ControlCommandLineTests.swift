@@ -33,7 +33,7 @@ final class ControlCommandLineTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        guard case .usageError(let message) = parse(arguments, standardInput: standardInput) else {
+        guard case .usageError(let message, _) = parse(arguments, standardInput: standardInput) else {
             return XCTFail("應為參數錯誤：\(arguments)", file: file, line: line)
         }
         XCTAssertFalse(message.isEmpty, file: file, line: line)
@@ -90,14 +90,14 @@ final class ControlCommandLineTests: XCTestCase {
     }
 
     func testMissingUsageErrorMentionsHeredocExample() {
-        guard case .usageError(let message) = parse(["task", "new", "--name", "a"]) else {
+        guard case .usageError(let message, _) = parse(["task", "new", "--name", "a"]) else {
             return XCTFail("應為參數錯誤")
         }
         XCTAssertTrue(message.contains("--prompt-file - <<'EOF'"))
     }
 
     func testUnreadablePromptFileIsUsageErrorWithDescription() {
-        guard case .usageError(let message) = parse(["task", "new", "--name", "a", "--prompt-file", "/missing"]) else {
+        guard case .usageError(let message, _) = parse(["task", "new", "--name", "a", "--prompt-file", "/missing"]) else {
             return XCTFail("應為參數錯誤")
         }
         XCTAssertTrue(message.contains("找不到檔案"))
@@ -163,6 +163,21 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(parse(["--version"]), .version("splex 0.1.0（協定 1）"))
     }
 
+    func testUsageErrorCarriesJSONFlag() {
+        XCTAssertEqual(parse(["task", "list", "extra"]), .usageError("task list 不接受參數：extra\n用法見 splex task list --help", json: false))
+        guard case .usageError(_, let json) = parse(["--json", "task", "wait"]) else {
+            return XCTFail("應為參數錯誤")
+        }
+        XCTAssertTrue(json)
+    }
+
+    func testJSONConsumedAsOptionValueIsNotTheFlag() {
+        guard case .usageError(_, let json) = parse(["task", "new", "--name", "--json"]) else {
+            return XCTFail("應為參數錯誤（缺描述）")
+        }
+        XCTAssertFalse(json)
+    }
+
     // MARK: - render
 
     func testListRendersTabSeparatedRowsWithHeader() {
@@ -219,6 +234,7 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertTrue(lines.contains("createdAt\t2026-10-23T14:00:00Z"))
         XCTAssertTrue(lines.contains("next\tsplex task wait 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 --timeout 540"))
         XCTAssertTrue(lines.contains { $0.hasPrefix("note\t審閱與合併由使用者在 Splex 操作。") })
+        XCTAssertTrue(lines.contains { $0.hasPrefix("note\t") && $0.contains("600000") && $0.contains("--timeout 用 540") })
         XCTAssertEqual(output.exitCode, 0)
     }
 
@@ -261,6 +277,52 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(wait.exitCode, 4)
     }
 
+    func testRenderLocalErrorInJSONMode() throws {
+        let usage = ControlCommandLine.renderLocalError(.usageError, message: "缺少指令", json: true)
+        XCTAssertEqual(usage.exitCode, 2)
+        XCTAssertEqual(usage.stderr, "")
+        XCTAssertEqual(usage.stdout.filter { $0 == "\n" }.count, 1)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(usage.stdout.utf8)) as? [String: Any])
+        XCTAssertEqual(object["ok"] as? Bool, false)
+        let error = try XCTUnwrap(object["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "usage_error")
+        XCTAssertEqual(error["message"] as? String, "缺少指令")
+
+        let connection = ControlCommandLine.renderLocalError(.connectionFailed, message: "Splex 沒有在執行", json: true)
+        XCTAssertEqual(connection.exitCode, 3)
+        XCTAssertEqual(connection.stderr, "")
+        XCTAssertEqual(try JSONDecoder().decode(ControlResponse.self, from: Data(connection.stdout.utf8)), .failure(.connectionFailed, "Splex 沒有在執行"))
+    }
+
+    func testRenderLocalErrorInTextMode() {
+        let usage = ControlCommandLine.renderLocalError(.usageError, message: "缺少指令", json: false)
+        XCTAssertEqual(usage.stdout, "")
+        XCTAssertEqual(usage.stderr, "splex: 缺少指令\n")
+        XCTAssertEqual(usage.exitCode, 2)
+
+        let connection = ControlCommandLine.renderLocalError(.connectionFailed, message: "Splex 沒有在執行", json: false)
+        XCTAssertEqual(connection.stdout, "")
+        XCTAssertEqual(connection.stderr, "splex: Splex 沒有在執行\n")
+        XCTAssertEqual(connection.exitCode, 3)
+
+        XCTAssertEqual(ControlCommandLine.renderLocalError(.limitReached, message: "x", json: false).exitCode, 1)
+    }
+
+    func testRenderUsesSameExitCodesForLocalErrorCodes() {
+        XCTAssertEqual(ControlCommandLine.render(.failure(.usageError, "x"), json: false).exitCode, 2)
+        XCTAssertEqual(ControlCommandLine.render(.failure(.connectionFailed, "x"), json: true).exitCode, 3)
+    }
+
+    func testJSONSuccessLeavesStderrEmpty() {
+        for response: ControlResponse in [
+            .task(summary),
+            .tasks([summary]),
+            .wait(ControlWaitResult(tasks: [summary], gone: ["X"], timedOut: true)),
+        ] {
+            XCTAssertEqual(ControlCommandLine.render(response, json: true).stderr, "")
+        }
+    }
+
     // MARK: - help
 
     func testHelpTextCoversSpecPoints() {
@@ -269,6 +331,7 @@ final class ControlCommandLineTests: XCTestCase {
             "審閱與合併",
             "run_in_background",
             "--timeout 540",
+            "600000",
             "結束碼 4",
             "splex task list",
             "splex task new --name fix-login --prompt-file - <<'EOF'",
@@ -289,6 +352,7 @@ final class ControlCommandLineTests: XCTestCase {
         }
         XCTAssertNil(ControlCommandLine.commandHelp("task merge"))
         XCTAssertTrue(ControlCommandLine.commandHelp("task wait")!.contains("run_in_background"))
+        XCTAssertTrue(ControlCommandLine.commandHelp("task wait")!.contains("600000"))
         XCTAssertTrue(ControlCommandLine.commandHelp("task new")!.contains("splex task list"))
     }
 }
