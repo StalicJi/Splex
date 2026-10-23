@@ -23,14 +23,24 @@ struct AgentActivity: Equatable, Sendable {
     let lastAnswer: String?
     let subagents: [Subagent]
 
-    /// 通知用的預覽：連續空白（含換行）合併成一個空格、去掉控制字元，太長時截斷加「…」。空字串回傳 nil。
+    /// 通知用的預覽：先移除 Markdown 標記（`**`、反引號、程式碼區塊開頭的語言標籤），
+    /// 再把連續空白（含換行）合併成一個空格、去掉控制字元，太長時截斷加「…」。空字串回傳 nil。
+    /// 先去標記再截斷，上限算的是看得到的字，也不會在截斷處留下半個標記。
     static func preview(_ text: String) -> String? {
-        let collapsed = text
+        let collapsed = withoutMarkdownMarkers(text)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"[\x00-\x1f\x7f]"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         guard !collapsed.isEmpty else { return nil }
         return collapsed.count <= answerPreviewLength ? collapsed : collapsed.prefix(answerPreviewLength) + "…"
+    }
+
+    /// 只處理粗體與程式碼標記；單一 `*`、`_` 可能是乘號、檔名或清單符號，不動。
+    private static func withoutMarkdownMarkers(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: #"```[^\s`]*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "**", with: "")
     }
 }
 
