@@ -65,6 +65,10 @@ final class WorkspaceManager {
     /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
     private var lastVisitedAt: [SessionID: Date] = [:]
     private let now: () -> Date
+    /// 啟動終端機前最後一道環境加工（注入 token、socket 路徑等控制變數）；只作用在這次啟動的設定，不寫進 SessionMetadata。
+    private let sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])?
+    /// 每次 `refreshStatuses()` 結束都會呼叫，狀態沒變也一樣；供等待中的請求每一輪重新檢查。
+    var afterStatusRefresh: (() -> Void)?
     /// 每個 Session 上次查對話的時間：標題變動很頻繁（AI CLI 工作中會一直更新），不必每次都讀狀態檔。
     private var conversationCheckedAt: [SessionID: Date] = [:]
     static let conversationCheckInterval: TimeInterval = 10
@@ -76,7 +80,8 @@ final class WorkspaceManager {
         directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory,
         isAppActive: @escaping () -> Bool = { true },
         locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation? = WorkspaceManager.foregroundAgentConversation,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])? = nil
     ) {
         self.document = Self.normalizedForLaunch(document)
         self.sessions = sessions
@@ -85,6 +90,7 @@ final class WorkspaceManager {
         self.isAppActive = isAppActive
         self.locateConversation = locateConversation
         self.now = now
+        self.sessionEnvironment = sessionEnvironment
     }
 
     // MARK: - 查詢
@@ -621,6 +627,7 @@ final class WorkspaceManager {
 
     /// 重算所有終端機的狀態，和上一輪不同時通知 UI。`AgentMonitor` 每一輪讀完呼叫。
     func refreshStatuses() {
+        defer { afterStatusRefresh?() }
         let statuses = document.workspaces.reduce(into: [SessionID: SessionStatus]()) { statuses, workspace in
             for sessionID in workspace.tabs.flatMap(\.paneSessions.values) {
                 statuses[sessionID] = status(of: sessionID, in: workspace.id)
@@ -916,6 +923,9 @@ final class WorkspaceManager {
         if let launch {
             configuration.command = launch.command
             configuration.environment.merge(launch.environment) { $1 }
+        }
+        if let sessionEnvironment {
+            configuration.environment = sessionEnvironment(sessionID, configuration.environment)
         }
 
         do {

@@ -7,13 +7,17 @@ final class WorkspaceManagerTests: XCTestCase {
     private let existingDirectories: Set<String> = ["/work/a", "/work/b", "/work/a/src"]
     private var engine = FakeTerminalEngine()
 
-    private func makeManager(document: WorkspaceDocument = WorkspaceDocument()) -> WorkspaceManager {
+    private func makeManager(
+        document: WorkspaceDocument = WorkspaceDocument(),
+        sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])? = nil
+    ) -> WorkspaceManager {
         let directories = existingDirectories
         return WorkspaceManager(
             document: document,
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { directories.contains($0) })
+            directoryExists: { directories.contains($0) },
+            sessionEnvironment: sessionEnvironment)
     }
 
     // 情境 1~5：建立兩個 Workspace，切換時原本的 Session 持續執行。
@@ -418,5 +422,74 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertNotNil(manager.workspace(a), "Workspace 本身保留")
         XCTAssertFalse(engine.createdSessions.contains { $0.isClosed })
         XCTAssertFalse(manager.transfer(.tab(TabID()), to: a), "找不到來源時不動作")
+    }
+
+    // MARK: - 每個終端機的控制用環境變數
+
+    private static let injectToken: @MainActor (SessionID, [String: String]) -> [String: String] = { id, environment in
+        environment.merging(["SPLEX_SESSION_TOKEN": "t-\(id)"]) { $1 }
+    }
+
+    /// 注入發生在 launch 環境合併之後：Workspace 設定偽造的 token 會被蓋掉，一次性的任務描述仍在。
+    func testSessionEnvironmentAppliesAfterLaunchEnvironment() throws {
+        var document = WorkspaceRepositoryTests.sampleDocument()
+        document.workspaces[0].workingDirectory = "/work/a"
+        document.workspaces[0].settings.environment = ["SPLEX_SESSION_TOKEN": "forged"]
+        let manager = makeManager(document: document, sessionEnvironment: Self.injectToken)
+        let workspaceID = document.workspaces[0].id
+        let pane = try XCTUnwrap(manager.workspace(workspaceID)?.selectedTab?.activePaneID)
+
+        manager.restartSession(in: pane, workspaceID: workspaceID)
+
+        let sessionID = try XCTUnwrap(manager.workspace(workspaceID)?.selectedTab?.paneSessions[pane])
+        let environment = try XCTUnwrap(engine.createdSessions.last).configuration.environment
+        XCTAssertEqual(environment["SPLEX_SESSION_TOKEN"], "t-\(sessionID)")
+
+        let id = try manager.createWorkspace(
+            name: "任務", workingDirectory: "/work/a", linkToProject: false,
+            firstLaunch: SessionLaunch(command: Self.taskLaunchCommand, environment: ["SPLEX_TASK_PROMPT": "做事"]))
+        let launched = try XCTUnwrap(engine.createdSessions.last).configuration.environment
+        let launchedID = try XCTUnwrap(manager.workspace(id)?.sessions.keys.first)
+        XCTAssertEqual(launched["SPLEX_TASK_PROMPT"], "做事")
+        XCTAssertEqual(launched["SPLEX_SESSION_TOKEN"], "t-\(launchedID)")
+    }
+
+    /// App 重開後自動恢復的終端機也要拿到新的控制變數。
+    func testRestoredSessionsCarryControlEnvironment() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        manager.prepareForTermination()
+        let saved = manager.document
+
+        engine = FakeTerminalEngine()
+        let restored = makeManager(document: saved, sessionEnvironment: Self.injectToken)
+        restored.restoreSessionsFromLastRun()
+
+        let created = try XCTUnwrap(engine.createdSessions.last)
+        let newSessionID = try XCTUnwrap(restored.workspace(id)?.sessions.keys.first)
+        XCTAssertEqual(created.configuration.environment["SPLEX_SESSION_TOKEN"], "t-\(newSessionID)")
+    }
+
+    /// 控制變數只給終端機，不寫進 SessionMetadata，也就不會進 workspaces.json。
+    func testControlEnvironmentIsNotPersisted() throws {
+        let manager = makeManager(sessionEnvironment: Self.injectToken)
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        XCTAssertNotNil(engine.createdSessions.last?.configuration.environment["SPLEX_SESSION_TOKEN"])
+
+        let encoded = try JSONEncoder().encode(manager.document)
+
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("t-"))
+    }
+
+    func testAfterStatusRefreshRunsEveryRound() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        var rounds = 0
+        manager.afterStatusRefresh = { rounds += 1 }
+
+        manager.refreshStatuses()
+        manager.refreshStatuses()
+
+        XCTAssertEqual(rounds, 2)
     }
 }
