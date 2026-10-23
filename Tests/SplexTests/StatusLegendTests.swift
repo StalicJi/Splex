@@ -17,11 +17,12 @@ final class StatusLegendTests: XCTestCase {
             XCTAssertTrue(drawn.contains(status.indicator), "缺少 \\(status.token)")
         }
         XCTAssertTrue(drawn.contains(StatusIndicator.idle))
-        XCTAssertTrue(drawn.contains(Subagent.State.completed.indicator))
-        XCTAssertTrue(drawn.contains(Subagent.State.stopped.indicator))
+        XCTAssertFalse(drawn.contains(Subagent.State.completed.indicator))
+        XCTAssertFalse(drawn.contains(Subagent.State.stopped.indicator))
 
         let visibleText = allSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }.joined(separator: "\\n")
         XCTAssertTrue(visibleText.contains("Shell 停在提示字元，或 claude 閒置"), "IDLE 說明兩種閒置")
+        XCTAssertFalse(visibleText.contains("主對話與子代理"))
         XCTAssertTrue(visibleText.contains("Dock 只算"))
         XCTAssertTrue(visibleText.contains("splex-usage.json"))
     }

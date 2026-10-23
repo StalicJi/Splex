@@ -19,7 +19,6 @@ final class StatusLegendWindowController: NSWindowController {
 
         let content = NSStackView(views: [
             section("終端機", terminalRows()),
-            section("主對話與子代理（Inspector）", subagentRows()),
             section("數字", numberRows()),
         ])
         content.orientation = .vertical
@@ -53,13 +52,6 @@ final class StatusLegendWindowController: NSWindowController {
             case .exited: (status, "已結束，可以重新啟動")
             }
         })
-
-    private func subagentRows() -> [NSView] {
-        [
-            badgeRow(Subagent.State.completed.indicator, "子代理完成"),
-            badgeRow(Subagent.State.stopped.indicator, "子代理被停止"),
-        ]
-    }
 
     private func numberRows() -> [NSView] {
         [

@@ -6,7 +6,7 @@ import AppKit
 /// 1. Workspace（沒有外部標題，名稱本身就是標題）：名稱、目錄、Branch／Project。
 /// 2. TERMINALS 名冊：每個窗格一列，與 Sidebar 用同一個狀態欄位，作用中那列是無彩灰底；
 ///    需要注意的窗格第二行是通知內容。點一列就切換到那個窗格。
-/// 3. 作用中窗格 · Tab N（`AgentSectionView`）：主對話與子代理，資料由 `AgentMonitor` 每 2 秒更新。
+/// 3. 作用中窗格的卡片（`AgentPaneCardView`）：主對話與子代理，資料由 `AgentMonitor` 每 2 秒更新。
 ///
 /// 名冊最多占 Inspector 高度的 `rosterMaximumShare`，超過時在卡片內捲動；作用中窗格卡片跟內容一樣高，
 /// 超過剩下的高度時才在卡片內捲動，下方留白。內容多寡不影響視窗高度，視窗不會被撐到超出螢幕。
@@ -30,7 +30,7 @@ final class InspectorViewController: NSViewController {
     private var keyWidthConstraints: [NSLayoutConstraint] = []
     private let terminalCount = Typography.dataLabel()
     private let roster = NSStackView()
-    private let agentSection = AgentSectionView()
+    private let agentSection = AgentPaneCardView()
     // Workspace 名稱本身就是標題，卡片外不另加區段名稱。
     private lazy var workspaceSection = NSStackView(views: [workspaceName, workspaceDirectory, locationRow])
     private lazy var workspaceGroup = InspectorGroupView(content: workspaceSection)
@@ -176,30 +176,20 @@ final class InspectorViewController: NSViewController {
 
     // MARK: - 作用中窗格
 
-    /// 顯示作用中窗格的 Claude Code 狀態；`AgentMonitor` 每讀完一輪、切換窗格時呼叫。沒有 Workspace 時不顯示卡片。
+    /// 顯示作用中窗格的 AI CLI 狀態；`AgentMonitor` 每讀完一輪、切換窗格時呼叫。沒有作用中的 AI 窗格時不顯示卡片。
     func refreshAgents() {
         guard isViewLoaded else { return }
-        guard let workspace = manager.selectedWorkspace, let tab = workspace.selectedTab,
-              let tabIndex = workspace.tabs.firstIndex(where: { $0.id == tab.id })
+        guard let workspace = manager.selectedWorkspace,
+              let active = manager.agentPaneSummaries(in: workspace.id, activity: agentActivity).first(where: \.isActive)
         else {
             agentSection.isHidden = true
             return
         }
         agentSection.isHidden = false
-        let sessionID = tab.paneSessions[tab.activePaneID]
-        let session = sessionID.flatMap { manager.liveSession($0) }
-        let pane = AgentSectionView.PaneContext(
-            tabNumber: tabIndex + 1, title: sessionID.map { paneTitle(of: $0, in: workspace) } ?? "終端機",
-            codingAgent: session?.codingAgent)
-        guard let sessionID, let agent = session?.codingAgent, AgentMonitor.monitoredAgents.contains(agent) else {
-            agentSection.show(.notAgent, pane: pane, now: Date())
-            return
-        }
-        agentSection.show(agentActivity(sessionID).map { .activity($0) } ?? .noActivity, pane: pane, now: Date())
+        agentSection.show(active, now: Date())
     }
 
-    /// 窗格標題，拿掉 AI CLI 加在前面的狀態符號（例如 Claude Code 工作中的 ◐）：
-    /// 卡片已經用 icon 與狀態欄位表示，名冊也有狀態欄位，再顯示一次會變成兩個圖示。
+    /// 窗格標題，拿掉 AI CLI 加在前面的狀態符號（例如 Claude Code 工作中的 ◐）：名冊已經有狀態欄位，再顯示一次會變成兩個圖示。
     private func paneTitle(of sessionID: SessionID, in workspace: WorkspaceModel) -> String {
         let live = manager.liveSession(sessionID)
         let title = live?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機"

@@ -1,31 +1,16 @@
 import AppKit
 
-/// Inspector 的「作用中窗格 · Tab N」卡片：標題列是作用中窗格的主對話（AI icon、標題、狀態），
-/// 下面是它派出的子代理，用樹狀線表示從屬。
+/// Inspector「AI 窗格」裡的一張卡片：一個執行 Claude Code 或 Codex 的窗格。
+/// 標題列是主對話（AI icon、標題、狀態），第二行是 `Tab N · 說明`，下面是最後一則回答與執行中、失敗的子代理。
 ///
-/// 資料來自 Claude Code 自己寫的檔案（`AgentActivity`），不需要 mod。狀態一律用 `StatusBadge`，
-/// 與 Sidebar 同一套符號、狀態字與顏色；在等你是唯一的色塊（One Plate Rule）。
+/// 資料來自 `AgentPaneSummary`；狀態一律用 `StatusBadge`，與 Sidebar 同一套符號、狀態字與顏色，
+/// 在等你是唯一的色塊（One Plate Rule）。作用中的窗格只用標題字重區分，不加底色。
 ///
-/// 卡片跟內容一樣高；子代理多到放不下時，只有子代理清單在卡片內捲動，標題列固定在上方。
+/// 整張卡片是一個按鈕：點擊切換到這個終端機；子代理列仍各自是輔助功能元素。
 @MainActor
-final class AgentSectionView: NSView {
-    enum Content: Equatable {
-        /// 作用中窗格沒有執行有狀態可讀的 AI CLI（Claude Code、Codex）。
-        case notAgent
-        /// 有 AI CLI，但讀不到它的狀態（Claude Code 的登記檔還沒寫出、Codex 同目錄有好幾段對話分不出來等）。
-        case noActivity
-        case activity(AgentActivity)
-    }
-
-    /// 作用中窗格的資訊：卡片標題的 Tab 編號、清理過的窗格標題與正在執行的 AI CLI。
-    struct PaneContext: Equatable {
-        let tabNumber: Int
-        /// 已經拿掉 AI CLI 加在前面的狀態符號（`CodingAgent.headerTitle(from:)`）。
-        let title: String
-        let codingAgent: CodingAgent?
-    }
-
-    static let maximumFinishedSubagents = 5
+final class AgentPaneCardView: NSView {
+    /// 點擊卡片或輔助功能的「按下」。
+    var onActivate: (() -> Void)?
 
     /// Inspector 很窄時：狀態欄位只有符號、子代理的經過時間移到 tooltip、內距與樹狀縮排變小。
     var isCompact = false {
@@ -38,25 +23,41 @@ final class AgentSectionView: NSView {
         }
     }
 
+    private(set) var summary: AgentPaneSummary?
+
     private let header = MainConversationHeaderView()
-    private let note = NSTextField(wrappingLabelWithString: "")
+    private let answerContainer = NSView()
+    private let answerLabel = NSTextField(wrappingLabelWithString: "")
+    private let noActivityContainer = NSView()
+    private let noActivityLabel = NSTextField(labelWithString: "")
     private let subagentTree = SubagentTreeView()
     private let group: InspectorGroupView
-    /// 最後一次顯示的內容；外觀或寬度改變時用它重畫。
-    private var lastShown: (content: Content, pane: PaneContext, now: Date)?
+    /// 最後一次顯示的時間；外觀或寬度改變時用它與 `summary` 重畫。
+    private var lastShownDate = Date()
 
     init() {
-        note.font = Typography.text
-        note.textColor = .secondaryLabelColor
-        let body = NSStackView(views: [header, note, subagentTree])
+        answerLabel.identifier = NSUserInterfaceItemIdentifier("agentPaneAnswer")
+        answerLabel.font = Typography.text
+        answerLabel.textColor = .labelColor
+        answerLabel.maximumNumberOfLines = 3
+        answerLabel.lineBreakMode = .byTruncatingTail
+        answerLabel.setAccessibilityElement(false)
+        noActivityLabel.font = Typography.text
+        noActivityLabel.textColor = .secondaryLabelColor
+        noActivityLabel.lineBreakMode = .byTruncatingTail
+
+        let body = NSStackView(views: [header, answerContainer, noActivityContainer, subagentTree])
         body.orientation = .vertical
         body.alignment = .leading
         body.spacing = Spacing.small
-        group = InspectorGroupView(title: "作用中窗格", content: body)
+        group = InspectorGroupView(content: body)
         super.init(frame: .zero)
         for view in body.arrangedSubviews {
             view.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
         }
+        alignWrappingAnswer()
+        alignSecondLine(noActivityLabel, in: noActivityContainer, with: header.titleLabel)
+
         group.translatesAutoresizingMaskIntoConstraints = false
         addSubview(group)
         NSLayoutConstraint.activate([
@@ -65,29 +66,36 @@ final class AgentSectionView: NSView {
             group.trailingAnchor.constraint(equalTo: trailingAnchor),
             group.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        // 卡片本身是按鈕；內部的群組不再單獨成為輔助功能元素。
+        group.setAccessibilityElement(false)
+        toolTip = "切換到這個終端機"
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("AgentSectionView 不支援從 Interface Builder 建立")
+        fatalError("AgentPaneCardView 不支援從 Interface Builder 建立")
     }
 
     /// Inspector 每 2 秒呼叫一次，更新「N 秒前有動作」與子代理的經過時間。
-    func show(_ content: Content, pane: PaneContext, now: Date) {
-        lastShown = (content, pane, now)
-        group.title = "作用中窗格 · Tab \(pane.tabNumber)"
-        switch content {
-        case .notAgent, .noActivity:
-            note.stringValue = Self.message(for: content, agent: pane.codingAgent) ?? ""
-            note.isHidden = false
-            header.isHidden = true
-            subagentTree.show([], now: now)
-        case .activity(let activity):
-            note.isHidden = true
-            header.isHidden = false
-            header.show(pane: pane, activity: activity, now: now)
-            subagentTree.show(activity.subagents, now: now)
-        }
+    func show(_ summary: AgentPaneSummary, now: Date) {
+        self.summary = summary
+        lastShownDate = now
+        let detail = summary.detail(now: now)
+        header.show(summary, detail: detail)
+
+        let answer = summary.activity?.lastAnswer
+        answerLabel.stringValue = answer ?? ""
+        answerLabel.toolTip = answer
+        answerContainer.isHidden = answer == nil
+
+        noActivityContainer.isHidden = summary.activity != nil
+        noActivityLabel.stringValue = "讀不到 \(summary.codingAgent.displayName) 的狀態。"
+
+        subagentTree.show(summary.activity?.subagents ?? [], now: now)
+        setAccessibilityLabel(
+            [summary.codingAgent.displayName, summary.title, "Tab \(summary.tabNumber)",
+             summary.status.spokenName, detail?.text, answer]
+                .compactMap { $0 }.joined(separator: "，"))
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -96,35 +104,46 @@ final class AgentSectionView: NSView {
     }
 
     private func redraw() {
-        if let lastShown { show(lastShown.content, pane: lastShown.pane, now: lastShown.now) }
+        if let summary { show(summary, now: lastShownDate) }
     }
 
-    /// 卡片裡只有一行說明的情況；讀不到時寫出是哪個 CLI。
-    private static func message(for content: Content, agent: CodingAgent?) -> String? {
-        switch content {
-        case .notAgent: "這個窗格沒有執行 Claude Code 或 Codex。"
-        case .noActivity: "讀不到 \(agent?.displayName ?? "AI CLI") 的狀態。"
-        case .activity: nil
+    override func mouseDown(with event: NSEvent) {
+        onActivate?()
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func isAccessibilitySelected() -> Bool { summary?.isActive ?? false }
+
+    override func accessibilityPerformPress() -> Bool {
+        onActivate?()
+        return true
+    }
+
+    /// 回答會換行，所以右緣要頂到容器；左緣與標題文字對齊。沒有空白的長字串由 3 行上限與尾端截斷處理。
+    private func alignWrappingAnswer() {
+        answerLabel.translatesAutoresizingMaskIntoConstraints = false
+        answerContainer.addSubview(answerLabel)
+        NSLayoutConstraint.activate([
+            answerLabel.topAnchor.constraint(equalTo: answerContainer.topAnchor),
+            answerLabel.bottomAnchor.constraint(equalTo: answerContainer.bottomAnchor),
+            answerLabel.leadingAnchor.constraint(equalTo: header.titleLabel.leadingAnchor),
+            answerLabel.trailingAnchor.constraint(equalTo: answerContainer.trailingAnchor),
+        ])
+    }
+}
+
+private extension AgentPaneSummary.Detail {
+    var text: String {
+        switch self {
+        case .notice(let text), .lastAction(let text): text
         }
     }
 }
 
 // MARK: - 主對話
 
-extension AgentActivity {
-    /// 在等你是 WAIT；主對話在忙或有子代理在跑是 RUN；其餘是 IDLE。讀不到狀態、也沒有子代理在跑時為 nil。
-    var conversationIndicator: StatusIndicator? {
-        switch status {
-        case .waiting: SessionStatus.waiting.indicator
-        case .busy: SessionStatus.running.indicator
-        case _ where hasRunningSubagent: SessionStatus.running.indicator
-        case .idle: .idle
-        case nil: nil
-        }
-    }
-}
-
-/// 卡片的標題列：AI icon、窗格標題、右側狀態欄位；第二行是多久前有動作。
+/// 卡片的標題列：AI icon、窗格標題、右側狀態欄位；第二行是 `Tab N` 加上說明。
 @MainActor
 private final class MainConversationHeaderView: NSView {
     private static let iconSize: CGFloat = 12
@@ -133,29 +152,29 @@ private final class MainConversationHeaderView: NSView {
         didSet { badge.style = isCompact ? .glyph : .full }
     }
 
+    let titleLabel = NSTextField(labelWithString: "")
     private let icon = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
     private let badge = StatusBadge()
-    private let lastActionLabel = NSTextField(labelWithString: "")
-    private let lastActionLine = NSView()
+    private let detailLabel = NSTextField(labelWithString: "")
+    private let detailLine = NSView()
 
     init() {
         super.init(frame: .zero)
         icon.identifier = NSUserInterfaceItemIdentifier("codingAgentIcon")
         icon.imageScaling = .scaleProportionallyUpOrDown
-        titleLabel.font = Typography.textEmphasized
+        titleLabel.identifier = NSUserInterfaceItemIdentifier("agentPaneTitle")
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         badge.identifier = NSUserInterfaceItemIdentifier("mainConversationStatus")
-        lastActionLabel.font = Typography.text
-        lastActionLabel.textColor = .secondaryLabelColor
-        lastActionLabel.lineBreakMode = .byTruncatingTail
-        lastActionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detailLabel.identifier = NSUserInterfaceItemIdentifier("agentPaneDetail")
+        detailLabel.font = Typography.text
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let firstLine = NSStackView(views: [icon, titleLabel, NSView(), badge])
         firstLine.spacing = Spacing.tight
         firstLine.alignment = .centerY
-        let lines = NSStackView(views: [firstLine, lastActionLine])
+        let lines = NSStackView(views: [firstLine, detailLine])
         lines.orientation = .vertical
         lines.alignment = .leading
         lines.spacing = Spacing.hairline
@@ -169,15 +188,15 @@ private final class MainConversationHeaderView: NSView {
             lines.trailingAnchor.constraint(equalTo: trailingAnchor),
             lines.bottomAnchor.constraint(equalTo: bottomAnchor),
             firstLine.widthAnchor.constraint(equalTo: lines.widthAnchor),
-            lastActionLine.widthAnchor.constraint(equalTo: lines.widthAnchor),
+            detailLine.widthAnchor.constraint(equalTo: lines.widthAnchor),
         ])
         // 第二行與標題文字對齊，icon 像懸掛標點。
-        alignSecondLine(lastActionLabel, in: lastActionLine, with: titleLabel)
-        for view in [icon, titleLabel, lastActionLabel] as [NSView] {
+        alignSecondLine(detailLabel, in: detailLine, with: titleLabel)
+        // 語音只由整張卡片念一次。
+        for view in [icon, titleLabel, detailLabel] as [NSView] {
             view.setAccessibilityElement(false)
         }
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
+        setAccessibilityElement(false)
     }
 
     @available(*, unavailable)
@@ -185,31 +204,36 @@ private final class MainConversationHeaderView: NSView {
         fatalError("MainConversationHeaderView 不支援從 Interface Builder 建立")
     }
 
-    func show(pane: AgentSectionView.PaneContext, activity: AgentActivity, now: Date) {
-        icon.image = pane.codingAgent?.icon
-        icon.contentTintColor = pane.codingAgent?.iconTint
-        icon.toolTip = pane.codingAgent?.displayName
-        icon.isHidden = pane.codingAgent == nil
-        titleLabel.stringValue = pane.title
-        titleLabel.toolTip = pane.title
-        badge.indicator = activity.conversationIndicator
-        let lastAction = activity.lastActionDate.map {
-            AgentPaneSummary.lastActionText(since: $0, now: now, isIdle: activity.isIdle)
+    func show(_ summary: AgentPaneSummary, detail: AgentPaneSummary.Detail?) {
+        let agent = summary.codingAgent
+        icon.image = agent.icon
+        icon.contentTintColor = agent.iconTint
+        icon.toolTip = agent.displayName
+        titleLabel.font = summary.isActive ? Typography.textEmphasized : Typography.text
+        titleLabel.stringValue = summary.title
+        titleLabel.toolTip = summary.title
+        badge.status = summary.status
+
+        switch detail {
+        case .notice(let text):
+            detailLabel.stringValue = "Tab \(summary.tabNumber) · \(text)"
+            detailLabel.textColor = .labelColor
+        case .lastAction(let text):
+            detailLabel.stringValue = "Tab \(summary.tabNumber) · \(text)"
+            detailLabel.textColor = .secondaryLabelColor
+        case nil:
+            detailLabel.stringValue = "Tab \(summary.tabNumber)"
+            detailLabel.textColor = .secondaryLabelColor
         }
-        lastActionLabel.stringValue = lastAction ?? ""
-        lastActionLine.isHidden = lastAction == nil
-        setAccessibilityLabel(
-            [pane.codingAgent?.displayName, pane.title, badge.indicator?.spokenName, lastAction]
-                .compactMap { $0 }.joined(separator: "，"))
     }
 }
 
 // MARK: - 子代理
 
-/// 子代理段：分隔線、小標「子代理」與右側「執行中數/總數」，下面是樹狀清單。沒有子代理時整段隱藏。
+/// 子代理段：分隔線、小標「子代理」與右側「執行中數/總數」，下面是樹狀清單。
 ///
-/// 長時間的 session 會累積幾十個子代理：執行中的排最前面，已結束的由新到舊只列
-/// `AgentSectionView.maximumFinishedSubagents` 筆，最後一列寫「另有 N 個已結束」。
+/// 只列執行中與失敗的（失敗的由新到舊）；已完成、被停止的不列，兩者都沒有時整段隱藏。
+/// 計數仍用全部子代理，才看得出這個 session 派過多少。
 @MainActor
 private final class SubagentTreeView: NSView {
     var isCompact = false
@@ -258,30 +282,23 @@ private final class SubagentTreeView: NSView {
         fatalError("SubagentTreeView 不支援從 Interface Builder 建立")
     }
 
-    /// 每次都重建清單：經過時間每次都會變，列數也不多（最多執行中的加上 5 筆）。
+    /// 每次都重建清單：經過時間每次都會變，列數也不多。
     func show(_ subagents: [Subagent], now: Date) {
-        isHidden = subagents.isEmpty
-        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        guard !subagents.isEmpty else { return }
-
         let running = subagents.filter { $0.state == .running }
-        let finished = subagents.filter { $0.state != .running }
+        let failed = subagents.filter { $0.state.isFailure }
             .sorted { ($0.lastActivityAt ?? .distantPast) > ($1.lastActivityAt ?? .distantPast) }
-        let shownFinished = finished.prefix(AgentSectionView.maximumFinishedSubagents)
-        let hiddenCount = finished.count - shownFinished.count
+        let shown = running + failed
+        isHidden = shown.isEmpty
+        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard !shown.isEmpty else { return }
+
         countLabel.stringValue = "\(running.count) 執行中/\(subagents.count)"
         countLabel.setAccessibilityLabel("\(subagents.count) 個子代理，\(running.count) 個執行中")
 
         let indent = isCompact ? InspectorGroup.compactTreeIndent : InspectorGroup.treeIndent
-        let shown = running + shownFinished
         for (index, subagent) in shown.enumerated() {
-            let isLast = index == shown.count - 1 && hiddenCount == 0
             rows.addArrangedSubview(SubagentRowView(subagent: subagent, now: now, isCompact: isCompact,
-                                                    branch: TreeBranchView(indent: indent, isLast: isLast)))
-        }
-        if hiddenCount > 0 {
-            rows.addArrangedSubview(TreeNoteRowView(text: "另有 \(hiddenCount) 個已結束",
-                                                    branch: TreeBranchView(indent: indent, isLast: true)))
+                                                    branch: TreeBranchView(indent: indent, isLast: index == shown.count - 1)))
         }
     }
 }
@@ -426,36 +443,6 @@ private final class SubagentRowView: NSView {
         case .failed(let reason): reason
         case .completed, .stopped: nil
         }
-    }
-}
-
-/// 樹狀清單最後的說明列（「另有 N 個已結束」）：只有分支線與一行灰字，與狀態欄位那一行對齊。
-@MainActor
-private final class TreeNoteRowView: NSView {
-    init(text: String, branch: TreeBranchView) {
-        super.init(frame: .zero)
-        let label = NSTextField(labelWithString: text)
-        label.font = Typography.text
-        label.textColor = .secondaryLabelColor
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(branch)
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            branch.topAnchor.constraint(equalTo: topAnchor),
-            branch.leadingAnchor.constraint(equalTo: leadingAnchor),
-            branch.bottomAnchor.constraint(equalTo: bottomAnchor),
-            heightAnchor.constraint(equalToConstant: TreeBranchView.firstLineHeight + TreeBranchView.rowPadding * 2),
-            label.leadingAnchor.constraint(equalTo: branch.trailingAnchor, constant: Spacing.tight),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            label.centerYAnchor.constraint(
-                equalTo: topAnchor, constant: TreeBranchView.rowPadding + TreeBranchView.firstLineHeight / 2),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("TreeNoteRowView 不支援從 Interface Builder 建立")
     }
 }
 
