@@ -1,0 +1,134 @@
+import XCTest
+@testable import Splex
+
+/// `splex task wait` 判斷「任務的 claude 停下來了沒」的規則（spec 4.3）。
+@MainActor
+final class TaskAgentStateTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_792_000_000)
+    private var clock = Date(timeIntervalSince1970: 1_792_000_000)
+    private var claude = TaskClaudeState.busy
+    private var workspace: SessionStatus? = .running
+
+    private func makeTask(state: TaskState = .working) -> TaskModel {
+        TaskModel(
+            id: TaskID(), name: "Fix", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix", worktreePath: "/w.worktrees/fix",
+            workspaceID: WorkspaceID(), state: state, createdAt: start)
+    }
+
+    private func makeState() -> TaskAgentState {
+        TaskAgentState(claudeState: { _ in self.claude }, workspaceStatus: { _ in self.workspace }, now: { self.clock })
+    }
+
+    private func advance(_ seconds: TimeInterval) { clock = clock.addingTimeInterval(seconds) }
+
+    func testBusyIsRunning() {
+        let result = makeState().evaluate(makeTask())
+        XCTAssertEqual(result, .init(agent: "running", reason: nil, hasStopped: false))
+    }
+
+    func testEarlyIdleDoesNotStopUntilSeenRunningOr15Seconds() {
+        let state = makeState()
+        let task = makeTask()
+        claude = .idle
+        advance(5)
+        XCTAssertEqual(state.evaluate(task), .init(agent: "idle", reason: nil, hasStopped: false))
+        advance(10)
+        XCTAssertTrue(state.evaluate(task).hasStopped, "建立超過 15 秒")
+
+        let other = makeState()
+        let task2 = makeTask()
+        claude = .busy
+        _ = other.evaluate(task2)
+        claude = .idle
+        advance(-20)
+        XCTAssertTrue(other.evaluate(task2).hasStopped, "看過 running 後 idle 立刻算停下來")
+    }
+
+    func testWaitingStopsWithReason() {
+        claude = .waiting("等你授權")
+        XCTAssertEqual(makeState().evaluate(makeTask()), .init(agent: "waiting", reason: "等你授權", hasStopped: true))
+    }
+
+    func testWaitingCountsAsSeenForEarlyIdle() {
+        let state = makeState()
+        let task = makeTask()
+        claude = .waiting("等你授權")
+        _ = state.evaluate(task)
+        claude = .idle
+        XCTAssertTrue(state.evaluate(task).hasStopped)
+    }
+
+    func testUnknownStopsAfter30Seconds() {
+        let state = makeState()
+        let task = makeTask()
+        claude = .unknown
+        let reason = "讀不到 claude 的狀態，可能在等你確認（例如信任資料夾），請到 Splex 查看"
+        XCTAssertEqual(state.evaluate(task), .init(agent: "unknown", reason: reason, hasStopped: false))
+        advance(29)
+        XCTAssertFalse(state.evaluate(task).hasStopped)
+        advance(1)
+        XCTAssertEqual(state.evaluate(task), .init(agent: "unknown", reason: reason, hasStopped: true))
+    }
+
+    func testUnknownClockResetsWhenStateChanges() {
+        let state = makeState()
+        let task = makeTask()
+        claude = .unknown
+        _ = state.evaluate(task)
+        advance(25)
+        claude = .busy
+        _ = state.evaluate(task)
+        claude = .unknown
+        advance(10)
+        XCTAssertFalse(state.evaluate(task).hasStopped)
+    }
+
+    func testStartingStopsAfter60Seconds() {
+        let state = makeState()
+        let task = makeTask()
+        claude = .none
+        workspace = .running
+        XCTAssertEqual(state.evaluate(task), .init(agent: "starting", reason: "claude 尚未啟動", hasStopped: false))
+        advance(60)
+        XCTAssertEqual(state.evaluate(task), .init(agent: "starting", reason: "claude 尚未啟動", hasStopped: true))
+    }
+
+    func testExitedWhenBackAtShell() {
+        claude = .none
+        workspace = .idle
+        XCTAssertEqual(
+            makeState().evaluate(makeTask()),
+            .init(agent: "exited", reason: "claude 已結束，終端機回到 shell", hasStopped: true))
+    }
+
+    func testReviewingTaskHasStopped() {
+        let result = makeState().evaluate(makeTask(state: .reviewing))
+        XCTAssertEqual(result, .init(agent: "running", reason: nil, hasStopped: true))
+    }
+
+    func testBellAndSubagentFailureDoNotStop() throws {
+        let engine = FakeTerminalEngine()
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { $0 == "/work/a" })
+        let workspaceID = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.first)
+        let sessionID = try XCTUnwrap(manager.document.workspaces.first?.sessions.keys.first)
+        manager.newTab(in: workspaceID)  // 使用者看著別的 Tab，響鈴與失敗提示才會記下
+        XCTAssertTrue(session.simulateAttention(.bell))
+        XCTAssertTrue(manager.raiseAgentAlert(.failed(agentID: "a", name: "建置", reason: nil), for: sessionID))
+        XCTAssertTrue([SessionStatus.waiting, .failed].contains(manager.status(ofWorkspace: workspaceID)), "WorkspaceManager 的狀態確實被響鈴或失敗提示影響")
+
+        var task = makeTask()
+        task = TaskModel(
+            id: task.id, name: task.name, prompt: task.prompt, repositoryRoot: task.repositoryRoot,
+            baseBranch: task.baseBranch, baseCommit: task.baseCommit, branch: task.branch,
+            worktreePath: task.worktreePath, workspaceID: workspaceID, state: .working, createdAt: start)
+        claude = .busy
+        let state = TaskAgentState(
+            claudeState: { _ in self.claude }, workspaceStatus: { manager.status(ofWorkspace: $0) }, now: { self.clock })
+
+        XCTAssertEqual(state.evaluate(task), .init(agent: "running", reason: nil, hasStopped: false))
+    }
+}
