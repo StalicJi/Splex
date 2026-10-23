@@ -29,8 +29,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         /// nil 表示沒有終端機。
         let status: SessionStatus?
         let detail: Detail
-        /// 執行中／全部；全部都在執行時只顯示總數。
-        let sessionCount: String
+        let runningCount: RunningCount
         /// 1~9 對應 ⌘1~⌘9；第 10 個以後沒有快捷鍵。
         let shortcutNumber: Int?
     }
@@ -146,7 +145,7 @@ final class WorkspaceSidebarViewController: NSViewController {
                 name: workspace.name,
                 status: manager.status(ofWorkspace: workspace.id),
                 detail: detail(for: workspace),
-                sessionCount: sessionCount(of: workspace),
+                runningCount: manager.sessionCounts(in: workspace.id),
                 shortcutNumber: index < 9 ? index + 1 : nil)
         }
         if newRows != rows {
@@ -368,12 +367,6 @@ final class WorkspaceSidebarViewController: NSViewController {
             return .branch(branch)
         }
         return .directory((directory as NSString).abbreviatingWithTildeInPath)
-    }
-
-    private func sessionCount(of workspace: WorkspaceModel) -> String {
-        let total = workspace.tabs.reduce(0) { $0 + $1.paneSessions.count }
-        let running = manager.runningSessionCount(in: workspace.id)
-        return running == total ? "\(total)" : "\(running)/\(total)"
     }
 
     private func applySelection() {
@@ -731,13 +724,13 @@ private final class WorkspaceRowView: NSTableCellView {
         detailBelowName.isActive = !isNotice
         detailBelowBadge.isActive = isNotice
         countLabel.isHidden = isNotice || row.status == nil
-        countLabel.stringValue = row.sessionCount
+        countLabel.stringValue = row.runningCount.text
         shortcutLabel.stringValue = row.shortcutNumber.map { "⌘\($0)" } ?? ""
         applyFonts()
         applyColors()
 
         let status = row.status.map { "，\($0.spokenName)" } ?? "，沒有終端機"
-        let count = row.status == nil ? "" : "，終端機 \(row.sessionCount)"
+        let count = row.status == nil ? "" : "，\(row.runningCount.spokenText)"
         let shortcut = row.shortcutNumber.map { "，快捷鍵 Command \($0)" } ?? ""
         setAccessibilityLabel("\(row.name)\(status)，\(row.detail.text)\(count)\(shortcut)")
     }

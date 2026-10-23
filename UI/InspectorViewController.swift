@@ -165,9 +165,9 @@ final class InspectorViewController: NSViewController {
         set(projectValue, manager.project(workspace.projectID)?.name ?? "未關聯")
 
         let entries = rosterEntries(of: workspace, workspaceDirectory: directory)
-        let running = entries.filter { $0.status == .running || $0.status == .waiting }.count
-        terminalCount.stringValue = running == entries.count ? "\(entries.count)" : "\(running)/\(entries.count)"
-        terminalCount.setAccessibilityLabel("\(entries.count) 個終端機，\(running) 個執行中")
+        let count = manager.sessionCounts(in: workspace.id)
+        terminalCount.stringValue = count.text
+        terminalCount.setAccessibilityLabel(count.spokenText)
         setRoster(entries)
         refreshAgents()
     }

@@ -111,6 +111,12 @@ final class WorkspaceManager {
         workspace(workspaceID)?.sessions.keys.filter(sessions.isLive).count ?? 0
     }
 
+    /// 窗格總數與程序還活著的數量；「執行中」看程序是否存活，不看有沒有需要注意的提示。
+    func sessionCounts(in workspaceID: WorkspaceID) -> RunningCount {
+        let paneSessions = workspace(workspaceID)?.tabs.flatMap { $0.paneSessions.values } ?? []
+        return RunningCount(running: paneSessions.filter(sessions.isLive).count, total: paneSessions.count)
+    }
+
     /// 結束這個 Workspace 的 Session 前，是否有前景程序需要使用者確認。
     func needsConfirmationToTerminateSessions(in workspaceID: WorkspaceID) -> Bool {
         guard let workspace = workspace(workspaceID) else { return false }

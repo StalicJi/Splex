@@ -95,6 +95,39 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(highlighted.size, try expectedSize("arrow.triangle.branch"), "強調時大小不變")
     }
 
+    /// 一個正常、一個活著但有失敗提示、一個已結束：Sidebar 與 Inspector 都算「程序存活」，顯示 2/3。
+    func testSidebarAndInspectorShowSameTerminalCount() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let first = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        manager.split(first, placement: .right, in: id)
+        let second = try XCTUnwrap(manager.workspace(id)?.selectedTab?.layout.paneIDs.first { $0 != first })
+        manager.split(second, placement: .right, in: id)
+        manager.terminateSessions(in: id)
+        let panes = try XCTUnwrap(manager.workspace(id)?.selectedTab?.layout.paneIDs)
+        XCTAssertEqual(panes.count, 3)
+        manager.restartSession(in: panes[0], workspaceID: id)
+        manager.restartSession(in: panes[1], workspaceID: id)
+        let alertedSession = try XCTUnwrap(manager.workspace(id)?.selectedTab?.paneSessions[panes[1]])
+        XCTAssertTrue(manager.raiseAgentAlert(.failed(agentID: "a1", name: "lint", reason: nil), for: alertedSession))
+        let (controller, window) = try makeController(manager)
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+
+        let expected = RunningCount(running: 2, total: 3)
+        XCTAssertEqual(manager.sessionCounts(in: id), expected)
+        let inspectorCount = try XCTUnwrap(descendants(of: NSTextField.self, in: window.contentView).first {
+            $0.identifier?.rawValue == "inspectorTerminalCount"
+        })
+        XCTAssertEqual(inspectorCount.stringValue, "2/3")
+        XCTAssertEqual(inspectorCount.accessibilityLabel(), expected.spokenText)
+        let sidebarRow = try XCTUnwrap(descendants(of: NSView.self, in: window.contentView).first {
+            ($0.accessibilityLabel() ?? "").hasPrefix("App，")
+        })
+        XCTAssertTrue(try XCTUnwrap(sidebarRow.accessibilityLabel()).contains("，\(expected.spokenText)"))
+        XCTAssertTrue(descendants(of: NSTextField.self, in: sidebarRow).map(\.stringValue).contains("2/3"))
+    }
+
     func testInspectorIsHiddenByDefaultAndToggles() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
