@@ -1,7 +1,7 @@
 # Agent CLI（`splex` 指令與 Unix Socket）設計
 
 日期：2026-10-23
-狀態：已實作（實作計畫 `Docs/plans/2026-10-23-agent-cli.md`）；2026-10-24 Debug 版實機驗收大部分完成（見 9.1），第 4 步後半、第 9、12 步待使用者驗收。2026-10-23 經兩隊對抗審查修訂（裁決見第 12 節），實作期間的調整見第 13 節
+狀態：已實作（實作計畫 `Docs/plans/2026-10-23-agent-cli.md`）；2026-10-24 Debug 版實機驗收完成（見 9.1；第 11 步由單元測試涵蓋）。2026-10-23 經兩隊對抗審查修訂（裁決見第 12 節），實作期間的調整見第 13 節
 
 ## 1. 目的
 
@@ -397,15 +397,15 @@ claude：splex task new --name fix-login --prompt-file - <<'EOF' … EOF
 | 1 建置 | 通過：`xcodebuild -list` 有 `splex-cli`；`Splex.swiftmodule` 與 `SplexCLI.swiftmodule` 並存；`Contents/Helpers/splex` 存在，`codesign --verify --deep` 通過（ad-hoc） |
 | 2 環境 | 通過：`SPLEX_SOCKET` 指向 `dev.splex.Splex.debug/control/control.sock`；`control/` 0700、`control.sock` 0600；token 64 碼；Workspace 設定的假 `SPLEX_SESSION_TOKEN` 被覆蓋；Workspace 設定的 `/custom/bin` 保留在 PATH；login shell 的 `path_helper` 把系統目錄排到前面，Helpers 仍在 PATH，`command -v splex` 找得到 |
 | 3 開任務 | 通過：`task new --prompt-file -` 結束碼 0，輸出 `agent starting`、`reason claude 尚未啟動`；畫面與焦點未經目視（沒有螢幕權限），由 `SidebarTaskTooltipTests.testCLITaskKeepsSelectionAndFocus` 涵蓋 |
-| 4 list／status／wait | 部分通過：`list`、`status`、`--json` 正常；「claude 停下來後約 2 秒返回」需要使用者先在畫面上信任資料夾，未驗 |
+| 4 list／status／wait | 通過：`list`、`status`、`--json` 正常。使用者信任資料夾後，`trust-check` 的 claude 寫完短文（登記檔 18:27:49 idle），`status` 讀到 `idle`。第 9 步實測：essay-b 在 18:32:15.55 變 idle，`wait` 在 18:32:15.98 返回（0.43 秒）；essay-a 18:32:12.83 idle，1.5 秒內讀到。另外實測到「太早返回」保護：essay-a 剛啟動時短暫讀到 idle（從沒看過 running、未滿 15 秒），`wait` 沒有返回 |
 | 5 信任資料夾 | 通過：新 worktree 的 claude 卡在信任對話框時**不寫** `~/.claude/sessions/<pid>.json`，狀態為 `unknown`；`wait --timeout 150` 在 30 秒時以結束碼 0 返回並附上原因（第 10 節的待驗證事項因此確認） |
 | 6 Splex 以外 | 通過：沒有憑證時結束碼 3（訊息為第 5 節的「沒有可用的 Splex 服務」）；錯誤 token 為 `unauthorized`、結束碼 1 |
 | 7 上限 | 通過：預先放入 5 個 CLI 任務，第 6 個回 `limit_reached`、結束碼 1，訊息逐列列出 5 個任務 |
 | 8 重開 App | 通過：還原的終端機拿到新 token，`task list` 結束碼 0 |
-| 9 claude 實際使用 | 未驗：需要在 Debug 版終端機與 claude 互動並授權，留給使用者 |
+| 9 claude 實際使用 | 通過：使用者在 Debug 版的 claude 裡要求「用 splex 開兩個任務並在背景等」。claude 先讀 `splex --help`、`splex task --help`，用 `--prompt-file - <<'EOF'` 開出 essay-a、essay-b，以 `run_in_background` 執行 `splex task wait`，返回後回報兩個都是 idle、結束碼 0。這次子任務沒有出現信任資料夾對話框，所以「unknown 時請使用者處理」的說明沒有被觸發（unknown 的返回行為見第 5 步） |
 | 10 執行中重建 | 通過：`dev.sh build` 後 `task list` 結束碼 0，App 未崩潰 |
 | 11 從正式版啟動 Debug 版 | 未驗：目前的正式版還沒有這個功能，終端機沒有 `SPLEX_*` 可繼承；由 `InheritedSessionEnvironmentTests` 涵蓋 |
-| 12 install | 未驗：正式版正在執行（`install` 會拒絕），留給使用者 |
+| 12 install | 通過：正式版正在執行（裡面有其他 session），所以用 `SPLEX_INSTALL_DIR=<暫存目錄> ./Scripts/dev.sh install` 走同一條 Release 建置與 `ditto` 安裝。安裝後 bundle id 為 `dev.splex.Splex`，`Contents/Helpers/splex` 存在，`codesign --verify --strict`（helper）與 `--deep --strict`（App）通過，`splex --version` 印出協定 1，只連結 Foundation 與系統 Swift 函式庫。`~/Applications/Splex.app` 未動 |
 | 13 清理 | 完成：worktree、branch、token 檔都已刪除，Debug 資料還原 |
 
 另外觀察到：
