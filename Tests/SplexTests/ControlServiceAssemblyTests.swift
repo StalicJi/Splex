@@ -93,7 +93,7 @@ final class ControlServiceAssemblyTests: XCTestCase {
     }
 
     /// 還原時發的 token 在服務開始後都還有效（還原途中不能把前一個終端機的 token 清掉）；
-    /// 結束時先停止 accept，最後才移除 socket。
+    /// 終端機結束後它的 token 立刻失效（spec 5）；結束時先停止服務，最後才移除 socket。
     func testStartServesEveryRestoredTerminalAndQuitRemovesSocket() throws {
         let (assembly, socketPath) = try makeReadyAssembly()
         let workspaces = try restoreLastRun(with: assembly)
@@ -107,42 +107,54 @@ final class ControlServiceAssemblyTests: XCTestCase {
         let tokens = engine.createdSessions.compactMap { $0.configuration.environment["SPLEX_SESSION_TOKEN"] }
         XCTAssertEqual(tokens.count, 2)
         for token in tokens {
-            let response = try send(.taskList, token: token, to: socketPath)
-            XCTAssertEqual(response, .tasks([]), "還原的終端機 token 有效")
+            XCTAssertEqual(try send(.taskList, token: token, to: socketPath), .tasks([]), "還原的終端機 token 有效")
         }
 
+        // 還原依 Workspace 的順序進行：第一個建立的終端機屬於第一個 Workspace。
+        workspaces.terminateSessions(in: try XCTUnwrap(workspaces.workspaces.first).id)
+        guard case .failure(.unauthorized, _) = try send(.taskList, token: tokens[0], to: socketPath) else {
+            return XCTFail("結束的終端機 token 應該立刻失效")
+        }
+        XCTAssertEqual(try send(.taskList, token: tokens[1], to: socketPath), .tasks([]), "其他終端機不受影響")
+
         assembly.stop()
-        // socket 還在 listen（最後才關），連得上但沒有人 accept，也就收不到回應。
-        let late = try ControlTestClient(path: socketPath, receiveTimeout: 0.3)
-        try late.send(ControlRequest(version: ControlProtocol.version, token: tokens[0], cwd: "/work/a", command: .taskList))
-        XCTAssertTrue(late.readToEnd().isEmpty, "停止後不再處理請求")
-        late.close()
+        // socket 還在 listen（最後才關），連得上但沒有人 accept；主執行緒的 run loop 照常跑，
+        // 若 server 還在服務，handler 會回應。
+        let late = try exchange(.taskList, token: tokens[1], socketPath: socketPath, receiveTimeout: 1)
+        XCTAssertTrue(late.isEmpty, "停止後不再處理請求：\(String(decoding: late, as: UTF8.self))")
         assembly.closeSocket()
         XCTAssertNil(ControlSocketTestSupport.identity(of: socketPath), "結束時移除自己的 socket")
     }
 
-    /// handler 在主執行緒，client 要在背景送，等待期間主執行緒的 run loop 照常跑。
     private func send(_ command: ControlCommand, token: String, to socketPath: String) throws -> ControlResponse {
+        try JSONDecoder().decode(ControlResponse.self, from: exchange(command, token: token, socketPath: socketPath).dropLast())
+    }
+
+    /// handler 在主執行緒，client 要在背景連線、送出與讀取；等待期間主執行緒的 run loop 照常跑。
+    /// 回傳讀到的所有位元組（對方關閉或讀取逾時為止）。
+    private func exchange(
+        _ command: ControlCommand, token: String, socketPath: String, receiveTimeout: TimeInterval = 3
+    ) throws -> Data {
         let request = ControlRequest(version: ControlProtocol.version, token: token, cwd: "/work/a", command: command)
-        let received = expectation(description: "收到回應")
+        let finished = expectation(description: "讀取結束")
         let result = ResultBox()
         DispatchQueue.global().async {
             result.value = Result {
-                let client = try ControlTestClient(path: socketPath)
+                let client = try ControlTestClient(path: socketPath, receiveTimeout: receiveTimeout)
                 try client.send(request)
-                return try JSONDecoder().decode(ControlResponse.self, from: client.readToEnd().dropLast())
+                return client.readToEnd()
             }
-            received.fulfill()
+            finished.fulfill()
         }
-        wait(for: [received], timeout: 5)
+        wait(for: [finished], timeout: receiveTimeout + 5)
         return try XCTUnwrap(result.value).get()
     }
 
     private final class ResultBox: @unchecked Sendable {
         private let lock = NSLock()
-        private var stored: Result<ControlResponse, Error>?
+        private var stored: Result<Data, Error>?
 
-        var value: Result<ControlResponse, Error>? {
+        var value: Result<Data, Error>? {
             get { lock.withLock { stored } }
             set { lock.withLock { stored = newValue } }
         }
