@@ -22,13 +22,23 @@ struct AgentActivityPreviewTests {
     @Test("結尾圍欄後面緊接的文字保留")
     func keepsTextGluedToClosingFence() {
         #expect(AgentActivity.preview("```swift\nlet a = 1\n```。") == "let a = 1 。")
+        #expect(AgentActivity.preview("```\nlet a = 1\n```Done") == "let a = 1 Done")
+        #expect(AgentActivity.preview("```sh\nexit\n```3") == "exit 3")
+        #expect(AgentActivity.preview("```sh\nexit\n```ok.") == "exit ok.")
         #expect(AgentActivity.preview("跑 ```make```。") == "跑 make。")
     }
 
-    @Test("開頭圍欄的語言標籤到行尾為止都移除")
-    func removesLanguageTagUpToLineEnd() {
+    @Test("開頭圍欄的語言標籤移除，結尾圍欄只移除反引號")
+    func removesLanguageTagOnlyAfterOpeningFence() {
         #expect(AgentActivity.preview("```objective-c\n[a b];\n```") == "[a b];")
         #expect(AgentActivity.preview("說明：```swift\nlet a = 1\n```") == "說明： let a = 1")
+        #expect(AgentActivity.preview("```swift let a = 1```") == "let a = 1")
+    }
+
+    @Test("程式碼區塊開頭那行的資訊字串（語言標籤後的屬性）整行移除")
+    func removesInfoStringOfFencedBlock() {
+        #expect(AgentActivity.preview("```swift title=x\ncode\n```") == "code")
+        #expect(AgentActivity.preview("請執行 ```npm install") == "請執行 install", "不在行首不是程式碼區塊，只拿掉標籤")
     }
 
     @Test("單一 * 與 _ 保留")

@@ -36,13 +36,41 @@ struct AgentActivity: Equatable, Sendable {
     }
 
     /// 只處理粗體與程式碼標記；單一 `*`、`_` 可能是乘號、檔名或清單符號，不動。
-    /// 語言標籤只出現在開頭圍欄，寫到行尾為止；結尾圍欄後面緊接的文字（例如「```。」的「。」）要保留，
-    /// 所以只拿掉「圍欄＋到行尾都是標籤字元」的部分，其餘圍欄反引號交給下一步移除。
     private static func withoutMarkdownMarkers(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: #"(?m)```[A-Za-z0-9_+#.-]*[ \t]*$"#, with: "", options: .regularExpression)
+        withoutCodeFences(text)
             .replacingOccurrences(of: "`", with: "")
             .replacingOccurrences(of: "**", with: "")
+    }
+
+    /// 依出現順序配對圍欄：單數次是開頭圍欄，拿掉緊接的語言標籤；雙數次是結尾圍欄，只拿掉反引號，
+    /// 後面緊接的文字（例如「```。」「```Done」）是回答內容，要保留。
+    ///
+    /// 語言標籤是緊接在開頭圍欄後、後面跟著空白或行尾的那個字；直接接著結尾圍欄（「```make```」）時那是內容，不是標籤。
+    /// 圍欄在行首、同一行沒有結尾圍欄時是程式碼區塊，標籤後到行尾都是資訊字串（例如 `title=x`），不是程式碼，一併拿掉；
+    /// 同一行有結尾圍欄（「```swift let a = 1```」）或圍欄不在行首時，後面可能是內容，保留。
+    private static func withoutCodeFences(_ text: String) -> String {
+        let fence = "```"
+        var result = ""
+        var rest = Substring(text)
+        var isInsideFence = false
+        while let fenceRange = rest.range(of: fence) {
+            result += rest[..<fenceRange.lowerBound]
+            rest = rest[fenceRange.upperBound...]
+            isInsideFence.toggle()
+            guard isInsideFence else { continue }
+            let tag = rest.prefix { !$0.isWhitespace && $0 != "`" }
+            let afterTag = rest.dropFirst(tag.count)
+            guard afterTag.first?.isWhitespace ?? true else { continue }
+            let lineRemainder = afterTag.prefix { !$0.isNewline }
+            let opensBlock = isAtLineStart(result) && !lineRemainder.contains(fence)
+            rest = opensBlock ? afterTag.dropFirst(lineRemainder.count) : afterTag
+        }
+        return result + rest
+    }
+
+    /// 文字結尾那一行只有空白（或是空字串），下一個字就在行首。
+    private static func isAtLineStart(_ text: String) -> Bool {
+        text.reversed().prefix { !$0.isNewline }.allSatisfy(\.isWhitespace)
     }
 }
 
