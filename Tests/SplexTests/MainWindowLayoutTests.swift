@@ -1151,7 +1151,8 @@ final class MainWindowLayoutTests: XCTestCase {
 
         try reset(screen: app)
         let onOpen = try XCTUnwrap(poster.onOpen)
-        onOpen(taskSessionID.description)
+        // poster 只弱參照 notifier；最後一次用到 notifier 之後它可能已被釋放，這一輪就會什麼都不做。
+        withExtendedLifetime(notifier) { onOpen(taskSessionID.description) }
         assertRevealed("系統通知")
 
         try reset(screen: taskWorkspace)
