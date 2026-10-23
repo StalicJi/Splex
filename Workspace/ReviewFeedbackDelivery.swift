@@ -24,7 +24,7 @@ struct ReviewFeedbackDelivery {
     /// 狀態未知時回 `.statusUnknown`，由呼叫端確認後以 `allowUnknownStatus: true` 再呼叫一次。
     /// 貼上成功後該窗格成為作用中窗格（連同它所在的 Tab）。
     func paste(_ prompt: String, intoTask task: TaskModel, allowUnknownStatus: Bool) async -> Outcome {
-        guard let target = claudePane(in: task.workspaceID) else { return .noClaude }
+        guard let target = workspaces.claudePane(in: task.workspaceID) else { return .noClaude }
         switch await activity(target.sessionID)?.status {
         case .idle:
             break
@@ -40,31 +40,5 @@ struct ReviewFeedbackDelivery {
         session.sendText(prompt)
         workspaces.setActivePane(target.pane, in: task.workspaceID)
         return .pasted
-    }
-
-    // MARK: - 私有輔助
-
-    private struct Target {
-        let pane: PaneID
-        let sessionID: SessionID
-    }
-
-    /// 搜尋順序：目前 Tab 的作用中窗格、同 Tab 其他窗格、其他 Tab（依 Tab 順序）。
-    private func claudePane(in workspaceID: WorkspaceID) -> Target? {
-        guard let workspace = workspaces.workspace(workspaceID) else { return nil }
-        let currentTab = workspace.selectedTab
-        let otherTabs = workspace.tabs.filter { $0.id != currentTab?.id }
-        let orderedTabs = (currentTab.map { [$0] } ?? []) + otherTabs
-        for tab in orderedTabs {
-            let panes = tab.id == currentTab?.id
-                ? [tab.activePaneID] + tab.layout.paneIDs.filter { $0 != tab.activePaneID }
-                : tab.layout.paneIDs
-            for pane in panes {
-                guard let sessionID = tab.paneSessions[pane],
-                      workspaces.liveSession(sessionID)?.codingAgent == .claude else { continue }
-                return Target(pane: pane, sessionID: sessionID)
-            }
-        }
-        return nil
     }
 }

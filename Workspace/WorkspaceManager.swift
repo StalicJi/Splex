@@ -612,7 +612,31 @@ final class WorkspaceManager {
 
     func tabNeedsAttention(_ tabID: TabID, in workspaceID: WorkspaceID) -> Bool {
         guard let tab = workspace(workspaceID)?.tabs.first(where: { $0.id == tabID }) else { return false }
-        return tab.paneSessions.values.contains(where: pendingAttention.contains)
+        return tab.paneSessions.values.contains(where: needsAttention)
+    }
+
+    /// 終端機有還沒看的提示，或 claude 仍在等你（提示看過也算）；Tab 旗標依它決定取彙總或看作用中窗格。
+    func needsAttention(_ sessionID: SessionID) -> Bool {
+        pendingAttention.contains(sessionID) || agentWaiting(for: sessionID) != nil
+    }
+
+    /// Workspace 裡跑 claude 的窗格。搜尋順序：目前 Tab 的作用中窗格、同 Tab 其他窗格、其他 Tab（依 Tab 順序）。
+    func claudePane(in workspaceID: WorkspaceID) -> ClaudePane? {
+        guard let workspace = workspace(workspaceID) else { return nil }
+        let currentTab = workspace.selectedTab
+        let otherTabs = workspace.tabs.filter { $0.id != currentTab?.id }
+        let orderedTabs = (currentTab.map { [$0] } ?? []) + otherTabs
+        for tab in orderedTabs {
+            let panes = tab.id == currentTab?.id
+                ? [tab.activePaneID] + tab.layout.paneIDs.filter { $0 != tab.activePaneID }
+                : tab.layout.paneIDs
+            for pane in panes {
+                guard let sessionID = tab.paneSessions[pane],
+                      liveSession(sessionID)?.codingAgent == .claude else { continue }
+                return ClaudePane(pane: pane, sessionID: sessionID)
+            }
+        }
+        return nil
     }
 
     /// `AgentMonitor` 讀到需要使用者處理或知道的事（主對話在等你、子代理失敗、回答完成）。

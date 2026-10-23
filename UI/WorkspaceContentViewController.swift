@@ -52,6 +52,8 @@ final class WorkspaceContentViewController: NSViewController {
     weak var tasks: TaskManager?
     /// 任務列上的動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
+    /// 任務 Workspace 裡 claude 的狀態（和 Sidebar 讀同一個來源），給任務列判斷下一步。
+    var taskClaudeState: (WorkspaceID) -> TaskClaudeState = { _ in .none }
     private let taskBar = TaskBarView()
     private var taskBarTaskID: TaskID?
     /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥。
@@ -491,10 +493,11 @@ final class WorkspaceContentViewController: NSViewController {
 
     // MARK: - 私有輔助
 
-    /// Tab 的狀態：任一窗格需要注意就顯示提示的狀態（WAIT 優先於 FAIL），否則看作用中的窗格。
+    /// Tab 的狀態：任一窗格有提示或 claude 仍在等你，就取這些窗格的彙總（WAIT 優先於 FAIL）；
+    /// 否則看作用中的窗格，所以作用中窗格結束時的 EXIT 會保留，不會被其他還在跑的窗格蓋掉。
     private func tabStatus(_ tab: TerminalTabModel, in workspace: WorkspaceModel) -> SessionStatus? {
-        let noticed = tab.paneSessions.values.compactMap { manager.attention(for: $0)?.reason.status }
-        if let status = SessionStatus.summary(of: noticed) {
+        let needingAttention = tab.paneSessions.values.filter(manager.needsAttention)
+        if let status = SessionStatus.summary(of: needingAttention.map { manager.status(of: $0, in: workspace.id) }) {
             return status
         }
         return tab.paneSessions[tab.activePaneID].map { manager.status(of: $0, in: workspace.id) }

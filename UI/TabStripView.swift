@@ -21,7 +21,7 @@ final class TabStripView: NSView {
 
     private let stack = NSStackView()
     private let scrollView = NSScrollView()
-    private var items: [Item] = []
+    private(set) var items: [Item] = []
     private var selectedID: TabID?
     /// 依序對應 `items` 的 Tab View。切換 Workspace 時重用這些 View 只換內容，不重新建立。
     private var tabViews: [TabItemView] = []

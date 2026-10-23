@@ -22,12 +22,19 @@ extension TaskState {
         }
     }
 
-    /// 任務列、Sidebar 的狀態文字加上未貼上的意見數。
+    /// 任務列、Sidebar 的狀態文字，依序加上「claude 閒置」與未貼上的意見數。
     ///
-    /// 只在進行中顯示：離開審閱會保留意見，要提醒回到審閱後再貼；審閱中摘要列已有「意見 (N)」。
-    func title(unpastedComments: Int) -> String {
-        guard self == .working, unpastedComments > 0 else { return title }
-        return "\(title) · 意見 \(unpastedComments)"
+    /// 意見數只在進行中顯示：離開審閱會保留意見，要提醒回到審閱後再貼；審閱中摘要列已有「意見 (N)」。
+    /// `isClaudeIdle` 由呼叫端判斷（Sidebar 只在 Workspace 沒有提示時傳 true）。
+    func title(unpastedComments: Int, isClaudeIdle: Bool = false) -> String {
+        var parts = [title]
+        if isClaudeIdle {
+            parts.append("claude 閒置")
+        }
+        if self == .working, unpastedComments > 0 {
+            parts.append("意見 \(unpastedComments)")
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// 狀態的白話說明（tooltip 用）；進行中與審閱中不需要說明。

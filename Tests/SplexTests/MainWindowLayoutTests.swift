@@ -861,6 +861,49 @@ final class MainWindowLayoutTests: XCTestCase {
 
     // MARK: - 需要注意的提示
 
+    /// 作用中窗格在跑、另一個窗格的 claude 仍在等你（提示已看過）：Tab 旗標仍是 WAIT。
+    func testTabFlagShowsWaitingAgentInInactivePane() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let first = try XCTUnwrap(manager.workspace(app)?.selectedTab?.activePaneID)
+        manager.split(first, placement: .right, in: app)
+        let tab = try XCTUnwrap(manager.workspace(app)?.selectedTab)
+        let second = try XCTUnwrap(tab.layout.paneIDs.first { $0 != first })
+        manager.setActivePane(first, in: app)
+        let (_, window) = try makeController(manager)
+        let strip = try XCTUnwrap(try contentController(of: window).tabStripView as? TabStripView)
+        XCTAssertEqual(strip.items.first?.status, .running)
+
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: try XCTUnwrap(tab.paneSessions[second]))
+
+        XCTAssertEqual(manager.attentionCount, 0, "沒有提示，只有 claude 仍在等")
+        XCTAssertEqual(strip.items.first?.status, .waiting)
+        XCTAssertTrue(manager.tabNeedsAttention(tab.id, in: app))
+    }
+
+    /// 沒有提示、也沒有 claude 在等時，Tab 旗標看作用中窗格，所以作用中窗格結束的 EXIT 保留；
+    /// 其他窗格的 claude 在等你時改取彙總（WAIT），不等了再回到 EXIT。
+    func testTabFlagKeepsExitOfActivePane() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let first = try XCTUnwrap(manager.workspace(app)?.selectedTab?.activePaneID)
+        manager.split(first, placement: .right, in: app)
+        let second = try XCTUnwrap(manager.workspace(app)?.selectedTab?.layout.paneIDs.first { $0 != first })
+        manager.terminateSessions(in: app)
+        manager.restartSession(in: second, workspaceID: app)
+        manager.setActivePane(first, in: app)
+        let (_, window) = try makeController(manager)
+        let strip = try XCTUnwrap(try contentController(of: window).tabStripView as? TabStripView)
+        XCTAssertEqual(strip.items.first?.status, .exited, "作用中窗格已結束，另一個還在跑")
+
+        let secondSession = try XCTUnwrap(manager.workspace(app)?.selectedTab?.paneSessions[second])
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: secondSession)
+        XCTAssertEqual(strip.items.first?.status, .waiting)
+
+        manager.setAgentWaiting(nil, for: secondSession)
+        XCTAssertEqual(strip.items.first?.status, .exited)
+    }
+
     /// 子代理失敗也進需要注意：⇧⌘U 跳到它所在的終端機，清單的標題寫出失敗的子代理名稱。
     func testJumpAndMenuReachSubagentFailure() throws {
         let manager = makeManager()

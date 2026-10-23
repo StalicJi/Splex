@@ -1,0 +1,293 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// 狀態只有一個來源（spec C1）：claude 看過一眼沒回答就切走，Sidebar、Tab、窗格標題列、狀態列、Inspector 都還是 WAIT，
+/// 第二行寫出在等什麼；claude 開始忙之後，下一輪 refresh 所有地方同時回到 RUN。
+/// claude 的狀態由 `ClaudeHomeFixture` 模擬，終端機與 git 都是假的。
+@MainActor
+final class StatusConsistencyTests: XCTestCase {
+    private static let pid: Int32 = 4242
+    private var fixture: ClaudeHomeFixture!
+    private var engine = FakeTerminalEngine()
+    private var controller: MainWindowController?
+    private var workspaces: WorkspaceManager!
+
+    /// 測試的場景：A 有兩個 Tab，Tab 2 跑 claude；B 是一般 Workspace，建好時選取 B。
+    private struct Scene {
+        let a: WorkspaceID
+        let b: WorkspaceID
+        let claudeTab: TabID
+        let claudePane: PaneID
+        let claudeSession: SessionID
+        let window: NSWindow
+    }
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        fixture = try ClaudeHomeFixture()
+    }
+
+    override func tearDown() async throws {
+        controller?.window?.orderOut(nil)
+        controller = nil
+        NSApp.dockTile.badgeLabel = nil
+        fixture.remove()
+        try await super.tearDown()
+    }
+
+    // MARK: - C1
+
+    func testEverySurfaceShowsSameStatusForWaitingAgent() throws {
+        let scene = try makeScene()
+        try startWaitingAndSeeIt(scene)
+        workspaces.selectWorkspace(scene.b)
+
+        XCTAssertEqual(workspaces.attentionCount, 0, "看過的提示不在佇列裡")
+        XCTAssertEqual(try sidebarBadge(of: scene.a).status, .waiting)
+        let texts = try sidebarTexts(of: scene.a)
+        XCTAssertTrue(texts.contains("在等你：等你授權"), "\(texts)")
+
+        workspaces.selectWorkspace(scene.a)
+        try XCTUnwrap(controller).toggleInspectorPanel(nil)
+        waitForLayout(scene.window)
+        try assertEverySurface(shows: .waiting, in: scene)
+
+        try register(status: "busy")
+        refreshAgents(scene.window)
+
+        try assertEverySurface(shows: .running, in: scene)
+        XCTAssertFalse(try sidebarTexts(of: scene.a).contains { $0.hasPrefix("在等你") }, "不再等就不寫在等什麼")
+    }
+
+    func testSidebarSecondLineKeepsWaitingTextAfterSeen() throws {
+        let scene = try makeScene()
+        try register(status: "busy")
+        refreshAgents(scene.window)
+        try register(status: "waiting", waitingFor: "permission prompt")
+        refreshAgents(scene.window)
+        XCTAssertTrue(try sidebarTexts(of: scene.a).contains("在等你：等你授權"), "還沒看的提示")
+
+        XCTAssertTrue(workspaces.revealSession(scene.claudeSession))
+        workspaces.selectWorkspace(scene.b)
+        refreshAgents(scene.window)
+
+        XCTAssertEqual(workspaces.attentionCount, 0)
+        let texts = try sidebarTexts(of: scene.a)
+        XCTAssertTrue(texts.contains("在等你：等你授權"), "看過但 claude 還在等：\(texts)")
+    }
+
+    func testTaskSecondLineShowsIdleClaude() throws {
+        let scene = try makeScene(taskState: .working)
+        try register(status: "idle")
+        refreshAgents(scene.window)
+
+        XCTAssertEqual(workspaces.attentionCount, 0, "第一次讀到的閒置不算回答完成")
+        let idleTexts = try sidebarTexts(of: scene.a)
+        XCTAssertTrue(idleTexts.contains("任務 · 進行中 · claude 閒置"), "\(idleTexts)")
+
+        try register(status: "busy")
+        refreshAgents(scene.window)
+
+        let busyTexts = try sidebarTexts(of: scene.a)
+        XCTAssertTrue(busyTexts.contains("任務 · 進行中"), "\(busyTexts)")
+    }
+
+    // MARK: - 看過但仍在等
+
+    func testDockBadgeIgnoresSeenStillWaiting() throws {
+        let scene = try makeScene()
+        try register(status: "busy")
+        refreshAgents(scene.window)
+        try register(status: "waiting", waitingFor: "permission prompt")
+        refreshAgents(scene.window)
+        XCTAssertEqual(NSApp.dockTile.badgeLabel, "1")
+
+        XCTAssertTrue(workspaces.revealSession(scene.claudeSession))
+        workspaces.selectWorkspace(scene.b)
+        refreshAgents(scene.window)
+
+        XCTAssertEqual(workspaces.status(ofWorkspace: scene.a), .waiting, "claude 還在等")
+        XCTAssertNil(NSApp.dockTile.badgeLabel, "Dock 只算還沒看過的提示")
+    }
+
+    /// Sidebar 是唯一用 `setStatus(_:animated: true)` 的地方，只有「同一列由非 WAIT 變成 WAIT」才閃。
+    /// 已知落差：Sidebar 重載時換成新的 cell，目前連該閃的時候也不閃（Phase 0 記錄，不在這裡修），
+    /// 所以除了檢查畫面上沒有任何狀態欄位在閃，也鎖住交給 Sidebar 的狀態：看過之後每一次重繪都維持 WAIT，
+    /// 沒有掉成 RUN 再回到 WAIT 的轉換，修好閃爍之後也不會因為每輪 refresh 重閃。
+    func testSeenStillWaitingDoesNotFlashAgain() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
+        let scene = try makeScene()
+        try startWaitingAndSeeIt(scene)
+        workspaces.selectWorkspace(scene.b)
+        scene.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertFalse(try sidebarBadge(of: scene.a).isFlashing, "refresh 前不閃")
+
+        var statusesGivenToSidebar: [SessionStatus?] = []
+        let showChange = workspaces.onChange
+        workspaces.onChange = { [unowned self] change in
+            showChange?(change)
+            statusesGivenToSidebar.append(workspaces.status(ofWorkspace: scene.a))
+        }
+        var flashingAfterRefresh: [StatusBadge] = []
+        for _ in 0..<2 {
+            refreshAgents(scene.window) {
+                // 閃爍只有 0.12 秒：在同一輪讀完、還沒回到 RunLoop 時就排版並檢查。
+                scene.window.contentView?.layoutSubtreeIfNeeded()
+                statusesGivenToSidebar.append(self.workspaces.status(ofWorkspace: scene.a))
+                flashingAfterRefresh += self.descendants(of: StatusBadge.self, in: scene.window.contentView)
+                    .filter(\.isFlashing)
+            }
+        }
+
+        XCTAssertFalse(statusesGivenToSidebar.isEmpty)
+        XCTAssertTrue(statusesGivenToSidebar.allSatisfy { $0 == .waiting }, "看過之後一直是 WAIT：\(statusesGivenToSidebar)")
+        XCTAssertTrue(flashingAfterRefresh.isEmpty, "refresh 後沒有狀態欄位在閃")
+        XCTAssertFalse(try sidebarBadge(of: scene.a).isFlashing)
+        XCTAssertEqual(try sidebarBadge(of: scene.a).status, .waiting)
+    }
+
+    // MARK: - 狀態轉換
+
+    func testTaskClaudeStateFromPaneAndActivity() {
+        let pane = ClaudePane(pane: PaneID(), sessionID: SessionID())
+        func activity(_ status: AgentActivity.Status?) -> AgentActivity {
+            AgentActivity(sessionId: "s1", status: status, statusChangedAt: nil, lastAnswer: nil, subagents: [])
+        }
+
+        XCTAssertEqual(TaskClaudeState.resolve(pane: nil, activity: activity(.idle)), TaskClaudeState.none)
+        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: nil), .unknown)
+        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: activity(nil)), .unknown)
+        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: activity(.idle)), .idle)
+        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: activity(.busy)), .busy)
+        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: activity(.waiting("permission prompt"))),
+                       .waiting("等你授權"))
+    }
+
+    // MARK: - 輔助
+
+    /// `taskState` 不是 nil 時，A 是這個狀態的任務 Workspace。
+    private func makeScene(taskState: TaskState? = nil) throws -> Scene {
+        workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { ["/work/a", "/work/b"].contains($0) })
+        let a = try workspaces.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        workspaces.newTab(in: a)
+        let tab = try XCTUnwrap(workspaces.workspace(a)?.selectedTab)
+        XCTAssertEqual(workspaces.workspace(a)?.tabs.last?.id, tab.id, "claude 在 Tab 2")
+        let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+        let session = try XCTUnwrap(workspaces.liveSession(sessionID) as? FakeTerminalSession)
+        session.codingAgent = .claude
+        session.foregroundProcessID = Self.pid
+        session.title = "claude"
+        let b = try workspaces.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+
+        let taskList = taskState.map { state in
+            [TaskModel(
+                id: TaskID(), name: "A", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
+                baseCommit: String(repeating: "a", count: 40), branch: "task/a", worktreePath: "/work/a",
+                workspaceID: a, state: state, createdAt: Date())]
+        } ?? []
+        let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(tasks: taskList), save: { _ in })
+        let controller = MainWindowController(
+            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home))
+        self.controller = controller
+        return Scene(a: a, b: b, claudeTab: tab.id, claudePane: tab.activePaneID, claudeSession: sessionID,
+                     window: try XCTUnwrap(controller.window))
+    }
+
+    /// claude 從忙變成等授權（背景 Workspace，會提示），再用需要注意清單跳過去看一眼。
+    private func startWaitingAndSeeIt(_ scene: Scene) throws {
+        try register(status: "busy")
+        refreshAgents(scene.window)
+        try register(status: "waiting", waitingFor: "permission prompt")
+        refreshAgents(scene.window)
+        XCTAssertEqual(workspaces.attentionCount, 1)
+        XCTAssertTrue(workspaces.revealSession(scene.claudeSession))
+    }
+
+    private func register(status: String, waitingFor: String? = nil) throws {
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: status, waitingFor: waitingFor)
+        try fixture.appendTranscript(sessionId: "s1", [])
+    }
+
+    /// 讓主視窗的 `AgentMonitor` 立刻讀一輪；`afterRead` 在讀完、畫面更新後同步呼叫。
+    private func refreshAgents(_ window: NSWindow, afterRead: (() -> Void)? = nil) {
+        let done = expectation(description: "讀完 claude 狀態")
+        controller?.refreshAgentActivity {
+            afterRead?()
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 5)
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func assertEverySurface(shows status: SessionStatus, in scene: Scene,
+                                    file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertEqual(try sidebarBadge(of: scene.a).status, status, "Sidebar 列", file: file, line: line)
+        let strip = try XCTUnwrap(try contentController(of: scene.window).tabStripView as? TabStripView)
+        XCTAssertEqual(strip.items.first { $0.id == scene.claudeTab }?.status, status, "Tab 2", file: file, line: line)
+        let header = try XCTUnwrap(descendants(of: PaneHeaderView.self, in: scene.window.contentView)
+            .first { $0.identifier?.rawValue == scene.claudePane.description && !$0.isHiddenOrHasHiddenAncestor })
+        XCTAssertEqual(descendants(of: StatusBadge.self, in: header).first?.status, status, "窗格標題列", file: file, line: line)
+        XCTAssertEqual(try statusBarBadge(in: scene.window).status, status, "狀態列", file: file, line: line)
+        XCTAssertEqual(try rosterBadge(tabNumber: 2, in: scene.window).status, status, "Inspector 名冊", file: file, line: line)
+    }
+
+    private func sidebarTable(in window: NSWindow) throws -> NSTableView {
+        try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+    }
+
+    private func sidebarRow(of workspaceID: WorkspaceID) throws -> NSView {
+        let window = try XCTUnwrap(controller?.window)
+        let row = try XCTUnwrap(workspaces.workspaces.firstIndex { $0.id == workspaceID })
+        return try XCTUnwrap(try sidebarTable(in: window).view(atColumn: 0, row: row, makeIfNecessary: true))
+    }
+
+    private func sidebarBadge(of workspaceID: WorkspaceID) throws -> StatusBadge {
+        try XCTUnwrap(descendants(of: StatusBadge.self, in: try sidebarRow(of: workspaceID)).first)
+    }
+
+    private func sidebarTexts(of workspaceID: WorkspaceID) throws -> [String] {
+        descendants(of: NSTextField.self, in: try sidebarRow(of: workspaceID)).filter { !$0.isHidden }.map(\.stringValue)
+    }
+
+    /// 內容區裡、不在窗格標題列內的狀態欄位就是狀態列那一個。
+    private func statusBarBadge(in window: NSWindow) throws -> StatusBadge {
+        let content = try contentController(of: window).view
+        let headers = descendants(of: PaneHeaderView.self, in: content)
+        let badges = descendants(of: StatusBadge.self, in: content).filter { badge in
+            !badge.isHiddenOrHasHiddenAncestor && !headers.contains { badge.isDescendant(of: $0) }
+        }
+        XCTAssertEqual(badges.count, 1, "狀態列只有一個狀態欄位")
+        return try XCTUnwrap(badges.first)
+    }
+
+    private func rosterBadge(tabNumber: Int, in window: NSWindow) throws -> StatusBadge {
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let inspector = try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? InspectorViewController }.first)
+        let row = try XCTUnwrap(descendants(of: NSView.self, in: inspector.view).first {
+            $0.accessibilityRole() == .button && ($0.accessibilityLabel() ?? "").hasPrefix("Tab \(tabNumber)，")
+        })
+        return try XCTUnwrap(descendants(of: StatusBadge.self, in: row).first)
+    }
+
+    private func contentController(of window: NSWindow) throws -> WorkspaceContentViewController {
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
+    }
+
+    /// 展開 Inspector 有動畫，等版面更新完成。
+    private func waitForLayout(_ window: NSWindow) {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+}

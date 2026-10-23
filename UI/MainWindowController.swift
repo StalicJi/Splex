@@ -148,8 +148,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             reloadAll()
         }
         content.agentBadge = { [agentMonitor] in agentMonitor.badge(for: $0) }
+        let taskClaudeState: (WorkspaceID) -> TaskClaudeState = { [manager, agentMonitor] workspaceID in
+            let pane = manager.claudePane(in: workspaceID)
+            return TaskClaudeState.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
+        }
+        sidebar.taskClaudeState = taskClaudeState
+        content.taskClaudeState = taskClaudeState
         agentMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
-        agentMonitor.onRefresh = { [weak self] in self?.inspector.refreshAgents() }
+        // claude 在忙與閒置之間切換不會改變提示或標題列的計數，Sidebar 每一輪都要重算「claude 閒置」；
+        // 內容沒變時 Sidebar 不會重載清單。
+        agentMonitor.onRefresh = { [weak self] in
+            self?.inspector.refreshAgents()
+            self?.sidebar.reload()
+        }
         agentMonitor.start()
         workspaceNumberShortcut = NumberKeyShortcut(window: window, modifier: .command) { [weak self] number in
             self?.selectWorkspace(number: number)
@@ -230,6 +241,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // 工具列會把 template 圖示重新上色，強調色要設成非 template 才保得住。
         tinted.isTemplate = false
         return tinted
+    }
+
+    /// 立刻讀一輪 AI CLI 的狀態，讀完並更新畫面後呼叫 `completion`（不等下一次定時讀取）。
+    func refreshAgentActivity(completion: @escaping () -> Void) {
+        agentMonitor.refresh(completion: completion)
     }
 
     private func reloadAll() {

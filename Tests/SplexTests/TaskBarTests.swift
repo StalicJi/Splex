@@ -107,8 +107,20 @@ final class TaskBarTests: XCTestCase {
         workspaces.selectWorkspace(atIndex: 0)
         let session = try XCTUnwrap(engine.createdSessions.last)
         _ = session.simulateAttention(.notification(title: "Claude Code", body: "等待你的回覆"))
-        XCTAssertTrue(rowTexts(table, row: 1).contains { $0.contains("等待你的回覆") }, "通知優先於任務狀態")
+        XCTAssertTrue(rowTexts(table, row: 1).contains { $0.contains("等待你的回覆") }, "第 1 層：通知優先於任務狀態")
         XCTAssertEqual(workspaces.workspace(task.workspaceID)?.name, "Fix Login")
+
+        let sessionID = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTab?.paneSessions.values.first)
+        XCTAssertTrue(workspaces.revealSession(sessionID))
+        workspaces.selectWorkspace(atIndex: 0)
+        XCTAssertTrue(rowTexts(table, row: 1).contains("任務 · 進行中"), "看過通知後回到任務狀態")
+
+        workspaces.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: sessionID)
+        XCTAssertTrue(rowTexts(table, row: 1).contains("在等你：等你授權"),
+                      "第 2 層：claude 仍在等你優先於任務狀態：\(rowTexts(table, row: 1))")
+
+        workspaces.setAgentWaiting(nil, for: sessionID)
+        XCTAssertTrue(rowTexts(table, row: 1).contains("任務 · 進行中"), "\(rowTexts(table, row: 1))")
     }
 
     // MARK: - 丟棄

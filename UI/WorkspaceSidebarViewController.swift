@@ -6,7 +6,7 @@ import AppKit
 /// - 右鍵選單：重新命名、關閉（結束終端機）、刪除。
 /// - 清單順序固定，不因狀態改變重新排序，⌘1~9 的對應才不會跑掉。
 /// - 每列像一行終端機 prompt：固定欄位的狀態字（WAIT／RUN／EXIT／FAIL）、名稱、⌘N；
-///   第二行是 branch（不在 Git repository 時是目錄），需要注意時改為最新一筆通知的內容。
+///   第二行是 branch（不在 Git repository 時是目錄），需要注意或 claude 仍在等你時改為通知內容，順序見 `detail(for:)`。
 /// - 下方 Quick Access：從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）。
 ///   也可以用選單指令 ⇧⌘O / ⌥⌘O 開啟同樣的選單，⇧⌘L 把鍵盤焦點移到清單。
 @MainActor
@@ -52,6 +52,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     weak var tasks: TaskManager?
     /// 任務還沒貼到 claude 的審閱意見數，寫在第二行的任務狀態後面。
     var unpastedComments: (TaskID) -> Int = { _ in 0 }
+    /// 任務 Workspace 裡 claude 的狀態；閒置時第二行加「claude 閒置」。
+    var taskClaudeState: (WorkspaceID) -> TaskClaudeState = { _ in .none }
     /// 丟棄、重試清理等任務動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
     /// Workspace 已不存在的任務：清理沒做完，或啟動時發現遺失（只有這種任務存在時才顯示）。
@@ -356,13 +358,25 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     // MARK: - 私有輔助
 
-    /// 第二行：需要注意時是通知內容；任務是任務狀態；否則是 branch，不在 Git repository 時是目錄。
+    /// 第二行依序取第一個成立的（spec C1）：
+    /// 1. 還沒看過的提示摘要
+    /// 2. claude 仍在等你（提示看過也一樣）：「在等你：<在等什麼>」，和提示同樣的寫法與版面
+    /// 3. 任務 Workspace：「任務 · <狀態>」，claude 閒置時加「 · claude 閒置」，有未貼的意見時加「 · 意見 N」
+    /// 4. branch
+    /// 5. 目錄
     private func detail(for workspace: WorkspaceModel) -> Detail {
         if let notice = manager.latestAttention(in: workspace.id) {
             return .notice(notice.reason.summary)
         }
+        if let waiting = manager.stillWaiting(in: workspace.id) {
+            // 和等待提示的摘要同一句：看過提示後第二行的文字與版面都不變，Sidebar 不必重繪這一列。
+            return .notice(AgentAlert.waiting(waiting.text).summary)
+        }
         if let task = tasks?.task(forWorkspace: workspace.id) {
-            return .task("任務 · \(task.state.title(unpastedComments: unpastedComments(task.id)))")
+            // 走到這裡代表 Workspace 沒有提示（第 1 層沒成立），閒置才值得提醒：claude 做完了、在等下一步。
+            let isClaudeIdle = taskClaudeState(workspace.id) == .idle
+            let state = task.state.title(unpastedComments: unpastedComments(task.id), isClaudeIdle: isClaudeIdle)
+            return .task("任務 · \(state)")
         }
         let directory = manager.currentDirectory(in: workspace.id) ?? workspace.workingDirectory
         if let branch = branches.branch(for: directory) {
