@@ -564,4 +564,32 @@
 
 ## 執行紀錄
 
-（執行時填寫：Task 4 支架是否可用、5 次完整測試的失敗名單、各階段實機驗收結果。）
+### Phase 0：支架與基準失敗
+
+- **選單快捷鍵支架：不可用。** `MenuKeyEquivalentHarnessTests.testOptionCommandGTogglesGitHistoryThroughMenu` 單獨跑 5 次都失敗：測試主程式在背景（`NSApp.isActive == false`、沒有 key window），主選單回報接手但 action 找不到 target。該測試改成 `XCTSkipIf`（完整測試中的 1 個預期略過）；之後的新快捷鍵只測 `MainMenu.make()` 結構＋`NSApp.sendAction`＋`validateMenuItem`，按鍵改由實機驗收。
+- **基準失敗 `GitHistoryViewTests.testLogColumnCollapsesAndRestores`：產品 bug，已修。** 系統捲軸樣式為 legacy（接外接滑鼠）時，捲軸佔 17pt，scroll view 寬度壓不到 0，實際 App 收合後左邊會留空白；結果取決於跑測試的機器。修正：`applyLogCollapsed()` 收合時關掉垂直捲軸、展開時恢復；測試固定 legacy 捲軸樣式並補斷言。
+- **Task 4 修正後連跑 5 次完整測試：** 552 tests，1 skipped，0 failures，5 次全過。
+
+### 各階段實機驗收（agent 沒有螢幕與輔助使用權限，全部待使用者在 Debug 版 `Scripts/dev.sh` 驗收）
+
+Phase 1 驗證方式是離屏截圖（淺色與深色），圖例面板與設定視窗可讀、無重疊、無裁切；小瑕疵不修：圖例說明文字與狀態欄位垂直對不齊（單行說明比 badge 高約半行）、「數字」段左欄固定 120pt 剛好塞滿。
+
+- Phase 1：VoiceOver 念 Sidebar 列狀態為「輪到你」；Help 選單搜尋「狀態」找得到「狀態與數字說明…」。
+- Phase 2：審閱中按 ⌘W、⌘T 沒作用；審閱時讓 claude 要授權，Sidebar 變 WAIT；繼續修改（及 Esc）→ 回答 → 審閱，意見還在，可貼上；⌃1–9 在審閱中不切 Tab。
+- Phase 3：真的 claude 停在授權、看一眼不回答就切走，所有層級仍是 WAIT；回答後 2 秒內回到 RUN；App 在背景、審閱開著時點系統通知，看到終端機且可直接打字；⌥⌘U 清單位置（內容區右上角）與 VoiceOver；四種外觀的窗格標題列；真實按鍵 ⌥⌘U、⇧⌘U；Inspector 名冊在一般 Workspace 點選會關閉 Git 歷史並把焦點交給終端機。
+- Phase 4：`ghostty +list-keybinds` 對照 ⌥⌘R、⇧⌘M、⌥⌘U 沒有衝突；前景 App 按 ⌥⌘R、⇧⌘M、⌥⌘U、⇧⌘U 都有作用；全程不用滑鼠走一次 建任務 → 審閱 → 留意見 → 貼回 → 合併；Help 搜尋「審閱」「合併」。
+- Task 21（鍵盤審閱）：
+  1. 進入審閱（⌥⌘R 或任務列「審閱變更」）後按 ↓↑，檔案清單有反應。
+  2. 審閱中 Tab／⇧Tab 在搜尋檔案、檔案清單、diff 之間循環。
+  3. Git 歷史的「變更」分頁也能 Tab 循環；在它的 diff 選一行按 Return 沒有反應。
+  4. 審閱 diff 選一行按 Return（及數字鍵盤 Enter）打開「加入意見…」；並排時選修改行錨點在新版，只選刪除行是「原本第 N 行」。
+  5. 編輯框直接打字，⌘↩ 儲存。
+  6. 焦點在檔案清單或 diff 時按 Esc 離開審閱，意見保留。
+  7. diff 第一次按 ↓ 跳過 hunk 標頭；滑鼠點 hunk 標頭不再選取它（確認可接受）。
+  8. 全程不用滑鼠：建任務 → 審閱 → 留意見 → 貼回 → 合併。
+  9. 不在審閱時，Sidebar 按 Tab／⇧Tab 會移到終端機；開關 Git 歷史、進出審閱後也一樣。
+  10. 在審閱中結束 App、重新啟動後，Sidebar 按 Tab／⇧Tab 會移到終端機。
+
+### 整體驗收（Task 24）
+
+最後一次完整 `$TEST` 的結果見 Task 24 報告；第 11 節的測試名稱逐一核對，只有 `testPaneHeaderShowsAgentBadge` 因改名對不上（已由 `testPaneHeaderShowsSubagentCount` 與 `testWaitingPaneHeaderShowsExactlyOneWaitPlate` 取代）。

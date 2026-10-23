@@ -181,7 +181,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 間距以 4pt 為基準：`hairline` 2、`tight` 4、`small` 8、`gutter` 12、`section` 16。
 
-- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側由左至右是三顆按鈕：Git 歷史、通知（需要注意的終端機清單）、Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
+- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側由左至右是三顆按鈕：Git 歷史、需要注意（「輪到你」的終端機清單，tooltip 寫新的與仍在等的數量，⌥⌘U 也能叫出）、Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
 - **Sidebar：** 內容左起點 16pt；Workspace 清單的捲軸只在超出版面時顯示；每個 Workspace 一列 48pt（通知列 62pt）、兩行；選取列是自繪的 8pt 圓角強調色底，左右各外推 4pt、上下內縮 4pt，帶 3pt 模糊、向下 1pt 的陰影，內容左右留白一致、上下各約 7pt；第一行為狀態欄位＋名稱＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
 - **終端機區域：** 每個窗格是一張卡片：上方 24pt 窗格標題列＋下方終端機。卡片之間、卡片與終端機區域四邊都留 `PaneCard.gap` 8pt 間隙，間隙就是可拖曳的分隔，拖曳範圍再往兩側各多 3pt。Focus Mode 沒有標題列，不畫卡片：終端機滿版貼齊邊緣，窗格之間只留 1pt `separatorColor` 分隔線。
@@ -216,13 +216,16 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **結構：** SF Symbol（9pt semibold）＋3pt 間距＋Token 狀態字；高 16pt，左右內距 4pt。
 - **符號：** WAIT `circle.fill`、RUN `circle.lefthalf.filled`、EXIT `circle.slash`、FAIL `xmark.circle.fill`。狀態永遠由符號＋文字表達，不只靠顏色。
 - **Agent 狀態**（Inspector，`StatusIndicator`）：主對話閒置 IDLE `circle`；子代理 RUN／FAIL 沿用上面的符號，完成 DONE `checkmark.circle`、停止 STOP `stop.circle`。IDLE、DONE、STOP 用 EXIT 的灰，顏色規則與終端機狀態相同。
-- **樣式：** 完整版（符號＋狀態字，52pt）與只有符號版（16pt，WAIT 不畫色塊）；同一個元件可在執行中切換（Inspector 變窄時）。
+- **樣式：** 完整版（符號＋狀態字，52pt）與只有符號版（16pt，WAIT 不畫色塊）；同一個元件可在執行中切換（Inspector 變窄時）。窗格標題列平時用只有符號版，WAIT 時切成完整版（色塊＋狀態字），所以標題列上只有這一個 WAIT。
 - **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。語音名稱與 tooltip 是「輪到你」（畫面上仍是 WAIT）。
 - **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出狀態字、Agent 狀態與數量的意思。
 - **RUN／EXIT／FAIL：** 彩色文字，依 Legible Text Rule 調整到 4.5:1。
 - **放在有色底上**（選取中 Tab、強調選取列）：非色塊狀態改用 `foregroundOverride`；WAIT 色塊不受影響。
 - **閃爍：** 同一個對象的狀態真的從非 WAIT 變成 WAIT 時，色塊以 `labelColor` 起始反白閃一次（120ms，ease-out）。cell 重用換對象時不閃；系統「減少動態效果」開啟時不播放。
 - **輔助功能：** 元件本身不是無障礙元素，狀態的語音名稱併入所在列的 accessibility label；tooltip 為語音名稱。
+
+### Subagent Count（`SubagentCountView`）
+窗格標題列 AI icon 旁的子代理計數，只有文字「子代理 N」（Token 字型，N 是執行中的子代理數），0 個時隱藏。它不畫色塊（色塊只給 WAIT），WAIT 時照樣顯示；點一下打開 Inspector 並把這個窗格設為作用中。
 
 ### Tab（tmux window list）
 - **內容：** Data 字型的編號＋名稱，非 RUN 時加只有符號的狀態旗標；關閉鈕僅在選取或滑過時顯示（以透明度切換，不影響排版與鍵盤操作）。
@@ -242,6 +245,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **作用中窗格：** 有兩個以上窗格時，作用中那張的外框改成 2pt `controlAccentColor`（0.8 不透明度），非作用中的終端機蓋上 Ghostty `unfocused-split-opacity` 的半透明顏色；只有一個窗格時不強調。
 - **外觀：** 整個終端機區域的淺色／深色跟著卡片背景的亮度，不跟系統外觀；深色主題配淺色系統時，標題列文字才看得清楚。
 - **Focus Mode：** 不畫卡片，沒有圓角與間隙，終端機滿版；窗格之間是 1pt 分隔線，多窗格時只保留作用中窗格的 2pt 強調外框。
+- **標題列動作：** 右側由左至右是更多（…）、放大（tooltip「放大窗格｜還原窗格（⇧⌘↩）」）、分割（SF Symbol `rectangle.righthalf.inset.filled`，語音名稱「向右分割」；不用 `+`，因為 `+` 已經代表新增 Workspace 與 Tab）、關閉（tooltip「關閉窗格（⌘W）」）。
+- **已結束的窗格：** 終端機區換成說明（`SessionPlaceholderView`），標題 12pt Text Emphasized，不另開字級；按鈕「重新啟動這個終端機」。
 
 ### Status Bar（分段狀態列）
 左：狀態欄位＋終端機標題（Text）＋縮放提示；右：branch 群組（符號＋Data）｜路徑（Data，中段截斷，tooltip 完整路徑）｜文字動作（`controlAccentColor`）。區段以 `Rule.vertical` 分隔。
@@ -257,11 +262,33 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 2. **TERMINALS**（右側為數量）：每個窗格一列：狀態欄位＋Tab 編號（Data）＋標題（作用中 600），標題拿掉 AI CLI 加在前面的狀態符號；作用中那列是選取中 Tab 的無彩灰底，VoiceOver 念成已選取。可有第二行細節或 WAIT 通知摘要。點選切換到該終端機。最多占 Inspector 高度的三分之一，超過時在卡片內捲動。
 3. **作用中窗格 · Tab N**（沒有 Workspace 時不顯示）：卡片標題列是主對話——AI icon（tint 同窗格標題列）＋清理後的標題＋右側狀態欄位（在等你是 WAIT 色塊，在忙 RUN、閒置 IDLE 為文字），第二行是「N 前有動作／閒置 N」。下面以分隔線隔開子代理段：L2 小標「子代理」＋右側「執行中數/總數」；每列一個 1pt `separatorColor` 樹狀分支（最後一列 └），狀態欄位＋名稱＋右側經過時間，執行中的第二行是目前動作、失敗的是原因。執行中在前，已結束的由新到舊列 5 筆，其餘寫「另有 N 個已結束」。沒有子代理時整段不顯示；不是 AI CLI 或讀不到狀態時，卡片內只有一行灰字說明。每列的 tooltip 與語音名稱是「名稱，狀態，經過時間」，已結束的再加「HH:mm 結束」。
 
+### 說明面板與設定視窗的提示
+- **說明面板**（說明 › 狀態與數字說明…，`StatusLegendWindowController`）：非強制回應的小面板，分「終端機」「主對話與子代理（Inspector）」「數字」三段，用真的 `StatusBadge` 畫，內容由 `SessionStatus.allCases` 與 `StatusIndicator` 產生，新增狀態時不會漏。「說明」選單只放這一個項目。
+- **設定視窗的用量提示：** 勾選了某家 AI CLI 卻讀不到用量時，在用量選項下逐家寫一行原因（Claude Code 需要 statusline 寫出 `~/.claude/splex-usage.json`；Codex 是 `~/.codex/sessions` 沒有紀錄）；讀得到就不顯示。
+
+### 任務列與審閱畫面（職責分工）
+- **任務列**（內容區頂端）：任務走到哪、下一步做什麼、生命週期動作。進行中是「審閱變更」；審閱中是「繼續修改」＋「合併…」；清理未完成是「重試清理」；⋯ 選單放「丟棄任務…」「只移除紀錄…」。有未貼上的意見時顯示「意見 N」。Focus Mode 只收終端機外框，審閱中任務列保留。窄視窗依序截斷錯誤訊息、`branch ← 基底`、名稱，狀態字與按鈕不壓縮。
+- **審閱畫面**：只負責內容——摘要、並排切換、意見 (N)、貼到 claude（⌘↩）、重新整理（⌘R）、檔案清單與 diff。不放任何生命週期動作；離開審閱不丟意見。
+
 ### Section Header
 `Typography.sectionHeader`：12pt semibold、全大寫、字距 0.4、`secondaryLabelColor`；右側可放 `+` 工具按鈕或數量。
 
 ### 未驗證行為
 以下行為存在於程式碼，但淺色／深色驗證截圖未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時的強調選取（含 WAIT 色塊位於 accent 底上）；120ms WAIT 閃爍；提高對比時的 1pt 描邊與 Inspector 分組卡片外框（外框有單元測試，但沒有截圖）。
+
+## Behavior Rules
+
+畫面以外的行為約定，新增功能時一併遵守。
+
+**The Single Source of State Rule.** 一個終端機的狀態只有一個答案：`WorkspaceManager.status(of:)` 取「提示的狀態」與「claude 仍在等（`agentWaiting`）」較高者，Sidebar、Tab、窗格標題列、狀態列、Inspector 都讀它。claude 還在等，所有層級就都是 WAIT，看過一眼不會讓它消失；不要在某一層自己再推一個「在等你」。
+
+**The Cover Rule.** 終端機被 Git 歷史或審閱蓋住時（`isTerminalCovered`），終端機選單指令停用、不交出鍵盤焦點、不算「正在看」（提示照常進來）。跳轉（`reveal`）一律先離開審閱與 Git 歷史再交焦點，意見保留。
+
+**The One Count Rule.** 終端機計數只有一個定義（`RunningCount`）：全部執行中只寫總數（`2`），否則 `1/2`；語音念成「2 個終端機，1 個執行中」。Sidebar 與 Inspector 共用；子代理計數是另一個格式（「1 執行中/3」）。
+
+**The Task Actions Live in the Task Bar Rule.** 任務的生命週期動作（審閱、繼續修改、合併、重試清理、丟棄、只移除紀錄）只放在任務列與「任務」選單，審閱畫面不重複。
+
+**The Every Action Has a Menu Item Rule.** 每個畫面上的動作都要有選單項目（含快捷鍵），選單列是動作的完整索引；只靠按鈕或手勢才能做的動作不得新增。
 
 ## Do's and Don'ts
 

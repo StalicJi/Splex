@@ -1,7 +1,7 @@
 # 功能整合與操作改善設計
 
 日期：2026-10-23
-狀態：設計定稿，待寫實作計畫
+狀態：已實作；待使用者實機驗收（見計畫「執行紀錄」）
 
 ## 1. 目的
 
@@ -618,3 +618,12 @@ C2 是 C3、C4 的前提（離開審閱與跳轉都要靠覆蓋判斷保證焦�
 - **`AgentMonitor` 的 refresh 週期**（約 2 秒）決定 WAIT 消失的延遲；實機驗收以 2 秒為準。
 - **Claude Code 登記檔不是公開規格**：`status`／`waitingFor` 的寫法在升級後可能改變，C1 依賴它（見既有的 Claude Code 狀態訊號紀錄）。
 - **`reveal` 會讓審閱中的任務回到進行中**：資料上只改任務狀態、意見保留；若使用者覺得「跳過去就離開審閱」不直覺，再評估改成停在審閱畫面（辯論中 A 隊的做法）。
+
+### 實作備註（與設計不同或刻意保留的地方）
+
+- WAIT 的語音名稱與 tooltip 是「輪到你」，畫面上的狀態字仍是 WAIT。
+- Sidebar 的 WAIT 色塊不會閃爍（既有缺口，這次沒修；DESIGN.md 描述 WAIT 變化時應該閃一次）。
+- diff 裡的 hunk 標頭列不能選取（Git 歷史的 diff 也一樣），鍵盤 ↓ 才會直接落在程式碼行，Return 才能加入意見；滑鼠點 hunk 標頭不再選取它。
+- 審閱中的任務若 claude 狀態是 none／unknown，任務列不顯示「下一步」。
+- 選單快捷鍵（⌥⌘R、⇧⌘M、⌥⌘U、⇧⌘U 等）只測 `MainMenu.make()` 結構、`NSApp.sendAction` 與 `validateMenuItem`；實際按鍵（Phase 0 支架在測試環境不可用）列入實機驗收。
+- 第 11 節的 `testPaneHeaderShowsAgentBadge` 已改名：現由 `testPaneHeaderShowsSubagentCount` 與 `testWaitingPaneHeaderShowsExactlyOneWaitPlate` 涵蓋。
