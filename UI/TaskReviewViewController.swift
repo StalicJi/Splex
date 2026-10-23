@@ -24,6 +24,8 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     private weak var tasks: TaskManager?
     private var task: TaskModel?
     private var loadRequest: Task<Void, Never>?
+    /// 有意見、但畫面沒載入 diff 的檔案，目前的 diff 列；只用來判斷意見位置有沒有變動。
+    private var commentedRows: [String: [GitDiffRow]] = [:]
     /// 最近一次讀到的修改檔案路徑，判斷意見的檔案是否已無修改；nil 表示還沒讀到或讀取失敗。
     private var reviewedPaths: Set<String>?
     /// 編輯或清單 popover，同時只開一個（測試會讀取）。
@@ -124,6 +126,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         if self.task?.id != task.id {
             closePopover()
             reviewedPaths = nil
+            commentedRows = [:]
         }
         self.task = task
         self.tasks = tasks
@@ -157,6 +160,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
                 changes.show(source)
                 changes.sizeColumnToFit()
                 refreshCommentList()
+                await loadCommentedRows(from: source, taskID: task.id)
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 reviewedPaths = nil
@@ -165,6 +169,22 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
                 changes.showMessage(message)
             }
         }
+    }
+
+    /// 回到審閱時，沒打開的檔案也要能判斷意見位置有沒有變動（spec C3），所以替有意見的檔案讀一次 diff。
+    /// 讀不到的檔案略過（維持「沒變動」，不誤報）；中途被取消或換了任務就整批丟掉。
+    private func loadCommentedRows(from source: GitChangeSource, taskID: TaskID) async {
+        let commentedPaths = Set(comments.comments(for: taskID).map(\.path))
+        var loaded: [String: [GitDiffRow]] = [:]
+        for change in source.changes where commentedPaths.contains(change.path) {
+            guard let diff = try? await source.diff(of: change) else { continue }
+            guard !Task.isCancelled, task?.id == taskID else { return }
+            loaded[change.path] = GitDiffLayout.unified(diff)
+        }
+        guard !Task.isCancelled, task?.id == taskID else { return }
+        commentedRows = loaded
+        changes.reloadCommentMarkers()
+        refreshCommentList()
     }
 
     static func summary(of review: TaskReview, baseBranch: String) -> String {
@@ -213,7 +233,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         return comments.comment(for: taskID, path: path, covering: searchedRow)
     }
 
-    /// 清單每則意見的狀態。`.moved` 要比對 diff，只判斷逐檔或「全部」清單已載入 diff 的檔案，其他檔案視為 `.current`。
+    /// 清單每則意見的狀態。`.moved` 要比對 diff，優先用畫面已載入的 diff，沒有再用 `commentedRows`，都沒有（還在讀或讀取失敗）視為 `.current`。
     func commentListEntries() -> [ReviewCommentList.Entry] {
         guard let task else { return [] }
         return comments.comments(for: task.id).map { comment in
@@ -223,7 +243,8 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
 
     private func state(of comment: ReviewComment) -> ReviewCommentList.State {
         if let reviewedPaths, !reviewedPaths.contains(comment.path) { return .fileGone }
-        if let rows = changes.displayedRows(forPath: comment.path), !comment.anchor.matches(rows) { return .moved }
+        let rows = changes.displayedRows(forPath: comment.path) ?? commentedRows[comment.path]
+        if let rows, !comment.anchor.matches(rows) { return .moved }
         return .current
     }
 

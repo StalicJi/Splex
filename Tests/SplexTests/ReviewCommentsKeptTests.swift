@@ -154,6 +154,52 @@ final class ReviewCommentsKeptTests: XCTestCase {
         XCTAssertTrue(barTexts.contains { $0.contains("意見 2") }, "\(barTexts)")
     }
 
+    // MARK: - 回到審閱時判斷沒打開的檔案
+
+    /// 意見在沒打開的 b.txt：離開審閱期間那一行被改掉，回到審閱不打開 b.txt 也要標「位置已變動」。
+    func testMovedAnchorMarkedInUnopenedFileAfterReturning() throws {
+        git = FakeTaskGit()
+        git.review = TaskReview(
+            mergeBase: String(repeating: "a", count: 40),
+            changes: [GitFileChange(status: .modified, path: "a.txt", oldPath: nil),
+                      GitFileChange(status: .modified, path: "b.txt", oldPath: nil)],
+            insertions: 2, deletions: 0, baseAheadCount: 0)
+        git.diff = Self.diff
+        book = ReviewCommentBook()
+        let workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { $0 == Self.worktreePath })
+        let workspaceID = try workspaces.createWorkspace(
+            name: "Fix Login", workingDirectory: Self.worktreePath, linkToProject: false)
+        let task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: Self.worktreePath, workspaceID: workspaceID, state: .reviewing, createdAt: Date())
+        let tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let review = TaskReviewViewController(comments: book)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.contentViewController = review
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+
+        let rows = GitDiffLayout.unified(Self.diff)
+        let row = try XCTUnwrap(rows.firstIndex { $0.new?.number == 12 })
+        let anchor = try XCTUnwrap(ReviewCommentAnchor(rows: rows, selection: IndexSet(integer: row), clickedSide: nil))
+        book.save(ReviewComment(change: GitFileChange(status: .modified, path: "b.txt", oldPath: nil),
+                                anchor: anchor, body: "b 的第 12 行"), for: task.id)
+
+        review.load(task, from: tasks)
+        waitUntil("畫面停在 a.txt") { self.git.calls.contains("reviewDiff a.txt") }
+
+        review.cancelRequests()
+        git.diff = GitOutputParser.diff(from: "@@ -10,3 +10,4 @@ f\n a\n b\n+X\n d\n", isTruncated: false)
+        review.load(task, from: tasks)
+
+        waitUntil("沒打開的 b.txt 也判斷出位置已變動") { review.commentListEntries().map(\.state) == [.moved] }
+    }
+
     // MARK: - 輔助
 
     /// 建立「App」與審閱中的任務「Fix Login」兩個 Workspace，選取任務那個；任務窗格跑的是 claude。
