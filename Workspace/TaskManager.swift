@@ -9,6 +9,8 @@ enum TaskManagerError: Error, Equatable {
     case busy
     /// commit 失敗、還原 squash 也失敗：主工作目錄仍有 squash 的暫存內容，附上兩次 git 的輸出。
     case mergeNotReverted(String)
+    /// claude 從 CLI 開的任務已達 `TaskManager.cliTaskLimit` 個，附上目前計入的任務。
+    case limitReached([TaskModel])
 }
 
 /// 建任務表單的即時預覽：送出後會產生的 branch 與 worktree 路徑，以及不能送出的原因。
@@ -58,6 +60,8 @@ final class TaskManager {
     /// 再加一個 `exec` 會變成去執行名為 exec 的程式而失敗（`exec: exec: not found`）。
     static let launchCommand = #""${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
     static let promptEnvironmentKey = "SPLEX_TASK_PROMPT"
+    /// claude 從 CLI 開的任務（`origin != nil`）最多同時存在幾個；遺失與清理未完成的也算，手動建立的不算。
+    static let cliTaskLimit = 5
 
     struct Draft: Equatable {
         var repositoryRoot: String
@@ -76,11 +80,14 @@ final class TaskManager {
     private let save: (TaskDocument) -> Void
     private let directoryExists: (String) -> Bool
     private let now: () -> Date
+    private let flushWrites: () -> Void
+    /// 最後一個排進來的建立請求；下一個建立先等它結束（不論成敗）。
+    private var creationTail: Task<Void, Never>?
 
     init(
         workspaces: WorkspaceManager, git: TaskGit, document: TaskDocument, save: @escaping (TaskDocument) -> Void,
         directoryExists: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init, flush: @escaping () -> Void = {}
     ) {
         self.workspaces = workspaces
         self.git = git
@@ -88,9 +95,15 @@ final class TaskManager {
         self.save = save
         self.directoryExists = directoryExists
         self.now = now
+        self.flushWrites = flush
     }
 
     var document: TaskDocument { TaskDocument(tasks: tasks) }
+
+    /// 同步等背景的存檔寫完（App 結束前呼叫）。
+    func flush() {
+        flushWrites()
+    }
 
     func task(_ id: TaskID) -> TaskModel? {
         tasks.first { $0.id == id }
@@ -117,8 +130,14 @@ final class TaskManager {
     }
 
     func preview(_ draft: Draft) async -> TaskPreview {
-        let existingSlugs = Set(tasks.map { String($0.branch.dropFirst(TaskSlug.branch(for: "").count)) })
-        let slug = TaskSlug.resolve(name: draft.name, date: now(), existing: existingSlugs)
+        let prefix = TaskSlug.branch(for: "")
+        // 紀錄以外的 `task/` branch（例如上次留下的）也算用過，日期編號才不會一直撞到「branch 已存在」。
+        let taskBranches = draft.repositoryRoot.isEmpty
+            ? [] : ((try? await git.localBranches(repository: draft.repositoryRoot)) ?? []).filter { $0.hasPrefix(prefix) }
+        let existingSlugs = Set((tasks.map(\.branch) + taskBranches).map { String($0.dropFirst(prefix.count)) })
+        let slug = TaskSlug.resolve(name: draft.name, date: now(), existing: existingSlugs) { [directoryExists] in
+            directoryExists(TaskSlug.worktreePath(for: $0, repositoryRoot: draft.repositoryRoot))
+        }
         let branch = TaskSlug.branch(for: slug)
         let path = TaskSlug.worktreePath(for: slug, repositoryRoot: draft.repositoryRoot)
         return TaskPreview(slug: slug, branch: branch, worktreePath: path,
@@ -144,10 +163,35 @@ final class TaskManager {
         return nil
     }
 
-    /// 建 worktree 與 branch → 建 Workspace 並以任務描述啟動 claude → 存紀錄。
-    /// Workspace 建立失敗時倒序移除 worktree 與 branch，不留下紀錄。
+    /// 建 worktree 與 branch → 建 Workspace 並以任務描述啟動 claude → 存紀錄。表單（`origin` 為 nil）與 CLI 共用。
+    ///
+    /// 建立請求依序執行：前一個結束（不論成敗）才開始下一個，所以上限檢查與預覽看得到前一個建好的任務，
+    /// 預覽確認過的 branch 與路徑也不會被 Splex 自己的另一個建立搶走。
+    /// `origin` 不為 nil 時檢查 CLI 任務上限，而且不切換到新 Workspace。
+    /// 失敗時倒序移除這次建的 worktree 與 branch，不留下紀錄；branch 或資料夾被外部搶先時這次沒建任何東西，不移除。
     @discardableResult
-    func create(_ draft: Draft) async throws -> TaskID {
+    func create(_ draft: Draft, origin: TaskOrigin? = nil) async throws -> TaskID {
+        let previous = creationTail
+        let creation = Task {
+            await previous?.value
+            // 排隊期間呼叫端取消了：輪到時直接結束，不碰 git。
+            try Task.checkCancellation()
+            return try await self.performCreate(draft, origin: origin)
+        }
+        creationTail = Task { _ = await creation.result }
+        // 建立在另一個 Task 裡跑，呼叫端（表單按取消）的取消要轉過去，git 才會被中止並回滾。
+        return try await withTaskCancellationHandler {
+            try await creation.value
+        } onCancel: {
+            creation.cancel()
+        }
+    }
+
+    private func performCreate(_ draft: Draft, origin: TaskOrigin?) async throws -> TaskID {
+        if origin != nil {
+            let openedFromCLI = tasks.filter { $0.origin != nil }
+            if openedFromCLI.count >= Self.cliTaskLimit { throw TaskManagerError.limitReached(openedFromCLI) }
+        }
         let preview = await preview(draft)
         if let problem = preview.problem { throw TaskManagerError.invalidDraft(problem) }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,31 +199,40 @@ final class TaskManager {
         do {
             try await git.addWorktree(
                 repository: draft.repositoryRoot, path: preview.worktreePath, branch: preview.branch, baseCommit: baseCommit)
-        } catch is CancellationError {
-            // 使用者取消時 git 被中途結束，可能已建了一半；預覽確認過 branch 原本不存在，可以放心移除。
-            try? await git.removeWorktree(repository: draft.repositoryRoot, path: preview.worktreePath)
-            try? await git.deleteBranch(preview.branch, repository: draft.repositoryRoot)
-            throw CancellationError()
+        } catch TaskGitError.alreadyExists {
+            // 預覽之後被 Splex 以外的程序搶先建立：這次什麼都沒建，branch 與資料夾是別人的，不能移除。
+            throw TaskManagerError.invalidDraft("branch 或資料夾已經被其他程式建立，請換一個名稱。")
+        } catch {
+            // 其他錯誤或使用者取消（git 被中途結束）時可能已建了一半；預覽確認過 branch 原本不存在，可以放心移除。
+            await rollBack(draft, preview)
+            throw error
         }
 
         let workspaceID: WorkspaceID
         do {
             workspaceID = try workspaces.createWorkspace(
                 name: name, workingDirectory: preview.worktreePath, linkToProject: false,
-                firstLaunch: SessionLaunch(command: Self.launchCommand, environment: [Self.promptEnvironmentKey: draft.prompt]))
+                firstLaunch: SessionLaunch(command: Self.launchCommand, environment: [Self.promptEnvironmentKey: draft.prompt]),
+                select: origin == nil)
         } catch {
-            try? await git.removeWorktree(repository: draft.repositoryRoot, path: preview.worktreePath)
-            try? await git.deleteBranch(preview.branch, repository: draft.repositoryRoot)
+            await rollBack(draft, preview)
             throw error
         }
 
         let task = TaskModel(
             id: TaskID(), name: name, prompt: draft.prompt, repositoryRoot: draft.repositoryRoot,
             baseBranch: draft.baseBranch, baseCommit: baseCommit, branch: preview.branch,
-            worktreePath: preview.worktreePath, workspaceID: workspaceID, state: .working, createdAt: now())
+            worktreePath: preview.worktreePath, workspaceID: workspaceID, state: .working, createdAt: now(),
+            origin: origin)
         tasks.append(task)
         commit()
         return task.id
+    }
+
+    /// 倒序移除這次建立的 worktree 與 branch。
+    private func rollBack(_ draft: Draft, _ preview: TaskPreview) async {
+        try? await git.removeWorktree(repository: draft.repositoryRoot, path: preview.worktreePath)
+        try? await git.deleteBranch(preview.branch, repository: draft.repositoryRoot)
     }
 
     // MARK: - 狀態

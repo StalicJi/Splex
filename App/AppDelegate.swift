@@ -138,7 +138,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return (manager, loadProblem)
     }
 
-    /// 讀取 `tasks.json`；無法讀取時改用空白紀錄（原檔已備份）。存檔在背景序列佇列寫入，任務狀態很少變動，不必延遲合併。
+    /// 讀取 `tasks.json`；無法讀取時改用空白紀錄（原檔已備份）。存檔在背景序列佇列寫入，任務狀態很少變動，不必延遲合併；
+    /// `flush()` 排一個空工作到同一個佇列並等它，前面的寫入就都完成了。
     private func makeTaskManager(workspaces: WorkspaceManager) -> TaskManager {
         let repository: TaskRepository
         do {
@@ -170,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 Self.logger.error("任務紀錄編碼失敗：\(error.localizedDescription, privacy: .public)")
             }
-        })
+        }, flush: { writeQueue.sync {} })
     }
 
     private func createDefaultWorkspace(in manager: WorkspaceManager) {

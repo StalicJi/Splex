@@ -19,15 +19,29 @@ final class TaskManagerTests: XCTestCase {
     }
 
     private func makeManager(
-        document: TaskDocument = TaskDocument(), workspaceDocument: WorkspaceDocument = WorkspaceDocument()
+        document: TaskDocument = TaskDocument(), workspaceDocument: WorkspaceDocument = WorkspaceDocument(),
+        flush: @escaping () -> Void = {}
     ) -> TaskManager {
         workspaces = WorkspaceManager(
             document: workspaceDocument, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { [unowned self] in exists($0) })
         return TaskManager(
             workspaces: workspaces, git: git, document: document, save: { [unowned self] in saved.append($0) },
-            directoryExists: { [unowned self] in exists($0) })
+            directoryExists: { [unowned self] in exists($0) }, now: { Self.now }, flush: flush)
     }
+
+    /// 固定的「現在」，日期編號的 slug 才不會在午夜前後變動。
+    static let now = Date(timeIntervalSince1970: 1_792_670_400)
+
+    /// `now` 當天的日期編號前綴（`yyyyMMdd`）。
+    static var day: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd"
+        return formatter.string(from: now)
+    }
+
+    private let origin = TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "主控")
 
     private var draft: TaskManager.Draft {
         TaskManager.Draft(repositoryRoot: Self.repositoryRoot, baseBranch: "main", name: "Fix Login", prompt: "把登入修好")
@@ -113,6 +127,118 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertTrue(manager.tasks.isEmpty)
         XCTAssertTrue(saved.isEmpty)
         XCTAssertTrue(workspaces.workspaces.isEmpty)
+    }
+
+    /// 表單與 CLI 同時建立：第二個等第一個建完才開始，看得到第一個用掉的日期編號。
+    func testFormAndCLICreationsAreSerialized() async throws {
+        let manager = makeManager()
+        let gate = git.holdAddWorktree()
+
+        let first = Task { try await manager.create(Draft(name: "修登入")) }
+        let second = Task { try await manager.create(Draft(name: "修登入", prompt: "另一件事"), origin: origin) }
+        while !git.callNames().contains("addWorktree") { await Task.yield() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(git.callNames().filter { $0 == "addWorktree" }.count, 1, "第一個建完前第二個不開始：\(git.calls)")
+        gate.release()
+        let firstID = try await first.value
+        let secondID = try await second.value
+
+        XCTAssertEqual(manager.task(firstID)?.branch, "task/\(Self.day)-1")
+        XCTAssertEqual(manager.task(secondID)?.branch, "task/\(Self.day)-2")
+        let worktreeCalls = git.calls.filter { $0.hasPrefix("addWorktree") }
+        XCTAssertEqual(worktreeCalls.count, 2)
+        XCTAssertTrue(worktreeCalls.first?.hasPrefix("addWorktree task/\(Self.day)-1 ") ?? false, "\(worktreeCalls)")
+        XCTAssertTrue(worktreeCalls.last?.hasPrefix("addWorktree task/\(Self.day)-2 ") ?? false, "\(worktreeCalls)")
+    }
+
+    /// CLI 開的任務最多 5 個；手動建立的不計入，也不受上限限制。
+    func testCLICreationRespectsLimitAndIgnoresManualTasks() async throws {
+        let manager = makeManager()
+        for index in 1...2 { try await manager.create(Draft(name: "manual \(index)")) }
+        for index in 1...TaskManager.cliTaskLimit { try await manager.create(Draft(name: "cli \(index)"), origin: origin) }
+        XCTAssertEqual(TaskManager.cliTaskLimit, 5)
+
+        do {
+            try await manager.create(Draft(name: "cli 6"), origin: origin)
+            XCTFail("第 6 個 CLI 任務應被拒")
+        } catch TaskManagerError.limitReached(let counted) {
+            XCTAssertEqual(counted.count, 5)
+            XCTAssertTrue(counted.allSatisfy { $0.origin != nil })
+            XCTAssertEqual(counted.map(\.name), (1...5).map { "cli \($0)" })
+        }
+        XCTAssertFalse(git.calls.contains { $0.hasPrefix("addWorktree task/cli-6") }, "被拒時不碰 git")
+
+        try await manager.create(Draft(name: "manual 3"))
+        XCTAssertEqual(manager.tasks.count, 8)
+        XCTAssertEqual(manager.tasks.last?.origin, nil)
+        XCTAssertEqual(manager.tasks.filter { $0.origin == origin }.count, 5, "建立時記下開啟者")
+    }
+
+    /// CLI 開任務不搶走使用者正在看的 Workspace；表單建立照舊切到新 Workspace。
+    func testCLICreationKeepsSelectedWorkspace() async throws {
+        let manager = makeManager()
+        let current = try workspaces.createWorkspace(name: "目前", workingDirectory: Self.repositoryRoot, linkToProject: false)
+
+        let cliTask = try await manager.create(Draft(name: "from cli"), origin: origin)
+        XCTAssertEqual(workspaces.selectedWorkspace?.id, current)
+        XCTAssertNotNil(manager.task(cliTask).flatMap { workspaces.workspace($0.workspaceID) })
+
+        let formTask = try await manager.create(Draft(name: "from form"))
+        XCTAssertEqual(workspaces.selectedWorkspace?.id, manager.task(formTask)?.workspaceID)
+    }
+
+    /// branch 或資料夾在預覽之後被外部程序搶先建立：Splex 什麼都沒建，不回滾（不能刪掉別人的 branch）。
+    func testExternallyTakenBranchIsNotRolledBack() async throws {
+        let manager = makeManager()
+        git.fail("addWorktree", with: TaskGitError.alreadyExists("fatal: a branch named 'task/fix-login' already exists"))
+
+        do {
+            try await manager.create(draft)
+            XCTFail("應拋出 invalidDraft")
+        } catch let error as TaskManagerError {
+            XCTAssertEqual(error, .invalidDraft("branch 或資料夾已經被其他程式建立，請換一個名稱。"))
+        }
+
+        XCTAssertFalse(git.callNames().contains("removeWorktree"), "\(git.calls)")
+        XCTAssertFalse(git.callNames().contains("deleteBranch"), "\(git.calls)")
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
+    /// git worktree add 的其他錯誤可能已建了一半，倒序移除。
+    func testOtherAddWorktreeFailureRollsBack() async throws {
+        let manager = makeManager()
+        git.fail("addWorktree")
+
+        do {
+            try await manager.create(draft)
+            XCTFail("應拋出 git 的錯誤")
+        } catch is FakeTaskGit.Failure {}
+
+        XCTAssertEqual(Array(git.calls.suffix(2)), ["removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login"])
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
+    /// 日期編號跳過已存在的 `task/` branch（紀錄裡沒有的，例如上次留下的）與已存在的資料夾。
+    func testDateSlugSkipsExistingTaskBranches() async throws {
+        let manager = makeManager()
+        git.branches = ["main", "task/\(Self.day)-1"]
+
+        let preview = await manager.preview(Draft(name: "修登入"))
+        XCTAssertEqual(preview.branch, "task/\(Self.day)-2")
+        XCTAssertNil(preview.problem)
+
+        directories.insert(TaskSlug.worktreePath(for: "\(Self.day)-2", repositoryRoot: Self.repositoryRoot))
+        let folderTaken = await manager.preview(Draft(name: "修登入"))
+        XCTAssertEqual(folderTaken.branch, "task/\(Self.day)-3")
+    }
+
+    func testFlushRunsInjectedFlush() {
+        var flushCount = 0
+        let manager = makeManager(flush: { flushCount += 1 })
+
+        manager.flush()
+
+        XCTAssertEqual(flushCount, 1)
     }
 
     func testFormDefaultsUseMainWorktreeAndItsCurrentBranch() async throws {

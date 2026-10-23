@@ -19,15 +19,18 @@ enum TaskSlug {
         return result.isEmpty ? nil : result
     }
 
-    /// 名稱產生不出 slug（例如全是中文）時改用 `yyyyMMdd-N`，N 從 1 起跳、跳過 `existing` 裡已用過的。
-    static func resolve(name: String, date: Date, existing: Set<String>) -> String {
+    /// 名稱產生不出 slug（例如全是中文）時改用 `yyyyMMdd-N`，N 從 1 起跳、跳過 `existing` 裡已用過的
+    /// 與 `isTaken` 回報已被占用的（例如資料夾已存在）。
+    static func resolve(
+        name: String, date: Date, existing: Set<String>, isTaken: (String) -> Bool = { _ in false }
+    ) -> String {
         if let slug = slug(from: name) { return slug }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd"
         let day = formatter.string(from: date)
         var number = 1
-        while existing.contains("\(day)-\(number)") { number += 1 }
+        while existing.contains("\(day)-\(number)") || isTaken("\(day)-\(number)") { number += 1 }
         return "\(day)-\(number)"
     }
 

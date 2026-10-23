@@ -82,6 +82,46 @@ final class TaskGitTests: XCTestCase {
         XCTAssertFalse(try output("worktree", "list").contains(worktreePath))
     }
 
+    /// git 回報 branch 或路徑已存在（被外部程序搶先）時改拋 `alreadyExists`，任務流程據此不回滾；其他錯誤維持原樣。
+    func testAddWorktreeAlreadyExistsIsClassified() async throws {
+        let git = TaskGitCLI(runner: try fakeGitRunner(stderr: "fatal: a branch named 'x' already exists"))
+        do {
+            try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "x", baseCommit: "HEAD")
+            XCTFail("應該拋出錯誤")
+        } catch let error as TaskGitError {
+            XCTAssertEqual(error, .alreadyExists("fatal: a branch named 'x' already exists"))
+        }
+
+        let other = TaskGitCLI(runner: try fakeGitRunner(stderr: "fatal: invalid reference: x"))
+        do {
+            try await other.addWorktree(repository: repository.path, path: worktreePath, branch: "x", baseCommit: "HEAD")
+            XCTFail("應該拋出錯誤")
+        } catch let error as GitError {
+            XCTAssertEqual(error, .commandFailed(stderr: "fatal: invalid reference: x"))
+        }
+    }
+
+    /// 真的 git 遇到 branch 或資料夾已存在時，訊息（LC_ALL=C）也被認成 `alreadyExists`，而且不留下這次建的 branch。
+    func testAddWorktreeCollisionsWithRealGitAreClassified() async throws {
+        let base = try await git.commit(of: "main", repository: repository.path)
+        try run("branch", "task/a")
+        do {
+            try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "task/a", baseCommit: base)
+            XCTFail("branch 已存在，應該失敗")
+        } catch TaskGitError.alreadyExists {}
+        let kept = try await git.branchExists("task/a", repository: repository.path)
+        XCTAssertTrue(kept, "別人的 branch 不刪")
+
+        try FileManager.default.createDirectory(atPath: worktreePath + "/sub", withIntermediateDirectories: true)
+        do {
+            try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "task/b", baseCommit: base)
+            XCTFail("資料夾已存在，應該失敗")
+        } catch TaskGitError.alreadyExists {}
+        let leftover = try await git.branchExists("task/b", repository: repository.path)
+        XCTAssertFalse(leftover, "路徑衝突時 git 已先建好 branch，要刪掉，不留下這次建的東西")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: worktreePath + "/sub"), "別人的資料夾不動")
+    }
+
     func testBranchQueries() async throws {
         try run("branch", "dev")
         let current = try await git.currentBranch(repository: repository.path)
@@ -234,6 +274,16 @@ final class TaskGitTests: XCTestCase {
     }
 
     // MARK: - 輔助
+
+    /// 假的 git：把 `stderr` 印到標準錯誤並以 128 結束。
+    private func fakeGitRunner(stderr: String) throws -> GitCommandRunner {
+        let script = parent.appendingPathComponent("fake-git-\(UUID().uuidString)")
+        try "#!/bin/sh\necho \"\(stderr)\" >&2\nexit 128\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var runner = GitCommandRunner()
+        runner.executable = script
+        return runner
+    }
 
     private func write(_ path: String, _ content: String, in directory: URL? = nil) throws {
         let url = (directory ?? repository).appendingPathComponent(path)

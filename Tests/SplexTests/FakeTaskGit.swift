@@ -11,10 +11,16 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     private var _calls: [String] = []
     private var _failures: [String: [Error]] = [:]
     private var _worktrees: Set<String> = []
+    private var _existingBranches: Set<String> = ["main"]
+    private var _heldAddWorktree: Gate?
 
     var currentBranch: String? = "main"
     var branches = ["main"]
-    var existingBranches: Set<String> = ["main"]
+    /// `branchExists` 視為存在的 branch；`addWorktree` 成功時會加入新的任務 branch。
+    var existingBranches: Set<String> {
+        get { lock.withLock { _existingBranches } }
+        set { lock.withLock { _existingBranches = newValue } }
+    }
     var commits: [String: String] = ["main": String(repeating: "a", count: 40)]
     var headBranches: [String: String] = [:]
     var review = TaskReview(mergeBase: String(repeating: "a", count: 40), changes: [], insertions: 0, deletions: 0,
@@ -37,6 +43,40 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     /// 讓 `method` 下一次被呼叫時拋出 `error`；可以排好幾次。
     func fail(_ method: String, with error: Error = Failure(message: "fatal: 測試指定的錯誤")) {
         lock.withLock { _failures[method, default: []].append(error) }
+    }
+
+    /// 讓下一次 `addWorktree` 停在 git 執行途中，直到 `Gate.release()`（模擬建立途中另一個建立請求進來）。
+    func holdAddWorktree() -> Gate {
+        let gate = Gate()
+        lock.withLock { _heldAddWorktree = gate }
+        return gate
+    }
+
+    /// `holdAddWorktree` 的閘門；先 release 再被等待時直接通過。
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isReleased = false
+        private var waiter: CheckedContinuation<Void, Never>?
+
+        func release() {
+            let waiting: CheckedContinuation<Void, Never>? = lock.withLock {
+                isReleased = true
+                defer { waiter = nil }
+                return waiter
+            }
+            waiting?.resume()
+        }
+
+        fileprivate func wait() async {
+            await withCheckedContinuation { continuation in
+                let passes: Bool = lock.withLock {
+                    if isReleased { return true }
+                    waiter = continuation
+                    return false
+                }
+                if passes { continuation.resume() }
+            }
+        }
     }
 
     func callNames() -> [String] {
@@ -79,10 +119,18 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
 
     func addWorktree(repository: String, path: String, branch: String, baseCommit: String) async throws {
         try record("addWorktree", "\(branch) \(baseCommit) \(path)")
+        let held: Gate? = lock.withLock {
+            defer { _heldAddWorktree = nil }
+            return _heldAddWorktree
+        }
+        await held?.wait()
         if addWorktreeHangs {
             try await Task.sleep(for: .seconds(60))
         }
-        if addWorktreeCreatesFolder { lock.withLock { _ = _worktrees.insert(path) } }
+        lock.withLock {
+            _ = _existingBranches.insert(branch)
+            if addWorktreeCreatesFolder { _ = _worktrees.insert(path) }
+        }
     }
 
     func mainWorktreeRoot(containing directory: String) async throws -> String {

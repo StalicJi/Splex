@@ -53,6 +53,8 @@ struct MainTreeStatus: Equatable, Sendable {
 enum TaskGitError: Error, Equatable {
     /// squash 合併有衝突（已還原），附上衝突的檔案。
     case conflicts([String])
+    /// `git worktree add` 回報 branch 或路徑已存在（被 Splex 以外的程序搶先建立），這次沒有留下任何東西；附上 git 的 stderr。
+    case alreadyExists(String)
 }
 
 /// 審閱畫面交給 `GitChangesPane` 的變更來源。
@@ -98,7 +100,17 @@ struct TaskGitCLI: TaskGit {
     }
 
     func addWorktree(repository: String, path: String, branch: String, baseCommit: String) async throws {
-        _ = try await runner.run(["worktree", "add", "-b", branch, path, baseCommit], in: repository, isReadOnly: false)
+        do {
+            _ = try await runner.run(["worktree", "add", "-b", branch, path, baseCommit], in: repository, isReadOnly: false)
+        } catch GitError.commandFailed(let stderr) where stderr.contains("already exists") {
+            // git 以 LC_ALL=C 執行，訊息固定。branch 已存在（a branch named … already exists）時什麼都沒建；
+            // 路徑已存在（'…' already exists）時 git 已先建好 -b 的 branch 才檢查路徑，那條 branch 是這次建的，
+            // 刪掉它，讓 alreadyExists 一律表示這次沒留下任何東西（資料夾是別人的，不動）。
+            if !stderr.contains("a branch named") {
+                try? await deleteBranch(branch, repository: repository)
+            }
+            throw TaskGitError.alreadyExists(stderr)
+        }
     }
 
     func headBranch(worktree: String) async throws -> String? {

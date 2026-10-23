@@ -156,9 +156,11 @@ final class WorkspaceManager {
     // MARK: - Workspace 操作
 
     /// 建立 Workspace，並在其中開啟一個終端機。`firstLaunch` 只套用在這個終端機的第一次啟動（例如任務啟動 claude）。
+    /// `select` 為 false 時不切換到新 Workspace（claude 從 CLI 開任務時不搶走使用者正在看的畫面）。
     @discardableResult
     func createWorkspace(
-        name: String, workingDirectory: String, linkToProject: Bool, firstLaunch: SessionLaunch? = nil
+        name: String, workingDirectory: String, linkToProject: Bool, firstLaunch: SessionLaunch? = nil,
+        select: Bool = true
     ) throws -> WorkspaceID {
         let directory = (workingDirectory as NSString).standardizingPath
         guard directoryExists(directory) else { throw WorkspaceManagerError.directoryNotFound(directory) }
@@ -173,7 +175,7 @@ final class WorkspaceManager {
             createdAt: now,
             updatedAt: now)
         document.workspaces.append(workspace)
-        document.selectedWorkspaceID = workspace.id
+        if select { document.selectedWorkspaceID = workspace.id }
         addTab(to: workspace.id, workingDirectory: directory, launch: firstLaunch)
         commit([.list, .content(workspace.id)])
         return workspace.id
