@@ -51,6 +51,8 @@ final class WorkspaceManager {
     private let directoryExists: (String) -> Bool
     /// Splex 是否為作用中的 App。不是作用中時，使用者沒有在看任何終端機。
     private let isAppActive: () -> Bool
+    /// 目前選取的 Workspace 的終端機是否被 Git 歷史或審閱蓋住；由內容區設定，預設 false。
+    var isTerminalCovered: () -> Bool = { false }
     /// 終端機前景 AI CLI 目前的對話；不是 AI CLI 或對不上時回傳 nil。
     private let locateConversation: @MainActor (TerminalSession) -> AgentConversation?
     private var pendingAttention = AttentionQueue()
@@ -627,6 +629,24 @@ final class WorkspaceManager {
         onChange?(.attention)
     }
 
+    /// 蓋住或露出終端機後呼叫：露出來的終端機視為已看到，有提示被清掉才通知 UI。
+    func terminalCoverageDidChange() {
+        if reconcileAttention() {
+            onChange?(.attention)
+        }
+    }
+
+    /// 只清除「回答完成」提示（使用者進入審閱看過結果了）；等待、失敗與終端機提示不動。
+    func clearAnsweredNotices(in workspaceID: WorkspaceID) {
+        let removed = pendingAttention.removeAll {
+            guard $0.workspaceID == workspaceID, case .agent(.answered) = $0.reason else { return false }
+            return true
+        }
+        if removed {
+            onChange?(.attention)
+        }
+    }
+
     /// 回到 Splex 時，正在顯示的作用中窗格視為已看到。
     func appDidBecomeActive() {
         if reconcileAttention() {
@@ -691,8 +711,9 @@ final class WorkspaceManager {
     }
 
     /// 使用者正在看的終端機：作用中 App 裡，選取的 Workspace 的選取 Tab 的作用中窗格。
+    /// 終端機被 Git 歷史或審閱蓋住時使用者看不到它，所以不算「正在看」，提示照常提出、也不會被清掉。
     private var viewedSessionID: SessionID? {
-        guard isAppActive(), let tab = selectedWorkspace?.selectedTab else { return nil }
+        guard isAppActive(), !isTerminalCovered(), let tab = selectedWorkspace?.selectedTab else { return nil }
         return tab.paneSessions[tab.activePaneID]
     }
 
