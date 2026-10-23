@@ -134,6 +134,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         attentionMenu.onReveal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         manager.onChange = { [weak self] change in self?.handle(change) }
+        manager.isTerminalCovered = { [weak content] in content?.isTerminalCovered ?? false }
         content.tasks = self.tasks
         sidebar.tasks = self.tasks
         content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
@@ -337,8 +338,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         item.isEnabled = manager.selectedWorkspace != nil
     }
 
-    /// Git 歷史開著時，作用在終端機上的指令停用：被蓋住的終端機看不到結果，也避免誤關。
-    private static let terminalActions: Set<Selector> = [
+    /// Git 歷史或審閱蓋住終端機時，作用在終端機上的指令停用：被蓋住的終端機看不到結果，也避免誤關。
+    /// 這些 action 開頭也各自擋一次，不經過選單驗證的直接呼叫同樣無效。
+    static let terminalActions: Set<Selector> = [
         #selector(newTab(_:)), #selector(closeTab(_:)), #selector(selectNextTab(_:)), #selector(selectPreviousTab(_:)),
         #selector(splitRight(_:)), #selector(splitDown(_:)), #selector(focusNextPane(_:)),
         #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)), #selector(resizePane(_:)),
@@ -531,7 +533,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return
         }
         switch action {
-        case .review: tasks.startReview(id)
+        case .review:
+            tasks.startReview(id)
+            // 進入審閱就是在看 claude 做完的結果，「回答完成」算看過；等你授權與子代理失敗仍要處理，保留。
+            if let task = tasks.task(id), task.state == .reviewing {
+                manager.clearAnsweredNotices(in: task.workspaceID)
+            }
         case .resume:
             confirmDroppingComments(of: id) { [weak self] in
                 self?.tasks.resumeWork(id)
@@ -787,23 +794,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 選單指令：Tab / Pane
 
     @objc func newTab(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id else { return }
         manager.newTab(in: id)
         content.focusActiveTerminal(force: true)
     }
 
     @objc func closeTab(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         guard let window, let tabID = manager.selectedWorkspace?.selectedTab?.id else { return }
         WorkspaceActions.closeTab(tabID, manager: manager, window: window)
     }
 
     @objc func selectNextTab(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id else { return }
         manager.selectAdjacentTab(offset: 1, in: id)
         content.focusActiveTerminal(force: true)
     }
 
     @objc func selectPreviousTab(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id else { return }
         manager.selectAdjacentTab(offset: -1, in: id)
         content.focusActiveTerminal(force: true)
@@ -821,45 +832,54 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     @objc func splitRight(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         split(.right)
     }
 
     @objc func splitDown(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         split(.down)
     }
 
     @objc func focusNextPane(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         focusPane(.next)
     }
 
     @objc func focusPreviousPane(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         focusPane(.previous)
     }
 
     /// 選單項目的 tag 為 `PaneDirection.allCases` 的索引。
     @objc func focusPaneInDirection(_ sender: NSMenuItem) {
+        guard !content.isTerminalCovered else { return }
         guard let direction = Self.direction(fromTag: sender.tag) else { return }
         focusPane(.direction(direction))
     }
 
     /// 選單項目的 tag 為 `PaneDirection.allCases` 的索引；每次移動與 Ghostty 預設 keybind 相同的 10 點。
     @objc func resizePane(_ sender: NSMenuItem) {
+        guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id, let direction = Self.direction(fromTag: sender.tag) else { return }
         manager.resizeSplit(direction, by: 10, in: content.terminalAreaBounds, workspaceID: id)
     }
 
     @objc func equalizePanes(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id else { return }
         manager.equalizeSplits(in: id)
     }
 
     @objc func togglePaneZoom(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id else { return }
         manager.toggleZoom(in: id)
         content.focusActiveTerminal(force: true)
     }
 
     @objc func closePane(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
         guard let window, let pane = manager.selectedWorkspace?.selectedTab?.activePaneID else { return }
         WorkspaceActions.closePane(pane, manager: manager, window: window)
     }
@@ -885,7 +905,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let workspace = manager.selectedWorkspace
         let tab = workspace?.selectedTab
-        if content.isShowingGitHistory, let action = menuItem.action, Self.terminalActions.contains(action) {
+        if content.isTerminalCovered, let action = menuItem.action, Self.terminalActions.contains(action) {
             return false
         }
         switch menuItem.action {

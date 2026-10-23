@@ -9,10 +9,16 @@ final class TaskReviewViewTests: XCTestCase {
     private let git = FakeTaskGit()
     private var controller: MainWindowController?
     private var tasks: TaskManager!
+    private var workspaces: WorkspaceManager!
+    private var fixture: ClaudeHomeFixture?
+    private var appWorkspaceID: WorkspaceID!
+    /// `makeClaudeTask` 建立的 Manager 讀這個值當作 Splex 是否在前景。
+    private var isAppActive = true
 
     override func tearDown() async throws {
         controller?.window?.orderOut(nil)
         controller = nil
+        fixture?.remove()
         try await super.tearDown()
     }
 
@@ -29,7 +35,57 @@ final class TaskReviewViewTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let controller = MainWindowController(manager: workspaces, tasks: tasks)
         self.controller = controller
+        self.workspaces = workspaces
         return (controller, try XCTUnwrap(controller.window), task)
+    }
+
+    private static let claudePid: Int32 = 4242
+
+    /// 「App」與任務「Fix Login」兩個 Workspace，選取任務那個；任務窗格跑的是 claude（pid 4242），
+    /// claude 的狀態讀暫存家目錄（`ClaudeHomeFixture`）。回傳任務與 claude 窗格的 Session。
+    private func makeClaudeTask(state: TaskState) throws -> (MainWindowController, NSWindow, TaskModel, SessionID) {
+        let fixture = try ClaudeHomeFixture()
+        self.fixture = fixture
+        let workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) },
+            isAppActive: { [unowned self] in self.isAppActive })
+        self.workspaces = workspaces
+        appWorkspaceID = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let workspaceID = try workspaces.createWorkspace(
+            name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
+        let claude = try activeSession(in: workspaceID)
+        let session = try XCTUnwrap(workspaces.liveSession(claude) as? FakeTerminalSession)
+        session.codingAgent = .claude
+        session.foregroundProcessID = Self.claudePid
+
+        let task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: state, createdAt: Date())
+        tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let controller = MainWindowController(
+            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home))
+        self.controller = controller
+        return (controller, try XCTUnwrap(controller.window), task, claude)
+    }
+
+    private func activeSession(in workspaceID: WorkspaceID) throws -> SessionID {
+        let tab = try XCTUnwrap(workspaces.workspace(workspaceID)?.selectedTab)
+        return try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+    }
+
+    private func registerClaude(status: String, waitingFor: String? = nil) throws {
+        let fixture = try XCTUnwrap(fixture)
+        try fixture.register(pid: Self.claudePid, sessionId: "s1", status: status, waitingFor: waitingFor)
+        try fixture.appendTranscript(sessionId: "s1", [])
+    }
+
+    /// 讀一次 claude 狀態並等它讀完；用獨立的 `AgentMonitor`，不必等主視窗每 2 秒一次的定時讀取。
+    private func refresh(_ monitor: AgentMonitor) {
+        var isDone = false
+        monitor.refresh { isDone = true }
+        waitUntil("讀完 claude 狀態") { isDone }
     }
 
     private func setReview(files: Int, insertions: Int, deletions: Int, ahead: Int) {
@@ -109,7 +165,141 @@ final class TaskReviewViewTests: XCTestCase {
         waitUntil("沒有修改時顯示說明") { self.texts(in: window).contains("這個任務還沒有修改。") }
     }
 
+    // MARK: - 審閱蓋住終端機
+
+    func testTerminalCommandsAreDisabledWhileReviewing() throws {
+        let (controller, _, task) = try makeController()
+        let tabBefore = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTab)
+        let sessionsBefore = engine.createdSessions.count
+
+        for action in MainWindowController.terminalActions {
+            XCTAssertFalse(controller.validateMenuItem(menuItem(action)), "審閱中停用 \(action)")
+        }
+        controller.closePane(nil)
+        controller.splitRight(nil)
+
+        let tabAfter = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTab)
+        XCTAssertEqual(tabAfter.layout.paneIDs, tabBefore.layout.paneIDs, "直接呼叫 action 也不分割、不關窗格")
+        XCTAssertEqual(engine.createdSessions.count, sessionsBefore, "不開新的終端機")
+        XCTAssertTrue(engine.createdSessions.allSatisfy { !$0.isClosed }, "終端機都還在")
+
+        tasks.resumeWork(task.id)
+        XCTAssertTrue(controller.validateMenuItem(menuItem(#selector(MainWindowController.closePane(_:)))))
+    }
+
+    func testCoveredTerminalNeverBecomesFirstResponder() throws {
+        engine.makeFocusView = { FocusableView() }
+        let (controller, window, task) = try makeController(state: .working)
+        let content = try contentController(of: window)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        content.focusActiveTerminal(force: true)
+        XCTAssertTrue(window.firstResponder === session.focusView, "前提：終端機有焦點")
+
+        tasks.startReview(task.id)
+        XCTAssertFalse(isInTerminal(window.firstResponder), "開始審閱時焦點離開終端機")
+        let review = try XCTUnwrap(descendants(of: NSView.self, in: window.contentView)
+            .first { $0.identifier?.rawValue == "TaskReview" })
+        XCTAssertTrue(window.makeFirstResponder(review))
+        content.focusActiveTerminal(force: true)
+        XCTAssertFalse(isInTerminal(window.firstResponder), "審閱中不把焦點交給終端機")
+
+        tasks.resumeWork(task.id)
+        content.focusActiveTerminal(force: true)
+        XCTAssertTrue(window.firstResponder === session.focusView, "離開審閱後焦點回到終端機")
+
+        controller.toggleGitHistory(nil)
+        XCTAssertTrue(controller.isShowingGitHistory)
+        XCTAssertFalse(isInTerminal(window.firstResponder), "開 Git 歷史時焦點離開終端機")
+        content.focusActiveTerminal(force: true)
+        XCTAssertFalse(isInTerminal(window.firstResponder), "Git 歷史開著時不把焦點交給終端機")
+    }
+
+    /// commit 清單收起時 Git 歷史沒有東西接焦點，焦點也不能留在被蓋住的終端機上。
+    func testOpeningGitHistoryWithCollapsedLogMovesFocusOffTerminal() throws {
+        let key = "SplexGitLogCollapsed"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(saved, forKey: key) }
+        UserDefaults.standard.set(true, forKey: key)
+        engine.makeFocusView = { FocusableView() }
+        let (controller, window, _) = try makeController(state: .working)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        try contentController(of: window).focusActiveTerminal(force: true)
+        XCTAssertTrue(window.firstResponder === session.focusView, "前提：終端機有焦點")
+
+        controller.toggleGitHistory(nil)
+
+        XCTAssertTrue(controller.isShowingGitHistory)
+        XCTAssertFalse(isInTerminal(window.firstResponder), "焦點不留在被蓋住的終端機")
+    }
+
+    func testAgentAlertWhileReviewingSameTaskIsRaised() throws {
+        let (_, _, task, _) = try makeClaudeTask(state: .reviewing)
+        let monitor = AgentMonitor(manager: workspaces, reader: ClaudeActivityReader(home: try XCTUnwrap(fixture).home))
+        XCTAssertEqual(workspaces.selectedWorkspace?.id, task.workspaceID, "前提：審閱中的任務被選取")
+
+        try registerClaude(status: "busy")
+        refresh(monitor)
+        try registerClaude(status: "waiting", waitingFor: "permission prompt")
+        refresh(monitor)
+
+        XCTAssertEqual(workspaces.attentionCount, 1, "審閱蓋住 claude 窗格，等你授權的提示照常進來")
+    }
+
+    func testStartingReviewClearsAnsweredNoticeOnly() throws {
+        let (_, window, task, claude) = try makeClaudeTask(state: .working)
+        workspaces.newTab(in: task.workspaceID)
+        let other = try activeSession(in: task.workspaceID)
+        XCTAssertNotEqual(other, claude)
+        // 在背景時提出兩則提示，作用中的窗格才不會被當成正在看。
+        isAppActive = false
+        XCTAssertTrue(workspaces.raiseAgentAlert(.answered("好了", at: Date()), for: claude))
+        XCTAssertTrue(workspaces.raiseAgentAlert(.waiting("等你授權"), for: other))
+        isAppActive = true
+
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        try button("審閱變更", in: bar).performClick(nil)
+
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+        XCTAssertEqual(workspaces.attentionNotices.map(\.sessionID), [other], "只清掉回答完成，等你授權保留")
+    }
+
+    func testSwitchingBackToReviewingWorkspaceKeepsItsNotice() throws {
+        let (_, _, task, claude) = try makeClaudeTask(state: .reviewing)
+        workspaces.selectWorkspace(appWorkspaceID)
+        XCTAssertTrue(workspaces.raiseAgentAlert(.waiting("等你授權"), for: claude))
+
+        workspaces.selectWorkspace(task.workspaceID)
+
+        XCTAssertEqual(workspaces.attentionCount, 1, "切回來時 claude 窗格仍被審閱蓋住，不算看過")
+    }
+
+    /// 從審閱直接切到 Git 歷史，終端機一直被蓋著，claude 的提示不能在切換途中被當成看過。
+    func testOpeningGitHistoryFromReviewKeepsNotice() throws {
+        let (controller, _, task, claude) = try makeClaudeTask(state: .reviewing)
+        XCTAssertTrue(workspaces.raiseAgentAlert(.waiting("等你授權"), for: claude))
+
+        controller.toggleGitHistory(nil)
+
+        XCTAssertTrue(controller.isShowingGitHistory)
+        XCTAssertEqual(tasks.task(task.id)?.state, .working)
+        XCTAssertEqual(workspaces.attentionCount, 1)
+    }
+
     // MARK: - 輔助
+
+    private func menuItem(_ action: Selector) -> NSMenuItem {
+        NSMenuItem(title: "", action: action, keyEquivalent: "")
+    }
+
+    private func isInTerminal(_ responder: NSResponder?) -> Bool {
+        guard let view = responder as? NSView else { return false }
+        return engine.createdSessions.contains { view.isDescendant(of: $0.view) }
+    }
+
+    private func contentController(of window: NSWindow) throws -> WorkspaceContentViewController {
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
+    }
 
     private func texts(in window: NSWindow) -> [String] {
         descendants(of: NSTextField.self, in: window.contentView).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
@@ -127,4 +317,9 @@ final class TaskReviewViewTests: XCTestCase {
             [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
         }
     }
+}
+
+/// 能取得鍵盤焦點的 View；一般 NSView 不接受焦點，makeFirstResponder 會直接失敗。
+private final class FocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
 }

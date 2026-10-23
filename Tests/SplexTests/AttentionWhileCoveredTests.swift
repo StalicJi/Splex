@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Splex
 
@@ -6,6 +7,13 @@ import XCTest
 final class AttentionWhileCoveredTests: XCTestCase {
     private var engine = FakeTerminalEngine()
     private var changes: [WorkspaceChange] = []
+    private var controller: MainWindowController?
+
+    override func tearDown() async throws {
+        controller?.window?.orderOut(nil)
+        controller = nil
+        try await super.tearDown()
+    }
 
     private func makeManager() -> WorkspaceManager {
         let manager = WorkspaceManager(
@@ -79,4 +87,54 @@ final class AttentionWhileCoveredTests: XCTestCase {
         XCTAssertEqual(manager.attentionNotices.first?.sessionID, second)
         XCTAssertTrue(changes.contains(.attention))
     }
+
+    /// 被蓋住的終端機取得焦點（例如點到它、或程式交焦點）仍切換作用中窗格，但使用者看不到它，提示不能清掉。
+    func testFocusWhileCoveredSetsActivePaneButKeepsNotice() throws {
+        let manager = makeManager()
+        let (id, first) = try makeSelectedWorkspace(in: manager)
+        let firstPane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        manager.split(firstPane, placement: .right, in: id)
+        XCTAssertNotEqual(manager.workspace(id)?.selectedTab?.activePaneID, firstPane, "前提：分割後新窗格是作用中")
+        manager.isTerminalCovered = { true }
+        XCTAssertTrue(manager.raiseAgentAlert(.waiting("等你授權"), for: first))
+
+        try XCTUnwrap(manager.liveSession(first) as? FakeTerminalSession).simulateFocus()
+
+        XCTAssertEqual(manager.workspace(id)?.selectedTab?.activePaneID, firstPane, "作用中窗格照常切換")
+        XCTAssertEqual(manager.attentionCount, 1, "被蓋住時取得焦點不算看過")
+    }
+
+    // MARK: - 主視窗整合
+
+    func testBellWhileGitHistoryOpenIsRaisedAndClearedOnClose() throws {
+        let manager = makeManager()
+        let (_, active) = try makeSelectedWorkspace(in: manager)
+        let controller = MainWindowController(manager: manager, makeGitRepository: { _ in NotARepository() })
+        self.controller = controller
+        let content = try contentController(of: try XCTUnwrap(controller.window))
+        content.setGitHistoryVisible(true)
+        XCTAssertTrue(controller.isShowingGitHistory)
+
+        let session = try XCTUnwrap(manager.liveSession(active) as? FakeTerminalSession)
+        XCTAssertTrue(session.simulateAttention(.bell), "Git 歷史蓋住作用中終端機，響鈴照常提示")
+        XCTAssertEqual(manager.attentionCount, 1)
+
+        content.setGitHistoryVisible(false)
+        XCTAssertEqual(manager.attentionCount, 0, "關掉 Git 歷史、終端機露出來就算看過")
+    }
+
+    private func contentController(of window: NSWindow) throws -> WorkspaceContentViewController {
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
+    }
+}
+
+/// 不是 repo 的目錄：Git 歷史只顯示空狀態，不跑真的 git。
+private struct NotARepository: GitRepository {
+    func refs() async throws -> GitRefs { throw GitError.notARepository }
+    func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] { throw GitError.notARepository }
+    func commitDetail(sha: String) async throws -> GitCommitDetail { throw GitError.notARepository }
+    func diff(of change: GitFileChange, in commit: GitCommit) async throws -> GitDiff { throw GitError.notARepository }
+    func tree(sha: String, directory: String) async throws -> [GitTreeEntry] { throw GitError.notARepository }
+    func fileContent(sha: String, path: String) async throws -> GitFileContent { throw GitError.notARepository }
 }

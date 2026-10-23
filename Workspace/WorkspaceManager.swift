@@ -916,10 +916,11 @@ extension WorkspaceManager: TerminalSessionDelegate {
         commit([.content(workspaceID)])
     }
 
+    /// 取得焦點的終端機成為作用中窗格；被蓋住時使用者看不到它，提示保留。
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {
         guard let (workspaceID, sessionID) = location(of: session),
               let pane = pane(of: sessionID, in: workspaceID) else { return }
-        let cleared = pendingAttention.remove(sessionID)
+        let cleared = !isTerminalCovered() && pendingAttention.remove(sessionID)
         setActivePane(pane, in: workspaceID)
         if cleared {
             onChange?(.attention)

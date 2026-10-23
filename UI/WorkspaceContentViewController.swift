@@ -58,6 +58,8 @@ final class WorkspaceContentViewController: NSViewController {
     private let review: TaskReviewViewController
     /// 審閱畫面目前載入的任務；離開審閱或換任務時才重新讀取。
     private var reviewLoadedTaskID: TaskID?
+    /// 上次告訴 manager 的覆蓋狀態；只在改變時通知，避免每次重繪都重算提示。
+    private var reportedTerminalCovered = false
 
     init(
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
@@ -230,6 +232,7 @@ final class WorkspaceContentViewController: NSViewController {
             setChrome(tabStripVisible: false, statusBarVisible: false)
             reloadTaskBar(for: nil)
             reloadReview(for: nil)
+            reportCoverageChange()
             return
         }
         let tab = workspace.selectedTab
@@ -247,13 +250,15 @@ final class WorkspaceContentViewController: NSViewController {
         } else {
             showEmptyState(message: "這個 Workspace 沒有開啟的終端機。", buttonTitle: "開啟終端機")
         }
+        reportCoverageChange()
         focusActiveTerminal(force: false)
     }
 
     /// 讓作用中的終端機取得鍵盤焦點。
     /// force 為 false 時，只在目前焦點本來就在終端機上（或沒有焦點）時移動，避免打斷 Sidebar 的鍵盤操作。
+    /// 終端機被蓋住時不交焦點：使用者看不到它，打的字會送進看不見的程式（例如 claude 的授權提示）。
     func focusActiveTerminal(force: Bool) {
-        guard !isShowingGitHistory else { return }
+        guard !isTerminalCovered else { return }
         guard let window = view.window, let terminalView = terminalArea.activeTerminalView,
               let target = terminalArea.activeTerminalFocusView else { return }
         // 焦點已在這個終端機裡（surface 或疊在上面的輸入框）就不動，避免搶走輸入框的焦點。
@@ -268,6 +273,21 @@ final class WorkspaceContentViewController: NSViewController {
     func reloadAttentionMarks() {
         guard let workspace = manager.selectedWorkspace else { return }
         reloadTabStrip(for: workspace)
+    }
+
+    /// 目前選取的 Workspace 的終端機被 Git 歷史或審閱畫面蓋住；選單、焦點與「正在看」都以它為準。
+    var isTerminalCovered: Bool {
+        guard let workspaceID = manager.selectedWorkspace?.id else { return false }
+        return gitHistoryWorkspaces.contains(workspaceID) || tasks?.task(forWorkspace: workspaceID)?.state == .reviewing
+    }
+
+    /// 蓋住或露出終端機（開關 Git 歷史、進出審閱、切到狀態不同的 Workspace）時請 manager 重算提示，
+    /// 重新露出來的作用中終端機的提示當場算看過。
+    private func reportCoverageChange() {
+        let covered = isTerminalCovered
+        guard covered != reportedTerminalCovered else { return }
+        reportedTerminalCovered = covered
+        manager.terminalCoverageDidChange()
     }
 
     /// 終端機區域的大小，調整分隔線時用來把點數換算成比例。
@@ -289,10 +309,11 @@ final class WorkspaceContentViewController: NSViewController {
         guard let workspaceID = manager.selectedWorkspace?.id, visible != isShowingGitHistory else { return }
         if visible {
             // 審閱與 Git 歷史互斥：開 Git 歷史時任務回到進行中。
+            // 先記下 Git 歷史再離開審閱，終端機從頭到尾都被蓋住，中間不會有一刻被當成露出來而清掉提示。
+            gitHistoryWorkspaces.insert(workspaceID)
             if let task = tasks?.task(forWorkspace: workspaceID), task.state == .reviewing {
                 tasks?.resumeWork(task.id)
             }
-            gitHistoryWorkspaces.insert(workspaceID)
         } else {
             gitHistoryWorkspaces.remove(workspaceID)
         }
@@ -454,7 +475,6 @@ final class WorkspaceContentViewController: NSViewController {
     private func reloadTabStrip(for workspace: WorkspaceModel) {
         // 一律顯示，方便看出目前的 Tab 並用 ＋ 新增；Focus Mode 下只有一個 Tab 時才隱藏。
         // Git 歷史或審閱畫面蓋住終端機時一起隱藏，Tab 在標題列不會被它們蓋住，要自己收起來。
-        let isTerminalCovered = terminalChrome?.isHidden ?? false
         setChrome(
             tabStripVisible: !(isChromeHidden && workspace.tabs.count < 2) && !isTerminalCovered,
             statusBarVisible: !isChromeHidden)
