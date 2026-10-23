@@ -127,6 +127,7 @@ final class ControlCommandHandler {
     /// 請求不合格時沒有 WaiterID，結果 Task 直接帶著錯誤回應。
     func startWait(_ request: ControlRequest) async -> (TaskWaitCoordinator.WaiterID?, Task<ControlResponse, Never>) {
         let ids: [TaskID]
+        let spellings: [String: String]
         let timeout: Int
         do {
             _ = try authorize(request)
@@ -134,6 +135,7 @@ final class ControlCommandHandler {
                 throw Rejection(code: .badRequest, message: "這不是 task.wait 請求。")
             }
             ids = try Self.validatedWaitIDs(rawIDs)
+            spellings = Self.firstSpellings(of: rawIDs)
             guard (0...ControlProtocol.maxWaitTimeout).contains(requestedTimeout) else {
                 throw Rejection(code: .badRequest, message: "timeout 必須是 0–\(ControlProtocol.maxWaitTimeout) 秒。")
             }
@@ -146,7 +148,12 @@ final class ControlCommandHandler {
         let refresh = refreshAgents
         await withCheckedContinuation { continuation in refresh { continuation.resume() } }
         let (waiterID, result) = waits.register(ids: ids, timeout: TimeInterval(timeout))
-        return (waiterID, Task { .wait(await result.value) })
+        return (waiterID, Task {
+            var value = await result.value
+            // gone 照呼叫端送的拼法回（例如小寫），不回正規化後的大寫 UUID。
+            value.gone = value.gone.map { spellings[$0] ?? $0 }
+            return .wait(value)
+        })
     }
 
     /// 對方已斷線（server 偵測到 EOF）：結束那筆等待，不寫回應。
@@ -274,6 +281,16 @@ final class ControlCommandHandler {
             throw Rejection(code: .badRequest, message: "任務 ID 必須是完整的 UUID：\(text)")
         }
         return TaskID(uuid)
+    }
+
+    /// 正規化後的 ID 字串 → 呼叫端第一次送的拼法。
+    private static func firstSpellings(of rawIDs: [String]) -> [String: String] {
+        var spellings: [String: String] = [:]
+        for raw in rawIDs {
+            guard let id = try? taskID(raw), spellings[id.description] == nil else { continue }
+            spellings[id.description] = raw
+        }
+        return spellings
     }
 
     private static func validatedWaitIDs(_ rawIDs: [String]) throws -> [TaskID] {

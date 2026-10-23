@@ -67,7 +67,12 @@ final class ControlServiceAssembly {
             },
             log: LoggerControlAuditLog(), activity: activity)
         let server = ControlServer(socket: socket, handler: handler)
-        server.start()
+        guard server.start() else {
+            // 不留下沒人 accept 的 socket，CLI 才會得到連線被拒（結束碼 3）而不是卡住。
+            Self.logger.error("控制服務無法開始接受連線，已關閉 socket")
+            closeSocket()
+            return
+        }
         self.server = server
     }
 

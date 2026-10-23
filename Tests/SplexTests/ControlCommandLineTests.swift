@@ -333,6 +333,7 @@ final class ControlCommandLineTests: XCTestCase {
             "--timeout 540",
             "600000",
             "結束碼 4",
+            "不要馬上對這些任務再呼叫 wait",
             "splex task list",
             "splex task new --name fix-login --prompt-file - <<'EOF'",
             "名稱建議用英文",

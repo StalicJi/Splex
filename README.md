@@ -60,7 +60,7 @@ splex task new --name fix-login --prompt-file - <<'EOF'
 EOF
 ```
 
-**等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
+**等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，代表它在等你到 Splex 處理，claude 會告訴你是哪個任務與原因，不會馬上再 wait（會立刻返回）。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
 
 **允許清單**：建議只把這三條加進 Claude Code 的允許清單，`task new` 保留詢問（新任務會把描述交給一個新的 claude 執行）：
 

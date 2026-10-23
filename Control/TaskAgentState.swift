@@ -24,6 +24,9 @@ final class TaskAgentState {
     private var tasksSeenActive: Set<TaskID> = []
     /// 每個任務第一次連續看到 `.unknown` 的時間；看到別的狀態就清掉。
     private var unknownSince: [TaskID: Date] = [:]
+    /// 每個任務第一次連續看到 `starting` 的時間；看到別的狀態就清掉。
+    /// 不用 `createdAt`：App 重啟後還原的舊任務若立刻算停下來，`wait` 會馬上誤回。
+    private var startingSince: [TaskID: Date] = [:]
 
     init(
         claudeState: @escaping (WorkspaceID) -> TaskClaudeState,
@@ -39,6 +42,7 @@ final class TaskAgentState {
         let current = now()
         let claude = claudeState(task.workspaceID)
         if claude != .unknown { unknownSince[task.id] = nil }
+        if claude != .none { startingSince[task.id] = nil }
 
         let agent: String
         var reason: String?
@@ -68,8 +72,11 @@ final class TaskAgentState {
             if workspaceStatus(task.workspaceID) == .running {
                 agent = "starting"
                 reason = "claude 尚未啟動"
-                claudeHasStopped = current.timeIntervalSince(task.createdAt) >= Self.startingGracePeriod
+                let since = startingSince[task.id] ?? current
+                startingSince[task.id] = since
+                claudeHasStopped = current.timeIntervalSince(since) >= Self.startingGracePeriod
             } else {
+                startingSince[task.id] = nil
                 agent = "exited"
                 reason = "claude 已結束，終端機回到 shell"
                 claudeHasStopped = true

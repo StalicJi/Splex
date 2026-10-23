@@ -94,6 +94,33 @@ final class TaskAgentStateTests: XCTestCase {
         XCTAssertEqual(state.evaluate(task), .init(agent: "starting", reason: "claude 尚未啟動", hasStopped: true))
     }
 
+    func testStartingGraceCountsFromFirstSightNotFromCreation() {
+        let state = makeState()
+        let task = makeTask()
+        advance(3600)
+        claude = .none
+        workspace = .running
+        XCTAssertFalse(state.evaluate(task).hasStopped, "App 重啟後還原的任務，從第一次看到 starting 起算")
+        advance(59)
+        XCTAssertFalse(state.evaluate(task).hasStopped)
+        advance(1)
+        XCTAssertTrue(state.evaluate(task).hasStopped)
+    }
+
+    func testStartingClockResetsWhenStateChanges() {
+        let state = makeState()
+        let task = makeTask()
+        claude = .none
+        workspace = .running
+        _ = state.evaluate(task)
+        advance(50)
+        claude = .busy
+        _ = state.evaluate(task)
+        claude = .none
+        advance(20)
+        XCTAssertFalse(state.evaluate(task).hasStopped, "看到其他狀態就重新計時")
+    }
+
     func testExitedWhenBackAtShell() {
         claude = .none
         workspace = .idle

@@ -157,6 +157,14 @@ final class ControlServerTests: XCTestCase {
 
     // MARK: - 一行進、一行出
 
+    func testStartFailureReturnsFalse() throws {
+        let identity = try XCTUnwrap(SocketIdentity(path: socket.path))
+        let brokenSocket = ListeningSocket(fd: -1, path: socket.path, lockFD: -1, identity: identity)
+        let broken = ControlServer(socket: brokenSocket, handler: FakeHandler())
+
+        XCTAssertFalse(broken.start(), "dup 失敗時要讓呼叫端知道，才能關掉 socket")
+    }
+
     func testRoundTripsOneLine() throws {
         let summary = ControlTaskSummary(
             id: UUID().uuidString, name: "fix-login", branch: "task/fix-login", worktreePath: "/w/fix-login",

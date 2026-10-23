@@ -83,7 +83,7 @@ Roadmap Phase 3 列了「CLI / Unix Socket API」。這份設計只做其中一�
 | `idle` | `TaskClaudeState.idle`（含回答完成） | 是，但見下方「太早返回」 |
 | `waiting` | `TaskClaudeState.waiting(text)`；`reason` 是 text（例如「等你授權」） | 是 |
 | `unknown` | `TaskClaudeState.unknown`：claude 在前景，但讀不到狀態（登記檔還沒寫、舊版 Claude Code、可能卡在信任資料夾的對話框） | 持續超過 30 秒才算（從第一次看到 `unknown` 起算，期間看到其他狀態就重新計時），回報時 `reason` 為「讀不到 claude 的狀態，可能在等你確認（例如信任資料夾），請到 Splex 查看」 |
-| `starting` | `TaskClaudeState.none`，而且任務 Workspace 的狀態是 RUN（Workspace 狀態為 nil 時不算 RUN；啟動指令 `zsh -lic …` 還在跑 `.zshrc`，claude 還沒成為前景） | 任務建立後超過 60 秒才算，`reason` 為「claude 尚未啟動」 |
+| `starting` | `TaskClaudeState.none`，而且任務 Workspace 的狀態是 RUN（Workspace 狀態為 nil 時不算 RUN；啟動指令 `zsh -lic …` 還在跑 `.zshrc`，claude 還沒成為前景） | 這次 App 執行期間第一次看到 `starting` 起超過 60 秒才算（看到其他狀態就重新計時；不從 `createdAt` 起算，App 重啟後還原的任務才不會立刻被當成停下來），`reason` 為「claude 尚未啟動」 |
 | `exited` | `TaskClaudeState.none`，而且任務 Workspace 不是 RUN（含狀態為 nil；claude 已結束，終端機回到 shell；或全部終端機都已結束） | 是，`reason` 為「claude 已結束，終端機回到 shell」 |
 
 **任務本身的狀態**：`TaskModel.state` 不是 `working`（進入審閱、`missing`、`cleanupFailed`）也算停下來；任務已不在清單裡（合併、丟棄完成後被移除）列入 `gone`，算停下來。
@@ -110,7 +110,7 @@ reason	claude 尚未啟動
 openedBy	app
 createdAt	2026-10-23T14:00:00Z
 next	splex task wait 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 --timeout 540
-note	審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。
+note	審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。若 wait 返回時有任務是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個任務、原因（reason 欄），不要馬上對這些任務再呼叫 wait（會立刻返回）。
 
 $ splex task list
 id	name	state	agent	reason	openedBy
@@ -123,7 +123,7 @@ id	name	state	agent	reason	openedBy
 | 1 | Splex 拒絕請求（`invalid_draft`、`limit_reached`、`not_found`、`unauthorized` 等） |
 | 2 | 參數錯誤（CLI 自己判斷，不送出請求） |
 | 3 | 連不到 Splex：沒有 `SPLEX_SOCKET`／`SPLEX_SESSION_TOKEN`、socket 不存在、連線被拒、`busy`、中途斷線、App 結束、回應解析失敗（提示重開 Splex） |
-| 4 | `wait` 逾時（仍印出每個任務當下的狀態） |
+| 4 | `wait` 逾時（仍印出每個任務當下的狀態；文字模式另在 stderr 印一行「splex: 等待逾時，上面是每個任務當下的狀態；要繼續等就再執行一次同樣的 wait。」） |
 
 錯誤訊息寫到 stderr，第一行是 `splex: <訊息>`；`--json` 時錯誤也以 JSON 寫到 stdout，stderr 不另外輸出。CLI 自己產生的錯誤（參數錯誤、連線錯誤）在 `--json` 時輸出 `{"ok":false,"error":{"code":"usage_error"|"connection_failed",…}}`（見 4.6）。連線錯誤依 errno 給不同說明：`ENOENT`／`ECONNREFUSED`（「Splex 沒有在執行，或這個終端機屬於已經結束的 Splex（<socket 路徑>）」）、`EPERM`／`EACCES`（「無法連線到 <socket 路徑>：權限被拒；若在 Claude Code 沙箱中，請允許這個 Unix socket」）。
 
@@ -176,7 +176,7 @@ id	name	state	agent	reason	openedBy
 ### 4.7 `--help` 必須說明的事
 
 - 審閱、合併、丟棄由使用者在 Splex 操作，CLI 做不到。
-- `wait` 在 Claude Code 裡請用背景執行（`run_in_background`）；在前景執行時 `--timeout` 要小於 Bash 工具的逾時（例如 540），並把 Bash 工具的 `timeout` 設成 600000（10 分鐘，Bash 工具預設 120 秒就會逾時），結束碼 4 時再呼叫一次。兩種寫法各附範例。`task new` 的 `note` 也有同樣的前景執行提醒。
+- `wait` 在 Claude Code 裡請用背景執行（`run_in_background`）；在前景執行時 `--timeout` 要小於 Bash 工具的逾時（例如 540），並把 Bash 工具的 `timeout` 設成 600000（10 分鐘，Bash 工具預設 120 秒就會逾時），結束碼 4 時再呼叫一次。兩種寫法各附範例。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，`--help` 要 claude 告訴使用者是哪個任務與原因（`reason`），且不要馬上對這些任務再呼叫 `wait`（會立刻返回）。`task new` 的 `note` 也有同樣的前景執行提醒與這句。
 - CLI 在 `task new` 中途被中斷時，任務可能已經建立；請先 `splex task list` 確認，再決定要不要重開。
 - 描述用 `--prompt-file - <<'EOF' … EOF`；名稱建議用英文。
 - 建議只把 `Bash(splex task list:*)`、`Bash(splex task status:*)`、`Bash(splex task wait:*)` 加進 Claude Code 的允許清單；`task new` 保留詢問，因為新任務會把描述交給一個新的 claude 執行。
@@ -328,7 +328,7 @@ claude：splex task new --name fix-login --prompt-file - <<'EOF' … EOF
 | 路徑在建立前一刻被外部搶先 | 只刪掉 git 剛建的 branch，`invalid_draft` |
 | 表單與 CLI 同時建立 | `TaskManager` 依序處理，第二個看得到第一個 |
 | CLI 在 `task new` 中被中斷（Bash 逾時、使用者中斷） | 任務照樣建好；`--help` 提醒先 `list` |
-| 任務剛建立、claude 還沒啟動 | `starting`，60 秒內不算停下來 |
+| 任務剛建立或 App 重啟後還原、claude 還沒啟動 | `starting`，從第一次看到起 60 秒內不算停下來 |
 | claude 卡在信任資料夾對話框、讀不到狀態 | `unknown` 30 秒後算停下來並說明；實際寫不寫登記檔待驗證 |
 | claude 結束、終端機回到 shell | `exited`，算停下來 |
 | 任務終端機響鈴、送通知、子代理失敗 | 不影響 `agent` 與停止判斷 |
@@ -466,3 +466,4 @@ A 隊（安全與穩健）與 B 隊（精簡與可用）各自起草、查證定
 - Ruling 2：6.5 取消的等待以 `timedOut: true` 的快照完成。
 - Ruling 6：6.3 回滾在不繼承取消的 `Task` 裡執行。
 - Ruling 20：5 終端機結束後 token 立即失效，有測試守著。
+- 最終審閱修正：4.3 `starting` 的 60 秒改從第一次看到起算；4.4 `wait` 逾時另在 stderr 印一行；4.7 與 README 加上 wait 因使用者待處理而返回的指引；`gone` 照呼叫端的拼法回；`ControlServer.start()` 失敗時關閉 socket。

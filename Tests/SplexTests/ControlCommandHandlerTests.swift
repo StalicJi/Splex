@@ -324,6 +324,15 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertFalse(wait.timedOut)
     }
 
+    func testWaitGoneEchoesIDsAsSent() async throws {
+        let lowercase = TaskID().description.lowercased()
+        let mixed = TaskID().description.lowercased()
+        let (_, result) = await handler.startWait(request(.taskWait(ids: [lowercase, mixed, lowercase.uppercased()], timeout: 10)))
+
+        guard case .wait(let wait) = await result.value else { return XCTFail("預期等待結果") }
+        XCTAssertEqual(wait.gone, [lowercase, mixed], "gone 照呼叫端送的拼法回，重複的 ID 保留第一次的拼法")
+    }
+
     func testWaitThroughHandleAndBadIDs() async throws {
         let created = try createdSummary(await handler.handle(newTask()))
         claude = .busy

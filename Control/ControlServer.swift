@@ -38,30 +38,34 @@ final class ControlServer: @unchecked Sendable {
         self.handler = handler
     }
 
-    func start() {
+    /// 回傳 false 代表沒有開始 accept；呼叫端要關掉 socket，否則 CLI 連得上卻沒人回應。
+    @discardableResult
+    func start() -> Bool {
         dispatchPrecondition(condition: .notOnQueue(queue))
-        queue.sync {
-            guard acceptSource == nil, !isStopped else { return }
+        return queue.sync {
+            guard acceptSource == nil, !isStopped else { return false }
             // 監看 dup 出來的 fd，由 cancel handler 關閉：`ListeningSocket.close()` 不必等 source 收尾。
             let listenFD = dup(socket.fd)
             guard listenFD >= 0 else {
                 logger.error("無法啟動控制服務：dup 失敗 \(String(cString: strerror(errno)), privacy: .public)")
-                return
+                return false
             }
             guard Self.setFlags(listenFD) else {
                 logger.error("無法啟動控制服務：設定 socket 失敗 \(String(cString: strerror(errno)), privacy: .public)")
                 close(listenFD)
-                return
+                return false
             }
             let source = DispatchSource.makeReadSource(fileDescriptor: listenFD, queue: queue)
             source.setEventHandler { self.acceptPending(on: listenFD) }
             source.setCancelHandler { close(listenFD) }
             acceptSource = source
             source.resume()
+            return true
         }
     }
 
     /// 停止 accept 並關閉所有連線（等待中的 CLI 會看到連線中斷）；之後才能 `ListeningSocket.close()`。
+    /// 不取消已登記的等待：這只在 App 結束時呼叫（spec 6.5），continuation 與 activity 隨行程一起收掉。
     func stop() {
         dispatchPrecondition(condition: .notOnQueue(queue))
         queue.sync {
