@@ -3,6 +3,7 @@
 日期：2026-10-22
 狀態：已實作（實作計畫 `Docs/plans/2026-10-22-terminal-search.md`）；2026-10-22 Debug 版實機驗收完成（見 9.1）
 修訂：2026-10-22 搜尋列改放在容器 View，不放進 surface view（surface 是 layer-hosting view，見第 5 節）
+修訂：2026-10-23 搜尋列從窗格右上角搬到標題列 Tab 列的右端（Git 按鈕左邊），並加高、放大字與按鈕；第 2–5 節關於「窗格右上角、每個窗格各一條」的描述以第 10 節為準
 
 ## 1. 目的
 
@@ -350,3 +351,23 @@ libghostty 已經內建搜尋：比對、在畫面上反白、在背景執行緒
 其他觀察：
 - ⌘E 寫進尋找剪貼簿的是原始選取文字（保留換行），輸入框顯示的是換行改成空白後的版本；不影響搜尋。
 - claude 窗格的計數會變少（例如 35 → 26），看起來是 Claude Code 在輸出或窗格變寬窄時重繪、清掉了舊內容，libghostty 照畫面內容計數。
+
+## 10. 2026-10-23 修訂：搜尋列移到標題列
+
+使用者要求把搜尋列放到標題列，並嫌原本的太小。拍板的決定：
+
+| 項目 | 決定 |
+|------|------|
+| 位置 | 標題列 Tab 列的右端，搜尋時剛好排在 Git 按鈕左邊；和 Tab 列同一個工具列項目，顯示或收起不必插入、移除工具列項目 |
+| 顯示時機 | 和以前一樣只在搜尋時出現（⌘F 出現，Esc 或 ✕ 收起） |
+| 分割窗格 | 整個視窗只有一條搜尋列，跟著作用中窗格換綁定；各窗格仍保留自己的搜尋字與結果，切到沒在搜尋的窗格就收起，切回來照原樣顯示 |
+| 尺寸 | 高度 28pt（與 Tab 列同高）、輸入框 13pt（與系統工具列搜尋框相同，比外框的 12pt 大一級）、計數 12pt 等寬字、按鈕圖示 12pt／寬 24pt；寬度 320pt，視窗變窄時 Tab 先捲動，搜尋列最後才縮，最窄 200pt |
+
+實作重點：
+
+- `TerminalSearchBar` 由 `WorkspaceContentViewController` 持有，用 `bind(to: TerminalSearchTarget?)` 換綁定；controller 的 `presenter` 只指向作用中窗格，背景窗格的結果更新只留在 controller 的 `state`。
+- `TerminalSession.searchTarget` 提供綁定所需的接線（controller、還焦點的 surface、轉送選單指令的容器、輸入框焦點通知）；容器不再放搜尋列。
+- 搜尋列不在終端機的 responder chain 上，所以搜尋列自己實作 `startSearch`／`findNext`／`findPrevious`／`searchSelection` 與 `validateUserInterfaceItem`，轉給綁定窗格的容器。`supplementalTarget(forAction:sender:)` 不會被 `tryToPerform` 查詢，所以不採用。
+- 焦點在搜尋框時換了作用中窗格（切 Tab、切 Workspace、切換窗格）：搜尋列先把焦點交還給視窗，再由 `focusActiveTerminal(force: false)` 交給新的作用中終端機，字不會打進別的窗格的搜尋。
+- Git 歷史或審閱蓋住終端機時搜尋列收起（綁定 nil），搜尋狀態留在窗格裡，露出來時照原樣顯示。
+
