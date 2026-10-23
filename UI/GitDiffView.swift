@@ -5,7 +5,7 @@ enum GitDiffCommentMarker: Equatable {
     case current, stale
 }
 
-/// diff 檢視器的留言接點，由審閱畫面實作；Git 歷史不設定，檢視器就沒有雙擊與右鍵選單。
+/// diff 檢視器的留言接點，由審閱畫面實作；Git 歷史不設定，檢視器就沒有雙擊、右鍵選單與 Return 留言。
 @MainActor
 protocol GitDiffCommenting: AnyObject {
     /// `row` 只帶要畫標記的那一側（另一側為 nil），回傳的標記就畫在那一側的行號格；`rows` 是整份 diff 的列。
@@ -66,12 +66,13 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     /// 依副檔名決定的語言；nil 表示不上色。
     private var language: GitSyntaxLanguage?
 
-    /// 設定後才有雙擊（doubleAction）與右鍵選單「加入意見…」，行號格也才畫意見標記。
+    /// 設定後才有雙擊（doubleAction）、右鍵選單「加入意見…」與 Return 留言，行號格也才畫意見標記。
     weak var commenting: GitDiffCommenting? {
         didSet {
             guard commenting !== oldValue else { return }
             table.doubleAction = commenting == nil ? nil : #selector(doubleClicked)
             table.menu = commenting == nil ? nil : commentMenu
+            table.onReturn = commenting == nil ? nil : { [weak self] in self?.commentOnSelectionFromKeyboard() }
             reloadCommentMarkers()
         }
     }
@@ -81,7 +82,7 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         didSet { if commentChange != oldValue { reloadCommentMarkers() } }
     }
 
-    /// 測試用。
+    /// 外層串 key view loop 用，測試也會讀取。
     var tableView: NSTableView { table }
 
     private lazy var commentMenu: NSMenu = {
@@ -247,7 +248,7 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         table.scrollRowToVisible(row)
     }
 
-    /// 雙擊與右鍵選單共用；選取範圍只有 hunk 標頭、沒有 `commenting` 或 `commentChange` 時不呼叫。
+    /// 雙擊、右鍵選單與 Return 共用；選取範圍只有 hunk 標頭、沒有 `commenting` 或 `commentChange` 時不呼叫。
     func requestComment(selection: IndexSet, clickedSide: ReviewCommentAnchor.Side?) {
         guard let commenting, let commentChange, let anchorRow = firstCommentableRow(in: selection) else { return }
         commenting.requestComment(
@@ -303,6 +304,11 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         let row = table.clickedRow
         guard rows.indices.contains(row), !rows[row].isHunkHeader else { return }
         requestComment(selection: IndexSet(integer: row), clickedSide: side(ofColumn: table.clickedColumn))
+    }
+
+    /// 鍵盤沒有「點在哪一欄」，交給錨點決定：新版優先，只有刪除行時用舊版。
+    private func commentOnSelectionFromKeyboard() {
+        requestComment(selection: table.selectedRowIndexes, clickedSide: nil)
     }
 
     @objc private func addCommentFromMenu() {
@@ -429,6 +435,12 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         rows.count
     }
 
+    /// hunk 標頭不能選取：鍵盤 ↓↑ 會跳過它，進到 diff 第一次按 ↓ 就選到程式碼，接著按 Return 就能留言；
+    /// 複製與留言本來就略過標頭。
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        rows.indices.contains(row) && !rows[row].isHunkHeader
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let identifier = tableColumn?.identifier, let column = Column(rawValue: identifier.rawValue) else {
             return nil
@@ -503,11 +515,24 @@ private final class PassthroughScrollView: NSScrollView {
     }
 }
 
-/// 支援 ⌘C 複製選取列的表格。
+/// 支援 ⌘C 複製選取列，可以留言時 Return（含數字鍵盤的 Enter）＝「加入意見…」的表格。
 @MainActor
 private final class GitDiffTableView: NSTableView {
     var copyText: ((IndexSet) -> String)?
     var pasteboard = NSPasteboard.general
+    /// 只有可以留言時才設定；nil 時 Return 照原本交給 NSTableView（Git 歷史）。
+    var onReturn: (() -> Void)?
+
+    private static let returnKeyCodes: Set<UInt16> = [36, 76]
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if let onReturn, Self.returnKeyCodes.contains(event.keyCode), modifiers.isEmpty {
+            onReturn()
+        } else {
+            super.keyDown(with: event)
+        }
+    }
 
     @objc func copy(_ sender: Any?) {
         guard !selectedRowIndexes.isEmpty, let text = copyText?(selectedRowIndexes) else { return }

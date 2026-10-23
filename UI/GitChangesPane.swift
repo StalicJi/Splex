@@ -143,7 +143,25 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         accessoryView.spacing = Spacing.small
         // 審閱區很窄時裁掉控制項，不要把整個視窗撐大。
         accessoryView.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        linkKeyViewLoop()
         applyScope()
+    }
+
+    /// 焦點交給檔案清單；「全部」範圍沒有檔案清單、或還不在視窗裡時回傳 false。
+    @discardableResult
+    func focusFileList() -> Bool {
+        guard scope == .singleFile, let window = view.window else { return false }
+        linkKeyViewLoop()
+        return window.makeFirstResponder(outline)
+    }
+
+    /// 逐檔範圍不用滑鼠也能審閱：Tab／⇧Tab 在搜尋檔案 → 檔案清單 → diff 之間循環。
+    /// 視窗第一次顯示時 AppKit 會依位置重算整個視窗的 key view loop，蓋掉這裡的設定（審閱與 Git 歷史的
+    /// 這個元件在那之前就建好了）；變更都是非同步讀完才 `show`，一定在視窗顯示之後，所以換內容與聚焦時都重新串一次。
+    private func linkKeyViewLoop() {
+        searchField.nextKeyView = outline
+        outline.nextKeyView = diffView.tableView
+        diffView.tableView.nextKeyView = searchField
     }
 
     /// 切換逐檔／全部；切到全部時展開前幾個檔案的 diff。
@@ -181,6 +199,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     }
 
     func show(_ source: GitChangeSource?) {
+        linkKeyViewLoop()
         self.source = source
         diffRequest.cancel()
         selectedChange = nil
@@ -204,6 +223,7 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     }
 
     func showMessage(_ message: String) {
+        linkKeyViewLoop()
         source = nil
         diffRequest.cancel()
         loadedChange = nil

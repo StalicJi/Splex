@@ -5,7 +5,7 @@ import AppKit
 /// 比較範圍是任務 worktree 目前的內容對上它和基底的分岔點，包含尚未 commit 與未追蹤的檔案。
 /// 不自動輪詢；進入審閱與按重新整理（⌘R）時才讀取。Esc 等同「繼續修改」。
 ///
-/// 審閱意見存在外層傳進來的 `ReviewCommentBook`：雙擊或右鍵 diff 的列打開編輯 popover，
+/// 審閱意見存在外層傳進來的 `ReviewCommentBook`：雙擊、右鍵或選取後按 Return 打開編輯 popover，
 /// 摘要列的「意見 (N)」打開清單，「貼到 claude」（⌘↩）交給外層處理。
 @MainActor
 final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPopoverDelegate {
@@ -141,9 +141,12 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         drafts.removeAll()
     }
 
-    /// 讓 Esc 送到審閱畫面。
+    /// 進入審閱時焦點交給檔案清單，接著用 Tab 到 diff；Esc 會沿 responder chain 送到審閱畫面。
+    /// 「全部」範圍沒有檔案清單，改交給審閱畫面本身，Esc 照樣有效。
     func focus() {
-        view.window?.makeFirstResponder(view)
+        if !changes.focusFileList() {
+            view.window?.makeFirstResponder(view)
+        }
     }
 
     private func reload() {

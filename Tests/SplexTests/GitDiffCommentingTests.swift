@@ -21,6 +21,7 @@ final class GitDiffCommentingTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        window?.orderOut(nil)
         window = nil
         for key in Self.defaultsKeys {
             UserDefaults.standard.set(savedDefaults[key], forKey: key)
@@ -208,6 +209,125 @@ final class GitDiffCommentingTests: XCTestCase {
         XCTAssertNotNil(diffView.row(ofLine: 250, side: .new), "路徑不在目前的變更裡時什麼都不做")
     }
 
+    // MARK: - 鍵盤留言（Return）
+
+    /// 並排：0 hunk、1 未修改 a、2 修改 b→B（左右都有）、3 刪除 x（只有左側）、4 未修改 c。
+    private func makeKeyboardDiffView() throws -> (GitDiffView, RecordingCommenting, NSWindow) {
+        let view = GitDiffView(frame: NSRect(x: 0, y: 0, width: 800, height: 300))
+        view.mode = .sideBySide
+        view.show(GitOutputParser.diff(from: "@@ -10,4 +10,3 @@ f\n a\n-b\n-x\n+B\n c\n", isTruncated: false),
+                  path: change.path)
+        let commenting = RecordingCommenting()
+        view.commenting = commenting
+        view.commentChange = change
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        self.window = window
+        window.contentView = view
+        window.orderFront(nil)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(window.makeFirstResponder(view.tableView))
+        return (view, commenting, window)
+    }
+
+    private func row(in view: GitDiffView, where predicate: (GitDiffRow) -> Bool) throws -> Int {
+        try XCTUnwrap(view.rows.firstIndex(where: predicate))
+    }
+
+    func testReturnOnSelectedLinesOpensCommentEditor() throws {
+        let (view, commenting, window) = try makeKeyboardDiffView()
+        let modified = try row(in: view) { $0.old?.text == "b" && $0.new?.text == "B" }
+        view.tableView.selectRowIndexes(IndexSet(integer: modified), byExtendingSelection: false)
+
+        window.sendEvent(try key(.return, in: window))
+
+        let request = try XCTUnwrap(commenting.requests.first, "Return＝加入意見…")
+        XCTAssertEqual(commenting.requests.count, 1)
+        XCTAssertEqual(request.selection, IndexSet(integer: modified))
+        XCTAssertNil(request.clickedSide, "鍵盤沒有點在哪一欄，交給錨點決定")
+        XCTAssertTrue(request.anchorView === view.tableView)
+        XCTAssertEqual(request.anchorRect, view.tableView.rect(ofRow: modified), "popover 錨定在選取的列")
+        let anchor = try XCTUnwrap(ReviewCommentAnchor(rows: request.rows, selection: request.selection,
+                                                       clickedSide: request.clickedSide))
+        XCTAssertEqual(anchor.side, .new, "並排用鍵盤時預設錨定新版那一側")
+        XCTAssertEqual(anchor.lines, 11...11)
+
+        window.sendEvent(try key(.keypadEnter, in: window))
+        XCTAssertEqual(commenting.requests.count, 2, "數字鍵盤的 Enter 也算")
+        for modifiers: NSEvent.ModifierFlags in [.command, .shift, .option, .control] {
+            window.sendEvent(try key(.return, modifiers: modifiers, in: window))
+        }
+        XCTAssertEqual(commenting.requests.count, 2, "有修飾鍵的 Return 不是加入意見")
+    }
+
+    func testReturnOnDeletedOnlySelectionAnchorsOldSide() throws {
+        let (view, commenting, window) = try makeKeyboardDiffView()
+        let deleted = try row(in: view) { $0.old?.text == "x" && $0.new == nil }
+        view.tableView.selectRowIndexes(IndexSet(integer: deleted), byExtendingSelection: false)
+
+        window.sendEvent(try key(.return, in: window))
+
+        let request = try XCTUnwrap(commenting.requests.first)
+        XCTAssertNil(request.clickedSide)
+        let anchor = try XCTUnwrap(ReviewCommentAnchor(rows: request.rows, selection: request.selection,
+                                                       clickedSide: request.clickedSide))
+        XCTAssertEqual(anchor.side, .old, "選取範圍只有刪除行時錨定舊版那一側")
+        XCTAssertEqual(anchor.lines, 12...12)
+    }
+
+    func testReturnWithoutSelectionDoesNothing() throws {
+        let (view, commenting, window) = try makeKeyboardDiffView()
+        view.tableView.deselectAll(nil)
+
+        window.sendEvent(try key(.return, in: window))
+        XCTAssertTrue(commenting.requests.isEmpty, "沒有選取時不留言")
+
+        view.tableView.selectRowIndexes([0], byExtendingSelection: false)
+        window.sendEvent(try key(.return, in: window))
+        XCTAssertTrue(commenting.requests.isEmpty, "只選到 hunk 標頭時不留言")
+    }
+
+    /// 進到 diff 後第一次按 ↓ 要選到程式碼，不是 hunk 標頭，Return 才能直接留言。
+    func testArrowKeysSkipHunkHeaders() throws {
+        let (view, _, window) = try makeKeyboardDiffView()
+        let table = view.tableView
+        XCTAssertFalse(table.delegate?.tableView?(table, shouldSelectRow: 0) ?? true, "hunk 標頭不能選取")
+        XCTAssertTrue(table.delegate?.tableView?(table, shouldSelectRow: 1) ?? false)
+        table.deselectAll(nil)
+
+        window.sendEvent(try key(.down, in: window))
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 1), "↓ 跳過 hunk 標頭")
+        window.sendEvent(try key(.up, in: window))
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: 1), "↑ 不會停在 hunk 標頭")
+    }
+
+    /// Git 歷史共用 `GitChangesPane` 但不設定 `commenting`：Return 照原本交給表格，不留言也不改選取。
+    func testReturnInGitHistoryDiffDoesNothing() throws {
+        let pane = GitChangesPane()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        self.window = window
+        window.contentView = pane.view
+        window.orderFront(nil)
+        pane.setScope(.singleFile)
+        pane.show(TwoFileChangeSource())
+        pane.view.layoutSubtreeIfNeeded()
+        let diffView = try XCTUnwrap(descendants(of: GitDiffView.self, in: pane.view)
+            .first { !$0.isHiddenOrHasHiddenAncestor })
+        waitUntil("a.swift 的 diff 載入") { diffView.row(ofLine: 2, side: .new) != nil }
+        XCTAssertNil(diffView.commenting, "Git 歷史沒有留言功能")
+        let table = diffView.tableView
+        let line = try XCTUnwrap(diffView.row(ofLine: 2, side: .new))
+        table.selectRowIndexes(IndexSet(integer: line), byExtendingSelection: false)
+        XCTAssertTrue(window.makeFirstResponder(table))
+
+        window.sendEvent(try key(.return, in: window))
+
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: line), "選取不變")
+        XCTAssertTrue(window.firstResponder === table, "焦點留在 diff")
+        XCTAssertTrue(window.childWindows?.isEmpty ?? true, "沒有打開任何 popover")
+    }
+
     // MARK: - 輔助
 
     private func marker(in view: GitDiffView, column identifier: String, row: Int) -> GitDiffCommentMarker? {
@@ -216,6 +336,38 @@ final class GitDiffCommentingTests: XCTestCase {
             return nil
         }
         return (table.view(atColumn: column, row: row, makeIfNecessary: true) as? GitDiffCellView)?.commentMarker
+    }
+
+    private enum Key {
+        case `return`, keypadEnter, up, down
+
+        var keyCode: UInt16 {
+            switch self {
+            case .return: 36
+            case .keypadEnter: 76
+            case .up: 126
+            case .down: 125
+            }
+        }
+
+        var characters: String {
+            switch self {
+            case .return: "\r"
+            case .keypadEnter: "\u{3}"
+            case .up: String(Character(UnicodeScalar(NSUpArrowFunctionKey)!))
+            case .down: String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
+            }
+        }
+    }
+
+    /// 和實際按鍵一樣：方向鍵帶 numericPad 與 function 旗標。
+    private func key(_ key: Key, modifiers: NSEvent.ModifierFlags = [], in window: NSWindow) throws -> NSEvent {
+        var flags = modifiers
+        if key == .up || key == .down { flags.formUnion([.numericPad, .function]) }
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: key.characters, charactersIgnoringModifiers: key.characters, isARepeat: false,
+            keyCode: key.keyCode))
     }
 
     private func visibleTexts(in root: NSView) -> [String] {
