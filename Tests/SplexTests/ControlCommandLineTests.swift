@@ -1,0 +1,294 @@
+import XCTest
+@testable import Splex
+
+/// `splex` 命令列的純函式：argv → 指令或參數錯誤、回應 → 輸出文字與結束碼（spec 4.1、4.4）。
+final class ControlCommandLineTests: XCTestCase {
+    private struct ReadFailure: LocalizedError {
+        var errorDescription: String? { "找不到檔案" }
+    }
+
+    private var readSources: [PromptSource] = []
+
+    private func parse(
+        _ arguments: [String],
+        cwd: String = "/Users/me/app",
+        standardInput: String = "修正登入頁",
+        file: Data? = nil
+    ) -> ParseOutcome {
+        ControlCommandLine.parse(arguments: arguments, cwd: cwd) { source in
+            self.readSources.append(source)
+            switch source {
+            case .text(let text): return Data(text.utf8)
+            case .standardInput: return Data(standardInput.utf8)
+            case .file:
+                guard let file else { throw ReadFailure() }
+                return file
+            }
+        }
+    }
+
+    private func assertUsageError(
+        _ arguments: [String],
+        standardInput: String = "修正登入頁",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard case .usageError(let message) = parse(arguments, standardInput: standardInput) else {
+            return XCTFail("應為參數錯誤：\(arguments)", file: file, line: line)
+        }
+        XCTAssertFalse(message.isEmpty, file: file, line: line)
+    }
+
+    private let summary = ControlTaskSummary(
+        id: "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33",
+        name: "fix-login",
+        branch: "task/fix-login",
+        worktreePath: "/Users/me/Projects/app.worktrees/fix-login",
+        state: "working",
+        agent: "running",
+        reason: nil,
+        openedBy: OpenedBy(workspaceName: "app"),
+        createdAt: Date(timeIntervalSince1970: 1_792_764_000)
+    )
+
+    // MARK: - parse
+
+    func testTaskNewReadsStandardInputForPromptFileDash() {
+        let outcome = parse(["task", "new", "--name", "fix-login", "--prompt-file", "-"])
+
+        XCTAssertEqual(outcome, .request(.taskNew(name: "fix-login", prompt: "修正登入頁", base: nil, repo: nil), json: false))
+        XCTAssertEqual(readSources, [.standardInput])
+    }
+
+    func testTaskNewWithPromptTextBaseAndRelativeRepo() {
+        let outcome = parse(["task", "new", "--name", "  fix-login ", "--prompt", "做事", "--base", "main", "--repo", "../other", "--json"])
+
+        XCTAssertEqual(outcome, .request(.taskNew(name: "fix-login", prompt: "做事", base: "main", repo: "/Users/me/other"), json: true))
+    }
+
+    func testTaskNewResolvesPromptFileAgainstCwd() {
+        let outcome = parse(["task", "new", "--name", "a", "--prompt-file", "notes/p.md"], file: Data("內容".utf8))
+
+        XCTAssertEqual(outcome, .request(.taskNew(name: "a", prompt: "內容", base: nil, repo: nil), json: false))
+        XCTAssertEqual(readSources, [.file("/Users/me/app/notes/p.md")])
+    }
+
+    func testTaskNewPromptRuleViolationsAreUsageErrors() {
+        assertUsageError(["task", "new", "--name", "a"])
+        assertUsageError(["task", "new", "--name", "a", "--prompt", "x", "--prompt-file", "-"])
+        assertUsageError(["task", "new", "--name", "a", "--prompt", "  \n "])
+        assertUsageError(["task", "new", "--name", "a", "--prompt-file", "-"], standardInput: "\n\n")
+        assertUsageError(["task", "new", "--name", "a", "--prompt-file", "-"], standardInput: String(repeating: "x", count: 65_537))
+    }
+
+    func testPromptAtLimitIsAccepted() {
+        let prompt = String(repeating: "x", count: 65_536)
+
+        let outcome = parse(["task", "new", "--name", "a", "--prompt-file", "-"], standardInput: prompt)
+
+        XCTAssertEqual(outcome, .request(.taskNew(name: "a", prompt: prompt, base: nil, repo: nil), json: false))
+    }
+
+    func testMissingUsageErrorMentionsHeredocExample() {
+        guard case .usageError(let message) = parse(["task", "new", "--name", "a"]) else {
+            return XCTFail("應為參數錯誤")
+        }
+        XCTAssertTrue(message.contains("--prompt-file - <<'EOF'"))
+    }
+
+    func testUnreadablePromptFileIsUsageErrorWithDescription() {
+        guard case .usageError(let message) = parse(["task", "new", "--name", "a", "--prompt-file", "/missing"]) else {
+            return XCTFail("應為參數錯誤")
+        }
+        XCTAssertTrue(message.contains("找不到檔案"))
+    }
+
+    func testTaskNewNameRuleViolationsAreUsageErrors() {
+        assertUsageError(["task", "new", "--prompt", "x"])
+        assertUsageError(["task", "new", "--name", "   ", "--prompt", "x"])
+        assertUsageError(["task", "new", "--name", "fix\nlogin", "--prompt", "x"])
+        assertUsageError(["task", "new", "--name", "fix\tlogin", "--prompt", "x"])
+        assertUsageError(["task", "new", "--name", String(repeating: "名", count: 101), "--prompt", "x"])
+    }
+
+    func testNameOfHundredCharactersIsAccepted() {
+        let name = String(repeating: "名", count: 100)
+
+        XCTAssertEqual(parse(["task", "new", "--name", name, "--prompt", "x"]), .request(.taskNew(name: name, prompt: "x", base: nil, repo: nil), json: false))
+    }
+
+    func testListAndStatus() {
+        XCTAssertEqual(parse(["task", "list"]), .request(.taskList, json: false))
+        XCTAssertEqual(parse(["--json", "task", "list"]), .request(.taskList, json: true))
+        XCTAssertEqual(parse(["task", "status", "ID-1"]), .request(.taskStatus(id: "ID-1"), json: false))
+        assertUsageError(["task", "status"])
+        assertUsageError(["task", "status", "a", "b"])
+        assertUsageError(["task", "list", "extra"])
+    }
+
+    func testWaitDeduplicatesIDsAndDefaultsTimeout() {
+        XCTAssertEqual(parse(["task", "wait", "a", "a", "b"]), .request(.taskWait(ids: ["a", "b"], timeout: 1800), json: false))
+    }
+
+    func testWaitTimeoutRange() {
+        XCTAssertEqual(parse(["task", "wait", "a", "--timeout", "0"]), .request(.taskWait(ids: ["a"], timeout: 0), json: false))
+        XCTAssertEqual(parse(["task", "wait", "a", "--timeout=86400"]), .request(.taskWait(ids: ["a"], timeout: 86_400), json: false))
+        assertUsageError(["task", "wait", "a", "--timeout", "86401"])
+        assertUsageError(["task", "wait", "a", "--timeout", "-1"])
+        assertUsageError(["task", "wait", "a", "--timeout", "soon"])
+        assertUsageError(["task", "wait", "a", "--timeout"])
+    }
+
+    func testWaitIDCountLimits() {
+        let thirtyTwo = (1...32).map { "id-\($0)" }
+        XCTAssertEqual(parse(["task", "wait"] + thirtyTwo), .request(.taskWait(ids: thirtyTwo, timeout: 1800), json: false))
+        assertUsageError(["task", "wait"] + thirtyTwo + ["id-33"])
+        assertUsageError(["task", "wait"])
+    }
+
+    func testUnknownCommandsAndOptionsAreUsageErrors() {
+        assertUsageError([])
+        assertUsageError(["task"])
+        assertUsageError(["task", "merge"])
+        assertUsageError(["review"])
+        assertUsageError(["task", "list", "--verbose"])
+        assertUsageError(["task", "new", "--name", "a", "--name", "b", "--prompt", "x"])
+    }
+
+    func testHelpAndVersion() {
+        XCTAssertEqual(parse(["--help"]), .help(ControlCommandLine.helpText))
+        XCTAssertEqual(parse(["-h"]), .help(ControlCommandLine.helpText))
+        XCTAssertEqual(parse(["task", "wait", "--help"]), .help(ControlCommandLine.commandHelp("task wait")!))
+        XCTAssertEqual(parse(["task", "new", "--name", "a", "--help"]), .help(ControlCommandLine.commandHelp("task new")!))
+        XCTAssertEqual(parse(["--version"]), .version("splex 0.1.0（協定 1）"))
+    }
+
+    // MARK: - render
+
+    func testListRendersTabSeparatedRowsWithHeader() {
+        var manual = summary
+        manual.id = "B"
+        manual.name = "手動"
+        manual.state = "reviewing"
+        manual.agent = "waiting"
+        manual.reason = "等你授權"
+        manual.openedBy = nil
+
+        let output = ControlCommandLine.render(.tasks([summary, manual]), json: false)
+
+        XCTAssertEqual(output.stdout, """
+        id\tname\tstate\tagent\treason\topenedBy
+        5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\tfix-login\tworking\trunning\t\tapp
+        B\t手動\treviewing\twaiting\t等你授權\t
+
+        """)
+        XCTAssertEqual(output.stderr, "")
+        XCTAssertEqual(output.exitCode, 0)
+    }
+
+    func testFieldsWithControlCharactersAreEscaped() {
+        var tricky = summary
+        tricky.name = "a\tb\nc\\d"
+
+        let output = ControlCommandLine.render(.tasks([tricky]), json: false)
+
+        let row = output.stdout.split(separator: "\n")[1]
+        XCTAssertEqual(row.split(separator: "\t", omittingEmptySubsequences: false)[1], #"a\tb\nc\\d"#)
+    }
+
+    func testEscapeField() {
+        XCTAssertEqual(ControlCommandLine.escapeField("plain 中文"), "plain 中文")
+        XCTAssertEqual(ControlCommandLine.escapeField("a\\b\tc\nd\re"), #"a\\b\tc\nd\re"#)
+        XCTAssertEqual(ControlCommandLine.escapeField("\u{1B}[0m\u{7F}"), #"\u{1B}[0m\u{7F}"#)
+    }
+
+    func testTaskRendersKeyValueLinesWithWaitHint() {
+        let output = ControlCommandLine.render(.task(summary), json: false)
+
+        let lines = output.stdout.split(separator: "\n").map(String.init)
+        XCTAssertEqual(Array(lines.prefix(4)), [
+            "id\t5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33",
+            "name\tfix-login",
+            "branch\ttask/fix-login",
+            "worktree\t/Users/me/Projects/app.worktrees/fix-login",
+        ])
+        XCTAssertTrue(lines.contains("state\tworking"))
+        XCTAssertTrue(lines.contains("agent\trunning"))
+        XCTAssertTrue(lines.contains("reason\t"))
+        XCTAssertTrue(lines.contains("openedBy\tapp"))
+        XCTAssertTrue(lines.contains("createdAt\t2026-10-23T14:00:00Z"))
+        XCTAssertTrue(lines.contains("next\tsplex task wait 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 --timeout 540"))
+        XCTAssertTrue(lines.contains { $0.hasPrefix("note\t審閱與合併由使用者在 Splex 操作。") })
+        XCTAssertEqual(output.exitCode, 0)
+    }
+
+    func testFailureExitCodes() {
+        let limit = ControlCommandLine.render(.failure(.limitReached, "CLI 任務已有 5 個"), json: false)
+        XCTAssertEqual(limit.exitCode, 1)
+        XCTAssertEqual(limit.stdout, "")
+        XCTAssertEqual(limit.stderr, "splex: CLI 任務已有 5 個\n")
+
+        XCTAssertEqual(ControlCommandLine.render(.failure(.busy, "Splex 忙碌中，稍後再試"), json: false).exitCode, 3)
+        XCTAssertEqual(ControlCommandLine.render(.failure(.unauthorized, "x"), json: false).exitCode, 1)
+        XCTAssertEqual(ControlCommandLine.render(.failure(.internal, "x"), json: false).exitCode, 1)
+    }
+
+    func testWaitTimedOutExitsFour() {
+        let output = ControlCommandLine.render(.wait(ControlWaitResult(tasks: [summary], gone: [], timedOut: true)), json: false)
+
+        XCTAssertEqual(output.exitCode, 4)
+        XCTAssertTrue(output.stdout.contains("5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\tfix-login\tworking"))
+    }
+
+    func testWaitAllGoneExitsZero() {
+        let output = ControlCommandLine.render(.wait(ControlWaitResult(tasks: [], gone: ["X", "Y"], timedOut: false)), json: false)
+
+        XCTAssertEqual(output.exitCode, 0)
+        XCTAssertTrue(output.stdout.contains("gone\tX\t已不在清單（可能已合併或丟棄，或 ID 有誤）\n"))
+        XCTAssertTrue(output.stdout.contains("gone\tY\t已不在清單"))
+    }
+
+    func testJSONRenderingWritesOneLineToStdout() throws {
+        let failure = ControlCommandLine.render(.failure(.busy, "忙碌"), json: true)
+        XCTAssertEqual(failure.stderr, "")
+        XCTAssertEqual(failure.exitCode, 3)
+        XCTAssertTrue(failure.stdout.hasSuffix("\n"))
+        XCTAssertEqual(failure.stdout.filter { $0 == "\n" }.count, 1)
+        let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(failure.stdout.utf8))
+        XCTAssertEqual(decoded, .failure(.busy, "忙碌"))
+
+        let wait = ControlCommandLine.render(.wait(ControlWaitResult(tasks: [], gone: [], timedOut: true)), json: true)
+        XCTAssertEqual(wait.exitCode, 4)
+    }
+
+    // MARK: - help
+
+    func testHelpTextCoversSpecPoints() {
+        let help = ControlCommandLine.helpText
+        for phrase in [
+            "審閱與合併",
+            "run_in_background",
+            "--timeout 540",
+            "結束碼 4",
+            "splex task list",
+            "splex task new --name fix-login --prompt-file - <<'EOF'",
+            "名稱建議用英文",
+            "Bash(splex task list:*)",
+            "Bash(splex task status:*)",
+            "Bash(splex task wait:*)",
+            "SPLEX_SESSION_TOKEN",
+            "--json",
+        ] {
+            XCTAssertTrue(help.contains(phrase), "說明缺少：\(phrase)")
+        }
+    }
+
+    func testCommandHelpExistsForEverySubcommand() {
+        for name in ["task new", "task list", "task status", "task wait"] {
+            XCTAssertNotNil(ControlCommandLine.commandHelp(name), name)
+        }
+        XCTAssertNil(ControlCommandLine.commandHelp("task merge"))
+        XCTAssertTrue(ControlCommandLine.commandHelp("task wait")!.contains("run_in_background"))
+        XCTAssertTrue(ControlCommandLine.commandHelp("task new")!.contains("splex task list"))
+    }
+}

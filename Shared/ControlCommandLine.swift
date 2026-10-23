@@ -1,0 +1,479 @@
+import Foundation
+
+/// 任務描述從哪裡來；`.text` 是 `--prompt` 的內容，呼叫端照 UTF-8 轉成 bytes 即可。
+enum PromptSource: Sendable, Equatable {
+    case text(String)
+    case file(String)
+    case standardInput
+}
+
+enum ParseOutcome: Sendable, Equatable {
+    case request(ControlCommand, json: Bool)
+    case help(String)
+    case version(String)
+    case usageError(String)
+}
+
+/// `splex` 命令列的純函式：argv → 指令、回應 → 輸出文字與結束碼。
+/// 主要讀者是 Splex 終端機裡的 claude，所以輸出欄位與說明文字的措辭都要穩定。
+enum ControlCommandLine {
+    // MARK: - 解析
+
+    private struct UsageError: Error {
+        var message: String
+    }
+
+    /// 解析後的 argv：位置參數、帶值的選項與全域旗標。
+    private struct ParsedArguments {
+        var words: [String] = []
+        var options: [String: String] = [:]
+        var json = false
+        var wantsHelp = false
+        var wantsVersion = false
+        var firstError: String?
+    }
+
+    private static let valueOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--timeout"]
+    private static let newOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo"]
+    private static let subcommands = ["new", "list", "status", "wait"]
+    private static let maxNameLength = 100
+
+    static func parse(arguments: [String], cwd: String, readPrompt: (PromptSource) throws -> Data) -> ParseOutcome {
+        let parsed = scan(arguments)
+        if parsed.wantsHelp {
+            return .help(helpTopic(for: parsed.words))
+        }
+        if parsed.wantsVersion {
+            return .version("splex \(ControlProtocol.cliVersion)（協定 \(ControlProtocol.version)）")
+        }
+        do {
+            if let message = parsed.firstError { throw UsageError(message: message) }
+            let command = try makeCommand(from: parsed, cwd: cwd, readPrompt: readPrompt)
+            return .request(command, json: parsed.json)
+        } catch let error as UsageError {
+            return .usageError(error.message)
+        } catch {
+            return .usageError(error.localizedDescription)
+        }
+    }
+
+    /// 依序掃過 argv：帶值的選項一律吃掉下一個參數（所以 `--prompt-file -` 的 `-`、`--timeout -1` 的 `-1` 都是值），
+    /// 錯誤只記第一個並繼續掃，讓後面的 `--help` 仍然有效。
+    private static func scan(_ arguments: [String]) -> ParsedArguments {
+        var parsed = ParsedArguments()
+        func fail(_ message: String) {
+            if parsed.firstError == nil { parsed.firstError = message }
+        }
+        var index = 0
+        while index < arguments.count {
+            let argument = arguments[index]
+            index += 1
+            switch argument {
+            case "--json": parsed.json = true
+            case "--help", "-h": parsed.wantsHelp = true
+            case "--version": parsed.wantsVersion = true
+            default:
+                guard argument.hasPrefix("-"), argument != "-" else {
+                    parsed.words.append(argument)
+                    continue
+                }
+                var option = argument
+                var value: String?
+                if let equals = argument.firstIndex(of: "=") {
+                    option = String(argument[..<equals])
+                    value = String(argument[argument.index(after: equals)...])
+                }
+                guard valueOptions.contains(option) else {
+                    fail("不認得的選項：\(option)")
+                    continue
+                }
+                if value == nil {
+                    guard index < arguments.count else {
+                        fail("\(option) 後面要接一個值")
+                        continue
+                    }
+                    value = arguments[index]
+                    index += 1
+                }
+                if parsed.options[option] != nil {
+                    fail("\(option) 只能給一次")
+                }
+                parsed.options[option] = value
+            }
+        }
+        return parsed
+    }
+
+    private static func helpTopic(for words: [String]) -> String {
+        guard words.count >= 2, words[0] == "task" else { return helpText }
+        return commandHelp("task \(words[1])") ?? helpText
+    }
+
+    private static func makeCommand(
+        from parsed: ParsedArguments,
+        cwd: String,
+        readPrompt: (PromptSource) throws -> Data
+    ) throws -> ControlCommand {
+        guard let first = parsed.words.first else {
+            throw UsageError(message: "缺少指令。用法見 splex --help")
+        }
+        guard first == "task" else {
+            throw UsageError(message: "不認得的指令：\(first)。用法見 splex --help")
+        }
+        guard parsed.words.count >= 2 else {
+            throw UsageError(message: "缺少子指令（new、list、status、wait）。用法見 splex --help")
+        }
+        let subcommand = parsed.words[1]
+        guard subcommands.contains(subcommand) else {
+            throw UsageError(message: "不認得的子指令：task \(subcommand)。用法見 splex --help")
+        }
+        let operands = Array(parsed.words.dropFirst(2))
+        let allowed: Set<String> = switch subcommand {
+        case "new": newOptions
+        case "wait": ["--timeout"]
+        default: []
+        }
+        if let extra = parsed.options.keys.sorted().first(where: { !allowed.contains($0) }) {
+            throw usage("task \(subcommand) 不接受 \(extra)", command: subcommand)
+        }
+
+        switch subcommand {
+        case "new":
+            guard operands.isEmpty else {
+                throw usage("task new 不接受位置參數：\(operands[0])；名稱與描述請用 --name 與 --prompt-file", command: "new")
+            }
+            return try makeTaskNew(options: parsed.options, cwd: cwd, readPrompt: readPrompt)
+        case "list":
+            guard operands.isEmpty else { throw usage("task list 不接受參數：\(operands[0])", command: "list") }
+            return .taskList
+        case "status":
+            guard operands.count == 1 else { throw usage("task status 要給剛好一個任務 ID", command: "status") }
+            return .taskStatus(id: operands[0])
+        default:
+            return try makeTaskWait(ids: operands, timeoutText: parsed.options["--timeout"])
+        }
+    }
+
+    private static func usage(_ message: String, command: String) -> UsageError {
+        UsageError(message: "\(message)\n用法見 splex task \(command) --help")
+    }
+
+    private static let heredocExample = """
+        範例：
+          splex task new --name fix-login --prompt-file - <<'EOF'
+          修正登入頁在 Safari 上按 Enter 沒反應的問題
+          EOF
+        """
+
+    private static func makeTaskNew(
+        options: [String: String],
+        cwd: String,
+        readPrompt: (PromptSource) throws -> Data
+    ) throws -> ControlCommand {
+        let name = try validatedName(options["--name"])
+        let source: PromptSource
+        switch (options["--prompt"], options["--prompt-file"]) {
+        case (nil, nil):
+            throw UsageError(message: "必須用 --prompt 或 --prompt-file 給任務描述。\n\(heredocExample)")
+        case (.some, .some):
+            throw UsageError(message: "--prompt 與 --prompt-file 只能擇一。\n\(heredocExample)")
+        case (let text?, nil):
+            source = .text(text)
+        case (nil, let path?):
+            guard !path.isEmpty else { throw usage("--prompt-file 不能是空字串", command: "new") }
+            source = path == "-" ? .standardInput : .file(absolutePath(path, cwd: cwd))
+        }
+        let prompt = try validatedPrompt(source: source, readPrompt: readPrompt)
+        let base = options["--base"]
+        if base?.isEmpty == true { throw usage("--base 不能是空字串", command: "new") }
+        let repo = options["--repo"]
+        if repo?.isEmpty == true { throw usage("--repo 不能是空字串", command: "new") }
+        return .taskNew(name: name, prompt: prompt, base: base, repo: repo.map { absolutePath($0, cwd: cwd) })
+    }
+
+    private static func validatedName(_ rawName: String?) throws -> String {
+        guard let rawName else {
+            throw UsageError(message: "必須用 --name 給任務名稱（建議用英文，例如 --name fix-login）。\n\(heredocExample)")
+        }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { throw usage("名稱不能是空白", command: "new") }
+        if name.count > maxNameLength {
+            throw usage("名稱最多 \(maxNameLength) 個字元（目前 \(name.count) 個）", command: "new")
+        }
+        if name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+            throw usage("名稱不能含換行、tab 等控制字元", command: "new")
+        }
+        return name
+    }
+
+    /// 描述照原樣送出（不去頭尾空白），只在本機擋掉空白、超過 64 KiB 與不是 UTF-8 的內容。
+    private static func validatedPrompt(source: PromptSource, readPrompt: (PromptSource) throws -> Data) throws -> String {
+        let data: Data
+        do {
+            data = try readPrompt(source)
+        } catch {
+            throw UsageError(message: "無法讀取描述（\(describe(source))）：\(error.localizedDescription)")
+        }
+        if data.count > ControlProtocol.maxPromptBytes {
+            throw usage("描述超過 64 KiB（上限 \(ControlProtocol.maxPromptBytes) bytes）", command: "new")
+        }
+        guard let prompt = String(data: data, encoding: .utf8) else {
+            throw usage("描述必須是 UTF-8 文字", command: "new")
+        }
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw UsageError(message: "任務描述是空白。\n\(heredocExample)")
+        }
+        return prompt
+    }
+
+    private static func describe(_ source: PromptSource) -> String {
+        switch source {
+        case .text: "--prompt"
+        case .file(let path): path
+        case .standardInput: "stdin"
+        }
+    }
+
+    private static func makeTaskWait(ids: [String], timeoutText: String?) throws -> ControlCommand {
+        var seen = Set<String>()
+        let uniqueIDs = ids.filter { seen.insert($0).inserted }
+        if uniqueIDs.isEmpty { throw usage("task wait 至少要給一個任務 ID", command: "wait") }
+        if uniqueIDs.count > ControlProtocol.maxWaitIDs {
+            throw usage("task wait 最多 \(ControlProtocol.maxWaitIDs) 個任務 ID（去掉重複後有 \(uniqueIDs.count) 個）", command: "wait")
+        }
+        var timeout = ControlProtocol.defaultWaitTimeout
+        if let timeoutText {
+            guard let value = Int(timeoutText), (0...ControlProtocol.maxWaitTimeout).contains(value) else {
+                throw usage("--timeout 必須是 0–\(ControlProtocol.maxWaitTimeout) 的整數秒數（收到 \(timeoutText)）", command: "wait")
+            }
+            timeout = value
+        }
+        return .taskWait(ids: uniqueIDs, timeout: timeout)
+    }
+
+    /// 純字串運算，不碰檔案系統；`..` 與 `.` 也一併整理掉。
+    private static func absolutePath(_ path: String, cwd: String) -> String {
+        let base = URL(fileURLWithPath: cwd, isDirectory: true)
+        return URL(fileURLWithPath: path, isDirectory: false, relativeTo: base).standardizedFileURL.path
+    }
+
+    // MARK: - 輸出
+
+    private static let listHeader = ["id", "name", "state", "agent", "reason", "openedBy"]
+    private static let goneDescription = "已不在清單（可能已合併或丟棄，或 ID 有誤）"
+    private static let foregroundWaitTimeout = 540
+    private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。"
+
+    /// 結束碼依 spec 4.4：Splex 拒絕 1、忙碌 3（和連不到同一類）、`wait` 逾時 4。
+    static func render(_ response: ControlResponse, json: Bool) -> (stdout: String, stderr: String, exitCode: Int32) {
+        let exitCode = exitCode(for: response)
+        if json {
+            return (jsonLine(response), "", exitCode)
+        }
+        switch response {
+        case .task(let task):
+            return (keyValueLines(task), "", exitCode)
+        case .tasks(let tasks):
+            return (table(tasks), "", exitCode)
+        case .wait(let result):
+            let goneLines = result.gone.map { "gone\t\(escapeField($0))\t\(goneDescription)\n" }.joined()
+            let stderr = result.timedOut
+                ? "splex: 等待逾時，上面是每個任務當下的狀態；要繼續等就再執行一次同樣的 wait。\n"
+                : ""
+            return (table(result.tasks) + goneLines, stderr, exitCode)
+        case .failure(_, let message):
+            return ("", "splex: \(message)\n", exitCode)
+        }
+    }
+
+    private static func exitCode(for response: ControlResponse) -> Int32 {
+        switch response {
+        case .task, .tasks: 0
+        case .wait(let result): result.timedOut ? 4 : 0
+        case .failure(.busy, _): 3
+        case .failure: 1
+        }
+    }
+
+    private static func jsonLine(_ response: ControlResponse) -> String {
+        guard let data = try? ControlProtocol.makeEncoder().encode(response),
+              let text = String(data: data, encoding: .utf8) else {
+            return #"{"error":{"code":"internal","message":"無法把回應編碼成 JSON"},"ok":false}"# + "\n"
+        }
+        return text + "\n"
+    }
+
+    private static func table(_ tasks: [ControlTaskSummary]) -> String {
+        let rows = tasks.map { task in
+            [task.id, task.name, task.state, task.agent ?? "", task.reason ?? "", task.openedBy?.workspaceName ?? ""]
+                .map(escapeField)
+        }
+        return ([listHeader] + rows).map { $0.joined(separator: "\t") + "\n" }.joined()
+    }
+
+    /// `next`／`note` 只在任務進行中時印出：這時 `wait` 才有意義（`task new` 的結果一定是進行中）。
+    private static func keyValueLines(_ task: ControlTaskSummary) -> String {
+        var pairs: [(String, String)] = [
+            ("id", task.id),
+            ("name", task.name),
+            ("branch", task.branch),
+            ("worktree", task.worktreePath),
+            ("state", task.state),
+            ("agent", task.agent ?? ""),
+            ("reason", task.reason ?? ""),
+            ("openedBy", task.openedBy?.workspaceName ?? ""),
+            ("createdAt", task.createdAtText),
+        ]
+        if task.state == "working" {
+            pairs.append(("next", "splex task wait \(task.id) --timeout \(foregroundWaitTimeout)"))
+            pairs.append(("note", newTaskNote))
+        }
+        return pairs.map { "\($0.0)\t\(escapeField($0.1))\n" }.joined()
+    }
+
+    /// 欄位值裡的 `\`、tab、換行、CR 與其他控制字元寫成字面跳脫，確保一列就是一筆、tab 就是欄位分隔。
+    static func escapeField(_ value: String) -> String {
+        var escaped = ""
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "\\": escaped += "\\\\"
+            case "\t": escaped += "\\t"
+            case "\n": escaped += "\\n"
+            case "\r": escaped += "\\r"
+            case _ where scalar.properties.generalCategory == .control:
+                let hex = String(scalar.value, radix: 16, uppercase: true)
+                escaped += "\\u{" + String(repeating: "0", count: max(0, 2 - hex.count)) + hex + "}"
+            default:
+                escaped.unicodeScalars.append(scalar)
+            }
+        }
+        return escaped
+    }
+
+    // MARK: - 說明
+
+    static let helpText = """
+        splex：讓 Splex 終端機裡的 claude 開任務、查詢任務，並等待任務的 claude 停下來。
+        每個任務有自己的 worktree、task/ branch、Workspace 與 claude。
+        \(reviewNotice)
+
+        用法：
+        \(usageLines)
+          splex <指令> --help
+          splex --version
+        所有指令都接受 --json，改輸出一行 JSON；需要程式化處理時請用 --json。
+
+        \(newSection)
+
+        \(listSection)
+
+        \(statusSection)
+
+        \(waitSection)
+
+        \(outputSection)
+
+        \(exitCodeSection)
+
+        \(allowlistSection)
+        """
+
+    static func commandHelp(_ name: String) -> String? {
+        let section: String
+        switch name {
+        case "task new": section = newSection
+        case "task list": section = listSection
+        case "task status": section = statusSection
+        case "task wait": section = waitSection
+        default: return nil
+        }
+        return """
+            \(section)
+
+            \(reviewNotice)
+            加 --json 改輸出一行 JSON；完整說明見 splex --help。
+
+            \(exitCodeSection)
+
+            \(allowlistSection)
+            """
+    }
+
+    private static let reviewNotice = "審閱與合併（以及丟棄任務）由使用者在 Splex 畫面上操作，CLI 做不到。"
+
+    private static let usageLines = """
+          splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--base <branch>] [--repo <路徑>]
+          splex task list
+          splex task status <ID>
+          splex task wait <ID>… [--timeout <秒>]
+        """
+
+    private static let newSection = """
+        開任務：splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--base <branch>] [--repo <路徑>]
+          描述請用 --prompt-file - 搭配 heredoc，內容照原樣交給新任務的 claude，不經 shell 跳脫：
+            splex task new --name fix-login --prompt-file - <<'EOF'
+            修正登入頁在 Safari 上按 Enter 沒反應的問題
+            EOF
+          --prompt 與 --prompt-file 一定要給其中一個；只有 --prompt-file - 會讀 stdin。描述最多 64 KiB。
+          名稱建議用英文：名稱裡的英數字會變成 branch（例如 task/fix-login），全是中文時 branch 是日期編號。
+          名稱去掉前後空白後 1–100 個字元，不能含換行、tab 等控制字元。
+          --repo 預設是目前目錄（在任務的 worktree 裡執行也會落在同一個主 repo）。
+          --base 預設是主工作目錄目前的 branch；只能指定主工作目錄的本機 branch，不能用任務 branch。
+          由 CLI 開、還沒合併或丟棄的任務最多 5 個。
+          task new 中途被中斷（例如 Bash 工具逾時或使用者中斷）時，任務可能已經建立；
+          請先執行 splex task list 確認，再決定要不要重開。
+          成功時一行一個 key<TAB>value：id、name、branch、worktree 等，以及可以直接複製的 wait 指令（next）。
+        """
+
+    private static let listSection = """
+        列出任務：splex task list
+          每個任務一列，tab 分隔，第一列是欄名：id、name、state、agent、reason、openedBy。
+          openedBy 是開任務的 Workspace 名稱；使用者手動建立的任務是空白。
+        """
+
+    private static let statusSection = """
+        查任務狀態：splex task status <ID>
+          ID 是完整的任務 ID（task new 或 task list 印出的 UUID）。輸出一行一個 key<TAB>value。
+          state：working（進行中）、reviewing（等使用者審閱）、missing（worktree、branch 或 Workspace 不見了）、cleanupFailed（合併或丟棄後清理沒做完）。
+          agent：running（工作中）、idle（閒置）、waiting（在等使用者，reason 說明原因）、
+                 unknown（讀不到 claude 的狀態）、starting（claude 尚未啟動）、exited（claude 已結束）。
+        """
+
+    private static let waitSection = """
+        等待任務：splex task wait <ID>… [--timeout <秒>]
+          等到每個任務的 claude 停下來（閒置、在等使用者、已結束，或任務離開進行中）才返回，並印出每個任務最後的狀態。
+          一次可以給 1～32 個 ID；已不在清單的任務（可能已合併或丟棄，或 ID 有誤）列為 gone。
+          --timeout 預設 1800 秒，範圍 0–86400，0 表示立刻檢查一次。逾時時結束碼 4，仍印出每個任務當下的狀態。
+          在 Claude Code 裡請用背景執行：Bash 工具設定 run_in_background: true，再執行
+            splex task wait <ID> <ID>
+          若在前景執行，--timeout 要小於 Bash 工具的逾時，結束碼 4 時再呼叫一次：
+            splex task wait <ID> --timeout 540
+        """
+
+    private static let outputSection = #"""
+        輸出：
+          預設是固定欄位文字：list 與 wait 為 tab 分隔、第一列是欄名；new 與 status 一行一個 key<TAB>value。
+          欄位裡的 \、tab、換行、CR 與其他控制字元會寫成 \\、\t、\n、\r、\u{XX} 這種字面字串，不做寬度對齊。
+          需要程式化處理時請加 --json：stdout 是一行 JSON（失敗時也是），stderr 不另外輸出。
+          文字模式的錯誤寫到 stderr，第一行以「splex: 」開頭。
+        """#
+
+    private static let exitCodeSection = """
+        結束碼：
+          0  成功（wait：全部停下來，包括全部都已不在清單）
+          1  Splex 拒絕請求（例如名稱或基底不合規則、CLI 任務已達上限、找不到任務、沒有授權）
+          2  參數錯誤（CLI 自己檢查，沒有送出請求）
+          3  連不到 Splex，或 Splex 忙碌中
+          4  wait 逾時
+        """
+
+    private static let allowlistSection = """
+        Claude Code 允許清單：
+          建議只把下列規則加進允許清單：
+            Bash(splex task list:*)
+            Bash(splex task status:*)
+            Bash(splex task wait:*)
+          task new 請保留詢問，因為新任務會把描述交給一個新的 claude 執行。
+        不要印出或寫下 SPLEX_SESSION_TOKEN（這個終端機連到 Splex 的憑證）。
+        """
+}

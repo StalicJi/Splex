@@ -1,0 +1,165 @@
+import XCTest
+@testable import Splex
+
+/// 控制通道的請求與回應在 JSON 上的形狀（spec 4.5）。
+final class ControlProtocolTests: XCTestCase {
+    private func roundTrip<T: Codable & Equatable>(_ value: T, file: StaticString = #filePath, line: UInt = #line) throws {
+        let data = try ControlProtocol.makeEncoder().encode(value)
+        let decoded = try JSONDecoder().decode(T.self, from: data)
+        XCTAssertEqual(decoded, value, file: file, line: line)
+    }
+
+    private func jsonObject(_ value: some Encodable) throws -> [String: Any] {
+        let data = try ControlProtocol.makeEncoder().encode(value)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func request(_ command: ControlCommand) -> ControlRequest {
+        ControlRequest(version: 1, token: String(repeating: "a", count: 64), cwd: "/Users/me/app", command: command)
+    }
+
+    private let summary = ControlTaskSummary(
+        id: "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33",
+        name: "fix-login",
+        branch: "task/fix-login",
+        worktreePath: "/Users/me/app.worktrees/fix-login",
+        state: "working",
+        agent: "running",
+        reason: nil,
+        openedBy: OpenedBy(workspaceName: "app"),
+        createdAt: Date(timeIntervalSince1970: 1_792_764_000)
+    )
+
+    func testConstantsMatchSpec() {
+        XCTAssertEqual(ControlProtocol.version, 1)
+        XCTAssertEqual(ControlProtocol.maxRequestBytes, 262_144)
+        XCTAssertEqual(ControlProtocol.maxPromptBytes, 65_536)
+        XCTAssertEqual(ControlProtocol.maxWaitIDs, 32)
+        XCTAssertEqual(ControlProtocol.defaultWaitTimeout, 1800)
+        XCTAssertEqual(ControlProtocol.maxWaitTimeout, 86_400)
+    }
+
+    func testAllCommandsRoundTrip() throws {
+        try roundTrip(request(.taskNew(name: "fix-login", prompt: "修正\n登入", base: nil, repo: "/Users/me/app")))
+        try roundTrip(request(.taskNew(name: "a", prompt: "b", base: "main", repo: nil)))
+        try roundTrip(request(.taskList))
+        try roundTrip(request(.taskStatus(id: "ID-1")))
+        try roundTrip(request(.taskWait(ids: ["ID-1", "ID-2"], timeout: 540)))
+    }
+
+    func testTaskNewEncodesSpecShapeWithExplicitNulls() throws {
+        let object = try jsonObject(request(.taskNew(name: "fix-login", prompt: "…", base: nil, repo: nil)))
+
+        XCTAssertEqual(object["version"] as? Int, 1)
+        XCTAssertEqual(object["cwd"] as? String, "/Users/me/app")
+        XCTAssertEqual(object["command"] as? String, "task.new")
+        let arguments = try XCTUnwrap(object["arguments"] as? [String: Any])
+        XCTAssertEqual(arguments["name"] as? String, "fix-login")
+        XCTAssertEqual(arguments["prompt"] as? String, "…")
+        XCTAssertTrue(arguments["base"] is NSNull)
+        XCTAssertTrue(arguments["repo"] is NSNull)
+    }
+
+    func testOtherCommandsEncodeSpecShape() throws {
+        let list = try jsonObject(request(.taskList))
+        XCTAssertEqual(list["command"] as? String, "task.list")
+        XCTAssertEqual((list["arguments"] as? [String: Any])?.isEmpty, true)
+
+        let status = try jsonObject(request(.taskStatus(id: "ID-1")))
+        XCTAssertEqual(status["command"] as? String, "task.status")
+        XCTAssertEqual((status["arguments"] as? [String: Any])?["id"] as? String, "ID-1")
+
+        let wait = try jsonObject(request(.taskWait(ids: ["ID-1"], timeout: 1800)))
+        XCTAssertEqual(wait["command"] as? String, "task.wait")
+        let arguments = try XCTUnwrap(wait["arguments"] as? [String: Any])
+        XCTAssertEqual(arguments["ids"] as? [String], ["ID-1"])
+        XCTAssertEqual(arguments["timeout"] as? Int, 1800)
+    }
+
+    func testExtraFieldsAreIgnored() throws {
+        let json = #"{"version":1,"token":"t","cwd":"/","command":"task.status","arguments":{"id":"X","more":true},"extra":1}"#
+
+        let decoded = try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8))
+
+        XCTAssertEqual(decoded, ControlRequest(version: 1, token: "t", cwd: "/", command: .taskStatus(id: "X")))
+    }
+
+    func testTaskNewWithoutNameFailsToDecode() {
+        let json = #"{"version":1,"token":"t","cwd":"/","command":"task.new","arguments":{"prompt":"p","base":null,"repo":null}}"#
+
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8)))
+    }
+
+    func testUnknownCommandThrowsUnsupportedCommand() {
+        let json = #"{"version":1,"token":"t","cwd":"/","command":"task.merge","arguments":{}}"#
+
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8))) { error in
+            XCTAssertEqual(error as? ControlDecodingError, .unsupportedCommand("task.merge"))
+        }
+    }
+
+    func testFailureEncodesOkFalseWithCodeAndMessage() throws {
+        let object = try jsonObject(ControlResponse.failure(.busy, "Splex 忙碌中，稍後再試"))
+
+        XCTAssertEqual(object["ok"] as? Bool, false)
+        let error = try XCTUnwrap(object["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? String, "busy")
+        XCTAssertEqual(error["message"] as? String, "Splex 忙碌中，稍後再試")
+        XCTAssertNil(object["result"])
+    }
+
+    func testErrorCodeRawValuesMatchSpec() {
+        let codes: [ControlErrorCode] = [
+            .badRequest, .unsupported, .unauthorized, .tooLarge, .busy, .limitReached,
+            .notARepository, .invalidDraft, .gitFailed, .notFound, .internal,
+        ]
+        XCTAssertEqual(codes.map(\.rawValue), [
+            "bad_request", "unsupported", "unauthorized", "too_large", "busy", "limit_reached",
+            "not_a_repository", "invalid_draft", "git_failed", "not_found", "internal",
+        ])
+    }
+
+    func testTaskSummaryEncodesSpecShape() throws {
+        var manual = summary
+        manual.openedBy = nil
+        manual.agent = nil
+        let object = try jsonObject(ControlResponse.task(manual))
+
+        XCTAssertEqual(object["ok"] as? Bool, true)
+        let result = try XCTUnwrap(object["result"] as? [String: Any])
+        XCTAssertEqual(result["id"] as? String, summary.id)
+        XCTAssertEqual(result["worktreePath"] as? String, "/Users/me/app.worktrees/fix-login")
+        XCTAssertEqual(result["state"] as? String, "working")
+        XCTAssertTrue(result["agent"] is NSNull)
+        XCTAssertTrue(result["reason"] is NSNull)
+        XCTAssertTrue(result["openedBy"] is NSNull)
+        XCTAssertEqual(result["createdAt"] as? String, "2026-10-23T14:00:00Z")
+    }
+
+    func testResponsesRoundTrip() throws {
+        try roundTrip(ControlResponse.task(summary))
+        try roundTrip(ControlResponse.tasks([summary]))
+        try roundTrip(ControlResponse.tasks([]))
+        try roundTrip(ControlResponse.wait(ControlWaitResult(tasks: [summary], gone: ["GONE"], timedOut: true)))
+        try roundTrip(ControlResponse.wait(ControlWaitResult(tasks: [], gone: [], timedOut: false)))
+        try roundTrip(ControlResponse.failure(.limitReached, "已有 5 個"))
+    }
+
+    func testWaitResultEncodesSpecShape() throws {
+        let object = try jsonObject(ControlResponse.wait(ControlWaitResult(tasks: [], gone: ["X"], timedOut: false)))
+
+        let result = try XCTUnwrap(object["result"] as? [String: Any])
+        XCTAssertEqual(result["gone"] as? [String], ["X"])
+        XCTAssertEqual(result["timedOut"] as? Bool, false)
+        XCTAssertEqual((result["tasks"] as? [Any])?.count, 0)
+    }
+
+    func testCreatedAtWithFractionalSecondsDecodes() throws {
+        let json = #"{"ok":true,"result":{"id":"X","name":"n","branch":"b","worktreePath":"/w","state":"working","agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00.250Z"}}"#
+
+        let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(json.utf8))
+
+        guard case .task(let task) = decoded else { return XCTFail("應解碼成單一任務") }
+        XCTAssertEqual(task.createdAt.timeIntervalSince1970, 1_792_764_000.25, accuracy: 0.001)
+    }
+}
