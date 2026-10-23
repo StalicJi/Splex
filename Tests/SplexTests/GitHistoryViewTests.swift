@@ -378,6 +378,9 @@ final class GitHistoryViewTests: XCTestCase {
         controller.toggleGitHistory(nil)
         waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
         let logScroll = try XCTUnwrap(try commitTable(in: window).enclosingScrollView)
+        // 固定用傳統捲軸：系統「顯示捲軸」為自動又接著滑鼠時就是這種，捲軸佔寬度，曾讓收合後還留 17pt。
+        // 不固定的話，結果會隨跑測試的機器有沒有接滑鼠而不同。
+        logScroll.scrollerStyle = .legacy
         window.contentView?.layoutSubtreeIfNeeded()
         let expandedWidth = logScroll.frame.width
         let size = window.frame.size
@@ -396,6 +399,7 @@ final class GitHistoryViewTests: XCTestCase {
         toggle.performClick(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         XCTAssertFalse(logScroll.isHidden)
+        XCTAssertTrue(logScroll.hasVerticalScroller, "展開後捲軸回來")
         XCTAssertEqual(logScroll.frame.width, expandedWidth, "回到收合前的寬度")
     }
 

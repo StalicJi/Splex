@@ -166,6 +166,9 @@ final class GitHistoryViewController: NSViewController {
 
     /// 收合時日誌欄與分隔線寬度歸零並隱藏；展開時回到收合前的寬度（寬度 constraint 一直保留著）。
     private func applyLogCollapsed() {
+        // 傳統捲軸（系統「顯示捲軸」為自動又接著滑鼠、或設成永遠）會在 clip view 右側保留捲軸寬度，
+        // 這條 autoresizing constraint 是 required，日誌欄寬度壓不到 0（曾留下 17pt 空白）；收合時先拿掉捲軸。
+        commitList.scrollView.hasVerticalScroller = !isLogCollapsed
         logCollapsedConstraint?.isActive = isLogCollapsed
         dividerWidthConstraint?.constant = isLogCollapsed ? 0 : GitDividerView.thickness
         commitList.scrollView.isHidden = isLogCollapsed
