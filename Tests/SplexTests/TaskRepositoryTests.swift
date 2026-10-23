@@ -60,6 +60,32 @@ final class TaskRepositoryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
     }
 
+    func testDecodesRecordWithoutOriginAsManual() throws {
+        let data = try TaskRepository.encode(TaskDocument(tasks: [Self.sampleTask(state: .working)]))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("origin"), "舊紀錄不含 origin 鍵")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: repository.fileURL)
+
+        guard case .loaded(let document) = repository.load() else {
+            return XCTFail("不含 origin 的舊紀錄應該能正常載入")
+        }
+        XCTAssertNil(document.tasks.first?.origin)
+    }
+
+    func testOriginRoundTrips() throws {
+        var task = Self.sampleTask(state: .working)
+        task.origin = TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "app")
+        let document = TaskDocument(tasks: [task])
+
+        let data = try TaskRepository.encode(document)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: repository.fileURL)
+
+        XCTAssertEqual(repository.load(), .loaded(document))
+        guard case .loaded(let loaded) = repository.load() else { return XCTFail() }
+        XCTAssertEqual(loaded.tasks.first?.origin, task.origin)
+    }
+
     static func sampleTask(state: TaskState) -> TaskModel {
         TaskModel(
             id: TaskID(), name: "修登入", prompt: "把登入改好\n第二行", repositoryRoot: "/w/splex",

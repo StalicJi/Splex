@@ -20,6 +20,14 @@ enum TaskState: Codable, Equatable, Sendable {
     case cleanupFailed(step: CleanupStep, message: String)
 }
 
+/// 任務是從哪個 pane 開出來的（由 claude 透過 `splex` CLI 建立時才有）。
+struct TaskOrigin: Codable, Equatable, Sendable {
+    let workspaceID: WorkspaceID
+    let paneID: PaneID
+    /// 建立當下的 Workspace 名稱，Workspace 之後被改名或關閉時仍可顯示。
+    let workspaceName: String
+}
+
 /// 一個任務：一個 worktree、一條 `task/` branch 與一個 Workspace。
 struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     let id: TaskID
@@ -35,6 +43,8 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     let workspaceID: WorkspaceID
     var state: TaskState
     let createdAt: Date
+    /// 手動建立的任務沒有來源；舊紀錄也沒有這個欄位。
+    var origin: TaskOrigin? = nil
 }
 
 /// 任務紀錄的根文件（`tasks.json`）。
