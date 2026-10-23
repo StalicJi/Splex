@@ -65,7 +65,7 @@ struct AgentBadge: Equatable, Sendable {
     var isEmpty: Bool { running == 0 }
 }
 
-/// 需要使用者處理或知道的事，會進「需要注意」（Sidebar、Dock 數字、⌘⇧U、系統通知）。
+/// 需要使用者處理或知道的事，會進「需要注意」（Sidebar、Dock 數字、⇧⌘U、系統通知）。
 enum AgentAlert: Hashable, Sendable {
     /// 主對話在等使用者；附上顯示用的文字（例如「等你授權」）。
     case waiting(String)

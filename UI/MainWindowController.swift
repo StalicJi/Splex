@@ -2,7 +2,7 @@ import AppKit
 
 /// Splex 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
 ///
-/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是 Git 歷史、通知列表與 Inspector 切換；
+/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是 Git 歷史、需要注意清單與 Inspector 切換；
 /// 分割指令在選單列與窗格標題列。
 /// Focus Mode 收起 Sidebar、Inspector 與內容區的標頭和狀態列，只留終端機；結束時還原原本的狀態。
 ///
@@ -46,7 +46,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var lastAttentionCount = 0
     /// Git 歷史的工具列項目；開啟中時 icon 換成強調色（沒有背景可以表示按下狀態）。
     private var gitHistoryItem: NSToolbarItem?
-    /// 通知的工具列項目；有需要注意的終端機時 icon 換成強調色，按下去是通知列表。
+    /// 通知的工具列項目；有需要注意的終端機時 icon 換成強調色，按下去是需要注意清單。
     private var notificationsItem: NSToolbarItem?
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
     private lazy var settingsWindowController = SettingsWindowController()
@@ -457,7 +457,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return item
         case Self.notificationsToolbarItem:
             // 跟 Git、Inspector 一樣用一般的工具列項目，icon 大小才一致（NSMenuToolbarItem 的 icon 會畫得比較小）；
-            // 按下去自己彈出通知列表，列表在打開時才依目前的提示重建。
+            // 按下去自己彈出需要注意清單，清單在打開時才依目前的提示重建。
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.label = "需要注意"
             item.action = #selector(showAttentionMenu(_:))

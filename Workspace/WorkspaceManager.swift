@@ -573,10 +573,10 @@ final class WorkspaceManager {
     /// 需要注意的終端機數量（Dock 圖示的數字）。
     var attentionCount: Int { pendingAttention.count }
 
-    /// 所有還沒看到的提示，新的在前（工具列的通知列表）。
+    /// 所有還沒看到的提示，新的在前（工具列需要注意清單的「新的」段）。
     var attentionNotices: [AttentionNotice] { pendingAttention.notices.reversed() }
 
-    /// 終端機的顯示名稱：執行中時用目前的標題，否則用最後記錄的標題（通知列表與系統通知）。
+    /// 終端機的顯示名稱：執行中時用目前的標題，否則用最後記錄的標題（需要注意清單與系統通知）。
     func title(ofSession sessionID: SessionID) -> String {
         if let title = sessions.session(for: sessionID)?.title {
             return title
