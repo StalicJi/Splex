@@ -638,8 +638,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             case .cleanupFailed, .missing: return !isBusy
             case .working, .reviewing: return false
             }
-        default: // discardSelectedTask：任務列的 ⋯ 選單一律有「丟棄任務…」
+        case #selector(discardSelectedTask(_:)):
+            // 任務列的 ⋯ 選單一律有「丟棄任務…」，選單列跟著一致。
             return !isBusy
+        default:
+            return false
         }
     }
 
