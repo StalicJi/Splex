@@ -105,8 +105,8 @@ name	fix-login
 branch	task/fix-login
 worktree	/Users/me/Projects/app.worktrees/fix-login
 state	working
-agent	
-reason	
+agent	starting
+reason	claude 尚未啟動
 openedBy	app
 createdAt	2026-10-23T14:00:00Z
 next	splex task wait 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 --timeout 540
