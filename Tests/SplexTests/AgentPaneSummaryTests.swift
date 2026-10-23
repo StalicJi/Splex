@@ -104,6 +104,32 @@ final class AgentPaneSummaryTests: XCTestCase {
         XCTAssertEqual(summaries(manager, workspaceID).first?.title, "App 內 supervisor 測試")
     }
 
+    func testBlankTitleFallsBackToTerminal() throws {
+        let (manager, workspaceID) = try makeManager()
+        try markAsAgent(engine.createdSessions.last, .claude, title: "")
+
+        XCTAssertEqual(summaries(manager, workspaceID).first?.title, "終端機")
+    }
+
+    func testGlyphOnlyTitleFallsBackToTerminal() throws {
+        let (manager, workspaceID) = try makeManager()
+        let session = engine.createdSessions.last
+        for glyphOnly in ["✳ ", "◐", "  "] {
+            try markAsAgent(session, .claude, title: glyphOnly)
+
+            XCTAssertEqual(summaries(manager, workspaceID).first?.title, "終端機", "標題「\(glyphOnly)」")
+        }
+    }
+
+    func testBlankLiveTitleUsesLastTitle() throws {
+        let (manager, workspaceID) = try makeManager()
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        manager.terminalSession(session, didChangeTitle: "✳ 整理 Inspector")
+        try markAsAgent(session, .claude, title: "")
+
+        XCTAssertEqual(summaries(manager, workspaceID).first?.title, "整理 Inspector")
+    }
+
     func testStatusMatchesWorkspaceManager() throws {
         let (manager, workspaceID) = try makeManager()
         try markAsAgent(engine.createdSessions.last, .claude)

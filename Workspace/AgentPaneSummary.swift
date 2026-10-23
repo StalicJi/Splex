@@ -98,15 +98,33 @@ extension WorkspaceManager {
             tab.layout.paneIDs.compactMap { pane -> AgentPaneSummary? in
                 guard let sessionID = tab.paneSessions[pane], let live = liveSession(sessionID),
                       let agent = live.codingAgent, AgentMonitor.monitoredAgents.contains(agent) else { return nil }
-                let title = live.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機"
+                let title = Self.cardTitle(live.title, agent: agent)
+                    ?? Self.cardTitle(workspace.sessions[sessionID]?.lastTitle, agent: agent) ?? "終端機"
                 return AgentPaneSummary(
                     sessionID: sessionID, tabNumber: index + 1,
-                    title: agent.headerTitle(from: title), codingAgent: agent,
+                    title: title, codingAgent: agent,
                     status: status(of: sessionID, in: workspaceID),
                     notice: noticeText(for: sessionID),
                     activity: activity(sessionID),
                     isActive: tab.id == selectedTabID && pane == tab.activePaneID)
             }
+        }
+    }
+
+    /// 拿掉狀態符號後的標題；空白或只剩狀態符號時為 nil，讓呼叫端改用下一個來源。
+    /// Claude Code 剛啟動時標題可能是空字串或「✳ 」，`headerTitle` 在符號後沒有文字時會原樣保留，這裡也當成沒有標題。
+    private static func cardTitle(_ title: String?, agent: CodingAgent) -> String? {
+        guard let title else { return nil }
+        let cleaned = agent.headerTitle(from: title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, !isStatusGlyph(cleaned) else { return nil }
+        return cleaned
+    }
+
+    /// 和 `CodingAgent.headerTitle` 認定的狀態符號同一個條件：單一個非 ASCII、不是文字也不是數字的字元。
+    private static func isStatusGlyph(_ text: String) -> Bool {
+        guard text.count == 1, let glyph = text.first else { return false }
+        return glyph.unicodeScalars.allSatisfy {
+            !$0.isASCII && !$0.properties.isAlphabetic && $0.properties.numericType == nil
         }
     }
 
