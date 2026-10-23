@@ -84,6 +84,17 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertEqual(decoded, ControlRequest(version: 1, token: "t", cwd: "/", command: .taskStatus(id: "X")))
     }
 
+    func testPeerPIDIsNotOnTheWire() throws {
+        var sent = request(.taskList)
+        sent.peerPID = 4242
+
+        let object = try jsonObject(sent)
+        let decoded = try JSONDecoder().decode(ControlRequest.self, from: ControlProtocol.makeEncoder().encode(sent))
+
+        XCTAssertEqual(Set(object.keys), ["version", "token", "cwd", "command", "arguments"])
+        XCTAssertNil(decoded.peerPID, "peer pid 由 server 從 socket 取得，不信任請求內容")
+    }
+
     func testTaskNewWithoutNameFailsToDecode() {
         let json = #"{"version":1,"token":"t","cwd":"/","command":"task.new","arguments":{"prompt":"p","base":null,"repo":null}}"#
 

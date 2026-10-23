@@ -60,6 +60,7 @@ final class ControlCommandHandler {
         let base: String?
         let repo: String?
         let cwd: String
+        let peerPID: Int32?
     }
 
     /// 處理途中決定拒絕；原樣回給 CLI。
@@ -104,7 +105,8 @@ final class ControlCommandHandler {
         }
         switch request.command {
         case .taskNew(let name, let prompt, let base, let repo):
-            let arguments = NewTaskArguments(name: name, prompt: prompt, base: base, repo: repo, cwd: request.cwd)
+            let arguments = NewTaskArguments(
+                name: name, prompt: prompt, base: base, repo: repo, cwd: request.cwd, peerPID: request.peerPID)
             return await createTask(arguments, by: requester)
         case .taskList:
             return .tasks(tasks.tasks.map(currentSummary))
@@ -145,6 +147,11 @@ final class ControlCommandHandler {
         await withCheckedContinuation { continuation in refresh { continuation.resume() } }
         let (waiterID, result) = waits.register(ids: ids, timeout: TimeInterval(timeout))
         return (waiterID, Task { .wait(await result.value) })
+    }
+
+    /// 對方已斷線（server 偵測到 EOF）：結束那筆等待，不寫回應。
+    func cancelWait(_ id: TaskWaitCoordinator.WaiterID) {
+        waits.cancel(id)
     }
 
     /// `TaskWaitCoordinator` 的 `summarize` 也用這個；`evaluation` 為 nil 時 `agent`、`reason` 留空。
@@ -197,7 +204,7 @@ final class ControlCommandHandler {
             outcome = "rejected \(rejection.code.rawValue): \(rejection.message)"
         }
         log.record(ControlAuditEntry(
-            requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: nil,
+            requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: arguments.peerPID,
             name: arguments.name, prompt: arguments.prompt, branch: branch, outcome: outcome))
         return response
     }
@@ -297,3 +304,6 @@ final class ControlCommandHandler {
         }
     }
 }
+
+/// server 在背景佇列呼叫；`ControlCommandHandler` 是 `@MainActor`，每個 async 方法都會切回主執行緒執行。
+extension ControlCommandHandler: ControlRequestHandling {}

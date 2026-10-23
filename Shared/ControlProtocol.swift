@@ -24,16 +24,19 @@ struct ControlRequest: Codable, Sendable, Equatable {
     var token: String
     var cwd: String
     var command: ControlCommand
+    /// 連線對方的 pid，由 App 的 server 從 socket（`LOCAL_PEERPID`）補上；不在 JSON 裡，不信任請求內容。
+    var peerPID: Int32? = nil
 
     private enum CodingKeys: String, CodingKey {
         case version, token, cwd
     }
 
-    init(version: Int, token: String, cwd: String, command: ControlCommand) {
+    init(version: Int, token: String, cwd: String, command: ControlCommand, peerPID: Int32? = nil) {
         self.version = version
         self.token = token
         self.cwd = cwd
         self.command = command
+        self.peerPID = peerPID
     }
 
     // `command` 與 `arguments` 跟其他欄位在同一層，所以 `ControlCommand` 直接讀寫同一個容器。

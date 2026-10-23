@@ -243,6 +243,15 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertEqual(tasks.tasks.count, TaskManager.cliTaskLimit)
     }
 
+    func testTaskNewAuditCarriesPeerPID() async throws {
+        var sent = newTask()
+        sent.peerPID = 4242
+
+        _ = try createdSummary(await handler.handle(sent))
+
+        XCTAssertEqual(audit.entries.first?.peerPID, 4242)
+    }
+
     func testTaskNewRecordsAudit() async throws {
         let sessionID = try XCTUnwrap(workspaces.workspace(requesterWorkspace)?.tabs.first?.paneSessions[requesterPane])
 
