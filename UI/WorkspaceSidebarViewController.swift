@@ -20,8 +20,11 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 重載會換成新的 cell，所以狀態的前後比較只能由這裡記，不能靠 cell。
     private var previousStatuses: [WorkspaceID: SessionStatus?] = [:]
     private var isApplyingSelection = false
-    /// Sidebar 內容的左側起點。source list 的列本身從 16pt 開始，標題與 Quick Access 對齊到同一條線。
-    fileprivate static let contentLeading: CGFloat = 16
+    /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
+    /// 標題與 Quick Access 對齊到同一條線。
+    fileprivate static let contentLeading: CGFloat = 20
+    /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
+    fileprivate static let rowContentIndent = contentLeading - 16
     /// 拖曳排序時剪貼簿裡的列號；只在這個清單內使用。
     fileprivate static let rowDragType = NSPasteboard.PasteboardType("dev.splex.workspace-row")
     private let branches = GitBranchCache()
@@ -79,10 +82,10 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.addTableColumn(column)
         tableView.headerView = nil
         tableView.style = .sourceList
-        // 選取底色由 WorkspaceTableRowView 自己畫（要加陰影），關掉系統的選取樣式。
+        // 選取卡片由 WorkspaceTableRowView 自己畫，關掉系統的選取樣式。
         tableView.selectionHighlightStyle = .none
-        // 選取底色上下各內縮 4pt 留給陰影，列高要再多 4pt，底色裡的文字上下留白才一致（各約 7pt）。
-        tableView.rowHeight = 48
+        // 卡片上下各內縮 4pt，卡片高 52pt，兩行文字上下各留約 11pt。
+        tableView.rowHeight = 60
         tableView.dataSource = self
         tableView.delegate = self
         tableView.menu = makeContextMenu()
@@ -482,7 +485,7 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         return Self.noticeRowHeight
     }
 
-    fileprivate static let noticeRowHeight: CGFloat = 62
+    fileprivate static let noticeRowHeight: CGFloat = 74
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         WorkspaceTableRowView()
@@ -570,41 +573,38 @@ private final class SidebarTableView: NSTableView {
     }
 }
 
-/// Workspace 列的選取底色：圓角強調色加陰影。
+/// Workspace 列的選取卡片：無彩淺灰底、1pt 細框、圓角，沒有陰影。
 ///
-/// source list 的選取由系統以 visual effect 畫出，沒辦法加陰影，所以表格關掉系統選取，
-/// 改在列裡放一層有陰影的 layer。選取列的文字反白仍靠 `interiorBackgroundStyle` 通知儲存格。
-/// 底色上下各內縮一點，陰影才不會被下一列蓋住。
-private final class WorkspaceTableRowView: NSTableRowView {
-    /// 底色比內容往外多留空間（內距），狀態字仍與 WORKSPACES 標題對齊。
-    private static let selectionInset = NSSize(width: Spacing.tight, height: Spacing.tight)
-    private let selectionBackground = NSView()
+/// source list 的選取由系統以 visual effect 畫出，沒辦法改成卡片，所以表格關掉系統選取，改在列裡放一層 View。
+/// 卡片是無彩的灰，不是狀態色，不違反 One Plate Rule；文字維持一般顏色，不反白。
+/// Sidebar 取得鍵盤焦點時，細框改用強調色，看得出焦點在清單上。
+final class WorkspaceTableRowView: NSTableRowView {
+    static let cornerRadius: CGFloat = 10
+    /// 卡片左右離 Sidebar 邊緣 4pt；上下各內縮 4pt，相鄰兩列之間留 8pt 空隙。
+    static let cardInset = NSSize(width: Spacing.tight, height: Spacing.tight)
+    private let card = NSView()
 
     override var isSelected: Bool {
-        didSet { updateSelectionBackground() }
+        didSet { updateCard() }
     }
 
     override var isEmphasized: Bool {
-        didSet { updateSelectionBackground() }
+        didSet { updateCard() }
     }
 
-    /// 表格關掉了系統選取，系統不會再替選取列切換成反白，這裡自己決定。
-    override var interiorBackgroundStyle: NSView.BackgroundStyle {
-        isSelected && isEmphasized ? .emphasized : .normal
-    }
+    /// 卡片是淺灰底，選取列的文字不反白。
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+    /// 測試用：卡片是否顯示。
+    var isShowingCard: Bool { !card.isHidden }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        selectionBackground.wantsLayer = true
-        selectionBackground.layer?.cornerRadius = PaneCard.cornerRadius
-        // layer-backed View 的陰影要設在 View 上，AppKit 會用它覆寫 layer 的 shadow 屬性。
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.4)
-        shadow.shadowBlurRadius = 3
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        selectionBackground.shadow = shadow
-        selectionBackground.isHidden = true
-        addSubview(selectionBackground, positioned: .below, relativeTo: nil)
+        card.wantsLayer = true
+        card.layer?.cornerRadius = Self.cornerRadius
+        card.layer?.borderWidth = 1
+        card.isHidden = true
+        addSubview(card, positioned: .below, relativeTo: nil)
     }
 
     @available(*, unavailable)
@@ -614,24 +614,22 @@ private final class WorkspaceTableRowView: NSTableRowView {
 
     override func layout() {
         super.layout()
-        selectionBackground.frame = bounds.insetBy(dx: Self.selectionInset.width, dy: Self.selectionInset.height)
+        card.frame = bounds.insetBy(dx: Self.cardInset.width, dy: Self.cardInset.height)
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateSelectionBackground()
+        updateCard()
     }
 
     /// layer 的 CGColor 不會跟著外觀與強調色更新，選取狀態或外觀改變時重新套用。
-    private func updateSelectionBackground() {
-        selectionBackground.isHidden = !isSelected
-        let color: NSColor = isEmphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor
+    /// 底色與 Inspector 分組卡片同一類（無彩、半透明），在淺色與深色材質上都看得出來。
+    private func updateCard() {
+        card.isHidden = !isSelected
+        let border: NSColor = isEmphasized ? .controlAccentColor : .tertiaryLabelColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            selectionBackground.layer?.backgroundColor = color.cgColor
-        }
-        // 儲存格依 backgroundStyle 切換文字顏色。
-        for case let cell as NSTableCellView in subviews {
-            cell.backgroundStyle = interiorBackgroundStyle
+            card.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+            card.layer?.borderColor = border.cgColor
         }
     }
 }
@@ -645,7 +643,7 @@ private final class WorkspaceTableRowView: NSTableRowView {
 /// 狀態欄位固定寬度，名稱與第二行從同一條線開始，視線可以由上往下掃過所有狀態。
 /// 需要注意時第二行改為通知內容，從狀態欄位的左緣開始、用滿整列寬度、最多兩行，不顯示數量。
 /// 狀態欄位的符號對齊 Sidebar 的內容起點，色塊往左突出（像懸掛標點），文字線才不會被推開。
-/// 選取列在作用中視窗是強調色背景，文字改用反白色；WAIT 色塊維持原色。
+/// 選取列是淺灰卡片（`WorkspaceTableRowView`），文字顏色不變。
 private final class WorkspaceRowView: NSTableCellView {
     private let badge = StatusBadge()
     private let nameLabel = NSTextField(labelWithString: "")
@@ -658,12 +656,11 @@ private final class WorkspaceRowView: NSTableCellView {
     private var detailBelowBadge: NSLayoutConstraint!
     private weak var secondLine: NSStackView?
 
+    /// 兩行文字在 60pt 的列（52pt 的卡片）裡上下置中；通知列多出的一行往下長。
+    private static let contentTop: CGFloat = 14
+
     var isSelectedRow = false {
         didSet { applyFonts() }
-    }
-
-    override var backgroundStyle: NSView.BackgroundStyle {
-        didSet { applyColors() }
     }
 
     init(identifier: NSUserInterfaceItemIdentifier) {
@@ -699,12 +696,13 @@ private final class WorkspaceRowView: NSTableCellView {
         }
         // source list 的列本身從 16pt 開始（實測）；狀態欄位的符號有 4pt 內距，往左移同樣距離讓符號對齊起點。
         detailBelowName = secondLine.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor)
-        detailBelowBadge = secondLine.leadingAnchor.constraint(equalTo: leadingAnchor)
+        let indent = WorkspaceSidebarViewController.rowContentIndent
+        detailBelowBadge = secondLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent)
         NSLayoutConstraint.activate([
-            firstLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -Spacing.tight),
-            // 右側內距與左側相同：選取底色外推後，右邊內容跟著往外，左右留白一致。
-            firstLine.trailingAnchor.constraint(equalTo: trailingAnchor),
-            firstLine.topAnchor.constraint(equalTo: topAnchor, constant: Spacing.small),
+            firstLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent - Spacing.tight),
+            // 右側和左側同樣內縮，卡片裡左右留白一致。
+            firstLine.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -indent),
+            firstLine.topAnchor.constraint(equalTo: topAnchor, constant: Self.contentTop),
             secondLine.trailingAnchor.constraint(equalTo: firstLine.trailingAnchor),
             secondLine.topAnchor.constraint(equalTo: firstLine.bottomAnchor, constant: Spacing.hairline),
             detailBelowName,
@@ -777,16 +775,13 @@ private final class WorkspaceRowView: NSTableCellView {
     }
 
     private func applyColors() {
-        let emphasized = backgroundStyle == .emphasized
-        let onAccent = NSColor.alternateSelectedControlTextColor
         let isNotice = if case .notice = detail { true } else { false }
-        badge.foregroundOverride = emphasized ? onAccent : nil
-        nameLabel.textColor = emphasized ? onAccent : .labelColor
+        nameLabel.textColor = .labelColor
         detailLabel.font = isNotice ? Typography.text : Typography.data
-        detailLabel.textColor = emphasized ? onAccent : (isNotice ? .labelColor : .secondaryLabelColor)
-        detailIcon.contentTintColor = emphasized ? onAccent : .secondaryLabelColor
-        countLabel.textColor = emphasized ? onAccent.withAlphaComponent(0.85) : .secondaryLabelColor
-        shortcutLabel.textColor = emphasized ? onAccent.withAlphaComponent(0.85) : .secondaryLabelColor
+        detailLabel.textColor = isNotice ? .labelColor : .secondaryLabelColor
+        detailIcon.contentTintColor = .secondaryLabelColor
+        countLabel.textColor = .secondaryLabelColor
+        shortcutLabel.textColor = .secondaryLabelColor
     }
 }
 

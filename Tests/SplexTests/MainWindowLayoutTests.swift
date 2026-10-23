@@ -886,6 +886,23 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(terminalArea.appearance?.name, .aqua, "淺色背景用淺色外觀的文字顏色")
     }
 
+    /// 選取列是淺灰卡片：只有選取列顯示，文字不反白（Sidebar 取得焦點時也一樣）。
+    func testSelectedSidebarRowIsNeutralCard() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        let (_, window) = try makeController(manager)
+        window.layoutIfNeeded()
+
+        let rows = descendants(of: WorkspaceTableRowView.self, in: window.contentView)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.filter(\.isShowingCard).count, 1, "只有選取列是卡片")
+        let selected = try XCTUnwrap(rows.first(where: \.isSelected))
+        XCTAssertTrue(selected.isShowingCard)
+        selected.isEmphasized = true
+        XCTAssertEqual(selected.interiorBackgroundStyle, .normal, "卡片是淺灰底，文字不反白")
+    }
+
     func testProjectsMenuOpensLinkedWorkspace() throws {
         let manager = makeManager()
         let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: true)
