@@ -155,6 +155,25 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(manager.attentionNotices.first?.receivedAt, raisedAt, "同一次回答只提示一次")
     }
 
+    /// 開始新的一輪（例如審閱意見自動送出，不是使用者打字）時，上一輪的回答完成撤掉。
+    func testNewTurnWithdrawsAnsweredNotice() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        refresh(monitor)
+        try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了")])
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)
+        refresh(monitor)
+        XCTAssertEqual(manager.latestAttention(in: a)?.reason.summary, "回答完成：好了", "前提：有回答完成的提示")
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy", statusUpdatedAt: 1_792_000_200_000)
+        refresh(monitor)
+
+        XCTAssertEqual(manager.attentionCount, 0)
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .running)
+    }
+
     /// 過渡期 Stop hook 還在、或 Claude Code 自己也送通知時，同一件事只跳一次系統通知。
     func testSecondAlertWithinMergeWindowDoesNotNotifyAgain() throws {
         let manager = makeManager()

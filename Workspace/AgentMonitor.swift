@@ -6,7 +6,8 @@ import Foundation
 ///
 /// - 窗格標題列用 `badge(for:)` 顯示執行中的子代理數與 WAIT；Inspector 用 `activity(for:)` 顯示細節。
 /// - 新出現的提示（主對話在等你、子代理失敗、回答完成）交給 `WorkspaceManager` 進「需要注意」；
-///   同一件事只提示一次，使用者看過、清掉之後不會每次讀取又冒出來。主對話不再等待時撤掉還沒看到的等待提示。
+///   同一件事只提示一次，使用者看過、清掉之後不會每次讀取又冒出來。主對話不再等待時撤掉還沒看到的等待提示；
+///   開始新的一輪（不再閒置）時撤掉上一輪的回答完成。
 /// - 第一次對應到某個終端機時，只記下當時已有的提示、不提示：那些多半是很久以前的事，不是剛發生的。
 /// - 每一輪都把 claude 是否仍在等你寫給 `WorkspaceManager.setAgentWaiting(_:for:)`：提示看過就清掉，
 ///   但只要 claude 還在等就維持 WAIT。Codex 沒有等授權的狀態，永遠寫 nil。
@@ -164,6 +165,9 @@ final class AgentMonitor {
             }
             if !alerts.contains(where: \.isWaiting) {
                 manager.withdrawAgentWaiting(for: sessionID)
+            }
+            if activity.status?.isWorking == true {
+                manager.withdrawAgentAnswered(for: sessionID)
             }
         }
         if newBadges != badges {

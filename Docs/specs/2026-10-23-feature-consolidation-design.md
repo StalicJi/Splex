@@ -99,6 +99,8 @@ Splex 的功能是一個一個長出來的：Agent 狀態、需要注意、任�
 
 **開始審閱時**，清掉該任務 claude 的「回答完成」提示（你已經看到它做完、正在處理）；等你授權、子代理失敗的提示保留。
 
+> 2026-10-23 後續決定：改成 DESIGN.md 的 The Answered Rule，開始審閱不再清掉回答完成；回答完成只在使用者於該窗格輸入、或 AI CLI 開始新的一輪時清掉，正在看的窗格也照樣顯示 WAIT。下方 Phase 計畫裡提到審閱清除與 `testStartingReviewClearsAnsweredNoticeOnly` 的部分以此為準（該測試改為 `testStartingReviewKeepsAnsweredNotice`）。
+
 ### C3：審閱可以暫離，意見保留
 
 **現況。** `tasks.onChange` 用 `reviewComments.keepOnly(reviewing)` 清掉不在審閱中的任務的意見（`MainWindowController.swift:142-144`）；繼續修改、Esc、開 Git 歷史前都要確認「丟掉 N 則未貼上的意見？」（`confirmDroppingComments`，:548）。

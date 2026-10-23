@@ -579,10 +579,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch action {
         case .review:
             tasks.startReview(id)
-            // 進入審閱就是在看 claude 做完的結果，「回答完成」算看過；等你授權與子代理失敗仍要處理，保留。
-            if let task = tasks.task(id), task.state == .reviewing {
-                manager.clearAnsweredNotices(in: task.workspaceID)
-            }
         case .resume:
             tasks.resumeWork(id)
             content.focusActiveTerminal(force: true)

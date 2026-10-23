@@ -393,6 +393,101 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertEqual(manager.nextAttentionTarget(), s3)
     }
 
+    // MARK: - 回答完成（The Answered Rule）
+
+    /// 正在看的窗格回答完成也是 WAIT，但不發系統通知；看到就算處理的提示（例如等你授權）照舊不提出。
+    func testAnsweredOnViewedPaneShowsWaitWithoutSystemNotification() throws {
+        let manager = makeManager()
+        let a = try createWorkspace("A", in: manager)
+        let sessionID = try XCTUnwrap(displayedSession(in: manager))
+        var raised: [AttentionNotice] = []
+        manager.onAttentionRaised = { raised.append($0) }
+
+        XCTAssertFalse(manager.raiseAgentAlert(.waiting("等你授權"), for: sessionID))
+        XCTAssertTrue(manager.raiseAgentAlert(.answered("好了", at: Date()), for: sessionID))
+
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .waiting)
+        XCTAssertEqual(manager.attentionCount, 1)
+        XCTAssertTrue(raised.isEmpty, "正在看，不發系統通知")
+    }
+
+    /// 背景的回答完成照常發系統通知。
+    func testAnsweredInBackgroundSendsSystemNotification() throws {
+        let manager = makeManager()
+        let (a, _, _) = try makeBackgroundSession(in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        var raised: [AttentionNotice] = []
+        manager.onAttentionRaised = { raised.append($0) }
+
+        let answeredAt = Date()
+
+        XCTAssertTrue(manager.raiseAgentAlert(.answered("好了", at: answeredAt), for: sessionID))
+
+        XCTAssertEqual(raised.map(\.reason), [.agent(.answered("好了", at: answeredAt))])
+    }
+
+    /// 看到（⇧⌘U 跳過去、點進窗格、回到 App）都只算看到，不清掉回答完成。
+    func testSeeingTerminalKeepsAnsweredNotice() throws {
+        let manager = makeManager()
+        let (a, _, session) = try makeBackgroundSession(in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        XCTAssertTrue(manager.raiseAgentAlert(.answered("好了", at: Date()), for: sessionID))
+
+        XCTAssertTrue(manager.revealSession(sessionID))
+        session.simulateFocus()
+        manager.appDidBecomeActive()
+
+        XCTAssertEqual(displayedSession(in: manager), sessionID, "前提：正在看這個窗格")
+        XCTAssertEqual(manager.attentionCount, 1, "看到不算回應")
+        XCTAssertEqual(manager.status(of: sessionID, in: a), .waiting)
+    }
+
+    /// 在窗格裡輸入就是回應了，回答完成清掉。
+    func testUserInputClearsAnsweredNotice() throws {
+        let manager = makeManager()
+        let (a, _, session) = try makeBackgroundSession(in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        XCTAssertTrue(manager.raiseAgentAlert(.answered("好了", at: Date()), for: sessionID))
+        XCTAssertTrue(manager.revealSession(sessionID))
+        changes.removeAll()
+
+        session.simulateUserInput()
+
+        XCTAssertEqual(manager.attentionCount, 0)
+        XCTAssertTrue(changes.contains(.attention))
+        XCTAssertNotEqual(manager.status(of: sessionID, in: a), .waiting)
+    }
+
+    /// 在別的窗格輸入不影響這個窗格的回答完成。
+    func testUserInputInAnotherPaneKeepsAnsweredNotice() throws {
+        let manager = makeManager()
+        let (a, _, _) = try makeBackgroundSession(in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        XCTAssertTrue(manager.raiseAgentAlert(.answered("好了", at: Date()), for: sessionID))
+        let other = try XCTUnwrap(engine.createdSessions.last)
+        changes.removeAll()
+
+        other.simulateUserInput()
+
+        XCTAssertEqual(manager.attentionCount, 1)
+        XCTAssertFalse(changes.contains(.attention), "沒有提示被清掉就不通知 UI")
+    }
+
+    /// AI CLI 開始新的一輪時，上一輪的回答完成撤掉；其他種類的提示不動。
+    func testWithdrawAnsweredKeepsOtherKinds() throws {
+        let manager = makeManager()
+        let (a, _, session) = try makeBackgroundSession(in: manager)
+        let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
+        XCTAssertTrue(manager.raiseAgentAlert(.answered("好了", at: Date()), for: sessionID))
+
+        manager.withdrawAgentAnswered(for: sessionID)
+        XCTAssertEqual(manager.attentionCount, 0)
+
+        session.simulateAttention(.bell)
+        manager.withdrawAgentAnswered(for: sessionID)
+        XCTAssertEqual(manager.attentionCount, 1, "響鈴不是回答完成，不撤")
+    }
+
     // MARK: - 輔助
 
     /// A、B、C 各一個終端機，最後選取空著的 D；回傳 A、B、C 的 SessionID 與 D。

@@ -69,25 +69,6 @@ final class AttentionWhileCoveredTests: XCTestCase {
         XCTAssertFalse(changes.contains(.attention))
     }
 
-    func testClearAnsweredNoticesKeepsOtherKinds() throws {
-        let manager = makeManager()
-        let (id, first) = try makeSelectedWorkspace(in: manager)
-        manager.newTab(in: id)
-        let tab = try XCTUnwrap(manager.workspace(id)?.selectedTab)
-        let second = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
-        XCTAssertNotEqual(first, second)
-        manager.isTerminalCovered = { true }
-        manager.raiseAgentAlert(.answered("好了", at: Date()), for: first)
-        manager.raiseAgentAlert(.waiting("等你授權"), for: second)
-        changes.removeAll()
-
-        manager.clearAnsweredNotices(in: id)
-
-        XCTAssertEqual(manager.attentionCount, 1)
-        XCTAssertEqual(manager.attentionNotices.first?.sessionID, second)
-        XCTAssertTrue(changes.contains(.attention))
-    }
-
     /// 被蓋住的終端機取得焦點（例如點到它、或程式交焦點）仍切換作用中窗格，但使用者看不到它，提示不能清掉。
     func testFocusWhileCoveredSetsActivePaneButKeepsNotice() throws {
         let manager = makeManager()

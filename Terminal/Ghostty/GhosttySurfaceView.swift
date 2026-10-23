@@ -23,6 +23,8 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     var onBecomeFirstResponder: (() -> Void)?
     /// 從別的 App 切回 Splex 時呼叫，讓搜尋中的 controller 重新讀尋找剪貼簿。只在 View 放進視窗後才會觸發。
     var onApplicationDidBecomeActive: (() -> Void)?
+    /// 使用者把輸入送進終端機時呼叫：按鍵（只按修飾鍵不算）、貼上、拖放。
+    var onUserInput: (() -> Void)?
 
     var hasSurface: Bool { surface != nil }
 
@@ -318,6 +320,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
             interpretKeyEvents([event])
             return
         }
+        onUserInput?()
 
         // 依 Ghostty 設定（例如 macos-option-as-alt）調整用來轉換文字的修飾鍵。
         let translationEvent = makeTranslationEvent(for: event, surface: surface)
@@ -462,6 +465,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         guard let surface, let text = TerminalDropContent.text(from: pasteboard) else { return false }
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
         window?.makeFirstResponder(self)
+        onUserInput?()
         return true
     }
 
@@ -473,6 +477,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     @objc func paste(_ sender: Any?) {
         performBindingAction("paste_from_clipboard")
+        onUserInput?()
     }
 
     @objc override func selectAll(_ sender: Any?) {

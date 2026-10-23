@@ -52,6 +52,9 @@ protocol TerminalSessionDelegate: AnyObject {
     /// 終端機 View 取得鍵盤焦點。
     func terminalSessionDidBecomeFocused(_ session: TerminalSession)
 
+    /// 使用者把輸入送進終端機（按鍵、貼上、拖放）；只按修飾鍵不算。程式用 `sendText` 送的不算。
+    func terminalSessionDidReceiveUserInput(_ session: TerminalSession)
+
     /// 回傳 false 表示上層不處理，交回引擎預設行為。
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool
 
@@ -68,6 +71,7 @@ extension TerminalSessionDelegate {
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String) {}
     func terminalSession(_ session: TerminalSession, didChangeWorkingDirectory path: String) {}
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {}
+    func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {}
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool { false }
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool { false }
 }

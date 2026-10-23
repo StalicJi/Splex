@@ -293,7 +293,8 @@ final class TaskReviewViewTests: XCTestCase {
         XCTAssertEqual(workspaces.attentionCount, 1, "審閱蓋住 claude 窗格，等你授權的提示照常進來")
     }
 
-    func testStartingReviewClearsAnsweredNoticeOnly() throws {
+    /// 進入審閱只算看到，回答完成要等使用者在 claude 窗格輸入才清（The Answered Rule）。
+    func testStartingReviewKeepsAnsweredNotice() throws {
         let (_, window, task, claude) = try makeClaudeTask(state: .working)
         workspaces.newTab(in: task.workspaceID)
         let other = try activeSession(in: task.workspaceID)
@@ -308,7 +309,7 @@ final class TaskReviewViewTests: XCTestCase {
         try button("審閱變更", in: bar).performClick(nil)
 
         XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
-        XCTAssertEqual(workspaces.attentionNotices.map(\.sessionID), [other], "只清掉回答完成，等你授權保留")
+        XCTAssertEqual(Set(workspaces.attentionNotices.map(\.sessionID)), [claude, other], "回答完成與等你授權都保留")
     }
 
     func testSwitchingBackToReviewingWorkspaceKeepsItsNotice() throws {

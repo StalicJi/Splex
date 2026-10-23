@@ -18,6 +18,13 @@ enum AttentionReason: Equatable {
         return false
     }
 
+    /// 使用者看到就清掉（The Answered Rule）。回答完成是「輪到你」，要等使用者在那個窗格輸入、
+    /// 或 AI CLI 開始新的一輪才清，所以看到不算。
+    var clearsWhenSeen: Bool {
+        if case .agent(.answered) = self { return false }
+        return true
+    }
+
     /// 子代理失敗顯示 FAIL，其餘顯示 WAIT。
     var status: SessionStatus {
         if case .agent(.failed) = self { return .failed }
@@ -73,6 +80,12 @@ struct AttentionQueue {
     @discardableResult
     mutating func remove(_ sessionID: SessionID) -> Bool {
         removeAll { $0.sessionID == sessionID }
+    }
+
+    /// 使用者看到這個終端機：清掉看到就算處理過的提示，回答完成留著。回傳是否有紀錄被移除。
+    @discardableResult
+    mutating func removeSeen(_ sessionID: SessionID) -> Bool {
+        removeAll { $0.sessionID == sessionID && $0.reason.clearsWhenSeen }
     }
 
     /// 終端機搬到別的 Workspace 時，提示跟著改歸屬；到達順序不變。

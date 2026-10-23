@@ -669,11 +669,14 @@ final class WorkspaceManager {
     /// 跟響鈴一樣：使用者正在看這個終端機時不提示，回傳 false；Session 已不存在時也回傳 false。
     @discardableResult
     func raiseAgentAlert(_ alert: AgentAlert, for sessionID: SessionID) -> Bool {
-        guard sessionID != viewedSessionID, sessions.isLive(sessionID),
+        let reason = AttentionReason.agent(alert)
+        let isViewed = sessionID == viewedSessionID
+        guard !isViewed || !reason.clearsWhenSeen, sessions.isLive(sessionID),
               let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id
         else { return false }
-        raiseAttention(AttentionNotice(
-            sessionID: sessionID, workspaceID: workspaceID, reason: .agent(alert), receivedAt: Date()))
+        raiseAttention(
+            AttentionNotice(sessionID: sessionID, workspaceID: workspaceID, reason: reason, receivedAt: Date()),
+            notifiesSystem: !isViewed)
         return true
     }
 
@@ -719,20 +722,16 @@ final class WorkspaceManager {
         onChange?(.attention)
     }
 
+    /// AI CLI 開始新的一輪時，上一輪的回答完成已經過時，撤掉（The Answered Rule）。
+    func withdrawAgentAnswered(for sessionID: SessionID) {
+        guard case .agent(.answered) = pendingAttention.notice(for: sessionID)?.reason else { return }
+        pendingAttention.remove(sessionID)
+        onChange?(.attention)
+    }
+
     /// 蓋住或露出終端機後呼叫：露出來的終端機視為已看到，有提示被清掉才通知 UI。
     func terminalCoverageDidChange() {
         if reconcileAttention() {
-            onChange?(.attention)
-        }
-    }
-
-    /// 只清除「回答完成」提示（使用者進入審閱看過結果了）；等待、失敗與終端機提示不動。
-    func clearAnsweredNotices(in workspaceID: WorkspaceID) {
-        let removed = pendingAttention.removeAll {
-            guard $0.workspaceID == workspaceID, case .agent(.answered) = $0.reason else { return false }
-            return true
-        }
-        if removed {
             onChange?(.attention)
         }
     }
@@ -778,13 +777,13 @@ final class WorkspaceManager {
         nextAttentionTarget().map(revealSession) ?? false
     }
 
-    /// 切換到這個終端機所在的 Workspace、Tab 與窗格，清除它的提示並記下造訪時間
+    /// 切換到這個終端機所在的 Workspace、Tab 與窗格，清除它看到就算處理過的提示並記下造訪時間
     /// （`MainWindowController.reveal` 的第 1、5 步）。找不到終端機時回傳 false，不做任何事。
     @discardableResult
     func revealSession(_ sessionID: SessionID) -> Bool {
         guard let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id,
               let pane = pane(of: sessionID, in: workspaceID) else { return false }
-        pendingAttention.remove(sessionID)
+        pendingAttention.removeSeen(sessionID)
         lastVisitedAt[sessionID] = now()
         mutateWorkspace(workspaceID) { workspace in
             guard let tabIndex = workspace.tabIndex(containing: pane) else { return }
@@ -802,7 +801,8 @@ final class WorkspaceManager {
     /// 終端機自己的提示之間（例如響鈴後緊接著通知）不合併，照舊各自通知。
     static let attentionMergeWindow: TimeInterval = 5
 
-    private func raiseAttention(_ notice: AttentionNotice) {
+    /// `notifiesSystem` 為 false 時（使用者正在看那個窗格）只更新畫面，不發系統通知。
+    private func raiseAttention(_ notice: AttentionNotice, notifiesSystem: Bool = true) {
         let previous = pendingAttention.notice(for: notice.sessionID)
         let isMerged = previous.map { previous in
             (previous.reason.isAgent || notice.reason.isAgent)
@@ -811,7 +811,7 @@ final class WorkspaceManager {
         let isNew = previous?.reason != notice.reason && !isMerged
         pendingAttention.raise(notice)
         onChange?(.attention)
-        if isNew {
+        if isNew && notifiesSystem {
             onAttentionRaised?(notice)
         }
     }
@@ -835,10 +835,13 @@ final class WorkspaceManager {
     }
 
     /// 移除已不需要的提示：Session 已結束（關閉窗格、結束 Workspace、Shell exit），
-    /// 或是使用者正在看的終端機。已結束的 Session 也一併忘掉「仍在等」與造訪時間。回傳是否有變動。
+    /// 或是使用者正在看的終端機（回答完成除外，見 `AttentionReason.clearsWhenSeen`）。
+    /// 已結束的 Session 也一併忘掉「仍在等」與造訪時間。回傳是否有變動。
     private func reconcileAttention() -> Bool {
         let viewed = viewedSessionID
-        let removedNotices = pendingAttention.removeAll { !sessions.isLive($0.sessionID) || $0.sessionID == viewed }
+        let removedNotices = pendingAttention.removeAll {
+            !sessions.isLive($0.sessionID) || ($0.sessionID == viewed && $0.reason.clearsWhenSeen)
+        }
         let waitingCount = agentWaitingBySession.count
         agentWaitingBySession = agentWaitingBySession.filter { sessions.isLive($0.key) }
         lastVisitedAt = lastVisitedAt.filter { sessions.isLive($0.key) }
@@ -1043,11 +1046,17 @@ extension WorkspaceManager: TerminalSessionDelegate {
         guard let (workspaceID, sessionID) = location(of: session),
               let pane = pane(of: sessionID, in: workspaceID) else { return }
         lastVisitedAt[sessionID] = now()
-        let cleared = !isTerminalCovered() && pendingAttention.remove(sessionID)
+        let cleared = !isTerminalCovered() && pendingAttention.removeSeen(sessionID)
         setActivePane(pane, in: workspaceID)
         if cleared {
             onChange?(.attention)
         }
+    }
+
+    /// 使用者在終端機裡輸入就是回應了它，連回答完成也清掉（The Answered Rule）。
+    func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {
+        guard let (_, sessionID) = location(of: session), pendingAttention.remove(sessionID) else { return }
+        onChange?(.attention)
     }
 
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool {
