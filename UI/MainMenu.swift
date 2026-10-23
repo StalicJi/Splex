@@ -11,6 +11,7 @@ enum MainMenu {
         let mainMenu = NSMenu()
         mainMenu.addItem(submenuItem(makeApplicationMenu()))
         mainMenu.addItem(submenuItem(makeWorkspaceMenu()))
+        mainMenu.addItem(submenuItem(makeTaskMenu()))
         mainMenu.addItem(submenuItem(makeEditMenu()))
         mainMenu.addItem(submenuItem(makeTerminalMenu()))
         mainMenu.addItem(submenuItem(makeViewMenu()))
@@ -44,7 +45,6 @@ enum MainMenu {
     private static func makeWorkspaceMenu() -> NSMenu {
         let menu = NSMenu(title: "Workspace")
         menu.addItem(item("新增 Workspace…", #selector(MainWindowController.newWorkspace(_:)), "n"))
-        menu.addItem(item("新任務…", #selector(MainWindowController.newTask(_:)), "n", [.command, .shift]))
         menu.addItem(item("重新命名…", #selector(MainWindowController.renameWorkspace(_:)), "r", [.command, .shift]))
         menu.addItem(item("Workspace 設定…", #selector(MainWindowController.editWorkspaceSettings(_:)), "i"))
         menu.addItem(.separator())
@@ -74,6 +74,22 @@ enum MainMenu {
         menu.addItem(item("關閉 Workspace（結束其中的終端機）",
                           #selector(MainWindowController.closeWorkspace(_:)), "w", [.command, .shift]))
         menu.addItem(item("刪除 Workspace…", #selector(MainWindowController.deleteWorkspace(_:)), ""))
+        return menu
+    }
+
+    /// 任務的動作都作用在目前選取的 Workspace 的任務，啟用條件與任務列按鈕相同（見 `MainWindowController.validateMenuItem`）。
+    @MainActor
+    private static func makeTaskMenu() -> NSMenu {
+        let menu = NSMenu(title: "任務")
+        menu.addItem(item("新任務…", #selector(MainWindowController.newTask(_:)), "n", [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(item("審閱變更", #selector(MainWindowController.toggleReview(_:)), "r", [.command, .option]))
+        menu.addItem(item("貼到 claude", #selector(MainWindowController.pasteReviewFeedback(_:)), ""))
+        menu.addItem(item("合併…", #selector(MainWindowController.mergeSelectedTask(_:)), "m", [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(item("重試清理", #selector(MainWindowController.retrySelectedTaskCleanup(_:)), ""))
+        menu.addItem(item("丟棄任務…", #selector(MainWindowController.discardSelectedTask(_:)), ""))
+        menu.addItem(item("只移除紀錄…", #selector(MainWindowController.forgetSelectedTask(_:)), ""))
         return menu
     }
 

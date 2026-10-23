@@ -592,6 +592,56 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    // MARK: - 任務選單
+
+    /// 任務選單的動作都作用在目前選取的 Workspace 的任務；不是任務 Workspace 時什麼都不做。
+    private var selectedTask: TaskModel? {
+        manager.selectedWorkspace.flatMap { tasks.task(forWorkspace: $0.id) }
+    }
+
+    private func performOnSelectedTask(_ action: (TaskModel) -> TaskBarAction?) {
+        guard let task = selectedTask, let taskAction = action(task) else { return }
+        handleTaskAction(taskAction, for: task.id)
+    }
+
+    @objc func toggleReview(_ sender: Any?) {
+        performOnSelectedTask { $0.state == .reviewing ? .resume : .review }
+    }
+
+    @objc func pasteReviewFeedback(_ sender: Any?) { performOnSelectedTask { _ in .pasteFeedback } }
+    @objc func mergeSelectedTask(_ sender: Any?) { performOnSelectedTask { _ in .merge } }
+    @objc func retrySelectedTaskCleanup(_ sender: Any?) { performOnSelectedTask { _ in .retryCleanup } }
+    @objc func discardSelectedTask(_ sender: Any?) { performOnSelectedTask { _ in .discard } }
+    @objc func forgetSelectedTask(_ sender: Any?) { performOnSelectedTask { _ in .forget } }
+
+    /// 選單啟用條件與任務列按鈕相同；合併進行中（busy）時 `handleTaskAction` 只放行「回到終端機」，這裡一致。
+    private func isTaskMenuItemEnabled(_ action: Selector?, for task: TaskModel?) -> Bool {
+        guard let task else { return false }
+        let isBusy = tasks.isBusy(task.id)
+        switch action {
+        case #selector(toggleReview(_:)):
+            switch task.state {
+            case .reviewing: return true
+            case .working: return !isBusy
+            case .missing, .cleanupFailed: return false
+            }
+        case #selector(pasteReviewFeedback(_:)):
+            return task.state == .reviewing && !isBusy && !reviewComments.comments(for: task.id).isEmpty
+        case #selector(mergeSelectedTask(_:)):
+            return task.state == .reviewing && !isBusy
+        case #selector(retrySelectedTaskCleanup(_:)):
+            if case .cleanupFailed = task.state { return !isBusy }
+            return false
+        case #selector(forgetSelectedTask(_:)):
+            switch task.state {
+            case .cleanupFailed, .missing: return !isBusy
+            case .working, .reviewing: return false
+            }
+        default: // discardSelectedTask：任務列的 ⋯ 選單一律有「丟棄任務…」
+            return !isBusy
+        }
+    }
+
     // MARK: - 審閱意見
 
     /// 合併會結束任務，是唯一會丟掉未貼上意見的離開方式，所以有意見時先確認；
@@ -963,6 +1013,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return false
         }
         switch menuItem.action {
+        case #selector(toggleReview(_:)), #selector(pasteReviewFeedback(_:)), #selector(mergeSelectedTask(_:)),
+             #selector(retrySelectedTaskCleanup(_:)), #selector(discardSelectedTask(_:)),
+             #selector(forgetSelectedTask(_:)):
+            let task = selectedTask
+            if menuItem.action == #selector(toggleReview(_:)) {
+                menuItem.title = task?.state == .reviewing ? "回到終端機" : "審閱變更"
+            }
+            return isTaskMenuItemEnabled(menuItem.action, for: task)
         case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)),
              #selector(editWorkspaceSettings(_:)), #selector(openFromWorktree(_:)):
             return workspace != nil

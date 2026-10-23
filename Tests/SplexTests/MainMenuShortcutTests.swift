@@ -61,6 +61,37 @@ final class MainMenuShortcutTests: XCTestCase {
         XCTAssertEqual(list.action, #selector(MainWindowController.showAttentionMenu(_:)))
     }
 
+    func testTaskMenuItems() throws {
+        let mainMenu = MainMenu.make()
+        let titles = mainMenu.items.map(\.title)
+        let taskIndex = try XCTUnwrap(titles.firstIndex(of: "任務"))
+        XCTAssertEqual(titles[taskIndex - 1], "Workspace")
+        XCTAssertEqual(titles[taskIndex + 1], "編輯")
+
+        let taskMenu = try submenu("任務", in: mainMenu)
+        let entries = taskMenu.items.filter { !$0.isSeparatorItem }.map {
+            ($0.title, $0.keyEquivalent, $0.keyEquivalentModifierMask, $0.action)
+        }
+        let expected: [Shortcut] = [
+            ("新任務…", "n", [.command, .shift], #selector(MainWindowController.newTask(_:))),
+            ("審閱變更", "r", [.command, .option], #selector(MainWindowController.toggleReview(_:))),
+            ("貼到 claude", "", [.command], #selector(MainWindowController.pasteReviewFeedback(_:))),
+            ("合併…", "m", [.command, .shift], #selector(MainWindowController.mergeSelectedTask(_:))),
+            ("重試清理", "", [.command], #selector(MainWindowController.retrySelectedTaskCleanup(_:))),
+            ("丟棄任務…", "", [.command], #selector(MainWindowController.discardSelectedTask(_:))),
+            ("只移除紀錄…", "", [.command], #selector(MainWindowController.forgetSelectedTask(_:))),
+        ]
+        XCTAssertEqual(entries.map(\.0), expected.map(\.title))
+        for (actual, wanted) in zip(entries, expected) {
+            XCTAssertEqual(actual.1, wanted.key, wanted.title)
+            if !wanted.key.isEmpty { XCTAssertEqual(actual.2, wanted.modifiers, wanted.title) }
+            XCTAssertEqual(actual.3, wanted.action, wanted.title)
+        }
+
+        let workspaceMenu = try submenu("Workspace", in: mainMenu)
+        XCTAssertFalse(workspaceMenu.items.contains { $0.action == #selector(MainWindowController.newTask(_:)) })
+    }
+
     func testHelpMenuHasSingleLegendItem() throws {
         let savedMainMenu = NSApp.mainMenu
         let savedWindowsMenu = NSApp.windowsMenu
@@ -126,6 +157,7 @@ final class MainMenuShortcutTests: XCTestCase {
         let left = Self.arrowKey(NSLeftArrowFunctionKey), right = Self.arrowKey(NSRightArrowFunctionKey)
         let expected: [(key: String, modifiers: NSEvent.ModifierFlags, action: Selector)] = [
             ("n", cmd, #selector(MainWindowController.newWorkspace(_:))),
+            ("n", [.shift, .command], #selector(MainWindowController.newTask(_:))),
             ("[", [.control, .command], #selector(MainWindowController.selectPreviousWorkspace(_:))),
             ("]", [.control, .command], #selector(MainWindowController.selectNextWorkspace(_:))),
             ("l", [.shift, .command], #selector(MainWindowController.focusWorkspaceList(_:))),
@@ -186,9 +218,9 @@ final class MainMenuShortcutTests: XCTestCase {
             XCTAssertEqual(tabItem.tag, number)
         }
 
-        // ⇧⌘N 目前在 Workspace 選單（Task 20 會搬到「任務」）
-        let workspaceMenu = try submenu("Workspace", in: MainMenu.make())
-        let newTask = try XCTUnwrap(workspaceMenu.items.first {
+        // ⇧⌘N 在「任務」選單，不在 Workspace 選單
+        let taskMenu = try submenu("任務", in: MainMenu.make())
+        let newTask = try XCTUnwrap(taskMenu.items.first {
             $0.keyEquivalent == "n" && $0.keyEquivalentModifierMask == [.command, .shift]
         })
         XCTAssertEqual(newTask.action, #selector(MainWindowController.newTask(_:)))
