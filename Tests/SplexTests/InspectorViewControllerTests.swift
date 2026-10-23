@@ -149,6 +149,39 @@ final class InspectorViewControllerTests: XCTestCase {
     /// 收起時不更新（內容沒變時卡片不重畫）；展開後第一次 reload 換成目前的資料，
     /// 作用中窗格沒變也捲到它的卡片（收起前使用者捲到了最上面）。
     func testCollapsedInspectorSkipsUpdatesAndRevealsActiveCardWhenExpanded() throws {
+        let collapsed = try makeCollapsedInspectorWithStaleCards()
+        defer { collapsed.window.orderOut(nil) }
+
+        collapsed.item.isCollapsed = false
+        collapsed.inspector.reload()
+        waitForLayout(collapsed.window)
+
+        try assertShowsCurrentDataAndRevealsActiveCard(collapsed)
+    }
+
+    /// 拖分隔線展開不會經過主視窗的 `reload()`；Inspector 自己發現展開，馬上換成目前的資料、捲到作用中窗格。
+    func testExpandingByDraggingDividerUpdatesWithoutReload() throws {
+        let collapsed = try makeCollapsedInspectorWithStaleCards()
+        defer { collapsed.window.orderOut(nil) }
+
+        collapsed.item.isCollapsed = false
+        waitForLayout(collapsed.window)
+
+        try assertShowsCurrentDataAndRevealsActiveCard(collapsed)
+    }
+
+    // MARK: - 輔助
+
+    private struct CollapsedInspector {
+        let inspector: InspectorViewController
+        let item: NSSplitViewItem
+        let window: NSWindow
+        let workbench: AgentWorkbenchView
+        let scroll: NSScrollView
+    }
+
+    /// 12 個 AI 窗格、捲到最上面後收起，收起期間第一個窗格改了標題（卡片還是舊的）。
+    private func makeCollapsedInspectorWithStaleCards() throws -> CollapsedInspector {
         let manager = makeManager()
         let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
@@ -157,9 +190,8 @@ final class InspectorViewControllerTests: XCTestCase {
             try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
         }
         let (inspector, item, window) = makeSplitInspector(manager)
-        defer { window.orderOut(nil) }
         inspector.reload()
-        window.contentView?.layoutSubtreeIfNeeded()
+        waitForLayout(window)
         let workbench = try workbench(in: inspector)
         XCTAssertEqual(workbench.cards.count, 12)
         XCTAssertEqual(workbench.cards.last?.summary?.isActive, true)
@@ -168,24 +200,30 @@ final class InspectorViewControllerTests: XCTestCase {
         scroll.reflectScrolledClipView(scroll.contentView)
 
         item.isCollapsed = true
-        window.contentView?.layoutSubtreeIfNeeded()
+        waitForLayout(window)
         engine.createdSessions[0].title = "改過的標題"
         inspector.reload()
         XCTAssertEqual(workbench.cards.first?.summary?.title, "Claude Code", "收起時不更新")
-
-        item.isCollapsed = false
-        inspector.reload()
-        window.contentView?.layoutSubtreeIfNeeded()
-
-        XCTAssertEqual(workbench.cards.first?.summary?.title, "改過的標題", "展開後換成目前的資料")
-        let active = try XCTUnwrap(workbench.cards.last)
-        XCTAssertEqual(active.summary?.isActive, true)
-        let documentView = try XCTUnwrap(scroll.documentView)
-        XCTAssertTrue(scroll.documentVisibleRect.intersects(active.convert(active.bounds, to: documentView)),
-                      "展開後捲到作用中窗格的卡片")
+        return CollapsedInspector(inspector: inspector, item: item, window: window, workbench: workbench, scroll: scroll)
     }
 
-    // MARK: - 輔助
+    private func assertShowsCurrentDataAndRevealsActiveCard(_ collapsed: CollapsedInspector,
+                                                            file: StaticString = #filePath, line: UInt = #line) throws {
+        let workbench = collapsed.workbench
+        XCTAssertEqual(workbench.cards.first?.summary?.title, "改過的標題", "展開後換成目前的資料", file: file, line: line)
+        let active = try XCTUnwrap(workbench.cards.last)
+        XCTAssertEqual(active.summary?.isActive, true, file: file, line: line)
+        let documentView = try XCTUnwrap(collapsed.scroll.documentView)
+        XCTAssertTrue(collapsed.scroll.documentVisibleRect.intersects(active.convert(active.bounds, to: documentView)),
+                      "展開後捲到作用中窗格的卡片", file: file, line: line)
+    }
+
+    /// 讓延到排版之後的工作（展開後的更新、捲到作用中卡片）跑完。
+    private func waitForLayout(_ window: NSWindow) {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
 
     /// 放進 split view 的 Inspector，可以收起、展開（主視窗的做法）。
     private func makeSplitInspector(_ manager: WorkspaceManager) -> (InspectorViewController, NSSplitViewItem, NSWindow) {

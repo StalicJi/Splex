@@ -16,6 +16,8 @@ final class InspectorViewController: NSViewController {
     private let workbench = AgentWorkbenchView()
     /// 收起時略過的更新；展開後第一次顯示時把作用中窗格的卡片捲出來。
     private var skippedWhileCollapsed = false
+    /// 已排定「展開後補上略過的更新」，同一次展開只排一次。
+    private var isCatchUpScheduled = false
     /// 某個終端機目前的 AI CLI 狀態（來自 `AgentMonitor`）；預設都沒有。
     private let agentActivity: (SessionID) -> AgentActivity?
     /// 打開時的寬度，也是可以拖到的最寬。
@@ -59,6 +61,7 @@ final class InspectorViewController: NSViewController {
         // 收起時寬度是 0，不算變窄。
         guard view.bounds.width > 0 else { return }
         workbench.isCompact = view.bounds.width < InspectorGroup.compactWidth
+        scheduleCatchUpIfExpanded()
     }
 
     /// 切換 Workspace、Tab、窗格或窗格開關，以及 Inspector 展開時呼叫。
@@ -81,7 +84,20 @@ final class InspectorViewController: NSViewController {
         (parent as? NSSplitViewController)?.splitViewItem(for: self)?.isCollapsed ?? false
     }
 
-    /// 收起時看不到，略過更新，卡片不必每 2 秒重畫；展開時主視窗會呼叫 `reload()`。
+    /// 拖分隔線展開不會經過主視窗的 `reload()`，由展開後的第一次排版補上收起時略過的更新。
+    /// 排版途中換卡片內容會再觸發排版，所以延到這次排版結束後；選單或快速鍵展開時主視窗已經 `reload()` 過，
+    /// 到時 `skippedWhileCollapsed` 已清掉，不會再更新一次。
+    private func scheduleCatchUpIfExpanded() {
+        guard skippedWhileCollapsed, !isCatchUpScheduled, !isCollapsed else { return }
+        isCatchUpScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            isCatchUpScheduled = false
+            if skippedWhileCollapsed { showAgentPanes() }
+        }
+    }
+
+    /// 收起時看不到，略過更新，卡片不必每 2 秒重畫；展開時主視窗會呼叫 `reload()`，拖分隔線展開時見 `scheduleCatchUpIfExpanded()`。
     private func showAgentPanes() {
         guard isViewLoaded else { return }
         guard !isCollapsed else {
