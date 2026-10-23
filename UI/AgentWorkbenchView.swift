@@ -22,7 +22,9 @@ final class AgentWorkbenchView: NSView {
     private(set) var cards: [AgentPaneCardView] = []
 
     private let titleLabel = NSTextField(labelWithString: "")
-    private let countLabel = Typography.dataLabel()
+    /// 標題列右側由左到右的「狀態符號＋數量」，整組是一個語音元素。
+    private let countGroup = NSStackView()
+    private var shownStatusCounts: [AgentPaneSummary.StatusCount] = []
     private let header: NSStackView
     private let emptyLabel = NSTextField(wrappingLabelWithString: "這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。")
     private let cardStack = NSStackView()
@@ -34,7 +36,7 @@ final class AgentWorkbenchView: NSView {
     private var needsScrollToActive = false
 
     override init(frame frameRect: NSRect) {
-        header = NSStackView(views: [titleLabel, NSView(), countLabel])
+        header = NSStackView(views: [titleLabel, NSView(), countGroup])
         scroll = VerticalScrollView(content: cardStack)
         super.init(frame: frameRect)
 
@@ -43,8 +45,13 @@ final class AgentWorkbenchView: NSView {
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // 區段名稱已經是整個區段的語音名稱，不再單獨念一次。
         titleLabel.setAccessibilityElement(false)
-        countLabel.identifier = NSUserInterfaceItemIdentifier("agentPaneCount")
-        countLabel.setContentHuggingPriority(.required, for: .horizontal)
+        countGroup.identifier = NSUserInterfaceItemIdentifier("agentPaneCount")
+        countGroup.spacing = Spacing.small
+        countGroup.alignment = .centerY
+        countGroup.setContentHuggingPriority(.required, for: .horizontal)
+        countGroup.setContentCompressionResistancePriority(.required, for: .horizontal)
+        countGroup.setAccessibilityElement(true)
+        countGroup.setAccessibilityRole(.staticText)
         header.spacing = Spacing.tight
         header.alignment = .firstBaseline
 
@@ -98,9 +105,7 @@ final class AgentWorkbenchView: NSView {
             card.show(summary, now: now)
         }
 
-        countLabel.stringValue = "\(summaries.count)"
-        countLabel.setAccessibilityLabel("\(summaries.count) 個 AI 窗格")
-        countLabel.isHidden = summaries.isEmpty
+        showStatusCounts(AgentPaneSummary.statusCounts(of: summaries))
         emptyLabel.isHidden = !summaries.isEmpty
         scroll.isHidden = summaries.isEmpty
 
@@ -110,6 +115,29 @@ final class AgentWorkbenchView: NSView {
             needsScrollToActive = active != nil
             needsLayout = true
         }
+    }
+
+    /// 每 2 秒都會呼叫；數量沒變就不重建。
+    private func showStatusCounts(_ counts: [AgentPaneSummary.StatusCount]) {
+        countGroup.isHidden = counts.isEmpty
+        guard counts != shownStatusCounts else { return }
+        shownStatusCounts = counts
+        countGroup.setViews(counts.map(makeCountEntry), in: .leading)
+        let description = counts.isEmpty ? nil : AgentPaneSummary.statusCountsDescription(counts)
+        countGroup.toolTip = description
+        countGroup.setAccessibilityLabel(description)
+    }
+
+    private func makeCountEntry(_ statusCount: AgentPaneSummary.StatusCount) -> NSStackView {
+        let badge = StatusBadge(style: .glyph)
+        badge.status = statusCount.status
+        // 提示與語音由整組統一說明，個別符號不再各念一次。
+        badge.toolTip = nil
+        let number = Typography.dataLabel("\(statusCount.count)")
+        let entry = NSStackView(views: [badge, number])
+        entry.spacing = Spacing.hairline
+        entry.alignment = .centerY
+        return entry
     }
 
     /// 作用中窗格沒變也捲到它的卡片，例如點作用中窗格的「子代理 N」、Inspector 展開時。

@@ -56,7 +56,7 @@
 
 ```
 ┌ Inspector ──────────────────────┐
-│ AI 窗格                       2 │  ← 區段標題（卡片外）＋卡片數
+│ AI 窗格                ● 1  ◑ 1 │  ← 區段標題（卡片外）＋各狀態的窗格數
 │ ┌─────────────────────────────┐ │
 │ │ ✳ 介面大小與放置位置  ○ IDLE │ │  ← 第一行：icon、標題、狀態欄位
 │ │   Tab 1 · 閒置 3 分 12 秒    │ │  ← 第二行：Tab 編號＋時間或通知
@@ -77,7 +77,7 @@
 
 ### 4.1 區段
 
-- 區段標題「AI 窗格」（Section Header，放在卡片外，與現在「作用中窗格 · Tab N」同一個位置），右側是卡片數（Data）。
+- 區段標題「AI 窗格」（Section Header，放在卡片外，與現在「作用中窗格 · Tab N」同一個位置），右側是各狀態的窗格數：狀態符號（`StatusBadge` 的符號樣式，不畫 WAIT 色塊）加數字（Data），由左到右依 WAIT、FAIL、RUN、IDLE 排列，數量為 0 的狀態不顯示（FAIL 只在有失敗時出現），已結束的窗格沒有卡片所以不算。狀態一律取各卡片的 `AgentPaneSummary.status`，不另外計算。整組只有一個 tooltip 與語音說明，例如「3 個 AI 窗格：1 個在等你、1 個執行中、1 個閒置」（失敗寫「1 個失敗」）。Inspector 很窄時仍是同一行的符號加數字。
 - 卡片之間 12pt（`Spacing.gutter`），沿用 `InspectorGroupView` 的圓角、底色與內距。
 - 整個區段占滿 Inspector 高度，卡片多時整體在區段內捲動；卡片本身不再各自捲動。
 - 作用中窗格改變時（切 Tab、切窗格、點窗格標題列的「子代理 N」），把它的卡片捲到可見範圍。
@@ -122,7 +122,7 @@
 | 情況 | 顯示 |
 |---|---|
 | 窗格有 Claude／Codex，但讀不到狀態（`agentActivity` 回傳 nil） | 第一行照常；第二行照 4.3；第三行「讀不到 Claude Code 的狀態。」（`secondaryLabelColor`，依 CLI 換名稱） |
-| Workspace 沒有任何 AI 窗格 | 區段標題右側不顯示數量；一行說明「這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。」 |
+| Workspace 沒有任何 AI 窗格 | 區段標題右側不顯示各狀態數量；一行說明「這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。」 |
 | 沒有選取 Workspace | 整個區段隱藏 |
 | AI CLI 結束（`codingAgent` 變成 nil） | 下一次 `reload()` 時卡片消失 |
 

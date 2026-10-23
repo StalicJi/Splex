@@ -32,6 +32,40 @@ final class AgentPaneSummaryTests: XCTestCase {
                          notice: notice, activity: activity, isActive: false)
     }
 
+    private func summary(status: SessionStatus) -> AgentPaneSummary {
+        AgentPaneSummary(sessionID: SessionID(), tabNumber: 1, title: "T", codingAgent: .claude, status: status,
+                         notice: nil, activity: nil, isActive: false)
+    }
+
+    func testStatusCountsOrderWaitFailRunIdle() {
+        let mixed = [SessionStatus.idle, .running, .idle, .failed, .waiting].map { summary(status: $0) }
+
+        XCTAssertEqual(AgentPaneSummary.statusCounts(of: mixed), [
+            .init(status: .waiting, count: 1), .init(status: .failed, count: 1),
+            .init(status: .running, count: 1), .init(status: .idle, count: 2),
+        ])
+    }
+
+    func testStatusCountsOmitZeroKindsAndIgnoreExited() {
+        let summaries = [SessionStatus.running, .exited, .running].map { summary(status: $0) }
+
+        XCTAssertEqual(AgentPaneSummary.statusCounts(of: summaries), [.init(status: .running, count: 2)])
+    }
+
+    func testStatusCountsOfNothingIsEmpty() {
+        XCTAssertEqual(AgentPaneSummary.statusCounts(of: []), [])
+    }
+
+    func testStatusCountsDescriptionSentence() {
+        let counts: [AgentPaneSummary.StatusCount] = [
+            .init(status: .waiting, count: 1), .init(status: .failed, count: 1),
+            .init(status: .running, count: 1), .init(status: .idle, count: 2),
+        ]
+        XCTAssertEqual(AgentPaneSummary.statusCountsDescription(counts),
+                       "5 個 AI 窗格：1 個在等你、1 個失敗、1 個執行中、2 個閒置")
+        XCTAssertEqual(AgentPaneSummary.statusCountsDescription([.init(status: .idle, count: 3)]), "3 個 AI 窗格：3 個閒置")
+    }
+
     func testListsOnlyAgentPanesInTabOrder() throws {
         let (manager, workspaceID) = try makeManager()
         try markAsAgent(engine.createdSessions.last, .claude)

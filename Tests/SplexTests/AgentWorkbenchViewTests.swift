@@ -15,6 +15,11 @@ final class AgentWorkbenchViewTests: XCTestCase {
                                 notice: nil, activity: activity, isActive: isActive)
     }
 
+    private func summary(status: SessionStatus) -> AgentPaneSummary {
+        AgentPaneSummary(sessionID: SessionID(), tabNumber: 1, title: "窗格", codingAgent: .claude, status: status,
+                         notice: nil, activity: nil, isActive: false)
+    }
+
     private func summaries(_ sessionIDs: [SessionID], activeIndex: Int? = nil, changedAgo: TimeInterval = 30) -> [AgentPaneSummary] {
         sessionIDs.enumerated().map { index, sessionID in
             summary(sessionID, tab: index + 1, title: "窗格 \(index + 1)", isActive: index == activeIndex, changedAgo: changedAgo)
@@ -55,14 +60,68 @@ final class AgentWorkbenchViewTests: XCTestCase {
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 
-    func testHeaderShowsTitleAndCount() throws {
+    func testHeaderShowsTitleAndPerStatusCounts() throws {
         let workbench = laidOut(AgentWorkbenchView())
-        workbench.show([summary(), summary()], now: now)
+        workbench.show([summary(status: .idle), summary(status: .running), summary(status: .idle)], now: now)
 
         XCTAssertTrue(visibleTexts(in: workbench).contains("AI 窗格"))
-        let count = try countLabel(in: workbench)
-        XCTAssertEqual(count.stringValue, "2")
-        XCTAssertFalse(count.isHiddenOrHasHiddenAncestor)
+        let group = try countGroup(in: workbench)
+        XCTAssertFalse(group.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(countEntries(in: group), [.init(status: .running, number: "1"), .init(status: .idle, number: "2")])
+    }
+
+    func testHeaderOrdersWaitFailRunIdleAndShowsGlyphOnlyBadges() throws {
+        let workbench = laidOut(AgentWorkbenchView())
+        workbench.show([.idle, .running, .failed, .waiting].map { summary(status: $0) }, now: now)
+
+        let group = try countGroup(in: workbench)
+        XCTAssertEqual(countEntries(in: group).map(\.status), [.waiting, .failed, .running, .idle])
+        XCTAssertTrue(descendants(of: StatusBadge.self, in: group).allSatisfy { $0.style == .glyph })
+    }
+
+    func testHeaderHidesZeroKindsAndFailOnlyWhenPresent() throws {
+        let workbench = laidOut(AgentWorkbenchView())
+        workbench.show([summary(status: .running), summary(status: .running)], now: now)
+        XCTAssertEqual(countEntries(in: try countGroup(in: workbench)), [.init(status: .running, number: "2")])
+
+        workbench.show([summary(status: .running), summary(status: .failed)], now: now)
+        XCTAssertEqual(countEntries(in: try countGroup(in: workbench)).map(\.status), [.failed, .running])
+
+        workbench.show([summary(status: .running)], now: now)
+        XCTAssertEqual(countEntries(in: try countGroup(in: workbench)).map(\.status), [.running])
+    }
+
+    func testHeaderAccessibilityLabelAndToolTipAreTheSameSentence() throws {
+        let workbench = laidOut(AgentWorkbenchView())
+        workbench.show([.idle, .running, .failed, .waiting, .idle].map { summary(status: $0) }, now: now)
+
+        let group = try countGroup(in: workbench)
+        let sentence = "5 個 AI 窗格：1 個在等你、1 個失敗、1 個執行中、2 個閒置"
+        XCTAssertEqual(group.accessibilityLabel(), sentence)
+        XCTAssertEqual(group.toolTip, sentence)
+        XCTAssertTrue(group.isAccessibilityElement())
+    }
+
+    func testHeaderCountViewsAreKeptWhileCountsStaySame() throws {
+        let workbench = laidOut(AgentWorkbenchView())
+        workbench.show([summary(status: .running)], now: now)
+        let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: try countGroup(in: workbench)).first)
+
+        workbench.show([summary(status: .running)], now: now.addingTimeInterval(2))
+
+        XCTAssertTrue(descendants(of: StatusBadge.self, in: try countGroup(in: workbench)).first === badge, "數量沒變不重建")
+    }
+
+    func testCompactHeaderKeepsGlyphBadgesOnOneLine() throws {
+        let workbench = laidOut(AgentWorkbenchView(), width: 240)
+        workbench.isCompact = true
+        workbench.show([.waiting, .failed, .running, .idle].map { summary(status: $0) }, now: now)
+        workbench.layoutSubtreeIfNeeded()
+
+        let group = try countGroup(in: workbench)
+        XCTAssertTrue(descendants(of: StatusBadge.self, in: group).allSatisfy { $0.style == .glyph })
+        XCTAssertLessThanOrEqual(group.convert(group.bounds, to: workbench).maxX, workbench.bounds.width)
+        XCTAssertLessThan(group.frame.height, 24, "同一行")
     }
 
     func testEmptyState() throws {
@@ -70,7 +129,7 @@ final class AgentWorkbenchViewTests: XCTestCase {
         workbench.show([], now: now)
 
         XCTAssertTrue(visibleTexts(in: workbench).contains("這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。"))
-        XCTAssertTrue(try countLabel(in: workbench).isHiddenOrHasHiddenAncestor, "沒有卡片時不顯示數量")
+        XCTAssertTrue(try countGroup(in: workbench).isHiddenOrHasHiddenAncestor, "沒有卡片時不顯示數量")
         XCTAssertTrue(workbench.cards.isEmpty)
 
         workbench.show([summary()], now: now)
@@ -226,8 +285,23 @@ final class AgentWorkbenchViewTests: XCTestCase {
 
     // MARK: - 輔助
 
-    private func countLabel(in root: NSView) throws -> NSTextField {
-        try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.identifier?.rawValue == "agentPaneCount" })
+    private func countGroup(in root: NSView) throws -> NSView {
+        try XCTUnwrap(descendants(of: NSView.self, in: root).first { $0.identifier?.rawValue == "agentPaneCount" })
+    }
+
+    private struct CountEntry: Equatable {
+        let status: SessionStatus
+        let number: String
+    }
+
+    /// 標題列右側由左到右的「符號＋數字」。
+    private func countEntries(in group: NSView) -> [CountEntry] {
+        descendants(of: StatusBadge.self, in: group).compactMap { badge in
+            guard let status = badge.status,
+                  let number = badge.superview.flatMap({ descendants(of: NSTextField.self, in: $0).first?.stringValue })
+            else { return nil }
+            return CountEntry(status: status, number: number)
+        }
     }
 
     private func scrollView(in root: NSView) throws -> NSScrollView {

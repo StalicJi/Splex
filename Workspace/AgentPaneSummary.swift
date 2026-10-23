@@ -21,6 +21,41 @@ struct AgentPaneSummary: Equatable {
     let activity: AgentActivity?
     let isActive: Bool
 
+    /// 區段標題右側的「某狀態有幾個窗格」。
+    struct StatusCount: Equatable {
+        let status: SessionStatus
+        let count: Int
+    }
+
+    /// 標題上數量的顯示順序：先要使用者處理的（WAIT、FAIL），再 RUN、IDLE。
+    private static let countedStatuses: [SessionStatus] = [.waiting, .failed, .running, .idle]
+
+    /// 依 `countedStatuses` 的順序數各狀態的窗格數；數量為 0 的狀態不列，已結束（沒有卡片）不算。
+    static func statusCounts(of summaries: [AgentPaneSummary]) -> [StatusCount] {
+        countedStatuses.compactMap { status in
+            let count = summaries.filter { $0.status == status }.count
+            return count > 0 ? StatusCount(status: status, count: count) : nil
+        }
+    }
+
+    /// 標題數量的 tooltip 與語音：「3 個 AI 窗格：1 個在等你、1 個執行中、1 個閒置」。
+    static func statusCountsDescription(_ counts: [StatusCount]) -> String {
+        let total = counts.reduce(0) { $0 + $1.count }
+        let parts = counts.map { "\($0.count) 個\(countWording(for: $0.status))" }
+        return "\(total) 個 AI 窗格：" + parts.joined(separator: "、")
+    }
+
+    /// 接在「N 個」後面念起來自然的狀態說法；WAIT 的 `spokenName` 是「輪到你」，不適合接在量詞後。
+    private static func countWording(for status: SessionStatus) -> String {
+        switch status {
+        case .waiting: "在等你"
+        case .failed: "失敗"
+        case .running: "執行中"
+        case .idle: "閒置"
+        case .exited: "已結束"
+        }
+    }
+
     /// 幾秒內才動過就寫「剛剛有動作」，不顯示跳動的 0～2 秒。
     static let recentActionInterval: TimeInterval = 3
 

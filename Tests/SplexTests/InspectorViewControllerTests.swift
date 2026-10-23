@@ -118,7 +118,9 @@ final class InspectorViewControllerTests: XCTestCase {
         XCTAssertFalse(visibleTexts(in: inspector.view).contains(where: isElapsedTime), "經過時間移到 tooltip")
 
         layOut(inspector, width: 320, height: 700)
-        let wideBadges = descendants(of: StatusBadge.self, in: inspector.view).filter { !$0.isHiddenOrHasHiddenAncestor }
+        // 標題列的狀態數量永遠只有符號，不在「變寬換回完整」的範圍內。
+        let wideBadges = descendants(of: StatusBadge.self, in: inspector.view)
+            .filter { !$0.isHiddenOrHasHiddenAncestor && $0.superview?.superview?.identifier?.rawValue != "agentPaneCount" }
         XCTAssertTrue(wideBadges.allSatisfy { $0.style == .full }, "變寬後換回完整的狀態欄位")
         XCTAssertTrue(visibleTexts(in: inspector.view).contains(where: isElapsedTime))
     }
