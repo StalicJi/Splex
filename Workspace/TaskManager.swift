@@ -58,7 +58,14 @@ final class TaskManager {
     ///
     /// 開頭不能寫 `exec`：Ghostty 在 macOS 會把指令包成 `bash -c "exec -l <指令>"`，
     /// 再加一個 `exec` 會變成去執行名為 exec 的程式而失敗（`exec: exec: not found`）。
-    static let launchCommand = #""${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+    ///
+    /// 各 agent 是否接受 `--` 加位置參數的 prompt 要逐一實測，所以每個 agent 各寫一條完整字串，不用樣板代入。
+    static func launchCommand(for agent: TaskAgent) -> String {
+        switch agent {
+        case .claude: #""${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+        case .codex: #""${SHELL:-/bin/zsh}" -lic 'codex -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+        }
+    }
     static let promptEnvironmentKey = "SPLEX_TASK_PROMPT"
     /// claude 從 CLI 開的任務（`origin != nil`）最多同時存在幾個；遺失與清理未完成的也算，手動建立的不算。
     static let cliTaskLimit = 5
@@ -68,6 +75,7 @@ final class TaskManager {
         var baseBranch: String
         var name: String
         var prompt: String
+        var agentType: TaskAgent = .claude
     }
 
     private(set) var tasks: [TaskModel]
@@ -212,7 +220,8 @@ final class TaskManager {
         do {
             workspaceID = try workspaces.createWorkspace(
                 name: name, workingDirectory: preview.worktreePath, linkToProject: false,
-                firstLaunch: SessionLaunch(command: Self.launchCommand, environment: [Self.promptEnvironmentKey: draft.prompt]),
+                firstLaunch: SessionLaunch(
+                    command: Self.launchCommand(for: draft.agentType), environment: [Self.promptEnvironmentKey: draft.prompt]),
                 select: origin == nil)
         } catch {
             await rollBack(draft, preview)
@@ -223,7 +232,7 @@ final class TaskManager {
             id: TaskID(), name: name, prompt: draft.prompt, repositoryRoot: draft.repositoryRoot,
             baseBranch: draft.baseBranch, baseCommit: baseCommit, branch: preview.branch,
             worktreePath: preview.worktreePath, workspaceID: workspaceID, state: .working, createdAt: now(),
-            origin: origin)
+            origin: origin, agentType: draft.agentType)
         tasks.append(task)
         commit()
         return task.id

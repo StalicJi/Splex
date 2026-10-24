@@ -71,7 +71,7 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(workspaces.selectedWorkspace?.id, task.workspaceID)
         let session = try XCTUnwrap(engine.createdSessions.last)
         XCTAssertEqual(session.configuration.environment["SPLEX_TASK_PROMPT"], "把登入修好")
-        XCTAssertEqual(session.configuration.command, TaskManager.launchCommand)
+        XCTAssertEqual(session.configuration.command, TaskManager.launchCommand(for: .claude))
         XCTAssertEqual(saved.last?.tasks, [task])
         XCTAssertEqual(manager.task(forWorkspace: task.workspaceID), task)
         XCTAssertGreaterThan(changeCount, 0)
@@ -485,9 +485,29 @@ final class TaskManagerTests: XCTestCase {
 
     // MARK: - 整體審查後的修正
 
-    /// 描述以 `-` 開頭（例如 Markdown 清單）時不能被 claude 當成選項。
-    func testLaunchCommandEndsOptionsBeforePrompt() {
-        XCTAssertTrue(TaskManager.launchCommand.contains(#"claude -- "$SPLEX_TASK_PROMPT""#), TaskManager.launchCommand)
+    /// 描述以 `-` 開頭（例如 Markdown 清單）時不能被 agent 當成選項。
+    func testLaunchCommandsPassPromptAfterDoubleDash() {
+        for agent in TaskAgent.allCases {
+            let command = TaskManager.launchCommand(for: agent)
+            XCTAssertTrue(command.contains(#"\#(agent.rawValue) -- "$SPLEX_TASK_PROMPT""#), command)
+            XCTAssertTrue(command.contains(#"exec "${SHELL:-/bin/zsh}" -l"#), command)
+            XCTAssertFalse(command.hasPrefix("exec"), command)
+        }
+        XCTAssertEqual(
+            TaskManager.launchCommand(for: .claude),
+            #""${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#)
+    }
+
+    func testCodexDraftLaunchesCodex() async throws {
+        let manager = makeManager()
+        var codexDraft = draft
+        codexDraft.agentType = .codex
+
+        _ = try await manager.create(codexDraft)
+
+        let session = try XCTUnwrap(engine.createdSessions.first)
+        XCTAssertEqual(session.configuration.command, TaskManager.launchCommand(for: .codex))
+        XCTAssertEqual(manager.tasks.first?.agentType, .codex)
     }
 
     /// 照 Ghostty 在 macOS 的包法（`bash -c "exec -l <指令>"`）實際執行，開頭多寫 `exec` 會變成 exit 127。
@@ -509,7 +529,7 @@ final class TaskManagerTests: XCTestCase {
 
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/bash")
-        shell.arguments = ["--noprofile", "--norc", "-c", "exec -l \(TaskManager.launchCommand)"]
+        shell.arguments = ["--noprofile", "--norc", "-c", "exec -l \(TaskManager.launchCommand(for: .claude))"]
         shell.environment = [
             "SHELL": fakeShell.path, "PATH": "/usr/bin:/bin", TaskManager.promptEnvironmentKey: "- 把登入修好",
         ]

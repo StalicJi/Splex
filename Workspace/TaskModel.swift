@@ -45,6 +45,52 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     let createdAt: Date
     /// 手動建立的任務沒有來源；舊紀錄也沒有這個欄位。
     var origin: TaskOrigin? = nil
+    /// 執行任務的 AI CLI；舊紀錄沒有這個欄位，讀成 claude。
+    var agentType: TaskAgent = .claude
+}
+
+extension TaskModel {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, prompt, repositoryRoot, baseBranch, baseCommit, branch, worktreePath
+        case workspaceID, state, createdAt, origin, agentType
+    }
+
+    /// `agentType` 缺少或不認得時都讀成 claude：單一欄位的錯誤不能讓整份 `tasks.json` 解碼失敗，
+    /// 否則 `VersionedJSONFile` 會把整個檔案移去備份，所有任務都會從 App 消失。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(TaskID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        prompt = try container.decode(String.self, forKey: .prompt)
+        repositoryRoot = try container.decode(String.self, forKey: .repositoryRoot)
+        baseBranch = try container.decode(String.self, forKey: .baseBranch)
+        baseCommit = try container.decode(String.self, forKey: .baseCommit)
+        branch = try container.decode(String.self, forKey: .branch)
+        worktreePath = try container.decode(String.self, forKey: .worktreePath)
+        workspaceID = try container.decode(WorkspaceID.self, forKey: .workspaceID)
+        state = try container.decode(TaskState.self, forKey: .state)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        origin = try container.decodeIfPresent(TaskOrigin.self, forKey: .origin)
+        let agentName = try container.decodeIfPresent(String.self, forKey: .agentType)
+        agentType = agentName.flatMap(TaskAgent.init(rawValue:)) ?? .claude
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(prompt, forKey: .prompt)
+        try container.encode(repositoryRoot, forKey: .repositoryRoot)
+        try container.encode(baseBranch, forKey: .baseBranch)
+        try container.encode(baseCommit, forKey: .baseCommit)
+        try container.encode(branch, forKey: .branch)
+        try container.encode(worktreePath, forKey: .worktreePath)
+        try container.encode(workspaceID, forKey: .workspaceID)
+        try container.encode(state, forKey: .state)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(origin, forKey: .origin)
+        try container.encode(agentType.rawValue, forKey: .agentType)
+    }
 }
 
 /// 任務紀錄的根文件（`tasks.json`）。

@@ -86,6 +86,53 @@ final class TaskRepositoryTests: XCTestCase {
         XCTAssertEqual(loaded.tasks.first?.origin, task.origin)
     }
 
+    func testRecordWithoutAgentTypeReadsAsClaude() throws {
+        let data = try TaskRepository.encode(TaskDocument(tasks: [Self.sampleTask(state: .working)]))
+        let withoutKey = String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: #""agentType" : "claude","#, with: "")
+        XCTAssertFalse(withoutKey.contains("agentType"), "舊紀錄不含 agentType 鍵")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(withoutKey.utf8).write(to: repository.fileURL)
+
+        guard case .loaded(let document) = repository.load() else {
+            return XCTFail("不含 agentType 的舊紀錄應該能正常載入")
+        }
+        XCTAssertEqual(document.tasks.first?.agentType, .claude)
+    }
+
+    func testCodexAgentTypeRoundTrips() throws {
+        var task = Self.sampleTask(state: .working)
+        task.agentType = .codex
+
+        let data = try TaskRepository.encode(TaskDocument(tasks: [task]))
+        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(#""agentType" : "codex""#))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: repository.fileURL)
+
+        guard case .loaded(let loaded) = repository.load() else { return XCTFail() }
+        XCTAssertEqual(loaded.tasks.first?.agentType, .codex)
+    }
+
+    /// 不認得的 agentType 只能讓那一筆退回 claude；不能讓整份 tasks.json 被當成損毀移走。
+    func testUnknownAgentTypeKeepsEveryTask() throws {
+        var first = Self.sampleTask(state: .working)
+        first.agentType = .codex
+        let second = Self.sampleTask(state: .reviewing)
+        let data = try TaskRepository.encode(TaskDocument(tasks: [first, second]))
+        var text = String(decoding: data, as: UTF8.self)
+        let claudeRange = try XCTUnwrap(text.range(of: #""agentType" : "claude""#))
+        text.replaceSubrange(claudeRange, with: #""agentType" : "copilot""#)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: repository.fileURL)
+
+        guard case .loaded(let document) = repository.load() else {
+            return XCTFail("不認得的 agentType 不應使整份紀錄被視為損毀")
+        }
+        XCTAssertEqual(document.tasks.map(\.agentType), [.codex, .claude])
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertFalse(leftovers.contains { $0.contains("unreadable") }, "\(leftovers)")
+    }
+
     static func sampleTask(state: TaskState) -> TaskModel {
         TaskModel(
             id: TaskID(), name: "修登入", prompt: "把登入改好\n第二行", repositoryRoot: "/w/splex",
