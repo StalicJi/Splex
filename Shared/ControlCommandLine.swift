@@ -276,10 +276,10 @@ enum ControlCommandLine {
     private static let foregroundWaitTimeout = 540
     private static let userActionAdvice = "若 wait 返回時有任務是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個任務、原因（reason 欄），不要馬上對這些任務再呼叫 wait（會立刻返回）。"
     /// 原文來自 spec 4.4；Ruling 10 補上 Bash 工具預設 120 秒逾時的寫法。
+    private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。\(Self.userActionAdvice)"
     private static func codexTaskNote(id: String) -> String {
         "已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status \(id) 查詢。"
     }
-    private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。\(Self.userActionAdvice)"
 
     /// CLI 自己產生的錯誤（參數錯誤、連不到 Splex），格式與結束碼和 App 回的失敗一致：
     /// JSON 模式在 stdout 寫一行 `{"ok":false,"error":…}`、stderr 空；文字模式在 stderr 寫 `splex: <message>`。
@@ -458,7 +458,7 @@ enum ControlCommandLine {
           由 CLI 開、還沒合併或丟棄的任務最多 5 個。
           task new 中途被中斷（例如 Bash 工具逾時或使用者中斷）時，任務可能已經建立；
           請先執行 splex task list 確認，再決定要不要重開。
-          成功時一行一個 key<TAB>value：id、name、agentType、branch、worktree 等，agentType，以及（claude 任務才有）可以直接複製的 wait 指令（next）。
+          成功時一行一個 key<TAB>value：id、name、agentType、branch、worktree 等，以及（claude 任務才有）可以直接複製的 wait 指令（next）。
         """
 
     private static let listSection = """

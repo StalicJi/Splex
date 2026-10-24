@@ -218,6 +218,7 @@ final class ControlCommandLineTests: XCTestCase {
             "每個任務的 agent 停下來",
             "交給一個新的 agent（claude 或 codex）執行",
             "讓 Splex 終端機裡的 claude 開任務",
+            "id、name、agentType、branch、worktree 等，以及（claude 任務才有）可以直接複製的 wait 指令（next）。",
         ] {
             XCTAssertTrue(full.contains(new), "新句子缺少：\(new)")
         }
@@ -342,6 +343,16 @@ final class ControlCommandLineTests: XCTestCase {
 
         XCTAssertFalse(output.stdout.contains("splex task wait"))
         XCTAssertFalse(output.stdout.contains("next\t"))
+        XCTAssertTrue(output.stdout.contains("note\t" + Self.codexNote + "\n"))
+    }
+
+    func testCodexTaskThatIsNotWorkingHasNeitherNextNorNote() {
+        var reviewing = codexSummary
+        reviewing.state = "reviewing"
+
+        let lines = ControlCommandLine.render(.task(reviewing), json: false).stdout.split(separator: "\n").map(String.init)
+
+        XCTAssertFalse(lines.contains { $0.hasPrefix("next\t") || $0.hasPrefix("note\t") })
     }
 
     func testFailureExitCodes() {
