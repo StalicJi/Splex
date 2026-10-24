@@ -216,7 +216,7 @@ final class StatusConsistencyTests: XCTestCase {
     /// 讓主視窗的 `AgentMonitor` 立刻讀一輪；`afterRead` 在讀完、畫面更新後同步呼叫。
     private func refreshAgents(_ window: NSWindow, afterRead: (() -> Void)? = nil) {
         let done = expectation(description: "讀完 claude 狀態")
-        controller?.refreshAgentActivity {
+        controller?.refreshAgents {
             afterRead?()
             done.fulfill()
         }

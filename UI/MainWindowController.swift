@@ -265,18 +265,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return tinted
     }
 
-    /// 測試用：立刻讀一輪 AI CLI 的狀態，讀完並更新畫面後呼叫 `completion`（不等下一次定時讀取）。
-    func refreshAgentActivity(completion: @escaping () -> Void) {
-        agentMonitor.refresh(completion: completion)
-    }
-
     /// Workspace 裡 claude 的狀態；Sidebar、任務列與控制通道（`TaskAgentState`）共用。
     func claudeState(ofWorkspace workspaceID: WorkspaceID) -> TaskClaudeState {
         let pane = manager.claudePane(in: workspaceID)
         return TaskClaudeState.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
     }
 
-    /// 控制通道的 `task.wait` 用：立刻讀一輪，讀完呼叫 `completion` 一次（沒有 AI 終端機時當下就呼叫）。
+    /// 立刻讀一輪 AI CLI 的狀態（不等下一次定時讀取），讀完並更新畫面後呼叫 `completion` 一次；
+    /// 沒有 AI 終端機時當下就呼叫。控制通道的 `task.wait` 與測試共用。
     func refreshAgents(completion: @escaping () -> Void) {
         agentMonitor.refresh(completion: completion)
     }

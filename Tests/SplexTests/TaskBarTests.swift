@@ -133,7 +133,7 @@ final class TaskBarTests: XCTestCase {
         try fixture.register(pid: 4243, sessionId: "s1", status: "idle", waitingFor: nil)
         try fixture.appendTranscript(sessionId: "s1", [])
         let done = expectation(description: "讀完 claude 狀態")
-        controller.refreshAgentActivity { done.fulfill() }
+        controller.refreshAgents { done.fulfill() }
         wait(for: [done], timeout: 5)
         window.contentView?.layoutSubtreeIfNeeded()
 
@@ -173,6 +173,17 @@ final class TaskBarTests: XCTestCase {
         task.state = .reviewing
         bar.update(task, context: context)
         XCTAssertEqual(try button("繼續修改", in: bar).toolTip, "回到終端機，意見會保留（Esc／⌥⌘R）")
+    }
+
+    func testRefreshAgentsCompletesOnceWithoutAgentTerminals() throws {
+        let (controller, _, _) = try makeController()
+        let done = expectation(description: "沒有 AI 終端機時也呼叫 completion")
+        done.assertForOverFulfill = true
+
+        controller.refreshAgents { done.fulfill() }
+
+        wait(for: [done], timeout: 5)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
     }
 
     func testNonTaskWorkspaceHasNoTaskBar() throws {
@@ -222,7 +233,7 @@ final class TaskBarTests: XCTestCase {
         window.setFrameAutosaveName("")
         window.setContentSize(NSSize(width: 640, height: 480))
         let done = expectation(description: "讀完 claude 狀態")
-        controller.refreshAgentActivity { done.fulfill() }
+        controller.refreshAgents { done.fulfill() }
         wait(for: [done], timeout: 5)
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
         window.contentView?.layoutSubtreeIfNeeded()
