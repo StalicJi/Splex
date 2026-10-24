@@ -34,8 +34,8 @@ enum ControlCommandLine {
         var firstError: String?
     }
 
-    private static let valueOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--timeout"]
-    private static let newOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo"]
+    private static let valueOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent", "--timeout"]
+    private static let newOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent"]
     private static let subcommands = ["new", "list", "status", "wait"]
     private static let maxNameLength = 100
 
@@ -189,8 +189,18 @@ enum ControlCommandLine {
         if base?.isEmpty == true { throw usage("--base 不能是空字串", command: "new") }
         let repo = options["--repo"]
         if repo?.isEmpty == true { throw usage("--repo 不能是空字串", command: "new") }
+        let agentType = try validatedAgent(options["--agent"])
         return .taskNew(TaskNewArguments(
-            name: name, prompt: prompt, base: base, repo: repo.map { absolutePath($0, cwd: cwd) }, agentType: .claude))
+            name: name, prompt: prompt, base: base, repo: repo.map { absolutePath($0, cwd: cwd) }, agentType: agentType))
+    }
+
+    private static func validatedAgent(_ rawAgent: String?) throws -> TaskAgent {
+        guard let rawAgent else { return .claude }
+        guard let agent = TaskAgent(rawValue: rawAgent) else {
+            let available = TaskAgent.allCases.map(\.rawValue).joined(separator: "、")
+            throw usage("--agent 只能是 \(available)（收到「\(rawAgent)」）", command: "new")
+        }
+        return agent
     }
 
     private static func validatedName(_ rawName: String?) throws -> String {
@@ -261,11 +271,14 @@ enum ControlCommandLine {
 
     // MARK: - 輸出
 
-    private static let listHeader = ["id", "name", "state", "agent", "reason", "openedBy"]
+    private static let listHeader = ["id", "name", "state", "agent", "reason", "openedBy", "agentType"]
     private static let goneDescription = "已不在清單（可能已合併或丟棄，或 ID 有誤）"
     private static let foregroundWaitTimeout = 540
     private static let userActionAdvice = "若 wait 返回時有任務是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個任務、原因（reason 欄），不要馬上對這些任務再呼叫 wait（會立刻返回）。"
     /// 原文來自 spec 4.4；Ruling 10 補上 Bash 工具預設 120 秒逾時的寫法。
+    private static func codexTaskNote(id: String) -> String {
+        "已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status \(id) 查詢。"
+    }
     private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。\(Self.userActionAdvice)"
 
     /// CLI 自己產生的錯誤（參數錯誤、連不到 Splex），格式與結束碼和 App 回的失敗一致：
@@ -316,17 +329,19 @@ enum ControlCommandLine {
 
     private static func table(_ tasks: [ControlTaskSummary]) -> String {
         let rows = tasks.map { task in
-            [task.id, task.name, task.state, task.agent ?? "", task.reason ?? "", task.openedBy?.workspaceName ?? ""]
+            [task.id, task.name, task.state, task.agent ?? "", task.reason ?? "", task.openedBy?.workspaceName ?? "", task.agentType.rawValue]
                 .map(escapeField)
         }
         return ([listHeader] + rows).map { $0.joined(separator: "\t") + "\n" }.joined()
     }
 
-    /// `next`／`note` 只在任務進行中時印出：這時 `wait` 才有意義（`task new` 的結果一定是進行中）。
+    /// `next`／`note` 只在任務進行中時印出（`task new` 的結果一定是進行中）。
+    /// 看不出等授權的 agent（codex）不引導去 `wait`，只留 `note`。
     private static func keyValueLines(_ task: ControlTaskSummary) -> String {
         var pairs: [(String, String)] = [
             ("id", task.id),
             ("name", task.name),
+            ("agentType", task.agentType.rawValue),
             ("branch", task.branch),
             ("worktree", task.worktreePath),
             ("state", task.state),
@@ -336,8 +351,12 @@ enum ControlCommandLine {
             ("createdAt", task.createdAtText),
         ]
         if task.state == "working" {
-            pairs.append(("next", "splex task wait \(task.id) --timeout \(foregroundWaitTimeout)"))
-            pairs.append(("note", newTaskNote))
+            if task.agentType.reportsWaitingForApproval {
+                pairs.append(("next", "splex task wait \(task.id) --timeout \(foregroundWaitTimeout)"))
+                pairs.append(("note", newTaskNote))
+            } else {
+                pairs.append(("note", codexTaskNote(id: task.id)))
+            }
         }
         return pairs.map { "\($0.0)\t\(escapeField($0.1))\n" }.joined()
     }
@@ -364,8 +383,8 @@ enum ControlCommandLine {
     // MARK: - 說明
 
     static let helpText = """
-        splex：讓 Splex 終端機裡的 claude 開任務、查詢任務，並等待任務的 claude 停下來。
-        每個任務有自己的 worktree、task/ branch、Workspace 與 claude。
+        splex：讓 Splex 終端機裡的 claude 開任務、查詢任務，並等待任務的 agent 停下來。
+        每個任務有自己的 worktree、task/ branch、Workspace 與 agent（claude 或 codex）。
         \(reviewNotice)
 
         用法：
@@ -413,18 +432,24 @@ enum ControlCommandLine {
     private static let reviewNotice = "審閱與合併（以及丟棄任務）由使用者在 Splex 畫面上操作，CLI 做不到。"
 
     private static let usageLines = """
-          splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--base <branch>] [--repo <路徑>]
+          splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex] [--base <branch>] [--repo <路徑>]
           splex task list
           splex task status <ID>
           splex task wait <ID>… [--timeout <秒>]
         """
 
     private static let newSection = """
-        開任務：splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--base <branch>] [--repo <路徑>]
-          描述請用 --prompt-file - 搭配 heredoc，內容照原樣交給新任務的 claude，不經 shell 跳脫：
+        開任務：splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex] [--base <branch>] [--repo <路徑>]
+          描述請用 --prompt-file - 搭配 heredoc，內容照原樣交給新任務的 agent，不經 shell 跳脫：
             splex task new --name fix-login --prompt-file - <<'EOF'
             修正登入頁在 Safari 上按 Enter 沒反應的問題
             EOF
+          --agent 指定任務用哪個 agent 執行：claude 或 codex，不給時是 claude。要交給 codex：
+            splex task new --name fix-login --agent codex --prompt-file - <<'EOF'
+            修正登入頁在 Safari 的排版問題，完成後執行測試。
+            EOF
+          codex 卡在授權畫面時，Splex 看到的是忙碌中，wait 不會把它當成停下來，可能等到逾時（結束碼 4）。
+          交給 codex 之後回報任務 ID 就好，結果由使用者在 Splex 審閱。
           --prompt 與 --prompt-file 一定要給其中一個；只有 --prompt-file - 會讀 stdin。描述最多 64 KiB。
           名稱建議用英文：名稱裡的英數字會變成 branch（例如 task/fix-login），全是中文時 branch 是日期編號。
           名稱去掉前後空白後 1–100 個字元，不能含換行、tab 等控制字元。
@@ -433,12 +458,12 @@ enum ControlCommandLine {
           由 CLI 開、還沒合併或丟棄的任務最多 5 個。
           task new 中途被中斷（例如 Bash 工具逾時或使用者中斷）時，任務可能已經建立；
           請先執行 splex task list 確認，再決定要不要重開。
-          成功時一行一個 key<TAB>value：id、name、branch、worktree 等，以及可以直接複製的 wait 指令（next）。
+          成功時一行一個 key<TAB>value：id、name、agentType、branch、worktree 等，agentType，以及（claude 任務才有）可以直接複製的 wait 指令（next）。
         """
 
     private static let listSection = """
         列出任務：splex task list
-          每個任務一列，tab 分隔，第一列是欄名：id、name、state、agent、reason、openedBy。
+          每個任務一列，tab 分隔，第一列是欄名：id、name、state、agent、reason、openedBy、agentType（claude 或 codex，放在最後一欄）。
           openedBy 是開任務的 Workspace 名稱；使用者手動建立的任務是空白。
         """
 
@@ -447,12 +472,12 @@ enum ControlCommandLine {
           ID 是完整的任務 ID（task new 或 task list 印出的 UUID）。輸出一行一個 key<TAB>value。
           state：working（進行中）、reviewing（等使用者審閱）、missing（worktree、branch 或 Workspace 不見了）、cleanupFailed（合併或丟棄後清理沒做完）。
           agent：running（工作中）、idle（閒置）、waiting（在等使用者，reason 說明原因）、
-                 unknown（讀不到 claude 的狀態）、starting（claude 尚未啟動）、exited（claude 已結束）。
+                 unknown（讀不到 agent 的狀態）、starting（agent 尚未啟動）、exited（沒有執行中的 agent，終端機回到 shell）。
         """
 
     private static let waitSection = """
         等待任務：splex task wait <ID>… [--timeout <秒>]
-          等到每個任務的 claude 停下來（閒置、在等使用者、已結束，或任務離開進行中）才返回，並印出每個任務最後的狀態。
+          等到每個任務的 agent 停下來（閒置、在等使用者、已結束，或任務離開進行中）才返回，並印出每個任務最後的狀態。
           一次可以給 1～32 個 ID；已不在清單的任務（可能已合併或丟棄，或 ID 有誤）列為 gone。
           --timeout 預設 1800 秒，範圍 0–86400，0 表示立刻檢查一次。逾時時結束碼 4，仍印出每個任務當下的狀態。
           在 Claude Code 裡請用背景執行：Bash 工具設定 run_in_background: true，再執行
@@ -486,7 +511,7 @@ enum ControlCommandLine {
             Bash(splex task list:*)
             Bash(splex task status:*)
             Bash(splex task wait:*)
-          task new 請保留詢問，因為新任務會把描述交給一個新的 claude 執行。
+          task new 請保留詢問，因為新任務會把描述交給一個新的 agent（claude 或 codex）執行。
         不要印出或寫下 SPLEX_SESSION_TOKEN（這個終端機連到 Splex 的憑證）。
         """
 }

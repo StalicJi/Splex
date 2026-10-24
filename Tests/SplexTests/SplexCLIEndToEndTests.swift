@@ -121,8 +121,8 @@ final class SplexCLIEndToEndTests: XCTestCase {
 
         XCTAssertEqual(run.exitCode, 0, run.stderr)
         XCTAssertEqual(run.stdout, """
-            id\tname\tstate\tagent\treason\topenedBy
-            5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\tfix-login\tworking\trunning\t\tapp
+            id\tname\tstate\tagent\treason\topenedBy\tagentType
+            5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\tfix-login\tworking\trunning\t\tapp\tclaude
 
             """)
         XCTAssertEqual(run.stderr, "")
@@ -159,6 +159,17 @@ final class SplexCLIEndToEndTests: XCTestCase {
         XCTAssertEqual(run.exitCode, 0, run.stderr)
         XCTAssertTrue(run.stdout.hasPrefix("id\t5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\n"), run.stdout)
         XCTAssertEqual(handler.requests.first?.command, .taskNew(TaskNewArguments(name: "fix-login", prompt: prompt, base: nil, repo: nil)))
+    }
+
+    func testAgentCodexReachesServer() throws {
+        let handler = startServer(responding: .task(summary))
+
+        let run = try runCLI(
+            ["task", "new", "--name", "n", "--prompt", "p", "--agent", "codex"],
+            environment: serviceEnvironment())
+
+        XCTAssertEqual(run.exitCode, 0, run.stderr)
+        XCTAssertEqual(handler.requests.first?.command, .taskNew(TaskNewArguments(name: "n", prompt: "p", base: nil, repo: nil, agentType: .codex)))
     }
 
     func testOversizedPromptIsAUsageError() throws {

@@ -156,6 +156,73 @@ final class ControlCommandLineTests: XCTestCase {
         assertUsageError(["task", "new", "--name", "a", "--name", "b", "--prompt", "x"])
     }
 
+    func testAgentOptionSelectsCodex() {
+        XCTAssertEqual(
+            parse(["task", "new", "--name", "n", "--prompt", "p", "--agent", "codex"]),
+            .request(.taskNew(TaskNewArguments(name: "n", prompt: "p", base: nil, repo: nil, agentType: .codex)), json: false))
+        XCTAssertEqual(
+            parse(["task", "new", "--name", "n", "--prompt", "p"]),
+            .request(.taskNew(TaskNewArguments(name: "n", prompt: "p", base: nil, repo: nil, agentType: .claude)), json: false))
+    }
+
+    func testUnknownOrEmptyAgentIsUsageError() {
+        for value in ["copilot", ""] {
+            guard case .usageError(let message, _) = parse(["task", "new", "--name", "n", "--prompt", "p", "--agent", value]) else {
+                return XCTFail("應為參數錯誤：\(value)")
+            }
+            XCTAssertTrue(message.contains("claude") && message.contains("codex"), message)
+            let output = ControlCommandLine.renderLocalError(.usageError, message: message, json: false)
+            XCTAssertEqual(output.exitCode, 2)
+        }
+    }
+
+    func testRepeatedAgentUsesGenericMessage() {
+        guard case .usageError(let message, _) = parse(["task", "new", "--name", "n", "--prompt", "p", "--agent", "claude", "--agent", "codex"]) else {
+            return XCTFail("應為參數錯誤")
+        }
+        XCTAssertEqual(message, "--agent 只能給一次")
+    }
+
+    func testHelpCoversAgentOption() {
+        let newHelp = ControlCommandLine.commandHelp("task new")!
+        for text in [ControlCommandLine.helpText, newHelp] {
+            for phrase in [
+                "[--agent claude|codex]",
+                "splex task new --name fix-login --agent codex --prompt-file - <<'EOF'",
+                "不給時是 claude",
+                "codex 卡在授權畫面",
+            ] {
+                XCTAssertTrue(text.contains(phrase), "說明缺少：\(phrase)")
+            }
+        }
+        let full = ControlCommandLine.helpText
+        for old in [
+            "並等待任務的 claude 停下來",
+            "Workspace 與 claude。",
+            "交給新任務的 claude",
+            "讀不到 claude 的狀態",
+            "claude 尚未啟動",
+            "claude 已結束",
+            "每個任務的 claude 停下來",
+            "交給一個新的 claude 執行",
+        ] {
+            XCTAssertFalse(full.contains(old), "舊句子仍在：\(old)")
+        }
+        for new in [
+            "並等待任務的 agent 停下來",
+            "Workspace 與 agent（claude 或 codex）",
+            "交給新任務的 agent",
+            "讀不到 agent 的狀態",
+            "agent 尚未啟動",
+            "沒有執行中的 agent，終端機回到 shell",
+            "每個任務的 agent 停下來",
+            "交給一個新的 agent（claude 或 codex）執行",
+            "讓 Splex 終端機裡的 claude 開任務",
+        ] {
+            XCTAssertTrue(full.contains(new), "新句子缺少：\(new)")
+        }
+    }
+
     func testHelpAndVersion() {
         XCTAssertEqual(parse(["--help"]), .help(ControlCommandLine.helpText))
         XCTAssertEqual(parse(["-h"]), .help(ControlCommandLine.helpText))
@@ -193,9 +260,9 @@ final class ControlCommandLineTests: XCTestCase {
         let output = ControlCommandLine.render(.tasks([summary, manual]), json: false)
 
         XCTAssertEqual(output.stdout, """
-        id\tname\tstate\tagent\treason\topenedBy
-        5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\tfix-login\tworking\trunning\t\tapp
-        B\t手動\treviewing\twaiting\t等你授權\t
+        id\tname\tstate\tagent\treason\topenedBy\tagentType
+        5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\tfix-login\tworking\trunning\t\tapp\tclaude
+        B\t手動\treviewing\twaiting\t等你授權\t\tclaude
 
         """)
         XCTAssertEqual(output.stderr, "")
@@ -222,9 +289,10 @@ final class ControlCommandLineTests: XCTestCase {
         let output = ControlCommandLine.render(.task(summary), json: false)
 
         let lines = output.stdout.split(separator: "\n").map(String.init)
-        XCTAssertEqual(Array(lines.prefix(4)), [
+        XCTAssertEqual(Array(lines.prefix(5)), [
             "id\t5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33",
             "name\tfix-login",
+            "agentType\tclaude",
             "branch\ttask/fix-login",
             "worktree\t/Users/me/Projects/app.worktrees/fix-login",
         ])
@@ -237,6 +305,43 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertTrue(lines.contains { $0.hasPrefix("note\t審閱與合併由使用者在 Splex 操作。") })
         XCTAssertTrue(lines.contains { $0.hasPrefix("note\t") && $0.contains("600000") && $0.contains("--timeout 用 540") })
         XCTAssertEqual(output.exitCode, 0)
+    }
+
+    private var codexSummary: ControlTaskSummary {
+        var codex = summary
+        codex.agentType = .codex
+        return codex
+    }
+
+    private static let codexNote = "已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 查詢。"
+
+    func testKeyValueOutputPutsAgentTypeAfterName() {
+        let lines = ControlCommandLine.render(.task(codexSummary), json: false).stdout.split(separator: "\n").map(String.init)
+
+        XCTAssertEqual(lines.prefix(4).map { $0.split(separator: "\t").first.map(String.init) }, ["id", "name", "agentType", "branch"])
+        XCTAssertEqual(lines[2], "agentType\tcodex")
+    }
+
+    func testTableAddsAgentTypeAsLastColumn() {
+        let output = ControlCommandLine.render(.tasks([codexSummary]), json: false)
+
+        let rows = output.stdout.split(separator: "\n").map { $0.split(separator: "\t", omittingEmptySubsequences: false) }
+        XCTAssertEqual(rows[0].map(String.init), ["id", "name", "state", "agent", "reason", "openedBy", "agentType"])
+        XCTAssertEqual(rows[1].last.map(String.init), "codex")
+    }
+
+    func testCodexTaskNewHasNoWaitHint() {
+        let lines = ControlCommandLine.render(.task(codexSummary), json: false).stdout.split(separator: "\n").map(String.init)
+
+        XCTAssertFalse(lines.contains { $0.hasPrefix("next\t") })
+        XCTAssertTrue(lines.contains("note\t" + Self.codexNote))
+    }
+
+    func testCodexTaskStatusHasNoWaitHint() {
+        let output = ControlCommandLine.render(.task(codexSummary), json: false)
+
+        XCTAssertFalse(output.stdout.contains("splex task wait"))
+        XCTAssertFalse(output.stdout.contains("next\t"))
     }
 
     func testFailureExitCodes() {

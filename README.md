@@ -40,19 +40,19 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3；`--help`／`--version` 除外）。重開 Splex 後還原的終端機也照樣能用。
 
-讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 claude，開的時候畫面不切換、焦點不被搶走。審閱、合併與丟棄仍然只能由你在畫面上操作，CLI 做不到。
+讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 agent（claude 或 codex），開的時候畫面不切換、焦點不被搶走。審閱、合併與丟棄仍然只能由你在畫面上操作，CLI 做不到。
 
 | 指令 | 說明 |
 |---|---|
-| `splex task new --name <名稱> (--prompt <文字> \| --prompt-file <路徑\|->) [--base <branch>] [--repo <路徑>]` | 開任務；`--base` 只能是主工作目錄的本機 branch |
-| `splex task list` | 列出所有任務與 claude 的狀態 |
+| `splex task new --name <名稱> (--prompt <文字> \| --prompt-file <路徑\|->) [--agent claude\|codex] [--base <branch>] [--repo <路徑>]` | 開任務；`--agent` 不給時是 claude；`--base` 只能是主工作目錄的本機 branch |
+| `splex task list` | 列出所有任務與 agent 的狀態 |
 | `splex task status <ID>` | 查一個任務 |
-| `splex task wait <ID>… [--timeout <秒>]` | 等任務的 claude 停下來（閒置、在等你、已結束，或任務離開進行中）才返回 |
+| `splex task wait <ID>… [--timeout <秒>]` | 等任務的 agent 停下來（閒置、在等你、已結束，或任務離開進行中）才返回 |
 | `splex --help`、`splex <指令> --help`、`splex --version` | 說明（寫給 claude 看的）與版本 |
 
 所有指令都接受 `--json`。預設輸出是固定欄位文字（`list` 與 `wait` 以 tab 分隔、第一列是欄名；`new` 與 `status` 是一行一個 `key<TAB>value`）。結束碼：0 成功、1 Splex 拒絕（例如已有 5 個由 CLI 開啟的任務）、2 參數錯誤、3 連不到 Splex 或忙碌中、4 `wait` 逾時。
 
-任務描述建議用 heredoc 從 stdin 傳入，內容照原樣交給新任務的 claude，不經 shell 跳脫：
+任務描述建議用 heredoc 從 stdin 傳入，內容照原樣交給新任務的 agent，不經 shell 跳脫：
 
 ```bash
 splex task new --name fix-login --prompt-file - <<'EOF'
@@ -60,9 +60,19 @@ splex task new --name fix-login --prompt-file - <<'EOF'
 EOF
 ```
 
+要交給 codex 就加 `--agent codex`：
+
+```bash
+splex task new --name fix-login --agent codex --prompt-file - <<'EOF'
+修正登入頁在 Safari 的排版問題，完成後執行測試。
+EOF
+```
+
+codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它當成停下來，可能等到逾時（結束碼 4）。交給 codex 之後回報任務 ID 就好，結果由你在 Splex 審閱。
+
 **等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，代表它在等你到 Splex 處理，claude 會告訴你是哪個任務與原因，不會馬上再 wait（會立刻返回）。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
 
-**允許清單**：建議只把這三條加進 Claude Code 的允許清單，`task new` 保留詢問（新任務會把描述交給一個新的 claude 執行）：
+**允許清單**：建議只把這三條加進 Claude Code 的允許清單，`task new` 保留詢問（新任務會把描述交給一個新的 agent（claude 或 codex）執行）：
 
 ```
 Bash(splex task list:*)
