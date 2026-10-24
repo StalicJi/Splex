@@ -215,7 +215,7 @@ final class ControlClientTests: XCTestCase {
         let largePrompt = String(repeating: "描", count: 20_000)
 
         let result = ControlClient.send(
-            request(.taskNew(name: "big", prompt: largePrompt, base: nil, repo: nil)), socketPath: server.path)
+            request(.taskNew(TaskNewArguments(name: "big", prompt: largePrompt, base: nil, repo: nil))), socketPath: server.path)
 
         XCTAssertEqual(try result.get(), busy)
         XCTAssertNotNil(server.observation())

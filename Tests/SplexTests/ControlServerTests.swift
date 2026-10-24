@@ -167,7 +167,7 @@ final class ControlServerTests: XCTestCase {
 
     func testRoundTripsOneLine() throws {
         let summary = ControlTaskSummary(
-            id: UUID().uuidString, name: "fix-login", branch: "task/fix-login", worktreePath: "/w/fix-login",
+            id: UUID().uuidString, name: "fix-login", agentType: .claude, branch: "task/fix-login", worktreePath: "/w/fix-login",
             state: "working", agent: "running", reason: nil, openedBy: OpenedBy(workspaceName: "app"),
             createdAt: Date(timeIntervalSince1970: 1_792_670_400))
         let handler = FakeHandler(response: .tasks([summary]))
@@ -201,7 +201,7 @@ final class ControlServerTests: XCTestCase {
         startServer(handler)
         let client = try ControlTestClient(path: socketPath)
 
-        client.send(#"{"version":1,"command":"task.list","arguments":{}}"# + "\n")
+        client.send(#"{"version":\#(ControlProtocol.version),"command":"task.list","arguments":{}}"# + "\n")
 
         assertFailure(try client.readResponse(), .badRequest)
     }
@@ -209,12 +209,16 @@ final class ControlServerTests: XCTestCase {
     func testOtherVersionIsUnsupportedBeforeDecodingTheRest() throws {
         let handler = FakeHandler()
         startServer(handler)
-        let client = try ControlTestClient(path: socketPath)
 
-        // 版本不同時其餘欄位可能是看不懂的格式，不能因此變成 bad_request。
-        client.send(#"{"version":2,"command":{"name":"task.list"}}"# + "\n")
+        // 版本不同時其餘欄位可能是看不懂的格式，不能因此變成 bad_request；每條連線只處理一個請求。
+        for other in [ControlProtocol.version - 1, ControlProtocol.version + 1] {
+            let client = try ControlTestClient(path: socketPath)
+            client.send(#"{"version":\#(other),"command":{"name":"task.list"}}"# + "\n")
 
-        assertFailure(try client.readResponse(), .unsupported, containing: "App 支援協定 1，請求是 2；請重開 Splex")
+            assertFailure(
+                try client.readResponse(), .unsupported,
+                containing: "App 支援協定 \(ControlProtocol.version)，請求是 \(other)；請重開 Splex")
+        }
         XCTAssertTrue(handler.requests.isEmpty)
     }
 
@@ -223,9 +227,11 @@ final class ControlServerTests: XCTestCase {
         startServer(handler)
         let client = try ControlTestClient(path: socketPath)
 
-        client.send(#"{"version":1,"token":"t","cwd":"/","command":"task.merge","arguments":{}}"# + "\n")
+        client.send(#"{"version":\#(ControlProtocol.version),"token":"t","cwd":"/","command":"task.merge","arguments":{}}"# + "\n")
 
-        assertFailure(try client.readResponse(), .unsupported, containing: "請重開 Splex")
+        let response = try client.readResponse()
+        assertFailure(response, .unsupported, containing: "請重開 Splex")
+        assertFailure(response, .unsupported, containing: "App 不支援指令 task.merge")
         XCTAssertTrue(handler.requests.isEmpty)
     }
 
@@ -260,7 +266,7 @@ final class ControlServerTests: XCTestCase {
         let client = try ControlTestClient(path: socketPath)
         let started = Date()
 
-        client.send(#"{"version":1"#)
+        client.send(#"{"version":\#(ControlProtocol.version)"#)
 
         XCTAssertEqual(client.readToEnd(), Data(), "逾時直接關閉，不回應")
         XCTAssertLessThan(Date().timeIntervalSince(started), 2.5, "應該是逾時關閉，不是 client 的讀取逾時")
@@ -305,7 +311,7 @@ final class ControlServerTests: XCTestCase {
         let handler = FakeHandler(handleGate: gate, onHandled: { handled.fulfill() }, onCancelWait: { _ in cancelled.fulfill() })
         startServer(handler)
         let client = try ControlTestClient(path: socketPath)
-        try client.send(request(.taskNew(name: "fix-login", prompt: "把登入修好", base: nil, repo: nil)))
+        try client.send(request(.taskNew(TaskNewArguments(name: "fix-login", prompt: "把登入修好", base: nil, repo: nil))))
 
         client.close()
         gate.open()

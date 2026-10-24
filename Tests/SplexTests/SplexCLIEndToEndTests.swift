@@ -41,7 +41,7 @@ final class SplexCLIEndToEndTests: XCTestCase {
     private static let missingServiceMessage = "這個終端機沒有可用的 Splex 服務（不是 Splex 終端機，或同一版本的另一個 Splex 正在服務）"
 
     private let summary = ControlTaskSummary(
-        id: "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33", name: "fix-login", branch: "task/fix-login",
+        id: "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33", name: "fix-login", agentType: .claude, branch: "task/fix-login",
         worktreePath: "/w/app.worktrees/fix-login", state: "working", agent: "running", reason: nil,
         openedBy: OpenedBy(workspaceName: "app"), createdAt: Date(timeIntervalSince1970: 1_792_670_400))
 
@@ -158,7 +158,7 @@ final class SplexCLIEndToEndTests: XCTestCase {
 
         XCTAssertEqual(run.exitCode, 0, run.stderr)
         XCTAssertTrue(run.stdout.hasPrefix("id\t5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\n"), run.stdout)
-        XCTAssertEqual(handler.requests.first?.command, .taskNew(name: "fix-login", prompt: prompt, base: nil, repo: nil))
+        XCTAssertEqual(handler.requests.first?.command, .taskNew(TaskNewArguments(name: "fix-login", prompt: prompt, base: nil, repo: nil)))
     }
 
     func testOversizedPromptIsAUsageError() throws {

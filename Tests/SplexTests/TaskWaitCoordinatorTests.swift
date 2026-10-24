@@ -50,7 +50,7 @@ final class TaskWaitCoordinatorTests: XCTestCase {
             },
             summarize: { task in
                 ControlTaskSummary(
-                    id: task.id.description, name: task.name, branch: task.branch, worktreePath: task.worktreePath,
+                    id: task.id.description, name: task.name, agentType: task.agentType, branch: task.branch, worktreePath: task.worktreePath,
                     state: "working", agent: nil, reason: nil, openedBy: nil, createdAt: task.createdAt)
             },
             now: { self.clock },

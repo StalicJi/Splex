@@ -86,9 +86,10 @@ final class ControlCommandHandlerTests: XCTestCase {
 
     private func newTask(
         name: String = "fix-login", prompt: String = "把登入修好", base: String? = nil, repo: String? = nil,
-        cwd: String = requesterDirectory
+        agentType: TaskAgent = .claude, cwd: String = requesterDirectory
     ) -> ControlRequest {
-        request(.taskNew(name: name, prompt: prompt, base: base, repo: repo), cwd: cwd)
+        request(
+            .taskNew(TaskNewArguments(name: name, prompt: prompt, base: base, repo: repo, agentType: agentType)), cwd: cwd)
     }
 
     private func createdSummary(_ response: ControlResponse, file: StaticString = #filePath, line: UInt = #line) throws
@@ -129,11 +130,13 @@ final class ControlCommandHandlerTests: XCTestCase {
 
     func testUnsupportedVersion() async {
         var unsupported = request(.taskList, token: "不檢查")
-        unsupported.version = 2
+        unsupported.version = ControlProtocol.version + 1
 
         let response = await handler.handle(unsupported)
 
-        assertFailure(response, .unsupported, containing: "App 支援協定 1，請求是 2；請重開 Splex")
+        assertFailure(
+            response, .unsupported,
+            containing: "App 支援協定 \(ControlProtocol.version)，請求是 \(ControlProtocol.version + 1)；請重開 Splex")
     }
 
     // MARK: - task.new
@@ -266,11 +269,19 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertEqual(created.name, "fix-login")
         XCTAssertEqual(created.prompt, "把登入修好")
         XCTAssertEqual(created.branch, "task/fix-login")
+        XCTAssertEqual(created.agentType, .claude)
         XCTAssertTrue(created.outcome.contains(try XCTUnwrap(tasks.tasks.first).id.description), created.outcome)
         let rejected = try XCTUnwrap(audit.entries.last)
         XCTAssertEqual(rejected.name, "second")
         XCTAssertNil(rejected.branch)
         XCTAssertTrue(rejected.outcome.contains("invalid_draft"), rejected.outcome)
+    }
+
+    func testTaskNewCreatesCodexTask() async throws {
+        let summary = try createdSummary(await handler.handle(newTask(agentType: .codex)))
+
+        XCTAssertEqual(summary.agentType, .codex)
+        XCTAssertEqual(try XCTUnwrap(tasks.tasks.first).agentType, .codex)
     }
 
     // MARK: - list／status
@@ -297,6 +308,20 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertEqual(status.agent, "waiting")
         XCTAssertNil(status.openedBy)
         XCTAssertEqual(status.createdAt, Self.now)
+    }
+
+    func testListAndStatusReportAgentType() async throws {
+        let claudeID = try createdSummary(await handler.handle(newTask(name: "a"))).id
+        let codexID = try createdSummary(await handler.handle(newTask(name: "b", agentType: .codex))).id
+
+        guard case .tasks(let list) = await handler.handle(request(.taskList)) else { return XCTFail("預期任務清單") }
+        XCTAssertEqual(list.map(\.agentType), [.claude, .codex])
+
+        guard case .task(let claudeStatus) = await handler.handle(request(.taskStatus(id: claudeID))),
+              case .task(let codexStatus) = await handler.handle(request(.taskStatus(id: codexID)))
+        else { return XCTFail("預期單一任務") }
+        XCTAssertEqual(claudeStatus.agentType, .claude)
+        XCTAssertEqual(codexStatus.agentType, .codex)
     }
 
     func testStatusUnknownIDIsNotFound() async {

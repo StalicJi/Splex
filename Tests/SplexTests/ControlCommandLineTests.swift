@@ -42,6 +42,7 @@ final class ControlCommandLineTests: XCTestCase {
     private let summary = ControlTaskSummary(
         id: "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33",
         name: "fix-login",
+        agentType: .claude,
         branch: "task/fix-login",
         worktreePath: "/Users/me/Projects/app.worktrees/fix-login",
         state: "working",
@@ -56,20 +57,20 @@ final class ControlCommandLineTests: XCTestCase {
     func testTaskNewReadsStandardInputForPromptFileDash() {
         let outcome = parse(["task", "new", "--name", "fix-login", "--prompt-file", "-"])
 
-        XCTAssertEqual(outcome, .request(.taskNew(name: "fix-login", prompt: "修正登入頁", base: nil, repo: nil), json: false))
+        XCTAssertEqual(outcome, .request(.taskNew(TaskNewArguments(name: "fix-login", prompt: "修正登入頁", base: nil, repo: nil)), json: false))
         XCTAssertEqual(readSources, [.standardInput])
     }
 
     func testTaskNewWithPromptTextBaseAndRelativeRepo() {
         let outcome = parse(["task", "new", "--name", "  fix-login ", "--prompt", "做事", "--base", "main", "--repo", "../other", "--json"])
 
-        XCTAssertEqual(outcome, .request(.taskNew(name: "fix-login", prompt: "做事", base: "main", repo: "/Users/me/other"), json: true))
+        XCTAssertEqual(outcome, .request(.taskNew(TaskNewArguments(name: "fix-login", prompt: "做事", base: "main", repo: "/Users/me/other")), json: true))
     }
 
     func testTaskNewResolvesPromptFileAgainstCwd() {
         let outcome = parse(["task", "new", "--name", "a", "--prompt-file", "notes/p.md"], file: Data("內容".utf8))
 
-        XCTAssertEqual(outcome, .request(.taskNew(name: "a", prompt: "內容", base: nil, repo: nil), json: false))
+        XCTAssertEqual(outcome, .request(.taskNew(TaskNewArguments(name: "a", prompt: "內容", base: nil, repo: nil)), json: false))
         XCTAssertEqual(readSources, [.file("/Users/me/app/notes/p.md")])
     }
 
@@ -86,7 +87,7 @@ final class ControlCommandLineTests: XCTestCase {
 
         let outcome = parse(["task", "new", "--name", "a", "--prompt-file", "-"], standardInput: prompt)
 
-        XCTAssertEqual(outcome, .request(.taskNew(name: "a", prompt: prompt, base: nil, repo: nil), json: false))
+        XCTAssertEqual(outcome, .request(.taskNew(TaskNewArguments(name: "a", prompt: prompt, base: nil, repo: nil)), json: false))
     }
 
     func testMissingUsageErrorMentionsHeredocExample() {
@@ -114,7 +115,7 @@ final class ControlCommandLineTests: XCTestCase {
     func testNameOfHundredCharactersIsAccepted() {
         let name = String(repeating: "名", count: 100)
 
-        XCTAssertEqual(parse(["task", "new", "--name", name, "--prompt", "x"]), .request(.taskNew(name: name, prompt: "x", base: nil, repo: nil), json: false))
+        XCTAssertEqual(parse(["task", "new", "--name", name, "--prompt", "x"]), .request(.taskNew(TaskNewArguments(name: name, prompt: "x", base: nil, repo: nil)), json: false))
     }
 
     func testListAndStatus() {
@@ -160,7 +161,7 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(parse(["-h"]), .help(ControlCommandLine.helpText))
         XCTAssertEqual(parse(["task", "wait", "--help"]), .help(ControlCommandLine.commandHelp("task wait")!))
         XCTAssertEqual(parse(["task", "new", "--name", "a", "--help"]), .help(ControlCommandLine.commandHelp("task new")!))
-        XCTAssertEqual(parse(["--version"]), .version("splex 0.1.0（協定 1）"))
+        XCTAssertEqual(parse(["--version"]), .version("splex 0.2.0（協定 2）"))
     }
 
     func testUsageErrorCarriesJSONFlag() {

@@ -189,7 +189,8 @@ enum ControlCommandLine {
         if base?.isEmpty == true { throw usage("--base 不能是空字串", command: "new") }
         let repo = options["--repo"]
         if repo?.isEmpty == true { throw usage("--repo 不能是空字串", command: "new") }
-        return .taskNew(name: name, prompt: prompt, base: base, repo: repo.map { absolutePath($0, cwd: cwd) })
+        return .taskNew(TaskNewArguments(
+            name: name, prompt: prompt, base: base, repo: repo.map { absolutePath($0, cwd: cwd) }, agentType: .claude))
     }
 
     private static func validatedName(_ rawName: String?) throws -> String {

@@ -15,12 +15,13 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     private func request(_ command: ControlCommand) -> ControlRequest {
-        ControlRequest(version: 1, token: String(repeating: "a", count: 64), cwd: "/Users/me/app", command: command)
+        ControlRequest(version: ControlProtocol.version, token: String(repeating: "a", count: 64), cwd: "/Users/me/app", command: command)
     }
 
     private let summary = ControlTaskSummary(
         id: "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33",
         name: "fix-login",
+        agentType: .claude,
         branch: "task/fix-login",
         worktreePath: "/Users/me/app.worktrees/fix-login",
         state: "working",
@@ -31,7 +32,7 @@ final class ControlProtocolTests: XCTestCase {
     )
 
     func testConstantsMatchSpec() {
-        XCTAssertEqual(ControlProtocol.version, 1)
+        XCTAssertEqual(ControlProtocol.version, 2)
         XCTAssertEqual(ControlProtocol.maxRequestBytes, 262_144)
         XCTAssertEqual(ControlProtocol.maxPromptBytes, 65_536)
         XCTAssertEqual(ControlProtocol.maxWaitIDs, 32)
@@ -40,17 +41,17 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     func testAllCommandsRoundTrip() throws {
-        try roundTrip(request(.taskNew(name: "fix-login", prompt: "修正\n登入", base: nil, repo: "/Users/me/app")))
-        try roundTrip(request(.taskNew(name: "a", prompt: "b", base: "main", repo: nil)))
+        try roundTrip(request(.taskNew(TaskNewArguments(name: "fix-login", prompt: "修正\n登入", base: nil, repo: "/Users/me/app"))))
+        try roundTrip(request(.taskNew(TaskNewArguments(name: "a", prompt: "b", base: "main", repo: nil))))
         try roundTrip(request(.taskList))
         try roundTrip(request(.taskStatus(id: "ID-1")))
         try roundTrip(request(.taskWait(ids: ["ID-1", "ID-2"], timeout: 540)))
     }
 
     func testTaskNewEncodesSpecShapeWithExplicitNulls() throws {
-        let object = try jsonObject(request(.taskNew(name: "fix-login", prompt: "…", base: nil, repo: nil)))
+        let object = try jsonObject(request(.taskNew(TaskNewArguments(name: "fix-login", prompt: "…", base: nil, repo: nil))))
 
-        XCTAssertEqual(object["version"] as? Int, 1)
+        XCTAssertEqual(object["version"] as? Int, ControlProtocol.version)
         XCTAssertEqual(object["cwd"] as? String, "/Users/me/app")
         XCTAssertEqual(object["command"] as? String, "task.new")
         let arguments = try XCTUnwrap(object["arguments"] as? [String: Any])
@@ -58,6 +59,7 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertEqual(arguments["prompt"] as? String, "…")
         XCTAssertTrue(arguments["base"] is NSNull)
         XCTAssertTrue(arguments["repo"] is NSNull)
+        XCTAssertEqual(arguments["agentType"] as? String, "claude")
     }
 
     func testOtherCommandsEncodeSpecShape() throws {
@@ -77,11 +79,11 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     func testExtraFieldsAreIgnored() throws {
-        let json = #"{"version":1,"token":"t","cwd":"/","command":"task.status","arguments":{"id":"X","more":true},"extra":1}"#
+        let json = #"{"version":\#(ControlProtocol.version),"token":"t","cwd":"/","command":"task.status","arguments":{"id":"X","more":true},"extra":1}"#
 
         let decoded = try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8))
 
-        XCTAssertEqual(decoded, ControlRequest(version: 1, token: "t", cwd: "/", command: .taskStatus(id: "X")))
+        XCTAssertEqual(decoded, ControlRequest(version: ControlProtocol.version, token: "t", cwd: "/", command: .taskStatus(id: "X")))
     }
 
     func testPeerPIDIsNotOnTheWire() throws {
@@ -95,14 +97,46 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertNil(decoded.peerPID, "peer pid 由 server 從 socket 取得，不信任請求內容")
     }
 
+    func testTaskNewDecodesAgentTypeFromLiteralJSON() throws {
+        let json = #"{"version":2,"token":"t","cwd":"/r","command":"task.new","arguments":{"name":"n","prompt":"p","base":null,"repo":null,"agentType":"codex"}}"#
+
+        let decoded = try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8))
+
+        XCTAssertEqual(decoded.command, .taskNew(TaskNewArguments(name: "n", prompt: "p", base: nil, repo: nil, agentType: .codex)))
+    }
+
+    func testTaskNewWithoutAgentTypeFailsToDecode() {
+        let json = #"{"version":2,"token":"t","cwd":"/r","command":"task.new","arguments":{"name":"n","prompt":"p","base":null,"repo":null}}"#
+
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8)))
+    }
+
+    func testTaskNewWithUnknownAgentTypeFailsToDecode() {
+        let json = #"{"version":2,"token":"t","cwd":"/r","command":"task.new","arguments":{"name":"n","prompt":"p","base":null,"repo":null,"agentType":"copilot"}}"#
+
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8)))
+    }
+
+    func testSummaryDecodesAgentTypeFromLiteralJSON() throws {
+        let json = #"{"id":"I","name":"n","agentType":"codex","branch":"task/n","worktreePath":"/w","state":"working","agent":"running","reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00Z"}"#
+
+        let decoded = try JSONDecoder().decode(ControlTaskSummary.self, from: Data(json.utf8))
+        let encoded = try jsonObject(decoded)
+
+        XCTAssertEqual(decoded.agentType, .codex)
+        XCTAssertEqual(decoded.agent, "running")
+        XCTAssertEqual(encoded["agentType"] as? String, "codex")
+        XCTAssertEqual(encoded["agent"] as? String, "running")
+    }
+
     func testTaskNewWithoutNameFailsToDecode() {
-        let json = #"{"version":1,"token":"t","cwd":"/","command":"task.new","arguments":{"prompt":"p","base":null,"repo":null}}"#
+        let json = #"{"version":\#(ControlProtocol.version),"token":"t","cwd":"/","command":"task.new","arguments":{"prompt":"p","base":null,"repo":null,"agentType":"claude"}}"#
 
         XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8)))
     }
 
     func testUnknownCommandThrowsUnsupportedCommand() {
-        let json = #"{"version":1,"token":"t","cwd":"/","command":"task.merge","arguments":{}}"#
+        let json = #"{"version":\#(ControlProtocol.version),"token":"t","cwd":"/","command":"task.merge","arguments":{}}"#
 
         XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8))) { error in
             XCTAssertEqual(error as? ControlDecodingError, .unsupportedCommand("task.merge"))
@@ -168,7 +202,7 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     func testCreatedAtWithFractionalSecondsDecodes() throws {
-        let json = #"{"ok":true,"result":{"id":"X","name":"n","branch":"b","worktreePath":"/w","state":"working","agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00.250Z"}}"#
+        let json = #"{"ok":true,"result":{"id":"X","name":"n","agentType":"claude","branch":"b","worktreePath":"/w","state":"working","agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00.250Z"}}"#
 
         let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(json.utf8))
 

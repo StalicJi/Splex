@@ -10,6 +10,7 @@ struct ControlAuditEntry: Equatable {
     var peerPID: Int32?
     let name: String
     let prompt: String
+    let agentType: TaskAgent
     /// 被拒絕時沒有 branch。
     let branch: String?
     let outcome: String
@@ -29,7 +30,7 @@ struct LoggerControlAuditLog: ControlAuditLog {
         logger.notice("""
             task.new requester=\(entry.requester.description, privacy: .public) \
             opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
-            name=\(entry.name, privacy: .public) branch=\(entry.branch ?? "-", privacy: .public) \
+            name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) branch=\(entry.branch ?? "-", privacy: .public) \
             outcome=\(entry.outcome, privacy: .public) prompt=\(entry.prompt, privacy: .private)
             """)
     }
@@ -54,11 +55,8 @@ final class ControlCommandHandler {
         var origin: TaskOrigin { TaskOrigin(workspaceID: workspaceID, paneID: paneID, workspaceName: workspaceName) }
     }
 
-    private struct NewTaskArguments {
-        let name: String
-        let prompt: String
-        let base: String?
-        let repo: String?
+    private struct NewTaskRequest {
+        let arguments: TaskNewArguments
         let cwd: String
         let peerPID: Int32?
     }
@@ -104,10 +102,9 @@ final class ControlCommandHandler {
             return Self.rejection(for: error).response
         }
         switch request.command {
-        case .taskNew(let name, let prompt, let base, let repo):
-            let arguments = NewTaskArguments(
-                name: name, prompt: prompt, base: base, repo: repo, cwd: request.cwd, peerPID: request.peerPID)
-            return await createTask(arguments, by: requester)
+        case .taskNew(let arguments):
+            let newTask = NewTaskRequest(arguments: arguments, cwd: request.cwd, peerPID: request.peerPID)
+            return await createTask(newTask, by: requester)
         case .taskList:
             return .tasks(tasks.tasks.map(currentSummary))
         case .taskStatus(let id):
@@ -164,7 +161,7 @@ final class ControlCommandHandler {
     /// `TaskWaitCoordinator` 的 `summarize` 也用這個；`evaluation` 為 nil 時 `agent`、`reason` 留空。
     nonisolated static func summary(of task: TaskModel, evaluation: TaskAgentState.Evaluation? = nil) -> ControlTaskSummary {
         ControlTaskSummary(
-            id: task.id.description, name: task.name, branch: task.branch, worktreePath: task.worktreePath,
+            id: task.id.description, name: task.name, agentType: task.agentType, branch: task.branch, worktreePath: task.worktreePath,
             state: stateName(task.state), agent: evaluation?.agent, reason: evaluation?.reason,
             openedBy: task.origin.map { OpenedBy(workspaceName: $0.workspaceName) }, createdAt: task.createdAt)
     }
@@ -185,20 +182,20 @@ final class ControlCommandHandler {
 
     // MARK: - task.new
 
-    private func createTask(_ arguments: NewTaskArguments, by requester: Requester) async -> ControlResponse {
+    private func createTask(_ request: NewTaskRequest, by requester: Requester) async -> ControlResponse {
         activity.begin()
         defer { activity.end() }
         // 交給 handler 之後就跑完：呼叫端（連線）的取消不能傳進建立流程，
         // 否則 git 會被中止、建到一半的任務被回滾（spec 6.3）。
-        return await Task { await self.performCreate(arguments, by: requester) }.value
+        return await Task { await self.performCreate(request, by: requester) }.value
     }
 
-    private func performCreate(_ arguments: NewTaskArguments, by requester: Requester) async -> ControlResponse {
+    private func performCreate(_ request: NewTaskRequest, by requester: Requester) async -> ControlResponse {
         let response: ControlResponse
         let branch: String?
         let outcome: String
         do {
-            let draft = try await makeDraft(arguments)
+            let draft = try await makeDraft(request)
             let id = try await tasks.create(draft, origin: requester.origin)
             guard let task = tasks.task(id) else { throw Rejection(code: .internal, message: "任務建立後找不到紀錄。") }
             response = .task(currentSummary(of: task))
@@ -211,24 +208,26 @@ final class ControlCommandHandler {
             outcome = "rejected \(rejection.code.rawValue): \(rejection.message)"
         }
         log.record(ControlAuditEntry(
-            requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: arguments.peerPID,
-            name: arguments.name, prompt: arguments.prompt, branch: branch, outcome: outcome))
+            requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: request.peerPID,
+            name: request.arguments.name, prompt: request.arguments.prompt, agentType: request.arguments.agentType,
+            branch: branch, outcome: outcome))
         return response
     }
 
     /// 依 spec 6.3 的順序檢查：名稱 → 描述大小 → 所屬 repo → 基底。
-    private func makeDraft(_ arguments: NewTaskArguments) async throws -> TaskManager.Draft {
+    private func makeDraft(_ request: NewTaskRequest) async throws -> TaskManager.Draft {
+        let arguments = request.arguments
         let name = try Self.validatedName(arguments.name)
         guard arguments.prompt.utf8.count <= ControlProtocol.maxPromptBytes else {
             throw Rejection(code: .tooLarge, message: "任務描述超過 64 KiB。")
         }
-        let directory = Self.resolvedDirectory(repo: arguments.repo, cwd: arguments.cwd)
+        let directory = Self.resolvedDirectory(repo: arguments.repo, cwd: request.cwd)
         guard let defaults = await tasks.formDefaults(forDirectory: directory) else {
             throw Rejection(code: .notARepository, message: "不在 Git repository 裡，或 repository 沒有任何本機 branch：\(directory)")
         }
         return TaskManager.Draft(
             repositoryRoot: defaults.repositoryRoot, baseBranch: try validatedBase(arguments.base, defaults: defaults),
-            name: name, prompt: arguments.prompt)
+            name: name, prompt: arguments.prompt, agentType: arguments.agentType)
     }
 
     /// 和 CLI 的本機檢查相同：去掉前後空白後 1–100 個字元，不含 Unicode Cc 類的控制字元。

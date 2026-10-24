@@ -2,8 +2,8 @@ import Foundation
 
 /// App 與 `splex` CLI 共用的協定常數。兩邊編譯同一份檔案，版本永遠一致。
 enum ControlProtocol {
-    static let version = 1
-    static let cliVersion = "0.1.0"
+    static let version = 2
+    static let cliVersion = "0.2.0"
     static let maxRequestBytes = 262_144
     static let maxPromptBytes = 65_536
     static let maxWaitIDs = 32
@@ -62,9 +62,18 @@ enum ControlDecodingError: Error, Equatable {
     case unsupportedCommand(String)
 }
 
+/// `task.new` 的參數；`agentType` 在線上必填，缺少或不認得時整個請求解碼失敗。
+struct TaskNewArguments: Sendable, Equatable {
+    var name: String
+    var prompt: String
+    var base: String?
+    var repo: String?
+    var agentType: TaskAgent = .claude
+}
+
 /// 編碼成 `command` 字串與 `arguments` 物件兩個鍵（spec 4.5）。
 enum ControlCommand: Codable, Sendable, Equatable {
-    case taskNew(name: String, prompt: String, base: String?, repo: String?)
+    case taskNew(TaskNewArguments)
     case taskList
     case taskStatus(id: String)
     case taskWait(ids: [String], timeout: Int)
@@ -74,7 +83,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
     }
 
     private enum ArgumentKeys: String, CodingKey {
-        case name, prompt, base, repo, id, ids, timeout
+        case name, prompt, base, repo, agentType, id, ids, timeout
     }
 
     var wireName: String {
@@ -99,12 +108,18 @@ enum ControlCommand: Codable, Sendable, Equatable {
         let arguments = try container.nestedContainer(keyedBy: ArgumentKeys.self, forKey: .arguments)
         switch name {
         case "task.new":
-            self = .taskNew(
+            let agentName = try arguments.decode(String.self, forKey: .agentType)
+            guard let agentType = TaskAgent(rawValue: agentName) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .agentType, in: arguments, debugDescription: "不認得的 agentType：\(agentName)")
+            }
+            self = .taskNew(TaskNewArguments(
                 name: try arguments.decode(String.self, forKey: .name),
                 prompt: try arguments.decode(String.self, forKey: .prompt),
                 base: try arguments.decodeIfPresent(String.self, forKey: .base),
-                repo: try arguments.decodeIfPresent(String.self, forKey: .repo)
-            )
+                repo: try arguments.decodeIfPresent(String.self, forKey: .repo),
+                agentType: agentType
+            ))
         case "task.status":
             self = .taskStatus(id: try arguments.decode(String.self, forKey: .id))
         default:
@@ -120,11 +135,12 @@ enum ControlCommand: Codable, Sendable, Equatable {
         try container.encode(wireName, forKey: .command)
         var arguments = container.nestedContainer(keyedBy: ArgumentKeys.self, forKey: .arguments)
         switch self {
-        case .taskNew(let name, let prompt, let base, let repo):
-            try arguments.encode(name, forKey: .name)
-            try arguments.encode(prompt, forKey: .prompt)
-            try arguments.encode(base, forKey: .base)
-            try arguments.encode(repo, forKey: .repo)
+        case .taskNew(let newTask):
+            try arguments.encode(newTask.name, forKey: .name)
+            try arguments.encode(newTask.prompt, forKey: .prompt)
+            try arguments.encode(newTask.base, forKey: .base)
+            try arguments.encode(newTask.repo, forKey: .repo)
+            try arguments.encode(newTask.agentType.rawValue, forKey: .agentType)
         case .taskList:
             break
         case .taskStatus(let id):
@@ -145,6 +161,7 @@ struct OpenedBy: Codable, Sendable, Equatable {
 struct ControlTaskSummary: Codable, Sendable, Equatable {
     var id: String
     var name: String
+    var agentType: TaskAgent
     var branch: String
     var worktreePath: String
     var state: String
@@ -154,12 +171,13 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
     var createdAt: Date
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, branch, worktreePath, state, agent, reason, openedBy, createdAt
+        case id, name, agentType, branch, worktreePath, state, agent, reason, openedBy, createdAt
     }
 
     init(
         id: String,
         name: String,
+        agentType: TaskAgent,
         branch: String,
         worktreePath: String,
         state: String,
@@ -170,6 +188,7 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
     ) {
         self.id = id
         self.name = name
+        self.agentType = agentType
         self.branch = branch
         self.worktreePath = worktreePath
         self.state = state
@@ -183,6 +202,12 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
+        let agentName = try container.decode(String.self, forKey: .agentType)
+        guard let decodedAgentType = TaskAgent(rawValue: agentName) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .agentType, in: container, debugDescription: "不認得的 agentType：\(agentName)")
+        }
+        agentType = decodedAgentType
         branch = try container.decode(String.self, forKey: .branch)
         worktreePath = try container.decode(String.self, forKey: .worktreePath)
         state = try container.decode(String.self, forKey: .state)
@@ -200,6 +225,7 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
+        try container.encode(agentType.rawValue, forKey: .agentType)
         try container.encode(branch, forKey: .branch)
         try container.encode(worktreePath, forKey: .worktreePath)
         try container.encode(state, forKey: .state)
