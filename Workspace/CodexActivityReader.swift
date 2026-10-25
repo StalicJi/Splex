@@ -30,8 +30,8 @@ actor CodexActivityReader {
                 return subagent(child, rollout: updatedRollout(at: child.rolloutPath), processStartedAt: process.startedAt)
             }
             activities[process.pid] = AgentActivity(
-                sessionId: thread.id, status: main.status, statusChangedAt: main.statusChangedAt,
-                lastAnswer: main.lastAnswer, subagents: subagents)
+                sessionId: thread.id, status: Self.status(of: main, processStartedAt: process.startedAt),
+                statusChangedAt: main.statusChangedAt, lastAnswer: main.lastAnswer, subagents: subagents)
         }
         rollouts = rollouts.filter { usedPaths.contains($0.key) }
         return activities
@@ -60,5 +60,11 @@ actor CodexActivityReader {
         if rollout.isFinished { return .completed }
         if let last = rollout.lastActivityAt, last < processStartedAt { return .stopped }
         return .running
+    }
+
+    /// 最後的狀態事件早於這次程序啟動、仍是忙碌的，是 `codex resume` 前結束 app 時留下的，這個程序裡沒有在做事，算閒置。
+    private static func status(of rollout: CodexRollout, processStartedAt: Date) -> AgentActivity.Status? {
+        if rollout.status == .busy, let changedAt = rollout.statusChangedAt, changedAt < processStartedAt { return .idle }
+        return rollout.status
     }
 }

@@ -27,6 +27,21 @@ final class CodexActivityReaderTests: XCTestCase {
         XCTAssertEqual(activity.status, .busy)
     }
 
+    /// 結束 app 時 codex 還在忙，`codex resume` 接回後主對話最後的狀態事件仍是舊的 task_started，不能一直顯示忙碌。
+    func testResumedMainThreadLeftBusyBeforeStartIsIdle() async throws {
+        let rollout = try fixture.addThread(id: "old", cwd: "/w", createdAt: start - 86_400, updatedAt: start + 5)
+        try fixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-19T08:00:00.000Z")])
+        let activities = await reader().activities(for: [process])
+        XCTAssertEqual(activities[4242]?.status, .idle)
+    }
+
+    func testMainThreadBusyAfterStartStaysBusy() async throws {
+        let rollout = try fixture.addThread(id: "old", cwd: "/w", createdAt: start - 86_400, updatedAt: start + 5)
+        try fixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        let activities = await reader().activities(for: [process])
+        XCTAssertEqual(activities[4242]?.status, .busy)
+    }
+
     func testSeveralCandidateThreadsMatchNothing() async throws {
         try fixture.addThread(id: "th1", cwd: "/w", createdAt: start + 1, updatedAt: start + 2)
         try fixture.addThread(id: "th2", cwd: "/w", createdAt: start + 3, updatedAt: start + 4)
