@@ -2,7 +2,7 @@ import Foundation
 
 /// 算出任務的 claude 現在在做什麼，以及 `splex task wait` 要不要把它當成「停下來」（spec 4.3）。
 ///
-/// 只看 `TaskClaudeState`，不用 `WorkspaceManager.status(of:)`，所以響鈴、終端機通知與子代理失敗不影響結果。
+/// 只看 `AgentPaneStatus`，不用 `WorkspaceManager.status(of:)`，所以響鈴、終端機通知與子代理失敗不影響結果。
 /// `workspaceStatus` 只用來分辨 `.none` 是「啟動指令還在跑」還是「claude 已結束」。
 @MainActor
 final class TaskAgentState {
@@ -16,7 +16,7 @@ final class TaskAgentState {
     private static let startingGracePeriod: TimeInterval = 60
     private static let earlyIdleGracePeriod: TimeInterval = 15
 
-    private let claudeState: (WorkspaceID) -> TaskClaudeState
+    private let agentPaneStatus: (TaskModel) -> AgentPaneStatus
     private let workspaceStatus: (WorkspaceID) -> SessionStatus?
     private let now: () -> Date
 
@@ -29,18 +29,18 @@ final class TaskAgentState {
     private var startingSince: [TaskID: Date] = [:]
 
     init(
-        claudeState: @escaping (WorkspaceID) -> TaskClaudeState,
+        agentPaneStatus: @escaping (TaskModel) -> AgentPaneStatus,
         workspaceStatus: @escaping (WorkspaceID) -> SessionStatus?,
         now: @escaping () -> Date = Date.init
     ) {
-        self.claudeState = claudeState
+        self.agentPaneStatus = agentPaneStatus
         self.workspaceStatus = workspaceStatus
         self.now = now
     }
 
     func evaluate(_ task: TaskModel) -> Evaluation {
         let current = now()
-        let claude = claudeState(task.workspaceID)
+        let claude = agentPaneStatus(task)
         if claude != .unknown { unknownSince[task.id] = nil }
         if claude != .none { startingSince[task.id] = nil }
 

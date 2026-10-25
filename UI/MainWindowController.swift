@@ -150,9 +150,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         content.onShowInspector = { [weak self] in self?.showInspector() }
         content.agentBadge = { [agentMonitor] in agentMonitor.badge(for: $0) }
-        let taskClaudeState: (WorkspaceID) -> TaskClaudeState = { [weak self] in self?.claudeState(ofWorkspace: $0) ?? .none }
-        sidebar.taskClaudeState = taskClaudeState
-        content.taskClaudeState = taskClaudeState
+        let taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { [weak self] in self?.agentPaneStatus(of: $0) ?? .none }
+        sidebar.taskAgentPaneStatus = taskAgentPaneStatus
+        content.taskAgentPaneStatus = taskAgentPaneStatus
         agentMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
         // claude 在忙與閒置之間切換不會改變提示或標題列的計數，Sidebar 每一輪都要重算「claude 閒置」；
         // 內容沒變時 Sidebar 不會重載清單。
@@ -265,10 +265,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         return tinted
     }
 
-    /// Workspace 裡 claude 的狀態；Sidebar、任務列與控制通道（`TaskAgentState`）共用。
-    func claudeState(ofWorkspace workspaceID: WorkspaceID) -> TaskClaudeState {
-        let pane = manager.claudePane(in: workspaceID)
-        return TaskClaudeState.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
+    /// 任務 agent 所在窗格的狀態；Sidebar、任務列與控制通道（`TaskAgentState`）共用。
+    func agentPaneStatus(of task: TaskModel) -> AgentPaneStatus {
+        let pane = manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID)
+        return AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
     }
 
     /// 立刻讀一輪 AI CLI 的狀態（不等下一次定時讀取），讀完並更新畫面後呼叫 `completion` 一次；

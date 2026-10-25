@@ -74,7 +74,7 @@ final class WorkspaceContentViewController: NSViewController {
     /// 點窗格標題列的子代理計數：請主視窗打開 Inspector。
     var onShowInspector: (() -> Void)?
     /// 任務 Workspace 裡 claude 的狀態（和 Sidebar 讀同一個來源），給任務列判斷下一步。
-    var taskClaudeState: (WorkspaceID) -> TaskClaudeState = { _ in .none }
+    var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
     private let taskBar = TaskBarView()
     private var taskBarTaskID: TaskID?
     /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥。
@@ -473,7 +473,7 @@ final class WorkspaceContentViewController: NSViewController {
         }
         taskBarTaskID = task.id
         taskBar.update(task, context: TaskBarContext(
-            unpastedComments: reviewComments.comments(for: task.id).count, claude: taskClaudeState(workspace.id)))
+            unpastedComments: reviewComments.comments(for: task.id).count, agentStatus: taskAgentPaneStatus(task)))
         taskBar.isHidden = false
     }
 

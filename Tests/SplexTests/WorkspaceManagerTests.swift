@@ -492,4 +492,22 @@ final class WorkspaceManagerTests: XCTestCase {
 
         XCTAssertEqual(rounds, 2)
     }
+
+    /// 同一個 Tab 兩個窗格：作用中的跑 codex、另一格跑 claude；依指定的 agent 找，沒有的 agent 回 nil。
+    func testAgentPaneFindsOnlyTheRequestedAgent() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let claudePane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        let claudeSession = try XCTUnwrap(manager.workspace(id)?.selectedTab?.paneSessions[claudePane])
+        manager.split(claudePane, placement: .right, in: id)
+        let codexPane = try XCTUnwrap(manager.workspace(id)?.selectedTab?.activePaneID)
+        let codexSession = try XCTUnwrap(manager.workspace(id)?.selectedTab?.paneSessions[codexPane])
+        XCTAssertNotEqual(claudePane, codexPane)
+        try XCTUnwrap(engine.createdSessions.first).codingAgent = .claude
+        try XCTUnwrap(engine.createdSessions.last).codingAgent = .codex
+
+        XCTAssertEqual(manager.agentPane(running: .codex, in: id), AgentPane(pane: codexPane, sessionID: codexSession))
+        XCTAssertEqual(manager.agentPane(running: .claude, in: id), AgentPane(pane: claudePane, sessionID: claudeSession))
+        XCTAssertNil(manager.agentPane(running: .copilot, in: id))
+    }
 }

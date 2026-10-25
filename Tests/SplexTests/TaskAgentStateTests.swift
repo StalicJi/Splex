@@ -6,7 +6,7 @@ import XCTest
 final class TaskAgentStateTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_792_000_000)
     private var clock = Date(timeIntervalSince1970: 1_792_000_000)
-    private var claude = TaskClaudeState.busy
+    private var claude = AgentPaneStatus.busy
     private var workspace: SessionStatus? = .running
 
     private func makeTask(state: TaskState = .working) -> TaskModel {
@@ -17,7 +17,7 @@ final class TaskAgentStateTests: XCTestCase {
     }
 
     private func makeState() -> TaskAgentState {
-        TaskAgentState(claudeState: { _ in self.claude }, workspaceStatus: { _ in self.workspace }, now: { self.clock })
+        TaskAgentState(agentPaneStatus: { _ in self.claude }, workspaceStatus: { _ in self.workspace }, now: { self.clock })
     }
 
     private func advance(_ seconds: TimeInterval) { clock = clock.addingTimeInterval(seconds) }
@@ -154,7 +154,7 @@ final class TaskAgentStateTests: XCTestCase {
             worktreePath: task.worktreePath, workspaceID: workspaceID, state: .working, createdAt: start)
         claude = .busy
         let state = TaskAgentState(
-            claudeState: { _ in self.claude }, workspaceStatus: { manager.status(ofWorkspace: $0) }, now: { self.clock })
+            agentPaneStatus: { _ in self.claude }, workspaceStatus: { manager.status(ofWorkspace: $0) }, now: { self.clock })
 
         XCTAssertEqual(state.evaluate(task), .init(agent: "running", reason: nil, hasStopped: false))
     }

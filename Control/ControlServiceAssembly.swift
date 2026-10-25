@@ -49,7 +49,7 @@ final class ControlServiceAssembly {
         self.workspaces = workspaces
         guard let socket, server == nil else { return }
         let agentState = TaskAgentState(
-            claudeState: { [weak window] in window?.claudeState(ofWorkspace: $0) ?? .none },
+            agentPaneStatus: { [weak window] in window?.agentPaneStatus(of: $0) ?? .none },
             workspaceStatus: { [weak workspaces] in workspaces?.status(ofWorkspace: $0) })
         let waits = TaskWaitCoordinator(
             tasks: { [weak tasks] in tasks?.task($0) },

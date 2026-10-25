@@ -655,8 +655,8 @@ final class WorkspaceManager {
         pendingAttention.contains(sessionID) || agentWaiting(for: sessionID) != nil
     }
 
-    /// Workspace 裡跑 claude 的窗格。搜尋順序：目前 Tab 的作用中窗格、同 Tab 其他窗格、其他 Tab（依 Tab 順序）。
-    func claudePane(in workspaceID: WorkspaceID) -> ClaudePane? {
+    /// Workspace 裡跑著指定 agent 的窗格。搜尋順序：目前 Tab 的作用中窗格、同 Tab 其他窗格、其他 Tab（依 Tab 順序）。
+    func agentPane(running agent: CodingAgent, in workspaceID: WorkspaceID) -> AgentPane? {
         guard let workspace = workspace(workspaceID) else { return nil }
         let currentTab = workspace.selectedTab
         let otherTabs = workspace.tabs.filter { $0.id != currentTab?.id }
@@ -667,8 +667,8 @@ final class WorkspaceManager {
                 : tab.layout.paneIDs
             for pane in panes {
                 guard let sessionID = tab.paneSessions[pane],
-                      liveSession(sessionID)?.codingAgent == .claude else { continue }
-                return ClaudePane(pane: pane, sessionID: sessionID)
+                      liveSession(sessionID)?.codingAgent == agent else { continue }
+                return AgentPane(pane: pane, sessionID: sessionID)
             }
         }
         return nil

@@ -66,7 +66,7 @@ final class TaskBarTests: XCTestCase {
             id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
             baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
             workspaceID: WorkspaceID(), state: .working, createdAt: Date())
-        let context = TaskBarContext(unpastedComments: 0, claude: .busy)
+        let context = TaskBarContext(unpastedComments: 0, agentStatus: .busy)
         bar.update(task, context: context)
         let nameLabel = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "Fix Login" })
         XCTAssertNil(nameLabel.toolTip, "手動建立的任務沒有 tooltip")
@@ -85,17 +85,17 @@ final class TaskBarTests: XCTestCase {
             id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
             baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
             workspaceID: WorkspaceID(), state: .missing, createdAt: Date())
-        bar.update(task, context: TaskBarContext(unpastedComments: 0, claude: .none))
+        bar.update(task, context: TaskBarContext(unpastedComments: 0, agentStatus: .none))
         XCTAssertTrue(texts(in: bar).contains("worktree 遺失"))
-        XCTAssertNil(TaskBarView.nextStep(for: .missing, claude: .idle), "遺失時不加下一步")
+        XCTAssertNil(TaskBarView.nextStep(for: .missing, status: .idle), "遺失時不加下一步")
         XCTAssertTrue(visibleButtons(in: bar).filter { $0.title != "" }.isEmpty, "遺失時沒有主要按鈕，只能從更多選單丟棄")
         let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
         XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄任務…", "只移除紀錄…"])
 
         task.state = .cleanupFailed(step: .removeWorktree, message: "fatal: locked")
-        bar.update(task, context: TaskBarContext(unpastedComments: 0, claude: .idle))
+        bar.update(task, context: TaskBarContext(unpastedComments: 0, agentStatus: .idle))
         XCTAssertTrue(texts(in: bar).contains("清理未完成"))
-        XCTAssertNil(TaskBarView.nextStep(for: task.state, claude: .idle), "清理未完成時不加下一步")
+        XCTAssertNil(TaskBarView.nextStep(for: task.state, status: .idle), "清理未完成時不加下一步")
         XCTAssertTrue(texts(in: bar).contains { $0.contains("fatal: locked") })
         var actions: [TaskBarAction] = []
         bar.onAction = { actions.append($0) }
@@ -104,7 +104,7 @@ final class TaskBarTests: XCTestCase {
     }
 
     func testTaskBarShowsNextStep() throws {
-        let cases: [(TaskState, TaskClaudeState, String)] = [
+        let cases: [(TaskState, AgentPaneStatus, String)] = [
             (.working, .idle, "下一步：審閱（⌥⌘R）"),
             (.working, .busy, "claude 在做，等它做完再審閱"),
             (.working, .waiting("等你回覆"), "claude 在等你回覆"),
@@ -116,7 +116,7 @@ final class TaskBarTests: XCTestCase {
             (.reviewing, .waiting("等你授權"), "claude 在等你授權 · ⌥⌘R 回到終端機（意見保留）"),
         ]
         for (state, claude, expected) in cases {
-            XCTAssertEqual(TaskBarView.nextStep(for: state, claude: claude), expected, "\(state) / \(claude)")
+            XCTAssertEqual(TaskBarView.nextStep(for: state, status: claude), expected, "\(state) / \(claude)")
         }
 
         let fixture = try ClaudeHomeFixture()
@@ -149,15 +149,15 @@ final class TaskBarTests: XCTestCase {
             id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
             baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
             workspaceID: WorkspaceID(), state: .working, createdAt: Date())
-        bar.update(task, context: TaskBarContext(unpastedComments: 0, claude: .busy))
+        bar.update(task, context: TaskBarContext(unpastedComments: 0, agentStatus: .busy))
         let more = try XCTUnwrap(descendants(of: NSButton.self, in: bar).first { $0.accessibilityLabel() == "更多" })
         let menu = try XCTUnwrap(more.menu)
 
-        bar.update(task, context: TaskBarContext(unpastedComments: 2, claude: .idle))
+        bar.update(task, context: TaskBarContext(unpastedComments: 2, agentStatus: .idle))
         XCTAssertTrue(more.menu === menu, "狀態沒變，沿用同一個選單")
 
         task.state = .missing
-        bar.update(task, context: TaskBarContext(unpastedComments: 0, claude: .idle))
+        bar.update(task, context: TaskBarContext(unpastedComments: 0, agentStatus: .idle))
         XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄任務…", "只移除紀錄…"], "狀態改變時重建")
     }
 
@@ -167,7 +167,7 @@ final class TaskBarTests: XCTestCase {
             id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
             baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
             workspaceID: WorkspaceID(), state: .working, createdAt: Date())
-        let context = TaskBarContext(unpastedComments: 0, claude: .none)
+        let context = TaskBarContext(unpastedComments: 0, agentStatus: .none)
         bar.update(task, context: context)
         XCTAssertEqual(try button("審閱變更", in: bar).toolTip, "審閱變更（⌥⌘R）")
         task.state = .reviewing

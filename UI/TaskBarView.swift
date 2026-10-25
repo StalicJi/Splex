@@ -65,7 +65,7 @@ extension TaskModel {
 /// 任務列需要的、不屬於任務紀錄本身的資訊。
 struct TaskBarContext: Equatable {
     let unpastedComments: Int
-    let claude: TaskClaudeState
+    let agentStatus: AgentPaneStatus
 }
 
 /// 任務 Workspace 內容區最上方的一列：任務名稱、`task/<slug> ← 基底`、狀態，右側是主要動作與更多選單。
@@ -175,8 +175,8 @@ final class TaskBarView: NSView {
     }
 
     /// 狀態字後面的一句下一步；清理未完成、worktree 遺失沒有下一步。
-    static func nextStep(for state: TaskState, claude: TaskClaudeState) -> String? {
-        switch (state, claude) {
+    static func nextStep(for state: TaskState, status: AgentPaneStatus) -> String? {
+        switch (state, status) {
         case (.working, .idle): "下一步：審閱（⌥⌘R）"
         case (.working, .busy): "claude 在做，等它做完再審閱"
         case (.working, .waiting(let text)): text == "等你授權" ? "claude 在等你授權" : "claude 在等你回覆"
@@ -196,7 +196,7 @@ final class TaskBarView: NSView {
         branchLabel.stringValue = "\(task.branch) ← \(task.baseBranch)"
         stateLabel.stringValue = task.state.title(unpastedComments: context.unpastedComments)
         stateLabel.toolTip = task.state.tooltip
-        let nextStep = Self.nextStep(for: task.state, claude: context.claude)
+        let nextStep = Self.nextStep(for: task.state, status: context.agentStatus)
         nextStepLabel.stringValue = nextStep ?? ""
         nextStepLabel.isHidden = nextStep == nil
         switch task.state {

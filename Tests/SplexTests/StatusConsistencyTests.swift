@@ -151,18 +151,18 @@ final class StatusConsistencyTests: XCTestCase {
 
     // MARK: - 狀態轉換
 
-    func testTaskClaudeStateFromPaneAndActivity() {
-        let pane = ClaudePane(pane: PaneID(), sessionID: SessionID())
+    func testAgentPaneStatusFromPaneAndActivity() {
+        let pane = AgentPane(pane: PaneID(), sessionID: SessionID())
         func activity(_ status: AgentActivity.Status?) -> AgentActivity {
             AgentActivity(sessionId: "s1", status: status, statusChangedAt: nil, lastAnswer: nil, subagents: [])
         }
 
-        XCTAssertEqual(TaskClaudeState.resolve(pane: nil, activity: activity(.idle)), TaskClaudeState.none)
-        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: nil), .unknown)
-        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: activity(nil)), .unknown)
-        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: activity(.idle)), .idle)
-        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: activity(.busy)), .busy)
-        XCTAssertEqual(TaskClaudeState.resolve(pane: pane, activity: activity(.waiting("permission prompt"))),
+        XCTAssertEqual(AgentPaneStatus.resolve(pane: nil, activity: activity(.idle)), AgentPaneStatus.none)
+        XCTAssertEqual(AgentPaneStatus.resolve(pane: pane, activity: nil), .unknown)
+        XCTAssertEqual(AgentPaneStatus.resolve(pane: pane, activity: activity(nil)), .unknown)
+        XCTAssertEqual(AgentPaneStatus.resolve(pane: pane, activity: activity(.idle)), .idle)
+        XCTAssertEqual(AgentPaneStatus.resolve(pane: pane, activity: activity(.busy)), .busy)
+        XCTAssertEqual(AgentPaneStatus.resolve(pane: pane, activity: activity(.waiting("permission prompt"))),
                        .waiting("等你授權"))
     }
 

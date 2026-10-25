@@ -25,7 +25,7 @@ final class ControlCommandHandlerTests: XCTestCase {
     private var engine = FakeTerminalEngine()
     private var git = FakeTaskGit()
     private var directories: Set<String> = [repositoryRoot, requesterDirectory]
-    private var claude = TaskClaudeState.busy
+    private var claude = AgentPaneStatus.busy
     private var refreshCount = 0
     private let audit = RecordingAuditLog()
     private let activity = FakeActivity()
@@ -61,7 +61,7 @@ final class ControlCommandHandlerTests: XCTestCase {
         token = try XCTUnwrap(registry.issue(for: try XCTUnwrap(tab.paneSessions[requesterPane])))
 
         let agentState = TaskAgentState(
-            claudeState: { [unowned self] _ in claude },
+            agentPaneStatus: { [unowned self] _ in claude },
             workspaceStatus: { [unowned self] in workspaces.status(ofWorkspace: $0) },
             now: { Self.now })
         let waits = TaskWaitCoordinator(

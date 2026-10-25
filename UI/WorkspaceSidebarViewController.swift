@@ -65,7 +65,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 任務還沒貼到 claude 的審閱意見數，寫在第二行的任務狀態後面。
     var unpastedComments: (TaskID) -> Int = { _ in 0 }
     /// 任務 Workspace 裡 claude 的狀態；閒置時第二行加「claude 閒置」。
-    var taskClaudeState: (WorkspaceID) -> TaskClaudeState = { _ in .none }
+    var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
     /// 丟棄、重試清理等任務動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
     /// Workspace 已不存在的任務：清理沒做完，或啟動時發現遺失（只有這種任務存在時才顯示）。
@@ -390,7 +390,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         }
         if let task = tasks?.task(forWorkspace: workspace.id) {
             // 走到這裡代表 Workspace 沒有提示（第 1 層沒成立），閒置才值得提醒：claude 做完了、在等下一步。
-            let isClaudeIdle = taskClaudeState(workspace.id) == .idle
+            let isClaudeIdle = taskAgentPaneStatus(task) == .idle
             let state = task.state.title(unpastedComments: unpastedComments(task.id), isClaudeIdle: isClaudeIdle)
             let text = "任務 · \(state)"
             return .task(text, tooltip: task.tooltip(addingOriginTo: text) ?? text)

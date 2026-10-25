@@ -100,3 +100,13 @@ struct TaskDocument: VersionedDocument {
     var schemaVersion = TaskDocument.currentSchemaVersion
     var tasks: [TaskModel] = []
 }
+
+extension TaskAgent {
+    /// 窗格裡對應這個 agent 的 AI CLI；找任務的 agent 窗格時用。
+    var codingAgent: CodingAgent {
+        switch self {
+        case .claude: .claude
+        case .codex: .codex
+        }
+    }
+}

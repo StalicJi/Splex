@@ -24,7 +24,7 @@ struct ReviewFeedbackDelivery {
     /// 狀態未知時回 `.statusUnknown`，由呼叫端確認後以 `allowUnknownStatus: true` 再呼叫一次。
     /// 貼上成功後該窗格成為作用中窗格（連同它所在的 Tab）。
     func paste(_ prompt: String, intoTask task: TaskModel, allowUnknownStatus: Bool) async -> Outcome {
-        guard let target = workspaces.claudePane(in: task.workspaceID) else { return .noClaude }
+        guard let target = workspaces.agentPane(running: .claude, in: task.workspaceID) else { return .noClaude }
         switch await activity(target.sessionID)?.status {
         case .idle:
             break
