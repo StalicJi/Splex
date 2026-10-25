@@ -1,23 +1,23 @@
 import XCTest
 @testable import Splex
 
-/// `splex task wait` 判斷「任務的 claude 停下來了沒」的規則（spec 4.3）。
+/// `splex task wait` 判斷「任務的 agent 停下來了沒」的規則（spec 4.3）。
 @MainActor
 final class TaskAgentStateTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_792_000_000)
     private var clock = Date(timeIntervalSince1970: 1_792_000_000)
-    private var claude = AgentPaneStatus.busy
+    private var paneStatus = AgentPaneStatus.busy
     private var workspace: SessionStatus? = .running
 
-    private func makeTask(state: TaskState = .working) -> TaskModel {
+    private func makeTask(state: TaskState = .working, agentType: TaskAgent = .claude) -> TaskModel {
         TaskModel(
             id: TaskID(), name: "Fix", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
             baseCommit: "a", branch: "task/fix", worktreePath: "/w.worktrees/fix",
-            workspaceID: WorkspaceID(), state: state, createdAt: start)
+            workspaceID: WorkspaceID(), state: state, createdAt: start, agentType: agentType)
     }
 
     private func makeState() -> TaskAgentState {
-        TaskAgentState(agentPaneStatus: { _ in self.claude }, workspaceStatus: { _ in self.workspace }, now: { self.clock })
+        TaskAgentState(agentPaneStatus: { _ in self.paneStatus }, workspaceStatus: { _ in self.workspace }, now: { self.clock })
     }
 
     private func advance(_ seconds: TimeInterval) { clock = clock.addingTimeInterval(seconds) }
@@ -30,7 +30,7 @@ final class TaskAgentStateTests: XCTestCase {
     func testEarlyIdleDoesNotStopUntilSeenRunningOr15Seconds() {
         let state = makeState()
         let task = makeTask()
-        claude = .idle
+        paneStatus = .idle
         advance(5)
         XCTAssertEqual(state.evaluate(task), .init(agent: "idle", reason: nil, hasStopped: false))
         advance(10)
@@ -38,31 +38,31 @@ final class TaskAgentStateTests: XCTestCase {
 
         let other = makeState()
         let task2 = makeTask()
-        claude = .busy
+        paneStatus = .busy
         _ = other.evaluate(task2)
-        claude = .idle
+        paneStatus = .idle
         advance(-20)
         XCTAssertTrue(other.evaluate(task2).hasStopped, "看過 running 後 idle 立刻算停下來")
     }
 
     func testWaitingStopsWithReason() {
-        claude = .waiting("等你授權")
+        paneStatus = .waiting("等你授權")
         XCTAssertEqual(makeState().evaluate(makeTask()), .init(agent: "waiting", reason: "等你授權", hasStopped: true))
     }
 
     func testWaitingCountsAsSeenForEarlyIdle() {
         let state = makeState()
         let task = makeTask()
-        claude = .waiting("等你授權")
+        paneStatus = .waiting("等你授權")
         _ = state.evaluate(task)
-        claude = .idle
+        paneStatus = .idle
         XCTAssertTrue(state.evaluate(task).hasStopped)
     }
 
     func testUnknownStopsAfter30Seconds() {
         let state = makeState()
         let task = makeTask()
-        claude = .unknown
+        paneStatus = .unknown
         let reason = "讀不到 claude 的狀態，可能在等你確認（例如信任資料夾），請到 Splex 查看"
         XCTAssertEqual(state.evaluate(task), .init(agent: "unknown", reason: reason, hasStopped: false))
         advance(29)
@@ -74,12 +74,12 @@ final class TaskAgentStateTests: XCTestCase {
     func testUnknownClockResetsWhenStateChanges() {
         let state = makeState()
         let task = makeTask()
-        claude = .unknown
+        paneStatus = .unknown
         _ = state.evaluate(task)
         advance(25)
-        claude = .busy
+        paneStatus = .busy
         _ = state.evaluate(task)
-        claude = .unknown
+        paneStatus = .unknown
         advance(10)
         XCTAssertFalse(state.evaluate(task).hasStopped)
     }
@@ -87,7 +87,7 @@ final class TaskAgentStateTests: XCTestCase {
     func testStartingStopsAfter60Seconds() {
         let state = makeState()
         let task = makeTask()
-        claude = .none
+        paneStatus = .none
         workspace = .running
         XCTAssertEqual(state.evaluate(task), .init(agent: "starting", reason: "claude 尚未啟動", hasStopped: false))
         advance(60)
@@ -98,7 +98,7 @@ final class TaskAgentStateTests: XCTestCase {
         let state = makeState()
         let task = makeTask()
         advance(3600)
-        claude = .none
+        paneStatus = .none
         workspace = .running
         XCTAssertFalse(state.evaluate(task).hasStopped, "App 重啟後還原的任務，從第一次看到 starting 起算")
         advance(59)
@@ -110,23 +110,38 @@ final class TaskAgentStateTests: XCTestCase {
     func testStartingClockResetsWhenStateChanges() {
         let state = makeState()
         let task = makeTask()
-        claude = .none
+        paneStatus = .none
         workspace = .running
         _ = state.evaluate(task)
         advance(50)
-        claude = .busy
+        paneStatus = .busy
         _ = state.evaluate(task)
-        claude = .none
+        paneStatus = .none
         advance(20)
         XCTAssertFalse(state.evaluate(task).hasStopped, "看到其他狀態就重新計時")
     }
 
     func testExitedWhenBackAtShell() {
-        claude = .none
+        paneStatus = .none
         workspace = .idle
         XCTAssertEqual(
             makeState().evaluate(makeTask()),
-            .init(agent: "exited", reason: "claude 已結束，終端機回到 shell", hasStopped: true))
+            .init(agent: "exited", reason: "沒有執行中的 claude，終端機回到 shell（可能沒有安裝、啟動失敗或已結束）", hasStopped: true))
+    }
+
+    func testCodexReasonsNameCodex() {
+        let task = makeTask(agentType: .codex)
+        paneStatus = .unknown
+        XCTAssertEqual(
+            makeState().evaluate(task).reason,
+            "讀不到 codex 的狀態（剛啟動、在等你確認，或同一個目錄有多段 codex 對話），請到 Splex 查看")
+        paneStatus = .none
+        workspace = .running
+        XCTAssertEqual(makeState().evaluate(task).reason, "codex 尚未啟動")
+        workspace = .idle
+        XCTAssertEqual(
+            makeState().evaluate(task).reason,
+            "沒有執行中的 codex，終端機回到 shell（可能沒有安裝、啟動失敗或已結束）")
     }
 
     func testReviewingTaskHasStopped() {
@@ -152,9 +167,9 @@ final class TaskAgentStateTests: XCTestCase {
             id: task.id, name: task.name, prompt: task.prompt, repositoryRoot: task.repositoryRoot,
             baseBranch: task.baseBranch, baseCommit: task.baseCommit, branch: task.branch,
             worktreePath: task.worktreePath, workspaceID: workspaceID, state: .working, createdAt: start)
-        claude = .busy
+        paneStatus = .busy
         let state = TaskAgentState(
-            agentPaneStatus: { _ in self.claude }, workspaceStatus: { manager.status(ofWorkspace: $0) }, now: { self.clock })
+            agentPaneStatus: { _ in self.paneStatus }, workspaceStatus: { manager.status(ofWorkspace: $0) }, now: { self.clock })
 
         XCTAssertEqual(state.evaluate(task), .init(agent: "running", reason: nil, hasStopped: false))
     }
