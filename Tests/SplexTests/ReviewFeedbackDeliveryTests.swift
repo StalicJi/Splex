@@ -43,7 +43,7 @@ final class ReviewFeedbackDeliveryTests: XCTestCase {
         AgentActivity(sessionId: "s", status: status, statusChangedAt: nil, lastAnswer: nil, subagents: [])
     }
 
-    func testPastesIntoActiveClaudePaneWithoutReturn() async {
+    func testPastesIntoActiveAgentPaneWithoutReturn() async {
         let tab = workspace.selectedTab!
         let claude = session(of: tab.activePaneID, in: tab)
         markIdle(claude, in: tab, pane: tab.activePaneID)
@@ -88,14 +88,47 @@ final class ReviewFeedbackDeliveryTests: XCTestCase {
         XCTAssertEqual(workspace.selectedTab?.activePaneID, paneC)
     }
 
-    func testNoClaudePaneGivesNoClaude() async {
+    func testNoAgentPaneGivesNoAgent() async {
         let tab = workspace.selectedTab!
         let shell = session(of: tab.activePaneID, in: tab)
 
         let outcome = await delivery.paste("意見", intoTask: task, allowUnknownStatus: true)
 
-        XCTAssertEqual(outcome, .noClaude)
+        XCTAssertEqual(outcome, .noAgent)
         XCTAssertTrue(shell.sentTexts.isEmpty)
+    }
+
+    func testCodexTaskPastesIntoCodexPaneEvenWhenClaudeIsActive() async {
+        task.agentType = .codex
+        let tab = workspace.selectedTab!
+        let claudePane = tab.activePaneID
+        workspaces.split(claudePane, placement: .right, in: task.workspaceID)
+        let splitTab = workspace.selectedTab!
+        let codexPane = splitTab.layout.paneIDs.first { $0 != claudePane }!
+        workspaces.setActivePane(claudePane, in: task.workspaceID)
+        let claude = session(of: claudePane, in: splitTab)
+        let codex = session(of: codexPane, in: splitTab)
+        markIdle(claude, in: splitTab, pane: claudePane)
+        markIdle(codex, in: splitTab, pane: codexPane)
+        codex.codingAgent = .codex
+
+        let outcome = await delivery.paste("意見", intoTask: task, allowUnknownStatus: false)
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(codex.sentTexts, ["意見"])
+        XCTAssertTrue(claude.sentTexts.isEmpty)
+    }
+
+    func testClaudeTaskIgnoresCodexPane() async {
+        let tab = workspace.selectedTab!
+        let codex = session(of: tab.activePaneID, in: tab)
+        markIdle(codex, in: tab, pane: tab.activePaneID)
+        codex.codingAgent = .codex
+
+        let outcome = await delivery.paste("意見", intoTask: task, allowUnknownStatus: true)
+
+        XCTAssertEqual(outcome, .noAgent)
+        XCTAssertTrue(codex.sentTexts.isEmpty)
     }
 
     func testBusyAndWaitingAreBlocked() async {

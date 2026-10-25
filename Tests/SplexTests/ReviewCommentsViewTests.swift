@@ -48,7 +48,7 @@ final class ReviewCommentsViewTests: XCTestCase {
     }
 
     /// 載入任務並等第一個檔案（f0.txt）的 diff 顯示出來。
-    private func makeReview(files: Int = 1) throws -> (TaskReviewViewController, NSWindow, TaskModel) {
+    private func makeReview(files: Int = 1, agent: TaskAgent = .claude) throws -> (TaskReviewViewController, NSWindow, TaskModel) {
         setReview(files: files)
         git.diff = Self.originalDiff
         let workspaces = WorkspaceManager(
@@ -56,11 +56,12 @@ final class ReviewCommentsViewTests: XCTestCase {
             autosaver: nil, directoryExists: { $0 == "/work/app.worktrees/fix-login" })
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
-        let task = TaskModel(
+        var task = TaskModel(
             id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: .reviewing,
             createdAt: Date())
+        task.agentType = agent
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
 
         let review = TaskReviewViewController(comments: book)
@@ -277,6 +278,18 @@ final class ReviewCommentsViewTests: XCTestCase {
         XCTAssertFalse(saveButton.performKeyEquivalent(with: try returnKey(.command, in: window)), "別的視窗的按鍵不算")
         XCTAssertTrue(saveButton.performKeyEquivalent(with: try returnKey(.command, in: popoverWindow)), "⌘↩ 儲存")
         XCTAssertEqual(book.comments(for: task.id).map(\.body), ["x"], "存的是去掉頭尾空白的內容")
+    }
+
+    func testPasteButtonNamesTaskAgent() throws {
+        let (_, codexWindow, _) = try makeReview(agent: .codex)
+        let codexPaste = try button("貼到 codex", in: codexWindow)
+        XCTAssertEqual(codexPaste.toolTip, "把意見貼到任務的 codex（⌘↩）")
+        XCTAssertThrowsError(try button("貼到 claude", in: codexWindow))
+    }
+
+    func testPasteButtonNamesClaudeTaskAgent() throws {
+        let (_, window, _) = try makeReview(agent: .claude)
+        XCTAssertEqual(try button("貼到 claude", in: window).toolTip, "把意見貼到任務的 claude（⌘↩）")
     }
 
     func testButtonsHiddenOrDisabledWithoutComments() throws {

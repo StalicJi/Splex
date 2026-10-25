@@ -7,10 +7,10 @@ import AppKit
 /// 不自動輪詢；進入審閱與按重新整理（⌘R）時才讀取。Esc 等同「繼續修改」。
 ///
 /// 審閱意見存在外層傳進來的 `ReviewCommentBook`：雙擊、右鍵或選取後按 Return 打開編輯 popover，
-/// 摘要列的「意見 (N)」打開清單，「貼到 claude」（⌘↩）交給外層處理。
+/// 摘要列的「意見 (N)」打開清單，「貼到 {agent}」（⌘↩）交給外層處理。
 @MainActor
 final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPopoverDelegate {
-    /// 摘要列的「貼到 claude」送 `.pasteFeedback`；Esc（沒有開著的 popover 時）送 `.resume`。
+    /// 摘要列的「貼到 {agent}」送 `.pasteFeedback`；Esc（沒有開著的 popover 時）送 `.resume`。
     var onAction: ((TaskBarAction) -> Void)?
     /// 測試用：目前開著的編輯 popover。
     var editor: ReviewCommentEditor? { editing?.editor }
@@ -87,7 +87,6 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         commentsButton.toolTip = "列出這次審閱的意見"
         pasteButton.target = self
         pasteButton.action = #selector(pasteFeedback)
-        pasteButton.toolTip = "把意見貼到任務的 claude（⌘↩）"
         for button in [commentsButton, pasteButton, refreshButton] {
             button.bezelStyle = .rounded
             button.controlSize = .small
@@ -126,6 +125,8 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         }
         self.task = task
         self.tasks = tasks
+        pasteButton.title = "貼到 \(task.agentType.rawValue)"
+        pasteButton.toolTip = "把意見貼到任務的 \(task.agentType.rawValue)（⌘↩）"
         updateCommentButtons()
         reload()
     }

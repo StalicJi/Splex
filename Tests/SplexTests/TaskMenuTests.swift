@@ -122,7 +122,7 @@ final class TaskMenuTests: XCTestCase {
         window.attachedSheet.map(window.endSheet)
     }
 
-    // MARK: - 貼到 claude
+    // MARK: - 貼上審閱意見
 
     func testPasteFeedbackMenuEnabledOnlyWithComments() throws {
         let (_, _, task) = try makeController(taskState: .reviewing)

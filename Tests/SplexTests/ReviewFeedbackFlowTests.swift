@@ -14,6 +14,9 @@ final class ReviewFeedbackFlowTests: XCTestCase {
     private let book = ReviewCommentBook()
     private let pasteboard = NSPasteboard(name: .init(UUID().uuidString))
     private var fixture: ClaudeHomeFixture!
+    private var codexFixture: CodexHomeFixture!
+    /// Codex 程序的啟動時間；假終端機的 pid 不是真的程序，用 `inspectProcess` 注入。
+    private let codexStart = Date(timeIntervalSince1970: 1_792_400_000)
     private var controller: MainWindowController?
     private var workspaces: WorkspaceManager!
     private var tasks: TaskManager!
@@ -22,6 +25,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
         fixture = try ClaudeHomeFixture()
+        codexFixture = try CodexHomeFixture()
         git.review = TaskReview(
             mergeBase: String(repeating: "a", count: 40),
             changes: [GitFileChange(status: .modified, path: "f0.txt", oldPath: nil)],
@@ -37,11 +41,13 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         controller = nil
         pasteboard.releaseGlobally()
         fixture.remove()
+        codexFixture.remove()
         try await super.tearDown()
     }
 
     /// 建立「App」與審閱中的任務「Fix Login」兩個 Workspace，選取任務那個；任務窗格跑的是 claude（pid 4242）。
-    private func makeController() throws -> (NSWindow, TaskModel, FakeTerminalSession) {
+    /// `agent` 是任務交給的 agent；任務窗格跑的就是那個 agent。
+    private func makeController(agent: TaskAgent = .claude) throws -> (NSWindow, TaskModel, FakeTerminalSession) {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
@@ -51,16 +57,20 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         let tab = try XCTUnwrap(workspaces.workspace(workspaceID)?.selectedTab)
         let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
         let session = try XCTUnwrap(workspaces.liveSession(sessionID) as? FakeTerminalSession)
-        session.codingAgent = .claude
+        session.codingAgent = agent.codingAgent
         session.foregroundProcessID = Self.pid
 
-        let task = TaskModel(
+        var task = TaskModel(
             id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: .reviewing, createdAt: Date())
+        task.agentType = agent
+        let start = codexStart
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let controller = MainWindowController(
             manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            codexReader: CodexActivityReader(home: codexFixture.home),
+            inspectProcess: { AgentProcess(pid: $0, startedAt: start, workingDirectory: "/work/app.worktrees/fix-login") },
             reviewComments: book)
         controller.feedbackPasteboard = pasteboard
         self.controller = controller
@@ -128,6 +138,33 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         XCTAssertTrue(session.sentTexts.isEmpty)
         XCTAssertEqual(book.comments(for: task.id).count, 1, "意見保留")
         XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+    }
+
+    func testCodexBusyMessageMentionsApproval() throws {
+        let (window, task, session) = try makeController(agent: .codex)
+        let rollout = try codexFixture.addThread(
+            id: "th1", cwd: "/work/app.worktrees/fix-login", createdAt: codexStart + 1, updatedAt: codexStart + 2)
+        try codexFixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        try saveComment(for: task)
+
+        try button("貼到 codex", in: reviewView(in: window)).performClick(nil)
+
+        let sheet = try expectSheet(
+            containing: "codex 正在工作，或在等你授權（Splex 分不出來），先到終端機看一下", in: window)
+        XCTAssertTrue(texts(in: sheet.contentView).contains("意見會保留，之後再按「貼到 codex」。"))
+        XCTAssertTrue(session.sentTexts.isEmpty)
+        XCTAssertEqual(book.comments(for: task.id).count, 1, "意見保留")
+    }
+
+    func testNoCodexPaneMessage() throws {
+        let (window, task, session) = try makeController(agent: .codex)
+        session.codingAgent = nil
+        try saveComment(for: task)
+
+        try button("貼到 codex", in: reviewView(in: window)).performClick(nil)
+
+        let sheet = try expectSheet(containing: "這個任務沒有執行中的 codex", in: window)
+        XCTAssertTrue(texts(in: sheet.contentView).contains("可以複製意見，自己貼到 codex。"))
     }
 
     func testNoClaudeOffersCopy() throws {
