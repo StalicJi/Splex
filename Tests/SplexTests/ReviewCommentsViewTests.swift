@@ -284,7 +284,8 @@ final class ReviewCommentsViewTests: XCTestCase {
         let (_, codexWindow, _) = try makeReview(agent: .codex)
         let codexPaste = try button("貼到 codex", in: codexWindow)
         XCTAssertEqual(codexPaste.toolTip, "把意見貼到任務的 codex（⌘↩）")
-        XCTAssertThrowsError(try button("貼到 claude", in: codexWindow))
+        XCTAssertFalse(descendants(of: NSButton.self, in: codexWindow.contentView)
+            .contains { $0.title == "貼到 claude" }, "codex 任務不會留著「貼到 claude」")
     }
 
     func testPasteButtonNamesClaudeTaskAgent() throws {
