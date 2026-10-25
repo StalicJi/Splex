@@ -47,9 +47,19 @@ final class SidebarTaskTooltipTests: XCTestCase {
         let window = try makeController(existingTasks: [nil, Self.origin])
         let table = try sidebarTable(in: window)
 
-        XCTAssertEqual(try taskLabel(table, row: 1).toolTip, "任務 · 進行中", "手動建立的任務 tooltip 不變")
-        XCTAssertEqual(try taskLabel(table, row: 2).toolTip, "任務 · 進行中\n由「主控」的終端機以 splex 開啟")
+        XCTAssertEqual(try taskLabel(table, row: 1).toolTip, "任務 · 進行中\n由 claude 執行")
+        XCTAssertEqual(try taskLabel(table, row: 2).toolTip, "任務 · 進行中\n由 claude 執行\n由「主控」的終端機以 splex 開啟")
         XCTAssertEqual(try taskLabel(table, row: 2).stringValue, "任務 · 進行中", "列上的文字不變")
+    }
+
+    func testTooltipNamesCodex() throws {
+        let window = try makeController(existingTasks: [Self.origin])
+        var task = try XCTUnwrap(tasks.tasks.first)
+        task.agentType = .codex
+        XCTAssertEqual(task.tooltip(addingAgentAndOriginTo: "任務 · 進行中"),
+                       "任務 · 進行中\n由 codex 執行\n由「主控」的終端機以 splex 開啟")
+        XCTAssertEqual(task.tooltip(addingAgentAndOriginTo: nil), "由 codex 執行\n由「主控」的終端機以 splex 開啟")
+        _ = window
     }
 
     /// 在主控的終端機裡以 splex 開任務：Sidebar 多一列，但選取與鍵盤焦點都留在原本的終端機。

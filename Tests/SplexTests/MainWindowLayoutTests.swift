@@ -525,6 +525,7 @@ final class MainWindowLayoutTests: XCTestCase {
         let (_, window) = try makeController(manager)
         let button = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView).first { $0.title == "新任務" })
         XCTAssertEqual(button.action, #selector(MainWindowController.newTask(_:)))
+        XCTAssertEqual(button.toolTip, "建立任務：新的 worktree 與 branch，並在其中啟動 claude 或 codex（⇧⌘N）")
 
         let worktree = GitWorktree(path: "/work/app", branch: "main")
         for worktrees in [[], [worktree]] {

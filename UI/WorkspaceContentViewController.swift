@@ -73,7 +73,7 @@ final class WorkspaceContentViewController: NSViewController {
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
     /// 點窗格標題列的子代理計數：請主視窗打開 Inspector。
     var onShowInspector: (() -> Void)?
-    /// 任務 Workspace 裡 claude 的狀態（和 Sidebar 讀同一個來源），給任務列判斷下一步。
+    /// 任務 Workspace 裡 agent 的狀態（和 Sidebar 讀同一個來源），給任務列判斷下一步。
     var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
     private let taskBar = TaskBarView()
     private var taskBarTaskID: TaskID?
@@ -442,7 +442,7 @@ final class WorkspaceContentViewController: NSViewController {
         return box
     }
 
-    /// 任務審閱中就顯示審閱畫面：終端機只是隱藏（不 resize，claude 繼續執行）；審閱優先，Git 歷史跟著關閉。
+    /// 任務審閱中就顯示審閱畫面：終端機只是隱藏（不 resize，agent 繼續執行）；審閱優先，Git 歷史跟著關閉。
     private func reloadReview(for workspace: WorkspaceModel?) {
         let task = workspace.flatMap { tasks?.task(forWorkspace: $0.id) }
         let isReviewing = task?.state == .reviewing
@@ -477,7 +477,7 @@ final class WorkspaceContentViewController: NSViewController {
         taskBar.isHidden = false
     }
 
-    /// claude 的狀態每一輪都可能變，只更新任務列，不動終端機排版與焦點。
+    /// agent 的狀態每一輪都可能變，只更新任務列，不動終端機排版與焦點。
     func refreshTaskBar() {
         reloadTaskBar(for: manager.selectedWorkspace)
     }

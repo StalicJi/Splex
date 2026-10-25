@@ -62,9 +62,9 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     /// 任務紀錄；任務 Workspace 的第二行顯示任務狀態，刪除改走丟棄任務。
     weak var tasks: TaskManager?
-    /// 任務還沒貼到 claude 的審閱意見數，寫在第二行的任務狀態後面。
+    /// 任務還沒貼到 agent 的審閱意見數，寫在第二行的任務狀態後面。
     var unpastedComments: (TaskID) -> Int = { _ in 0 }
-    /// 任務 Workspace 裡 claude 的狀態；閒置時第二行加「claude 閒置」。
+    /// 任務 Workspace 裡 agent 的狀態；閒置時第二行加「{agent} 閒置」。
     var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
     /// 丟棄、重試清理等任務動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
@@ -235,7 +235,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     private lazy var newTaskButton: NSButton = {
         let button = quickAccessButton(title: "新任務", symbol: "plus.square", action: #selector(MainWindowController.newTask(_:)))
         button.target = nil
-        button.toolTip = "建立任務：新的 worktree 與 branch，並在其中啟動 claude（⇧⌘N）"
+        button.toolTip = "建立任務：新的 worktree 與 branch，並在其中啟動 claude 或 codex（⇧⌘N）"
         return button
     }()
 
@@ -377,7 +377,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 第二行依序取第一個成立的（spec C1）：
     /// 1. 還沒看過的提示摘要
     /// 2. claude 仍在等你（提示看過也一樣）：「在等你：<在等什麼>」，和提示同樣的寫法與版面
-    /// 3. 任務 Workspace：「任務 · <狀態>」，claude 閒置時加「 · claude 閒置」，有未貼的意見時加「 · 意見 N」
+    /// 3. 任務 Workspace：「任務 · <狀態>」，agent 閒置時加「 · {agent} 閒置」，有未貼的意見時加「 · 意見 N」
     /// 4. branch
     /// 5. 目錄
     private func detail(for workspace: WorkspaceModel) -> Detail {
@@ -389,11 +389,11 @@ final class WorkspaceSidebarViewController: NSViewController {
             return .notice(AgentAlert.waiting(waiting.text).summary)
         }
         if let task = tasks?.task(forWorkspace: workspace.id) {
-            // 走到這裡代表 Workspace 沒有提示（第 1 層沒成立），閒置才值得提醒：claude 做完了、在等下一步。
-            let isClaudeIdle = taskAgentPaneStatus(task) == .idle
-            let state = task.state.title(unpastedComments: unpastedComments(task.id), isClaudeIdle: isClaudeIdle)
+            // 走到這裡代表 Workspace 沒有提示（第 1 層沒成立），閒置才值得提醒：agent 做完了、在等下一步。
+            let idleAgent = taskAgentPaneStatus(task) == .idle ? task.agentType : nil
+            let state = task.state.title(unpastedComments: unpastedComments(task.id), idleAgent: idleAgent)
             let text = "任務 · \(state)"
-            return .task(text, tooltip: task.tooltip(addingOriginTo: text) ?? text)
+            return .task(text, tooltip: task.tooltip(addingAgentAndOriginTo: text))
         }
         let directory = manager.currentDirectory(in: workspace.id) ?? workspace.workingDirectory
         if let branch = branches.branch(for: directory) {

@@ -22,7 +22,8 @@ final class TaskBarTests: XCTestCase {
 
     /// 建立「App」與任務「Fix Login」兩個 Workspace，選取任務那個。
     private func makeController(
-        taskState: TaskState = .working, agentReader: ClaudeActivityReader = ClaudeActivityReader()
+        taskState: TaskState = .working, agentType: TaskAgent = .claude,
+        agentReader: ClaudeActivityReader = ClaudeActivityReader()
     ) throws -> (MainWindowController, NSWindow, TaskModel) {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
@@ -30,10 +31,11 @@ final class TaskBarTests: XCTestCase {
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
-        let task = TaskModel(
+        var task = TaskModel(
             id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
+        task.agentType = agentType
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let controller = MainWindowController(manager: workspaces, tasks: tasks, agentReader: agentReader)
         self.controller = controller
@@ -49,7 +51,7 @@ final class TaskBarTests: XCTestCase {
 
         XCTAssertFalse(bar.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(bar.frame.height, 28)
-        XCTAssertTrue(texts(in: bar).contains("task/fix-login ← main"), "\(texts(in: bar))")
+        XCTAssertTrue(texts(in: bar).contains("task/fix-login ← main · claude"), "\(texts(in: bar))")
         XCTAssertTrue(texts(in: bar).contains("進行中"))
         let primary = try button("審閱變更", in: bar)
 
@@ -59,7 +61,7 @@ final class TaskBarTests: XCTestCase {
         XCTAssertNoThrow(try button("繼續修改", in: bar))
     }
 
-    /// 由 CLI 開啟的任務：名稱標籤的 tooltip 多一行開啟者；列上的文字不變。手動建立的維持原樣。
+    /// 名稱標籤的 tooltip 寫出執行的 agent；由 CLI 開啟的任務再多一行開啟者。列上的文字不變。
     func testOriginShowsInNameTooltip() throws {
         let bar = TaskBarView()
         var task = TaskModel(
@@ -69,13 +71,13 @@ final class TaskBarTests: XCTestCase {
         let context = TaskBarContext(unpastedComments: 0, agentStatus: .busy)
         bar.update(task, context: context)
         let nameLabel = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "Fix Login" })
-        XCTAssertNil(nameLabel.toolTip, "手動建立的任務沒有 tooltip")
+        XCTAssertEqual(nameLabel.toolTip, "由 claude 執行", "手動建立的任務只有 agent 那一行")
         let textsWithoutOrigin = texts(in: bar)
 
         task.origin = TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "主控")
         bar.update(task, context: context)
 
-        XCTAssertEqual(nameLabel.toolTip, "由「主控」的終端機以 splex 開啟")
+        XCTAssertEqual(nameLabel.toolTip, "由 claude 執行\n由「主控」的終端機以 splex 開啟")
         XCTAssertEqual(texts(in: bar), textsWithoutOrigin, "列上的文字不變")
     }
 
@@ -87,7 +89,7 @@ final class TaskBarTests: XCTestCase {
             workspaceID: WorkspaceID(), state: .missing, createdAt: Date())
         bar.update(task, context: TaskBarContext(unpastedComments: 0, agentStatus: .none))
         XCTAssertTrue(texts(in: bar).contains("worktree 遺失"))
-        XCTAssertNil(TaskBarView.nextStep(for: .missing, status: .idle), "遺失時不加下一步")
+        XCTAssertNil(TaskBarView.nextStep(for: makeTask(in: .missing), status: .idle), "遺失時不加下一步")
         XCTAssertTrue(visibleButtons(in: bar).filter { $0.title != "" }.isEmpty, "遺失時沒有主要按鈕，只能從更多選單丟棄")
         let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
         XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄任務…", "只移除紀錄…"])
@@ -95,12 +97,64 @@ final class TaskBarTests: XCTestCase {
         task.state = .cleanupFailed(step: .removeWorktree, message: "fatal: locked")
         bar.update(task, context: TaskBarContext(unpastedComments: 0, agentStatus: .idle))
         XCTAssertTrue(texts(in: bar).contains("清理未完成"))
-        XCTAssertNil(TaskBarView.nextStep(for: task.state, status: .idle), "清理未完成時不加下一步")
+        XCTAssertNil(TaskBarView.nextStep(for: task, status: .idle), "清理未完成時不加下一步")
         XCTAssertTrue(texts(in: bar).contains { $0.contains("fatal: locked") })
         var actions: [TaskBarAction] = []
         bar.onAction = { actions.append($0) }
         try button("重試清理", in: bar).performClick(nil)
         XCTAssertEqual(actions, [.retryCleanup])
+    }
+
+    private func makeTask(in state: TaskState, agentType: TaskAgent = .claude) -> TaskModel {
+        var task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
+            workspaceID: WorkspaceID(), state: state, createdAt: Date())
+        task.agentType = agentType
+        return task
+    }
+
+    func testBranchLabelEndsWithAgent() throws {
+        let bar = TaskBarView()
+        let context = TaskBarContext(unpastedComments: 0, agentStatus: .busy)
+        for (agent, expected) in [(TaskAgent.claude, "task/fix-login ← main · claude"), (.codex, "task/fix-login ← main · codex")] {
+            bar.update(makeTask(in: .working, agentType: agent), context: context)
+            XCTAssertTrue(texts(in: bar).contains(expected), "\(texts(in: bar))")
+        }
+    }
+
+    func testCodexNextSteps() {
+        let cases: [(TaskState, AgentPaneStatus, String?)] = [
+            (.working, .busy, "codex 在做或等授權，等它停下來再審閱"),
+            (.reviewing, .busy, "codex 在做或等授權，等它停下來再貼意見"),
+            (.working, .unknown, "讀不到 codex 的狀態"),
+            (.working, .none, "沒有執行中的 codex，可以審閱"),
+            (.working, .idle, "下一步：審閱（⌥⌘R）"),
+        ]
+        for (state, status, expected) in cases {
+            XCTAssertEqual(TaskBarView.nextStep(for: makeTask(in: state, agentType: .codex), status: status), expected,
+                           "\(state) / \(status)")
+        }
+    }
+
+    func testIdleAgentTitle() {
+        XCTAssertTrue(TaskState.working.title(unpastedComments: 0, idleAgent: .codex).contains("codex 閒置"))
+        XCTAssertFalse(TaskState.working.title(unpastedComments: 0).contains("閒置"))
+    }
+
+    /// 640pt 的審閱中 codex 任務：branch 標籤用中間截斷，結尾的 `· codex` 保得住。
+    func testCodexBranchLabelKeepsAgentAt640() throws {
+        let (_, window, task) = try makeController(taskState: .reviewing, agentType: .codex)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 640, height: 480))
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        let branch = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "\(task.branch) ← main · codex" },
+                                   "\(texts(in: bar))")
+        XCTAssertTrue(branch.stringValue.hasSuffix("· codex"))
+        XCTAssertEqual(branch.lineBreakMode, .byTruncatingMiddle)
+        XCTAssertGreaterThan(branch.frame.width, 0)
     }
 
     func testTaskBarShowsNextStep() throws {
@@ -115,8 +169,8 @@ final class TaskBarTests: XCTestCase {
             (.reviewing, .busy, "claude 在做，等它做完再貼意見"),
             (.reviewing, .waiting("等你授權"), "claude 在等你授權 · ⌥⌘R 回到終端機（意見保留）"),
         ]
-        for (state, claude, expected) in cases {
-            XCTAssertEqual(TaskBarView.nextStep(for: state, status: claude), expected, "\(state) / \(claude)")
+        for (state, status, expected) in cases {
+            XCTAssertEqual(TaskBarView.nextStep(for: makeTask(in: state), status: status), expected, "\(state) / \(status)")
         }
 
         let fixture = try ClaudeHomeFixture()
@@ -246,7 +300,7 @@ final class TaskBarTests: XCTestCase {
         let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
         let nextStep = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == longest }, "\(texts(in: bar))")
         XCTAssertGreaterThan(nextStep.fittingSize.width, nextStep.frame.width, "下一步最先被截斷")
-        let branch = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "task/fix-login ← main" })
+        let branch = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "task/fix-login ← main · claude" })
         XCTAssertGreaterThan(branch.fittingSize.width, branch.frame.width, "下一步壓完才截斷 branch")
         let name = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "Fix Login" })
         XCTAssertLessThanOrEqual(name.fittingSize.width, name.frame.width + 0.5, "名稱最後才截斷")

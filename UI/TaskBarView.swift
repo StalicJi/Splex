@@ -7,7 +7,7 @@ enum TaskBarAction: Equatable {
     case merge
     /// 清理一直失敗或任務遺失時，只移除紀錄。
     case forget
-    /// 審閱畫面的「貼到 claude」：把審閱意見貼進任務的 claude。
+    /// 審閱畫面的「貼到 {agent}」：把審閱意見貼進任務的 agent。
     case pasteFeedback
 }
 
@@ -22,14 +22,14 @@ extension TaskState {
         }
     }
 
-    /// 任務列、Sidebar 的狀態文字，依序加上「claude 閒置」與未貼上的意見數。
+    /// 任務列、Sidebar 的狀態文字，依序加上「{agent} 閒置」與未貼上的意見數。
     ///
     /// 意見數只在進行中顯示：離開審閱會保留意見，要提醒回到審閱後再貼；審閱中摘要列已有「意見 (N)」。
-    /// `isClaudeIdle` 由呼叫端判斷（Sidebar 只在 Workspace 沒有提示時傳 true）。
-    func title(unpastedComments: Int, isClaudeIdle: Bool = false) -> String {
+    /// `idleAgent` 由呼叫端判斷：agent 閒置時傳入任務的 agent（Sidebar 只在 Workspace 沒有提示時傳）。
+    func title(unpastedComments: Int, idleAgent: TaskAgent? = nil) -> String {
         var parts = [title]
-        if isClaudeIdle {
-            parts.append("claude 閒置")
+        if let idleAgent {
+            parts.append("\(idleAgent.rawValue) 閒置")
         }
         if self == .working, unpastedComments > 0 {
             parts.append("意見 \(unpastedComments)")
@@ -55,10 +55,10 @@ extension TaskState {
 }
 
 extension TaskModel {
-    /// 由 CLI 開啟的任務在 tooltip 最後加一行開啟者；手動建立的任務原樣回傳。
-    func tooltip(addingOriginTo tooltip: String?) -> String? {
-        guard let origin else { return tooltip }
-        return [tooltip, "由「\(origin.workspaceName)」的終端機以 splex 開啟"].compactMap { $0 }.joined(separator: "\n")
+    /// tooltip 依序是傳入的文字、「由 {agent} 執行」，CLI 開啟的任務再加一行開啟者；以換行連接。
+    func tooltip(addingAgentAndOriginTo tooltip: String?) -> String {
+        let origin = origin.map { "由「\($0.workspaceName)」的終端機以 splex 開啟" }
+        return [tooltip, "由 \(agentType.rawValue) 執行", origin].compactMap { $0 }.joined(separator: "\n")
     }
 }
 
@@ -175,28 +175,35 @@ final class TaskBarView: NSView {
     }
 
     /// 狀態字後面的一句下一步；清理未完成、worktree 遺失沒有下一步。
-    static func nextStep(for state: TaskState, status: AgentPaneStatus) -> String? {
-        switch (state, status) {
-        case (.working, .idle): "下一步：審閱（⌥⌘R）"
-        case (.working, .busy): "claude 在做，等它做完再審閱"
-        case (.working, .waiting(let text)): text == "等你授權" ? "claude 在等你授權" : "claude 在等你回覆"
-        case (.working, .unknown): "claude 啟動中…"
-        case (.working, .none): "沒有執行中的 claude，可以審閱"
-        case (.reviewing, .idle): "下一步：貼意見（⌘↩）或合併（⇧⌘M）"
-        case (.reviewing, .busy): "claude 在做，等它做完再貼意見"
-        case (.reviewing, .waiting): "claude 在等你授權 · ⌥⌘R 回到終端機（意見保留）"
-        // 審閱中沒有 claude 或讀不到狀態時，spec 沒有對應句子，不顯示。
-        case (.reviewing, .none), (.reviewing, .unknown), (.cleanupFailed, _), (.missing, _): nil
+    ///
+    /// 分不出「忙」與「等授權」的 agent（`reportsWaitingForApproval == false`）用另一組句子，關鍵詞放前面，
+    /// 因為下一步是任務列最先被截斷的欄位。
+    static func nextStep(for task: TaskModel, status: AgentPaneStatus) -> String? {
+        let agent = task.agentType.rawValue
+        let canTellApproval = task.agentType.reportsWaitingForApproval
+        switch (task.state, status) {
+        case (.working, .idle): return "下一步：審閱（⌥⌘R）"
+        case (.working, .busy):
+            return canTellApproval ? "\(agent) 在做，等它做完再審閱" : "\(agent) 在做或等授權，等它停下來再審閱"
+        case (.working, .waiting(let text)): return text == "等你授權" ? "\(agent) 在等你授權" : "\(agent) 在等你回覆"
+        case (.working, .unknown): return canTellApproval ? "\(agent) 啟動中…" : "讀不到 \(agent) 的狀態"
+        case (.working, .none): return "沒有執行中的 \(agent)，可以審閱"
+        case (.reviewing, .idle): return "下一步：貼意見（⌘↩）或合併（⇧⌘M）"
+        case (.reviewing, .busy):
+            return canTellApproval ? "\(agent) 在做，等它做完再貼意見" : "\(agent) 在做或等授權，等它停下來再貼意見"
+        case (.reviewing, .waiting): return "\(agent) 在等你授權 · ⌥⌘R 回到終端機（意見保留）"
+        // 審閱中沒有 agent 或讀不到狀態時，spec 沒有對應句子，不顯示。
+        case (.reviewing, .none), (.reviewing, .unknown), (.cleanupFailed, _), (.missing, _): return nil
         }
     }
 
     func update(_ task: TaskModel, context: TaskBarContext) {
         nameLabel.stringValue = task.name
-        nameLabel.toolTip = task.tooltip(addingOriginTo: nil)
-        branchLabel.stringValue = "\(task.branch) ← \(task.baseBranch)"
+        nameLabel.toolTip = task.tooltip(addingAgentAndOriginTo: nil)
+        branchLabel.stringValue = "\(task.branch) ← \(task.baseBranch) · \(task.agentType.rawValue)"
         stateLabel.stringValue = task.state.title(unpastedComments: context.unpastedComments)
         stateLabel.toolTip = task.state.tooltip
-        let nextStep = Self.nextStep(for: task.state, status: context.agentStatus)
+        let nextStep = Self.nextStep(for: task, status: context.agentStatus)
         nextStepLabel.stringValue = nextStep ?? ""
         nextStepLabel.isHidden = nextStep == nil
         switch task.state {
