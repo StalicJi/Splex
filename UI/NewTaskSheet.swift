@@ -1,6 +1,6 @@
 import AppKit
 
-/// 「新任務」sheet：Repository、基底 branch、名稱、任務描述；即時預覽會建立的 branch 與 worktree 路徑。
+/// 「新任務」sheet：Repository、基底 branch、Agent、名稱、任務描述；即時預覽會建立的 branch 與 worktree 路徑。
 ///
 /// 不使用 NSAlert：建立失敗時要在 sheet 內顯示 git 的錯誤並保留輸入內容。
 /// 描述欄按 Return 換行，⌘Return 送出。
@@ -14,9 +14,11 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
     private let repositoryLabel = NSTextField(labelWithString: "")
     private let branchPopup = NSPopUpButton()
+    private let agentPopup = NSPopUpButton()
     private let nameField = NSTextField(string: "")
     private let promptView: NSTextView
     private let promptScrollView: NSScrollView
+    private let promptHintLabel = NSTextField(wrappingLabelWithString: "")
     private let previewLabel = NSTextField(wrappingLabelWithString: "")
     private let problemLabel = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -73,6 +75,9 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
         branchPopup.target = self
         branchPopup.action = #selector(inputChanged)
+        agentPopup.addItems(withTitles: TaskAgent.allCases.map(\.rawValue))
+        agentPopup.target = self
+        agentPopup.action = #selector(inputChanged)
         nameField.placeholderString = "任務名稱"
         nameField.delegate = self
         nameField.widthAnchor.constraint(equalToConstant: 380).isActive = true
@@ -87,6 +92,8 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         promptView.allowsUndo = true
         promptView.delegate = self
 
+        configureHint(promptHintLabel)
+        updatePromptHint()
         for label in [previewLabel, problemLabel] {
             label.font = .systemFont(ofSize: 11)
             label.preferredMaxLayoutWidth = 380
@@ -97,10 +104,11 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         let grid = NSGridView(views: [
             [label("Repository："), repositoryRow],
             [label("基底 branch："), branchPopup],
+            [label("Agent："), agentPopup],
             [label("名稱："), nameField],
             [NSGridCell.emptyContentView, previewLabel],
             [label("任務描述："), promptScrollView],
-            [NSGridCell.emptyContentView, hint("描述會成為 claude 的第一個 prompt。Return 換行，⌘Return 建立。")],
+            [NSGridCell.emptyContentView, promptHintLabel],
             [NSGridCell.emptyContentView, problemLabel],
         ])
         grid.rowSpacing = 6
@@ -142,12 +150,18 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         NSTextField(labelWithString: text)
     }
 
-    private func hint(_ text: String) -> NSTextField {
-        let field = NSTextField(wrappingLabelWithString: text)
+    private func configureHint(_ field: NSTextField) {
         field.textColor = .secondaryLabelColor
         field.font = .systemFont(ofSize: 11)
         field.preferredMaxLayoutWidth = 380
-        return field
+    }
+
+    private func updatePromptHint() {
+        promptHintLabel.stringValue = "描述會成為 \(selectedAgent.rawValue) 的第一個 prompt。Return 換行，⌘Return 建立。"
+    }
+
+    private var selectedAgent: TaskAgent {
+        agentPopup.titleOfSelectedItem.flatMap(TaskAgent.init(rawValue:)) ?? .claude
     }
 
     // MARK: - 內容
@@ -155,7 +169,8 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private var draft: TaskManager.Draft {
         TaskManager.Draft(
             repositoryRoot: repositoryRoot, baseBranch: branchPopup.titleOfSelectedItem ?? "",
-            name: nameField.stringValue, prompt: promptView.string)
+            name: nameField.stringValue, prompt: promptView.string,
+            agentType: selectedAgent)
     }
 
     private func loadDefaults(forDirectory directory: String) {
@@ -177,6 +192,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
     /// 欄位改變時重新預覽；前一次還沒完成的預覽直接取消。
     private func schedulePreview() {
+        updatePromptHint()
         previewTask?.cancel()
         let draft = draft
         previewTask = Task { [weak self] in

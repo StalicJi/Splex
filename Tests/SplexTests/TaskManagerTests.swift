@@ -100,6 +100,17 @@ final class TaskManagerTests: XCTestCase {
         }
     }
 
+    func testEmptyPromptProblemNamesAgent() async throws {
+        let manager = makeManager()
+        var codexDraft = draft
+        codexDraft.agentType = .codex
+        codexDraft.prompt = "  "
+
+        let preview = await manager.preview(codexDraft)
+
+        XCTAssertEqual(preview.problem, "請輸入任務描述，它會成為 codex 的第一個 prompt。")
+    }
+
     func testCreateRejectsDraftWithProblem() async throws {
         let manager = makeManager()
         directories.insert(Self.worktreePath)

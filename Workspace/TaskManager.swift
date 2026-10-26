@@ -158,7 +158,7 @@ final class TaskManager {
         if draft.baseBranch.isEmpty { return "請選擇基底 branch。" }
         if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "請輸入任務名稱。" }
         if draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "請輸入任務描述，它會成為 claude 的第一個 prompt。"
+            return "請輸入任務描述，它會成為 \(draft.agentType.rawValue) 的第一個 prompt。"
         }
         do {
             if try await git.branchExists(branch, repository: draft.repositoryRoot) {
@@ -171,7 +171,7 @@ final class TaskManager {
         return nil
     }
 
-    /// 建 worktree 與 branch → 建 Workspace 並以任務描述啟動 claude → 存紀錄。表單（`origin` 為 nil）與 CLI 共用。
+    /// 建 worktree 與 branch → 建 Workspace 並以任務描述啟動任務的 agent → 存紀錄。表單（`origin` 為 nil）與 CLI 共用。
     ///
     /// 建立請求依序執行：前一個結束（不論成敗）才開始下一個，所以上限檢查與預覽看得到前一個建好的任務，
     /// 預覽確認過的 branch 與路徑也不會被 Splex 自己的另一個建立搶走。

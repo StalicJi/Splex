@@ -52,6 +52,45 @@ final class NewTaskSheetTests: XCTestCase {
         XCTAssertGreaterThan(sheet.frame.width, 400)
     }
 
+    func testAgentDefaultsToClaudeAndFocusStaysOnName() throws {
+        let sheet = try presentSheet()
+
+        XCTAssertEqual(try agentPopup(in: sheet).itemTitles, ["claude", "codex"])
+        XCTAssertEqual(try agentPopup(in: sheet).titleOfSelectedItem, "claude")
+        XCTAssertTrue(texts(in: sheet).contains("描述會成為 claude 的第一個 prompt。Return 換行，⌘Return 建立。"))
+        let nameField = try XCTUnwrap(descendants(of: NSTextField.self, in: sheet.contentView)
+            .first { $0.placeholderString == "任務名稱" })
+        let editor = try XCTUnwrap(sheet.firstResponder as? NSTextView, "名稱欄取得焦點時 first responder 是 field editor")
+        XCTAssertTrue(editor.delegate === nameField)
+    }
+
+    func testChoosingCodexUpdatesHintAndDraft() throws {
+        let sheet = try presentSheet()
+        try type("Fix Login", intoFieldWithPlaceholder: "任務名稱", in: sheet)
+        try typePrompt("   ", in: sheet)
+        waitUntil("預覽問題寫 claude") { self.texts(in: sheet).contains { $0.contains("它會成為 claude 的第一個 prompt。") } }
+
+        let popup = try agentPopup(in: sheet)
+        popup.selectItem(withTitle: "codex")
+        _ = popup.target?.perform(popup.action, with: popup)
+
+        XCTAssertTrue(texts(in: sheet).contains("描述會成為 codex 的第一個 prompt。Return 換行，⌘Return 建立。"))
+        waitUntil("重新預覽後問題改寫 codex") {
+            self.texts(in: sheet).contains("請輸入任務描述，它會成為 codex 的第一個 prompt。")
+        }
+
+        try typePrompt("把登入修好", in: sheet)
+        let createButton = try button("建立", in: sheet)
+        waitUntil("可以送出") { createButton.isEnabled }
+        createButton.performClick(nil)
+        waitUntil("建立完成") { self.controller?.window?.attachedSheet == nil }
+        XCTAssertEqual(tasks.tasks.first?.agentType, .codex)
+    }
+
+    private func agentPopup(in sheet: NSWindow) throws -> NSPopUpButton {
+        try XCTUnwrap(descendants(of: NSPopUpButton.self, in: sheet.contentView).first { $0.itemTitles.contains("codex") })
+    }
+
     /// 文字框沒有文字基線，以基線對齊時標籤會浮在文字框上方；這一列要改成上緣對齊。
     func testPromptLabelAlignsWithTopOfPromptBox() throws {
         let sheet = try presentSheet()
