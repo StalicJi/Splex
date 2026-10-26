@@ -1,7 +1,7 @@
 # 任務指定 agent（codex）設計
 
 日期：2026-10-24
-狀態：已實作（實作計畫 `Docs/plans/2026-10-24-task-agent-codex.md`），待實機驗收
+狀態：已實作（實作計畫 `Docs/plans/2026-10-24-task-agent-codex.md`）；2026-10-27 實機驗收完成（11.4），6.5 在 codex app-server daemon 下有待處理問題
 
 ## 1. 目的
 
@@ -342,6 +342,27 @@ App 結束時 codex 若正在工作，rollout 最後一個狀態事件停在 `ta
 | 8 | （使用者）合併任務 X，丟棄任務 Z，並讓任務 Y（claude）走完審閱與合併 | codex 與 claude 任務的流程都與改動前相同 | X、Y、Z |
 | 9 | 另開一個 codex 任務，在它忙碌時結束 App 再重開 | 任務仍是 codex（任務列 `· codex`、`agentType` codex）；終端機以 `codex resume` 接回對話、不會再帶描述重新啟動；codex 停在輸入框時狀態是 idle（6.5），可以貼意見 | 任務 W |
 | 10 | 重開後不跟 codex 互動，再結束 App、重開一次；兩次都記錄 `~/.codex/state_N.sqlite` 中那段 thread 的 `updated_at_ms` | 第二次重開仍以 `codex resume <ID>` 接回；若變成一般 shell，記錄成第 13 節的待處理問題 | W |
+
+### 11.4 實機驗收結果（2026-10-27，Debug 版 b01c974，codex 0.164.0）
+
+這台機器沒有螢幕與輔助使用權限：步驟 2 由使用者操作；其餘「使用者」步驟改用 lldb 附加 Debug 版，呼叫 App 自己的 action（`newTask:`、`toggleReview:`、`pasteReviewFeedback:`、`mergeSelectedTask:`、`discardSelectedTask:`），以 field editor 與 `GhosttySurfaceView` 的 `insertText:`、`keyDown:` 輸入，並用 `cacheDisplayInRect:` 截圖檢查畫面。CLI 用發派者 claude 程序環境裡的 `SPLEX_*` 執行。驗收用的 repo 是 `/Users/stalicji/splex-codex-accept`。
+
+| # | 結果 | 觀察 |
+|---|---|---|
+| 1 | 通過 | `splex 0.2.0（協定 2）`；`--help` 有 `--agent`，5.5 表中的句子都已改 |
+| 2 | 通過 | claude 執行 `splex task new --agent codex`；輸出沒有 `next`、`note` 是 codex 版；claude 沒有 `wait`；任務列 `· codex`、tooltip「由 codex 執行」 |
+| 3 | 通過 | 建任務後 1 秒啟動 `codex -- <描述>`，2.8 秒後 `task_started`，沒有信任詢問，離 30 秒寬限很遠。codex 套用使用者的 superpowers 流程，第一輪先停下來問確認 |
+| 4 | 通過 | `wait --timeout 60` 立刻返回（結束碼 0、`agentType` codex、idle）；640pt 時任務列是 `task/create-he…← main · codex` |
+| 5 | 通過 | 表單預設 claude、提示寫 claude；選 codex 後提示改成 codex；描述空白時驗證訊息寫 claude；`- ` 開頭的描述原樣成為 codex 的第一則訊息，沒有參數錯誤 |
+| 6 | 通過 | 2 則意見（其中一則兩行）一次出現在 codex 輸入框，沒有送出（rollout 沒有新事件）；貼上後自動回到終端機 |
+| 7 | 通過 | codex 執行 `sleep 40` 時被擋下：「codex 正在工作，或在等你授權（Splex 分不出來），先到終端機看一下」／「意見會保留，之後再按「貼到 codex」。」，意見數不變。codex 一輪只要 5–13 秒時來不及在忙碌中按貼上，要給它長時間的工作才測得到 |
+| 8 | 通過 | 合併 X 時先問「1 則意見還沒貼」，detail「意見還沒貼到 codex，合併完成後不會保留。」；X、Y 合併成 commit，Z 丟棄，branch 與 worktree 都清掉。Y 的審閱按鈕是「貼到 claude」 |
+| 9 | **部分不符** | 任務仍是 codex、以 `codex resume <ID>` 接回、沒有重新帶描述。但 6.5 的判斷在這個環境不成立，見下方 |
+| 10 | 通過 | 第二次重開仍以 `codex resume 01a17938-…` 接回、idle。`updated_at_ms`：第一次結束後 1793035309566、重開後 1793035339800；第二次結束前後都是 1793035431301、重開後 1793035482432 |
+
+**步驟 9 的發現（待處理）：** codex 0.164 的 TUI 透過背景的 `codex app-server` daemon 執行對話。Splex 結束時 TUI 被終止，但那一輪還在 daemon 裡跑完（`sleep 120` 從 17:21:49 跑到 17:23:51，App 在 17:21:54 結束）。重開後 `codex resume` 接回的是仍在進行的一輪，畫面顯示 Working 與「tab to queue message」；Splex 卻依 6.5「busy 且最後狀態事件早於程序啟動」判成 idle，意見在 codex 忙碌時被貼進輸入框（沒有送出），`wait` 也會回報 idle。6.5 假設「App 結束時那一輪跟著停」在這個環境不成立。可能的修法：只有程序啟動後 rollout 沒有新的事件時才當成 idle（要先確認 `codex resume` 啟動時本身會寫哪些事件，避免把真的卡住的情況又判回 busy）。
+
+其他觀察：`codex resume` 接回時，被中斷前貼在輸入框、尚未送出的文字不會保留。把視窗縮到 640pt 再放大後，審閱畫面的檔案清單一度佔滿寬度、diff 區很窄，重新進審閱後恢復（與本功能無關，未追查）。
 
 ## 12. 已驗證事項
 
