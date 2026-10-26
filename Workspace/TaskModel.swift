@@ -10,9 +10,9 @@ enum CleanupStep: String, Codable, Sendable, CaseIterable {
 
 /// 任務的狀態。「建立中」只存在於建立流程期間，不會寫進紀錄。
 enum TaskState: Codable, Equatable, Sendable {
-    /// Workspace 開著，claude 在 worktree 裡工作。
+    /// Workspace 開著，任務的 agent 在 worktree 裡工作。
     case working
-    /// 顯示審閱畫面；claude 仍在背景。
+    /// 顯示審閱畫面；agent 仍在背景。
     case reviewing
     /// worktree 目錄、任務 branch 或 Workspace 不見了，只能丟棄。
     case missing
@@ -71,7 +71,7 @@ extension TaskModel {
         state = try container.decode(TaskState.self, forKey: .state)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         origin = try container.decodeIfPresent(TaskOrigin.self, forKey: .origin)
-        let agentName = try container.decodeIfPresent(String.self, forKey: .agentType)
+        let agentName = (try? container.decodeIfPresent(String.self, forKey: .agentType)) ?? nil
         agentType = agentName.flatMap(TaskAgent.init(rawValue:)) ?? .claude
     }
 

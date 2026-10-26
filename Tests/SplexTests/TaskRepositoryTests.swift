@@ -133,6 +133,26 @@ final class TaskRepositoryTests: XCTestCase {
         XCTAssertFalse(leftovers.contains { $0.contains("unreadable") }, "\(leftovers)")
     }
 
+    /// agentType 不是字串（例如數字）時，只讓那一筆退回 claude，不能讓整份 tasks.json 被移走。
+    func testNonStringAgentTypeKeepsEveryTask() throws {
+        var first = Self.sampleTask(state: .working)
+        first.agentType = .codex
+        let second = Self.sampleTask(state: .reviewing)
+        let data = try TaskRepository.encode(TaskDocument(tasks: [first, second]))
+        var text = String(decoding: data, as: UTF8.self)
+        let claudeRange = try XCTUnwrap(text.range(of: #""agentType" : "claude""#))
+        text.replaceSubrange(claudeRange, with: #""agentType" : 3"#)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: repository.fileURL)
+
+        guard case .loaded(let document) = repository.load() else {
+            return XCTFail("非字串的 agentType 不應使整份紀錄被視為損毀")
+        }
+        XCTAssertEqual(document.tasks.map(\.agentType), [.codex, .claude])
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertFalse(leftovers.contains { $0.contains("unreadable") }, "\(leftovers)")
+    }
+
     static func sampleTask(state: TaskState) -> TaskModel {
         TaskModel(
             id: TaskID(), name: "修登入", prompt: "把登入改好\n第二行", repositoryRoot: "/w/splex",

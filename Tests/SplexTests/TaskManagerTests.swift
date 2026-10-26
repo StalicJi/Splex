@@ -518,6 +518,9 @@ final class TaskManagerTests: XCTestCase {
 
         let session = try XCTUnwrap(engine.createdSessions.first)
         XCTAssertEqual(session.configuration.command, TaskManager.launchCommand(for: .codex))
+        XCTAssertEqual(
+            TaskManager.launchCommand(for: .codex),
+            #""${SHELL:-/bin/zsh}" -lic 'codex -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#)
         XCTAssertEqual(manager.tasks.first?.agentType, .codex)
     }
 

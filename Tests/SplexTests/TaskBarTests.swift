@@ -155,6 +155,7 @@ final class TaskBarTests: XCTestCase {
         XCTAssertTrue(branch.stringValue.hasSuffix("· codex"))
         XCTAssertEqual(branch.lineBreakMode, .byTruncatingMiddle)
         XCTAssertGreaterThan(branch.frame.width, 0)
+        XCTAssertGreaterThan(branch.fittingSize.width, branch.frame.width, "branch 標籤真的被截斷")
     }
 
     func testTaskBarShowsNextStep() throws {
