@@ -133,7 +133,7 @@ extension ReviewCommentAnchor {
     }
 }
 
-/// 以 ⌘↩ 為快捷鍵的按鈕（`儲存`、`貼到 claude`）。
+/// 以 ⌘↩ 為快捷鍵的按鈕（`儲存`、`貼到 {agent}`）。
 ///
 /// 刻意不設 `keyEquivalent`：快捷鍵是 Return 的按鈕（即使要求 ⌘）會變成視窗的預設按鈕，畫成藍色，
 /// 依 macOS 慣例代表「按 Return 就觸發」；第一回應者不處理 Return 時，沒按 ⌘ 的 Return 也真的會觸發它，
@@ -143,7 +143,7 @@ final class CommandReturnButton: NSButton {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // 只比對 ⌘⌥⌃⇧；Caps Lock、數字鍵盤等旗標不影響。
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        // 焦點在編輯 popover 時，⌘↩ 只能儲存，不能落到主視窗的「貼到 claude」。
+        // 焦點在編輯 popover 時，⌘↩ 只能儲存，不能落到主視窗的「貼到 {agent}」。
         guard event.type == .keyDown, event.charactersIgnoringModifiers == "\r", modifiers == .command,
               let window, Self.focusedWindow(for: event) === window, isEnabled, !isHiddenOrHasHiddenAncestor
         else { return false }

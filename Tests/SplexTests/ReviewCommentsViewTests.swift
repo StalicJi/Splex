@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// 審閱畫面的意見：雙擊／右鍵打開編輯 popover、摘要列的「意見 (N)」與「貼到 claude」、意見清單的狀態與跳轉。
+/// 審閱畫面的意見：雙擊／右鍵打開編輯 popover、摘要列的「意見 (N)」與「貼到 {agent}」、意見清單的狀態與跳轉。
 /// 審閱畫面單獨放進視窗，任務的 git 用 `FakeTaskGit`。
 @MainActor
 final class ReviewCommentsViewTests: XCTestCase {

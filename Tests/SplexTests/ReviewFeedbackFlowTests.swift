@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// 主視窗的審閱意見流程：貼到 claude（依 claude 狀態）、離開審閱保留意見、只有合併時確認丟掉意見。
+/// 主視窗的審閱意見流程：貼到任務的 agent（依 agent 狀態）、離開審閱保留意見、只有合併時確認丟掉意見。
 /// claude 的狀態由 `ClaudeHomeFixture` 模擬，git 與終端機都是假的。
 @MainActor
 final class ReviewFeedbackFlowTests: XCTestCase {
@@ -93,7 +93,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         return comment
     }
 
-    // MARK: - 貼到 claude
+    // MARK: - 貼到 agent
 
     func testPasteWhenIdleFillsInputAndResumes() throws {
         let (window, task, session) = try makeController()
@@ -191,7 +191,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         var sheet = try expectSheet(containing: "無法確認 claude 是否閒置，仍要貼上？", in: window)
         try button("取消", in: sheet.contentView).performClick(nil)
         waitUntil("取消後關閉") { window.attachedSheet == nil }
-        // 取消的結果在下一輪才處理完，處理完之前再按「貼到 claude」會被當成重複觸發。
+        // 取消的結果在下一輪才處理完，處理完之前再按「貼到 {agent}」會被當成重複觸發。
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         XCTAssertTrue(session.sentTexts.isEmpty)
         XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)

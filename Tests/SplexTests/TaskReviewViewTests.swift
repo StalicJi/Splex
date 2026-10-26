@@ -108,7 +108,7 @@ final class TaskReviewViewTests: XCTestCase {
         waitUntil("基底沒有前進時不顯示那一段") { self.texts(in: window).contains("修改 1 個檔案  +2 −0") }
     }
 
-    /// 生命週期動作只在任務列；審閱摘要列只負責內容（貼到 claude、重新整理）。
+    /// 生命週期動作只在任務列；審閱摘要列只負責內容（貼到 {agent}、重新整理）。
     func testReviewShowsEachTaskActionExactlyOnce() throws {
         let (_, window, _) = try makeController()
         let bar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)

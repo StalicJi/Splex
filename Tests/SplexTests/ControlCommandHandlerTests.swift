@@ -25,7 +25,7 @@ final class ControlCommandHandlerTests: XCTestCase {
     private var engine = FakeTerminalEngine()
     private var git = FakeTaskGit()
     private var directories: Set<String> = [repositoryRoot, requesterDirectory]
-    private var claude = AgentPaneStatus.busy
+    private var taskAgentStatus = AgentPaneStatus.busy
     private var refreshCount = 0
     private let audit = RecordingAuditLog()
     private let activity = FakeActivity()
@@ -61,7 +61,7 @@ final class ControlCommandHandlerTests: XCTestCase {
         token = try XCTUnwrap(registry.issue(for: try XCTUnwrap(tab.paneSessions[requesterPane])))
 
         let agentState = TaskAgentState(
-            agentPaneStatus: { [unowned self] _ in claude },
+            agentPaneStatus: { [unowned self] _ in taskAgentStatus },
             workspaceStatus: { [unowned self] in workspaces.status(ofWorkspace: $0) },
             now: { Self.now })
         let waits = TaskWaitCoordinator(
@@ -290,7 +290,7 @@ final class ControlCommandHandlerTests: XCTestCase {
         let cli = try createdSummary(await handler.handle(newTask()))
         let manualID = try await tasks.create(TaskManager.Draft(
             repositoryRoot: Self.repositoryRoot, baseBranch: "main", name: "manual", prompt: "手動"))
-        claude = .waiting("等你授權")
+        taskAgentStatus = .waiting("等你授權")
 
         guard case .tasks(let list) = await handler.handle(request(.taskList)) else { return XCTFail("預期任務清單") }
 
@@ -335,7 +335,7 @@ final class ControlCommandHandlerTests: XCTestCase {
 
     func testWaitRefreshesAgentsBeforeAnswering() async throws {
         let created = try createdSummary(await handler.handle(newTask()))
-        claude = .waiting("等你授權")
+        taskAgentStatus = .waiting("等你授權")
         let gone = TaskID().description
 
         let (waiterID, result) = await handler.startWait(request(.taskWait(ids: [created.id, gone], timeout: 1800)))
@@ -360,7 +360,7 @@ final class ControlCommandHandlerTests: XCTestCase {
 
     func testWaitThroughHandleAndBadIDs() async throws {
         let created = try createdSummary(await handler.handle(newTask()))
-        claude = .busy
+        taskAgentStatus = .busy
 
         guard case .wait(let wait) = await handler.handle(request(.taskWait(ids: [created.id], timeout: 0))) else {
             return XCTFail("預期等待結果")

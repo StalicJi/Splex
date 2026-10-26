@@ -52,9 +52,9 @@ struct TaskFormDefaults: Equatable {
 /// 狀態改變都會存檔並呼叫 `onChange`。
 @MainActor
 final class TaskManager {
-    /// 任務第一個終端機的啟動指令。從 Finder 開啟的 App 的 PATH 找不到 claude，所以先進入使用者的登入互動 shell；
-    /// 任務描述只經環境變數 `SPLEX_TASK_PROMPT` 傳遞，不必處理跳脫。claude 結束後留在 worktree 的 shell。
-    /// `--` 讓以 `-` 開頭的描述（例如 Markdown 清單）不被當成 claude 的選項。
+    /// 任務第一個終端機的啟動指令。從 Finder 開啟的 App 的 PATH 找不到 claude／codex，所以先進入使用者的登入互動 shell；
+    /// 任務描述只經環境變數 `SPLEX_TASK_PROMPT` 傳遞，不必處理跳脫。agent 結束後留在 worktree 的 shell。
+    /// `--` 讓以 `-` 開頭的描述（例如 Markdown 清單）不被當成 agent 的選項。
     ///
     /// 開頭不能寫 `exec`：Ghostty 在 macOS 會把指令包成 `bash -c "exec -l <指令>"`，
     /// 再加一個 `exec` 會變成去執行名為 exec 的程式而失敗（`exec: exec: not found`）。
