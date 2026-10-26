@@ -1,7 +1,7 @@
 # 任務指定 agent（codex）設計
 
 日期：2026-10-24
-狀態：已實作（實作計畫 `Docs/plans/2026-10-24-task-agent-codex.md`）；2026-10-27 實機驗收完成（11.4），6.5 在 codex app-server daemon 下有待處理問題
+狀態：已實作（實作計畫 `Docs/plans/2026-10-24-task-agent-codex.md`）；2026-10-27 實機驗收完成（11.4），6.5 依驗收結果修訂
 
 ## 1. 目的
 
@@ -208,6 +208,14 @@ App 結束時 codex 若正在工作，rollout 最後一個狀態事件停在 `ta
 
 修正：主對話的狀態是 busy、而且最後一個狀態事件早於這次程序啟動時，當成 idle。這也修正了一般窗格（不是任務）裡 resume 的 codex。
 
+**2026-10-27 依實機驗收（11.4 步驟 9）修訂：** codex 0.164 的對話跑在背景的 `codex app-server` daemon 裡，結束 App 時那一輪不會中斷，`codex resume` 接回的可能是仍在進行的一輪，上面的規則會把它誤判成 idle。改成：
+
+- 程序啟動後 rollout 有新的進度事件 → 那一輪仍在 daemon 裡跑，維持 busy。`codex resume` 接回閒置的對話時，啟動當下會寫 `thread_settings_applied`，這一行不算進度。
+- 程序啟動後還不到 90 秒（`CodexActivityReader.resumedTurnGrace`）→ 維持 busy。工具呼叫最多等將近一分鐘才寫下一筆，不能先判成 idle。
+- 超過 90 秒都沒有進度 → 那一輪已經中斷（例如 daemon 也結束了），當成 idle。
+
+代價：真的中斷時，重開後要等 90 秒才會變成 idle。daemon 也結束時 `codex resume` 會寫哪些事件沒有實測，以測試資料模擬。
+
 ## 7. 審閱貼上
 
 ### 7.1 `ReviewFeedbackDelivery`
@@ -360,7 +368,7 @@ App 結束時 codex 若正在工作，rollout 最後一個狀態事件停在 `ta
 | 9 | **部分不符** | 任務仍是 codex、以 `codex resume <ID>` 接回、沒有重新帶描述。但 6.5 的判斷在這個環境不成立，見下方 |
 | 10 | 通過 | 第二次重開仍以 `codex resume 01a17938-…` 接回、idle。`updated_at_ms`：第一次結束後 1793035309566、重開後 1793035339800；第二次結束前後都是 1793035431301、重開後 1793035482432 |
 
-**步驟 9 的發現（待處理）：** codex 0.164 的 TUI 透過背景的 `codex app-server` daemon 執行對話。Splex 結束時 TUI 被終止，但那一輪還在 daemon 裡跑完（`sleep 120` 從 17:21:49 跑到 17:23:51，App 在 17:21:54 結束）。重開後 `codex resume` 接回的是仍在進行的一輪，畫面顯示 Working 與「tab to queue message」；Splex 卻依 6.5「busy 且最後狀態事件早於程序啟動」判成 idle，意見在 codex 忙碌時被貼進輸入框（沒有送出），`wait` 也會回報 idle。6.5 假設「App 結束時那一輪跟著停」在這個環境不成立。可能的修法：只有程序啟動後 rollout 沒有新的事件時才當成 idle（要先確認 `codex resume` 啟動時本身會寫哪些事件，避免把真的卡住的情況又判回 busy）。
+**步驟 9 的發現（待處理）：** codex 0.164 的 TUI 透過背景的 `codex app-server` daemon 執行對話。Splex 結束時 TUI 被終止，但那一輪還在 daemon 裡跑完（`sleep 120` 從 17:21:49 跑到 17:23:51，App 在 17:21:54 結束）。重開後 `codex resume` 接回的是仍在進行的一輪，畫面顯示 Working 與「tab to queue message」；Splex 卻依 6.5「busy 且最後狀態事件早於程序啟動」判成 idle，意見在 codex 忙碌時被貼進輸入框（沒有送出），`wait` 也會回報 idle。6.5 假設「App 結束時那一輪跟著停」在這個環境不成立。已依 6.5 的修訂處理（程序啟動後有進度或未滿 90 秒都維持 busy）。查 rollout 得知：`codex resume` 接回閒置的對話時，啟動當下會寫 `thread_settings_applied`；接回進行中的一輪時，啟動當下不寫任何事件，之後才陸續出現那一輪的進度。
 
 其他觀察：`codex resume` 接回時，被中斷前貼在輸入框、尚未送出的文字不會保留。把視窗縮到 640pt 再放大後，審閱畫面的檔案清單一度佔滿寬度、diff 區很窄，重新進審閱後恢復（與本功能無關，未追查）。
 

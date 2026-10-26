@@ -16,6 +16,9 @@ struct CodexRollout: Sendable {
     private(set) var activity: String?
     private(set) var startedAt: Date?
     private(set) var lastActivityAt: Date?
+    /// 最後一筆對話進度的時間。`codex resume` 接回閒置的對話時，啟動當下會寫 `thread_settings_applied`，
+    /// 那不是任何一輪的進度，不算在內。
+    private(set) var lastProgressAt: Date?
     /// 最後一輪是被中斷的（`turn_aborted`）。
     private(set) var wasAborted = false
 
@@ -36,6 +39,7 @@ struct CodexRollout: Sendable {
                 lastActivityAt = time
             }
             let payload = entry["payload"] as? [String: Any] ?? [:]
+            if let time, payload["type"] as? String != "thread_settings_applied" { lastProgressAt = time }
             switch (entry["type"] as? String, payload["type"] as? String) {
             case ("event_msg", "task_started"):
                 status = .busy

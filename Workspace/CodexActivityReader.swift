@@ -10,8 +10,11 @@ actor CodexActivityReader {
     /// 對話紀錄路徑 → 累積下來的內容。這一輪沒用到的會被移除。
     private var rollouts: [String: CodexRollout] = [:]
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    private let now: @Sendable () -> Date
+
+    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, now: @escaping @Sendable () -> Date = { Date() }) {
         database = CodexStateDatabase(home: home)
+        self.now = now
     }
 
     /// 只回傳對得上唯一一段對話的程序。同一個目錄有好幾個 Codex 程序時全部不回傳：
@@ -30,7 +33,7 @@ actor CodexActivityReader {
                 return subagent(child, rollout: updatedRollout(at: child.rolloutPath), processStartedAt: process.startedAt)
             }
             activities[process.pid] = AgentActivity(
-                sessionId: thread.id, status: Self.status(of: main, processStartedAt: process.startedAt),
+                sessionId: thread.id, status: status(of: main, processStartedAt: process.startedAt),
                 statusChangedAt: main.statusChangedAt, lastAnswer: main.lastAnswer, subagents: subagents)
         }
         rollouts = rollouts.filter { usedPaths.contains($0.key) }
@@ -62,9 +65,17 @@ actor CodexActivityReader {
         return .running
     }
 
-    /// 最後的狀態事件早於這次程序啟動、仍是忙碌的，是 `codex resume` 前結束 app 時留下的，這個程序裡沒有在做事，算閒置。
-    private static func status(of rollout: CodexRollout, processStartedAt: Date) -> AgentActivity.Status? {
-        if rollout.status == .busy, let changedAt = rollout.statusChangedAt, changedAt < processStartedAt { return .idle }
-        return rollout.status
+    /// codex 的對話跑在 app-server daemon 裡，結束 app 後那一輪會繼續，`codex resume` 接回時可能仍在進行，
+    /// 但下一筆進度要等工具呼叫回來（最多將近一分鐘）才寫。超過這段時間都沒有進度，才當成那一輪已經中斷。
+    static let resumedTurnGrace: TimeInterval = 90
+
+    /// 最後的狀態事件早於這次程序啟動、仍是忙碌的，是 `codex resume` 前留下的：程序啟動後有進度，表示那一輪仍在 daemon 裡跑；
+    /// 啟動後超過寬限期都沒有進度，表示那一輪已經中斷（例如 daemon 也結束了），算閒置。
+    private func status(of rollout: CodexRollout, processStartedAt: Date) -> AgentActivity.Status? {
+        guard rollout.status == .busy, let changedAt = rollout.statusChangedAt, changedAt < processStartedAt else {
+            return rollout.status
+        }
+        if let progress = rollout.lastProgressAt, progress >= processStartedAt { return .busy }
+        return now().timeIntervalSince(processStartedAt) < Self.resumedTurnGrace ? .busy : .idle
     }
 }

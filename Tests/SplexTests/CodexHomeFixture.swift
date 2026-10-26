@@ -75,6 +75,11 @@ struct CodexHomeFixture {
         line(at: at, type: "event_msg", payload: ["type": "turn_aborted", "reason": "interrupted"])
     }
 
+    /// `codex resume` 接回閒置的對話時，啟動當下會寫這一行；它不是這一輪的進度。
+    static func threadSettingsApplied(at: String) -> String {
+        line(at: at, type: "event_msg", payload: ["type": "thread_settings_applied", "thread_id": "th"])
+    }
+
     static func toolCall(_ name: String, at: String) -> String {
         line(at: at, type: "response_item", payload: ["type": "function_call", "name": name, "arguments": "{}", "call_id": "c"])
     }

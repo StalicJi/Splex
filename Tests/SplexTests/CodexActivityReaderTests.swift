@@ -27,12 +27,42 @@ final class CodexActivityReaderTests: XCTestCase {
         XCTAssertEqual(activity.status, .busy)
     }
 
-    /// 結束 app 時 codex 還在忙，`codex resume` 接回後主對話最後的狀態事件仍是舊的 task_started，不能一直顯示忙碌。
+    /// 那一輪真的中斷了（例如 app-server daemon 也結束）：主對話最後的狀態事件仍是舊的 task_started，
+    /// 程序啟動後過了寬限期都沒有進度，不能一直顯示忙碌。
     func testResumedMainThreadLeftBusyBeforeStartIsIdle() async throws {
         let rollout = try fixture.addThread(id: "old", cwd: "/w", createdAt: start - 86_400, updatedAt: start + 5)
         try fixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-19T08:00:00.000Z")])
-        let activities = await reader().activities(for: [process])
+        let activities = await reader(now: start + 120).activities(for: [process])
         XCTAssertEqual(activities[4242]?.status, .idle)
+    }
+
+    /// codex 0.164 的對話跑在 app-server daemon 裡，結束 app 後那一輪會繼續；`codex resume` 接回時它仍在進行。
+    func testResumedTurnStillRunningInDaemonStaysBusy() async throws {
+        let rollout = try fixture.addThread(id: "old", cwd: "/w", createdAt: start - 86_400, updatedAt: start + 5)
+        try fixture.appendRollout(rollout, [
+            CodexHomeFixture.taskStarted(at: "2026-10-19T08:00:00.000Z"),
+            CodexHomeFixture.toolCall("exec_command", at: "2026-10-19T08:54:00.000Z"),
+        ])
+        let activities = await reader(now: start + 600).activities(for: [process])
+        XCTAssertEqual(activities[4242]?.status, .busy, "程序啟動後還有進度，那一輪仍在 daemon 裡跑")
+    }
+
+    /// 接回後下一筆進度可能隔將近一分鐘才寫（工具呼叫會等 30–55 秒），寬限期內不能先判成閒置。
+    func testResumedTurnWithinGraceStaysBusy() async throws {
+        let rollout = try fixture.addThread(id: "old", cwd: "/w", createdAt: start - 86_400, updatedAt: start + 5)
+        try fixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-19T08:00:00.000Z")])
+        let activities = await reader(now: start + 30).activities(for: [process])
+        XCTAssertEqual(activities[4242]?.status, .busy)
+    }
+
+    func testThreadSettingsAppliedIsNotProgress() async throws {
+        let rollout = try fixture.addThread(id: "old", cwd: "/w", createdAt: start - 86_400, updatedAt: start + 5)
+        try fixture.appendRollout(rollout, [
+            CodexHomeFixture.taskStarted(at: "2026-10-19T08:00:00.000Z"),
+            CodexHomeFixture.threadSettingsApplied(at: "2026-10-19T08:53:22.000Z"),
+        ])
+        let activities = await reader(now: start + 120).activities(for: [process])
+        XCTAssertEqual(activities[4242]?.status, .idle, "resume 啟動時寫的 thread_settings_applied 不算這一輪的進度")
     }
 
     func testMainThreadBusyAfterStartStaysBusy() async throws {
@@ -122,7 +152,7 @@ final class CodexActivityReaderTests: XCTestCase {
         XCTAssertNil(activities[4242], "讀最新的 state_6；它沒有 threads 表時當作沒有資訊，不當機")
     }
 
-    private func reader() -> CodexActivityReader {
-        CodexActivityReader(home: fixture.home)
+    private func reader(now: Date = Date()) -> CodexActivityReader {
+        CodexActivityReader(home: fixture.home, now: { now })
     }
 }
