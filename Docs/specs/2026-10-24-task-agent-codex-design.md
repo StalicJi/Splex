@@ -216,6 +216,8 @@ App 結束時 codex 若正在工作，rollout 最後一個狀態事件停在 `ta
 
 代價：真的中斷時，重開後要等 90 秒才會變成 idle。daemon 也結束時 `codex resume` 會寫哪些事件沒有實測，以測試資料模擬。
 
+**2026-10-28 子代理套用同一條規則：** 上面提到子代理原本的規則（最後紀錄早於程序啟動就算停止）有同樣的空窗：子代理也跑在 daemon 裡，resume 接回時可能仍在進行，Inspector 卡片卻立刻顯示停止。改成和主對話共用 `wasInterruptedBeforeResume`：最後的進度早於程序啟動、而且啟動後超過 90 秒都沒有新進度，才算停止；啟動後有進度或還在寬限期內都算執行中。被中斷（`turn_aborted`）與做完一輪的判斷不變。子代理狀態影響 Inspector 卡片、窗格標題的子代理數，以及有子代理在跑時 Sidebar 不顯示 IDLE（`AgentActivity.isIdle`）；貼意見與 `wait` 只看主對話的狀態（`AgentPaneStatus.resolve`），不受影響。
+
 ## 7. 審閱貼上
 
 ### 7.1 `ReviewFeedbackDelivery`
@@ -402,6 +404,7 @@ App 結束時 codex 若正在工作，rollout 最後一個狀態事件停在 `ta
 - **第二次重開可能接不回對話（推測）**：codex 若 `resume` 後不更新 thread 的 `updated_at_ms`，重開後對不上對話，而 `prepareForTermination` 與標題變更時的 `updateAgentConversation` 會把已知的對話覆寫成 nil，再重開一次就變成一般 shell。這是一般窗格共用的接回邏輯，實機驗收第 10 步確認後另外處理。
 - **降版**：裝回不認得 `agentType` 欄位的舊版 Splex 時，舊版會忽略它，codex 任務被當成 claude 任務（找不到 claude 窗格，不能貼意見）。舊版只要存一次檔，`agentType` 欄位就會被丟掉，之後再升回新版，這些 codex 任務也會永久變成 claude 任務。不處理。
 - **codex 版本差異**：驗證只涵蓋 0.164.0；之後 codex 若改變位置參數或 `--` 的處理，啟動會失敗並在終端機顯示錯誤。
+- **daemon 在一輪中途死掉（已知限制，2026-10-28 決定不處理）**：rollout 不會留下 `task_complete` 或 `turn_aborted`，只讀 rollout 看不出 daemon 已經不在，子代理會一直是執行中、主對話會一直是 busy。這跟 resume 無關，一般執行中也一樣；6.5 的 90 秒寬限只處理「resume 後完全沒有進度」的情況，resume 後寫過一筆進度就不再適用。不採用「安靜太久就算停止」：codex 的紀錄沒有等授權事件，模型長時間生成也可能很久不寫，會把仍在跑的一輪誤判成停止，套在主對話上會讓忙碌中的 codex 被貼進意見。影響：子代理留在 Inspector 卡片與窗格標題的子代理數、Sidebar 不顯示 IDLE；主對話擋下貼意見、`wait` 等到逾時。codex TUI 是否會跟著 daemon 結束（結束的話 Splex 不再讀這個窗格的狀態，問題就不會出現）沒有實測。可靠的做法是向 daemon 查詢執行中的一輪，但那是 codex 的內部介面，留待之後評估。
 
 ## 14. 審查裁決（2026-10-24 兩隊對抗審查）
 

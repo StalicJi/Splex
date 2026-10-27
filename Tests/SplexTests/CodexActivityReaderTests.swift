@@ -117,7 +117,7 @@ final class CodexActivityReaderTests: XCTestCase {
         XCTAssertEqual(subagents.first?.activity, "exec_command")
     }
 
-    /// 被中斷的子代理算停止；`codex resume` 前留下、沒做完的子代理不可能還在這個程序裡跑，也算停止。
+    /// 被中斷的子代理算停止；`codex resume` 前留下、沒做完、啟動後過了寬限期都沒有進度的，也算停止。
     func testAbortedOrLeftoverSubagentsAreStopped() async throws {
         try fixture.addThread(id: "th1", cwd: "/w", createdAt: start + 1, updatedAt: start + 2)
         let rollouts = try ["aborted", "leftover", "running"].enumerated().map { index, id in
@@ -131,9 +131,35 @@ final class CodexActivityReaderTests: XCTestCase {
         ])
         try fixture.appendRollout(rollouts[1], [CodexHomeFixture.taskStarted(at: "2026-10-19T08:00:00.000Z")])
         try fixture.appendRollout(rollouts[2], [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:02.000Z")])
-        let activities = await reader().activities(for: [process])
+        let activities = await reader(now: start + 120).activities(for: [process])
         let states = Dictionary(uniqueKeysWithValues: try XCTUnwrap(activities[4242]).subagents.map { ($0.id, $0.state) })
         XCTAssertEqual(states, ["aborted": .stopped, "leftover": .stopped, "running": .running])
+    }
+
+    /// 子代理也跑在 app-server daemon 裡：resume 前留下的，啟動後有進度或還在寬限期內，都可能仍在跑。
+    func testLeftoverSubagentStillRunningInDaemonOrWithinGraceIsRunning() async throws {
+        try fixture.addThread(id: "th1", cwd: "/w", createdAt: start - 86_400, updatedAt: start + 5)
+        let progressed = try fixture.addThread(id: "progressed", cwd: "/w", threadSource: "subagent",
+                                               createdAt: start - 600, updatedAt: start + 6, nickname: "progressed")
+        let quiet = try fixture.addThread(id: "quiet", cwd: "/w", threadSource: "subagent",
+                                          createdAt: start - 600, updatedAt: start - 500, nickname: "quiet")
+        for id in ["progressed", "quiet"] { try fixture.addSpawnEdge(parent: "th1", child: id) }
+        try fixture.appendRollout(progressed, [
+            CodexHomeFixture.taskStarted(at: "2026-10-19T08:50:00.000Z"),
+            CodexHomeFixture.toolCall("exec_command", at: "2026-10-19T08:54:00.000Z"),
+        ])
+        try fixture.appendRollout(quiet, [CodexHomeFixture.taskStarted(at: "2026-10-19T08:50:00.000Z")])
+
+        let withinGrace = await reader(now: start + 30).activities(for: [process])
+        XCTAssertEqual(try states(in: withinGrace), ["progressed": .running, "quiet": .running])
+
+        let afterGrace = await reader(now: start + 600).activities(for: [process])
+        XCTAssertEqual(try states(in: afterGrace), ["progressed": .running, "quiet": .stopped],
+                       "啟動後有進度的仍在 daemon 裡跑；過了寬限期都沒有進度的才算停止")
+    }
+
+    private func states(in activities: [Int32: AgentActivity]) throws -> [String: Subagent.State] {
+        Dictionary(uniqueKeysWithValues: try XCTUnwrap(activities[4242]).subagents.map { ($0.id, $0.state) })
     }
 
     /// 同目錄第二個 Codex 剛開、還沒寫出自己的對話時，候選只剩第一個的；兩個都不能對上。

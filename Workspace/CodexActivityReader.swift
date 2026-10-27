@@ -52,30 +52,33 @@ actor CodexActivityReader {
     /// Codex 子代理關係表的 status 一律是 open，不可靠；狀態看子代理自己的紀錄。紀錄裡沒有失敗訊號。
     private func subagent(_ thread: CodexThread, rollout: CodexRollout, processStartedAt: Date) -> Subagent {
         Subagent(
-            id: thread.id, name: thread.displayName, state: Self.state(of: rollout, processStartedAt: processStartedAt),
+            id: thread.id, name: thread.displayName, state: state(of: rollout, processStartedAt: processStartedAt),
             activity: rollout.activity ?? "思考中", startedAt: rollout.startedAt, lastActivityAt: rollout.lastActivityAt)
     }
 
-    /// 被中斷的算停止；做完一輪算完成；最後一筆紀錄早於這次程序啟動的，是 `codex resume` 前留下、沒做完的，
-    /// 不可能還在這個程序裡跑，也算停止；其餘在執行。
-    private static func state(of rollout: CodexRollout, processStartedAt: Date) -> Subagent.State {
+    /// 被中斷的算停止；做完一輪算完成；`codex resume` 前留下、沒做完、已經中斷的，也算停止；其餘在執行。
+    private func state(of rollout: CodexRollout, processStartedAt: Date) -> Subagent.State {
         if rollout.wasAborted { return .stopped }
         if rollout.isFinished { return .completed }
-        if let last = rollout.lastActivityAt, last < processStartedAt { return .stopped }
-        return .running
+        return wasInterruptedBeforeResume(rollout, processStartedAt: processStartedAt) ? .stopped : .running
     }
 
     /// codex 的對話跑在 app-server daemon 裡，結束 app 後那一輪會繼續，`codex resume` 接回時可能仍在進行，
     /// 但下一筆進度要等工具呼叫回來（最多將近一分鐘）才寫。超過這段時間都沒有進度，才當成那一輪已經中斷。
     static let resumedTurnGrace: TimeInterval = 90
 
-    /// 最後的狀態事件早於這次程序啟動、仍是忙碌的，是 `codex resume` 前留下的：程序啟動後有進度，表示那一輪仍在 daemon 裡跑；
-    /// 啟動後超過寬限期都沒有進度，表示那一輪已經中斷（例如 daemon 也結束了），算閒置。
+    /// 最後的狀態事件早於這次程序啟動、仍是忙碌的，是 `codex resume` 前留下的；那一輪已經中斷才算閒置。
     private func status(of rollout: CodexRollout, processStartedAt: Date) -> AgentActivity.Status? {
         guard rollout.status == .busy, let changedAt = rollout.statusChangedAt, changedAt < processStartedAt else {
             return rollout.status
         }
-        if let progress = rollout.lastProgressAt, progress >= processStartedAt { return .busy }
-        return now().timeIntervalSince(processStartedAt) < Self.resumedTurnGrace ? .busy : .idle
+        return wasInterruptedBeforeResume(rollout, processStartedAt: processStartedAt) ? .idle : .busy
+    }
+
+    /// 最後的進度早於這次程序啟動，而且啟動後超過寬限期都沒有新進度：那一輪沒有在 daemon 裡繼續（例如 daemon 也結束了）。
+    /// 啟動後有進度，或還在寬限期內，都可能仍在跑。
+    private func wasInterruptedBeforeResume(_ rollout: CodexRollout, processStartedAt: Date) -> Bool {
+        guard let progress = rollout.lastProgressAt, progress < processStartedAt else { return false }
+        return now().timeIntervalSince(processStartedAt) >= Self.resumedTurnGrace
     }
 }
