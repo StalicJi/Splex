@@ -1,5 +1,14 @@
 import Foundation
 
+/// 要併入貼回內容的檢查失敗資訊；`exitCode` 與 `timeoutMinutes` 二擇一。
+struct CheckFailureFeedback: Equatable {
+    let name: String
+    let command: String
+    let exitCode: Int32?
+    let timeoutMinutes: Int?
+    let outputTail: String
+}
+
 /// 把審閱意見組成要貼進 claude 輸入框的文字（純函式，無副作用）。
 enum ReviewFeedbackPrompt {
     static let maximumQuotedLines = 8
@@ -8,7 +17,7 @@ enum ReviewFeedbackPrompt {
     private static let indent = "   "
 
     /// spec 第 4 節的格式；沒有結尾換行。
-    static func make(_ comments: [ReviewComment]) -> String {
+    static func make(_ comments: [ReviewComment], checkFailure: CheckFailureFeedback? = nil) -> String {
         let sorted = comments.enumerated().sorted { lhs, rhs in
             if lhs.element.path != rhs.element.path { return lhs.element.path < rhs.element.path }
             if lhs.element.anchor.lines.lowerBound != rhs.element.anchor.lines.lowerBound {
@@ -17,14 +26,38 @@ enum ReviewFeedbackPrompt {
             return lhs.offset < rhs.offset
         }.map(\.element)
 
-        let header = [
-            "請依照以下 code review 意見修改這個 worktree 的程式碼。",
-            "行號是審閱當時的位置；如果已經變動，以引用的程式碼為準。",
-        ].joined(separator: "\n")
-        let sections = sorted.enumerated().map { index, comment in
+        let header = checkFailure == nil
+            ? [
+                "請依照以下 code review 意見修改這個 worktree 的程式碼。",
+                "行號是審閱當時的位置；如果已經變動，以引用的程式碼為準。",
+            ].joined(separator: "\n")
+            : "請修正以下問題。"
+        let failureSections = checkFailure.map { [failureSection($0)] } ?? []
+        let commentSections = sorted.enumerated().map { index, comment in
             section(number: index + 1, comment: comment)
         }
-        return ([header] + sections).joined(separator: "\n\n")
+        return ([header] + failureSections + commentSections).joined(separator: "\n\n")
+    }
+
+    private static func failureSection(_ failure: CheckFailureFeedback) -> String {
+        let exitDescription = failure.timeoutMinutes.map { "逾時（\($0) 分鐘）" }
+            ?? failure.exitCode.map(String.init)
+            ?? "未知"
+        var lines = [
+            "檢查失敗：\(singleLine(failure.name))",
+            "指令：\(singleLine(failure.command))",
+            "結束碼：\(exitDescription)",
+            "輸出最後 40 行：",
+        ]
+        lines += sanitizedOutput(failure.outputTail).components(separatedBy: "\n").map { indent + $0 }
+        return lines.joined(separator: "\n")
+    }
+
+    /// 檢查輸出可能帶 ANSI 序列與控制字元：先整段移除 ANSI 序列，再去掉其餘控制字元（保留 \n、\t）。
+    static func sanitizedOutput(_ text: String) -> String {
+        let withoutAnsi = text.replacingOccurrences(
+            of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression)
+        return sanitized(withoutAnsi)
     }
 
     private static func section(number: Int, comment: ReviewComment) -> String {

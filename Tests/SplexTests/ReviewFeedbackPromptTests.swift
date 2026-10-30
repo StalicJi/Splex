@@ -105,4 +105,65 @@ final class ReviewFeedbackPromptTests: XCTestCase {
         XCTAssertEqual(locationLine, "1. a[201~b.swift 原本第 3 行（已刪除；rename 前是 o[201~ld.swift）")
         XCTAssertFalse(prompt.contains("\u{1B}"))
     }
+    private let failedTest = CheckFailureFeedback(
+        name: "測試", command: "make test", exitCode: 2, timeoutMinutes: nil,
+        outputTail: "FAIL a\nFAIL b")
+
+    func testOnlyCheckFailureUsesFixHeader() {
+        let expected = """
+        請修正以下問題。
+
+        檢查失敗：測試
+        指令：make test
+        結束碼：2
+        輸出最後 40 行：
+           FAIL a
+           FAIL b
+        """
+        XCTAssertEqual(ReviewFeedbackPrompt.make([], checkFailure: failedTest), expected)
+    }
+
+    func testFailureBeforeComments() {
+        let prompt = ReviewFeedbackPrompt.make([makeComment(path: "a.swift", lines: 1...1)],
+                                               checkFailure: failedTest)
+        XCTAssertTrue(prompt.hasPrefix("請修正以下問題。\n\n檢查失敗：測試\n"))
+        XCTAssertFalse(prompt.contains("請依照以下 code review 意見"))
+        let failureRange = try! XCTUnwrap(prompt.range(of: "檢查失敗：測試"))
+        let commentRange = try! XCTUnwrap(prompt.range(of: "1. a.swift 第 1 行"))
+        XCTAssertLessThan(failureRange.lowerBound, commentRange.lowerBound)
+        XCTAssertTrue(prompt.contains("   FAIL b\n\n1. a.swift"))
+    }
+
+    func testTimeoutLine() {
+        let timedOut = CheckFailureFeedback(name: "建置", command: "make", exitCode: nil,
+                                            timeoutMinutes: 15, outputTail: "x")
+        let prompt = ReviewFeedbackPrompt.make([], checkFailure: timedOut)
+        XCTAssertTrue(prompt.contains("結束碼：逾時（15 分鐘）\n"))
+    }
+
+    func testCommentsOnlyUnchanged() {
+        let comment = makeComment(path: "a.swift", lines: 1...1)
+        let expected = """
+        \(header)
+
+        1. a.swift 第 1 行
+           > code
+           body
+        """
+        XCTAssertEqual(ReviewFeedbackPrompt.make([comment]), expected)
+        XCTAssertEqual(ReviewFeedbackPrompt.make([comment], checkFailure: nil), expected)
+    }
+
+    func testSanitizedOutputStripsEscapes() {
+        XCTAssertEqual(ReviewFeedbackPrompt.sanitizedOutput("\u{1B}[31mfail\u{1B}[0m\u{7}"), "fail")
+        XCTAssertEqual(ReviewFeedbackPrompt.sanitizedOutput("a\tb\nc\r\u{0}d"), "a\tb\ncd")
+    }
+
+    func testFailureFieldsAreSanitized() {
+        let dirty = CheckFailureFeedback(name: "測\u{1B}試", command: "make\u{7}\ntest", exitCode: 1,
+                                         timeoutMinutes: nil, outputTail: "o\u{1B}[201~k")
+        let prompt = ReviewFeedbackPrompt.make([], checkFailure: dirty)
+        XCTAssertFalse(prompt.contains("\u{1B}"))
+        XCTAssertTrue(prompt.contains("檢查失敗：測試\n指令：maketest\n"))
+    }
 }
