@@ -13,8 +13,10 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     private var _worktrees: Set<String> = []
     private var _existingBranches: Set<String> = ["main"]
     private var _heldAddWorktree: Gate?
+    private var _heldWorktreeFingerprint: Gate?
     private var _fingerprints: [String] = ["fingerprint-0"]
     private var _fingerprintCallCount = 0
+    private var _completedFingerprintCount = 0
     private var _changedPathsValue: [String] = []
 
     var currentBranch: String? = "main"
@@ -41,6 +43,8 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         get { lock.withLock { _fingerprints } }
         set { lock.withLock { _fingerprints = newValue; _fingerprintCallCount = 0 } }
     }
+    /// 已回傳（含停在閘門後放行）的 `worktreeFingerprint` 次數。
+    var completedFingerprintCount: Int { lock.withLock { _completedFingerprintCount } }
     var changedPathsValue: [String] {
         get { lock.withLock { _changedPathsValue } }
         set { lock.withLock { _changedPathsValue = newValue } }
@@ -65,11 +69,21 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         return gate
     }
 
-    /// `holdAddWorktree` 的閘門；先 release 再被等待時直接通過。
+    /// 讓下一次 `worktreeFingerprint` 停在 git 執行途中，直到 `Gate.release()`（測試算指紋期間發生的事）。
+    func holdWorktreeFingerprint() -> Gate {
+        let gate = Gate()
+        lock.withLock { _heldWorktreeFingerprint = gate }
+        return gate
+    }
+
+    /// `holdAddWorktree`／`holdWorktreeFingerprint` 的閘門；先 release 再被等待時直接通過。
     final class Gate: @unchecked Sendable {
         private let lock = NSLock()
         private var isReleased = false
         private var waiter: CheckedContinuation<Void, Never>?
+
+        /// 已有呼叫停在閘門前。
+        var isWaiting: Bool { lock.withLock { waiter != nil } }
 
         func release() {
             let waiting: CheckedContinuation<Void, Never>? = lock.withLock {
@@ -219,9 +233,15 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
 
     func worktreeFingerprint(worktree: String) async throws -> String {
         try record("worktreeFingerprint", worktree)
+        let held: Gate? = lock.withLock {
+            defer { _heldWorktreeFingerprint = nil }
+            return _heldWorktreeFingerprint
+        }
+        await held?.wait()
         return lock.withLock {
             let index = min(_fingerprintCallCount, _fingerprints.count - 1)
             _fingerprintCallCount += 1
+            _completedFingerprintCount += 1
             return _fingerprints[index]
         }
     }

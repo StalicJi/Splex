@@ -10,7 +10,13 @@ final class FakeTaskCheckRunner: TaskCheckRunning, @unchecked Sendable {
     private var _progress: (@MainActor @Sendable (TaskCheckRun) -> Void)?
     private var _continuation: CheckedContinuation<TaskCheckRun, Never>?
     private var _cancelRequests: [Bool] = []
+    private var _finishesOnCancel = true
 
+    /// false 時停止只記下要求，由測試呼叫 `finish` 決定何時結束（模擬 SIGTERM 之後的寬限期）。
+    var finishesOnCancel: Bool {
+        get { lock.withLock { _finishesOnCancel } }
+        set { lock.withLock { _finishesOnCancel = newValue } }
+    }
     var plan: TaskCheckPlan? { lock.withLock { _plan } }
     var startFingerprint: String? { lock.withLock { _startFingerprint } }
     /// 每次 `cancel` 的 `force` 參數。
@@ -38,6 +44,7 @@ final class FakeTaskCheckRunner: TaskCheckRunning, @unchecked Sendable {
     func cancel(force: Bool) {
         let waiting: (CheckedContinuation<TaskCheckRun, Never>, TaskCheckRun)? = lock.withLock {
             _cancelRequests.append(force)
+            guard _finishesOnCancel else { return nil }
             defer { _continuation = nil }
             return _continuation.map { ($0, makeRun(.cancelled, steps: nil)) }
         }
@@ -98,6 +105,8 @@ final class TaskCheckCoordinatorTests: XCTestCase {
     private var runners: [FakeTaskCheckRunner] = []
     private var saved: [TaskDocument] = []
     private var clock = Date(timeIntervalSince1970: 1_000)
+    /// 套到之後建立的 runner。
+    private var runnersFinishOnCancel = true
 
     private let build = ProjectCheck(id: CheckID(), name: "建置", command: "make")
     private let unitTest = ProjectCheck(id: CheckID(), name: "測試", command: "make test")
@@ -139,6 +148,7 @@ final class TaskCheckCoordinatorTests: XCTestCase {
             tasks: tasks, workspaces: workspaces, git: git, logRoot: logRoot,
             makeRunner: { [unowned self] in
                 let runner = FakeTaskCheckRunner()
+                runner.finishesOnCancel = runnersFinishOnCancel
                 runners.append(runner)
                 return runner
             },
@@ -538,20 +548,116 @@ final class TaskCheckCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.isRunningOrQueued(id))
     }
 
+    /// spec 5.3：開始合併要等檢查真的結束（含寬限期）才 commitAll。
     func testWillBeginMergeStopsChecks() async throws {
+        runnersFinishOnCancel = false
         try makeCoordinator(settings: twoChecks)
         let id = try await makeTask("Fix Login")
         answer(id)
         let running = await runner(1)
         answer(id)
 
-        _ = try await tasks.beginMerge(id)
+        let merge = Task { try await tasks.beginMerge(id) }
+        await waitUntil("送出停止") { running?.cancelRequests == [false] }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(git.callNames().contains("commitAll"), "runner 還在寬限期，不能先 commitAll")
 
-        XCTAssertEqual(running?.cancelRequests, [false])
-        await waitUntil("停止後寫回") { task(id).lastCheck?.outcome != .running }
-        await settle(id)
+        running?.finish(.cancelled)
+        _ = try await merge.value
+
+        XCTAssertTrue(git.callNames().contains("commitAll"))
         XCTAssertEqual(task(id).lastCheck?.outcome, .cancelled)
+        XCTAssertFalse(coordinator.isRunningOrQueued(id))
         XCTAssertEqual(runners.count, 1, "回答完成排的重跑也一起移除")
+    }
+
+    /// spec 5.4：停止後等下一次回答完成才再跑；runner 還在寬限期內收到的回答完成就是下一次。
+    func testAnsweredDuringStopGraceRunsAgain() async throws {
+        runnersFinishOnCancel = false
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        answer(id)
+        let running = await runner(1)
+
+        coordinator.stop(id)
+        answer(id)
+        running?.finish(.cancelled)
+
+        await runner(2)
+        XCTAssertEqual(running?.cancelRequests, [false])
+    }
+
+    func testStopWithoutAnswerDoesNotRunAgain() async throws {
+        runnersFinishOnCancel = false
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        answer(id)
+        let running = await runner(1)
+        answer(id)
+
+        coordinator.stop(id)
+        running?.finish(.cancelled)
+        await settle(id)
+
+        XCTAssertEqual(runners.count, 1, "停止前排的重跑一起取消")
+        XCTAssertEqual(task(id).lastCheck?.outcome, .cancelled)
+    }
+
+    // MARK: - 算指紋期間的重入
+
+    func testStopWhileComputingStartFingerprint() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        let gate = git.holdWorktreeFingerprint()
+        answer(id)
+        await waitUntil("開始指紋停在閘門") { gate.isWaiting }
+
+        coordinator.stop(id)
+        XCTAssertTrue(coordinator.isRunningOrQueued(id), "指紋還沒回來，這次還沒結束")
+        gate.release()
+        await settle(id)
+
+        XCTAssertTrue(runners.isEmpty, "停止後不建 runner")
+        XCTAssertNil(task(id).lastCheck, "沒開始就停止，不留紀錄")
+    }
+
+    func testStopAllWhileComputingEndFingerprint() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        answer(id)
+        let running = await runner(1)
+        let gate = git.holdWorktreeFingerprint()
+        running?.finish(.passed)
+        await waitUntil("結束指紋停在閘門") { gate.isWaiting }
+
+        coordinator.stopAll()
+        XCTAssertEqual(task(id).lastCheck?.outcome, .interrupted)
+        let completed = git.completedFingerprintCount
+        gate.release()
+        await waitUntil("結束指紋回傳") { git.completedFingerprintCount > completed }
+        for _ in 0..<50 { await Task.yield() }
+
+        XCTAssertEqual(task(id).lastCheck?.outcome, .interrupted, "App 結束後晚到的結果不寫回")
+        XCTAssertFalse(coordinator.isRunningOrQueued(id))
+    }
+
+    func testTurnWhileComputingEndFingerprintMarksStale() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        advanceClock()
+        answer(id)
+        let running = await runner(1)
+        let gate = git.holdWorktreeFingerprint()
+        running?.finish(.passed)
+        await waitUntil("結束指紋停在閘門") { gate.isWaiting }
+
+        advanceClock()
+        turn(id)
+        XCTAssertFalse(coordinator.status(of: id).isStale, "結果還沒寫回")
+        gate.release()
+        await waitUntil("結果寫回") { task(id).lastCheck?.outcome == .passed }
+
+        XCTAssertTrue(coordinator.status(of: id).isStale)
     }
 
     // MARK: - 過期
@@ -617,6 +723,48 @@ final class TaskCheckCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.status(of: id).isStale)
         await finish(running, .passed, id)
         XCTAssertFalse(coordinator.status(of: id).isStale)
+    }
+
+    /// Ruling 8、11：指紋沒變而略過時，結果仍然有效，清掉過期；但「附上檢查失敗」不自動恢復。
+    func testSkipClearsStale() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        git.fingerprints = ["f1"]
+        await runOnce(id, .failed(step: 0))
+        advanceClock()
+        turn(id)
+        XCTAssertTrue(coordinator.status(of: id).isStale)
+        XCTAssertFalse(coordinator.attachesFailure(id))
+
+        advanceClock()
+        answer(id)
+        await settle(id)
+
+        XCTAssertEqual(runners.count, 1, "指紋沒變，略過")
+        XCTAssertFalse(coordinator.status(of: id).isStale)
+        XCTAssertFalse(coordinator.attachesFailure(id))
+    }
+
+    /// 算指紋期間 agent 又工作，剛算的指紋已不代表現在的內容，略過時不清過期。
+    func testTurnWhileComputingSkipFingerprintKeepsStale() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        git.fingerprints = ["f1"]
+        await runOnce(id, .passed)
+        advanceClock()
+        turn(id)
+        let gate = git.holdWorktreeFingerprint()
+
+        advanceClock()
+        answer(id)
+        await waitUntil("開始指紋停在閘門") { gate.isWaiting }
+        advanceClock()
+        turn(id)
+        gate.release()
+        await settle(id)
+
+        XCTAssertEqual(runners.count, 1)
+        XCTAssertTrue(coordinator.status(of: id).isStale)
     }
 
     // MARK: - 檢查改了檔案

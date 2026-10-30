@@ -433,7 +433,7 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(message, "Fix Login\n\n把登入修好")
     }
 
-    /// spec 5.3：開始合併時先停掉檢查，再執行 commitAll；hook 被呼叫時任務已標成進行中。
+    /// spec 5.3：開始合併時先停掉檢查（等 hook 返回），再執行 commitAll；hook 被呼叫時任務已標成進行中。
     func testBeginMergeCallsHookBeforeCommitAll() async throws {
         let (manager, id) = try await makeReviewingTask()
         var callsAtHook: [String]?

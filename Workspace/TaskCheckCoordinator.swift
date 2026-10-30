@@ -30,8 +30,11 @@ final class TaskCheckCoordinator {
         /// 還在算指紋、尚未決定要不要跑時為 nil。
         var progress: TaskCheckRun?
         var isStopRequested = false
-        /// 執行中又回答完成：不中斷，結束後再排一次（spec 5.3）。
+        /// 執行中又回答完成：不中斷，結束後再排一次（spec 5.3）。停止之後、還在寬限期內收到的回答完成
+        /// 就是 spec 5.4 說的「下一次回答完成」，也照樣排。
         var rerunsAfterward = false
+        /// `stopAndWait` 等這次執行結束（離開 `activeChecks`）。
+        var finishWaiters: [CheckedContinuation<Void, Never>] = []
 
         init(taskID: TaskID, isManual: Bool, startedAt: Date) {
             self.taskID = taskID
@@ -57,7 +60,7 @@ final class TaskCheckCoordinator {
         self.logRoot = logRoot
         self.makeRunner = makeRunner
         self.now = now
-        tasks.onWillBeginMerge = { [weak self] id in self?.stop(id) }
+        tasks.onWillBeginMerge = { [weak self] id in await self?.stopAndWait(id) }
     }
 
     // MARK: - 觸發
@@ -108,6 +111,14 @@ final class TaskCheckCoordinator {
         onChange?()
     }
 
+    /// 停止並等這次執行真的結束（含 SIGTERM 之後的寬限期）才返回。開始合併前用：
+    /// 檢查（formatter、會跑 git 的指令）若還在改檔或握著 index.lock，會和 commitAll 互相干擾（spec 5.3）。
+    func stopAndWait(_ id: TaskID) async {
+        stop(id)
+        guard let check = activeCheck(for: id)?.check else { return }
+        await withCheckedContinuation { check.finishWaiters.append($0) }
+    }
+
     /// App 結束前同步呼叫（在 `taskManager.flush()` 之前）：直接 SIGKILL，執行中的記為 interrupted。
     func stopAll() {
         queues.removeAll()
@@ -119,7 +130,7 @@ final class TaskCheckCoordinator {
             for index in run.steps.indices where run.steps[index].state == .running { run.steps[index].state = .pending }
             tasks.recordCheck(run, for: check.taskID)
         }
-        activeChecks.removeAll()
+        for projectID in Array(activeChecks.keys) { deactivate(projectID) }
         onChange?()
     }
 
@@ -135,7 +146,7 @@ final class TaskCheckCoordinator {
         for (projectID, check) in activeChecks where !existing.contains(check.taskID) {
             check.isStopRequested = true
             check.runner?.cancel(force: false)
-            activeChecks[projectID] = nil
+            deactivate(projectID)
             changed = true
             startNextCheck(in: projectID)
         }
@@ -284,6 +295,10 @@ final class TaskCheckCoordinator {
         // spec 5.2：內容和上次有結論的檢查結束時一樣，結果仍然成立，不必重跑。
         if !check.isManual, let startFingerprint, let last = current.lastCheck,
            last.endFingerprint == startFingerprint, Self.isConclusive(last.outcome) {
+            // Ruling 8：過期的意思是「之後又有變更」；內容沒變，結果仍然有效，清掉過期標記。
+            // 但算指紋期間 agent 又被看到在工作時，剛算的指紋已不代表現在的內容，不清。
+            // 「附上檢查失敗」不跟著恢復（Ruling 11）：使用者可能已手動取消勾選，分不出來。
+            if !agentWorked(during: check) { staleTaskIDs.remove(current.id) }
             return release(check, in: projectID)
         }
 
@@ -319,8 +334,7 @@ final class TaskCheckCoordinator {
         // 結果不代表最後的內容，標成過期；涵蓋 spec 5.5 第 1、2 條在執行期間發生的情況。
         // 反之 agent 沒動過，開始與結束的指紋不同就只可能是檢查自己改了檔案（lockfile、formatter），
         // 這時不算過期，記下 `modifiedPaths` 讓使用者知道合併時會一起帶入。
-        let agentWorkedDuringCheck = lastTurnSeenAt[check.taskID].map { $0 >= check.startedAt } ?? false
-        let isStale = Self.isConclusive(run.outcome) && agentWorkedDuringCheck
+        let isStale = Self.isConclusive(run.outcome) && agentWorked(during: check)
         if isStale { run.modifiedPaths = [] }
         tasks.recordCheck(run, for: check.taskID)
         if isStale { staleTaskIDs.insert(check.taskID) }
@@ -350,8 +364,8 @@ final class TaskCheckCoordinator {
 
     private func release(_ check: ActiveCheck, in projectID: ProjectID) {
         guard isActive(check, in: projectID) else { return }
-        activeChecks[projectID] = nil
-        if check.rerunsAfterward && !check.isStopRequested {
+        deactivate(projectID)
+        if check.rerunsAfterward {
             queues[projectID, default: []].append(QueueEntry(taskID: check.taskID, isManual: false))
         }
         startNextCheck(in: projectID)
@@ -383,6 +397,18 @@ final class TaskCheckCoordinator {
 
     private func isActive(_ check: ActiveCheck, in projectID: ProjectID) -> Bool {
         activeChecks[projectID] === check
+    }
+
+    /// 移出執行中，並讓 `stopAndWait` 返回。
+    private func deactivate(_ projectID: ProjectID) {
+        let check = activeChecks.removeValue(forKey: projectID)
+        check?.finishWaiters.forEach { $0.resume() }
+        check?.finishWaiters = []
+    }
+
+    /// 從這次開始（離開佇列）到現在，任務 agent 是否被看到在工作。
+    private func agentWorked(during check: ActiveCheck) -> Bool {
+        lastTurnSeenAt[check.taskID].map { $0 >= check.startedAt } ?? false
     }
 
     private func markStale(_ id: TaskID) {
