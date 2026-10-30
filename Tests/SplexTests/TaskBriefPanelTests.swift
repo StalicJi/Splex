@@ -133,7 +133,7 @@ final class TaskBriefPanelTests: XCTestCase {
             step("Lint", .pending),
         ]))
         let pendingName = try label("Lint", in: panel)
-        XCTAssertEqual(pendingName.textColor, .tertiaryLabelColor, "pending 名稱轉灰")
+        XCTAssertEqual(pendingName.textColor, .secondaryLabelColor, "pending 名稱轉灰（Legible Text Rule：不用 tertiary）")
         XCTAssertEqual(try label("建置", in: panel).textColor, .labelColor)
         XCTAssertTrue(texts(in: panel).contains("12 秒"), "耗時沿用 Inspector 子代理的寫法")
 
@@ -146,7 +146,7 @@ final class TaskBriefPanelTests: XCTestCase {
             step("Lint", .pending),
         ]))
         XCTAssertEqual(texts(in: stopped).filter { $0 == "已停止" }.count, 1, "\(texts(in: stopped))")
-        XCTAssertEqual(try label("Lint", in: stopped).textColor, .tertiaryLabelColor)
+        XCTAssertEqual(try label("Lint", in: stopped).textColor, .secondaryLabelColor)
     }
 
     func testExitCode127Hint() {
@@ -237,6 +237,95 @@ final class TaskBriefPanelTests: XCTestCase {
         for textView in descendants(of: NSTextView.self, in: panel) {
             XCTAssertEqual(textView.font, Typography.data, "輸出尾段用 Data 字型")
         }
+    }
+
+    // MARK: - 修正第 1 輪：不重建、焦點、當掉後的紀錄、驗收條件文字
+
+    func testQueuedUpdateKeepsOutputView() throws {
+        let queued = status(.queued, steps: failedStatus.steps)
+        let task = makeTask()
+        let panel = makePanel(task: task, status: queued)
+        let output = try XCTUnwrap(descendants(of: NSTextView.self, in: panel).first, "排隊時上次的失敗仍展開")
+
+        panel.update(task: task, status: queued, attachesFailure: true, hasChecks: true)
+
+        XCTAssertTrue(descendants(of: NSTextView.self, in: panel).first === output, "內容沒變時不換掉輸出")
+    }
+
+    func testRunningUpdateOnlyChangesElapsedInPlace() throws {
+        let startedAt = Date(timeIntervalSince1970: 1_792_000_000)
+        let running = TaskCheckStatus(
+            phase: .running(step: 1, of: 2), isStale: false, modifiedPaths: [],
+            steps: [step("建置", .passed, duration: 10), step("測試", .running)], startedAt: startedAt, finishedAt: nil)
+        let task = makeTask()
+        let panel = TaskBriefPanel()
+        var now = startedAt.addingTimeInterval(15)
+        panel.now = { now }
+        panel.update(task: task, status: running, attachesFailure: false, hasChecks: true)
+        let elapsed = try label("5 秒", in: panel)
+        let stop = try button("停止檢查", in: panel)
+
+        now = startedAt.addingTimeInterval(22)
+        panel.update(task: task, status: running, attachesFailure: false, hasChecks: true)
+
+        XCTAssertEqual(elapsed.stringValue, "12 秒", "經過時間原地更新")
+        XCTAssertTrue(try label("12 秒", in: panel) === elapsed)
+        XCTAssertTrue(try button("停止檢查", in: panel) === stop, "按鈕沒被換掉，焦點才不會被踢走")
+    }
+
+    func testRebuildRestoresFocus() throws {
+        let task = makeTask(criteria: ["可以登入"])
+        let panel = makePanel(task: task, attachesFailure: true)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: TaskBriefPanel.width, height: 800), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.contentView = panel
+        let output = try XCTUnwrap(descendants(of: NSTextView.self, in: panel).first)
+        XCTAssertTrue(window.makeFirstResponder(output))
+
+        // 附上旗標變了要重建；輸出沿用同一個實例，焦點也還原。
+        panel.update(task: task, status: failedStatus, attachesFailure: false, hasChecks: true)
+        XCTAssertTrue(descendants(of: NSTextView.self, in: panel).first === output, "重建時沿用輸出")
+        XCTAssertTrue(window.firstResponder === output, "重建後焦點還原到輸出")
+
+        // 勾選框能不能當 first responder 取決於「鍵盤完整操作」設定；能的話重建後要回到同一個語意位置。
+        let checkbox = try checkbox(labeled: "可以登入", in: panel)
+        if window.makeFirstResponder(checkbox) {
+            var confirmed = task
+            confirmed.confirmedCriteria = [0]
+            panel.update(task: confirmed, status: failedStatus, attachesFailure: false, hasChecks: true)
+            let rebuilt = try self.checkbox(labeled: "可以登入", in: panel)
+            XCTAssertEqual(rebuilt.state, .on)
+            XCTAssertTrue(window.firstResponder === rebuilt, "重建後焦點回到同一條驗收條件")
+        }
+    }
+
+    /// App 當掉時紀錄停在 outcome `.running`、步驟 `.running`，phase 是 `.incomplete`：不能顯示成還在跑。
+    func testRunningStepOutsideRunningPhaseIsNotInProgress() throws {
+        let crashed = makePanel(status: status(.incomplete, steps: [
+            step("建置", .passed, duration: 12),
+            step("測試", .running, tail: "half way"),
+            step("Lint", .running),
+        ]))
+        let texts = texts(in: crashed)
+        XCTAssertEqual(texts.filter { $0 == "已停止" }.count, 1, "有尾段的那一步推測為已停止（Ruling 21）：\(texts)")
+        XCTAssertEqual(try label("Lint", in: crashed).textColor, .secondaryLabelColor, "其餘比照 pending")
+        XCTAssertEqual(texts.filter { $0.hasSuffix("秒") || $0.hasSuffix("分") }, ["12 秒"], "只有結束的步驟有耗時，不累加")
+        XCTAssertEqual(descendants(of: NSImageView.self, in: crashed).filter { $0.image != nil }.count, 1, "只有通過那一步有符號")
+    }
+
+    func testCriterionTextTogglesAndIsReadOnce() throws {
+        let panel = makePanel(task: makeTask(criteria: ["可以登入"]))
+        var toggled: [Int] = []
+        panel.onToggleCriterion = { toggled.append($0) }
+        let text = try label("可以登入", in: panel)
+        XCTAssertFalse(text.isSelectable, "點文字是勾選，不是選取文字")
+        XCTAssertFalse(text.isAccessibilityElement(), "VoiceOver 只念勾選框")
+
+        let click = try XCTUnwrap(text.gestureRecognizers.first, "文字有點擊動作")
+        let target = try XCTUnwrap(click.target as? NSObject)
+        target.perform(try XCTUnwrap(click.action), with: click)
+        XCTAssertEqual(toggled, [0])
     }
 
     // MARK: - 輔助

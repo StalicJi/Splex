@@ -23,6 +23,8 @@ final class TaskBriefPanel: NSView {
     var onEditChecks: (() -> Void)?
     /// 步驟的完整輸出 log；nil 表示寫不進去或已清除，「完整輸出…」停用。
     var logURLForStep: (Int) -> URL? = { _ in nil }
+    /// 執行中步驟的經過時間以這個時間計算；測試換成固定時間。
+    var now: () -> Date = Date.init
 
     private struct Content: Equatable {
         let task: TaskModel
@@ -33,6 +35,17 @@ final class TaskBriefPanel: NSView {
 
     private let stack = NSStackView()
     private var content: Content?
+    /// 執行中那一步的耗時 label；內容沒變時只原地改它的文字，其他 view 都不動（焦點與 VoiceOver 位置才不會被踢走）。
+    private var runningElapsed: (label: NSTextField, index: Int)?
+    /// 輸出尾段依步驟與內容沿用；不得不重建時也不換掉，捲動位置與選取才會留著。
+    private var outputViews: [OutputKey: NSScrollView] = [:]
+    /// 重建期間可沿用的上一批輸出。
+    private var reusableOutputs: [OutputKey: NSScrollView] = [:]
+
+    private struct OutputKey: Hashable {
+        let index: Int
+        let text: String
+    }
     /// 使用者收起的失敗步驟；換了任務或換了一次檢查（`startedAt` 不同）就回到預設展開。
     private var collapsedSteps: Set<Int> = []
 
@@ -62,10 +75,19 @@ final class TaskBriefPanel: NSView {
     func update(task: TaskModel, status: TaskCheckStatus, attachesFailure: Bool, hasChecks: Bool) {
         if content?.task.id != task.id || content?.status.startedAt != status.startedAt { collapsedSteps = [] }
         let next = Content(task: task, status: status, attachesFailure: attachesFailure, hasChecks: hasChecks)
-        // 內容沒變就不重建，輸出的捲動位置才不會跳回開頭；執行中要更新經過時間，每次都重建。
-        if next == content, !Self.isInProgress(status.phase) { return }
+        // 每 2 秒都會呼叫；內容沒變時只更新經過時間，不重建。
+        guard next != content else { return refreshElapsed() }
         content = next
         rebuild()
+    }
+
+    private func refreshElapsed() {
+        guard let runningElapsed, let status = content?.status, status.steps.indices.contains(runningElapsed.index)
+        else { return }
+        let index = runningElapsed.index
+        runningElapsed.label.stringValue = elapsedText(
+            of: status.steps[index], state: Self.displayedState(of: status.steps[index], in: status), at: index,
+            status: status) ?? ""
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -76,8 +98,19 @@ final class TaskBriefPanel: NSView {
 
     // MARK: - 區段
 
+    /// 結構變了（步驟、展開、勾選、按鈕標題）才重建；重建前記下焦點的語意位置，重建後還原。
     private func rebuild() {
+        let focus = focusedKey()
+        reusableOutputs = outputViews
+        outputViews = [:]
+        runningElapsed = nil
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        buildSections()
+        reusableOutputs = [:]
+        if let focus { restoreFocus(focus) }
+    }
+
+    private func buildSections() {
         guard let content else { return }
         let task = content.task
         addSection("任務描述", accessories: [], rows: [Self.wrappingLabel(task.prompt, width: Self.contentWidth)])
@@ -86,7 +119,7 @@ final class TaskBriefPanel: NSView {
             addSection("驗收條件", accessories: [Typography.dataLabel(count)], rows: criterionRows(of: task))
         }
         guard content.hasChecks else {
-            let edit = Self.button("編輯檢查…") { [weak self] in self?.onEditChecks?() }
+            let edit = Self.button("編輯檢查…", focusKey: "editChecks") { [weak self] in self?.onEditChecks?() }
             addSection("檢查", accessories: [edit], rows: [])
             return
         }
@@ -94,7 +127,7 @@ final class TaskBriefPanel: NSView {
         var accessories: [NSView] = []
         if let summary = Self.summaryText(of: status) { accessories.append(Self.secondaryLabel(summary)) }
         let runTitle = Self.isInProgress(status.phase) ? "停止檢查" : "執行檢查"
-        accessories.append(Self.button(runTitle) { [weak self] in self?.onToggleRun?() })
+        accessories.append(Self.button(runTitle, focusKey: "run") { [weak self] in self?.onToggleRun?() })
         addSection("檢查", accessories: accessories, rows: checkRows(content))
     }
 
@@ -120,8 +153,12 @@ final class TaskBriefPanel: NSView {
             let toggle: () -> Void = { [weak self] in self?.onToggleCriterion?(index) }
             let checkbox = Self.checkbox("", isOn: task.confirmedCriteria.contains(index)) { _ in toggle() }
             checkbox.setAccessibilityLabel(criterion)
+            checkbox.identifier = Self.focusIdentifier("criterion-\(index)")
             let label = Self.wrappingLabel(criterion, width: Self.contentWidth - Self.detailIndent)
-            // 點文字也算勾選，跟有標題的勾選框一樣好按。
+            // 點文字也算勾選，跟有標題的勾選框一樣好按；文字不能選取（否則點擊變成選字），
+            // 也不單獨朗讀（勾選框的 label 已經是同一段文字）。
+            label.isSelectable = false
+            label.setAccessibilityElement(false)
             label.addGestureRecognizer(ClickRecognizer(handler: toggle))
             let row = NSStackView(views: [checkbox, label])
             row.alignment = .firstBaseline
@@ -154,17 +191,21 @@ final class TaskBriefPanel: NSView {
     private func stepRow(
         _ step: TaskCheckStep, at index: Int, status: TaskCheckStatus, isExpandable: Bool, isExpanded: Bool
     ) -> NSView {
+        let state = Self.displayedState(of: step, in: status)
         let symbol = NSImageView()
-        if let category = Self.category(of: step.state) {
+        if let category = Self.category(of: state) {
             symbol.image = TaskCheckSummary.symbolImage(for: category)
             symbol.contentTintColor = TaskCheckSummary.color(for: category, isStale: status.isStale, in: effectiveAppearance)
         }
         symbol.widthAnchor.constraint(equalToConstant: Self.symbolWidth).isActive = true
-        let isStopped = status.phase == .incomplete && step.state == .pending
+        // Ruling 21：status 沒帶 outcome，「已停止」是推測的——結果未完成（.incomplete）、這一步記回 pending，
+        // 而且有耗時或輸出（開始跑過）時，就是被停止或 App 結束時中斷的那一步。沒有耗時也沒有輸出時只能當成沒跑過。
+        let isStopped = status.phase == .incomplete && state == .pending
             && (step.duration != nil || !step.outputTail.isEmpty)
         let name = NSTextField(labelWithString: step.name)
         name.font = Typography.text
-        name.textColor = step.state == .pending && !isStopped ? .tertiaryLabelColor : .labelColor
+        // 灰用 secondary：tertiary 對比只有約 1.9:1，不符合 Legible Text Rule。
+        name.textColor = state == .pending && !isStopped ? .secondaryLabelColor : .labelColor
         name.lineBreakMode = .byTruncatingMiddle
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let spacer = NSView()
@@ -174,8 +215,10 @@ final class TaskBriefPanel: NSView {
             views.append(Self.secondaryLabel("已停止"))
         } else if step.state == .skipped {
             views.append(Self.secondaryLabel("略過"))
-        } else if let time = elapsedText(of: step, at: index, status: status) {
-            views.append(Typography.dataLabel(time))
+        } else if let time = elapsedText(of: step, state: state, at: index, status: status) {
+            let label = Typography.dataLabel(time)
+            if state == .running { runningElapsed = (label, index) }
+            views.append(label)
         }
         if isExpandable {
             let disclosure = ActionButton(title: "", handler: {})
@@ -183,6 +226,7 @@ final class TaskBriefPanel: NSView {
             disclosure.setButtonType(.pushOnPushOff)
             disclosure.state = isExpanded ? .on : .off
             disclosure.setAccessibilityLabel("\(step.name) 的輸出")
+            disclosure.identifier = Self.focusIdentifier("disclosure-\(index)")
             disclosure.handler = { [weak self] in self?.toggleExpanded(index) }
             views.append(disclosure)
         }
@@ -201,14 +245,16 @@ final class TaskBriefPanel: NSView {
         if step.state == .failed(exitCode: 127) {
             views.append(Self.wrappingLabel("找不到指令，請確認 PATH 或檢查設定", width: width))
         }
-        if !step.outputTail.isEmpty { views.append(Self.outputView(step.outputTail, width: width)) }
+        if !step.outputTail.isEmpty { views.append(outputView(step.outputTail, at: index, width: width)) }
         if let attaches {
-            views.append(Self.checkbox("貼到 \(agentName) 時附上這段", isOn: attaches) { [weak self] isOn in
+            let attach = Self.checkbox("貼到 \(agentName) 時附上這段", isOn: attaches) { [weak self] isOn in
                 self?.onSetAttachesFailure?(isOn)
-            })
+            }
+            attach.identifier = Self.focusIdentifier("attach")
+            views.append(attach)
         }
         let logURL = logURLForStep(index)
-        let fullOutput = Self.button("完整輸出…") { [weak self] in
+        let fullOutput = Self.button("完整輸出…", focusKey: "fullOutput-\(index)") { [weak self] in
             if let logURL { self?.onShowFullOutput?(logURL) }
         }
         fullOutput.isEnabled = logURL != nil
@@ -242,14 +288,47 @@ final class TaskBriefPanel: NSView {
     }
 
     /// 結束的步驟寫耗時；執行中的步驟寫經過時間（從前面步驟的耗時推回這一步的開始時間）。
-    private func elapsedText(of step: TaskCheckStep, at index: Int, status: TaskCheckStatus) -> String? {
+    private func elapsedText(
+        of step: TaskCheckStep, state: TaskCheckStep.StepState, at index: Int, status: TaskCheckStatus
+    ) -> String? {
         let origin = Date(timeIntervalSinceReferenceDate: 0)
-        if step.state == .running, let startedAt = status.startedAt {
+        if state == .running, let startedAt = status.startedAt {
             let before = status.steps.prefix(index).compactMap(\.duration).reduce(0, +)
-            return AgentPaneSummary.elapsed(from: startedAt.addingTimeInterval(before), to: Date())
+            return AgentPaneSummary.elapsed(from: startedAt.addingTimeInterval(before), to: now())
         }
-        guard step.state != .pending, let duration = step.duration else { return nil }
+        guard state != .pending, let duration = step.duration else { return nil }
         return AgentPaneSummary.elapsed(from: origin, to: origin.addingTimeInterval(duration))
+    }
+
+    // MARK: - 焦點
+
+    private static let focusPrefix = "TaskBriefPanel.focus."
+
+    private static func focusIdentifier(_ key: String) -> NSUserInterfaceItemIdentifier {
+        NSUserInterfaceItemIdentifier(focusPrefix + key)
+    }
+
+    /// 目前焦點所在控制項的語意位置（例如 criterion-0、attach、run）；焦點不在面板裡時為 nil。
+    private func focusedKey() -> NSUserInterfaceItemIdentifier? {
+        var view = window?.firstResponder as? NSView
+        while let current = view, current !== self {
+            if let identifier = current.identifier, identifier.rawValue.hasPrefix(Self.focusPrefix) { return identifier }
+            view = current.superview
+        }
+        return nil
+    }
+
+    private func restoreFocus(_ key: NSUserInterfaceItemIdentifier) {
+        guard let window, let target = Self.descendant(identifiedBy: key, in: self) else { return }
+        window.makeFirstResponder((target as? NSScrollView)?.documentView ?? target)
+    }
+
+    private static func descendant(identifiedBy key: NSUserInterfaceItemIdentifier, in root: NSView) -> NSView? {
+        for subview in root.subviews {
+            if subview.identifier == key { return subview }
+            if let found = descendant(identifiedBy: key, in: subview) { return found }
+        }
+        return nil
     }
 
     // MARK: - 文字
@@ -286,6 +365,13 @@ final class TaskBriefPanel: NSView {
         1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 6: "SIGABRT", 9: "SIGKILL", 10: "SIGBUS", 11: "SIGSEGV",
         13: "SIGPIPE", 14: "SIGALRM", 15: "SIGTERM",
     ]
+
+    /// 只有 phase 是執行中時，`.running` 的步驟才真的在跑；App 當掉留下的紀錄（phase 為 `.incomplete`）比照 pending。
+    private static func displayedState(of step: TaskCheckStep, in status: TaskCheckStatus) -> TaskCheckStep.StepState {
+        guard step.state == .running else { return step.state }
+        if case .running = status.phase { return .running }
+        return .pending
+    }
 
     private static func isInProgress(_ phase: TaskCheckStatus.Phase) -> Bool {
         switch phase {
@@ -330,8 +416,9 @@ final class TaskBriefPanel: NSView {
         return label
     }
 
-    private static func button(_ title: String, handler: @escaping () -> Void) -> ActionButton {
+    private static func button(_ title: String, focusKey: String, handler: @escaping () -> Void) -> ActionButton {
         let button = ActionButton(title: title, handler: handler)
+        button.identifier = focusIdentifier(focusKey)
         button.bezelStyle = .rounded
         button.controlSize = .small
         button.font = Typography.text
@@ -348,8 +435,16 @@ final class TaskBriefPanel: NSView {
         return checkbox
     }
 
-    /// 輸出尾段：Data 字型、可捲動，高度跟著內容、最高 150pt。
-    private static func outputView(_ text: String, width: CGFloat) -> NSView {
+    /// 輸出尾段：Data 字型、可捲動，高度跟著內容、最高 150pt。同一步、同樣內容沿用上一次的 view。
+    private func outputView(_ text: String, at index: Int, width: CGFloat) -> NSView {
+        let key = OutputKey(index: index, text: text)
+        let scroll = reusableOutputs[key] ?? Self.makeOutputView(text, width: width)
+        scroll.identifier = Self.focusIdentifier("output-\(index)")
+        outputViews[key] = scroll
+        return scroll
+    }
+
+    private static func makeOutputView(_ text: String, width: CGFloat) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
