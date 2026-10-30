@@ -178,4 +178,23 @@ final class ProjectChecksSheetTests: XCTestCase {
         XCTAssertNil(window.attachedSheet)
         XCTAssertEqual(workspaces.project(forRepository: "/work/app")?.checkSettings?.timeoutMinutes, 30)
     }
+
+    func testAccessibilityLabelsAndFonts() throws {
+        let sheet = try presentSheet()
+        let add = try button("＋", in: sheet)
+        let remove = try button("－", in: sheet)
+        XCTAssertEqual(add.accessibilityLabel(), "新增檢查")
+        XCTAssertEqual(add.toolTip, "新增檢查")
+        XCTAssertEqual(remove.accessibilityLabel(), "刪除檢查")
+        XCTAssertEqual(remove.toolTip, "刪除檢查")
+        XCTAssertEqual(try table(in: sheet).accessibilityLabel(), "檢查清單")
+        XCTAssertEqual(try button("儲存", in: sheet).font, Typography.text)
+        XCTAssertEqual(try button("取消", in: sheet).font, Typography.text)
+    }
+
+    func testDestinationIndexForDrop() {
+        XCTAssertEqual(ProjectChecksSheet.destinationIndex(source: 0, dropRow: 3), 2, "往下拖")
+        XCTAssertEqual(ProjectChecksSheet.destinationIndex(source: 3, dropRow: 1), 1, "往上拖")
+        XCTAssertEqual(ProjectChecksSheet.destinationIndex(source: 1, dropRow: 4), 3, "拖到最末（dropRow == count）")
+    }
 }

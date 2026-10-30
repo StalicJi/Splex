@@ -116,6 +116,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         checksLabel.lineBreakMode = .byTruncatingTail
         checksLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let editChecksButton = NSButton(title: "編輯檢查…", target: self, action: #selector(editChecks))
+        editChecksButton.font = Typography.text
         let checksRow = NSStackView(views: [checksLabel, editChecksButton])
         checksRow.spacing = 12
         updateChecksLine()
@@ -133,9 +134,9 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             [label("名稱："), nameField],
             [NSGridCell.emptyContentView, previewLabel],
             [label("任務描述："), promptScrollView],
-            [label("驗收條件："), criteriaScrollView],
+            [label("驗收條件：", font: Typography.text), criteriaScrollView],
             [NSGridCell.emptyContentView, criteriaHintLabel],
-            [label("檢查："), checksRow],
+            [label("檢查：", font: Typography.text), checksRow],
             [NSGridCell.emptyContentView, problemLabel],
         ])
         grid.rowSpacing = 6
@@ -175,8 +176,10 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         return stack
     }
 
-    private func label(_ text: String) -> NSTextField {
-        NSTextField(labelWithString: text)
+    private func label(_ text: String, font: NSFont? = nil) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        if let font { field.font = font }
+        return field
     }
 
     private func configureHint(_ field: NSTextField) {

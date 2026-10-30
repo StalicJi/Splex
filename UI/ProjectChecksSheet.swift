@@ -77,10 +77,13 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
         let addButton = NSButton(title: "＋", target: self, action: #selector(addRow))
         removeButton.target = self
         removeButton.action = #selector(removeRow)
-        for button in [addButton, removeButton] {
+        for (button, label) in [(addButton, "新增檢查"), (removeButton, "刪除檢查")] {
             button.bezelStyle = .smallSquare
             button.font = Typography.text
+            button.setAccessibilityLabel(label)
+            button.toolTip = label
         }
+        table.setAccessibilityLabel("檢查清單")
         let tableButtons = NSStackView(views: [addButton, removeButton])
         tableButtons.spacing = 4
 
@@ -113,8 +116,10 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
 
         let cancelButton = NSButton(title: "取消", target: self, action: #selector(cancel))
         cancelButton.keyEquivalent = "\u{1b}"
+        cancelButton.font = Typography.text
         let saveButton = NSButton(title: "儲存", target: self, action: #selector(save))
         saveButton.keyEquivalent = "\r"
+        saveButton.font = Typography.text
         let buttons = NSStackView(views: [NSView(), cancelButton, saveButton])
 
         let stack = NSStackView(views: [title, scrollView, tableButtons, autoRunCheckbox, timeoutRow, hint, errorLabel, buttons])
@@ -131,9 +136,11 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
     private func configureTable() {
         let nameColumn = NSTableColumn(identifier: Self.nameColumn)
         nameColumn.title = "名稱"
+        nameColumn.headerCell.font = Typography.text
         nameColumn.width = 140
         let commandColumn = NSTableColumn(identifier: Self.commandColumn)
         commandColumn.title = "指令"
+        commandColumn.headerCell.font = Typography.text
         commandColumn.width = 360
         table.addTableColumn(nameColumn)
         table.addTableColumn(commandColumn)
@@ -221,9 +228,14 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
     ) -> Bool {
         guard let text = info.draggingPasteboard.string(forType: Self.rowDragType), let source = Int(text),
               checks.indices.contains(source) else { return false }
-        let destination = source < row ? row - 1 : row
+        let destination = Self.destinationIndex(source: source, dropRow: row)
         move(from: source, to: destination)
         return true
+    }
+
+    /// 拖到第 `dropRow` 列「上方」；來源在它前面時，先移除來源會讓目標索引少 1。
+    static func destinationIndex(source: Int, dropRow: Int) -> Int {
+        source < dropRow ? dropRow - 1 : dropRow
     }
 
     private func move(from source: Int, to destination: Int) {
