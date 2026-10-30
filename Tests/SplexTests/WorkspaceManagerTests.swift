@@ -424,6 +424,88 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertFalse(manager.transfer(.tab(TabID()), to: a), "找不到來源時不動作")
     }
 
+    // MARK: - 在 Workspace 裡拖曳搬移
+
+    /// 第二個 Tab 的窗格拖到第一個 Tab 窗格的下緣：上下堆疊，空掉的 Tab 關閉，Shell 不重新啟動。
+    func testMovingPaneBesideAnotherPaneStacksThem() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let firstTab = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        manager.newTab(in: a)
+        let movedPane = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        let target = firstTab.activePaneID
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        XCTAssertFalse(manager.canMove(.pane(target), to: .beside(target, .down), in: a), "不能放在自己旁邊")
+        XCTAssertFalse(manager.canMove(.pane(movedPane), to: .beside(target, .down), in: b), "只在同一個 Workspace 裡搬")
+
+        XCTAssertTrue(manager.move(.pane(movedPane), to: .beside(target, .down), in: a))
+
+        let workspace = try XCTUnwrap(manager.workspace(a))
+        XCTAssertEqual(workspace.tabs.map(\.id), [firstTab.id], "搬空的 Tab 關閉")
+        let tab = try XCTUnwrap(workspace.selectedTab)
+        XCTAssertEqual(tab.layout.paneIDs, [target, movedPane])
+        guard case .split(let axis, _, _, _) = tab.layout.root else { return XCTFail("應該產生分割節點") }
+        XCTAssertEqual(axis, .vertical, "放在下緣是上下堆疊")
+        XCTAssertEqual(tab.activePaneID, movedPane, "放進去的窗格成為作用中窗格")
+        XCTAssertEqual(manager.runningSessionCount(in: a), 2)
+        XCTAssertEqual(engine.createdSessions.count, 3, "沒有建立新的終端機")
+        XCTAssertFalse(engine.createdSessions.contains { $0.isClosed })
+    }
+
+    /// 整個 Tab 拖到另一個 Tab 的窗格旁：保留原本的分割，不能放進自己的窗格旁。
+    func testMovingTabBesidePaneKeepsItsSplit() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let firstTab = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        manager.newTab(in: a)
+        let splitTab = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        manager.split(splitTab.activePaneID, placement: .right, in: a)
+        let draggedTab = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        XCTAssertFalse(manager.canMove(.tab(draggedTab.id), to: .beside(draggedTab.activePaneID, .left), in: a),
+                       "不能放進自己的窗格旁")
+
+        XCTAssertTrue(manager.move(.tab(draggedTab.id), to: .beside(firstTab.activePaneID, .right), in: a))
+
+        let workspace = try XCTUnwrap(manager.workspace(a))
+        XCTAssertEqual(workspace.tabs.map(\.id), [firstTab.id])
+        let tab = try XCTUnwrap(workspace.selectedTab)
+        XCTAssertEqual(tab.layout, SplitTree(pane: firstTab.activePaneID)
+            .inserting(draggedTab.layout, beside: firstTab.activePaneID, at: .right))
+        XCTAssertEqual(tab.activePaneID, draggedTab.activePaneID)
+        XCTAssertEqual(tab.paneSessions.count, 3)
+        XCTAssertFalse(engine.createdSessions.contains { $0.isClosed })
+    }
+
+    /// 拖到 Tab 列：窗格變成插在指定位置的新 Tab；整個 Tab 等於重新排序，位置以拖曳前的順序計算。
+    func testMovingToNewTabInsertsAtIndex() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let tab1 = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        manager.split(tab1.activePaneID, placement: .right, in: a)
+        let splitPane = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        manager.newTab(in: a)
+        let tab2 = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        manager.newTab(in: a)
+        let tab3 = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        XCTAssertFalse(manager.canMove(.tab(tab1.id), to: .newTab(at: 4), in: a), "超出 Tab 列的位置不接受")
+
+        XCTAssertTrue(manager.move(.pane(splitPane), to: .newTab(at: 2), in: a))
+        let newTab = try XCTUnwrap(manager.workspace(a)?.selectedTab)
+        XCTAssertEqual(manager.workspace(a)?.tabs.map(\.id), [tab1.id, tab2.id, newTab.id, tab3.id])
+        XCTAssertEqual(newTab.layout.paneIDs, [splitPane])
+        XCTAssertEqual(manager.workspace(a)?.tabs[0].layout.paneIDs, [tab1.activePaneID], "原本的 Tab 留下另一個窗格")
+
+        XCTAssertTrue(manager.move(.tab(tab1.id), to: .newTab(at: 3), in: a))
+        XCTAssertEqual(manager.workspace(a)?.tabs.map(\.id), [tab2.id, newTab.id, tab1.id, tab3.id],
+                       "往後拖時扣掉自己原本的位置")
+        XCTAssertEqual(manager.workspace(a)?.selectedTabID, tab1.id)
+
+        XCTAssertTrue(manager.move(.tab(tab3.id), to: .newTab(at: 0), in: a))
+        XCTAssertEqual(manager.workspace(a)?.tabs.map(\.id), [tab3.id, tab2.id, newTab.id, tab1.id])
+        XCTAssertEqual(engine.createdSessions.count, 4, "沒有建立新的終端機")
+        XCTAssertFalse(engine.createdSessions.contains { $0.isClosed })
+    }
+
     // MARK: - 每個終端機的控制用環境變數
 
     private static let injectToken: @MainActor (SessionID, [String: String]) -> [String: String] = { id, environment in

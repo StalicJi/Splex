@@ -229,6 +229,8 @@ final class WorkspaceContentViewController: NSViewController {
         terminalArea.onPaneAction = { [weak self] pane, action in
             self?.perform(action, on: pane)
         }
+        terminalArea.dropHandler = self
+        tabStrip.dropHandler = self
     }
 
     /// 窗格標題列的操作，作用在按下的那個窗格，不一定是作用中的窗格。
@@ -664,5 +666,21 @@ final class WorkspaceContentViewController: NSViewController {
         } else {
             WorkspaceActions.createWorkspace(manager: manager, window: window)
         }
+    }
+}
+
+// MARK: - 拖曳終端機到窗格旁或 Tab 列
+
+extension WorkspaceContentViewController: TerminalDropHandling {
+    func canDrop(_ transfer: TerminalTransfer, at destination: TerminalDropDestination) -> Bool {
+        guard let workspaceID = manager.selectedWorkspace?.id else { return false }
+        return manager.canMove(transfer, to: destination, in: workspaceID)
+    }
+
+    func drop(_ transfer: TerminalTransfer, at destination: TerminalDropDestination) -> Bool {
+        guard let workspaceID = manager.selectedWorkspace?.id,
+              manager.move(transfer, to: destination, in: workspaceID) else { return false }
+        focusActiveTerminal(force: true)
+        return true
     }
 }

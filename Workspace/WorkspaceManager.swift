@@ -468,6 +468,47 @@ final class WorkspaceManager {
         }?.id
     }
 
+    // MARK: - 在 Workspace 裡拖曳搬移
+
+    /// 能不能把終端機放到 `destination`：來源與目標都在這個 Workspace 裡，而且不是放到自己身上
+    /// （窗格放在自己旁邊、整個 Tab 放到自己的窗格旁都不算）。拖曳經過終端機區域與 Tab 列時用來決定是否接受。
+    func canMove(
+        _ transfer: TerminalTransfer, to destination: TerminalDropDestination, in workspaceID: WorkspaceID
+    ) -> Bool {
+        guard let workspace = workspace(workspaceID), self.workspaceID(containing: transfer) == workspaceID else {
+            return false
+        }
+        switch destination {
+        case .beside(let target, _):
+            guard let targetTabIndex = workspace.tabIndex(containing: target) else { return false }
+            switch transfer {
+            case .pane(let pane): return pane != target
+            case .tab(let tabID): return workspace.tabs[targetTabIndex].id != tabID
+            }
+        case .newTab(let index):
+            return (0...workspace.tabs.count).contains(index)
+        }
+    }
+
+    /// 把終端機搬到 `destination`，Shell 持續執行、不重新啟動。整個 Tab 放到窗格旁時保留它原本的分割；
+    /// 來源 Tab 搬空時關閉。之後選取放進去的終端機所在的 Tab。
+    @discardableResult
+    func move(
+        _ transfer: TerminalTransfer, to destination: TerminalDropDestination, in workspaceID: WorkspaceID
+    ) -> Bool {
+        guard canMove(transfer, to: destination, in: workspaceID) else { return false }
+        mutateWorkspace(workspaceID) { workspace in
+            switch destination {
+            case .beside(let target, let placement):
+                workspace.moveIntoSplit(transfer, beside: target, at: placement)
+            case .newTab(let index):
+                workspace.moveIntoNewTab(transfer, at: index)
+            }
+        }
+        commit([.list, .content(workspaceID)])
+        return true
+    }
+
     /// 由終端機取得焦點時呼叫；已是作用中的 Pane 時不會發出通知，避免焦點更新循環。
     func setActivePane(_ pane: PaneID, in workspaceID: WorkspaceID) {
         guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane),
@@ -1172,5 +1213,30 @@ private extension WorkspaceModel {
             return TerminalTabModel(
                 id: TabID(), layout: SplitTree(pane: pane), activePaneID: pane, paneSessions: [pane: sessionID])
         }
+    }
+
+    /// 拿出終端機，放到 `target` 窗格的一側；被放進去的終端機成為作用中窗格。
+    /// 呼叫端要先確認 `target` 不在被拿出的範圍裡。
+    mutating func moveIntoSplit(_ transfer: TerminalTransfer, beside target: PaneID, at placement: SplitPlacement) {
+        guard let moved = detachTab(for: transfer), let tabIndex = tabIndex(containing: target) else { return }
+        tabs[tabIndex].layout = tabs[tabIndex].layout.inserting(moved.layout, beside: target, at: placement)
+        tabs[tabIndex].paneSessions.merge(moved.paneSessions) { _, movedSession in movedSession }
+        tabs[tabIndex].activate(moved.activePaneID)
+        selectedTabID = tabs[tabIndex].id
+    }
+
+    /// 拿出終端機變成獨立的 Tab，插在 `index` 並選取它。
+    /// `index` 以拿出前的 Tab 順序計算：來源 Tab 在它前面且被拿掉時，實際位置往前一格。
+    mutating func moveIntoNewTab(_ transfer: TerminalTransfer, at index: Int) {
+        let sourceIndex: Int? = switch transfer {
+        case .pane(let pane): tabIndex(containing: pane)
+        case .tab(let tabID): tabs.firstIndex { $0.id == tabID }
+        }
+        let tabCountBefore = tabs.count
+        guard let sourceIndex, let moved = detachTab(for: transfer) else { return }
+        let sourceTabRemoved = tabs.count < tabCountBefore
+        let insertionIndex = sourceTabRemoved && sourceIndex < index ? index - 1 : index
+        tabs.insert(moved, at: min(insertionIndex, tabs.count))
+        selectedTabID = moved.id
     }
 }

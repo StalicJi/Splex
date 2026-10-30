@@ -26,6 +26,17 @@ final class SplitTreeTests: XCTestCase {
         XCTAssertEqual(tree.inserting(b, beside: c, at: .right), tree)
     }
 
+    /// 拖進來的整個 Tab 放在窗格下方：保留它原本的左右分割，整棵子樹與原窗格上下堆疊。
+    func testInsertSubtreeKeepsItsOwnSplit() {
+        let dragged = SplitTree(pane: b).inserting(c, beside: b, at: .right)
+        let tree = SplitTree(pane: a).inserting(dragged, beside: a, at: .down)
+        XCTAssertEqual(tree.paneIDs, [a, b, c])
+        guard case .split(let axis, _, let first, let second) = tree.root else { return XCTFail("應該產生分割節點") }
+        XCTAssertEqual(axis, .vertical)
+        XCTAssertEqual(first, .pane(id: a))
+        XCTAssertEqual(second, dragged.root)
+    }
+
     func testRemovingPaneCollapsesSplitIntoSibling() {
         let tree = SplitTree(pane: a)
             .inserting(b, beside: a, at: .right)

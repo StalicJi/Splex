@@ -42,6 +42,15 @@ extension TerminalTransfer {
     }
 }
 
+/// 終端機區域與 Tab 列放開終端機時交給誰處理；目前顯示的 Workspace 由實作端決定。
+@MainActor
+protocol TerminalDropHandling: AnyObject {
+    /// 拖曳經過時詢問，決定要不要顯示預覽、接受放開。
+    func canDrop(_ transfer: TerminalTransfer, at destination: TerminalDropDestination) -> Bool
+    /// 放開時搬移；成功時回傳 true。
+    func drop(_ transfer: TerminalTransfer, at destination: TerminalDropDestination) -> Bool
+}
+
 private extension NSView {
     func snapshotImage() -> NSImage {
         let image = NSImage(size: bounds.size)

@@ -18,8 +18,16 @@ final class TabStripView: NSView {
     var onSelect: ((TabID) -> Void)?
     var onClose: ((TabID) -> Void)?
     var onNewTab: (() -> Void)?
+    /// 把窗格或 Tab 拖到 Tab 列上時，交給它變成新 Tab（或重新排序）。
+    weak var dropHandler: TerminalDropHandling?
+
+    /// 拖著終端機停在某個 Tab 上這麼久，就切到那個 Tab，接著可以放進它的窗格旁。
+    static let springLoadDelay: TimeInterval = 0.5
 
     private let stack = NSStackView()
+    /// 拖曳中標出新 Tab 會插在哪兩個 Tab 之間。
+    private let insertionIndicator = TabInsertionIndicatorView()
+    private var springLoad: (tabID: TabID, timer: Timer)?
     private let scrollView = NSScrollView()
     /// 測試用：目前顯示的 Tab 與各自的旗標（執行中不畫符號，只看 View 分不出來）。
     private(set) var items: [Item] = []
@@ -59,6 +67,7 @@ final class TabStripView: NSView {
 
         addSubview(scrollView)
         addSubview(addButton)
+        registerForDraggedTypes([TerminalTransfer.pasteboardType])
         let clip = scrollView.contentView
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Self.height),
@@ -139,6 +148,125 @@ final class TabStripView: NSView {
     @objc private func newTab() {
         onNewTab?()
     }
+
+    // MARK: - 拖曳終端機放成新 Tab
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        updateDrop(for: sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        updateDrop(for: sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        endDrop()
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        endDrop()
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        defer { endDrop() }
+        guard let transfer = TerminalTransfer(pasteboard: sender.draggingPasteboard) else { return false }
+        let destination = TerminalDropDestination.newTab(at: insertionIndex(at: location(of: sender)))
+        guard dropHandler?.canDrop(transfer, at: destination) == true else { return false }
+        return dropHandler?.drop(transfer, at: destination) ?? false
+    }
+
+    private func updateDrop(for info: any NSDraggingInfo) -> NSDragOperation {
+        let point = location(of: info)
+        let index = insertionIndex(at: point)
+        guard let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard),
+              dropHandler?.canDrop(transfer, at: .newTab(at: index)) == true else {
+            endDrop()
+            return []
+        }
+        showInsertionIndicator(at: index)
+        springLoad(tabAt: point, dragging: transfer)
+        return .move
+    }
+
+    private func endDrop() {
+        insertionIndicator.removeFromSuperview()
+        springLoad?.timer.invalidate()
+        springLoad = nil
+    }
+
+    private func location(of info: any NSDraggingInfo) -> NSPoint {
+        convert(info.draggingLocation, from: nil)
+    }
+
+    /// 游標在哪兩個 Tab 之間：中線在游標左邊的 Tab 數。
+    private func insertionIndex(at point: NSPoint) -> Int {
+        tabViews.filter { convert($0.bounds, from: $0).midX < point.x }.count
+    }
+
+    /// 插入線畫在兩個 Tab 的間隙中間；插在最後時畫在最後一個 Tab 右邊。
+    private func showInsertionIndicator(at index: Int) {
+        let frames = tabViews.map { convert($0.bounds, from: $0) }
+        let x: CGFloat
+        if frames.indices.contains(index) {
+            x = frames[index].minX - stack.spacing / 2
+        } else if let last = frames.last {
+            x = last.maxX + stack.spacing / 2
+        } else {
+            x = Spacing.small
+        }
+        let height = frames.first?.height ?? bounds.height
+        insertionIndicator.frame = CGRect(
+            x: x - TabInsertionIndicatorView.width / 2, y: (bounds.height - height) / 2,
+            width: TabInsertionIndicatorView.width, height: height)
+        if insertionIndicator.superview == nil {
+            addSubview(insertionIndicator)
+        }
+    }
+
+    /// 拖著終端機停在別的 Tab 上一段時間就切過去；移到別處就重新計時。被拖的 Tab 本身不切換。
+    private func springLoad(tabAt point: NSPoint, dragging transfer: TerminalTransfer) {
+        let hovered = zip(tabViews, items)
+            .first { tab, _ in convert(tab.bounds, from: tab).contains(point) }?.1.id
+        guard hovered != springLoad?.tabID else { return }
+        springLoad?.timer.invalidate()
+        springLoad = nil
+        guard let hovered, hovered != selectedID, transfer != .tab(hovered) else { return }
+        let timer = Timer(timeInterval: Self.springLoadDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.springLoad?.tabID == hovered else { return }
+                self.springLoad = nil
+                self.onSelect?(hovered)
+            }
+        }
+        // 拖曳中 Run Loop 在 event tracking 模式，要加到 common 模式計時器才會觸發。
+        RunLoop.main.add(timer, forMode: .common)
+        springLoad = (hovered, timer)
+    }
+}
+
+/// Tab 列上的插入線；不攔截滑鼠事件。
+private final class TabInsertionIndicatorView: NSView {
+    static let width: CGFloat = 2
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("TabInsertionIndicatorView 不支援從 Interface Builder 建立")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        layer?.cornerRadius = Self.width / 2
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 /// 一個 Tab：編號＋名稱（可點選）、狀態符號、關閉按鈕。選取中時與 Sidebar 的選取列同一種淺灰圓角底。

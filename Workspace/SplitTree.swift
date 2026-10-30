@@ -42,7 +42,12 @@ struct SplitTree: Codable, Equatable, Sendable {
 
     /// 在既有 Pane 旁邊放入新 Pane。找不到既有 Pane 時回傳原樹。
     func inserting(_ newPane: PaneID, beside existing: PaneID, at placement: SplitPlacement) -> SplitTree {
-        SplitTree(root: Self.inserting(newPane, beside: existing, at: placement, in: root))
+        inserting(SplitTree(pane: newPane), beside: existing, at: placement)
+    }
+
+    /// 在既有 Pane 旁邊放入另一棵版面（例如拖進來的整個 Tab），保留它原本的分割。找不到既有 Pane 時回傳原樹。
+    func inserting(_ subtree: SplitTree, beside existing: PaneID, at placement: SplitPlacement) -> SplitTree {
+        SplitTree(root: Self.inserting(subtree.root, beside: existing, at: placement, in: root))
     }
 
     /// 移除 Pane，兄弟節點遞補其位置。移除最後一個 Pane 時回傳 nil。
@@ -148,12 +153,11 @@ struct SplitTree: Codable, Equatable, Sendable {
     }
 
     private static func inserting(
-        _ newPane: PaneID, beside existing: PaneID, at placement: SplitPlacement, in node: Node
+        _ newNode: Node, beside existing: PaneID, at placement: SplitPlacement, in node: Node
     ) -> Node {
         switch node {
         case .pane(let id) where id == existing:
             let axis: Axis = (placement == .left || placement == .right) ? .horizontal : .vertical
-            let newNode = Node.pane(id: newPane)
             let newComesFirst = placement == .left || placement == .up
             return .split(
                 axis: axis, ratio: 0.5,
@@ -164,8 +168,8 @@ struct SplitTree: Codable, Equatable, Sendable {
         case .split(let axis, let ratio, let first, let second):
             return .split(
                 axis: axis, ratio: ratio,
-                first: inserting(newPane, beside: existing, at: placement, in: first),
-                second: inserting(newPane, beside: existing, at: placement, in: second))
+                first: inserting(newNode, beside: existing, at: placement, in: first),
+                second: inserting(newNode, beside: existing, at: placement, in: second))
         }
     }
 

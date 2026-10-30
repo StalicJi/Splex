@@ -684,6 +684,91 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(manager.workspaces.map(\.id), [app, other], "不是排序，Workspace 順序不變")
     }
 
+    /// 把另一個 Tab 的窗格拖到目前窗格的下緣：出現下半部的預覽框，放開後上下堆疊；拖到自己身上不接受。
+    func testDroppingPaneOnTerminalAreaEdgeStacksIt() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let firstTab = try XCTUnwrap(manager.workspace(app)?.selectedTab)
+        manager.newTab(in: app)
+        let movedPane = try XCTUnwrap(manager.workspace(app)?.selectedTab?.activePaneID)
+        manager.selectTab(firstTab.id, in: app)
+        let (_, window) = try makeController(manager)
+        let area = try XCTUnwrap(descendants(of: TerminalAreaView.self, in: window.contentView).first)
+        area.layoutSubtreeIfNeeded()
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        func drag(_ transfer: TerminalTransfer, toAreaPoint point: NSPoint) -> FakeDraggingInfo {
+            pasteboard.clearContents()
+            pasteboard.writeObjects([transfer.pasteboardItem])
+            return FakeDraggingInfo(pasteboard: pasteboard, source: nil, location: area.convert(point, to: nil))
+        }
+        let nearBottom = NSPoint(x: area.bounds.midX, y: area.bounds.maxY - 20)
+
+        XCTAssertEqual(area.draggingUpdated(drag(.pane(firstTab.activePaneID), toAreaPoint: nearBottom)), [],
+                       "不能放在自己旁邊")
+        let subviewCount = area.subviews.count
+        let paneDrag = drag(.pane(movedPane), toAreaPoint: nearBottom)
+        XCTAssertEqual(area.draggingUpdated(paneDrag), .move)
+        XCTAssertEqual(area.subviews.count, subviewCount + 1, "出現預覽框")
+        let preview = try XCTUnwrap(area.subviews.last)
+        XCTAssertGreaterThan(preview.frame.minY, area.bounds.midY - 1, "預覽框在下半部（容器是左上角原點）")
+
+        XCTAssertTrue(area.performDragOperation(paneDrag))
+        XCTAssertNil(preview.superview, "放開後預覽框消失")
+        let tab = try XCTUnwrap(manager.workspace(app)?.selectedTab)
+        XCTAssertEqual(manager.workspace(app)?.tabs.count, 1, "搬空的 Tab 關閉")
+        XCTAssertEqual(tab.layout.paneIDs, [firstTab.activePaneID, movedPane])
+        guard case .split(let axis, _, _, _) = tab.layout.root else { return XCTFail("應該產生分割節點") }
+        XCTAssertEqual(axis, .vertical, "放在下緣是上下堆疊")
+    }
+
+    /// 拖到 Tab 列：插在游標所在的兩個 Tab 之間；停在別的 Tab 上一下就切過去，好接著放進它的窗格旁。
+    func testDroppingOnTabStripInsertsNewTabAndSpringLoadsHoveredTab() throws {
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let firstTab = try XCTUnwrap(manager.workspace(app)?.selectedTab)
+        manager.split(firstTab.activePaneID, placement: .right, in: app)
+        let splitPane = try XCTUnwrap(manager.workspace(app)?.selectedTab?.activePaneID)
+        manager.newTab(in: app)
+        let secondTab = try XCTUnwrap(manager.workspace(app)?.selectedTab)
+        let (_, window) = try makeController(manager)
+        let tabsItem = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        let strip = try XCTUnwrap(descendants(of: TabStripView.self, in: tabsItem.view).first)
+        strip.layoutSubtreeIfNeeded()
+        let tabButtons = descendants(of: NSButton.self, in: strip).filter { $0.accessibilityRole() == .radioButton }
+        XCTAssertEqual(tabButtons.count, 2)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        func drag(_ transfer: TerminalTransfer, toStripPoint point: NSPoint) -> FakeDraggingInfo {
+            pasteboard.clearContents()
+            pasteboard.writeObjects([transfer.pasteboardItem])
+            return FakeDraggingInfo(pasteboard: pasteboard, source: nil, location: strip.convert(point, to: nil))
+        }
+        func center(of button: NSButton) -> NSPoint {
+            let frame = strip.convert(button.bounds, from: button)
+            return NSPoint(x: frame.midX, y: frame.midY)
+        }
+
+        // 停在第一個 Tab 上（目前選取第二個）：等一下就切到第一個 Tab。
+        let hoverDrag = drag(.tab(secondTab.id), toStripPoint: center(of: tabButtons[0]))
+        XCTAssertEqual(strip.draggingUpdated(hoverDrag), .move)
+        XCTAssertEqual(manager.workspace(app)?.selectedTabID, secondTab.id, "還沒停夠久不切換")
+        RunLoop.main.run(until: Date().addingTimeInterval(TabStripView.springLoadDelay + 0.3))
+        XCTAssertEqual(manager.workspace(app)?.selectedTabID, firstTab.id, "停留後切到游標下的 Tab")
+        strip.draggingExited(hoverDrag)
+
+        // 窗格放在第一個 Tab 的左半邊：插在最前面變成新 Tab。
+        let firstFrame = strip.convert(tabButtons[0].bounds, from: tabButtons[0])
+        let paneDrag = drag(.pane(splitPane), toStripPoint: NSPoint(x: firstFrame.minX + 2, y: firstFrame.midY))
+        XCTAssertEqual(strip.draggingUpdated(paneDrag), .move)
+        XCTAssertTrue(strip.performDragOperation(paneDrag))
+        let tabs = try XCTUnwrap(manager.workspace(app)?.tabs)
+        XCTAssertEqual(tabs.count, 3)
+        XCTAssertEqual(tabs[0].layout.paneIDs, [splitPane], "新 Tab 插在最前面")
+        XCTAssertEqual(Array(tabs.map(\.id).dropFirst()), [firstTab.id, secondTab.id])
+        XCTAssertEqual(manager.workspace(app)?.selectedTabID, tabs[0].id)
+    }
+
     /// 工具列的通知 icon 在 Git 與 Inspector 中間：有提示時換成強調色，選單列出提示，點一筆切到那個終端機。
     func testNotificationsToolbarItemListsAttentionAndRevealsTerminal() throws {
         let manager = makeManager()
@@ -1320,14 +1405,17 @@ private final class FakeDraggingInfo: NSObject, @MainActor NSDraggingInfo {
     var animatesToDestination = false
     var numberOfValidItemsForDrop = 1
 
-    init(pasteboard: NSPasteboard, source: Any?) {
+    /// 游標位置，視窗座標。
+    let draggingLocation: NSPoint
+
+    init(pasteboard: NSPasteboard, source: Any?, location: NSPoint = .zero) {
         draggingPasteboard = pasteboard
         draggingSource = source
+        draggingLocation = location
     }
 
     var draggingDestinationWindow: NSWindow? { nil }
     var draggingSourceOperationMask: NSDragOperation { .move }
-    var draggingLocation: NSPoint { .zero }
     var draggedImageLocation: NSPoint { .zero }
     var draggedImage: NSImage? { nil }
     var draggingSequenceNumber: Int { 0 }

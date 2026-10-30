@@ -21,6 +21,8 @@ final class TerminalAreaView: NSView {
     var onDividerDrag: ((SplitTree.Path, Double) -> Void)?
     var onRestartPane: ((PaneID) -> Void)?
     var onPaneAction: ((PaneID, PaneHeaderAction) -> Void)?
+    /// 把窗格標題列或 Tab 拖到窗格的某一側時，交給它搬移。
+    weak var dropHandler: TerminalDropHandling?
 
     private var hostedSessions: [SessionID: TerminalSession] = [:]
     private var placeholders: [PaneID: SessionPlaceholderView] = [:]
@@ -33,6 +35,10 @@ final class TerminalAreaView: NSView {
     private var displayed: (
         layout: SplitTree, panes: [PaneID: PaneContent], headers: [PaneID: PaneHeader], activePane: PaneID
     )?
+    /// 最近一次排版的窗格位置，拖曳終端機時用來找放置區。
+    private var displayedSplitLayout: SplitLayout?
+    /// 拖曳終端機時標出放開後會佔的範圍；只在拖曳中加進畫面。
+    private let dropPreview = DropPreviewView()
 
     /// 卡片與已結束窗格的背景色，通常是終端機主題的背景色；nil 表示沿用系統顏色。卡片之間的間隙會再暗一些。
     ///
@@ -55,6 +61,8 @@ final class TerminalAreaView: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         applyBackground()
+        // 終端機只註冊檔案、網址與文字，拖曳終端機時會往上交給這個容器。
+        registerForDraggedTypes([TerminalTransfer.pasteboardType])
     }
 
     /// layer 的 CGColor 不會跟著淺色／深色模式更新，系統顏色要在外觀改變時重新套用。
@@ -137,11 +145,58 @@ final class TerminalAreaView: NSView {
         }
     }
 
+    // MARK: - 拖曳終端機放到窗格旁
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        updateDropPreview(for: sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        updateDropPreview(for: sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        dropPreview.removeFromSuperview()
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        dropPreview.removeFromSuperview()
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        dropPreview.removeFromSuperview()
+        guard let (transfer, zone) = acceptableDrop(sender) else { return false }
+        return dropHandler?.drop(transfer, at: zone.destination) ?? false
+    }
+
+    /// 拖曳中的是終端機、游標下有窗格，而且處理端接受放在那裡時，回傳要搬的終端機與放置區。
+    private func acceptableDrop(_ info: any NSDraggingInfo) -> (TerminalTransfer, PaneDropZone)? {
+        guard let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard),
+              let zone = displayedSplitLayout?.dropZone(at: convert(info.draggingLocation, from: nil)),
+              dropHandler?.canDrop(transfer, at: zone.destination) == true else { return nil }
+        return (transfer, zone)
+    }
+
+    private func updateDropPreview(for info: any NSDraggingInfo) -> NSDragOperation {
+        guard let (_, zone) = acceptableDrop(info) else {
+            dropPreview.removeFromSuperview()
+            return []
+        }
+        dropPreview.frame = zone.previewFrame
+        dropPreview.layer?.cornerRadius = showsCards ? PaneCard.cornerRadius : 0
+        // 拖曳中可能重新排版（例如停在 Tab 上切換了 Tab），外框會被加到最上層，所以每次都確認預覽在最上面。
+        if subviews.last !== dropPreview {
+            addSubview(dropPreview, positioned: .above, relativeTo: nil)
+        }
+        return .move
+    }
+
     // MARK: - 私有輔助
 
     /// 擺放目前 Tab 的 Pane 與分隔線，回傳畫面上可見的 Session。
     private func layoutDisplayedPanes() -> Set<SessionID> {
         guard let displayed else {
+            displayedSplitLayout = nil
             dividerViews.values.forEach { $0.removeFromSuperview() }
             dividerViews.removeAll()
             placeholders.values.forEach { $0.removeFromSuperview() }
@@ -156,6 +211,7 @@ final class TerminalAreaView: NSView {
         let layout = showsCards
             ? displayed.layout.layout(in: bounds.insetBy(dx: PaneCard.gap, dy: PaneCard.gap), dividerThickness: PaneCard.gap)
             : displayed.layout.layout(in: bounds, dividerThickness: 1)
+        displayedSplitLayout = layout
         var visibleSessions = Set<SessionID>()
         var visiblePlaceholders = Set<PaneID>()
         var contentFrames: [PaneID: CGRect] = [:]
@@ -368,6 +424,31 @@ private final class PaneBorderView: NSView {
         layer?.borderColor = (isHighlighted
             ? NSColor.controlAccentColor.withAlphaComponent(0.8)
             : NSColor.separatorColor).cgColor
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// 拖曳終端機時標出放開後會佔的範圍：強調色的半透明底加外框。不攔截滑鼠事件。
+private final class DropPreviewView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("DropPreviewView 不支援從 Interface Builder 建立")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    /// layer 的 CGColor 不會跟著淺色／深色模式更新，在這裡依目前外觀重新套用。
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.2).cgColor
+        layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor
+        layer?.borderWidth = 2
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
