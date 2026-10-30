@@ -30,6 +30,11 @@ protocol TaskGit: Sendable {
     /// 還原尚未 commit 的 squash；不影響和合併無關的未暫存修改。
     func resetMerge(repository: String) async throws
     func commit(repository: String, message: String) async throws
+
+    /// 整個 worktree 內容（含未追蹤、遵守 `.gitignore`）的 tree hash，不動任務自己的 index。
+    func worktreeFingerprint(worktree: String) async throws -> String
+    /// 兩個 tree 之間有變動的路徑，依路徑排序。
+    func changedPaths(from: String, to: String, worktree: String) async throws -> [String]
 }
 
 /// 審閱畫面的摘要與變更清單。
@@ -230,6 +235,28 @@ struct TaskGitCLI: TaskGit {
         try message.write(to: messageFile, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: messageFile) }
         _ = try await runner.run(["commit", "-q", "-F", messageFile.path], in: repository, isReadOnly: false)
+    }
+
+    // MARK: - 指紋
+
+    func worktreeFingerprint(worktree: String) async throws -> String {
+        // 複製一份 index 到暫存檔再 add -A：不動任務的 index，也不和 agent 的 index.lock 衝突。
+        // copyItem 保留 mtime；否則 racy-git 會讓同一秒、同大小的修改不進指紋。
+        let indexPath = try await text(["rev-parse", "--path-format=absolute", "--git-path", "index"], in: worktree)
+        let temporaryIndex = NSTemporaryDirectory() + "splex-index-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: temporaryIndex) }
+        if FileManager.default.fileExists(atPath: indexPath) {
+            try FileManager.default.copyItem(atPath: indexPath, toPath: temporaryIndex)
+        }
+        let environment = ["GIT_INDEX_FILE": temporaryIndex]
+        _ = try await runner.run(["add", "-A"], in: worktree, isReadOnly: false, environment: environment)
+        return try await runner.run(["write-tree"], in: worktree, isReadOnly: false, environment: environment).text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func changedPaths(from: String, to: String, worktree: String) async throws -> [String] {
+        try await text(["diff-tree", "-r", "--name-only", from, to], in: worktree)
+            .split(separator: "\n").map(String.init).sorted()
     }
 
     // MARK: - 輔助

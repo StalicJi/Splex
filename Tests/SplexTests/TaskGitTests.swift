@@ -273,6 +273,88 @@ final class TaskGitTests: XCTestCase {
         XCTAssertEqual(uncommitted, 2, "未 commit 的 b 與未追蹤的 c")
     }
 
+    // MARK: - worktree 指紋
+
+    /// 從 main 開出任務 worktree（git 會替它建立自己的 index）。
+    private func makeCleanWorktree() async throws -> URL {
+        let base = try await git.commit(of: "main", repository: repository.path)
+        try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "task/a", baseCommit: base)
+        return URL(fileURLWithPath: worktreePath)
+    }
+
+    func testFingerprintChangesWithTrackedAndUntrackedFiles() async throws {
+        let worktree = try await makeCleanWorktree()
+        let clean = try await git.worktreeFingerprint(worktree: worktree.path)
+
+        try write("a.txt", "a\nchanged\n", in: worktree)
+        let afterTrackedEdit = try await git.worktreeFingerprint(worktree: worktree.path)
+        try write("new.txt", "new\n", in: worktree)
+        let afterUntrackedAdd = try await git.worktreeFingerprint(worktree: worktree.path)
+
+        XCTAssertNotEqual(clean, afterTrackedEdit)
+        XCTAssertNotEqual(afterTrackedEdit, afterUntrackedAdd)
+        let unchanged = try await git.worktreeFingerprint(worktree: worktree.path)
+        XCTAssertEqual(unchanged, afterUntrackedAdd, "內容不變指紋就不變")
+    }
+
+    func testFingerprintIgnoresGitignoredFiles() async throws {
+        try write(".gitignore", "ignored.log\n")
+        try run("add", "-A")
+        try run("commit", "-qm", "ignore")
+        let worktree = try await makeCleanWorktree()
+        let before = try await git.worktreeFingerprint(worktree: worktree.path)
+
+        try write("ignored.log", "noise\n", in: worktree)
+
+        let after = try await git.worktreeFingerprint(worktree: worktree.path)
+        XCTAssertEqual(after, before)
+    }
+
+    func testFingerprintSeesSameSecondSameSizeEdit() async throws {
+        let worktree = try await makeCleanWorktree()
+        try write("a.txt", "aaaa", in: worktree)
+        let first = try await git.worktreeFingerprint(worktree: worktree.path)
+
+        try write("a.txt", "bbbb", in: worktree)
+        let second = try await git.worktreeFingerprint(worktree: worktree.path)
+
+        XCTAssertNotEqual(first, second)
+    }
+
+    func testFingerprintLeavesTaskIndexUntouched() async throws {
+        let worktree = try await makeCleanWorktree()
+        try write("a.txt", "a\nstaged\n", in: worktree)
+        try run("add", "a.txt", in: worktree)
+        try write("untracked.txt", "u\n", in: worktree)
+        let indexPath = try output("rev-parse", "--path-format=absolute", "--git-path", "index", in: worktree)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let stagedBefore = try output("diff", "--cached", "--name-only", in: worktree)
+        let statusBefore = try output("status", "--porcelain", in: worktree)
+        // git status 會順手更新 index，所以先跑完再記錄快照。
+        let indexBefore = try Data(contentsOf: URL(fileURLWithPath: indexPath))
+        let modifiedBefore = try FileManager.default.attributesOfItem(atPath: indexPath)[.modificationDate] as? Date
+
+        _ = try await git.worktreeFingerprint(worktree: worktree.path)
+
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: indexPath)), indexBefore)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: indexPath)[.modificationDate] as? Date, modifiedBefore)
+        XCTAssertEqual(try output("diff", "--cached", "--name-only", in: worktree), stagedBefore)
+        XCTAssertEqual(try output("status", "--porcelain", in: worktree), statusBefore, "worktree 內不會多出檔案")
+    }
+
+    func testChangedPathsBetweenTrees() async throws {
+        let worktree = try await makeCleanWorktree()
+        let before = try await git.worktreeFingerprint(worktree: worktree.path)
+
+        try write("b.txt", "b\nchanged\n", in: worktree)
+        try write("new/c.txt", "x\n", in: worktree)
+        let after = try await git.worktreeFingerprint(worktree: worktree.path)
+
+        let paths = try await git.changedPaths(from: before, to: after, worktree: worktree.path)
+
+        XCTAssertEqual(paths, ["b.txt", "new/c.txt"])
+    }
+
     // MARK: - 輔助
 
     /// 假的 git：把 `stderr` 印到標準錯誤並以 128 結束。

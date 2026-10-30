@@ -13,6 +13,9 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     private var _worktrees: Set<String> = []
     private var _existingBranches: Set<String> = ["main"]
     private var _heldAddWorktree: Gate?
+    private var _fingerprints: [String] = ["fingerprint-0"]
+    private var _fingerprintCallCount = 0
+    private var _changedPathsValue: [String] = []
 
     var currentBranch: String? = "main"
     var branches = ["main"]
@@ -32,6 +35,16 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     var diff = GitDiff(lines: [], isBinary: false, isTruncated: false)
     /// 目錄 → 主工作目錄；沒列出的目錄視為不在 repo 裡。
     var mainWorktreeRoots: [String: String] = [:]
+
+    /// `worktreeFingerprint` 依序回傳的值，用完後一直回傳最後一個。
+    var fingerprints: [String] {
+        get { lock.withLock { _fingerprints } }
+        set { lock.withLock { _fingerprints = newValue; _fingerprintCallCount = 0 } }
+    }
+    var changedPathsValue: [String] {
+        get { lock.withLock { _changedPathsValue } }
+        set { lock.withLock { _changedPathsValue = newValue } }
+    }
 
     /// 依序記錄的呼叫，格式為「方法名稱 參數」。
     var calls: [String] { lock.withLock { _calls } }
@@ -202,5 +215,19 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
 
     func commit(repository: String, message: String) async throws {
         try record("commit", message)
+    }
+
+    func worktreeFingerprint(worktree: String) async throws -> String {
+        try record("worktreeFingerprint", worktree)
+        return lock.withLock {
+            let index = min(_fingerprintCallCount, _fingerprints.count - 1)
+            _fingerprintCallCount += 1
+            return _fingerprints[index]
+        }
+    }
+
+    func changedPaths(from: String, to: String, worktree: String) async throws -> [String] {
+        try record("changedPaths", "\(from) \(to)")
+        return changedPathsValue
     }
 }

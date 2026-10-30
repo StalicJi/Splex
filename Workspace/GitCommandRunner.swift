@@ -20,7 +20,8 @@ struct GitCommandRunner: Sendable {
     /// exit code 在 `acceptedExitCodes` 內視為成功（例如 `git diff --no-index` 有差異時回傳 1）。
     func run(
         _ arguments: [String], in directory: String, maxOutputBytes: Int = .max,
-        isReadOnly: Bool = true, acceptedExitCodes: Set<Int32> = [0]
+        isReadOnly: Bool = true, acceptedExitCodes: Set<Int32> = [0],
+        environment: [String: String] = [:]
     ) async throws -> GitCommandOutput {
         let handle = ProcessHandle()
         return try await withTaskCancellationHandler {
@@ -29,7 +30,7 @@ struct GitCommandRunner: Sendable {
                     continuation.resume(with: Result {
                         try runBlocking(
                             arguments, in: directory, maxOutputBytes: maxOutputBytes, isReadOnly: isReadOnly,
-                            acceptedExitCodes: acceptedExitCodes, handle: handle)
+                            acceptedExitCodes: acceptedExitCodes, environment: environment, handle: handle)
                     })
                 }
             }
@@ -40,7 +41,7 @@ struct GitCommandRunner: Sendable {
 
     private func runBlocking(
         _ arguments: [String], in directory: String, maxOutputBytes: Int, isReadOnly: Bool,
-        acceptedExitCodes: Set<Int32>, handle: ProcessHandle
+        acceptedExitCodes: Set<Int32>, environment extraEnvironment: [String: String], handle: ProcessHandle
     ) throws -> GitCommandOutput {
         let process = Process()
         process.executableURL = executable
@@ -51,6 +52,7 @@ struct GitCommandRunner: Sendable {
         }
         environment["GIT_TERMINAL_PROMPT"] = "0"
         environment["LC_ALL"] = "C"
+        environment.merge(extraEnvironment) { _, extra in extra }
         process.environment = environment
         let standardOutput = Pipe()
         let standardError = Pipe()
