@@ -9,6 +9,7 @@ final class NewTaskSheetTests: XCTestCase {
     private let git = FakeTaskGit()
     private var tasks: TaskManager!
     private var directories: Set<String> = ["/work/app"]
+    private var workspaces: WorkspaceManager!
 
     override func setUp() async throws {
         git.mainWorktreeRoots["/work/app"] = "/work/app"
@@ -26,12 +27,15 @@ final class NewTaskSheetTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func presentSheet() throws -> NSWindow {
+    private func presentSheet(checks: [ProjectCheck] = []) throws -> NSWindow {
         let exists: (String) -> Bool = { [unowned self] in directories.contains($0) || git.worktrees.contains($0) }
-        let workspaces = WorkspaceManager(
+        workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
             autosaver: nil, directoryExists: exists)
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        if !checks.isEmpty {
+            workspaces.saveCheckSettings(ProjectCheckSettings(checks: checks), forRepository: "/work/app")
+        }
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in },
                             directoryExists: exists)
         let controller = MainWindowController(manager: workspaces, tasks: tasks)
@@ -57,7 +61,7 @@ final class NewTaskSheetTests: XCTestCase {
 
         XCTAssertEqual(try agentPopup(in: sheet).itemTitles, ["claude", "codex"])
         XCTAssertEqual(try agentPopup(in: sheet).titleOfSelectedItem, "claude")
-        XCTAssertTrue(texts(in: sheet).contains("描述會成為 claude 的第一個 prompt。Return 換行，⌘Return 建立。"))
+        XCTAssertTrue(texts(in: sheet).contains(Self.hint(agent: "claude")))
         let nameField = try XCTUnwrap(descendants(of: NSTextField.self, in: sheet.contentView)
             .first { $0.placeholderString == "任務名稱" })
         let editor = try XCTUnwrap(sheet.firstResponder as? NSTextView, "名稱欄取得焦點時 first responder 是 field editor")
@@ -74,7 +78,7 @@ final class NewTaskSheetTests: XCTestCase {
         popup.selectItem(withTitle: "codex")
         _ = popup.target?.perform(popup.action, with: popup)
 
-        XCTAssertTrue(texts(in: sheet).contains("描述會成為 codex 的第一個 prompt。Return 換行，⌘Return 建立。"))
+        XCTAssertTrue(texts(in: sheet).contains(Self.hint(agent: "codex")))
         waitUntil("重新預覽後問題改寫 codex") {
             self.texts(in: sheet).contains("請輸入任務描述，它會成為 codex 的第一個 prompt。")
         }
@@ -85,6 +89,53 @@ final class NewTaskSheetTests: XCTestCase {
         createButton.performClick(nil)
         waitUntil("建立完成") { self.controller?.window?.attachedSheet == nil }
         XCTAssertEqual(tasks.tasks.first?.agentType, .codex)
+    }
+
+    private static func hint(agent: String) -> String {
+        "描述、驗收條件與檢查清單會一起送給 \(agent)。驗收條件選填，一行一條。"
+    }
+
+    func testHintMentionsAgent() throws {
+        let sheet = try presentSheet()
+        XCTAssertTrue(texts(in: sheet).contains(Self.hint(agent: "claude")))
+        XCTAssertFalse(texts(in: sheet).contains { $0.hasPrefix("描述會成為") }, "原描述提示併進這一行")
+
+        let popup = try agentPopup(in: sheet)
+        popup.selectItem(withTitle: "codex")
+        _ = popup.target?.perform(popup.action, with: popup)
+        XCTAssertTrue(texts(in: sheet).contains(Self.hint(agent: "codex")))
+    }
+
+    func testCriteriaPassedToDraft() throws {
+        let sheet = try presentSheet()
+        try type("Fix Login", intoFieldWithPlaceholder: "任務名稱", in: sheet)
+        try typePrompt("把登入修好", in: sheet)
+        let criteriaView = try XCTUnwrap(descendants(of: NSTextView.self, in: sheet.contentView).first { $0.identifier?.rawValue == "acceptanceCriteria" })
+        criteriaView.string = "  登入成功  \n\n   \n不會閃退\n"
+        criteriaView.didChangeText()
+        let createButton = try button("建立", in: sheet)
+        waitUntil("可以送出") { createButton.isEnabled }
+        createButton.performClick(nil)
+        waitUntil("建立完成") { self.controller?.window?.attachedSheet == nil }
+
+        XCTAssertEqual(tasks.tasks.first?.acceptanceCriteria, ["登入成功", "不會閃退"])
+    }
+
+    func testChecksLineListsNames() throws {
+        let sheet = try presentSheet(checks: [
+            ProjectCheck(id: CheckID(), name: "建置", command: "make"),
+            ProjectCheck(id: CheckID(), name: "測試", command: "make test"),
+            ProjectCheck(id: CheckID(), name: "lint", command: "make lint"),
+        ])
+        XCTAssertTrue(texts(in: sheet).contains("建置 → 測試 → lint"))
+        XCTAssertTrue(texts(in: sheet).contains("檢查："))
+        _ = try button("編輯檢查…", in: sheet)
+    }
+
+    func testChecksLineWhenNotConfigured() throws {
+        let sheet = try presentSheet()
+        XCTAssertTrue(texts(in: sheet).contains("未設定"))
+        _ = try button("編輯檢查…", in: sheet)
     }
 
     private func agentPopup(in sheet: NSWindow) throws -> NSPopUpButton {

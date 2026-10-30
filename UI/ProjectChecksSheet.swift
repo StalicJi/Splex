@@ -1,0 +1,331 @@
+import AppKit
+
+/// 「{repository} 的檢查」sheet：編輯 Project 的檢查清單、自動執行與逾時。
+///
+/// repository 還沒有 Project 時，按儲存才建立（並把已開著的任務 Workspace 補關聯上去）；取消不會留下空的 Project。
+/// 不使用 NSAlert：驗證失敗要留在 sheet 內標出該列並保留輸入。
+@MainActor
+final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+    /// sheet 顯示期間保留參照，關閉後釋放。
+    private static var presented: ProjectChecksSheet?
+    private static let rowDragType = NSPasteboard.PasteboardType("com.splex.project-check-row")
+    private static let nameColumn = NSUserInterfaceItemIdentifier("name")
+    private static let commandColumn = NSUserInterfaceItemIdentifier("command")
+
+    private let repositoryRoot: String
+    private let workspaces: WorkspaceManager
+    private let tasks: TaskManager
+    private let onSave: (() -> Void)?
+    private let panel: NSPanel
+
+    private var checks: [ProjectCheck]
+    /// 驗證失敗而標紅的列（0 起算）；編輯過就清掉。
+    private var invalidRow: Int?
+
+    private let table = ChecksTableView()
+    private let autoRunCheckbox = NSButton(checkboxWithTitle: "回答完成時自動執行", target: nil, action: nil)
+    private let timeoutField = NSTextField(string: "")
+    private let errorLabel = NSTextField(wrappingLabelWithString: "")
+    private let removeButton = NSButton(title: "－", target: nil, action: nil)
+
+    static func present(
+        repositoryRoot: String, on window: NSWindow, workspaces: WorkspaceManager, tasks: TaskManager,
+        onSave: (() -> Void)? = nil
+    ) {
+        guard presented == nil else { return }
+        let sheet = ProjectChecksSheet(
+            repositoryRoot: repositoryRoot, workspaces: workspaces, tasks: tasks, onSave: onSave)
+        presented = sheet
+        window.beginSheet(sheet.panel) { _ in presented = nil }
+    }
+
+    private init(repositoryRoot: String, workspaces: WorkspaceManager, tasks: TaskManager, onSave: (() -> Void)?) {
+        self.repositoryRoot = repositoryRoot
+        self.workspaces = workspaces
+        self.tasks = tasks
+        self.onSave = onSave
+        let settings = workspaces.project(forRepository: repositoryRoot)?.checkSettings ?? ProjectCheckSettings()
+        checks = settings.checks
+        panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        super.init()
+        panel.contentView = makeContentView(settings: settings)
+        updateButtons()
+        resizeToFit()
+    }
+
+    private func resizeToFit() {
+        guard let contentView = panel.contentView else { return }
+        contentView.layoutSubtreeIfNeeded()
+        panel.setContentSize(contentView.fittingSize)
+    }
+
+    // MARK: - 版面
+
+    private func makeContentView(settings: ProjectCheckSettings) -> NSView {
+        let name = (repositoryRoot as NSString).lastPathComponent
+        let title = NSTextField(labelWithString: "\(name) 的檢查")
+        title.font = Typography.textEmphasized
+
+        configureTable()
+        let scrollView = NSScrollView()
+        scrollView.documentView = table
+        scrollView.hasVerticalScroller = true
+        scrollView.borderType = .bezelBorder
+        scrollView.widthAnchor.constraint(equalToConstant: 520).isActive = true
+        scrollView.heightAnchor.constraint(equalToConstant: 170).isActive = true
+
+        let addButton = NSButton(title: "＋", target: self, action: #selector(addRow))
+        removeButton.target = self
+        removeButton.action = #selector(removeRow)
+        for button in [addButton, removeButton] {
+            button.bezelStyle = .smallSquare
+            button.font = Typography.text
+        }
+        let tableButtons = NSStackView(views: [addButton, removeButton])
+        tableButtons.spacing = 4
+
+        autoRunCheckbox.state = settings.runsAutomatically ? .on : .off
+        autoRunCheckbox.font = Typography.text
+        timeoutField.stringValue = String(settings.timeoutMinutes)
+        timeoutField.font = Typography.data
+        timeoutField.alignment = .right
+        timeoutField.toolTip = "超過算失敗"
+        timeoutField.delegate = self
+        timeoutField.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        let timeoutLabel = NSTextField(labelWithString: "逾時：")
+        let minutesLabel = NSTextField(labelWithString: "分鐘")
+        for label in [timeoutLabel, minutesLabel] {
+            label.font = Typography.text
+            label.toolTip = "超過算失敗"
+        }
+        let timeoutRow = NSStackView(views: [timeoutLabel, timeoutField, minutesLabel])
+        timeoutRow.spacing = 4
+
+        let hint = NSTextField(wrappingLabelWithString: "依序執行，遇到失敗就停。任務 worktree 沒有被忽略的依賴時，把安裝或連結寫成第一項。")
+        hint.font = Typography.text
+        hint.textColor = .secondaryLabelColor
+        hint.preferredMaxLayoutWidth = 520
+
+        errorLabel.font = Typography.text
+        errorLabel.textColor = .systemRed
+        errorLabel.preferredMaxLayoutWidth = 520
+        errorLabel.isHidden = true
+
+        let cancelButton = NSButton(title: "取消", target: self, action: #selector(cancel))
+        cancelButton.keyEquivalent = "\u{1b}"
+        let saveButton = NSButton(title: "儲存", target: self, action: #selector(save))
+        saveButton.keyEquivalent = "\r"
+        let buttons = NSStackView(views: [NSView(), cancelButton, saveButton])
+
+        let stack = NSStackView(views: [title, scrollView, tableButtons, autoRunCheckbox, timeoutRow, hint, errorLabel, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        buttons.widthAnchor.constraint(equalTo: scrollView.widthAnchor).isActive = true
+        scrollView.trailingAnchor.constraint(
+            lessThanOrEqualTo: stack.trailingAnchor, constant: -stack.edgeInsets.right).isActive = true
+        return stack
+    }
+
+    private func configureTable() {
+        let nameColumn = NSTableColumn(identifier: Self.nameColumn)
+        nameColumn.title = "名稱"
+        nameColumn.width = 140
+        let commandColumn = NSTableColumn(identifier: Self.commandColumn)
+        commandColumn.title = "指令"
+        commandColumn.width = 360
+        table.addTableColumn(nameColumn)
+        table.addTableColumn(commandColumn)
+        table.dataSource = self
+        table.delegate = self
+        table.rowHeight = 22
+        table.allowsMultipleSelection = false
+        table.registerForDraggedTypes([Self.rowDragType])
+        table.draggingDestinationFeedbackStyle = .gap
+        table.onMoveRow = { [weak self] offset in self?.moveSelectedRow(by: offset) }
+        let menu = NSMenu()
+        for (title, offset) in [("上移", -1), ("下移", 1)] {
+            let item = NSMenuItem(title: title, action: #selector(moveRowFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = offset
+            menu.addItem(item)
+        }
+        table.menu = menu
+    }
+
+    // MARK: - 表格
+
+    func numberOfRows(in tableView: NSTableView) -> Int { checks.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard let column = tableColumn?.identifier else { return nil }
+        let isCommand = column == Self.commandColumn
+        let field = NSTextField(string: isCommand ? checks[row].command : checks[row].name)
+        field.identifier = column
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.lineBreakMode = .byTruncatingTail
+        field.font = isCommand ? Typography.data : Typography.text
+        field.placeholderString = isCommand ? "例如 make test" : "檢查 \(row + 1)"
+        field.textColor = isCommand && row == invalidRow ? .systemRed : .labelColor
+        field.target = self
+        field.action = #selector(cellEdited(_:))
+        field.delegate = self
+        return field
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        updateButtons()
+    }
+
+    /// 打字當下就寫回，儲存時不會漏掉還在編輯的內容。
+    func controlTextDidChange(_ notification: Notification) {
+        if let field = notification.object as? NSTextField, field !== timeoutField { writeBack(field) }
+    }
+
+    @objc private func cellEdited(_ sender: NSTextField) {
+        writeBack(sender)
+    }
+
+    private func writeBack(_ field: NSTextField) {
+        let row = table.row(for: field)
+        guard checks.indices.contains(row) else { return }
+        if field.identifier == Self.commandColumn {
+            checks[row].command = field.stringValue
+            if row == invalidRow { invalidRow = nil; field.textColor = .labelColor }
+        } else {
+            checks[row].name = field.stringValue
+        }
+        errorLabel.isHidden = true
+    }
+
+    // 拖曳排序
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        let item = NSPasteboardItem()
+        item.setString(String(row), forType: Self.rowDragType)
+        return item
+    }
+
+    func tableView(
+        _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+        proposedDropOperation dropOperation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        dropOperation == .above ? .move : []
+    }
+
+    func tableView(
+        _ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+        dropOperation: NSTableView.DropOperation
+    ) -> Bool {
+        guard let text = info.draggingPasteboard.string(forType: Self.rowDragType), let source = Int(text),
+              checks.indices.contains(source) else { return false }
+        let destination = source < row ? row - 1 : row
+        move(from: source, to: destination)
+        return true
+    }
+
+    private func move(from source: Int, to destination: Int) {
+        guard checks.indices.contains(source), checks.indices.contains(destination), source != destination else { return }
+        checks.insert(checks.remove(at: source), at: destination)
+        if invalidRow == source { invalidRow = destination }
+        table.reloadData()
+        table.selectRowIndexes(IndexSet(integer: destination), byExtendingSelection: false)
+    }
+
+    private func moveSelectedRow(by offset: Int) {
+        let row = table.clickedRow >= 0 ? table.clickedRow : table.selectedRow
+        guard row >= 0 else { return }
+        move(from: row, to: row + offset)
+    }
+
+    @objc private func moveRowFromMenu(_ sender: NSMenuItem) {
+        moveSelectedRow(by: sender.tag)
+    }
+
+    // MARK: - 動作
+
+    private func updateButtons() {
+        removeButton.isEnabled = table.selectedRow >= 0
+    }
+
+    @objc private func addRow() {
+        checks.append(ProjectCheck(id: CheckID(), name: "", command: ""))
+        table.reloadData()
+        let row = checks.count - 1
+        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+        table.editColumn(0, row: row, with: nil, select: true)
+        errorLabel.isHidden = true
+    }
+
+    @objc private func removeRow() {
+        let row = table.selectedRow
+        guard checks.indices.contains(row) else { return }
+        checks.remove(at: row)
+        invalidRow = nil
+        table.reloadData()
+        if !checks.isEmpty {
+            table.selectRowIndexes(IndexSet(integer: min(row, checks.count - 1)), byExtendingSelection: false)
+        }
+        updateButtons()
+    }
+
+    @objc private func save() {
+        panel.makeFirstResponder(nil)
+        // 逾時欄不是整數時用 0 交給 validated() 判斷，與「超出範圍」同一個錯誤。
+        let timeout = Int(timeoutField.stringValue.trimmingCharacters(in: .whitespaces)) ?? 0
+        let settings = ProjectCheckSettings(
+            checks: checks, runsAutomatically: autoRunCheckbox.state == .on, timeoutMinutes: timeout)
+        switch settings.validated() {
+        case .failure(let problem):
+            show(problem)
+        case .success(let cleaned):
+            let isNewProject = workspaces.project(forRepository: repositoryRoot) == nil
+            let projectID = workspaces.saveCheckSettings(cleaned, forRepository: repositoryRoot)
+            if isNewProject { tasks.linkTaskWorkspaces(ofRepository: repositoryRoot, toProject: projectID) }
+            onSave?()
+            close()
+        }
+    }
+
+    private func show(_ problem: ProjectCheckSettings.Problem) {
+        switch problem {
+        case .emptyCommand(let row):
+            invalidRow = row - 1
+            table.reloadData()
+            table.selectRowIndexes(IndexSet(integer: row - 1), byExtendingSelection: false)
+            table.scrollRowToVisible(row - 1)
+            errorLabel.stringValue = "第 \(row) 列的指令不能是空白。"
+        case .invalidTimeout:
+            let range = ProjectCheckSettings.timeoutRange
+            errorLabel.stringValue = "逾時必須是 \(range.lowerBound)～\(range.upperBound) 的整數。"
+        }
+        errorLabel.isHidden = false
+        resizeToFit()
+    }
+
+    @objc private func cancel() {
+        close()
+    }
+
+    private func close() {
+        panel.sheetParent?.endSheet(panel)
+    }
+}
+
+/// 表格：⌥↑／⌥↓ 移動選取的列，讓排序不必靠滑鼠。
+@MainActor
+private final class ChecksTableView: NSTableView {
+    var onMoveRow: ((Int) -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers == .option, let special = event.specialKey, special == .upArrow || special == .downArrow {
+            onMoveRow?(special == .upArrow ? -1 : 1)
+            return
+        }
+        super.keyDown(with: event)
+    }
+}

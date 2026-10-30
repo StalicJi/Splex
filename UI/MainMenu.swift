@@ -98,6 +98,7 @@ enum MainMenu {
         menu.addItem(.separator())
         menu.addItem(item("審閱變更", #selector(MainWindowController.toggleReview(_:)), "r", [.command, .option]))
         menu.addItem(item("貼上審閱意見", #selector(MainWindowController.pasteReviewFeedback(_:)), ""))
+        menu.addItem(item("編輯檢查…", #selector(MainWindowController.editTaskChecks(_:)), ""))
         menu.addItem(item("合併…", #selector(MainWindowController.mergeSelectedTask(_:)), "m", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("重試清理", #selector(MainWindowController.retrySelectedTaskCleanup(_:)), ""))

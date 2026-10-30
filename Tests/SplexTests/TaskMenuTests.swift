@@ -167,4 +167,24 @@ final class TaskMenuTests: XCTestCase {
             [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
         }
     }
+
+    // MARK: - 編輯檢查
+
+    func testEditChecksEnabledForTaskAndLinkedWorkspace() throws {
+        let (_, window, _) = try makeController()
+        let editChecks = #selector(MainWindowController.editTaskChecks(_:))
+        XCTAssertTrue(validate(editChecks).isEnabled, "任務 Workspace 編輯該任務 repository 的檢查")
+
+        workspaces.selectWorkspace(appWorkspaceID)
+        XCTAssertFalse(validate(editChecks).isEnabled, "沒有關聯 Project 的一般 Workspace 停用")
+
+        let projectID = workspaces.saveCheckSettings(ProjectCheckSettings(), forRepository: "/work/app")
+        workspaces.linkWorkspace(appWorkspaceID, toProject: projectID)
+        XCTAssertTrue(validate(editChecks).isEnabled, "已關聯 Project 的一般 Workspace 編輯那個 Project")
+
+        send(editChecks)
+        XCTAssertNotNil(window.attachedSheet)
+        let taskMenu = try XCTUnwrap(MainMenu.make().items.compactMap(\.submenu).first { $0.title == "任務" })
+        XCTAssertTrue(taskMenu.items.contains { $0.action == editChecks && $0.title == "編輯檢查…" })
+    }
 }

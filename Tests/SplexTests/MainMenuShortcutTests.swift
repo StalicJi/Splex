@@ -76,6 +76,7 @@ final class MainMenuShortcutTests: XCTestCase {
             ("新任務…", "n", [.command, .shift], #selector(MainWindowController.newTask(_:))),
             ("審閱變更", "r", [.command, .option], #selector(MainWindowController.toggleReview(_:))),
             ("貼上審閱意見", "", [.command], #selector(MainWindowController.pasteReviewFeedback(_:))),
+            ("編輯檢查…", "", [.command], #selector(MainWindowController.editTaskChecks(_:))),
             ("合併…", "m", [.command, .shift], #selector(MainWindowController.mergeSelectedTask(_:))),
             ("重試清理", "", [.command], #selector(MainWindowController.retrySelectedTaskCleanup(_:))),
             ("丟棄任務…", "", [.command], #selector(MainWindowController.discardSelectedTask(_:))),

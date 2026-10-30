@@ -592,7 +592,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func newTask(_ sender: Any?) {
         guard let window else { return }
         let directory = manager.selectedWorkspace.flatMap { manager.currentDirectory(in: $0.id) }
-        NewTaskSheet.present(tasks: tasks, directory: directory, window: window)
+        NewTaskSheet.present(tasks: tasks, workspaces: manager, directory: directory, window: window)
     }
 
     @objc func renameWorkspace(_ sender: Any?) {
@@ -651,6 +651,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     @objc func pasteReviewFeedback(_ sender: Any?) { performOnSelectedTask { _ in .pasteFeedback } }
+    /// 任務 Workspace 編輯該任務 repository 的 Project；已關聯 Project 的一般 Workspace 編輯那個 Project。
+    /// 任務的 repository 路徑原樣傳入，`linkTaskWorkspaces` 以字串比對任務紀錄。
+    private var checksRepositoryRoot: String? {
+        if let task = selectedTask { return task.repositoryRoot }
+        return manager.selectedWorkspace.flatMap { manager.project($0.projectID)?.rootDirectory }
+    }
+
+    @objc func editTaskChecks(_ sender: Any?) {
+        guard let window, let root = checksRepositoryRoot else { return }
+        ProjectChecksSheet.present(repositoryRoot: root, on: window, workspaces: manager, tasks: tasks)
+    }
+
     @objc func mergeSelectedTask(_ sender: Any?) { performOnSelectedTask { _ in .merge } }
     @objc func retrySelectedTaskCleanup(_ sender: Any?) { performOnSelectedTask { _ in .retryCleanup } }
     @objc func discardSelectedTask(_ sender: Any?) { performOnSelectedTask { _ in .discard } }
@@ -1075,6 +1087,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 menuItem.title = task?.state == .reviewing ? "回到終端機" : "審閱變更"
             }
             return isTaskMenuItemEnabled(menuItem.action, for: task)
+        case #selector(editTaskChecks(_:)):
+            return checksRepositoryRoot != nil
         case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)),
              #selector(editWorkspaceSettings(_:)), #selector(openFromWorktree(_:)):
             return workspace != nil

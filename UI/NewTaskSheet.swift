@@ -1,6 +1,6 @@
 import AppKit
 
-/// 「新任務」sheet：Repository、基底 branch、Agent、名稱、任務描述；即時預覽會建立的 branch 與 worktree 路徑。
+/// 「新任務」sheet：Repository、基底 branch、Agent、名稱、任務描述、驗收條件與檢查；即時預覽會建立的 branch 與 worktree 路徑。
 ///
 /// 不使用 NSAlert：建立失敗時要在 sheet 內顯示 git 的錯誤並保留輸入內容。
 /// 描述欄按 Return 換行，⌘Return 送出。
@@ -10,6 +10,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private static var presented: NewTaskSheet?
 
     private let tasks: TaskManager
+    private let workspaces: WorkspaceManager
     private let panel: CommandReturnPanel
 
     private let repositoryLabel = NSTextField(labelWithString: "")
@@ -18,7 +19,10 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private let nameField = NSTextField(string: "")
     private let promptView: NSTextView
     private let promptScrollView: NSScrollView
-    private let promptHintLabel = NSTextField(wrappingLabelWithString: "")
+    private let criteriaView: NSTextView
+    private let criteriaScrollView: NSScrollView
+    private let criteriaHintLabel = NSTextField(wrappingLabelWithString: "")
+    private let checksLabel = NSTextField(labelWithString: "")
     private let previewLabel = NSTextField(wrappingLabelWithString: "")
     private let problemLabel = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
@@ -33,9 +37,9 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private var problem: String? = "請選擇 Repository。"
 
     /// `directory`：作用中終端機所在的目錄，用來找預設的 repository。
-    static func present(tasks: TaskManager, directory: String?, window: NSWindow) {
+    static func present(tasks: TaskManager, workspaces: WorkspaceManager, directory: String?, window: NSWindow) {
         guard presented == nil else { return }
-        let sheet = NewTaskSheet(tasks: tasks)
+        let sheet = NewTaskSheet(tasks: tasks, workspaces: workspaces)
         presented = sheet
         window.beginSheet(sheet.panel) { _ in
             presented?.previewTask?.cancel()
@@ -45,10 +49,13 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         if let directory { sheet.loadDefaults(forDirectory: directory) }
     }
 
-    private init(tasks: TaskManager) {
+    private init(tasks: TaskManager, workspaces: WorkspaceManager) {
         self.tasks = tasks
+        self.workspaces = workspaces
         promptScrollView = NSTextView.scrollableTextView()
         promptView = promptScrollView.documentView as! NSTextView
+        criteriaScrollView = NSTextView.scrollableTextView()
+        criteriaView = criteriaScrollView.documentView as! NSTextView
         panel = CommandReturnPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
         super.init()
         panel.onCommandReturn = { [weak self] in self?.create() }
@@ -92,8 +99,26 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         promptView.allowsUndo = true
         promptView.delegate = self
 
-        configureHint(promptHintLabel)
-        updatePromptHint()
+        criteriaScrollView.borderType = .bezelBorder
+        criteriaScrollView.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        criteriaScrollView.heightAnchor.constraint(equalToConstant: 64).isActive = true
+        criteriaView.identifier = NSUserInterfaceItemIdentifier("acceptanceCriteria")
+        criteriaView.font = Typography.text
+        criteriaView.isRichText = false
+        criteriaView.isAutomaticQuoteSubstitutionEnabled = false
+        criteriaView.isAutomaticDashSubstitutionEnabled = false
+        criteriaView.allowsUndo = true
+        criteriaView.delegate = self
+
+        configureHint(criteriaHintLabel)
+        updateCriteriaHint()
+        checksLabel.font = Typography.text
+        checksLabel.lineBreakMode = .byTruncatingTail
+        checksLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let editChecksButton = NSButton(title: "編輯檢查…", target: self, action: #selector(editChecks))
+        let checksRow = NSStackView(views: [checksLabel, editChecksButton])
+        checksRow.spacing = 12
+        updateChecksLine()
         for label in [previewLabel, problemLabel] {
             label.font = .systemFont(ofSize: 11)
             label.preferredMaxLayoutWidth = 380
@@ -108,16 +133,20 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             [label("名稱："), nameField],
             [NSGridCell.emptyContentView, previewLabel],
             [label("任務描述："), promptScrollView],
-            [NSGridCell.emptyContentView, promptHintLabel],
+            [label("驗收條件："), criteriaScrollView],
+            [NSGridCell.emptyContentView, criteriaHintLabel],
+            [label("檢查："), checksRow],
             [NSGridCell.emptyContentView, problemLabel],
         ])
         grid.rowSpacing = 6
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         // 文字框沒有文字基線，以基線對齊會讓標籤浮在文字框上方，這一列改成上緣對齊。
-        if let promptRow = grid.cell(for: promptScrollView)?.row {
-            promptRow.rowAlignment = .none
-            promptRow.yPlacement = .top
+        for box in [promptScrollView, criteriaScrollView] {
+            if let boxRow = grid.cell(for: box)?.row {
+                boxRow.rowAlignment = .none
+                boxRow.yPlacement = .top
+            }
         }
 
         errorLabel.textColor = .systemRed
@@ -152,12 +181,19 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
     private func configureHint(_ field: NSTextField) {
         field.textColor = .secondaryLabelColor
-        field.font = .systemFont(ofSize: 11)
+        field.font = Typography.text
         field.preferredMaxLayoutWidth = 380
     }
 
-    private func updatePromptHint() {
-        promptHintLabel.stringValue = "描述會成為 \(selectedAgent.rawValue) 的第一個 prompt。Return 換行，⌘Return 建立。"
+    private func updateCriteriaHint() {
+        criteriaHintLabel.stringValue = "描述、驗收條件與檢查清單會一起送給 \(selectedAgent.rawValue)。驗收條件選填，一行一條。"
+    }
+
+    /// 顯示建立任務當下 Project 的檢查名稱；沒有設定時寫「未設定」。
+    private func updateChecksLine() {
+        let names = workspaces.project(forRepository: repositoryRoot)?.checkSettings?.checks.map(\.name) ?? []
+        checksLabel.stringValue = names.isEmpty ? "未設定" : names.joined(separator: " → ")
+        checksLabel.toolTip = checksLabel.stringValue
     }
 
     private var selectedAgent: TaskAgent {
@@ -170,7 +206,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         TaskManager.Draft(
             repositoryRoot: repositoryRoot, baseBranch: branchPopup.titleOfSelectedItem ?? "",
             name: nameField.stringValue, prompt: promptView.string,
-            agentType: selectedAgent)
+            agentType: selectedAgent, acceptanceCriteria: TaskBrief.normalizedCriteria(criteriaView.string))
     }
 
     private func loadDefaults(forDirectory directory: String) {
@@ -187,12 +223,13 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         branchPopup.removeAllItems()
         branchPopup.addItems(withTitles: defaults.branches)
         branchPopup.selectItem(withTitle: defaults.baseBranch)
+        updateChecksLine()
         schedulePreview()
     }
 
     /// 欄位改變時重新預覽；前一次還沒完成的預覽直接取消。
     private func schedulePreview() {
-        updatePromptHint()
+        updateCriteriaHint()
         previewTask?.cancel()
         let draft = draft
         previewTask = Task { [weak self] in
@@ -236,6 +273,16 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
     @objc private func inputChanged() {
         schedulePreview()
+    }
+
+    @objc private func editChecks() {
+        guard !repositoryRoot.isEmpty else {
+            showError("請先選擇 Repository。")
+            return
+        }
+        ProjectChecksSheet.present(
+            repositoryRoot: repositoryRoot, on: panel, workspaces: workspaces, tasks: tasks,
+            onSave: { [weak self] in self?.updateChecksLine() })
     }
 
     @objc private func chooseRepository() {

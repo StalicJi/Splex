@@ -1,0 +1,181 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// 檢查編輯 sheet 的實際操作：列的增刪排序、驗證失敗留在 sheet、儲存時才建立 Project。
+@MainActor
+final class ProjectChecksSheetTests: XCTestCase {
+    private var window: NSWindow!
+    private var workspaces: WorkspaceManager!
+    private var tasks: TaskManager!
+    private var saveCount = 0
+
+    override func setUp() async throws {
+        let directories: Set<String> = ["/work/app", "/work/app.worktrees/fix-login"]
+        workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
+            autosaver: nil, directoryExists: { directories.contains($0) })
+        tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled],
+                          backing: .buffered, defer: true)
+        saveCount = 0
+        window.orderFront(nil)
+    }
+
+    override func tearDown() async throws {
+        window.attachedSheet.map(window.endSheet)
+        window.orderOut(nil)
+        window = nil
+        try await super.tearDown()
+    }
+
+    private func presentSheet(root: String = "/work/app") throws -> NSWindow {
+        ProjectChecksSheet.present(
+            repositoryRoot: root, on: window, workspaces: workspaces, tasks: tasks, onSave: { self.saveCount += 1 })
+        return try XCTUnwrap(window.attachedSheet, "以 sheet 顯示")
+    }
+
+    private func table(in sheet: NSWindow) throws -> NSTableView {
+        try XCTUnwrap(descendants(of: NSTableView.self, in: sheet.contentView).first)
+    }
+
+    private func cell(_ table: NSTableView, column: Int, row: Int) throws -> NSTextField {
+        try XCTUnwrap(table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)
+    }
+
+    private func edit(_ text: String, column: Int, row: Int, in table: NSTableView) throws {
+        let field = try cell(table, column: column, row: row)
+        field.stringValue = text
+        _ = field.target?.perform(field.action, with: field)
+    }
+
+    private func addRow(name: String, command: String, in sheet: NSWindow) throws {
+        let table = try table(in: sheet)
+        try button("＋", in: sheet).performClick(nil)
+        let row = table.numberOfRows - 1
+        try edit(name, column: 0, row: row, in: table)
+        try edit(command, column: 1, row: row, in: table)
+    }
+
+    private func names(_ table: NSTableView) throws -> [String] {
+        try (0..<table.numberOfRows).map { try cell(table, column: 0, row: $0).stringValue }
+    }
+
+    private func button(_ title: String, in sheet: NSWindow) throws -> NSButton {
+        try XCTUnwrap(descendants(of: NSButton.self, in: sheet.contentView).first { $0.title == title }, title)
+    }
+
+    private func texts(in sheet: NSWindow) -> [String] {
+        descendants(of: NSTextField.self, in: sheet.contentView).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+
+    func testAddRemoveAndReorderRows() throws {
+        let sheet = try presentSheet()
+        XCTAssertTrue(texts(in: sheet).contains("app 的檢查"))
+        XCTAssertTrue(texts(in: sheet).contains("依序執行，遇到失敗就停。任務 worktree 沒有被忽略的依賴時，把安裝或連結寫成第一項。"))
+        let table = try table(in: sheet)
+        XCTAssertEqual(table.numberOfRows, 0)
+
+        try addRow(name: "建置", command: "make", in: sheet)
+        try addRow(name: "測試", command: "make test", in: sheet)
+        try addRow(name: "lint", command: "make lint", in: sheet)
+        XCTAssertEqual(try names(table), ["建置", "測試", "lint"])
+        XCTAssertEqual(try cell(table, column: 1, row: 1).stringValue, "make test")
+        XCTAssertEqual(try cell(table, column: 1, row: 1).font, Typography.data, "指令欄用等寬字")
+
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        try button("－", in: sheet).performClick(nil)
+        XCTAssertEqual(try names(table), ["建置", "lint"])
+    }
+
+    func testContextMenuMovesRow() throws {
+        let sheet = try presentSheet()
+        let table = try table(in: sheet)
+        for name in ["A", "B", "C"] { try addRow(name: name, command: "echo \(name)", in: sheet) }
+        let menu = try XCTUnwrap(table.menu)
+        XCTAssertEqual(menu.items.map(\.title), ["上移", "下移"])
+
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        _ = menu.items[0].target?.perform(menu.items[0].action, with: menu.items[0])
+        XCTAssertEqual(try names(table), ["A", "C", "B"])
+        XCTAssertEqual(table.selectedRow, 1, "選取跟著移動的列")
+
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        _ = menu.items[0].target?.perform(menu.items[0].action, with: menu.items[0])
+        XCTAssertEqual(try names(table), ["A", "C", "B"], "第一列不能再上移")
+        _ = menu.items[1].target?.perform(menu.items[1].action, with: menu.items[1])
+        XCTAssertEqual(try names(table), ["C", "A", "B"])
+    }
+
+    func testCancelDoesNotCreateProject() throws {
+        let sheet = try presentSheet()
+        try addRow(name: "建置", command: "make", in: sheet)
+        try button("取消", in: sheet).performClick(nil)
+
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertTrue(workspaces.projects.isEmpty, "取消不能留下空的 Project")
+        XCTAssertEqual(saveCount, 0)
+    }
+
+    func testSaveCreatesProjectAndLinksTaskWorkspaces() throws {
+        _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let taskWorkspace = try workspaces.createWorkspace(
+            name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
+        let task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: "/work/app", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: "/work/app.worktrees/fix-login", workspaceID: taskWorkspace, state: .working, createdAt: Date())
+        tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
+        XCTAssertNil(workspaces.workspace(taskWorkspace)?.projectID)
+
+        let sheet = try presentSheet()
+        try addRow(name: "  ", command: " make ", in: sheet)
+        try button("儲存", in: sheet).performClick(nil)
+
+        XCTAssertNil(window.attachedSheet)
+        let project = try XCTUnwrap(workspaces.project(forRepository: "/work/app"))
+        XCTAssertEqual(project.checkSettings?.checks.map(\.name), ["檢查 1"])
+        XCTAssertEqual(project.checkSettings?.checks.map(\.command), ["make"])
+        XCTAssertEqual(workspaces.workspace(taskWorkspace)?.projectID, project.id, "已開著的任務 Workspace 補關聯")
+        XCTAssertEqual(saveCount, 1)
+    }
+
+    func testEmptyCommandBlocksSaveAndSelectsRow() throws {
+        let sheet = try presentSheet()
+        try addRow(name: "建置", command: "make", in: sheet)
+        try addRow(name: "測試", command: "   ", in: sheet)
+        try button("儲存", in: sheet).performClick(nil)
+
+        XCTAssertNotNil(window.attachedSheet, "驗證失敗時留在 sheet")
+        XCTAssertEqual(try table(in: sheet).selectedRow, 1)
+        XCTAssertTrue(texts(in: sheet).contains { $0.contains("第 2 列") })
+        XCTAssertNil(workspaces.project(forRepository: "/work/app"))
+    }
+
+    func testTimeoutOutOfRangeBlocksSave() throws {
+        let sheet = try presentSheet()
+        try addRow(name: "建置", command: "make", in: sheet)
+        let timeout = try XCTUnwrap(descendants(of: NSTextField.self, in: sheet.contentView).first { $0.isEditable && $0.toolTip == "超過算失敗" })
+        XCTAssertEqual(timeout.stringValue, "15")
+
+        for invalid in ["0", "121", "abc", ""] {
+            timeout.stringValue = invalid
+            try button("儲存", in: sheet).performClick(nil)
+            XCTAssertNotNil(window.attachedSheet, "逾時 \(invalid) 不能存")
+            XCTAssertTrue(texts(in: sheet).contains { $0.contains("1～120") })
+        }
+        XCTAssertNil(workspaces.project(forRepository: "/work/app"))
+
+        timeout.stringValue = "30"
+        try button("儲存", in: sheet).performClick(nil)
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertEqual(workspaces.project(forRepository: "/work/app")?.checkSettings?.timeoutMinutes, 30)
+    }
+}
