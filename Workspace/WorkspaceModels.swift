@@ -10,6 +10,33 @@ struct ProjectModel: Codable, Equatable, Identifiable, Sendable {
     var rootDirectory: String
     /// 這個專案的 Session 都會帶入的環境變數。
     var environment: [String: String] = [:]
+    /// nil 或沒有任何檢查，都代表沒有設定檢查。
+    var checkSettings: ProjectCheckSettings? = nil
+}
+
+extension ProjectModel {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, rootDirectory, environment, checkSettings
+    }
+
+    /// `checkSettings` 讀不懂時當成 nil，不能讓整份 `workspaces.json` 被視為損毀；其他欄位維持必填。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(ProjectID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        rootDirectory = try container.decode(String.self, forKey: .rootDirectory)
+        environment = try container.decode([String: String].self, forKey: .environment)
+        checkSettings = (try? container.decodeIfPresent(ProjectCheckSettings.self, forKey: .checkSettings)) ?? nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(rootDirectory, forKey: .rootDirectory)
+        try container.encode(environment, forKey: .environment)
+        try container.encodeIfPresent(checkSettings, forKey: .checkSettings)
+    }
 }
 
 /// Workspace 層級的設定。

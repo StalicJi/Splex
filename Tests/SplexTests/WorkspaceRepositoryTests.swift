@@ -55,6 +55,47 @@ final class WorkspaceRepositoryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
     }
 
+    func testProjectWithoutCheckSettingsLoads() throws {
+        try repository.save(Self.sampleDocument())
+        let document = try loadedDocument(editingProject: { $0.removeValue(forKey: "checkSettings") })
+        XCTAssertNil(document.projects.first?.checkSettings)
+        XCTAssertEqual(document.projects.first?.environment, ["A": "1"])
+    }
+
+    func testCorruptCheckSettingsKeepsDocument() throws {
+        try repository.save(Self.sampleDocument())
+        let document = try loadedDocument(editingProject: { $0["checkSettings"] = 42 })
+        XCTAssertNil(document.projects.first?.checkSettings)
+        XCTAssertEqual(document.projects.first?.environment, ["A": "1"])
+    }
+
+    func testProjectCheckSettingsRoundTrip() throws {
+        var document = Self.sampleDocument()
+        document.projects[0].checkSettings = ProjectCheckSettings(
+            checks: [
+                ProjectCheck(id: CheckID(), name: "建置", command: "make"),
+                ProjectCheck(id: CheckID(), name: "測試", command: "make test"),
+                ProjectCheck(id: CheckID(), name: "Lint", command: "make lint"),
+            ],
+            runsAutomatically: false, timeoutMinutes: 30)
+        try repository.save(document)
+        XCTAssertEqual(repository.load(), .loaded(document))
+    }
+
+    /// 把存好的檔案裡第一個 project 的 JSON 改過再載入。
+    private func loadedDocument(editingProject edit: (inout [String: Any]) -> Void) throws -> WorkspaceDocument {
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: repository.fileURL)) as? [String: Any])
+        var projects = try XCTUnwrap(root["projects"] as? [[String: Any]])
+        edit(&projects[0])
+        root["projects"] = projects
+        try JSONSerialization.data(withJSONObject: root).write(to: repository.fileURL)
+        guard case .loaded(let document) = repository.load() else {
+            XCTFail("文件應照常載入，不是 recovered")
+            return WorkspaceDocument()
+        }
+        return document
+    }
+
     static func sampleDocument() -> WorkspaceDocument {
         let workspaceID = WorkspaceID()
         let pane = PaneID()

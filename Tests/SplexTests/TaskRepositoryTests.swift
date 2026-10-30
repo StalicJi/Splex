@@ -153,6 +153,77 @@ final class TaskRepositoryTests: XCTestCase {
         XCTAssertFalse(leftovers.contains { $0.contains("unreadable") }, "\(leftovers)")
     }
 
+    func testTaskWithoutCheckFieldsLoads() throws {
+        try repository.save(TaskDocument(tasks: [Self.sampleTask(state: .working)]))
+        let task = try loadedTasks(editing: { for key in ["acceptanceCriteria", "confirmedCriteria", "lastCheck"] { $0.removeValue(forKey: key) } })[0]
+        XCTAssertEqual(task.acceptanceCriteria, [])
+        XCTAssertEqual(task.confirmedCriteria, [])
+        XCTAssertNil(task.lastCheck)
+    }
+
+    func testCorruptLastCheckKeepsOtherFields() throws {
+        var original = Self.sampleTask(state: .working)
+        original.acceptanceCriteria = ["a", "b"]
+        original.confirmedCriteria = [1]
+        try repository.save(TaskDocument(tasks: [original]))
+        let task = try loadedTasks(editing: { $0["lastCheck"] = "壞掉" })[0]
+        XCTAssertNil(task.lastCheck)
+        XCTAssertEqual(task.acceptanceCriteria, ["a", "b"])
+        XCTAssertEqual(task.confirmedCriteria, [1])
+        XCTAssertEqual(task.name, original.name)
+    }
+
+    func testCheckFieldsRoundTrip() throws {
+        let outcomes: [TaskCheckOutcome] = [
+            .running, .passed, .failed(step: 1), .cancelled, .interrupted, .couldNotStart(reason: "沒有 Shell"),
+        ]
+        let tasks = outcomes.map { outcome -> TaskModel in
+            var task = Self.sampleTask(state: .reviewing)
+            task.acceptanceCriteria = ["能登入", "錯誤會提示"]
+            task.confirmedCriteria = [0, 1]
+            task.lastCheck = TaskCheckRun(
+                startFingerprint: "abc", endFingerprint: nil,
+                startedAt: Date(timeIntervalSince1970: 1_760_000_000),
+                finishedAt: Date(timeIntervalSince1970: 1_760_000_060),
+                steps: [
+                    TaskCheckStep(checkID: CheckID(), name: "建置", command: "make", state: .passed, duration: 1.5),
+                    TaskCheckStep(checkID: CheckID(), name: "測試", command: "make test",
+                                  state: .failed(exitCode: 137), duration: 2, outputTail: "boom"),
+                    TaskCheckStep(checkID: CheckID(), name: "慢", command: "sleep 9", state: .timedOut),
+                    TaskCheckStep(checkID: CheckID(), name: "略過", command: "x", state: .skipped),
+                    TaskCheckStep(checkID: CheckID(), name: "等待", command: "y", state: .pending),
+                    TaskCheckStep(checkID: CheckID(), name: "跑", command: "z", state: .running),
+                ],
+                outcome: outcome, modifiedPaths: ["a.txt"])
+            return task
+        }
+        let document = TaskDocument(tasks: tasks)
+        try repository.save(document)
+        XCTAssertEqual(repository.load(), .loaded(document))
+    }
+
+    func testConfirmedCriteriaOutOfRangeAreDropped() throws {
+        var task = Self.sampleTask(state: .working)
+        task.acceptanceCriteria = ["一", "二"]
+        task.confirmedCriteria = [0, 5]
+        try repository.save(TaskDocument(tasks: [task]))
+        XCTAssertEqual(try loadedTasks(editing: { _ in })[0].confirmedCriteria, [0])
+    }
+
+    /// 把存好的檔案裡第一筆任務的 JSON 改過再載入。
+    private func loadedTasks(editing edit: (inout [String: Any]) -> Void) throws -> [TaskModel] {
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: repository.fileURL)) as? [String: Any])
+        var tasks = try XCTUnwrap(root["tasks"] as? [[String: Any]])
+        edit(&tasks[0])
+        root["tasks"] = tasks
+        try JSONSerialization.data(withJSONObject: root).write(to: repository.fileURL)
+        guard case .loaded(let document) = repository.load() else {
+            XCTFail("文件應照常載入，不是 recovered")
+            return []
+        }
+        return document.tasks
+    }
+
     static func sampleTask(state: TaskState) -> TaskModel {
         TaskModel(
             id: TaskID(), name: "修登入", prompt: "把登入改好\n第二行", repositoryRoot: "/w/splex",

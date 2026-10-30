@@ -47,12 +47,19 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     var origin: TaskOrigin? = nil
     /// 執行任務的 AI CLI；舊紀錄沒有這個欄位，讀成 claude。
     var agentType: TaskAgent = .claude
+    /// 驗收條件，一行一條，建立後不變。
+    var acceptanceCriteria: [String] = []
+    /// 審閱時勾選了哪幾條（`acceptanceCriteria` 的索引），離開審閱也保留。
+    var confirmedCriteria: Set<Int> = []
+    /// 最近一次檢查；從沒跑過時為 nil。
+    var lastCheck: TaskCheckRun? = nil
 }
 
 extension TaskModel {
     private enum CodingKeys: String, CodingKey {
         case id, name, prompt, repositoryRoot, baseBranch, baseCommit, branch, worktreePath
         case workspaceID, state, createdAt, origin, agentType
+        case acceptanceCriteria, confirmedCriteria, lastCheck
     }
 
     /// `agentType` 缺少或不認得時都讀成 claude：單一欄位的錯誤不能讓整份 `tasks.json` 解碼失敗，
@@ -73,6 +80,11 @@ extension TaskModel {
         origin = try container.decodeIfPresent(TaskOrigin.self, forKey: .origin)
         let agentName = (try? container.decodeIfPresent(String.self, forKey: .agentType)) ?? nil
         agentType = agentName.flatMap(TaskAgent.init(rawValue:)) ?? .claude
+        // 檢查相關的新欄位同樣單獨容錯，讀不懂時取預設值。
+        acceptanceCriteria = (try? container.decodeIfPresent([String].self, forKey: .acceptanceCriteria)) ?? []
+        let confirmed = (try? container.decodeIfPresent(Set<Int>.self, forKey: .confirmedCriteria)) ?? []
+        confirmedCriteria = confirmed.filter { acceptanceCriteria.indices.contains($0) }
+        lastCheck = (try? container.decodeIfPresent(TaskCheckRun.self, forKey: .lastCheck)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -90,6 +102,9 @@ extension TaskModel {
         try container.encode(createdAt, forKey: .createdAt)
         try container.encodeIfPresent(origin, forKey: .origin)
         try container.encode(agentType.rawValue, forKey: .agentType)
+        try container.encode(acceptanceCriteria, forKey: .acceptanceCriteria)
+        try container.encode(confirmedCriteria.sorted(), forKey: .confirmedCriteria)
+        try container.encodeIfPresent(lastCheck, forKey: .lastCheck)
     }
 }
 
