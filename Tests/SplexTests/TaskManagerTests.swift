@@ -433,6 +433,37 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(message, "Fix Login\n\n把登入修好")
     }
 
+    /// spec 5.3：開始合併時先停掉檢查，再執行 commitAll；hook 被呼叫時任務已標成進行中。
+    func testBeginMergeCallsHookBeforeCommitAll() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        var callsAtHook: [String]?
+        var busyAtHook = false
+        manager.onWillBeginMerge = { [unowned self, unowned manager] hookID in
+            XCTAssertEqual(hookID, id)
+            callsAtHook = git.callNames()
+            busyAtHook = manager.isBusy(id)
+        }
+
+        _ = try await manager.beginMerge(id)
+
+        XCTAssertEqual(callsAtHook?.contains("commitAll"), false)
+        XCTAssertTrue(busyAtHook)
+        XCTAssertTrue(git.callNames().contains("commitAll"))
+    }
+
+    func testRecordCheckSavesLastCheck() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        let run = TaskCheckRun(
+            startFingerprint: "f1", endFingerprint: nil, startedAt: Self.now, finishedAt: nil, steps: [], outcome: .running)
+        saved = []
+
+        manager.recordCheck(run, for: id)
+        manager.recordCheck(run, for: id)
+
+        XCTAssertEqual(manager.task(id)?.lastCheck, run)
+        XCTAssertEqual(saved.count, 1, "內容沒變不重複存檔")
+    }
+
     func testConflictKeepsTaskInReview() async throws {
         let (manager, id) = try await makeReviewingTask()
         git.fail("squashMerge", with: TaskGitError.conflicts(["a.txt"]))

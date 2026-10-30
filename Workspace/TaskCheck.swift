@@ -127,3 +127,31 @@ struct TaskCheckPlan: Sendable {
         "\(index)-\(checkID.rawValue.uuidString).log"
     }
 }
+
+/// 畫面讀檢查狀態的唯一答案（spec 5.1）；任務列、Sidebar、簡報面板、合併 sheet 都讀它，不直接讀 `lastCheck`。
+struct TaskCheckStatus: Equatable {
+    enum Phase: Equatable {
+        /// 沒有設定檢查。
+        case none
+        case neverRun
+        case queued
+        /// `step` 是正在執行的步驟索引（從 0 起算）。
+        case running(step: Int, of: Int)
+        case passed
+        /// 第一個失敗或逾時的步驟索引（從 0 起算）。
+        case failed(step: Int)
+        case couldNotStart(String)
+        /// 被停止或 App 結束時中斷。
+        case incomplete
+    }
+
+    let phase: Phase
+    let isStale: Bool
+    let modifiedPaths: [String]
+    /// 簡報面板顯示的步驟清單（執行中時含記憶體裡的進度）。
+    let steps: [TaskCheckStep]
+    let startedAt: Date?
+    let finishedAt: Date?
+    /// 排隊時是同一個 Project 正在執行檢查的任務；其他狀態為 nil。
+    var queuedBehind: TaskID? = nil
+}

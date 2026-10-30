@@ -81,6 +81,8 @@ final class TaskManager {
 
     private(set) var tasks: [TaskModel]
     var onChange: (() -> Void)?
+    /// 開始合併時、`commitAll` 之前呼叫（任務已標成進行中），讓檢查先停下來（spec 5.3）。
+    var onWillBeginMerge: ((TaskID) -> Void)?
     /// 合併進行中的任務（squash 已放進暫存區、還沒 commit 或取消）；期間拒絕丟棄、清理與再次合併。不寫進紀錄。
     private var busyTaskIDs: Set<TaskID> = []
 
@@ -339,6 +341,11 @@ final class TaskManager {
         return .ready
     }
 
+    /// 寫入最近一次檢查；只在步驟邊界呼叫（spec 5.1），內容沒變時不存檔。
+    func recordCheck(_ run: TaskCheckRun, for id: TaskID) {
+        update(id) { $0.lastCheck = run }
+    }
+
     func changeBaseBranch(_ id: TaskID, to branch: String) {
         update(id) { $0.baseBranch = branch }
     }
@@ -349,6 +356,7 @@ final class TaskManager {
         guard let task = task(id) else { throw TaskManagerError.notFound }
         guard !isBusy(id) else { throw TaskManagerError.busy }
         busyTaskIDs.insert(id)
+        onWillBeginMerge?(id)
         do {
             _ = try await git.commitAll(worktree: task.worktreePath, message: "Splex: 合併前收齊 \(task.name) 的修改")
             try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
