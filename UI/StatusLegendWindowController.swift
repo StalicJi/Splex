@@ -9,6 +9,8 @@ final class StatusLegendWindowController: NSWindowController {
 
     /// 測試用：「檢查」一段畫出的符號名稱。
     private(set) var checkSymbolNames: [String] = []
+    /// 測試用：「檢查」一段的符號 view。
+    private(set) var checkSymbolViews: [CheckSymbolView] = []
     /// 測試用：面板內各段的標題。
     private(set) var sectionTitles: [String] = []
 
@@ -62,8 +64,8 @@ final class StatusLegendWindowController: NSWindowController {
     private func checkRows() -> [NSView] {
         TaskCheckSummary.Category.allCases.map { category in
             checkSymbolNames.append(category.symbolName)
-            let symbol = NSImageView(image: TaskCheckSummary.symbolImage(for: category))
-            symbol.contentTintColor = TaskCheckSummary.color(for: category, isStale: false)
+            let symbol = CheckSymbolView(category: category)
+            checkSymbolViews.append(symbol)
             symbol.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth).isActive = true
             return row(symbol, Self.checkMeaning(category))
         }
@@ -120,5 +122,32 @@ final class StatusLegendWindowController: NSWindowController {
         stack.alignment = .leading
         stack.spacing = Spacing.small
         return stack
+    }
+}
+
+/// 說明面板的檢查符號；面板重複使用，外觀（淺色／深色）改變時要重新取色。
+@MainActor
+final class CheckSymbolView: NSImageView {
+    private let category: TaskCheckSummary.Category
+
+    init(category: TaskCheckSummary.Category) {
+        self.category = category
+        super.init(frame: .zero)
+        image = TaskCheckSummary.symbolImage(for: category)
+        applyTint()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("CheckSymbolView 不支援從 Interface Builder 建立")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTint()
+    }
+
+    private func applyTint() {
+        contentTintColor = TaskCheckSummary.color(for: category, isStale: false, in: effectiveAppearance)
     }
 }

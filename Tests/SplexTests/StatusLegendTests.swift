@@ -33,4 +33,19 @@ final class StatusLegendTests: XCTestCase {
             controller.checkSymbolNames, ["hourglass", "checkmark.circle", "xmark.circle.fill", "minus.circle"])
         XCTAssertTrue(controller.sectionTitles.contains("檢查"))
     }
+
+    func testCheckSymbolTintFollowsAppearance() throws {
+        let previous = StatusBadge.palette
+        defer { StatusBadge.palette = previous }
+        StatusBadge.palette = ANSIPalette(
+            red: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), green: NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1),
+            yellow: .yellow, brightBlack: NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        let controller = StatusLegendWindowController()
+        let passedSymbol = try XCTUnwrap(controller.checkSymbolViews.dropFirst().first)
+        passedSymbol.appearance = NSAppearance(named: .aqua)
+        let light = try XCTUnwrap(passedSymbol.contentTintColor).resolvedSRGB
+        passedSymbol.appearance = NSAppearance(named: .darkAqua)
+        let dark = try XCTUnwrap(passedSymbol.contentTintColor).resolvedSRGB
+        XCTAssertNotEqual(light, dark)
+    }
 }

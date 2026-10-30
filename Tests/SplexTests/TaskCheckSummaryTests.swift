@@ -132,7 +132,7 @@ final class TaskCheckSummaryTests: XCTestCase {
         XCTAssertTrue(summary?.tooltip.contains(name) == true)
     }
 
-    func testColorsFollowPaletteAndStaleIsGray() {
+    func testColorsFollowPaletteAndStaleIsGray() throws {
         let green = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
         let red = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
         let gray = NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1)
@@ -144,9 +144,32 @@ final class TaskCheckSummaryTests: XCTestCase {
         let failed = make(status(.failed(step: 0), steps: [step("a", .failed(exitCode: 1))]))
         let stale = make(status(.passed, stale: true, steps: [step("a", .passed)]))
         let queued = make(status(.queued))
-        XCTAssertNotEqual(passed?.color.resolvedSRGB, failed?.color.resolvedSRGB)
-        XCTAssertEqual(stale?.color.resolvedSRGB, queued?.color.resolvedSRGB)
-        XCTAssertNotEqual(stale?.color.resolvedSRGB, passed?.color.resolvedSRGB)
+        let aqua = try XCTUnwrap(NSAppearance(named: .aqua))
+        XCTAssertNotEqual(passed?.color(in: aqua).resolvedSRGB, failed?.color(in: aqua).resolvedSRGB)
+        XCTAssertEqual(stale?.color(in: aqua).resolvedSRGB, queued?.color(in: aqua).resolvedSRGB)
+        XCTAssertNotEqual(stale?.color(in: aqua).resolvedSRGB, passed?.color(in: aqua).resolvedSRGB)
         XCTAssertNotNil(passed?.symbolImage())
+    }
+
+    func testColorDependsOnTheGivenAppearance() throws {
+        let previous = StatusBadge.palette
+        defer { StatusBadge.palette = previous }
+        StatusBadge.palette = ANSIPalette(
+            red: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), green: NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1),
+            yellow: .yellow, brightBlack: NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        let passed = try XCTUnwrap(make(status(.passed, steps: [step("a", .passed)])))
+        let light = passed.color(in: try XCTUnwrap(NSAppearance(named: .aqua))).resolvedSRGB
+        let dark = passed.color(in: try XCTUnwrap(NSAppearance(named: .darkAqua))).resolvedSRGB
+        XCTAssertNotEqual(light, dark)
+    }
+
+    func testAccessibilityLabelAndSymbolDescription() throws {
+        let finished = start.addingTimeInterval(30)
+        let fresh = try XCTUnwrap(make(status(.passed, steps: [step("a", .passed)], finished: finished)))
+        XCTAssertEqual(fresh.accessibilityLabel, "檢查通過")
+        XCTAssertEqual(fresh.symbolImage().accessibilityDescription, "檢查通過")
+
+        let stale = try XCTUnwrap(make(status(.passed, stale: true, steps: [step("a", .passed)], finished: finished)))
+        XCTAssertEqual(stale.accessibilityLabel, "檢查通過（過期），\(hourMinute(finished)) 之後又有變更")
     }
 }

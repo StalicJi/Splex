@@ -123,24 +123,33 @@ struct TaskCheckSummary: Equatable {
     }
 }
 
+extension TaskCheckSummary {
+    /// 語音朗讀用：短句，過期時再接過期說明（Sidebar 與任務列只有符號或截斷文字時也聽得到）。
+    var accessibilityLabel: String {
+        guard isStale, let staleNote = tooltip.split(separator: "\n").last else { return text }
+        return "\(text)，\(staleNote)"
+    }
+}
+
 @MainActor
 extension TaskCheckSummary {
-    var color: NSColor { Self.color(for: category, isStale: isStale) }
+    /// 顏色要在顯示它的 view 的外觀下取，才符合 Legible Text Rule；外觀改變時（`viewDidChangeEffectiveAppearance`）重取。
+    func color(in appearance: NSAppearance) -> NSColor {
+        Self.color(for: category, isStale: isStale, in: appearance)
+    }
 
     func symbolImage() -> NSImage {
-        Self.symbolImage(for: category)
+        Self.symbolImage(for: category, accessibilityDescription: accessibilityLabel)
     }
 
-    static func color(for category: Category, isStale: Bool) -> NSColor {
+    static func color(for category: Category, isStale: Bool, in appearance: NSAppearance) -> NSColor {
         let tone: SessionStatus = isStale ? .exited : category.tone
-        return StatusColors.resolve(
-            tone, palette: StatusBadge.palette, appearance: NSApp?.effectiveAppearance ?? NSAppearance.currentDrawing(),
-            isPlate: false
-        ).foreground
+        return StatusColors.resolve(tone, palette: StatusBadge.palette, appearance: appearance, isPlate: false).foreground
     }
 
-    static func symbolImage(for category: Category) -> NSImage {
-        let image = NSImage(systemSymbolName: category.symbolName, accessibilityDescription: nil) ?? NSImage()
+    static func symbolImage(for category: Category, accessibilityDescription: String? = nil) -> NSImage {
+        let image = NSImage(systemSymbolName: category.symbolName, accessibilityDescription: accessibilityDescription)
+            ?? NSImage()
         return image.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)) ?? image
     }
 }
