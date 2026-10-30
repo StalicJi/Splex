@@ -26,4 +26,11 @@ final class StatusLegendTests: XCTestCase {
         XCTAssertTrue(visibleText.contains("Dock 只算"))
         XCTAssertTrue(visibleText.contains("splex-usage.json"))
     }
+
+    func testLegendListsCheckSymbols() throws {
+        let controller = StatusLegendWindowController()
+        XCTAssertEqual(
+            controller.checkSymbolNames, ["hourglass", "checkmark.circle", "xmark.circle.fill", "minus.circle"])
+        XCTAssertTrue(controller.sectionTitles.contains("檢查"))
+    }
 }

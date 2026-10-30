@@ -7,6 +7,11 @@ final class StatusLegendWindowController: NSWindowController {
     /// 測試用：面板內畫出的所有狀態欄位。
     private(set) var badges: [StatusBadge] = []
 
+    /// 測試用：「檢查」一段畫出的符號名稱。
+    private(set) var checkSymbolNames: [String] = []
+    /// 測試用：面板內各段的標題。
+    private(set) var sectionTitles: [String] = []
+
     private static let panelWidth: CGFloat = 460
 
     init() {
@@ -19,6 +24,7 @@ final class StatusLegendWindowController: NSWindowController {
 
         let content = NSStackView(views: [
             section("終端機", terminalRows()),
+            section("檢查", checkRows()),
             section("數字", numberRows()),
         ])
         content.orientation = .vertical
@@ -52,6 +58,26 @@ final class StatusLegendWindowController: NSWindowController {
             case .exited: (status, "已結束，可以重新啟動")
             }
         })
+
+    private func checkRows() -> [NSView] {
+        TaskCheckSummary.Category.allCases.map { category in
+            checkSymbolNames.append(category.symbolName)
+            let symbol = NSImageView(image: TaskCheckSummary.symbolImage(for: category))
+            symbol.contentTintColor = TaskCheckSummary.color(for: category, isStale: false)
+            symbol.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth).isActive = true
+            return row(symbol, Self.checkMeaning(category))
+        }
+    }
+
+    /// 用 `switch` 不用字典，新增類別時編譯器會提醒補說明。
+    private static func checkMeaning(_ category: TaskCheckSummary.Category) -> String {
+        switch category {
+        case .running: "任務的檢查排隊或正在執行"
+        case .passed: "檢查全部通過"
+        case .failed: "有檢查失敗、逾時或無法開始"
+        case .incomplete: "檢查被停止或 App 結束時中斷；結果過期時符號改灰並加（過期）"
+        }
+    }
 
     private func numberRows() -> [NSView] {
         [
@@ -88,6 +114,7 @@ final class StatusLegendWindowController: NSWindowController {
     }
 
     private func section(_ title: String, _ rows: [NSView]) -> NSView {
+        sectionTitles.append(title)
         let stack = NSStackView(views: [Typography.sectionHeader(title)] + rows)
         stack.orientation = .vertical
         stack.alignment = .leading
