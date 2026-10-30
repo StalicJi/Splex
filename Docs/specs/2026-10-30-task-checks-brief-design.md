@@ -1,5 +1,7 @@
 # 任務自動檢查與任務簡報設計
 
+> 已實作，見 commit e7cb1a1..0c95f5e。
+
 2026-10-30。互動畫面：https://claude.ai/artifact/3AYPrQLZhzknnAcKnmQGcV（四個畫面：檢查編輯 sheet、新任務表單、任務列與 Sidebar 的檢查狀態、審閱畫面的簡報面板）。本版已納入兩隊 agent 對抗檢視（攻方 A 正確性、攻方 B 介面化簡、守方查證）的結論與使用者後續拍板。
 
 ## 1. 目的
