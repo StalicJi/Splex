@@ -77,6 +77,43 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertGreaterThan(changeCount, 0)
     }
 
+    func testLaunchPromptIncludesCriteriaAndChecks() async throws {
+        let check = ProjectCheck(id: CheckID(), name: "建置", command: "make")
+        let manager = makeManager()
+        workspaces.saveCheckSettings(ProjectCheckSettings(checks: [check]), forRepository: Self.repositoryRoot)
+        var criteriaDraft = draft
+        criteriaDraft.acceptanceCriteria = ["能登入", "有測試"]
+
+        _ = try await manager.create(criteriaDraft)
+
+        let expected = TaskBrief.launchPrompt(description: "把登入修好", criteria: ["能登入", "有測試"], checks: [check])
+        XCTAssertEqual(engine.createdSessions.first?.configuration.environment["SPLEX_TASK_PROMPT"], expected)
+        let task = try XCTUnwrap(manager.tasks.first)
+        XCTAssertEqual(task.prompt, "把登入修好")
+        XCTAssertEqual(task.acceptanceCriteria, ["能登入", "有測試"])
+    }
+
+    func testRunningCheckBecomesInterruptedAtInit() async throws {
+        let seed = makeManager()
+        let firstID = try await seed.create(draft)
+        var second = draft
+        second.name = "Other"
+        let secondID = try await seed.create(second)
+        func run(_ outcome: TaskCheckOutcome) -> TaskCheckRun {
+            TaskCheckRun(startFingerprint: nil, endFingerprint: nil, startedAt: Self.now, finishedAt: nil, steps: [], outcome: outcome)
+        }
+        var tasks = seed.tasks
+        tasks[tasks.firstIndex { $0.id == firstID }!].lastCheck = run(.running)
+        tasks[tasks.firstIndex { $0.id == secondID }!].lastCheck = run(.passed)
+        saved = []
+
+        let manager = makeManager(document: TaskDocument(tasks: tasks))
+
+        XCTAssertEqual(manager.task(firstID)?.lastCheck?.outcome, .interrupted)
+        XCTAssertEqual(manager.task(secondID)?.lastCheck?.outcome, .passed)
+        XCTAssertEqual(saved.count, 1)
+    }
+
     func testPreviewReportsExistingBranchOrFolderAndBlankFields() async throws {
         let manager = makeManager()
         let clean = await manager.preview(draft)

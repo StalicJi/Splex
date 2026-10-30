@@ -76,6 +76,7 @@ final class TaskManager {
         var name: String
         var prompt: String
         var agentType: TaskAgent = .claude
+        var acceptanceCriteria: [String] = []
     }
 
     private(set) var tasks: [TaskModel]
@@ -104,6 +105,17 @@ final class TaskManager {
         self.directoryExists = directoryExists
         self.now = now
         self.flushWrites = flush
+        interruptRunningChecks()
+    }
+
+    /// App 結束或當掉時檢查還在跑；重新啟動後沒有程序了，記為中斷。
+    private func interruptRunningChecks() {
+        var changed = false
+        for index in tasks.indices where tasks[index].lastCheck?.outcome == .running {
+            tasks[index].lastCheck?.outcome = .interrupted
+            changed = true
+        }
+        if changed { save(document) }
     }
 
     var document: TaskDocument { TaskDocument(tasks: tasks) }
@@ -216,23 +228,27 @@ final class TaskManager {
             throw error
         }
 
+        let checks = workspaces.project(forRepository: draft.repositoryRoot)?.checkSettings?.checks ?? []
+        let launchPrompt = TaskBrief.launchPrompt(
+            description: draft.prompt, criteria: draft.acceptanceCriteria, checks: checks)
         let workspaceID: WorkspaceID
         do {
             workspaceID = try workspaces.createWorkspace(
                 name: name, workingDirectory: preview.worktreePath, linkToProject: false,
                 firstLaunch: SessionLaunch(
-                    command: Self.launchCommand(for: draft.agentType), environment: [Self.promptEnvironmentKey: draft.prompt]),
+                    command: Self.launchCommand(for: draft.agentType), environment: [Self.promptEnvironmentKey: launchPrompt]),
                 select: origin == nil, projectID: workspaces.project(forRepository: draft.repositoryRoot)?.id)
         } catch {
             await rollBack(draft, preview)
             throw error
         }
 
-        let task = TaskModel(
+        var task = TaskModel(
             id: TaskID(), name: name, prompt: draft.prompt, repositoryRoot: draft.repositoryRoot,
             baseBranch: draft.baseBranch, baseCommit: baseCommit, branch: preview.branch,
             worktreePath: preview.worktreePath, workspaceID: workspaceID, state: .working, createdAt: now(),
             origin: origin, agentType: draft.agentType)
+        task.acceptanceCriteria = draft.acceptanceCriteria
         tasks.append(task)
         commit()
         return task.id
