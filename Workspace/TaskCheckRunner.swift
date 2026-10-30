@@ -161,12 +161,14 @@ private final class GroupControl: @unchecked Sendable {
 
     private let lock = NSLock()
     private var stopRequested = false
+    private var forceRequested = false
     private var activeGroup: pid_t?
     private var mainExited = false
     private var wakeRead: Int32 = -1
     private var wakeWrite: Int32 = -1
 
     var isStopRequested: Bool { locked { stopRequested } }
+    var isForceRequested: Bool { locked { forceRequested } }
     var hasMainExited: Bool { locked { mainExited } }
     var wakeFD: Int32 { locked { wakeRead } }
 
@@ -200,8 +202,17 @@ private final class GroupControl: @unchecked Sendable {
     func requestStop(force: Bool) {
         locked {
             stopRequested = true
+            forceRequested = forceRequested || force
             if let group = activeGroup { killpg(group, force ? SIGKILL : SIGTERM) }
             wake()
+        }
+    }
+
+    /// 實測 macOS：群組只剩殭屍主程序時 `killpg(group, 0)` 回傳 EPERM，還有活著的成員時成功。
+    var groupHasLiveMembers: Bool {
+        locked {
+            guard let group = activeGroup else { return false }
+            return killpg(group, 0) == 0
         }
     }
 
@@ -291,28 +302,46 @@ private struct StepSupervisor {
             let now = DispatchTime.now()
             if exitedAt == nil, control.hasMainExited {
                 exitedAt = now
-                drainUntil = now + plan.outputDrain
                 // 清掉步驟留下的子程序。主程序還沒回收，pgid 不會被重用。
                 control.signalGroup(SIGTERM)
             }
-            if let drainUntil, !outputOpen || now >= drainUntil { break }
-            if exitedAt == nil {
-                if !stopping, control.isStopRequested {
+            if control.isStopRequested {
+                if !stopping {
                     // cancel() 已在鎖內送出 SIGTERM（或 SIGKILL），這裡只排寬限後的 SIGKILL。
                     stopping = true
                     killAt = now + plan.terminateGrace
-                } else if !stopping, now >= timeoutAt {
-                    stopping = true
-                    timedOut = true
-                    killAt = now + plan.terminateGrace
-                    control.signalGroup(SIGTERM)
                 }
-                if let deadline = killAt, now >= deadline {
-                    control.signalGroup(SIGKILL)
+                // 強制停止（含一般停止後再強制）不等寬限。
+                if control.isForceRequested, let deadline = killAt, deadline > now { killAt = now }
+            } else if !stopping, exitedAt == nil, now >= timeoutAt {
+                stopping = true
+                timedOut = true
+                killAt = now + plan.terminateGrace
+                control.signalGroup(SIGTERM)
+            }
+            if let deadline = killAt {
+                // 停止或逾時時，主程序常常很快就結束（正式環境的主程序多半就是使用者的指令），
+                // 但同群組的子程序可能忽略 TERM。主程序結束後仍要等到寬限結束再 SIGKILL 整個群組，
+                // 期間不回收主程序，殭屍會保留 pgid。群組只剩殭屍時就不必再等。
+                // 寬限到了之後持續補送，直到只剩殭屍：送訊號當下正在 fork 的子程序可能沒收到。
+                if exitedAt != nil, !control.groupHasLiveMembers {
                     killAt = nil
+                } else if now >= deadline {
+                    control.signalGroup(SIGKILL)
                 }
             }
-            let wakeAt = exitedAt != nil ? drainUntil : [stopping ? nil : timeoutAt, killAt].compactMap { $0 }.min()
+            if exitedAt != nil, killAt == nil, drainUntil == nil { drainUntil = now + plan.outputDrain }
+            if killAt == nil, let drainUntil, !outputOpen || now >= drainUntil { break }
+            let wakeAt: DispatchTime?
+            if exitedAt == nil {
+                // 已送過 SIGKILL 就只等主程序結束的事件，不重複喚醒。
+                wakeAt = [stopping ? nil : timeoutAt, killAt.flatMap { $0 > now ? $0 : nil }].compactMap { $0 }.min()
+            } else if let killAt {
+                // 群組成員結束沒有事件可等，短間隔輪詢是否只剩殭屍。
+                wakeAt = killAt > now ? min(killAt, now + 0.05) : now + 0.05
+            } else {
+                wakeAt = drainUntil
+            }
             waitForEvent(output: outputOpen ? outputFD : -1, until: wakeAt)
             if outputOpen {
                 let count = read(outputFD, &buffer, buffer.count)

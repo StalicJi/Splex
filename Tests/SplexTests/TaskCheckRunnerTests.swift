@@ -124,6 +124,34 @@ final class TaskCheckRunnerTests: XCTestCase {
         XCTAssertEqual(run.outcome, .cancelled)
     }
 
+    func testCancelKillsChildThatOutlivesMain() async throws {
+        let runner = TaskCheckRunner()
+        let checks = plan([Self.mainExitsOnTermButChildIgnoresIt]) { $0.terminateGrace = 0.5 }
+        let running = Task { await runner.run(checks, startFingerprint: nil) { _ in } }
+        let child = try await waitForPID("child.pid")
+
+        runner.cancel(force: false)
+        let run = await running.value
+
+        XCTAssertEqual(run.outcome, .cancelled)
+        await assertProcessGone(child)
+    }
+
+    func testTimeoutKillsChildThatOutlivesMain() async throws {
+        let run = await runChecks([Self.mainExitsOnTermButChildIgnoresIt], timeout: 1) { $0.terminateGrace = 0.5 }
+
+        XCTAssertEqual(run.steps.map(\.state), [.timedOut])
+        let child = try XCTUnwrap(readPID("child.pid"))
+        await assertProcessGone(child)
+    }
+
+    /// 主程序收到 TERM 就馬上結束，背景的 perl 忽略 TERM：只能靠寬限後對群組送的 SIGKILL 結束它。
+    /// 主程序先等 perl 設好忽略 TERM（寫出 pid 檔）才開始等待。
+    private static let mainExitsOnTermButChildIgnoresIt = """
+        perl -e '$SIG{TERM} = "IGNORE"; open(F, ">child.pid"); print F $$; close F; sleep 30' & \
+        while [ ! -s child.pid ]; do sleep 0.05; done; trap 'exit 0' TERM; wait
+        """
+
     func testCancelBeforeRunStartsNothing() async {
         let runner = TaskCheckRunner()
         runner.cancel(force: false)
