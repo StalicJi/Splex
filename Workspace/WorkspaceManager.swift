@@ -163,10 +163,11 @@ final class WorkspaceManager {
 
     /// 建立 Workspace，並在其中開啟一個終端機。`firstLaunch` 只套用在這個終端機的第一次啟動（例如任務啟動 agent）。
     /// `select` 為 false 時不切換到新 Workspace（claude 從 CLI 開任務時不搶走使用者正在看的畫面）。
+    /// `projectID` 不為 nil 時直接關聯它，忽略 `linkToProject`。
     @discardableResult
     func createWorkspace(
         name: String, workingDirectory: String, linkToProject: Bool, firstLaunch: SessionLaunch? = nil,
-        select: Bool = true
+        select: Bool = true, projectID: ProjectID? = nil
     ) throws -> WorkspaceID {
         let directory = (workingDirectory as NSString).standardizingPath
         guard directoryExists(directory) else { throw WorkspaceManagerError.directoryNotFound(directory) }
@@ -176,7 +177,7 @@ final class WorkspaceManager {
         let workspace = WorkspaceModel(
             id: WorkspaceID(),
             name: trimmedName.isEmpty ? (directory as NSString).lastPathComponent : trimmedName,
-            projectID: linkToProject ? projectID(forDirectory: directory) : nil,
+            projectID: projectID ?? (linkToProject ? self.projectID(forDirectory: directory) : nil),
             workingDirectory: directory,
             createdAt: now,
             updatedAt: now)
@@ -185,6 +186,42 @@ final class WorkspaceManager {
         addTab(to: workspace.id, workingDirectory: directory, launch: firstLaunch)
         commit([.list, .content(workspace.id)])
         return workspace.id
+    }
+
+    /// 兩邊都解開 symlink 後比對 Project 的根目錄（任務的 repository 路徑可能是 symlink，例如 /tmp）。
+    func project(forRepository root: String) -> ProjectModel? {
+        let target = Self.canonicalPath(root)
+        return document.projects.first { Self.canonicalPath($0.rootDirectory) == target }
+    }
+
+    /// 有 Project 就更新檢查設定，沒有就以 `root` 建立後寫入；只有儲存時才會建立 Project。
+    @discardableResult
+    func saveCheckSettings(_ settings: ProjectCheckSettings, forRepository root: String) -> ProjectID {
+        let projectID = project(forRepository: root)?.id ?? self.projectID(forDirectory: (root as NSString).standardizingPath)
+        if let index = document.projects.firstIndex(where: { $0.id == projectID }) {
+            document.projects[index].checkSettings = settings
+        }
+        commit([.list])
+        return projectID
+    }
+
+    func linkWorkspace(_ id: WorkspaceID, toProject projectID: ProjectID) {
+        guard project(projectID) != nil, workspace(id)?.projectID != projectID else { return }
+        mutateWorkspace(id) { $0.projectID = projectID }
+        commit([.list])
+    }
+
+    /// 執行檢查時的環境變數：Project → Workspace（與 `startSession` 同順序，不含 Session 層），
+    /// 最後移除 Splex 控制變數，設定檔不能偽造 token 或 socket。
+    func checkEnvironment(forWorkspace id: WorkspaceID) -> [String: String] {
+        guard let workspace = workspace(id) else { return [:] }
+        let merged = (project(workspace.projectID)?.environment ?? [:])
+            .merging(workspace.settings.environment) { $1 }
+        return InheritedSessionEnvironment.removingControlVariables(from: merged)
+    }
+
+    private static func canonicalPath(_ path: String) -> String {
+        ((path as NSString).standardizingPath as NSString).resolvingSymlinksInPath
     }
 
     /// 切換到工作目錄相同的 Workspace；沒有時以 `name` 建立新的（Quick Access 的 Worktrees）。

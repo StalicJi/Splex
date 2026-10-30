@@ -592,4 +592,50 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertEqual(manager.agentPane(running: .claude, in: id), AgentPane(pane: claudePane, sessionID: claudeSession))
         XCTAssertNil(manager.agentPane(running: .copilot, in: id))
     }
+
+    // MARK: - repository 找 Project
+
+    func testProjectForRepositoryMatchesSymlinkedPath() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WorkspaceManagerTests-\(UUID().uuidString)")
+        let real = base.appendingPathComponent("real")
+        let link = base.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        let project = ProjectModel(id: ProjectID(), name: "link", rootDirectory: link.path)
+        let manager = makeManager(document: WorkspaceDocument(projects: [project]))
+
+        XCTAssertEqual(manager.project(forRepository: real.path)?.id, project.id)
+        XCTAssertNil(manager.project(forRepository: base.appendingPathComponent("other").path))
+    }
+
+    func testSaveCheckSettingsCreatesProjectOnlyOnSave() {
+        let manager = makeManager()
+        var settings = ProjectCheckSettings()
+        settings.timeoutMinutes = 30
+
+        XCTAssertNil(manager.project(forRepository: "/work/a"))
+        XCTAssertEqual(manager.projects.count, 0, "查詢不建立 Project")
+
+        let id = manager.saveCheckSettings(settings, forRepository: "/work/a")
+
+        XCTAssertEqual(manager.projects.count, 1)
+        XCTAssertEqual(manager.projects.first?.rootDirectory, "/work/a")
+        XCTAssertEqual(manager.projects.first?.id, id)
+        XCTAssertEqual(manager.projects.first?.checkSettings, settings)
+        XCTAssertEqual(manager.saveCheckSettings(settings, forRepository: "/work/a"), id, "已有 Project 就更新")
+        XCTAssertEqual(manager.projects.count, 1)
+    }
+
+    func testCheckEnvironmentDropsForgedControlVariables() throws {
+        let project = ProjectModel(id: ProjectID(), name: "a", rootDirectory: "/work/a", environment: ["A": "1"])
+        var workspace = WorkspaceModel(
+            id: WorkspaceID(), name: "A", projectID: project.id, workingDirectory: "/work/a",
+            createdAt: Date(), updatedAt: Date())
+        workspace.settings.environment = ["A": "2", "SPLEX_SESSION_TOKEN": "x", "SPLEX_SOCKET": "y"]
+        let manager = makeManager(document: WorkspaceDocument(projects: [project], workspaces: [workspace]))
+
+        XCTAssertEqual(manager.checkEnvironment(forWorkspace: workspace.id), ["A": "2"])
+    }
 }

@@ -222,7 +222,7 @@ final class TaskManager {
                 name: name, workingDirectory: preview.worktreePath, linkToProject: false,
                 firstLaunch: SessionLaunch(
                     command: Self.launchCommand(for: draft.agentType), environment: [Self.promptEnvironmentKey: draft.prompt]),
-                select: origin == nil)
+                select: origin == nil, projectID: workspaces.project(forRepository: draft.repositoryRoot)?.id)
         } catch {
             await rollBack(draft, preview)
             throw error
@@ -236,6 +236,13 @@ final class TaskManager {
         tasks.append(task)
         commit()
         return task.id
+    }
+
+    /// 新建立 Project（儲存檢查設定）後，把同一個 repository 的既有任務 Workspace 補關聯上去。
+    func linkTaskWorkspaces(ofRepository root: String, toProject projectID: ProjectID) {
+        for task in tasks where task.repositoryRoot == root {
+            workspaces.linkWorkspace(task.workspaceID, toProject: projectID)
+        }
     }
 
     /// 倒序移除這次建立的 worktree 與 branch，完成後才返回。

@@ -53,4 +53,14 @@ final class InheritedSessionEnvironmentTests: XCTestCase {
             "SPLEX_TASK_PROMPT",
         ])
     }
+
+    func testRemovingControlVariables() {
+        let environment = [
+            "A": "1", "SPLEX_SESSION_TOKEN": "x", "SPLEX_SOCKET": "y", "SPLEX_CLI": "z", "SPLEX_TASK_PROMPT": "p",
+            "CLAUDECODE": "1",
+        ]
+
+        XCTAssertEqual(
+            InheritedSessionEnvironment.removingControlVariables(from: environment), ["A": "1", "CLAUDECODE": "1"])
+    }
 }

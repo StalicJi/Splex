@@ -655,6 +655,55 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertTrue(manager.tasks.isEmpty)
     }
 
+    // MARK: - Project 環境變數
+
+    func testTaskWorkspaceLinksRepositoryProject() async throws {
+        let project = ProjectModel(
+            id: ProjectID(), name: "splex", rootDirectory: Self.repositoryRoot, environment: ["P": "1"])
+        let manager = makeManager(workspaceDocument: WorkspaceDocument(projects: [project]))
+
+        let id = try await manager.create(draft)
+
+        let task = try XCTUnwrap(manager.task(id))
+        XCTAssertEqual(workspaces.workspace(task.workspaceID)?.projectID, project.id)
+        XCTAssertEqual(engine.createdSessions.first?.configuration.environment["P"], "1")
+    }
+
+    func testTaskWorkspaceWithoutProjectStaysUnlinked() async throws {
+        let manager = makeManager()
+
+        let id = try await manager.create(draft)
+
+        let task = try XCTUnwrap(manager.task(id))
+        XCTAssertNil(workspaces.workspace(task.workspaceID)?.projectID)
+        XCTAssertTrue(workspaces.projects.isEmpty, "建立任務不會自己建 Project")
+    }
+
+    func testLinkTaskWorkspacesOfRepository() {
+        let first = Self.task(state: .working, path: "/w/splex-tasks/a")
+        let second = Self.task(state: .working, path: "/w/splex-tasks/b")
+        let otherWorkspaceID = WorkspaceID()
+        let other = TaskModel(
+            id: TaskID(), name: "c", prompt: "做事", repositoryRoot: "/w/other", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/c", worktreePath: "/w/other-tasks/c",
+            workspaceID: otherWorkspaceID, state: .working, createdAt: Date(timeIntervalSince1970: 1_760_000_000))
+        var workspaceDocument = WorkspaceDocument()
+        for task in [first, second, other] {
+            workspaceDocument.workspaces.append(WorkspaceModel(
+                id: task.workspaceID, name: task.name, projectID: nil, workingDirectory: task.worktreePath,
+                createdAt: Date(), updatedAt: Date()))
+        }
+        let manager = makeManager(
+            document: TaskDocument(tasks: [first, second, other]), workspaceDocument: workspaceDocument)
+        let projectID = workspaces.saveCheckSettings(ProjectCheckSettings(), forRepository: Self.repositoryRoot)
+
+        manager.linkTaskWorkspaces(ofRepository: Self.repositoryRoot, toProject: projectID)
+
+        XCTAssertEqual(workspaces.workspace(first.workspaceID)?.projectID, projectID)
+        XCTAssertEqual(workspaces.workspace(second.workspaceID)?.projectID, projectID)
+        XCTAssertNil(workspaces.workspace(other.workspaceID)?.projectID)
+    }
+
     // MARK: - 輔助
 
     private func Draft(

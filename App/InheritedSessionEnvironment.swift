@@ -25,6 +25,12 @@ enum InheritedSessionEnvironment {
         }
     }
 
+    /// 移除 Splex 自己注入的控制變數（`SPLEX_*`），其餘原樣保留。
+    /// 設定檔裡的環境變數是使用者可編輯的，不能讓它偽造 token 或 socket。
+    static func removingControlVariables(from environment: [String: String]) -> [String: String] {
+        environment.filter { !splexNames.contains($0.key) }
+    }
+
     /// 回傳環境中應該移除的變數名稱。
     static func names(in environment: [String: String]) -> [String] {
         environment.keys.filter { exactNames.contains($0) || splexNames.contains($0) || $0.hasPrefix(namePrefix) }.sorted()
