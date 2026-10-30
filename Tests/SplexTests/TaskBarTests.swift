@@ -319,6 +319,72 @@ final class TaskBarTests: XCTestCase {
         XCTAssertFalse(frames[0].intersects(frames[1]), "兩顆按鈕不重疊：\(frames)")
     }
 
+
+    // MARK: - 檢查狀態
+
+    private func failedSummary() -> TaskCheckSummary? {
+        let step = TaskCheckStep(
+            checkID: CheckID(), name: "測試", command: "make test", state: .failed(exitCode: 1), duration: 3)
+        let status = TaskCheckStatus(
+            phase: .failed(step: 0), isStale: false, modifiedPaths: [], steps: [step],
+            startedAt: Date(timeIntervalSince1970: 1_792_000_000), finishedAt: Date(timeIntervalSince1970: 1_792_000_003),
+            queuedBehind: nil)
+        return TaskCheckSummary.make(status, taskNamed: { _ in nil }, autoRun: true, now: Date())
+    }
+
+    private func reviewingTask(name: String = "Fix Login") -> TaskModel {
+        TaskModel(
+            id: TaskID(), name: name, prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix-login", worktreePath: "/w.worktrees/fix-login",
+            workspaceID: WorkspaceID(), state: .reviewing, createdAt: Date())
+    }
+
+    func testCheckSummaryFollowsState() throws {
+        let bar = TaskBarView()
+        bar.update(reviewingTask(), context: TaskBarContext(unpastedComments: 0, agentStatus: .idle, checkSummary: failedSummary()))
+
+        let labels = visibleLabels(in: bar).map(\.stringValue)
+        XCTAssertTrue(labels.contains("審閱中"), "\(labels)")
+        XCTAssertTrue(labels.contains("測試失敗"), "\(labels)")
+        let stateIndex = try XCTUnwrap(labels.firstIndex(of: "審閱中"))
+        XCTAssertEqual(labels[stateIndex + 1], "·", "狀態字後面接分隔點，再接檢查短句")
+        XCTAssertEqual(labels[stateIndex + 2], "測試失敗")
+        let icon = try XCTUnwrap(descendants(of: NSImageView.self, in: bar).first { !$0.isHiddenOrHasHiddenAncestor && $0.toolTip != nil })
+        XCTAssertEqual(icon.toolTip, failedSummary()?.tooltip, "tooltip 用 summary.tooltip")
+        XCTAssertEqual(icon.image?.accessibilityDescription, "測試失敗")
+        let checkLabel = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "測試失敗" })
+        XCTAssertEqual(checkLabel.toolTip, failedSummary()?.tooltip)
+        XCTAssertTrue(bar.accessibilityLabel()?.contains("審閱中，測試失敗") == true, "\(String(describing: bar.accessibilityLabel()))")
+    }
+
+    func testNoChecksShowsNothing() {
+        let bar = TaskBarView()
+        bar.update(reviewingTask(), context: TaskBarContext(unpastedComments: 0, agentStatus: .idle, checkSummary: failedSummary()))
+        bar.update(reviewingTask(), context: TaskBarContext(unpastedComments: 0, agentStatus: .idle, checkSummary: nil))
+
+        let labels = visibleLabels(in: bar).map(\.stringValue)
+        XCTAssertFalse(labels.contains("測試失敗"), "\(labels)")
+        XCTAssertFalse(labels.contains("·"), "\(labels)")
+        XCTAssertFalse(bar.accessibilityLabel()?.contains("測試失敗") == true)
+    }
+
+    /// 640pt 寬時，檢查短句比任務名稱先被截斷；狀態字與按鈕不壓縮。
+    func testCheckSegmentCompressesBeforeName() throws {
+        let bar = TaskBarView(frame: NSRect(x: 0, y: 0, width: 640, height: TaskBarView.height))
+        let longName = "修正登入流程與工作階段逾時的問題並補上測試與文件"
+        bar.update(
+            reviewingTask(name: longName),
+            context: TaskBarContext(unpastedComments: 0, agentStatus: .waiting("等你授權"), checkSummary: failedSummary()))
+        bar.layoutSubtreeIfNeeded()
+
+        let check = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "測試失敗" })
+        let name = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == longName })
+        let state = try XCTUnwrap(visibleLabels(in: bar).first { $0.stringValue == "審閱中" })
+        XCTAssertGreaterThan(check.fittingSize.width, check.frame.width + 0.5, "檢查短句先被截斷：\(check.frame) \(check.fittingSize)")
+        XCTAssertLessThanOrEqual(state.fittingSize.width, state.frame.width + 0.5, "狀態字不壓縮")
+        XCTAssertLessThanOrEqual(name.fittingSize.width, name.frame.width + 0.5, "名稱還沒被截斷")
+    }
+
     // MARK: - Sidebar
 
     func testSidebarSecondLineShowsTaskState() throws {

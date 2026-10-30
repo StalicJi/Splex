@@ -168,6 +168,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { [weak self] in self?.agentPaneStatus(of: $0) ?? .none }
         sidebar.taskAgentPaneStatus = taskAgentPaneStatus
         content.taskAgentPaneStatus = taskAgentPaneStatus
+        let taskCheckSummary: (TaskID) -> TaskCheckSummary? = { [weak self] in self?.checkSummary(of: $0) }
+        sidebar.taskCheckSummary = taskCheckSummary
+        content.taskCheckSummary = taskCheckSummary
         agentMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
         // agent 在忙與閒置之間切換不會改變提示或標題列的計數，Sidebar 每一輪都要重算「agent 閒置」；
         // 內容沒變時 Sidebar 不會重載清單。
@@ -292,6 +295,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func agentPaneStatus(of task: TaskModel) -> AgentPaneStatus {
         let pane = manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID)
         return AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
+    }
+
+    /// 任務的檢查狀態；預設取 `taskChecks`，測試可以換成固定的狀態。
+    lazy var checkStatusProvider: (TaskID) -> TaskCheckStatus = { [taskChecks] in taskChecks.status(of: $0) }
+
+    /// 任務列、Sidebar 與合併 sheet 共用的檢查摘要；沒有設定檢查或還沒跑過為 nil。
+    func checkSummary(of id: TaskID) -> TaskCheckSummary? {
+        let autoRun = tasks.task(id)
+            .flatMap { manager.project(forRepository: $0.repositoryRoot) }?.checkSettings?.runsAutomatically ?? true
+        return TaskCheckSummary.make(
+            checkStatusProvider(id), taskNamed: { [tasks] in tasks.task($0)?.name }, autoRun: autoRun, now: Date())
     }
 
     /// 立刻讀一輪 AI CLI 的狀態（不等下一次定時讀取），讀完並更新畫面後呼叫 `completion` 一次；
@@ -799,7 +813,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 return
             }
             let message = try await tasks.beginMerge(id)
-            TaskMergeSheet.present(task: task, message: message, on: window, onMerge: { [weak self] message in
+            let checkLine = TaskMergeSheet.checkLine(
+                for: checkSummary(of: id), modifiedFileCount: checkStatusProvider(id).modifiedPaths.count)
+            TaskMergeSheet.present(task: task, message: message, checkLine: checkLine, on: window, onMerge: { [weak self] message in
                 guard let self else { return }
                 do {
                     try await tasks.finishMerge(id, message: message)

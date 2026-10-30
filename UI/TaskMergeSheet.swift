@@ -17,32 +17,46 @@ final class TaskMergeSheet: NSObject {
     private let onMerge: (String) async -> Void
     private let onCancel: () async -> Void
 
+    /// 說明下一行的檢查參考狀態，例如「檢查：✕ 測試失敗（過期）」；檢查改了檔案時再接一句。沒有檢查結果為 nil。
+    static func checkLine(for summary: TaskCheckSummary?, modifiedFileCount: Int) -> String? {
+        guard let summary else { return nil }
+        let glyph = switch summary.category {
+        case .running: "…"
+        case .passed: "✓"
+        case .failed: "✕"
+        case .incomplete: "−"
+        }
+        var line = "檢查：\(glyph) \(summary.text)"
+        if modifiedFileCount > 0 { line += "。檢查改了 \(modifiedFileCount) 個檔案，會一起合併" }
+        return line
+    }
+
     /// `onMerge` 收到使用者確認的訊息，完成（成功或失敗）後 sheet 關閉。
     static func present(
-        task: TaskModel, message: String, on window: NSWindow,
+        task: TaskModel, message: String, checkLine: String? = nil, on window: NSWindow,
         onMerge: @escaping (String) async -> Void, onCancel: @escaping () async -> Void
     ) {
         guard presented == nil else { return }
-        let sheet = TaskMergeSheet(task: task, message: message, onMerge: onMerge, onCancel: onCancel)
+        let sheet = TaskMergeSheet(task: task, message: message, checkLine: checkLine, onMerge: onMerge, onCancel: onCancel)
         presented = sheet
         window.beginSheet(sheet.panel) { _ in presented = nil }
         sheet.panel.makeFirstResponder(sheet.messageView)
     }
 
     private init(
-        task: TaskModel, message: String, onMerge: @escaping (String) async -> Void,
+        task: TaskModel, message: String, checkLine: String?, onMerge: @escaping (String) async -> Void,
         onCancel: @escaping () async -> Void
     ) {
         self.onMerge = onMerge
         self.onCancel = onCancel
         super.init()
-        panel.contentView = makeContentView(task: task)
+        panel.contentView = makeContentView(task: task, checkLine: checkLine)
         messageView.string = message
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.setContentSize(panel.contentView?.fittingSize ?? .zero)
     }
 
-    private func makeContentView(task: TaskModel) -> NSView {
+    private func makeContentView(task: TaskModel, checkLine: String?) -> NSView {
         let title = NSTextField(labelWithString: "合併任務「\(task.name)」到 \(task.baseBranch)")
         title.font = .boldSystemFont(ofSize: 13)
         let note = NSTextField(wrappingLabelWithString:
@@ -71,7 +85,15 @@ final class TaskMergeSheet: NSObject {
         mergeButton.action = #selector(merge)
         let buttons = NSStackView(views: [progress, NSView(), cancelButton, mergeButton])
 
-        let stack = NSStackView(views: [title, note, messageScrollView, buttons])
+        var views: [NSView] = [title, note]
+        if let checkLine {
+            let checkLabel = NSTextField(wrappingLabelWithString: checkLine)
+            checkLabel.textColor = .secondaryLabelColor
+            checkLabel.font = Typography.text
+            checkLabel.preferredMaxLayoutWidth = 460
+            views.append(checkLabel)
+        }
+        let stack = NSStackView(views: views + [messageScrollView, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12

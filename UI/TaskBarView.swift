@@ -66,6 +66,8 @@ extension TaskModel {
 struct TaskBarContext: Equatable {
     let unpastedComments: Int
     let agentStatus: AgentPaneStatus
+    /// 檢查狀態；沒有設定檢查或還沒跑過時為 nil，任務列不顯示。
+    var checkSummary: TaskCheckSummary?
 }
 
 /// 任務 Workspace 內容區最上方的一列：任務名稱、`task/<slug> ← 基底`、狀態，右側是主要動作與更多選單。
@@ -81,6 +83,10 @@ final class TaskBarView: NSView {
     private let nameLabel = NSTextField(labelWithString: "")
     private let branchLabel = NSTextField(labelWithString: "")
     private let stateLabel = NSTextField(labelWithString: "")
+    private let checkSeparatorLabel = NSTextField(labelWithString: "·")
+    private let checkIcon = NSImageView()
+    private let checkLabel = NSTextField(labelWithString: "")
+    private var checkSummary: TaskCheckSummary?
     private let nextStepLabel = NSTextField(labelWithString: "")
     private let errorLabel = NSTextField(labelWithString: "")
     private let primaryButton = NSButton(title: "", target: nil, action: nil)
@@ -92,11 +98,12 @@ final class TaskBarView: NSView {
     /// 目前 ⋯ 選單有沒有「只移除紀錄…」；任務列每 2 秒更新一次，內容沒變就不重建，不會換掉使用者正打開的選單。
     private var moreMenuIncludesForget: Bool?
 
-    /// 視窗窄時的壓縮順序，數字越小越先被截斷：下一步 → 錯誤訊息 → branch → 名稱；狀態字與按鈕不壓縮。
+    /// 視窗窄時的壓縮順序，數字越小越先被截斷：下一步 → 錯誤訊息 → branch → 檢查短句 → 名稱；狀態字與按鈕不壓縮。
     private enum CompressionOrder {
         static let nextStep = NSLayoutConstraint.Priority(240)
         static let error = NSLayoutConstraint.Priority(245)
         static let branch = NSLayoutConstraint.Priority(250)
+        static let check = NSLayoutConstraint.Priority(252)
         static let name = NSLayoutConstraint.Priority(255)
     }
 
@@ -113,6 +120,16 @@ final class TaskBarView: NSView {
         stateLabel.font = Typography.text
         stateLabel.textColor = .secondaryLabelColor
         stateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for label in [checkSeparatorLabel, checkLabel] {
+            label.font = Typography.text
+            label.textColor = .secondaryLabelColor
+        }
+        checkSeparatorLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        checkIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        checkIcon.setContentHuggingPriority(.required, for: .horizontal)
+        checkLabel.lineBreakMode = .byTruncatingTail
+        checkLabel.setContentCompressionResistancePriority(CompressionOrder.check, for: .horizontal)
+        for view in [checkSeparatorLabel, checkIcon, checkLabel] as [NSView] { view.isHidden = true }
         nextStepLabel.font = Typography.text
         nextStepLabel.textColor = .secondaryLabelColor
         nextStepLabel.lineBreakMode = .byTruncatingTail
@@ -144,7 +161,8 @@ final class TaskBarView: NSView {
         let icon = NSImageView(image: NSImage(systemSymbolName: "checklist", accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = .secondaryLabelColor
         let stack = NSStackView(views: [
-            icon, nameLabel, branchLabel, GitInlineSeparator(), stateLabel, nextStepLabel, errorLabel, NSView(),
+            icon, nameLabel, branchLabel, GitInlineSeparator(), stateLabel,
+            checkSeparatorLabel, checkIcon, checkLabel, nextStepLabel, errorLabel, NSView(),
             primaryButton, mergeButton, moreButton,
         ])
         stack.spacing = Spacing.small
@@ -203,6 +221,7 @@ final class TaskBarView: NSView {
         branchLabel.stringValue = "\(task.branch) ← \(task.baseBranch) · \(task.agentType.rawValue)"
         stateLabel.stringValue = task.state.title(unpastedComments: context.unpastedComments)
         stateLabel.toolTip = task.state.tooltip
+        updateCheck(context.checkSummary)
         let nextStep = Self.nextStep(for: task, status: context.agentStatus)
         nextStepLabel.stringValue = nextStep ?? ""
         nextStepLabel.isHidden = nextStep == nil
@@ -233,9 +252,33 @@ final class TaskBarView: NSView {
         } else {
             errorLabel.isHidden = true
         }
-        setAccessibilityLabel((["任務 \(task.name)", stateLabel.stringValue] + [nextStep].compactMap { $0 })
+        setAccessibilityLabel(
+            (["任務 \(task.name)", stateLabel.stringValue] + [context.checkSummary?.accessibilityLabel, nextStep].compactMap { $0 })
             .joined(separator: "，"))
         updateMoreMenu(for: task.state)
+    }
+
+    /// 檢查短句接在狀態字後面，不能點；細節在 tooltip。顏色取自這個 view 的外觀（`viewDidChangeEffectiveAppearance` 會重套）。
+    private func updateCheck(_ summary: TaskCheckSummary?) {
+        checkSummary = summary
+        for view in [checkSeparatorLabel, checkIcon, checkLabel] as [NSView] { view.isHidden = summary == nil }
+        checkLabel.stringValue = summary?.text ?? ""
+        checkLabel.toolTip = summary?.tooltip
+        checkIcon.toolTip = summary?.tooltip
+        checkIcon.image = summary?.symbolImage()
+        applyCheckColor()
+    }
+
+    private func applyCheckColor() {
+        guard let checkSummary else { return }
+        let color = checkSummary.color(in: effectiveAppearance)
+        checkIcon.contentTintColor = color
+        checkLabel.textColor = color
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyCheckColor()
     }
 
     /// 「丟棄任務…」一律都有；清理未完成或遺失時多一個「只移除紀錄…」作為最後的出口。

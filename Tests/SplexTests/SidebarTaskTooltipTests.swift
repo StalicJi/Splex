@@ -82,6 +82,72 @@ final class SidebarTaskTooltipTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === terminal.focusView, "焦點留在原本的終端機：\(String(describing: window.firstResponder))")
     }
 
+
+    // MARK: - 檢查狀態
+
+    private func checkStatus(
+        _ phase: TaskCheckStatus.Phase, stale: Bool = false, stepState: TaskCheckStep.StepState = .failed(exitCode: 1)
+    ) -> TaskCheckStatus {
+        let step = TaskCheckStep(checkID: CheckID(), name: "測試", command: "make test", state: stepState, duration: 3)
+        return TaskCheckStatus(
+            phase: phase, isStale: stale, modifiedPaths: [], steps: [step],
+            startedAt: Date(timeIntervalSince1970: 1_792_000_000), finishedAt: Date(timeIntervalSince1970: 1_792_000_003),
+            queuedBehind: nil)
+    }
+
+    private func applyCheckStatus(_ status: TaskCheckStatus) throws {
+        let controller = try XCTUnwrap(controller)
+        controller.checkStatusProvider = { _ in status }
+        controller.taskChecks.onChange?()
+    }
+
+    private func rowCell(_ table: NSTableView, row: Int) throws -> NSView {
+        try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+    }
+
+    func testTaskLayerShowsCheckSummary() throws {
+        let window = try makeController(existingTasks: [nil])
+        let table = try sidebarTable(in: window)
+        try applyCheckStatus(checkStatus(.failed(step: 0)))
+
+        let label = try taskLabel(table, row: 1)
+        XCTAssertEqual(label.stringValue, "任務 · 進行中 · \u{FFFC} 測試失敗", "狀態後接符號與短句")
+        XCTAssertTrue(label.toolTip?.contains("第 1/1 項，結束碼 1") == true, "\(String(describing: label.toolTip))")
+        XCTAssertTrue(try rowCell(table, row: 1).accessibilityLabel()?.contains("測試失敗") == true)
+    }
+
+    /// WAIT 的「回答完成」那一層：第二行尾端放不壓縮的符號，短句只在語音名稱與 tooltip。
+    func testNoticeLayerKeepsTrailingCheckSymbol() throws {
+        let window = try makeController(existingTasks: [nil])
+        let table = try sidebarTable(in: window)
+        let taskWorkspace = try XCTUnwrap(workspaces.workspaces.last)
+        let tab = try XCTUnwrap(workspaces.workspace(taskWorkspace.id)?.selectedTab)
+        let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+        XCTAssertTrue(workspaces.raiseAgentAlert(.answered("改好了", at: Date()), for: sessionID))
+        try applyCheckStatus(checkStatus(.failed(step: 0)))
+
+        let cell = try rowCell(table, row: 1)
+        let icons = descendants(of: NSImageView.self, in: cell).filter {
+            !$0.isHiddenOrHasHiddenAncestor && $0.image?.accessibilityDescription == "測試失敗"
+        }
+        XCTAssertEqual(icons.count, 1, "第二行尾端有檢查符號")
+        XCTAssertEqual(icons.first?.contentCompressionResistancePriority(for: .horizontal), .required)
+        XCTAssertTrue(cell.accessibilityLabel()?.contains("測試失敗") == true, "\(String(describing: cell.accessibilityLabel()))")
+        let notice = try XCTUnwrap(descendants(of: NSTextField.self, in: cell).first { !$0.isHidden && $0.stringValue.contains("改好了") })
+        XCTAssertTrue(notice.toolTip?.contains("測試失敗") == true, "\(String(describing: notice.toolTip))")
+        XCTAssertFalse(notice.stringValue.contains("測試失敗"), "短句不寫在第二行文字")
+    }
+
+    func testStaleNotShownInSidebar() throws {
+        let window = try makeController(existingTasks: [nil])
+        let table = try sidebarTable(in: window)
+        try applyCheckStatus(checkStatus(.failed(step: 0), stale: true))
+
+        XCTAssertEqual(try taskLabel(table, row: 1).stringValue, "任務 · 進行中", "過期的結果不上 Sidebar")
+        try applyCheckStatus(checkStatus(.incomplete))
+        XCTAssertEqual(try taskLabel(table, row: 1).stringValue, "任務 · 進行中", "未完成不上 Sidebar")
+    }
+
     // MARK: - 輔助
 
     private func sidebarTable(in window: NSWindow) throws -> NSTableView {

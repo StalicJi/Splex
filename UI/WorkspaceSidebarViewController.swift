@@ -44,18 +44,29 @@ final class WorkspaceSidebarViewController: NSViewController {
     fileprivate enum Detail: Equatable {
         case branch(String)
         case directory(String)
-        case notice(String)
-        /// 任務狀態；tooltip 是同一句，CLI 開的任務再加一行開啟者。
-        case task(String, tooltip: String)
+        /// `check` 只在第二行是任務 Workspace 的提示時有值：尾端放一個不壓縮的檢查符號，短句寫進 tooltip 與語音名稱。
+        case notice(String, check: TaskCheckSummary? = nil)
+        /// 任務狀態；tooltip 是同一句，CLI 開的任務再加一行開啟者。`check` 是接在狀態後面的檢查片段。
+        case task(String, tooltip: String, check: TaskCheckSummary? = nil)
 
+        /// 顯示與語音朗讀用的文字；任務層的檢查短句已包含在內（符號只畫在畫面上）。
         var text: String {
             switch self {
-            case .branch(let text), .directory(let text), .notice(let text), .task(let text, _): text
+            case .branch(let text), .directory(let text), .notice(let text, _), .task(let text, _, _): text
             }
         }
 
         var tooltip: String {
-            if case .task(_, let tooltip) = self { return tooltip }
+            switch self {
+            case .task(_, let tooltip, _): tooltip
+            case .notice(let text, let check?): "\(text)\n\(check.text)"
+            default: text
+            }
+        }
+
+        /// 語音名稱：提示層的短句不寫在畫面文字裡，要在這裡補上。
+        var spokenText: String {
+            if case .notice(let text, let check?) = self { return "\(text)，\(check.accessibilityLabel)" }
             return text
         }
     }
@@ -66,6 +77,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     var unpastedComments: (TaskID) -> Int = { _ in 0 }
     /// 任務 Workspace 裡 agent 的狀態；閒置時第二行加「{agent} 閒置」。
     var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
+    /// 任務的檢查狀態摘要；只有進行中、通過、失敗（`showsInSidebar`）才會顯示。
+    var taskCheckSummary: ((TaskID) -> TaskCheckSummary?)?
     /// 丟棄、重試清理等任務動作，交給主視窗處理。
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
     /// Workspace 已不存在的任務：清理沒做完，或啟動時發現遺失（只有這種任務存在時才顯示）。
@@ -381,19 +394,22 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 4. branch
     /// 5. 目錄
     private func detail(for workspace: WorkspaceModel) -> Detail {
+        let task = tasks?.task(forWorkspace: workspace.id)
+        let check = task.flatMap { taskCheckSummary?($0.id) }.flatMap { $0.showsInSidebar ? $0 : nil }
         if let notice = manager.latestAttention(in: workspace.id) {
-            return .notice(notice.reason.summary)
+            return .notice(notice.reason.summary, check: check)
         }
         if let waiting = manager.stillWaiting(in: workspace.id) {
             // 和等待提示的摘要同一句：看過提示後第二行的文字與版面都不變，Sidebar 不必重繪這一列。
-            return .notice(AgentAlert.waiting(waiting.text).summary)
+            return .notice(AgentAlert.waiting(waiting.text).summary, check: check)
         }
-        if let task = tasks?.task(forWorkspace: workspace.id) {
+        if let task {
             // 走到這裡代表 Workspace 沒有提示（第 1 層沒成立），閒置才值得提醒：agent 做完了、在等下一步。
             let idleAgent = taskAgentPaneStatus(task) == .idle ? task.agentType : nil
             let state = task.state.title(unpastedComments: unpastedComments(task.id), idleAgent: idleAgent)
-            let text = "任務 · \(state)"
-            return .task(text, tooltip: task.tooltip(addingAgentAndOriginTo: text))
+            let text = ["任務 · \(state)", check?.text].compactMap { $0 }.joined(separator: " · ")
+            let tooltip = task.tooltip(addingAgentAndOriginTo: text)
+            return .task(text, tooltip: [tooltip, check?.tooltip].compactMap { $0 }.joined(separator: "\n"), check: check)
         }
         let directory = manager.currentDirectory(in: workspace.id) ?? workspace.workingDirectory
         if let branch = branches.branch(for: directory) {
@@ -656,6 +672,8 @@ private final class WorkspaceRowView: NSTableCellView {
     private let nameLabel = NSTextField(labelWithString: "")
     private let detailIcon = NSImageView()
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
+    /// 提示層尾端的檢查符號，不壓縮。
+    private let checkIcon = NSImageView()
     private let countLabel = Typography.dataLabel()
     private let shortcutLabel = Typography.dataLabel()
     private var detail: WorkspaceSidebarViewController.Detail = .directory("")
@@ -682,7 +700,11 @@ private final class WorkspaceRowView: NSTableCellView {
         detailLabel.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         detailIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
         detailIcon.setContentHuggingPriority(.required, for: .horizontal)
-        for view in [detailIcon, countLabel, shortcutLabel] as [NSView] {
+        checkIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        checkIcon.setContentHuggingPriority(.required, for: .horizontal)
+        checkIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        checkIcon.isHidden = true
+        for view in [detailIcon, checkIcon, countLabel, shortcutLabel] as [NSView] {
             view.setAccessibilityElement(false)
         }
         countLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -693,7 +715,7 @@ private final class WorkspaceRowView: NSTableCellView {
         let firstLine = NSStackView(views: [badge, nameLabel, NSView(), shortcutLabel])
         firstLine.spacing = Spacing.tight
         firstLine.setCustomSpacing(Spacing.small, after: nameLabel)
-        let secondLine = NSStackView(views: [detailIcon, detailLabel, countLabel])
+        let secondLine = NSStackView(views: [detailIcon, detailLabel, checkIcon, countLabel])
         secondLine.spacing = Spacing.tight
         secondLine.alignment = .firstBaseline
         self.secondLine = secondLine
@@ -727,7 +749,9 @@ private final class WorkspaceRowView: NSTableCellView {
         super.layout()
         guard let secondLine else { return }
         let countWidth = countLabel.isHidden ? 0 : countLabel.intrinsicContentSize.width + secondLine.spacing
-        let width = max(0, secondLine.frame.width - detailIcon.intrinsicContentSize.width - secondLine.spacing - countWidth)
+        let checkWidth = checkIcon.isHidden ? 0 : checkIcon.intrinsicContentSize.width + secondLine.spacing
+        let width = max(
+            0, secondLine.frame.width - detailIcon.intrinsicContentSize.width - secondLine.spacing - countWidth - checkWidth)
         if abs(detailLabel.preferredMaxLayoutWidth - width) > 0.5 {
             detailLabel.preferredMaxLayoutWidth = width
             needsLayout = true
@@ -755,11 +779,13 @@ private final class WorkspaceRowView: NSTableCellView {
             detailIcon.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
             detailLabel.lineBreakMode = .byTruncatingTail
             isNotice = false
-        case .notice:
+        case .notice(_, let check):
+            checkIcon.image = check?.symbolImage()
             detailIcon.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
             detailLabel.lineBreakMode = .byWordWrapping
             isNotice = true
         }
+        if case .notice(_, let check) = row.detail { checkIcon.isHidden = check == nil } else { checkIcon.isHidden = true }
         detailLabel.maximumNumberOfLines = isNotice ? 2 : 1
         detailBelowName.isActive = !isNotice
         detailBelowBadge.isActive = isNotice
@@ -772,7 +798,28 @@ private final class WorkspaceRowView: NSTableCellView {
         let status = row.status.map { "，\($0.spokenName)" } ?? "，沒有終端機"
         let count = row.status == nil ? "" : "，\(row.runningCount.spokenText)"
         let shortcut = row.shortcutNumber.map { "，快捷鍵 Command \($0)" } ?? ""
-        setAccessibilityLabel("\(row.name)\(status)，\(row.detail.text)\(count)\(shortcut)")
+        setAccessibilityLabel("\(row.name)\(status)，\(row.detail.spokenText)\(count)\(shortcut)")
+    }
+
+    /// 任務層：「任務 · 進行中 · 」後面接彩色符號與短句；符號用 attachment，顏色烤進圖裡。
+    private static func taskText(
+        _ text: String, check: TaskCheckSummary, in appearance: NSAppearance
+    ) -> NSAttributedString {
+        let color = check.color(in: appearance)
+        let plain: [NSAttributedString.Key: Any] = [.font: Typography.data, .foregroundColor: NSColor.secondaryLabelColor]
+        let prefix = String(text.dropLast(check.text.count))
+        let result = NSMutableAttributedString(string: prefix, attributes: plain)
+        let attachment = NSTextAttachment()
+        attachment.image = check.symbolImage().withSymbolConfiguration(
+            NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold).applying(.init(paletteColors: [color])))
+        result.append(NSAttributedString(attachment: attachment))
+        result.append(NSAttributedString(string: " \(check.text)", attributes: [.font: Typography.data, .foregroundColor: color]))
+        return result
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
     }
 
     /// 選取中或需要注意時名稱用粗體；層次靠字重，不靠字級。
@@ -787,6 +834,11 @@ private final class WorkspaceRowView: NSTableCellView {
         detailLabel.font = isNotice ? Typography.text : Typography.data
         detailLabel.textColor = isNotice ? .labelColor : .secondaryLabelColor
         detailIcon.contentTintColor = .secondaryLabelColor
+        switch detail {
+        case .notice(_, let check?): checkIcon.contentTintColor = check.color(in: effectiveAppearance)
+        case .task(let text, _, let check?): detailLabel.attributedStringValue = Self.taskText(text, check: check, in: effectiveAppearance)
+        default: break
+        }
         countLabel.textColor = .secondaryLabelColor
         shortcutLabel.textColor = .secondaryLabelColor
     }

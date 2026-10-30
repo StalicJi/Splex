@@ -75,6 +75,8 @@ final class WorkspaceContentViewController: NSViewController {
     var onShowInspector: (() -> Void)?
     /// 任務 Workspace 裡 agent 的狀態（和 Sidebar 讀同一個來源），給任務列判斷下一步。
     var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
+    /// 任務的檢查狀態摘要，顯示在任務列；沒有就不顯示。
+    var taskCheckSummary: (TaskID) -> TaskCheckSummary? = { _ in nil }
     private let taskBar = TaskBarView()
     private var taskBarTaskID: TaskID?
     /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥。
@@ -475,7 +477,8 @@ final class WorkspaceContentViewController: NSViewController {
         }
         taskBarTaskID = task.id
         taskBar.update(task, context: TaskBarContext(
-            unpastedComments: reviewComments.comments(for: task.id).count, agentStatus: taskAgentPaneStatus(task)))
+            unpastedComments: reviewComments.comments(for: task.id).count, agentStatus: taskAgentPaneStatus(task),
+            checkSummary: taskCheckSummary(task.id)))
         taskBar.isHidden = false
     }
 

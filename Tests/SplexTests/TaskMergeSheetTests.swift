@@ -73,6 +73,47 @@ final class TaskMergeSheetTests: XCTestCase {
         waitUntil("合併後關閉 sheet") { window.attachedSheet == nil }
     }
 
+
+    private func failedStatus(modifiedPaths: [String] = []) -> TaskCheckStatus {
+        let step = TaskCheckStep(checkID: CheckID(), name: "測試", command: "make test", state: .failed(exitCode: 1), duration: 3)
+        return TaskCheckStatus(
+            phase: .failed(step: 0), isStale: true, modifiedPaths: modifiedPaths, steps: [step],
+            startedAt: Date(timeIntervalSince1970: 1_792_000_000), finishedAt: Date(timeIntervalSince1970: 1_792_000_003),
+            queuedBehind: nil)
+    }
+
+    func testCheckLine() throws {
+        let (controller, window) = try makeController()
+        let status = failedStatus()
+        controller.checkStatusProvider = { _ in status }
+
+        controller.mergeTask(task.id)
+
+        let mergeSheet = try sheet(in: window, "顯示 commit 訊息 sheet")
+        XCTAssertTrue(texts(in: mergeSheet).contains("檢查：✕ 測試失敗（過期）"), "\(texts(in: mergeSheet))")
+        XCTAssertFalse(texts(in: mergeSheet).contains { $0.contains("會一起合併") }, "沒有改檔案就不接這句")
+    }
+
+    func testNoCheckLineWithoutChecks() throws {
+        let (controller, window) = try makeController()
+
+        controller.mergeTask(task.id)
+
+        let mergeSheet = try sheet(in: window, "顯示 commit 訊息 sheet")
+        XCTAssertFalse(texts(in: mergeSheet).contains { $0.hasPrefix("檢查：") }, "\(texts(in: mergeSheet))")
+    }
+
+    func testModifiedFilesLine() throws {
+        let (controller, window) = try makeController()
+        let status = failedStatus(modifiedPaths: ["a.txt", "b.txt"])
+        controller.checkStatusProvider = { _ in status }
+
+        controller.mergeTask(task.id)
+
+        let mergeSheet = try sheet(in: window, "顯示 commit 訊息 sheet")
+        XCTAssertTrue(texts(in: mergeSheet).contains("檢查：✕ 測試失敗（過期）。檢查改了 2 個檔案，會一起合併"), "\(texts(in: mergeSheet))")
+    }
+
     func testMergeWarnsThatTaskTerminalsWillClose() throws {
         let (controller, window) = try makeController()
 
