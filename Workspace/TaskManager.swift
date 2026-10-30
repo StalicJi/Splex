@@ -346,6 +346,11 @@ final class TaskManager {
         update(id) { $0.lastCheck = run }
     }
 
+    /// 審閱時勾選的驗收條件；不存在的索引丟掉。
+    func setConfirmedCriteria(_ indexes: Set<Int>, for id: TaskID) {
+        update(id) { task in task.confirmedCriteria = indexes.filter { task.acceptanceCriteria.indices.contains($0) } }
+    }
+
     func changeBaseBranch(_ id: TaskID, to branch: String) {
         update(id) { $0.baseBranch = branch }
     }

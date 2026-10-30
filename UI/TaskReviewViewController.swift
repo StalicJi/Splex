@@ -8,6 +8,8 @@ import AppKit
 ///
 /// 審閱意見存在外層傳進來的 `ReviewCommentBook`：雙擊、右鍵或選取後按 Return 打開編輯 popover，
 /// 摘要列的「意見 (N)」打開清單，「貼到 {agent}」（⌘↩）交給外層處理。
+///
+/// 右欄是可收合的簡報面板（`TaskBriefPanel`）：任務描述、驗收條件與檢查結果；收合狀態只記在記憶體。
 @MainActor
 final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPopoverDelegate {
     /// 摘要列的「貼到 {agent}」送 `.pasteFeedback`；Esc（沒有開著的 popover 時）送 `.resume`。
@@ -16,12 +18,30 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     var editor: ReviewCommentEditor? { editing?.editor }
     /// 測試用：目前開著的意見清單 popover。
     private(set) var commentList: ReviewCommentList?
+    /// 任務檢查：簡報面板的動作、附上檢查失敗的旗標，以及進入審閱與 ⌘R 時重算過期。
+    weak var checks: TaskCheckCoordinator?
+    /// 簡報面板顯示的檢查狀態；主視窗換成可在測試注入的 `checkStatusProvider`。
+    var checkStatus: ((TaskID) -> TaskCheckStatus)?
+    /// 「意見 (N)」與「貼到 {agent}」依這個數量；沒設定時只算程式碼意見。
+    var pendingFeedbackCount: ((TaskID) -> Int)?
+    /// 簡報面板的「編輯檢查…」。
+    var onEditChecks: (() -> Void)?
+    /// 使用者要不要顯示簡報面板；同一次 App 執行期間記住（不存檔）。
+    /// 審閱畫面太窄時面板會暫時收起（像系統的側欄），寬度夠了再出現，這個值不變。
+    var isBriefVisible = true {
+        didSet { updateBriefVisibility() }
+    }
 
     private let comments: ReviewCommentBook
     private let summaryLabel = NSTextField(labelWithString: "")
     private let commentsButton = NSButton(title: "", target: nil, action: nil)
     private let pasteButton = CommandReturnButton(title: "貼到 claude", target: nil, action: nil)
     private let changes = GitChangesPane()
+    private let briefPanel = TaskBriefPanel()
+    /// 分隔線與簡報面板的外框；寬度優先度低於視窗保持大小，面板不會把視窗撐寬（640pt 仍放得下審閱畫面）。
+    private let briefContainer = NSView()
+    /// 變更區至少要留的寬度；審閱畫面比這個加上面板還窄時收起面板。
+    private static let minimumChangesWidth: CGFloat = 360
     private weak var tasks: TaskManager?
     private var task: TaskModel?
     private var loadRequest: Task<Void, Never>?
@@ -63,6 +83,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
             commentsDidChange()
         }
         updateCommentButtons()
+        connectBriefPanel()
     }
 
     @available(*, unavailable)
@@ -100,7 +121,15 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         let rule = NSBox()
         rule.boxType = .separator
 
-        let stack = NSStackView(views: [header, rule, changes.view])
+        buildBriefContainer()
+        // 變更區吃掉多出來的寬度，簡報面板固定 320pt。
+        changes.view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let body = NSStackView(views: [changes.view, briefContainer])
+        body.spacing = 0
+        body.alignment = .height
+        body.setHuggingPriority(.defaultLow, for: .vertical)
+
+        let stack = NSStackView(views: [header, rule, body])
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = 0
@@ -116,6 +145,43 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         view = root
     }
 
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        updateBriefVisibility()
+    }
+
+    private func buildBriefContainer() {
+        // NSBox 依 frame 的長寬決定方向；零大小會當成橫線、以 750 抱緊高度，把整個審閱畫面壓扁。
+        let separator = NSBox(frame: NSRect(x: 0, y: 0, width: 1, height: 100))
+        separator.boxType = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        briefPanel.translatesAutoresizingMaskIntoConstraints = false
+        briefContainer.addSubview(separator)
+        briefContainer.addSubview(briefPanel)
+        briefContainer.clipsToBounds = true
+        let width = briefContainer.widthAnchor.constraint(equalToConstant: TaskBriefPanel.width + 1)
+        width.priority = .windowSizeStayPut - 10
+        NSLayoutConstraint.activate([
+            width,
+            separator.topAnchor.constraint(equalTo: briefContainer.topAnchor),
+            separator.bottomAnchor.constraint(equalTo: briefContainer.bottomAnchor),
+            separator.leadingAnchor.constraint(equalTo: briefContainer.leadingAnchor),
+            separator.widthAnchor.constraint(equalToConstant: 1),
+            briefPanel.topAnchor.constraint(equalTo: briefContainer.topAnchor),
+            briefPanel.bottomAnchor.constraint(equalTo: briefContainer.bottomAnchor),
+            briefPanel.leadingAnchor.constraint(equalTo: separator.trailingAnchor),
+        ])
+    }
+
+    private func updateBriefVisibility() {
+        guard isViewLoaded else { return }
+        // 還沒排版（寬度 0）時先照使用者的偏好。
+        let width = view.bounds.width
+        let hasRoom = width == 0 || width >= Self.minimumChangesWidth + TaskBriefPanel.width + 1
+        let isHidden = !(isBriefVisible && hasRoom)
+        if briefContainer.isHidden != isHidden { briefContainer.isHidden = isHidden }
+    }
+
     /// 開始審閱這個任務：重新讀取摘要與變更。
     func load(_ task: TaskModel, from tasks: TaskManager) {
         if self.task?.id != task.id {
@@ -127,8 +193,47 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         self.tasks = tasks
         pasteButton.title = "貼到 \(task.agentType.rawValue)"
         pasteButton.toolTip = "把意見貼到任務的 \(task.agentType.rawValue)（⌘↩）"
-        updateCommentButtons()
+        refreshBrief()
         reload()
+    }
+
+    /// 檢查狀態、附上旗標或驗收條件變了：更新簡報面板與意見數，不重新讀 diff。
+    func refreshBrief() {
+        guard let id = task?.id, let current = tasks?.task(id) else { return }
+        task = current
+        let status = checkStatus?(id) ?? checks?.status(of: id) ?? Self.noChecks
+        briefPanel.update(
+            task: current, status: status, attachesFailure: checks?.attachesFailure(id) ?? false,
+            hasChecks: status.phase != .none)
+        updateCommentButtons()
+        // 每 2 秒都會呼叫；開著的意見清單只在檢查失敗那一列變了才重排，避免一直重建。
+        if commentList?.checkFailureName != attachedFailureName { refreshCommentList() }
+    }
+
+    private static let noChecks = TaskCheckStatus(
+        phase: .none, isStale: false, modifiedPaths: [], steps: [], startedAt: nil, finishedAt: nil)
+
+    private func connectBriefPanel() {
+        briefPanel.onToggleCriterion = { [weak self] index in
+            guard let self, let task, let tasks else { return }
+            var confirmed = task.confirmedCriteria
+            if confirmed.remove(index) == nil { confirmed.insert(index) }
+            tasks.setConfirmedCriteria(confirmed, for: task.id)
+        }
+        briefPanel.onToggleRun = { [weak self] in
+            guard let self, let id = task?.id else { return }
+            checks?.toggleRun(id)
+        }
+        briefPanel.onSetAttachesFailure = { [weak self] attaches in
+            guard let self, let id = task?.id else { return }
+            checks?.setAttachesFailure(attaches, for: id)
+        }
+        briefPanel.onShowFullOutput = { NSWorkspace.shared.open($0) }
+        briefPanel.onEditChecks = { [weak self] in self?.onEditChecks?() }
+        briefPanel.logURLForStep = { [weak self] step in
+            guard let self, let id = task?.id else { return nil }
+            return checks?.logURL(for: id, step: step)
+        }
     }
 
     func cancelRequests() {
@@ -151,6 +256,8 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         loadRequest?.cancel()
         summaryLabel.stringValue = "讀取中…"
         changes.showMessage("讀取中…")
+        // spec 5.5 第 3 條：進入審閱與 ⌘R 時重算指紋，內容與檢查結束時不同就標成過期。
+        if let checks { Task { await checks.refreshStaleness(of: task.id) } }
         loadRequest = Task { [weak self] in
             do {
                 let source = try await tasks.reviewChanges(task.id)
@@ -293,9 +400,19 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         drafts[editing.draftKey] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
     }
 
+    /// 附上的檢查失敗（清單最上面那一列）；沒有失敗或沒勾附上時為 nil。
+    private var attachedFailureName: String? {
+        task.flatMap { checks?.failureFeedback(for: $0.id)?.name }
+    }
+
     @objc private func showCommentList() {
         let list = ReviewCommentList(
             entries: commentListEntries(),
+            checkFailureName: attachedFailureName,
+            onRemoveCheckFailure: { [weak self] in
+                guard let self, let id = task?.id else { return }
+                checks?.setAttachesFailure(false, for: id)
+            },
             onReveal: { [weak self] comment in
                 self?.closePopover()
                 self?.changes.reveal(path: comment.path, line: comment.anchor.lines.lowerBound, side: comment.anchor.side)
@@ -319,7 +436,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     }
 
     private func updateCommentButtons() {
-        let count = task.map { comments.comments(for: $0.id).count } ?? 0
+        let count = task.map { pendingFeedbackCount?($0.id) ?? comments.comments(for: $0.id).count } ?? 0
         commentsButton.title = "意見 (\(count))"
         commentsButton.isHidden = count == 0
         pasteButton.isEnabled = count > 0
@@ -329,10 +446,11 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     private func refreshCommentList() {
         guard let commentList else { return }
         let entries = commentListEntries()
-        if entries.isEmpty {
+        let failureName = attachedFailureName
+        if entries.isEmpty, failureName == nil {
             closePopover()
         } else {
-            commentList.entries = entries
+            commentList.update(entries: entries, checkFailureName: failureName)
         }
     }
 

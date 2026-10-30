@@ -79,8 +79,8 @@ final class WorkspaceContentViewController: NSViewController {
     var taskCheckSummary: (TaskID) -> TaskCheckSummary? = { _ in nil }
     private let taskBar = TaskBarView()
     private var taskBarTaskID: TaskID?
-    /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥。
-    private let review: TaskReviewViewController
+    /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥；主視窗接上檢查與簡報面板的動作。
+    let review: TaskReviewViewController
     /// 審閱意見；任務列在進行中寫出還沒貼的意見數。
     private let reviewComments: ReviewCommentBook
     /// 審閱畫面目前載入的任務；離開審閱或換任務時才重新讀取。
@@ -460,6 +460,8 @@ final class WorkspaceContentViewController: NSViewController {
             reviewLoadedTaskID = task.id
             review.load(task, from: tasks)
             review.focus()
+        } else if isReviewing {
+            review.refreshBrief()
         } else if !isReviewing, reviewLoadedTaskID != nil {
             reviewLoadedTaskID = nil
             review.cancelRequests()
@@ -482,9 +484,10 @@ final class WorkspaceContentViewController: NSViewController {
         taskBar.isHidden = false
     }
 
-    /// agent 的狀態每一輪都可能變，只更新任務列，不動終端機排版與焦點。
+    /// agent 的狀態每一輪都可能變，只更新任務列（與審閱中簡報面板的經過時間），不動終端機排版與焦點。
     func refreshTaskBar() {
         reloadTaskBar(for: manager.selectedWorkspace)
+        if reviewLoadedTaskID != nil { review.refreshBrief() }
     }
 
     private func setChrome(tabStripVisible: Bool, statusBarVisible: Bool) {

@@ -1,0 +1,416 @@
+import AppKit
+
+/// 審閱畫面右欄的任務簡報（spec 8.4）：任務描述、驗收條件、檢查結果。
+///
+/// 沒有標題，三個區段用 Subsection Title；只放內容動作（勾選驗收條件、執行／停止檢查、附上失敗、看完整輸出），
+/// 生命週期動作在任務列（Task Actions Live in the Task Bar Rule）。正常狀態不顯示說明行。
+@MainActor
+final class TaskBriefPanel: NSView {
+    static let width: CGFloat = 320
+    /// 三個區段標題的 identifier（測試用來找區段）。
+    static let sectionTitleIdentifier = NSUserInterfaceItemIdentifier("TaskBriefPanel.sectionTitle")
+    private static let maximumOutputHeight: CGFloat = 150
+    private static let maximumListedPaths = 5
+    private static let contentWidth = width - 2 * Spacing.gutter
+    /// 步驟的符號欄寬；展開的內容從名稱那一欄排起。
+    private static let symbolWidth: CGFloat = 14
+    private static let detailIndent = symbolWidth + Spacing.small
+
+    var onToggleCriterion: ((Int) -> Void)?
+    var onToggleRun: (() -> Void)?
+    var onSetAttachesFailure: ((Bool) -> Void)?
+    var onShowFullOutput: ((URL) -> Void)?
+    var onEditChecks: (() -> Void)?
+    /// 步驟的完整輸出 log；nil 表示寫不進去或已清除，「完整輸出…」停用。
+    var logURLForStep: (Int) -> URL? = { _ in nil }
+
+    private struct Content: Equatable {
+        let task: TaskModel
+        let status: TaskCheckStatus
+        let attachesFailure: Bool
+        let hasChecks: Bool
+    }
+
+    private let stack = NSStackView()
+    private var content: Content?
+    /// 使用者收起的失敗步驟；換了任務或換了一次檢查（`startedAt` 不同）就回到預設展開。
+    private var collapsedSteps: Set<Int> = []
+
+    init() {
+        super.init(frame: .zero)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = Spacing.section
+        stack.edgeInsets = NSEdgeInsets(
+            top: Spacing.gutter, left: Spacing.gutter, bottom: Spacing.gutter, right: Spacing.gutter)
+        let scroll = VerticalScrollView(content: stack)
+        addSubview(scroll)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: Self.width),
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("TaskBriefPanel 不支援從 Interface Builder 建立")
+    }
+
+    func update(task: TaskModel, status: TaskCheckStatus, attachesFailure: Bool, hasChecks: Bool) {
+        if content?.task.id != task.id || content?.status.startedAt != status.startedAt { collapsedSteps = [] }
+        let next = Content(task: task, status: status, attachesFailure: attachesFailure, hasChecks: hasChecks)
+        // 內容沒變就不重建，輸出的捲動位置才不會跳回開頭；執行中要更新經過時間，每次都重建。
+        if next == content, !Self.isInProgress(status.phase) { return }
+        content = next
+        rebuild()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // 符號顏色依這個 view 的外觀取（Legible Text Rule）。
+        rebuild()
+    }
+
+    // MARK: - 區段
+
+    private func rebuild() {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard let content else { return }
+        let task = content.task
+        addSection("任務描述", accessories: [], rows: [Self.wrappingLabel(task.prompt, width: Self.contentWidth)])
+        if !task.acceptanceCriteria.isEmpty {
+            let count = "\(task.confirmedCriteria.count)/\(task.acceptanceCriteria.count)"
+            addSection("驗收條件", accessories: [Typography.dataLabel(count)], rows: criterionRows(of: task))
+        }
+        guard content.hasChecks else {
+            let edit = Self.button("編輯檢查…") { [weak self] in self?.onEditChecks?() }
+            addSection("檢查", accessories: [edit], rows: [])
+            return
+        }
+        let status = content.status
+        var accessories: [NSView] = []
+        if let summary = Self.summaryText(of: status) { accessories.append(Self.secondaryLabel(summary)) }
+        let runTitle = Self.isInProgress(status.phase) ? "停止檢查" : "執行檢查"
+        accessories.append(Self.button(runTitle) { [weak self] in self?.onToggleRun?() })
+        addSection("檢查", accessories: accessories, rows: checkRows(content))
+    }
+
+    private func addSection(_ title: String, accessories: [NSView], rows: [NSView]) {
+        let titleLabel = Typography.subsectionTitle(title)
+        titleLabel.identifier = Self.sectionTitleIdentifier
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let header = NSStackView(views: [titleLabel, spacer] + accessories)
+        header.spacing = Spacing.small
+        let section = NSStackView(views: [header] + rows)
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = Spacing.small
+        stack.addArrangedSubview(section)
+        for view in [section, header] {
+            view.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
+        }
+    }
+
+    private func criterionRows(of task: TaskModel) -> [NSView] {
+        task.acceptanceCriteria.enumerated().map { index, criterion in
+            let toggle: () -> Void = { [weak self] in self?.onToggleCriterion?(index) }
+            let checkbox = Self.checkbox("", isOn: task.confirmedCriteria.contains(index)) { _ in toggle() }
+            checkbox.setAccessibilityLabel(criterion)
+            let label = Self.wrappingLabel(criterion, width: Self.contentWidth - Self.detailIndent)
+            // 點文字也算勾選，跟有標題的勾選框一樣好按。
+            label.addGestureRecognizer(ClickRecognizer(handler: toggle))
+            let row = NSStackView(views: [checkbox, label])
+            row.alignment = .firstBaseline
+            row.spacing = Spacing.tight
+            return row
+        }
+    }
+
+    // MARK: - 檢查
+
+    private func checkRows(_ content: Content) -> [NSView] {
+        let status = content.status
+        var rows: [NSView] = []
+        if case let .couldNotStart(reason) = status.phase {
+            rows.append(Self.wrappingLabel("無法開始：\(reason)", width: Self.contentWidth, color: .secondaryLabelColor))
+        }
+        for (index, step) in status.steps.enumerated() {
+            let isExpandable = Self.isFailure(step.state)
+            let isExpanded = isExpandable && !collapsedSteps.contains(index)
+            rows.append(stepRow(step, at: index, status: status, isExpandable: isExpandable, isExpanded: isExpanded))
+            if isExpanded {
+                let attaches: Bool? = status.phase == .failed(step: index) ? content.attachesFailure : nil
+                rows.append(details(of: step, at: index, agentName: content.task.agentType.rawValue, attaches: attaches))
+            }
+        }
+        if !status.modifiedPaths.isEmpty { rows += modifiedPathRows(status.modifiedPaths) }
+        return rows
+    }
+
+    private func stepRow(
+        _ step: TaskCheckStep, at index: Int, status: TaskCheckStatus, isExpandable: Bool, isExpanded: Bool
+    ) -> NSView {
+        let symbol = NSImageView()
+        if let category = Self.category(of: step.state) {
+            symbol.image = TaskCheckSummary.symbolImage(for: category)
+            symbol.contentTintColor = TaskCheckSummary.color(for: category, isStale: status.isStale, in: effectiveAppearance)
+        }
+        symbol.widthAnchor.constraint(equalToConstant: Self.symbolWidth).isActive = true
+        let isStopped = status.phase == .incomplete && step.state == .pending
+            && (step.duration != nil || !step.outputTail.isEmpty)
+        let name = NSTextField(labelWithString: step.name)
+        name.font = Typography.text
+        name.textColor = step.state == .pending && !isStopped ? .tertiaryLabelColor : .labelColor
+        name.lineBreakMode = .byTruncatingMiddle
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        var views: [NSView] = [symbol, name, spacer]
+        if isStopped {
+            views.append(Self.secondaryLabel("已停止"))
+        } else if step.state == .skipped {
+            views.append(Self.secondaryLabel("略過"))
+        } else if let time = elapsedText(of: step, at: index, status: status) {
+            views.append(Typography.dataLabel(time))
+        }
+        if isExpandable {
+            let disclosure = ActionButton(title: "", handler: {})
+            disclosure.bezelStyle = .disclosure
+            disclosure.setButtonType(.pushOnPushOff)
+            disclosure.state = isExpanded ? .on : .off
+            disclosure.setAccessibilityLabel("\(step.name) 的輸出")
+            disclosure.handler = { [weak self] in self?.toggleExpanded(index) }
+            views.append(disclosure)
+        }
+        let row = NSStackView(views: views)
+        row.spacing = Spacing.small
+        row.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
+        return row
+    }
+
+    /// 展開的內容：指令、結束碼、127 提示、輸出尾段、附上勾選框（只有決定結果的那一步）、「完整輸出…」。
+    private func details(of step: TaskCheckStep, at index: Int, agentName: String, attaches: Bool?) -> NSView {
+        let width = Self.contentWidth - Self.detailIndent
+        let command = Self.wrappingLabel(step.command, width: width, font: Typography.data)
+        command.isSelectable = true
+        var views: [NSView] = [command, Self.secondaryLabel(Self.exitDescription(of: step))]
+        if step.state == .failed(exitCode: 127) {
+            views.append(Self.wrappingLabel("找不到指令，請確認 PATH 或檢查設定", width: width))
+        }
+        if !step.outputTail.isEmpty { views.append(Self.outputView(step.outputTail, width: width)) }
+        if let attaches {
+            views.append(Self.checkbox("貼到 \(agentName) 時附上這段", isOn: attaches) { [weak self] isOn in
+                self?.onSetAttachesFailure?(isOn)
+            })
+        }
+        let logURL = logURLForStep(index)
+        let fullOutput = Self.button("完整輸出…") { [weak self] in
+            if let logURL { self?.onShowFullOutput?(logURL) }
+        }
+        fullOutput.isEnabled = logURL != nil
+        fullOutput.toolTip = logURL == nil ? "沒有這一步的完整輸出（log 寫不進去或已清除）" : "用預設的 App 打開 log"
+        views.append(fullOutput)
+        let details = NSStackView(views: views)
+        details.orientation = .vertical
+        details.alignment = .leading
+        details.spacing = Spacing.tight
+        details.edgeInsets = NSEdgeInsets(top: 0, left: Self.detailIndent, bottom: 0, right: 0)
+        return details
+    }
+
+    private func modifiedPathRows(_ paths: [String]) -> [NSView] {
+        var rows: [NSView] = paths.prefix(Self.maximumListedPaths).map { path in
+            let label = Typography.dataLabel(path, color: .labelColor)
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: Self.contentWidth).isActive = true
+            return label
+        }
+        if paths.count > Self.maximumListedPaths {
+            rows.append(Self.secondaryLabel("等 \(paths.count - Self.maximumListedPaths) 個"))
+        }
+        rows.append(Self.wrappingLabel(
+            "合併時會一起帶入；不需要的話加進 .gitignore", width: Self.contentWidth, color: .secondaryLabelColor))
+        return rows
+    }
+
+    private func toggleExpanded(_ index: Int) {
+        if collapsedSteps.contains(index) { collapsedSteps.remove(index) } else { collapsedSteps.insert(index) }
+        rebuild()
+    }
+
+    /// 結束的步驟寫耗時；執行中的步驟寫經過時間（從前面步驟的耗時推回這一步的開始時間）。
+    private func elapsedText(of step: TaskCheckStep, at index: Int, status: TaskCheckStatus) -> String? {
+        let origin = Date(timeIntervalSinceReferenceDate: 0)
+        if step.state == .running, let startedAt = status.startedAt {
+            let before = status.steps.prefix(index).compactMap(\.duration).reduce(0, +)
+            return AgentPaneSummary.elapsed(from: startedAt.addingTimeInterval(before), to: Date())
+        }
+        guard step.state != .pending, let duration = step.duration else { return nil }
+        return AgentPaneSummary.elapsed(from: origin, to: origin.addingTimeInterval(duration))
+    }
+
+    // MARK: - 文字
+
+    /// 檢查區右側的摘要：`k/N 通過`、`檢查中`，過期時加 `（過期）`。
+    private static func summaryText(of status: TaskCheckStatus) -> String? {
+        let text: String
+        switch status.phase {
+        case .none, .neverRun: return nil
+        case .queued: text = "檢查排隊"
+        case .running: text = "檢查中"
+        case .couldNotStart: text = "檢查無法開始"
+        case .passed, .failed, .incomplete:
+            text = "\(status.steps.filter { $0.state == .passed }.count)/\(status.steps.count) 通過"
+        }
+        return status.isStale ? "\(text)（過期）" : text
+    }
+
+    /// 被訊號結束時記為 128＋訊號編號（`TaskCheckStep.StepState`），這裡換回訊號名稱。
+    private static func exitDescription(of step: TaskCheckStep) -> String {
+        switch step.state {
+        case .timedOut:
+            // 紀錄沒有當時的逾時設定；逾時的耗時約等於設定值，換回分鐘（Ruling 15）。
+            return "逾時（\(max(1, Int(((step.duration ?? 0) / 60).rounded()))) 分鐘）"
+        case let .failed(exitCode):
+            guard exitCode > 128, let signal = signalNames[exitCode - 128] else { return "結束碼 \(exitCode)" }
+            return "被 \(signal) 結束（結束碼 \(exitCode)）"
+        case .pending, .running, .passed, .skipped:
+            return ""
+        }
+    }
+
+    private static let signalNames: [Int32: String] = [
+        1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 6: "SIGABRT", 9: "SIGKILL", 10: "SIGBUS", 11: "SIGSEGV",
+        13: "SIGPIPE", 14: "SIGALRM", 15: "SIGTERM",
+    ]
+
+    private static func isInProgress(_ phase: TaskCheckStatus.Phase) -> Bool {
+        switch phase {
+        case .queued, .running: true
+        default: false
+        }
+    }
+
+    private static func isFailure(_ state: TaskCheckStep.StepState) -> Bool {
+        switch state {
+        case .failed, .timedOut: true
+        default: false
+        }
+    }
+
+    private static func category(of state: TaskCheckStep.StepState) -> TaskCheckSummary.Category? {
+        switch state {
+        case .passed: .passed
+        case .failed, .timedOut: .failed
+        case .running: .running
+        case .pending, .skipped: nil
+        }
+    }
+
+    // MARK: - 元件
+
+    private static func secondaryLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = Typography.text
+        label.textColor = .secondaryLabelColor
+        return label
+    }
+
+    private static func wrappingLabel(
+        _ text: String, width: CGFloat, font: NSFont = Typography.text, color: NSColor = .labelColor
+    ) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = font
+        label.textColor = color
+        label.preferredMaxLayoutWidth = width
+        label.widthAnchor.constraint(equalToConstant: width).isActive = true
+        return label
+    }
+
+    private static func button(_ title: String, handler: @escaping () -> Void) -> ActionButton {
+        let button = ActionButton(title: title, handler: handler)
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.font = Typography.text
+        button.setAccessibilityLabel(title)
+        return button
+    }
+
+    private static func checkbox(_ title: String, isOn: Bool, handler: @escaping (Bool) -> Void) -> ActionButton {
+        let checkbox = ActionButton(title: title, handler: {})
+        checkbox.setButtonType(.switch)
+        checkbox.font = Typography.text
+        checkbox.state = isOn ? .on : .off
+        checkbox.handler = { [weak checkbox] in handler(checkbox?.state == .on) }
+        return checkbox
+    }
+
+    /// 輸出尾段：Data 字型、可捲動，高度跟著內容、最高 150pt。
+    private static func outputView(_ text: String, width: CGFloat) -> NSView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        let textView = scroll.documentView as? NSTextView
+        textView?.isEditable = false
+        textView?.isSelectable = true
+        textView?.drawsBackground = false
+        textView?.font = Typography.data
+        textView?.textContainerInset = .zero
+        textView?.string = text
+        textView?.setAccessibilityLabel("輸出最後幾行")
+        let padding = (textView?.textContainer?.lineFragmentPadding ?? 0) * 2
+        let fitted = (text as NSString).boundingRect(
+            with: NSSize(width: width - padding, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: Typography.data]).height
+        NSLayoutConstraint.activate([
+            scroll.widthAnchor.constraint(equalToConstant: width),
+            scroll.heightAnchor.constraint(equalToConstant: min(maximumOutputHeight, ceil(fitted) + 2)),
+        ])
+        return scroll
+    }
+}
+
+/// 點了就呼叫 handler 的按鈕；面板每次重建，用閉包比用 tag 對回步驟簡單。
+@MainActor
+private final class ActionButton: NSButton {
+    var handler: () -> Void
+
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(frame: .zero)
+        self.title = title
+        target = self
+        action = #selector(runHandler)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ActionButton 不支援從 Interface Builder 建立")
+    }
+
+    @objc private func runHandler() { handler() }
+}
+
+@MainActor
+private final class ClickRecognizer: NSClickGestureRecognizer {
+    private let handler: () -> Void
+
+    init(handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(target: nil, action: nil)
+        target = self
+        action = #selector(click)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ClickRecognizer 不支援從 Interface Builder 建立")
+    }
+
+    @objc private func click() { handler() }
+}

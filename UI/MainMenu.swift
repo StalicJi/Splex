@@ -98,6 +98,8 @@ enum MainMenu {
         menu.addItem(.separator())
         menu.addItem(item("審閱變更", #selector(MainWindowController.toggleReview(_:)), "r", [.command, .option]))
         menu.addItem(item("貼上審閱意見", #selector(MainWindowController.pasteReviewFeedback(_:)), ""))
+        // 標題依狀態在「執行檢查」與「停止檢查」之間切換（`validateMenuItem`）。
+        menu.addItem(item("執行檢查", #selector(MainWindowController.toggleTaskCheck(_:)), "k", [.command, .option]))
         menu.addItem(item("編輯檢查…", #selector(MainWindowController.editTaskChecks(_:)), ""))
         menu.addItem(item("合併…", #selector(MainWindowController.mergeSelectedTask(_:)), "m", [.command, .shift]))
         menu.addItem(.separator())
@@ -191,6 +193,9 @@ enum MainMenu {
         menu.addItem(item("顯示或隱藏 Inspector", #selector(MainWindowController.toggleInspectorPanel(_:)), "i",
                           [.command, .control]))
         menu.addItem(item("Git 歷史", #selector(MainWindowController.toggleGitHistory(_:)), "g", [.command, .option]))
+        // ⌥⌘B 是 Git 歷史「收合／展開日誌欄」的快捷鍵，簡報用 ⌃⌘B。
+        menu.addItem(item("顯示／隱藏簡報", #selector(MainWindowController.toggleTaskBrief(_:)), "b",
+                          [.command, .control]))
         menu.addItem(.separator())
         for (index, mode) in AppearanceMode.allCases.enumerated() {
             let appearanceItem = item("外觀：\(mode.title)", #selector(MainWindowController.selectAppearance(_:)), "")

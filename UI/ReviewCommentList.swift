@@ -1,6 +1,7 @@
 import AppKit
 
 /// 意見清單 popover 的內容：每則一列，顯示 `路徑:行號`、狀態與意見前兩行；點一列跳到那一行，列尾有 `編輯`、`刪除`。
+/// 有附上的檢查失敗時，最上面多一列「✕ 檢查失敗：{名稱}」與「移除」（與簡報面板的勾選框是同一個旗標，spec 8.5）。
 @MainActor
 final class ReviewCommentList: NSViewController {
     enum State: Equatable {
@@ -26,11 +27,12 @@ final class ReviewCommentList: NSViewController {
     }
 
     /// 刪除後由外層換成新的清單。
-    var entries: [Entry] {
-        didSet { if isViewLoaded { reloadRows() } }
-    }
+    private(set) var entries: [Entry]
+    /// 附上的檢查失敗名稱；nil 表示沒有那一列。
+    private(set) var checkFailureName: String?
 
     let onReveal: (ReviewComment) -> Void
+    private let onRemoveCheckFailure: () -> Void
     private let onEdit: (ReviewComment) -> Void
     private let onDelete: (ReviewComment) -> Void
     private let rowsStack = NSStackView()
@@ -38,9 +40,12 @@ final class ReviewCommentList: NSViewController {
     private static let width: CGFloat = 380
     private static let maximumHeight: CGFloat = 320
 
-    init(entries: [Entry], onReveal: @escaping (ReviewComment) -> Void,
+    init(entries: [Entry], checkFailureName: String? = nil, onRemoveCheckFailure: @escaping () -> Void = {},
+         onReveal: @escaping (ReviewComment) -> Void,
          onEdit: @escaping (ReviewComment) -> Void, onDelete: @escaping (ReviewComment) -> Void) {
         self.entries = entries
+        self.checkFailureName = checkFailureName
+        self.onRemoveCheckFailure = onRemoveCheckFailure
         self.onReveal = onReveal
         self.onEdit = onEdit
         self.onDelete = onDelete
@@ -66,10 +71,21 @@ final class ReviewCommentList: NSViewController {
         reloadRows()
     }
 
+    func update(entries: [Entry], checkFailureName: String?) {
+        self.entries = entries
+        self.checkFailureName = checkFailureName
+        if isViewLoaded { reloadRows() }
+    }
+
     private func reloadRows() {
         rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if let checkFailureName {
+            rowsStack.addArrangedSubview(CheckFailureRowView(name: checkFailureName) { [weak self] in
+                self?.onRemoveCheckFailure()
+            })
+        }
         for (index, entry) in entries.enumerated() {
-            if index > 0 {
+            if index > 0 || checkFailureName != nil {
                 let rule = NSBox()
                 rule.boxType = .separator
                 rowsStack.addArrangedSubview(rule)
@@ -91,6 +107,58 @@ final class ReviewCommentList: NSViewController {
         // popover 依 preferredContentSize 決定大小；刪除後列數變了要跟著改。
         preferredContentSize = view.fittingSize
     }
+}
+
+/// 附上的檢查失敗：符號與顏色沿用 `TaskCheckSummary` 的失敗類別（只有符號與彩色文字，不加色塊）。
+@MainActor
+private final class CheckFailureRowView: NSView {
+    private let onRemove: () -> Void
+    private let symbol = NSImageView()
+
+    init(name: String, onRemove: @escaping () -> Void) {
+        self.onRemove = onRemove
+        super.init(frame: .zero)
+        symbol.image = TaskCheckSummary.symbolImage(for: .failed)
+        let label = NSTextField(labelWithString: "檢查失敗：\(name)")
+        label.font = Typography.text
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let removeButton = NSButton(title: "移除", target: self, action: #selector(remove))
+        removeButton.bezelStyle = .rounded
+        removeButton.controlSize = .small
+        removeButton.font = Typography.text
+        removeButton.setAccessibilityLabel("移除檢查失敗")
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let row = NSStackView(views: [symbol, label, spacer, removeButton])
+        row.spacing = Spacing.small
+        row.edgeInsets = NSEdgeInsets(top: Spacing.small, left: Spacing.gutter, bottom: Spacing.small, right: Spacing.gutter)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        updateSymbolColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("CheckFailureRowView 不支援從 Interface Builder 建立")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateSymbolColor()
+    }
+
+    private func updateSymbolColor() {
+        symbol.contentTintColor = TaskCheckSummary.color(for: .failed, isStale: false, in: effectiveAppearance)
+    }
+
+    @objc private func remove() { onRemove() }
 }
 
 /// 清單的一列。點按鈕以外的地方都算點這一列（跳到那一行）。

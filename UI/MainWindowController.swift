@@ -148,6 +148,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         manager.onChange = { [weak self] change in self?.handle(change) }
         manager.isTerminalCovered = { [weak content] in content?.isTerminalCovered ?? false }
         content.tasks = self.tasks
+        let review = content.review
+        review.checks = taskChecks
+        review.checkStatus = { [weak self, taskChecks] in self?.checkStatusProvider($0) ?? taskChecks.status(of: $0) }
+        review.pendingFeedbackCount = { [weak self] in self?.pendingFeedbackCount(for: $0) ?? 0 }
+        review.onEditChecks = { [weak self] in self?.editTaskChecks(nil) }
         sidebar.tasks = self.tasks
         content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
@@ -663,6 +668,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         ProjectChecksSheet.present(repositoryRoot: root, on: window, workspaces: manager, tasks: tasks)
     }
 
+    @objc func toggleTaskCheck(_ sender: Any?) {
+        guard let task = selectedTask else { return }
+        taskChecks.toggleRun(task.id)
+    }
+
+    /// 簡報面板只在審閱畫面；收合狀態記在審閱畫面，同一次 App 執行期間有效。
+    @objc func toggleTaskBrief(_ sender: Any?) {
+        guard selectedTask?.state == .reviewing else { return }
+        content.review.isBriefVisible.toggle()
+    }
+
     @objc func mergeSelectedTask(_ sender: Any?) { performOnSelectedTask { _ in .merge } }
     @objc func retrySelectedTaskCleanup(_ sender: Any?) { performOnSelectedTask { _ in .retryCleanup } }
     @objc func discardSelectedTask(_ sender: Any?) { performOnSelectedTask { _ in .discard } }
@@ -680,7 +696,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             case .missing, .cleanupFailed: return false
             }
         case #selector(pasteReviewFeedback(_:)):
-            return task.state == .reviewing && !isBusy && !reviewComments.comments(for: task.id).isEmpty
+            return task.state == .reviewing && !isBusy && pendingFeedbackCount(for: task.id) > 0
         case #selector(mergeSelectedTask(_:)):
             return task.state == .reviewing && !isBusy
         case #selector(retrySelectedTaskCleanup(_:)):
@@ -700,6 +716,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     // MARK: - 審閱意見
+
+    /// 要貼回 agent 的意見數：程式碼意見＋附上的檢查失敗（spec 8.5）。只用在審閱畫面的「意見 (N)」、
+    /// 「貼到 {agent}」與選單的啟用條件、`pasteFeedback` 的 guard；合併前確認、任務列與 Sidebar 只算程式碼意見。
+    func pendingFeedbackCount(for id: TaskID) -> Int {
+        reviewComments.comments(for: id).count + (taskChecks.failureFeedback(for: id) != nil ? 1 : 0)
+    }
 
     /// 合併會結束任務，是唯一會丟掉未貼上意見的離開方式，所以有意見時先確認；
     /// 其他離開審閱的方式都保留意見，丟棄任務本身已有確認，都不經過這裡。
@@ -723,10 +745,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func pasteFeedback(for id: TaskID) {
-        let comments = reviewComments.comments(for: id)
-        guard let window, let task = tasks.task(id), !comments.isEmpty,
+        guard let window, let task = tasks.task(id), pendingFeedbackCount(for: id) > 0,
               tasksPastingFeedback.insert(id).inserted else { return }
-        let prompt = ReviewFeedbackPrompt.make(comments)
+        let prompt = ReviewFeedbackPrompt.make(
+            reviewComments.comments(for: id), checkFailure: taskChecks.failureFeedback(for: id))
         Task {
             await deliverFeedback(prompt, to: task, on: window)
             tasksPastingFeedback.remove(id)
@@ -747,6 +769,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch outcome {
         case .pasted:
             reviewComments.clear(task.id)
+            taskChecks.didPasteFeedback(for: task.id)
             tasks.resumeWork(task.id)
             content.focusActiveTerminal(force: true)
         case .noAgent:
@@ -1089,6 +1112,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return isTaskMenuItemEnabled(menuItem.action, for: task)
         case #selector(editTaskChecks(_:)):
             return checksRepositoryRoot != nil
+        case #selector(toggleTaskCheck(_:)):
+            let task = selectedTask
+            menuItem.title = task.map { taskChecks.isRunningOrQueued($0.id) } == true ? "停止檢查" : "執行檢查"
+            return task.map { taskChecks.canToggleRun($0.id) } ?? false
+        case #selector(toggleTaskBrief(_:)):
+            let isReviewing = selectedTask?.state == .reviewing
+            menuItem.state = isReviewing && content.review.isBriefVisible ? .on : .off
+            return isReviewing
         case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)),
              #selector(editWorkspaceSettings(_:)), #selector(openFromWorktree(_:)):
             return workspace != nil

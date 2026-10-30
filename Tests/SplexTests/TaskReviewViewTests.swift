@@ -22,18 +22,22 @@ final class TaskReviewViewTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func makeController(state: TaskState = .reviewing) throws -> (MainWindowController, NSWindow, TaskModel) {
+    /// `lastCheck`：任務上一次的檢查結果；檢查用的指紋讀 `git`（假的）。
+    private func makeController(
+        state: TaskState = .reviewing, lastCheck: TaskCheckRun? = nil
+    ) throws -> (MainWindowController, NSWindow, TaskModel) {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { $0 == "/work/app.worktrees/fix-login" })
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
-        let task = TaskModel(
+        var task = TaskModel(
             id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: state, createdAt: Date())
+        task.lastCheck = lastCheck
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, git: git)
         self.controller = controller
         self.workspaces = workspaces
         return (controller, try XCTUnwrap(controller.window), task)
@@ -332,6 +336,84 @@ final class TaskReviewViewTests: XCTestCase {
         XCTAssertTrue(controller.isShowingGitHistory)
         XCTAssertEqual(tasks.task(task.id)?.state, .working)
         XCTAssertEqual(workspaces.attentionCount, 1)
+    }
+
+    // MARK: - 簡報面板
+
+    func testBriefPanelCollapsesFromMenu() throws {
+        let (controller, window, _) = try makeController()
+        let toggle = #selector(MainWindowController.toggleTaskBrief(_:))
+        XCTAssertNotNil(visiblePanel(in: window), "審閱時預設顯示簡報面板")
+        let item = menuItem(toggle)
+        XCTAssertTrue(controller.validateMenuItem(item))
+        XCTAssertEqual(item.state, .on)
+
+        XCTAssertTrue(NSApp.sendAction(toggle, to: controller, from: nil))
+        XCTAssertNil(visiblePanel(in: window), "選單收起簡報")
+        XCTAssertTrue(controller.validateMenuItem(item))
+        XCTAssertEqual(item.state, .off)
+
+        // 同一次 App 執行期間記住：離開審閱再回來仍是收起的。
+        controller.toggleReview(nil)
+        controller.toggleReview(nil)
+        XCTAssertNil(visiblePanel(in: window))
+
+        XCTAssertTrue(NSApp.sendAction(toggle, to: controller, from: nil))
+        XCTAssertNotNil(visiblePanel(in: window))
+    }
+
+    func testCommentCountIncludesAttachedFailure() throws {
+        // 指紋與檢查結束時相同：進入審閱重算過期時不會把附上旗標關掉。
+        git.fingerprints = ["end"]
+        let (controller, window, task) = try makeController(lastCheck: .failedTestRun())
+        workspaces.saveTestCheck(forRepository: "/work/app")
+        controller.taskChecks.setAttachesFailure(true, for: task.id)
+
+        XCTAssertEqual(controller.pendingFeedbackCount(for: task.id), 1)
+        XCTAssertNoThrow(try button("意見 (1)", in: window), "附上的檢查失敗算一則")
+        XCTAssertTrue(try button("貼到 claude", in: window).isEnabled)
+
+        let panel = try XCTUnwrap(visiblePanel(in: window))
+        try button("貼到 claude 時附上這段", in: panel).performClick(nil)
+        XCTAssertFalse(controller.taskChecks.attachesFailure(task.id))
+        XCTAssertEqual(controller.pendingFeedbackCount(for: task.id), 0)
+        XCTAssertFalse(visibleButtons(in: window.contentView).contains { $0.title.hasPrefix("意見") })
+        XCTAssertFalse(try button("貼到 claude", in: window).isEnabled)
+    }
+
+    func testCommentListShowsAttachedFailureAndRemoves() throws {
+        // 指紋與檢查結束時相同：進入審閱重算過期時不會把附上旗標關掉。
+        git.fingerprints = ["end"]
+        let (controller, window, task) = try makeController(lastCheck: .failedTestRun())
+        workspaces.saveTestCheck(forRepository: "/work/app")
+        controller.taskChecks.setAttachesFailure(true, for: task.id)
+        window.orderFront(nil)
+
+        try button("意見 (1)", in: window).performClick(nil)
+        let review = try reviewController(of: window)
+        let list = try XCTUnwrap(review.commentList, "打開意見清單")
+        XCTAssertTrue(descendants(of: NSTextField.self, in: list.view).map(\.stringValue).contains("檢查失敗：測試"))
+        try button("移除", in: list.view).performClick(nil)
+        XCTAssertFalse(controller.taskChecks.attachesFailure(task.id), "「移除」和面板勾選框是同一個旗標")
+        XCTAssertNil(review.commentList, "清單沒有內容時關閉")
+    }
+
+    func testEnteringReviewRefreshesStaleness() throws {
+        let (controller, _, task) = try makeController(state: .working, lastCheck: .failedTestRun())
+        workspaces.saveTestCheck(forRepository: "/work/app")
+        git.fingerprints = ["changed"]
+
+        controller.toggleReview(nil)
+
+        waitUntil("進入審閱後重算指紋，與結束時不同就標成過期") { controller.taskChecks.status(of: task.id).isStale }
+    }
+
+    private func visiblePanel(in window: NSWindow) -> TaskBriefPanel? {
+        descendants(of: TaskBriefPanel.self, in: window.contentView).first { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    private func reviewController(of window: NSWindow) throws -> TaskReviewViewController {
+        try XCTUnwrap(contentController(of: window).children.lazy.compactMap { $0 as? TaskReviewViewController }.first)
     }
 
     // MARK: - 輔助

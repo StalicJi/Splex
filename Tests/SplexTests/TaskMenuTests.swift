@@ -168,6 +168,51 @@ final class TaskMenuTests: XCTestCase {
         }
     }
 
+    // MARK: - 執行／停止檢查、顯示／隱藏簡報
+
+    func testToggleCheckTitleAndEnablement() throws {
+        let (controller, _, task) = try makeController()
+        let toggle = #selector(MainWindowController.toggleTaskCheck(_:))
+        XCTAssertEqual(validate(toggle, title: "x").title, "執行檢查")
+        XCTAssertFalse(validate(toggle).isEnabled, "沒有設定檢查時停用")
+
+        workspaces.saveTestCheck(forRepository: "/work/app")
+        XCTAssertTrue(validate(toggle).isEnabled)
+
+        send(toggle)
+        XCTAssertTrue(controller.taskChecks.isRunningOrQueued(task.id), "選單排入檢查")
+        XCTAssertEqual(validate(toggle).title, "停止檢查")
+        XCTAssertTrue(validate(toggle).isEnabled, "執行中可以停止")
+
+        send(toggle)
+        // 假的 worktree 不存在，這次檢查會記成無法開始；停止或結束後標題都回到「執行檢查」。
+        waitUntil("停止後回到執行檢查") { !controller.taskChecks.isRunningOrQueued(task.id) }
+        XCTAssertEqual(validate(toggle).title, "執行檢查")
+
+        workspaces.selectWorkspace(appWorkspaceID)
+        XCTAssertFalse(validate(toggle).isEnabled, "不是任務 Workspace 時停用")
+
+        let taskMenu = try XCTUnwrap(MainMenu.make().items.compactMap(\.submenu).first { $0.title == "任務" })
+        let titles = taskMenu.items.map(\.title)
+        let checkIndex = try XCTUnwrap(taskMenu.items.firstIndex { $0.action == toggle })
+        XCTAssertLessThan(checkIndex, try XCTUnwrap(titles.firstIndex(of: "合併…")), "在「合併…」之前")
+    }
+
+    func testToggleBriefOnlyWhileReviewing() throws {
+        let (_, _, task) = try makeController()
+        let toggle = #selector(MainWindowController.toggleTaskBrief(_:))
+        XCTAssertFalse(validate(toggle).isEnabled, "進行中停用")
+
+        tasks.startReview(task.id)
+        XCTAssertTrue(validate(toggle).isEnabled, "審閱中啟用")
+
+        workspaces.selectWorkspace(appWorkspaceID)
+        XCTAssertFalse(validate(toggle).isEnabled, "不是任務 Workspace 時停用")
+
+        let viewMenu = try XCTUnwrap(MainMenu.make().items.compactMap(\.submenu).first { $0.title == "顯示方式" })
+        XCTAssertTrue(viewMenu.items.contains { $0.action == toggle && $0.title == "顯示／隱藏簡報" })
+    }
+
     // MARK: - 編輯檢查
 
     func testEditChecksEnabledForTaskAndLinkedWorkspace() throws {

@@ -76,6 +76,7 @@ final class MainMenuShortcutTests: XCTestCase {
             ("新任務…", "n", [.command, .shift], #selector(MainWindowController.newTask(_:))),
             ("審閱變更", "r", [.command, .option], #selector(MainWindowController.toggleReview(_:))),
             ("貼上審閱意見", "", [.command], #selector(MainWindowController.pasteReviewFeedback(_:))),
+            ("執行檢查", "k", [.command, .option], #selector(MainWindowController.toggleTaskCheck(_:))),
             ("編輯檢查…", "", [.command], #selector(MainWindowController.editTaskChecks(_:))),
             ("合併…", "m", [.command, .shift], #selector(MainWindowController.mergeSelectedTask(_:))),
             ("重試清理", "", [.command], #selector(MainWindowController.retrySelectedTaskCleanup(_:))),
@@ -91,6 +92,16 @@ final class MainMenuShortcutTests: XCTestCase {
 
         let workspaceMenu = try submenu("Workspace", in: mainMenu)
         XCTAssertFalse(workspaceMenu.items.contains { $0.action == #selector(MainWindowController.newTask(_:)) })
+    }
+
+    /// ⌥⌘B 已是 Git 歷史「收合／展開日誌欄」按鈕的快捷鍵，簡報改用 ⌃⌘B（與 Inspector 的 ⌃⌘I 同一組修飾鍵）。
+    func testCheckAndBriefShortcuts() throws {
+        let check = try XCTUnwrap(Self.shortcut("k", [.option, .command]), "⌥⌘K")
+        XCTAssertEqual(check.action, #selector(MainWindowController.toggleTaskCheck(_:)))
+        let brief = try XCTUnwrap(Self.shortcut("b", [.control, .command]), "⌃⌘B")
+        XCTAssertEqual(brief.action, #selector(MainWindowController.toggleTaskBrief(_:)))
+        XCTAssertEqual(brief.title, "顯示／隱藏簡報")
+        XCTAssertNil(Self.shortcut("b", [.option, .command]), "⌥⌘B 留給 Git 歷史")
     }
 
     func testHelpMenuHasSingleLegendItem() throws {

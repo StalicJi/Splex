@@ -47,7 +47,10 @@ final class ReviewFeedbackFlowTests: XCTestCase {
 
     /// 建立「App」與審閱中的任務「Fix Login」兩個 Workspace，選取任務那個；任務窗格跑的是 claude（pid 4242）。
     /// `agent` 是任務交給的 agent；任務窗格跑的就是那個 agent。
-    private func makeController(agent: TaskAgent = .claude) throws -> (NSWindow, TaskModel, FakeTerminalSession) {
+    /// `lastCheck`：任務上一次的檢查結果（要附上檢查失敗時用）。
+    private func makeController(
+        agent: TaskAgent = .claude, lastCheck: TaskCheckRun? = nil
+    ) throws -> (NSWindow, TaskModel, FakeTerminalSession) {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
@@ -65,6 +68,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: .reviewing, createdAt: Date())
         task.agentType = agent
+        task.lastCheck = lastCheck
         let start = codexStart
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let controller = MainWindowController(
@@ -311,6 +315,66 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         tasks.resumeWork(task.id)
 
         XCTAssertEqual(book.comments(for: task.id).count, 1, "回到進行中意見保留，之後回到審閱再貼")
+    }
+
+    // MARK: - 附上檢查失敗
+
+    /// 失敗紀錄、Project 的檢查設定與附上旗標都備齊，`failureFeedback` 才有內容。
+    private func makeControllerWithAttachedFailure() throws -> (NSWindow, TaskModel, FakeTerminalSession) {
+        let made = try makeController(lastCheck: .failedTestRun(tail: "FAIL: LoginTests"))
+        workspaces.saveTestCheck(forRepository: "/work/app")
+        let controller = try XCTUnwrap(controller)
+        controller.taskChecks.setAttachesFailure(true, for: made.1.id)
+        return made
+    }
+
+    func testPasteWithOnlyCheckFailure() throws {
+        let (window, task, session) = try makeControllerWithAttachedFailure()
+        let controller = try XCTUnwrap(controller)
+        try registerClaude(status: "idle")
+        let failure = try XCTUnwrap(controller.taskChecks.failureFeedback(for: task.id))
+        XCTAssertTrue(book.comments(for: task.id).isEmpty, "前提：沒有程式碼意見")
+
+        let paste = try button("貼到 claude", in: reviewView(in: window))
+        XCTAssertTrue(paste.isEnabled, "只有檢查失敗時也能貼")
+        let menuItem = NSMenuItem(
+            title: "", action: #selector(MainWindowController.pasteReviewFeedback(_:)), keyEquivalent: "")
+        XCTAssertTrue(controller.validateMenuItem(menuItem), "選單也啟用")
+        paste.performClick(nil)
+
+        waitUntil("貼上後回到進行中") { self.tasks.task(task.id)?.state == .working }
+        XCTAssertEqual(session.sentTexts, [ReviewFeedbackPrompt.make([], checkFailure: failure)])
+        XCTAssertTrue(session.sentTexts.first?.hasPrefix("請修正以下問題。") ?? false)
+        XCTAssertFalse(controller.taskChecks.attachesFailure(task.id), "貼出後重設附上旗標")
+    }
+
+    func testDetachedFailureNotPasted() throws {
+        let (window, task, session) = try makeControllerWithAttachedFailure()
+        let controller = try XCTUnwrap(controller)
+        try registerClaude(status: "idle")
+        controller.taskChecks.setAttachesFailure(false, for: task.id)
+        XCTAssertFalse(try button("貼到 claude", in: reviewView(in: window)).isEnabled, "取消附上、沒有意見時不能貼")
+        let comment = try saveComment(for: task)
+
+        try button("貼到 claude", in: reviewView(in: window)).performClick(nil)
+
+        waitUntil("貼上後回到進行中") { self.tasks.task(task.id)?.state == .working }
+        XCTAssertEqual(session.sentTexts, [ReviewFeedbackPrompt.make([comment])], "取消附上的失敗不貼")
+    }
+
+    func testMergeConfirmationCountsCodeCommentsOnly() throws {
+        let (window, task, _) = try makeControllerWithAttachedFailure()
+        try saveComment(for: task)
+
+        try button("合併…", in: taskBar(in: window)).performClick(nil)
+        let sheet = try expectSheet(containing: "合併會結束任務，1 則意見還沒貼，要丟掉嗎？", in: window)
+        window.endSheet(sheet)
+        waitUntil("關閉確認") { window.attachedSheet == nil }
+
+        book.clear(task.id)
+        try button("合併…", in: taskBar(in: window)).performClick(nil)
+        waitUntil("只有檢查失敗時不詢問，直接開始合併檢查") { self.git.callNames().contains("branchExists") }
+        XCTAssertFalse(texts(in: window.attachedSheet?.contentView).contains { $0.contains("意見還沒貼") })
     }
 
     // MARK: - 輔助
