@@ -87,3 +87,43 @@ struct TaskCheckStep: Codable, Equatable, Sendable {
         case skipped
     }
 }
+
+/// 執行檢查用的 Shell 與指令前面的參數；指令本身接在最後。
+struct ShellInvocation: Sendable, Equatable {
+    let executable: String
+    let argumentsBeforeCommand: [String]
+
+    /// 與任務 agent 終端機相同：`"${SHELL:-/bin/zsh}" -lic <command>`（第 6 節），PATH 等設定才一致。
+    static let login: ShellInvocation = {
+        let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+        return ShellInvocation(executable: shell, argumentsBeforeCommand: ["-lic"])
+    }()
+}
+
+/// 一次檢查要做的事，在開始執行那一刻由 coordinator 組成，之後改設定不影響這次執行。
+struct TaskCheckPlan: Sendable {
+    struct Step: Sendable, Equatable {
+        let checkID: CheckID
+        let name: String
+        let command: String
+    }
+
+    let worktree: String
+    let steps: [Step]
+    /// 每個步驟最多執行幾秒。
+    let timeout: TimeInterval
+    /// 疊在 App 本身的環境變數之上；`InheritedSessionEnvironment` 的控制變數一律移除。
+    let environment: [String: String]
+    /// 這個任務專用的 log 資料夾；開始前會清掉裡面的 `.log`。
+    let logDirectory: URL
+    var shell: ShellInvocation = .login
+    var maxLogBytes = 20 * 1024 * 1024
+    /// 停止與逾時時，SIGTERM 之後等幾秒才送 SIGKILL。
+    var terminateGrace: TimeInterval = 5
+    /// 主程序結束後最多再讀幾秒輸出。
+    var outputDrain: TimeInterval = 1
+
+    static func logFileName(step index: Int, checkID: CheckID) -> String {
+        "\(index)-\(checkID.rawValue.uuidString).log"
+    }
+}
