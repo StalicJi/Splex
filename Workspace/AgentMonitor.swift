@@ -19,6 +19,10 @@ final class AgentMonitor {
     var onBadgesChange: (() -> Void)?
     /// 每一輪讀完都呼叫（Inspector 更新經過時間與子代理）。
     var onRefresh: (() -> Void)?
+    /// 新出現的「回答完成」提示。使用者正在看、不發提示時也照樣呼叫（任務檢查不看使用者有沒有在看）。
+    var onAgentAnswered: ((SessionID, CodingAgent, WorkspaceID) -> Void)?
+    /// 每一輪讀到 agent 在工作都呼叫（level 規則，不是狀態轉變）。
+    var onAgentWorking: ((SessionID, CodingAgent, WorkspaceID) -> Void)?
 
     private let manager: WorkspaceManager
     private let reader: ClaudeActivityReader
@@ -134,6 +138,10 @@ final class AgentMonitor {
         }
     }
 
+    private func workspaceID(of sessionID: SessionID) -> WorkspaceID? {
+        manager.workspaces.first { $0.sessions[sessionID] != nil }?.id
+    }
+
     private func apply(_ matches: [SessionID: AgentActivity], targets: [SessionID: CodingAgent]) {
         let previous = activities
         activities = matches
@@ -159,9 +167,16 @@ final class AgentMonitor {
             manager.setAgentIdle(activity.isIdle, for: sessionID)
             let alerts = activity.alerts(after: previous[sessionID])
             defer { knownAlerts[sessionID] = alerts }
+            // 第一次對應到時 `knownAlerts` 還沒有紀錄會提早結束這一輪，所以在忙的通知要放在那之前。
+            if activity.status?.isWorking == true, let workspaceID = workspaceID(of: sessionID) {
+                onAgentWorking?(sessionID, agent, workspaceID)
+            }
             guard let known = knownAlerts[sessionID] else { continue }
             for alert in alerts.subtracting(known).sorted(by: { $0.summary < $1.summary }) {
                 manager.raiseAgentAlert(alert, for: sessionID)
+                if case .answered = alert, let workspaceID = workspaceID(of: sessionID) {
+                    onAgentAnswered?(sessionID, agent, workspaceID)
+                }
             }
             if !alerts.contains(where: \.isWaiting) {
                 manager.withdrawAgentWaiting(for: sessionID)

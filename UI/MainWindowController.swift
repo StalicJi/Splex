@@ -36,6 +36,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let inspector: InspectorViewController
     /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
     private let agentMonitor: AgentMonitor
+    /// 任務的專案檢查：agent 回答完成時自動執行，合併與 App 結束時停止。
+    let taskChecks: TaskCheckCoordinator
     private let sidebarItem: NSSplitViewItem
     private let inspectorItem: NSSplitViewItem
     /// 進入 Focus Mode 前 Sidebar 與 Inspector 是否收起；nil 表示不在 Focus Mode。
@@ -60,19 +62,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `inspectProcess`：取 Codex 程序的啟動時間與目錄，測試時換成假的。
     /// `tasks`：任務紀錄；省略時用不存檔的空白紀錄（測試與沒有任務的情境）。
     /// `reviewComments`：審閱意見；測試時傳入以便預先放好意見。
+    /// `git`、`makeCheckRunner`：任務檢查讀 worktree 指紋與執行檢查的方式，測試時換成假的。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         agentReader: ClaudeActivityReader = ClaudeActivityReader(),
         codexReader: CodexActivityReader = CodexActivityReader(),
         inspectProcess: @escaping (Int32) -> AgentProcess? = { AgentProcess.inspect(pid: $0) },
-        reviewComments: ReviewCommentBook = ReviewCommentBook()
+        reviewComments: ReviewCommentBook = ReviewCommentBook(),
+        git: TaskGit = TaskGitCLI(),
+        makeCheckRunner: @escaping () -> TaskCheckRunning = { TaskCheckRunner() }
     ) {
         self.manager = manager
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
         self.reviewComments = reviewComments
         agentMonitor = AgentMonitor(
             manager: manager, reader: agentReader, codexReader: codexReader, inspectProcess: inspectProcess)
+        taskChecks = TaskCheckCoordinator(
+            tasks: self.tasks, workspaces: manager, git: git, logRoot: Self.checkLogRoot, makeRunner: makeCheckRunner)
         feedbackDelivery = ReviewFeedbackDelivery(workspaces: manager) { [agentMonitor] in
             await agentMonitor.refreshedActivity(for: $0)
         }
@@ -150,8 +157,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             // 離開審閱（繼續修改、Esc、開 Git 歷史）意見都保留，回到審閱再貼；
             // 任務紀錄消失（丟棄或合併完成）才丟掉它的意見。
             reviewComments.keepOnly(Set(self.tasks.tasks.map(\.id)))
+            taskChecks.tasksDidChange()
             reloadAll()
         }
+        taskChecks.onChange = { [weak self] in self?.reloadAll() }
+        agentMonitor.onAgentAnswered = { [taskChecks] in taskChecks.agentAnswered(session: $0, agent: $1, workspace: $2) }
+        agentMonitor.onAgentWorking = { [taskChecks] in taskChecks.agentStartedTurn(session: $0, agent: $1, workspace: $2) }
         content.onShowInspector = { [weak self] in self?.showInspector() }
         content.agentBadge = { [agentMonitor] in agentMonitor.badge(for: $0) }
         let taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { [weak self] in self?.agentPaneStatus(of: $0) ?? .none }
@@ -267,6 +278,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // 工具列會把 template 圖示重新上色，強調色要設成非 template 才保得住。
         tinted.isTemplate = false
         return tinted
+    }
+
+    /// 檢查輸出的 log 資料夾：`~/Library/Application Support/<bundle id>/check-logs`。
+    private static var checkLogRoot: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "Splex", isDirectory: true)
+            .appendingPathComponent("check-logs", isDirectory: true)
     }
 
     /// 任務 agent 所在窗格的狀態；Sidebar、任務列與控制通道（`TaskAgentState`）共用。

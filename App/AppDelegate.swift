@@ -104,6 +104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 最後才釋放引擎全域資源；socket 最後關，結束途中另一個 Splex 不會接手服務。
     func applicationWillTerminate(_ notification: Notification) {
         controlService?.stop()
+        // 先停檢查：中斷的結果要在 flush 之前寫進任務紀錄。
+        windowController?.taskChecks.stopAll()
         taskManager?.flush()
         if let workspaceManager {
             workspaceManager.prepareForTermination()

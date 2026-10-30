@@ -155,6 +155,66 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(manager.attentionNotices.first?.receivedAt, raisedAt, "同一次回答只提示一次")
     }
 
+    /// 回答完成要轉發給任務檢查（帶 Session、agent 與所在 Workspace），不論提示是否真的發出。
+    func testAnsweredIsForwardedWithSessionAndAgent() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        var forwarded: [(SessionID, CodingAgent, WorkspaceID)] = []
+        monitor.onAgentAnswered = { forwarded.append(($0, $1, $2)) }
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        refresh(monitor)
+        XCTAssertTrue(forwarded.isEmpty)
+
+        try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了")])
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)
+        refresh(monitor)
+        XCTAssertEqual(forwarded.count, 1)
+        XCTAssertEqual(forwarded.first?.0, sessionID)
+        XCTAssertEqual(forwarded.first?.1, .claude)
+        XCTAssertEqual(forwarded.first?.2, a)
+
+        refresh(monitor)
+        XCTAssertEqual(forwarded.count, 1, "同一次回答只轉發一次")
+    }
+
+    /// 使用者正在看那個窗格時 `raiseAgentAlert` 回 false（不提示），檢查仍要照常觸發。
+    func testAnsweredForwardedEvenWhileUserIsViewing() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        manager.selectWorkspace(a)
+        var forwarded: [SessionID] = []
+        monitor.onAgentAnswered = { session, _, _ in forwarded.append(session) }
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        refresh(monitor)
+
+        try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了")])
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)
+        refresh(monitor)
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, a, "前提：使用者正在看這個窗格")
+        XCTAssertEqual(forwarded, [sessionID])
+    }
+
+    /// agent 在忙的每一輪都通知（level 規則），讓過期判斷拿得到最後一次看到工作的時間。
+    func testWorkingForwardedEveryPoll() throws {
+        let manager = makeManager()
+        let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)
+        var forwarded: [(SessionID, CodingAgent, WorkspaceID)] = []
+        monitor.onAgentWorking = { forwarded.append(($0, $1, $2)) }
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+
+        refresh(monitor)
+        refresh(monitor)
+
+        XCTAssertEqual(forwarded.count, 2)
+        XCTAssertEqual(forwarded.first?.0, sessionID)
+        XCTAssertEqual(forwarded.first?.1, .claude)
+        XCTAssertEqual(forwarded.first?.2, a)
+    }
+
     /// 開始新的一輪（例如審閱意見自動送出，不是使用者打字）時，上一輪的回答完成撤掉。
     func testNewTurnWithdrawsAnsweredNotice() throws {
         let manager = makeManager()

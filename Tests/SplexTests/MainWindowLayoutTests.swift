@@ -1270,6 +1270,60 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(controller.validateMenuItem(item), "唯一在等的已在畫面上")
     }
 
+    /// claude 回答完成後，任務所屬 Project 的檢查會自動開始（AgentMonitor → TaskCheckCoordinator 的接線）。
+    func testTaskCheckRunsAfterAgentAnswers() async throws {
+        let fixture = try ClaudeHomeFixture()
+        defer { fixture.remove() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("TaskCheckWiring-\(UUID().uuidString)")
+        let repository = root.appendingPathComponent("repo").path
+        let worktree = root.appendingPathComponent("repo.worktrees/fix-login").path
+        try FileManager.default.createDirectory(atPath: repository, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: worktree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { FileManager.default.fileExists(atPath: $0) })
+        _ = try manager.createWorkspace(name: "App", workingDirectory: repository, linkToProject: false)
+        let taskWorkspace = try manager.createWorkspace(name: "Fix Login", workingDirectory: worktree, linkToProject: false)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        session.codingAgent = .claude
+        session.foregroundProcessID = 4242
+        manager.saveCheckSettings(
+            ProjectCheckSettings(checks: [ProjectCheck(id: CheckID(), name: "建置", command: "make")]),
+            forRepository: repository)
+        let task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: repository, baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: worktree, workspaceID: taskWorkspace, state: .working, createdAt: Date())
+        let git = FakeTaskGit()
+        let tasks = TaskManager(workspaces: manager, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let runner = FakeTaskCheckRunner()
+        let controller = MainWindowController(
+            manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            git: git, makeCheckRunner: { runner })
+        self.controller = controller
+        defer { controller.taskChecks.stopAll() }
+
+        func refresh() async {
+            let done = expectation(description: "讀完狀態")
+            controller.refreshAgents { done.fulfill() }
+            await fulfillment(of: [done], timeout: 5)
+        }
+        try fixture.register(pid: 4242, sessionId: "s1", status: "busy")
+        try fixture.appendTranscript(sessionId: "s1", [])
+        await refresh()
+        XCTAssertEqual(controller.taskChecks.status(of: task.id).phase, .neverRun, "前提：回答前沒檢查過")
+
+        try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了")])
+        try fixture.register(pid: 4242, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)
+        await refresh()
+
+        let deadline = Date().addingTimeInterval(5)
+        while runner.plan == nil, Date() < deadline { await Task.yield() }
+        XCTAssertNotNil(runner.plan, "回答完成後檢查開始執行")
+        XCTAssertNotEqual(controller.taskChecks.status(of: task.id).phase, .neverRun)
+    }
+
     /// spec 12.3 C4：四個跳轉入口（⇧⌘U、需要注意清單、系統通知、Inspector 卡片）都走同一個 reveal：
     /// 任務 X 審閱中有 1 則意見、X 的 claude 有提示、畫面在別的 Workspace 而且 Git 歷史開著；
     /// 每輪之後 Git 歷史關閉、X 回到進行中、沒有 sheet、意見還在、終端機露出來而且拿到焦點。
