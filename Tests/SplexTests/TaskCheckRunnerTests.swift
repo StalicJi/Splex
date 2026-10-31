@@ -264,6 +264,20 @@ final class TaskCheckRunnerTests: XCTestCase {
         XCTAssertEqual(numbers.first, numbers.last)
     }
 
+    /// 每個步驟自成新 session（不只新群組）：沒有控制終端機，`zsh -i` 不會開 job control 把自己放進別的群組。
+    func testEachStepStartsOwnSession() async throws {
+        let running = Task {
+            await runChecks(["echo $$ > main.pid; while [ ! -e go ]; do sleep 0.05; done"])
+        }
+        let main = try await waitForPID("main.pid")
+        let session = getsid(main)
+        FileManager.default.createFile(atPath: worktree.appendingPathComponent("go").path, contents: nil)
+        let run = await running.value
+
+        XCTAssertEqual(session, main, "主程序是自己 session 的 leader")
+        XCTAssertEqual(run.steps.map(\.state), [.passed])
+    }
+
     func testLeftoverChildIsTerminatedAfterStep() async throws {
         let run = await runChecks(["sleep 30 & echo $! > child.pid; exit 0"])
 

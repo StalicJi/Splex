@@ -122,12 +122,13 @@ final class TaskCheckRunner: TaskCheckRunning {
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
-        // SETPGROUP（pgroup 0）：主程序自成新群組，停止時用 killpg 一次結束整串子程序。
+        // SETSID：主程序自成新 session（因此也自成新群組，pgid＝pid），停止時用 killpg 一次結束整串子程序。
+        // 不用 SETPGROUP：新 session 沒有控制終端機，`zsh -i` 不會開 job control 把指令放進別的群組，
+        // 從 Terminal 直接執行 App 時也不會和那個終端機搶前景。
         // SETSIGDEF／SETSIGMASK：App 忽略或遮蔽的訊號（例如 SIGPIPE）會跨 exec 繼承，要重設成預設。
         // CLOEXEC_DEFAULT：子程序只拿到下面指定的 stdin／stdout／stderr，不會握住 App 其他的檔案描述子。
-        let flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
+        let flags = POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
         posix_spawnattr_setflags(&attributes, Int16(flags))
-        posix_spawnattr_setpgroup(&attributes, 0)
         var allSignals = sigset_t()
         sigfillset(&allSignals)
         posix_spawnattr_setsigdefault(&attributes, &allSignals)
