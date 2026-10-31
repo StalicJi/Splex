@@ -1324,6 +1324,56 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertNotEqual(controller.taskChecks.status(of: task.id).phase, .neverRun)
     }
 
+    /// spec 5.3：丟棄任務時，主視窗接好的 hook 先停掉執行中的檢查，等 runner 結束才移除 worktree。
+    func testDiscardStopsTaskCheckBeforeRemovingWorktree() async throws {
+        let fixture = try ClaudeHomeFixture()
+        defer { fixture.remove() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("TaskCheckDiscard-\(UUID().uuidString)")
+        let repository = root.appendingPathComponent("repo").path
+        let worktree = root.appendingPathComponent("repo.worktrees/fix-login").path
+        try FileManager.default.createDirectory(atPath: repository, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: worktree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { FileManager.default.fileExists(atPath: $0) })
+        _ = try manager.createWorkspace(name: "App", workingDirectory: repository, linkToProject: false)
+        let taskWorkspace = try manager.createWorkspace(name: "Fix Login", workingDirectory: worktree, linkToProject: false)
+        manager.saveCheckSettings(
+            ProjectCheckSettings(checks: [ProjectCheck(id: CheckID(), name: "建置", command: "make")]),
+            forRepository: repository)
+        let task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: repository, baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: worktree, workspaceID: taskWorkspace, state: .working, createdAt: Date())
+        let git = FakeTaskGit()
+        let tasks = TaskManager(workspaces: manager, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let runner = FakeTaskCheckRunner()
+        runner.finishesOnCancel = false
+        let controller = MainWindowController(
+            manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            git: git, makeCheckRunner: { runner })
+        self.controller = controller
+        defer { controller.taskChecks.stopAll() }
+
+        controller.taskChecks.toggleRun(task.id)
+        var deadline = Date().addingTimeInterval(5)
+        while !runner.isRunning, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(runner.isRunning, "前提：檢查正在執行")
+
+        let discard = Task { await tasks.discard(task.id) }
+        deadline = Date().addingTimeInterval(5)
+        while runner.cancelRequests.isEmpty, Date() < deadline { await Task.yield() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(runner.cancelRequests, [false], "丟棄時先停止檢查")
+        XCTAssertFalse(git.callNames().contains("removeWorktree"), "runner 還沒結束，不能先移除 worktree")
+
+        runner.finish(.cancelled)
+        await discard.value
+        XCTAssertTrue(git.callNames().contains("removeWorktree"))
+        XCTAssertNil(tasks.task(task.id))
+    }
+
     /// spec 12.3 C4：四個跳轉入口（⇧⌘U、需要注意清單、系統通知、Inspector 卡片）都走同一個 reveal：
     /// 任務 X 審閱中有 1 則意見、X 的 claude 有提示、畫面在別的 Workspace 而且 Git 歷史開著；
     /// 每輪之後 Git 歷史關閉、X 回到進行中、沒有 sheet、意見還在、終端機露出來而且拿到焦點。

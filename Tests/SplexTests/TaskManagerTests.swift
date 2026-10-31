@@ -438,7 +438,7 @@ final class TaskManagerTests: XCTestCase {
         let (manager, id) = try await makeReviewingTask()
         var callsAtHook: [String]?
         var busyAtHook = false
-        manager.onWillBeginMerge = { [unowned self, unowned manager] hookID in
+        manager.onWillReleaseWorktree = { [unowned self, unowned manager] hookID in
             XCTAssertEqual(hookID, id)
             callsAtHook = git.callNames()
             busyAtHook = manager.isBusy(id)
@@ -551,6 +551,46 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertFalse(git.callNames().contains("commit"))
         XCTAssertTrue(git.callNames().contains("removeWorktree") && git.callNames().contains("deleteBranch"))
         XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
+    /// spec 5.3：丟棄時先停掉檢查（等 hook 返回），才刪 Workspace、worktree 與紀錄。
+    func testDiscardCallsHookBeforeRemovingWorktree() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        var callsAtHook: [String]?
+        var busyAtHook = false
+        var taskExistsAtHook = false
+        manager.onWillReleaseWorktree = { [unowned self, unowned manager] hookID in
+            XCTAssertEqual(hookID, id)
+            callsAtHook = git.callNames()
+            busyAtHook = manager.isBusy(id)
+            taskExistsAtHook = manager.task(id) != nil
+        }
+
+        await manager.discard(id)
+
+        XCTAssertEqual(callsAtHook?.contains("removeWorktree"), false)
+        XCTAssertTrue(busyAtHook)
+        XCTAssertTrue(taskExistsAtHook)
+        XCTAssertTrue(git.callNames().contains("removeWorktree"))
+    }
+
+    func testRetryCleanupCallsHookBeforeRemovingWorktree() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.fail("removeWorktree")
+        await manager.discard(id)
+        guard case .cleanupFailed(.removeWorktree, _) = manager.task(id)?.state else {
+            return XCTFail("前提：清理停在移除 worktree")
+        }
+        let removalsBefore = git.callNames().filter { $0 == "removeWorktree" }.count
+        var removalsAtHook: Int?
+        manager.onWillReleaseWorktree = { [unowned self] _ in
+            removalsAtHook = git.callNames().filter { $0 == "removeWorktree" }.count
+        }
+
+        await manager.retryCleanup(id)
+
+        XCTAssertEqual(removalsAtHook, removalsBefore)
+        XCTAssertNil(manager.task(id))
     }
 
     func testDiscardSummaryOfMissingWorktreeCountsNothingUncommitted() async throws {

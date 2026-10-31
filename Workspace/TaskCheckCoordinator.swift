@@ -60,7 +60,6 @@ final class TaskCheckCoordinator {
         self.logRoot = logRoot
         self.makeRunner = makeRunner
         self.now = now
-        tasks.onWillBeginMerge = { [weak self] id in await self?.stopAndWait(id) }
     }
 
     // MARK: - 觸發

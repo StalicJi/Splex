@@ -153,6 +153,8 @@ final class TaskCheckCoordinatorTests: XCTestCase {
                 return runner
             },
             now: { [unowned self] in clock })
+        // 與 MainWindowController 相同的接線：合併、丟棄、重試清理放開 worktree 前先停檢查。
+        tasks.onWillReleaseWorktree = { [weak coordinator] id in await coordinator?.stopAndWait(id) }
     }
 
     /// 建立任務、讓它的窗格跑 claude；`createWorktree` 為 false 時模擬 worktree 資料夾不見。
@@ -569,6 +571,27 @@ final class TaskCheckCoordinatorTests: XCTestCase {
         XCTAssertEqual(task(id).lastCheck?.outcome, .cancelled)
         XCTAssertFalse(coordinator.isRunningOrQueued(id))
         XCTAssertEqual(runners.count, 1, "回答完成排的重跑也一起移除")
+    }
+
+    /// spec 5.3：丟棄時檢查正在執行就先停止，等 runner 真的結束才移除 worktree。
+    func testDiscardStopsChecksBeforeRemovingWorktree() async throws {
+        runnersFinishOnCancel = false
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        answer(id)
+        let running = await runner(1)
+
+        let discard = Task { await tasks.discard(id) }
+        await waitUntil("送出停止") { running?.cancelRequests == [false] }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertFalse(git.callNames().contains("removeWorktree"), "runner 還在寬限期，不能先移除 worktree")
+        XCTAssertNotNil(tasks.task(id))
+
+        running?.finish(.cancelled)
+        await discard.value
+
+        XCTAssertTrue(git.callNames().contains("removeWorktree"))
+        XCTAssertNil(tasks.task(id))
     }
 
     /// spec 5.4：停止後等下一次回答完成才再跑；runner 還在寬限期內收到的回答完成就是下一次。

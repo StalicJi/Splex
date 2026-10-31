@@ -166,6 +166,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             reloadAll()
         }
         taskChecks.onChange = { [weak self] in self?.reloadAll() }
+        // 合併、丟棄、重試清理放開 worktree 之前，先停掉這個任務的檢查並等它結束（spec 5.3）。
+        self.tasks.onWillReleaseWorktree = { [weak taskChecks] id in await taskChecks?.stopAndWait(id) }
         agentMonitor.onAgentAnswered = { [taskChecks] in taskChecks.agentAnswered(session: $0, agent: $1, workspace: $2) }
         agentMonitor.onAgentWorking = { [taskChecks] in taskChecks.agentStartedTurn(session: $0, agent: $1, workspace: $2) }
         content.onShowInspector = { [weak self] in self?.showInspector() }

@@ -81,8 +81,9 @@ final class TaskManager {
 
     private(set) var tasks: [TaskModel]
     var onChange: (() -> Void)?
-    /// 開始合併時、`commitAll` 之前呼叫並等它返回（任務已標成進行中），讓檢查先真的停下來（spec 5.3）。
-    var onWillBeginMerge: ((TaskID) async -> Void)?
+    /// 開始合併（`commitAll` 之前）與丟棄／重試清理（刪 Workspace、worktree 與紀錄之前）都會呼叫並等它返回，
+    /// 此時任務已標成進行中；讓檢查先真的停下來，不會和合併搶 index.lock，也不會在被刪掉的 worktree 裡繼續跑（spec 5.3）。
+    var onWillReleaseWorktree: ((TaskID) async -> Void)?
     /// 合併進行中的任務（squash 已放進暫存區、還沒 commit 或取消）；期間拒絕丟棄、清理與再次合併。不寫進紀錄。
     private var busyTaskIDs: Set<TaskID> = []
 
@@ -361,7 +362,7 @@ final class TaskManager {
         guard let task = task(id) else { throw TaskManagerError.notFound }
         guard !isBusy(id) else { throw TaskManagerError.busy }
         busyTaskIDs.insert(id)
-        await onWillBeginMerge?(id)
+        await onWillReleaseWorktree?(id)
         do {
             _ = try await git.commitAll(worktree: task.worktreePath, message: "Splex: 合併前收齊 \(task.name) 的修改")
             try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
@@ -433,6 +434,7 @@ final class TaskManager {
     private func runCleanUp(_ id: TaskID, from firstStep: CleanupStep) async {
         busyTaskIDs.insert(id)
         defer { busyTaskIDs.remove(id) }
+        await onWillReleaseWorktree?(id)
         await cleanUp(id, from: firstStep)
     }
 
