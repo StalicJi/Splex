@@ -33,6 +33,22 @@ final class ProjectCheckSettingsTests: XCTestCase {
         }
     }
 
+    /// 舊版設定少了欄位時用預設值補上，不會整組解碼失敗而弄丟已設定的檢查。
+    func testMissingFieldsKeepChecks() throws {
+        let original = settings([("建置", "make")], timeout: 30)
+        var json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+        json.removeValue(forKey: "timeoutMinutes")
+        json.removeValue(forKey: "runsAutomatically")
+
+        let decoded = try JSONDecoder().decode(ProjectCheckSettings.self, from: JSONSerialization.data(withJSONObject: json))
+
+        XCTAssertEqual(decoded.checks, original.checks)
+        XCTAssertEqual(decoded.timeoutMinutes, 15)
+        XCTAssertTrue(decoded.runsAutomatically)
+        XCTAssertEqual(try JSONDecoder().decode(ProjectCheckSettings.self, from: Data("{}".utf8)), ProjectCheckSettings())
+    }
+
     func testHasChecks() {
         XCTAssertFalse(ProjectCheckSettings().hasChecks)
         XCTAssertTrue(settings([("a", "x")]).hasChecks)

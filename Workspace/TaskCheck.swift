@@ -43,6 +43,18 @@ struct ProjectCheckSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// 寫在 extension 裡，才保留成員逐一初始化的 init。
+extension ProjectCheckSettings {
+    /// 每個欄位缺了就用預設值：舊版設定少一個欄位時，不能整組解碼失敗而弄丟已設定的檢查。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = ProjectCheckSettings()
+        checks = try container.decodeIfPresent([ProjectCheck].self, forKey: .checks) ?? defaults.checks
+        runsAutomatically = try container.decodeIfPresent(Bool.self, forKey: .runsAutomatically) ?? defaults.runsAutomatically
+        timeoutMinutes = try container.decodeIfPresent(Int.self, forKey: .timeoutMinutes) ?? defaults.timeoutMinutes
+    }
+}
+
 struct TaskCheckRun: Codable, Equatable, Sendable {
     /// 開始與結束時 worktree 內容的指紋；算不出來時為 nil。
     let startFingerprint: String?
