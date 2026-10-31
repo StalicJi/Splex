@@ -138,6 +138,27 @@ final class SidebarTaskTooltipTests: XCTestCase {
         XCTAssertFalse(notice.stringValue.contains("測試失敗"), "短句不寫在第二行文字")
     }
 
+    /// 檢查執行中時間往前走、狀態不變：Sidebar 的列內容不變，不重載清單（tooltip 不帶經過時間）。
+    func testRunningCheckDoesNotReloadSidebarAsTimePasses() throws {
+        let window = try makeController(existingTasks: [nil])
+        let table = try sidebarTable(in: window)
+        func running(startedSecondsAgo seconds: TimeInterval) -> TaskCheckStatus {
+            let step = TaskCheckStep(checkID: CheckID(), name: "測試", command: "make test", state: .running)
+            return TaskCheckStatus(
+                phase: .running(step: 0, of: 1), isStale: false, modifiedPaths: [], steps: [step],
+                startedAt: Date().addingTimeInterval(-seconds), finishedAt: nil, queuedBehind: nil)
+        }
+        try applyCheckStatus(running(startedSecondsAgo: 65))
+        let tooltip = try XCTUnwrap(try taskLabel(table, row: 1).toolTip)
+        XCTAssertTrue(tooltip.hasSuffix("正在執行 測試（1/1）"), tooltip)
+        // 重載會依列內容重新設定 tooltip；標記還在就代表沒有重載。
+        try taskLabel(table, row: 1).toolTip = "未重載"
+
+        try applyCheckStatus(running(startedSecondsAgo: 125))
+
+        XCTAssertEqual(try taskLabel(table, row: 1).toolTip, "未重載", "狀態沒變時不重載 Sidebar")
+    }
+
     func testStaleNotShownInSidebar() throws {
         let window = try makeController(existingTasks: [nil])
         let table = try sidebarTable(in: window)

@@ -59,6 +59,16 @@ final class TaskCheckSummaryTests: XCTestCase {
         XCTAssertEqual(summary?.tooltip, "正在執行 測試（2/2）· 1:05")
     }
 
+    /// Sidebar 不顯示經過時間：tooltip 每秒都變會讓 Sidebar 每次輪詢都重載清單。
+    func testRunningWithoutElapsedForSidebar() {
+        let steps = [step("Build", .passed), step("測試", .running)]
+        let summary = TaskCheckSummary.make(
+            status(.running(step: 1, of: 2), steps: steps), taskNamed: { _ in nil }, autoRun: true,
+            now: start.addingTimeInterval(65), includesElapsed: false)
+        XCTAssertEqual(summary?.text, "檢查中 2/2")
+        XCTAssertEqual(summary?.tooltip, "正在執行 測試（2/2）")
+    }
+
     func testPassed() {
         let finished = start.addingTimeInterval(125)
         let steps = [step("Build", .passed), step("Test", .passed)]

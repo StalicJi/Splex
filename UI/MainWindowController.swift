@@ -175,9 +175,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { [weak self] in self?.agentPaneStatus(of: $0) ?? .none }
         sidebar.taskAgentPaneStatus = taskAgentPaneStatus
         content.taskAgentPaneStatus = taskAgentPaneStatus
-        let taskCheckSummary: (TaskID) -> TaskCheckSummary? = { [weak self] in self?.checkSummary(of: $0) }
-        sidebar.taskCheckSummary = taskCheckSummary
-        content.taskCheckSummary = taskCheckSummary
+        // Sidebar 不帶經過時間，檢查執行中時才不會每次輪詢都重載清單。
+        sidebar.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0, includesElapsed: false) }
+        content.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0) }
         agentMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
         // agent 在忙與閒置之間切換不會改變提示或標題列的計數，Sidebar 每一輪都要重算「agent 閒置」；
         // 內容沒變時 Sidebar 不會重載清單。
@@ -308,11 +308,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     lazy var checkStatusProvider: (TaskID) -> TaskCheckStatus = { [taskChecks] in taskChecks.status(of: $0) }
 
     /// 任務列、Sidebar 與合併 sheet 共用的檢查摘要；沒有設定檢查或還沒跑過為 nil。
-    func checkSummary(of id: TaskID) -> TaskCheckSummary? {
+    func checkSummary(of id: TaskID, includesElapsed: Bool = true) -> TaskCheckSummary? {
         let autoRun = tasks.task(id)
             .flatMap { manager.project(forRepository: $0.repositoryRoot) }?.checkSettings?.runsAutomatically ?? true
         return TaskCheckSummary.make(
-            checkStatusProvider(id), taskNamed: { [tasks] in tasks.task($0)?.name }, autoRun: autoRun, now: Date())
+            checkStatusProvider(id), taskNamed: { [tasks] in tasks.task($0)?.name }, autoRun: autoRun, now: Date(),
+            includesElapsed: includesElapsed)
     }
 
     /// 立刻讀一輪 AI CLI 的狀態（不等下一次定時讀取），讀完並更新畫面後呼叫 `completion` 一次；

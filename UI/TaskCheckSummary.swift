@@ -38,8 +38,11 @@ struct TaskCheckSummary: Equatable {
 
     private static let maxNameLength = 12
 
+    /// `includesElapsed`：執行中的 tooltip 要不要帶經過時間（`· m:ss`）。Sidebar 傳 false：
+    /// 經過時間每秒都變，帶上的話 Sidebar 每次輪詢都會判定列內容改變而重載整個清單。
     static func make(
-        _ status: TaskCheckStatus, taskNamed: (TaskID) -> String?, autoRun: Bool, now: Date
+        _ status: TaskCheckStatus, taskNamed: (TaskID) -> String?, autoRun: Bool, now: Date,
+        includesElapsed: Bool = true
     ) -> TaskCheckSummary? {
         let steps = status.steps
         switch status.phase {
@@ -51,10 +54,11 @@ struct TaskCheckSummary: Equatable {
             return summary(.running, text: "檢查排隊", tooltip: tooltip)
         case let .running(step, total):
             let name = steps.indices.contains(step) ? steps[step].name : ""
-            let elapsed = status.startedAt.map { clock(now.timeIntervalSince($0)) } ?? "0:00"
-            return summary(
-                .running, text: "檢查中 \(step + 1)/\(total)",
-                tooltip: "正在執行 \(name)（\(step + 1)/\(total)）· \(elapsed)")
+            var tooltip = "正在執行 \(name)（\(step + 1)/\(total)）"
+            if includesElapsed {
+                tooltip += "· \(status.startedAt.map { clock(now.timeIntervalSince($0)) } ?? "0:00")"
+            }
+            return summary(.running, text: "檢查中 \(step + 1)/\(total)", tooltip: tooltip)
         case .passed:
             let names = steps.map(\.name).joined(separator: "、")
             var total = "0:00"
