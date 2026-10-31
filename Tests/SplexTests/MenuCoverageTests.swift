@@ -56,7 +56,7 @@ final class MenuCoverageTests: XCTestCase {
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
             autosaver: nil, directoryExists: { _ in true })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
-        let controller = MainWindowController(manager: workspaces)
+        let controller = MainWindowController(manager: workspaces, logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
 

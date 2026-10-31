@@ -25,7 +25,7 @@ final class MainWindowLayoutTests: XCTestCase {
     }
 
     private func makeController(_ manager: WorkspaceManager) throws -> (MainWindowController, NSWindow) {
-        let controller = MainWindowController(manager: manager)
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window))
     }
@@ -1300,7 +1300,7 @@ final class MainWindowLayoutTests: XCTestCase {
         let runner = FakeTaskCheckRunner()
         let controller = MainWindowController(
             manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
-            git: git, makeCheckRunner: { runner })
+            git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root)
         self.controller = controller
         defer { controller.taskChecks.stopAll() }
 
@@ -1322,6 +1322,31 @@ final class MainWindowLayoutTests: XCTestCase {
         while runner.plan == nil, Date() < deadline { await Task.yield() }
         XCTAssertNotNil(runner.plan, "回答完成後檢查開始執行")
         XCTAssertNotEqual(controller.taskChecks.status(of: task.id).phase, .neverRun)
+    }
+
+    /// 檢查 log 放在傳入的根目錄；測試傳暫存資料夾，不會碰到使用者 Debug 版的 log。
+    func testCheckLogsLiveUnderTheGivenRoot() throws {
+        let logRoot = FileManager.default.temporaryDirectory.appendingPathComponent("CheckLogRoot-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: logRoot) }
+        let manager = makeManager()
+        let workspace = try manager.createWorkspace(name: "Fix Login", workingDirectory: "/work/app", linkToProject: false)
+        let step = TaskCheckStep(checkID: CheckID(), name: "建置", command: "make", state: .passed)
+        var task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/other", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: "/work/app", workspaceID: workspace, state: .working, createdAt: Date())
+        task.lastCheck = TaskCheckRun(
+            startFingerprint: "f", endFingerprint: "f", startedAt: Date(), finishedAt: Date(), steps: [step], outcome: .passed)
+        let directory = logRoot.appendingPathComponent(task.id.rawValue.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let logFile = directory.appendingPathComponent(TaskCheckPlan.logFileName(step: 0, checkID: step.checkID))
+        try Data("輸出".utf8).write(to: logFile)
+        let tasks = TaskManager(workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
+
+        let controller = MainWindowController(manager: manager, tasks: tasks, logRoot: logRoot)
+        self.controller = controller
+
+        XCTAssertEqual(controller.taskChecks.logURL(for: task.id, step: 0)?.standardizedFileURL, logFile.standardizedFileURL)
     }
 
     /// spec 5.3：丟棄任務時，主視窗接好的 hook 先停掉執行中的檢查，等 runner 結束才移除 worktree。
@@ -1352,7 +1377,7 @@ final class MainWindowLayoutTests: XCTestCase {
         runner.finishesOnCancel = false
         let controller = MainWindowController(
             manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
-            git: git, makeCheckRunner: { runner })
+            git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root)
         self.controller = controller
         defer { controller.taskChecks.stopAll() }
 
@@ -1401,7 +1426,8 @@ final class MainWindowLayoutTests: XCTestCase {
         book.save(ReviewComment(
             change: GitFileChange(status: .modified, path: "f0.txt", oldPath: nil), anchor: anchor, body: "處理錯誤"),
             for: task.id)
-        let controller = MainWindowController(manager: manager, tasks: tasks, reviewComments: book)
+        let controller = MainWindowController(manager: manager, tasks: tasks, reviewComments: book,
+            logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
 

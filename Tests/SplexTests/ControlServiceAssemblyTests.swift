@@ -98,7 +98,7 @@ final class ControlServiceAssemblyTests: XCTestCase {
         let (assembly, socketPath) = try makeReadyAssembly()
         let workspaces = try restoreLastRun(with: assembly)
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root)
         self.controller = controller
 
         assembly.start(workspaces: workspaces, tasks: tasks, window: controller)

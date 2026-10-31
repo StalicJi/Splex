@@ -47,7 +47,8 @@ final class MenuKeyEquivalentHarnessTests: XCTestCase {
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { $0 == "/work/app" })
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
-        let controller = MainWindowController(manager: manager, makeGitRepository: { _ in NotARepository() })
+        let controller = MainWindowController(manager: manager, makeGitRepository: { _ in NotARepository() },
+            logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         window.setFrameAutosaveName("")

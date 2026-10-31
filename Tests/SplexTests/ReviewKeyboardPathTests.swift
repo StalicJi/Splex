@@ -58,7 +58,8 @@ final class ReviewKeyboardPathTests: XCTestCase {
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, reviewComments: book)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, reviewComments: book,
+            logRoot: TestCheckLogs.root)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window), task)
     }

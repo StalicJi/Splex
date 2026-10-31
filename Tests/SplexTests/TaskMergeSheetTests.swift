@@ -33,7 +33,7 @@ final class TaskMergeSheetTests: XCTestCase {
         git.headBranches[task.worktreePath] = task.branch
         git.existingBranches = ["main", "task/fix-login"]
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window))
     }

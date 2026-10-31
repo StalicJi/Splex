@@ -99,7 +99,7 @@ final class PaneHeaderTests: XCTestCase {
 
     func testFocusModeHidesPaneHeaders() throws {
         let (manager, _, firstPane) = try makeWorkspace()
-        let controller = MainWindowController(manager: manager)
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         XCTAssertNotNil(header(of: firstPane, in: window))
@@ -277,7 +277,7 @@ final class PaneHeaderTests: XCTestCase {
     }
 
     private func openWindow(_ manager: WorkspaceManager) throws -> NSWindow {
-        let controller = MainWindowController(manager: manager)
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         window.contentView?.layoutSubtreeIfNeeded()

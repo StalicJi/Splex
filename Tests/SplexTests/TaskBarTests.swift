@@ -37,7 +37,8 @@ final class TaskBarTests: XCTestCase {
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
         task.agentType = agentType
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, agentReader: agentReader)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, agentReader: agentReader,
+            logRoot: TestCheckLogs.root)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window), task)
     }
@@ -461,7 +462,7 @@ final class TaskBarTests: XCTestCase {
             branch: "task/old", worktreePath: "/work/app.worktrees/old", workspaceID: WorkspaceID(),
             state: .cleanupFailed(step: .removeWorktree, message: "fatal: locked"), createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [orphan]), save: { _ in })
-        controller = MainWindowController(manager: workspaces, tasks: tasks)
+        controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root)
         let orphanWindow = try XCTUnwrap(controller?.window)
         window.orderOut(nil)
 
@@ -482,7 +483,7 @@ final class TaskBarTests: XCTestCase {
             branch: "task/lost", worktreePath: "/work/app.worktrees/lost", workspaceID: WorkspaceID(), state: .missing,
             createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [lost]), save: { _ in })
-        controller = MainWindowController(manager: workspaces, tasks: tasks)
+        controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root)
         let window = try XCTUnwrap(controller?.window)
 
         XCTAssertTrue(texts(in: window.contentView).contains { $0.contains("遺失任務") })

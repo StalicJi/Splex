@@ -75,7 +75,7 @@ final class ReviewFeedbackFlowTests: XCTestCase {
             manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
             codexReader: CodexActivityReader(home: codexFixture.home),
             inspectProcess: { AgentProcess(pid: $0, startedAt: start, workingDirectory: "/work/app.worktrees/fix-login") },
-            reviewComments: book)
+            reviewComments: book, logRoot: TestCheckLogs.root)
         controller.feedbackPasteboard = pasteboard
         self.controller = controller
         return (try XCTUnwrap(controller.window), task, session)

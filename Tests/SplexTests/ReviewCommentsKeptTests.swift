@@ -232,7 +232,7 @@ final class ReviewCommentsKeptTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let controller = MainWindowController(
             manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
-            reviewComments: book)
+            reviewComments: book, logRoot: TestCheckLogs.root)
         self.controller = controller
         return (try XCTUnwrap(controller.window), task, session)
     }

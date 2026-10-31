@@ -37,7 +37,7 @@ final class TaskReviewViewTests: XCTestCase {
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: state, createdAt: Date())
         task.lastCheck = lastCheck
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, git: git)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, git: git, logRoot: TestCheckLogs.root)
         self.controller = controller
         self.workspaces = workspaces
         return (controller, try XCTUnwrap(controller.window), task)
@@ -69,7 +69,8 @@ final class TaskReviewViewTests: XCTestCase {
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: state, createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let controller = MainWindowController(
-            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home))
+            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            logRoot: TestCheckLogs.root)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window), task, claude)
     }

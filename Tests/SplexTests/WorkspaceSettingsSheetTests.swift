@@ -24,7 +24,7 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
             autosaver: nil,
             directoryExists: { $0 == "/work/a" })
         let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
-        let controller = MainWindowController(manager: manager)
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
 

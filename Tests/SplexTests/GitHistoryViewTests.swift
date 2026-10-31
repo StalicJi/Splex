@@ -34,7 +34,8 @@ final class GitHistoryViewTests: XCTestCase {
     }
 
     private func makeController(_ manager: WorkspaceManager) throws -> (MainWindowController, NSWindow) {
-        let controller = MainWindowController(manager: manager, makeGitRepository: { FakeGitRepository(directory: $0) })
+        let controller = MainWindowController(manager: manager, makeGitRepository: { FakeGitRepository(directory: $0) },
+            logRoot: TestCheckLogs.root)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window))
     }
@@ -182,7 +183,7 @@ final class GitHistoryViewTests: XCTestCase {
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { _ in true })
         _ = try manager.createWorkspace(name: "Repo", workingDirectory: repo.path, linkToProject: false)
-        let controller = MainWindowController(manager: manager)
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         window.setFrameAutosaveName("")

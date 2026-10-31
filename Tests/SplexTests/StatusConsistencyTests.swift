@@ -192,7 +192,8 @@ final class StatusConsistencyTests: XCTestCase {
         } ?? []
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(tasks: taskList), save: { _ in })
         let controller = MainWindowController(
-            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home))
+            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            logRoot: TestCheckLogs.root)
         self.controller = controller
         return Scene(a: a, b: b, claudeTab: tab.id, claudePane: tab.activePaneID, claudeSession: sessionID,
                      window: try XCTUnwrap(controller.window))

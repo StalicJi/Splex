@@ -50,7 +50,7 @@ final class TerminologyTests: XCTestCase {
         let firstPane = try XCTUnwrap(workspaces.selectedWorkspace?.selectedTab?.activePaneID)
         workspaces.split(firstPane, placement: .right, in: id)
         workspaces.toggleZoom(in: id)
-        let controller = MainWindowController(manager: workspaces)
+        let controller = MainWindowController(manager: workspaces, logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -78,7 +78,7 @@ final class TerminologyTests: XCTestCase {
         let tasks = TaskManager(
             workspaces: workspaces, git: git,
             document: TaskDocument(tasks: [makeTask(state: .working, workspaceID: taskWorkspaceID)]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         let table = try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
@@ -106,7 +106,7 @@ final class TerminologyTests: XCTestCase {
         let workspaces = try makeWorkspaces()
         let tasks = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(tasks: [makeTask(state: state)]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks)
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root)
         self.controller = controller
         return try XCTUnwrap(controller.window)
     }

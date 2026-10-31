@@ -63,6 +63,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `tasks`：任務紀錄；省略時用不存檔的空白紀錄（測試與沒有任務的情境）。
     /// `reviewComments`：審閱意見；測試時傳入以便預先放好意見。
     /// `git`、`makeCheckRunner`：任務檢查讀 worktree 指紋與執行檢查的方式，測試時換成假的。
+    /// `logRoot`：檢查 log 的根目錄；測試傳暫存資料夾，任務變動時才不會刪到使用者 Debug 版的 log。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
@@ -71,7 +72,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         inspectProcess: @escaping (Int32) -> AgentProcess? = { AgentProcess.inspect(pid: $0) },
         reviewComments: ReviewCommentBook = ReviewCommentBook(),
         git: TaskGit = TaskGitCLI(),
-        makeCheckRunner: @escaping () -> TaskCheckRunning = { TaskCheckRunner() }
+        makeCheckRunner: @escaping () -> TaskCheckRunning = { TaskCheckRunner() },
+        logRoot: URL = MainWindowController.checkLogRoot
     ) {
         self.manager = manager
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
@@ -79,7 +81,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         agentMonitor = AgentMonitor(
             manager: manager, reader: agentReader, codexReader: codexReader, inspectProcess: inspectProcess)
         taskChecks = TaskCheckCoordinator(
-            tasks: self.tasks, workspaces: manager, git: git, logRoot: Self.checkLogRoot, makeRunner: makeCheckRunner)
+            tasks: self.tasks, workspaces: manager, git: git, logRoot: logRoot, makeRunner: makeCheckRunner)
         feedbackDelivery = ReviewFeedbackDelivery(workspaces: manager) { [agentMonitor] in
             await agentMonitor.refreshedActivity(for: $0)
         }
@@ -291,7 +293,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// 檢查輸出的 log 資料夾：`~/Library/Application Support/<bundle id>/check-logs`。
-    private static var checkLogRoot: URL {
+    static var checkLogRoot: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "Splex", isDirectory: true)
