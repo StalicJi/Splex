@@ -34,6 +34,21 @@ final class StatusLegendTests: XCTestCase {
         XCTAssertTrue(controller.sectionTitles.contains("檢查"))
     }
 
+    /// 過期是通過與失敗的修飾，不是第五類：獨立一行說明，不混在「未完成」那一列。
+    func testStaleNoteHasItsOwnRow() throws {
+        let controller = StatusLegendWindowController()
+        let contentView = try XCTUnwrap(controller.window?.contentView)
+        let texts = allSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
+
+        XCTAssertTrue(texts.contains("檢查被停止或 App 結束時中斷"), "\(texts)")
+        XCTAssertTrue(texts.contains("（過期）"), "\(texts)")
+        XCTAssertTrue(texts.contains("通過或失敗之後內容又變了，符號改灰"), "\(texts)")
+        XCTAssertEqual(texts.filter { $0.contains("過期") }.count, 1, "只有獨立那一行提到過期：\(texts)")
+        let staleLabel = try XCTUnwrap(allSubviews(of: contentView).compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "（過期）" })
+        XCTAssertLessThanOrEqual(staleLabel.intrinsicContentSize.width, StatusBadge.fullWidth, "和符號同一欄，不被截掉")
+    }
+
     func testCheckSymbolTintFollowsAppearance() throws {
         let previous = StatusBadge.palette
         defer { StatusBadge.palette = previous }

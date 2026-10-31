@@ -62,13 +62,18 @@ final class StatusLegendWindowController: NSWindowController {
         })
 
     private func checkRows() -> [NSView] {
-        TaskCheckSummary.Category.allCases.map { category in
+        let categoryRows = TaskCheckSummary.Category.allCases.map { category in
             checkSymbolNames.append(category.symbolName)
             let symbol = CheckSymbolView(category: category)
             checkSymbolViews.append(symbol)
             symbol.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth).isActive = true
             return row(symbol, Self.checkMeaning(category))
         }
+        // 過期是通過與失敗的修飾、不是第五類，所以獨立一行，不掛在任何一類底下。
+        let staleLabel = NSTextField(labelWithString: "（過期）")
+        staleLabel.font = Typography.text
+        staleLabel.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth).isActive = true
+        return categoryRows + [row(staleLabel, "通過或失敗之後內容又變了，符號改灰")]
     }
 
     /// 用 `switch` 不用字典，新增類別時編譯器會提醒補說明。
@@ -77,7 +82,7 @@ final class StatusLegendWindowController: NSWindowController {
         case .running: "任務的檢查排隊或正在執行"
         case .passed: "檢查全部通過"
         case .failed: "有檢查失敗、逾時或無法開始"
-        case .incomplete: "檢查被停止或 App 結束時中斷；結果過期時符號改灰並加（過期）"
+        case .incomplete: "檢查被停止或 App 結束時中斷"
         }
     }
 
