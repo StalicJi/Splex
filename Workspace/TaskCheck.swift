@@ -143,8 +143,15 @@ struct TaskCheckStatus: Equatable {
         /// 第一個失敗或逾時的步驟索引（從 0 起算）。
         case failed(step: Int)
         case couldNotStart(String)
-        /// 被停止或 App 結束時中斷。
+        /// 被停止或 App 結束時中斷；哪一種看 `incompleteReason`。
         case incomplete
+    }
+
+    enum IncompleteReason: Equatable {
+        /// 使用者停止（結果 `cancelled`）。
+        case stopped
+        /// App 結束時中斷（結果 `interrupted`，或 App 當掉留下的 `running`）。
+        case interrupted
     }
 
     let phase: Phase
@@ -156,4 +163,6 @@ struct TaskCheckStatus: Equatable {
     let finishedAt: Date?
     /// 排隊時是同一個 Project 正在執行檢查的任務；其他狀態為 nil。
     var queuedBehind: TaskID? = nil
+    /// phase 為 `.incomplete` 時說明是哪一種；其他狀態為 nil。
+    var incompleteReason: IncompleteReason? = nil
 }

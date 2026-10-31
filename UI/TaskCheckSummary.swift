@@ -86,7 +86,12 @@ struct TaskCheckSummary: Equatable {
             return summary(.failed, text: "檢查無法開始", tooltip: "無法開始：\(reason)")
         case .incomplete:
             let rerun = autoRun ? "下次回答完成會重跑" : "從 任務 › 執行檢查 重跑"
-            return summary(.incomplete, text: "檢查未完成", tooltip: "檢查未完成（已停止或 App 結束時中斷）；\(rerun)")
+            let reason = switch status.incompleteReason {
+            case .stopped?: "已停止"
+            case .interrupted?: "App 結束時中斷"
+            case nil: "已停止或 App 結束時中斷"
+            }
+            return summary(.incomplete, text: "檢查未完成", tooltip: "\(reason)；\(rerun)")
         }
     }
 

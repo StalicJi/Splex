@@ -178,6 +178,7 @@ final class TaskCheckCoordinator {
                 startedAt: last?.startedAt, finishedAt: last?.finishedAt, queuedBehind: runningTask)
         }
         let phase: TaskCheckStatus.Phase
+        var incompleteReason: TaskCheckStatus.IncompleteReason?
         if settings(for: task)?.hasChecks != true {
             phase = .none
         } else {
@@ -186,12 +187,15 @@ final class TaskCheckCoordinator {
             case .passed: phase = .passed
             case .failed(let step): phase = .failed(step: step)
             case .couldNotStart(let reason): phase = .couldNotStart(reason)
-            case .cancelled, .interrupted, .running: phase = .incomplete
+            case .cancelled: (phase, incompleteReason) = (.incomplete, .stopped)
+            // 紀錄停在 running 而這裡沒有在執行，代表 App 當掉或被強制結束，比照 App 結束時中斷。
+            case .interrupted, .running: (phase, incompleteReason) = (.incomplete, .interrupted)
             }
         }
         return TaskCheckStatus(
             phase: phase, isStale: phase != .none && staleTaskIDs.contains(id), modifiedPaths: last?.modifiedPaths ?? [],
-            steps: last?.steps ?? [], startedAt: last?.startedAt, finishedAt: last?.finishedAt)
+            steps: last?.steps ?? [], startedAt: last?.startedAt, finishedAt: last?.finishedAt,
+            incompleteReason: incompleteReason)
     }
 
     /// spec 5.5 第 3 條：進入審閱或按 ⌘R 時，worktree 內容和檢查結束時不同就標成過期。

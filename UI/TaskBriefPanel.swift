@@ -198,10 +198,8 @@ final class TaskBriefPanel: NSView {
             symbol.contentTintColor = TaskCheckSummary.color(for: category, isStale: status.isStale, in: effectiveAppearance)
         }
         symbol.widthAnchor.constraint(equalToConstant: Self.symbolWidth).isActive = true
-        // Ruling 21：status 沒帶 outcome，「已停止」是推測的——結果未完成（.incomplete）、這一步記回 pending，
-        // 而且有耗時或輸出（開始跑過）時，就是被停止或 App 結束時中斷的那一步。沒有耗時也沒有輸出時只能當成沒跑過。
-        let isStopped = status.phase == .incomplete && state == .pending
-            && (step.duration != nil || !step.outputTail.isEmpty)
+        // 使用者停止時，被打斷的步驟記回 pending，之後的步驟也是 pending；第一個 pending 就是被停止的那一步。
+        let isStopped = status.incompleteReason == .stopped && index == Self.firstPendingIndex(in: status)
         let name = NSTextField(labelWithString: step.name)
         name.font = Typography.text
         // 灰用 secondary：tertiary 對比只有約 1.9:1，不符合 Legible Text Rule。
@@ -371,6 +369,10 @@ final class TaskBriefPanel: NSView {
         guard step.state == .running else { return step.state }
         if case .running = status.phase { return .running }
         return .pending
+    }
+
+    private static func firstPendingIndex(in status: TaskCheckStatus) -> Int? {
+        status.steps.indices.first { displayedState(of: status.steps[$0], in: status) == .pending }
     }
 
     private static func isInProgress(_ phase: TaskCheckStatus.Phase) -> Bool {

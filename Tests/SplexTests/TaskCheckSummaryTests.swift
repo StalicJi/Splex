@@ -11,11 +11,11 @@ final class TaskCheckSummaryTests: XCTestCase {
 
     private func status(
         _ phase: TaskCheckStatus.Phase, stale: Bool = false, steps: [TaskCheckStep] = [],
-        finished: Date? = nil, behind: TaskID? = nil
+        finished: Date? = nil, behind: TaskID? = nil, reason: TaskCheckStatus.IncompleteReason? = nil
     ) -> TaskCheckStatus {
         TaskCheckStatus(
             phase: phase, isStale: stale, modifiedPaths: [], steps: steps, startedAt: start, finishedAt: finished,
-            queuedBehind: behind)
+            queuedBehind: behind, incompleteReason: reason)
     }
 
     private func make(_ status: TaskCheckStatus, autoRun: Bool = true, now: Date? = nil) -> TaskCheckSummary? {
@@ -103,18 +103,21 @@ final class TaskCheckSummaryTests: XCTestCase {
         XCTAssertEqual(summary?.tooltip, "無法開始：找不到 worktree")
     }
 
+    /// spec 8.2：tooltip 分成「已停止」或「App 結束時中斷」，再接重跑說明。
     func testIncompleteWithAutoRun() {
-        let summary = make(status(.incomplete), autoRun: true)
+        let summary = make(status(.incomplete, reason: .stopped), autoRun: true)
         XCTAssertEqual(summary?.category, .incomplete)
         XCTAssertEqual(summary?.symbolName, "minus.circle")
         XCTAssertEqual(summary?.text, "檢查未完成")
-        XCTAssertEqual(summary?.tooltip, "檢查未完成（已停止或 App 結束時中斷）；下次回答完成會重跑")
+        XCTAssertEqual(summary?.tooltip, "已停止；下次回答完成會重跑")
         XCTAssertEqual(summary?.showsInSidebar, false)
+        XCTAssertEqual(make(status(.incomplete, reason: .interrupted), autoRun: true)?.tooltip, "App 結束時中斷；下次回答完成會重跑")
     }
 
     func testIncompleteWithoutAutoRun() {
-        let tooltip = make(status(.incomplete), autoRun: false)?.tooltip
-        XCTAssertEqual(tooltip, "檢查未完成（已停止或 App 結束時中斷）；從 任務 › 執行檢查 重跑")
+        XCTAssertEqual(make(status(.incomplete, reason: .stopped), autoRun: false)?.tooltip, "已停止；從 任務 › 執行檢查 重跑")
+        XCTAssertEqual(
+            make(status(.incomplete, reason: .interrupted), autoRun: false)?.tooltip, "App 結束時中斷；從 任務 › 執行檢查 重跑")
     }
 
     func testStaleSuffixAndGray() {

@@ -27,12 +27,12 @@ final class TaskBriefPanelTests: XCTestCase {
 
     private func status(
         _ phase: TaskCheckStatus.Phase, steps: [TaskCheckStep] = [], modifiedPaths: [String] = [],
-        isStale: Bool = false
+        isStale: Bool = false, reason: TaskCheckStatus.IncompleteReason? = nil
     ) -> TaskCheckStatus {
         let startedAt = Date(timeIntervalSince1970: 1_792_000_000)
         return TaskCheckStatus(
             phase: phase, isStale: isStale, modifiedPaths: modifiedPaths, steps: steps, startedAt: startedAt,
-            finishedAt: startedAt.addingTimeInterval(30))
+            finishedAt: startedAt.addingTimeInterval(30), incompleteReason: reason)
     }
 
     private var failedStatus: TaskCheckStatus {
@@ -139,14 +139,22 @@ final class TaskBriefPanelTests: XCTestCase {
 
         XCTAssertTrue(texts(in: makePanel()).contains("略過"), "skipped 寫略過")
 
-        // Ruling 5：被停止的那一步記回 pending，右側寫「已停止」；其餘 pending 留白。
-        let stopped = makePanel(status: status(.incomplete, steps: [
-            step("建置", .passed, duration: 12),
-            step("測試", .pending, duration: 3),
-            step("Lint", .pending),
-        ]))
+        // 使用者停止時，被打斷的那一步（第一個 pending）右側寫「已停止」；其餘 pending 留白。
+        let stoppedSteps = [step("建置", .passed, duration: 12), step("測試", .pending, duration: 3), step("Lint", .pending)]
+        let stopped = makePanel(status: status(.incomplete, steps: stoppedSteps, reason: .stopped))
         XCTAssertEqual(texts(in: stopped).filter { $0 == "已停止" }.count, 1, "\(texts(in: stopped))")
+        XCTAssertEqual(try label("測試", in: stopped).textColor, .labelColor)
         XCTAssertEqual(try label("Lint", in: stopped).textColor, .secondaryLabelColor)
+
+        // 讀狀態的原因，不靠耗時或尾段推測：剛開始就被停止、沒有耗時與輸出的那一步也寫「已停止」。
+        let stoppedEarly = makePanel(status: status(.incomplete, steps: [
+            step("建置", .passed, duration: 12), step("測試", .pending), step("Lint", .pending),
+        ], reason: .stopped))
+        XCTAssertEqual(texts(in: stoppedEarly).filter { $0 == "已停止" }.count, 1, "\(texts(in: stoppedEarly))")
+
+        // App 結束時中斷不是使用者停止，不寫「已停止」。
+        let interrupted = makePanel(status: status(.incomplete, steps: stoppedSteps, reason: .interrupted))
+        XCTAssertFalse(texts(in: interrupted).contains("已停止"), "\(texts(in: interrupted))")
     }
 
     func testExitCode127Hint() {
@@ -306,9 +314,9 @@ final class TaskBriefPanelTests: XCTestCase {
             step("建置", .passed, duration: 12),
             step("測試", .running, tail: "half way"),
             step("Lint", .running),
-        ]))
+        ], reason: .interrupted))
         let texts = texts(in: crashed)
-        XCTAssertEqual(texts.filter { $0 == "已停止" }.count, 1, "有尾段的那一步推測為已停止（Ruling 21）：\(texts)")
+        XCTAssertFalse(texts.contains("已停止"), "App 當掉算中斷，不是使用者停止：\(texts)")
         XCTAssertEqual(try label("Lint", in: crashed).textColor, .secondaryLabelColor, "其餘比照 pending")
         XCTAssertEqual(texts.filter { $0.hasSuffix("秒") || $0.hasSuffix("分") }, ["12 秒"], "只有結束的步驟有耗時，不累加")
         XCTAssertEqual(descendants(of: NSImageView.self, in: crashed).filter { $0.image != nil }.count, 1, "只有通過那一步有符號")

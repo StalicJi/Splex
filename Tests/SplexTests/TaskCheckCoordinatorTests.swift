@@ -550,6 +550,19 @@ final class TaskCheckCoordinatorTests: XCTestCase {
         XCTAssertFalse(coordinator.isRunningOrQueued(id))
     }
 
+    /// spec 8.2：未完成要分得出使用者停止與 App 結束時中斷（App 當掉留下的 running 也算中斷）。
+    func testIncompleteReasonFollowsOutcome() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        let expected: [(TaskCheckOutcome, TaskCheckStatus.IncompleteReason?)] = [
+            (.cancelled, .stopped), (.interrupted, .interrupted), (.running, .interrupted), (.passed, nil),
+        ]
+        for (outcome, reason) in expected {
+            seed(id, endFingerprint: "f", outcome: outcome)
+            XCTAssertEqual(coordinator.status(of: id).incompleteReason, reason, "\(outcome)")
+        }
+    }
+
     /// spec 5.3：開始合併要等檢查真的結束（含寬限期）才 commitAll。
     func testWillBeginMergeStopsChecks() async throws {
         runnersFinishOnCancel = false
