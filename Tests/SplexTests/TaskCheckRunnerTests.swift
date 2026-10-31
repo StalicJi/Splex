@@ -145,6 +145,55 @@ final class TaskCheckRunnerTests: XCTestCase {
         await assertProcessGone(child)
     }
 
+    func testCancelGivesUpWhenGroupCannotBeEmptied() async throws {
+        // 模擬群組成員卡在不可中斷 I/O、SIGKILL 也殺不掉：探測器一直回報群組還有活成員。
+        let stuck = LockedFlag(true)
+        let signals = ProcessGroupSignals(send: ProcessGroupSignals.system.send, hasLiveMembers: { _ in stuck.value })
+        let runner = TaskCheckRunner(groupSignals: signals)
+        let checks = plan(["echo ready > ready; sleep 30"]) {
+            $0.terminateGrace = 0.3
+            $0.abandonAfterKill = 0.2
+        }
+        let running = Task { await runner.run(checks, startFingerprint: nil) { _ in } }
+        try await waitForFile("ready")
+
+        runner.cancel(force: false)
+        let elapsed = await secondsUntilDone(running, limit: 5)
+        // 沒有放棄上限時會一直補送 SIGKILL；測試結束前放手，避免卡住整個測試。
+        stuck.value = false
+        let run = await running.value
+
+        let seconds = try XCTUnwrap(elapsed, "SIGKILL 之後沒有等待上限，run 一直沒有回傳")
+        XCTAssertLessThan(seconds, 0.3 + 0.2 + 1.5)
+        XCTAssertGreaterThanOrEqual(seconds, 0.3 + 0.2 - 0.05)
+        XCTAssertEqual(run.outcome, .cancelled)
+    }
+
+    func testTimeoutGivesUpWhenMainCannotBeKilled() async throws {
+        // 模擬殺不死的主程序：SIGKILL 不送出，TERM 又被忽略，主程序只能等它自己結束。
+        let signals = ProcessGroupSignals(
+            send: { group, signal in if signal != SIGKILL { _ = killpg(group, signal) } },
+            hasLiveMembers: ProcessGroupSignals.system.hasLiveMembers)
+        let runner = TaskCheckRunner(groupSignals: signals)
+        let checks = plan(["trap '' TERM; echo $$ > main.pid; sleep 30"], timeout: 0.3) {
+            $0.terminateGrace = 0.3
+            $0.abandonAfterKill = 0.2
+        }
+        let running = Task { await runner.run(checks, startFingerprint: nil) { _ in } }
+        let main = try await waitForPID("main.pid")
+        defer { killpg(main, SIGKILL) }
+
+        let elapsed = await secondsUntilDone(running, limit: 5)
+        // 沒有放棄上限時 poll 會無限等主程序結束；直接殺掉群組讓 run 回傳，測試才不會卡住。
+        if elapsed == nil { killpg(main, SIGKILL) }
+        let run = await running.value
+
+        let seconds = try XCTUnwrap(elapsed, "主程序殺不死時 run 一直沒有回傳")
+        XCTAssertLessThan(seconds, 0.3 + 0.3 + 0.2 + 1.5)
+        XCTAssertEqual(run.steps.map(\.state), [.timedOut])
+        XCTAssertEqual(run.outcome, .failed(step: 0))
+    }
+
     /// 主程序收到 TERM 就馬上結束，背景的 perl 忽略 TERM：只能靠寬限後對群組送的 SIGKILL 結束它。
     /// 主程序先等 perl 設好忽略 TERM（寫出 pid 檔）才開始等待。
     private static let mainExitsOnTermButChildIgnoresIt = """
@@ -373,6 +422,21 @@ final class TaskCheckRunnerTests: XCTestCase {
         }
     }
 
+    /// 在 `limit` 秒內回傳就給經過的秒數，否則回傳 nil（呼叫端要負責讓 task 結束）。
+    private func secondsUntilDone(_ task: Task<TaskCheckRun, Never>, limit: TimeInterval) async -> TimeInterval? {
+        let done = LockedFlag(false)
+        let startedAt = Date()
+        Task {
+            _ = await task.value
+            done.value = true
+        }
+        while !done.value {
+            guard Date().timeIntervalSince(startedAt) < limit else { return nil }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return Date().timeIntervalSince(startedAt)
+    }
+
     private func waitUntil(_ message: String, timeout: TimeInterval = 10, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
@@ -390,4 +454,26 @@ private struct WaitTimeout: Error, CustomStringConvertible {
 @MainActor
 private final class ProgressRecorder {
     var runs: [TaskCheckRun] = []
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Bool
+
+    init(_ value: Bool) {
+        stored = value
+    }
+
+    var value: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            stored = newValue
+        }
+    }
 }

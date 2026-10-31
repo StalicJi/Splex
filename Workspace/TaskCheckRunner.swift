@@ -24,7 +24,16 @@ final class TaskCheckRunner: TaskCheckRunning {
     /// log 超過 `maxLogBytes` 時接在結尾的說明。
     static let logTruncationNotice = "\n［Splex：輸出超過上限，之後的內容沒有寫進這個檔案］\n"
 
-    private let control = GroupControl()
+    private let control: GroupControl
+
+    convenience init() {
+        self.init(groupSignals: .system)
+    }
+
+    /// 測試注入：模擬殺不死的程序或殺不完的群組。
+    init(groupSignals: ProcessGroupSignals) {
+        control = GroupControl(signals: groupSignals)
+    }
 
     func cancel(force: Bool) {
         control.requestStop(force: force)
@@ -148,6 +157,17 @@ final class TaskCheckRunner: TaskCheckRunning {
     }
 }
 
+/// 對程序群組送訊號與探測成員的方式；正式版用 `.system`，測試注入假的來模擬殺不死的程序。
+struct ProcessGroupSignals: Sendable {
+    var send: @Sendable (_ group: pid_t, _ signal: Int32) -> Void
+    /// 實測 macOS：群組只剩殭屍主程序時 `killpg(group, 0)` 回傳 EPERM，還有活著的成員時成功。
+    var hasLiveMembers: @Sendable (_ group: pid_t) -> Bool
+
+    static let system = ProcessGroupSignals(
+        send: { group, signal in _ = killpg(group, signal) },
+        hasLiveMembers: { group in killpg(group, 0) == 0 })
+}
+
 /// 讓 `cancel()` 能從其他執行緒對目前的程序群組送訊號。
 ///
 /// `activeGroup` 只在主程序「已啟動、尚未回收」時有值，所有訊號都在鎖內對它送出，
@@ -159,6 +179,7 @@ private final class GroupControl: @unchecked Sendable {
         case stopped
     }
 
+    private let signals: ProcessGroupSignals
     private let lock = NSLock()
     private var stopRequested = false
     private var forceRequested = false
@@ -166,6 +187,10 @@ private final class GroupControl: @unchecked Sendable {
     private var mainExited = false
     private var wakeRead: Int32 = -1
     private var wakeWrite: Int32 = -1
+
+    init(signals: ProcessGroupSignals) {
+        self.signals = signals
+    }
 
     var isStopRequested: Bool { locked { stopRequested } }
     var isForceRequested: Bool { locked { forceRequested } }
@@ -203,27 +228,28 @@ private final class GroupControl: @unchecked Sendable {
         locked {
             stopRequested = true
             forceRequested = forceRequested || force
-            if let group = activeGroup { killpg(group, force ? SIGKILL : SIGTERM) }
+            if let group = activeGroup { signals.send(group, force ? SIGKILL : SIGTERM) }
             wake()
         }
     }
 
-    /// 實測 macOS：群組只剩殭屍主程序時 `killpg(group, 0)` 回傳 EPERM，還有活著的成員時成功。
     var groupHasLiveMembers: Bool {
         locked {
             guard let group = activeGroup else { return false }
-            return killpg(group, 0) == 0
+            return signals.hasLiveMembers(group)
         }
     }
 
     func signalGroup(_ signal: Int32) {
         locked {
-            if let group = activeGroup { killpg(group, signal) }
+            if let group = activeGroup { signals.send(group, signal) }
         }
     }
 
-    func markMainExited() {
+    /// 只認目前的主程序：被放棄的程序之後才結束時，不能把下一個步驟誤判成已結束。
+    func markMainExited(_ pid: pid_t) {
         locked {
+            guard activeGroup == pid else { return }
             mainExited = true
             wake()
         }
@@ -295,12 +321,14 @@ private struct StepSupervisor {
         var timedOut = false
         var stopping = false
         var killAt: DispatchTime?
+        var abandonAt: DispatchTime?
+        var abandoned = false
         var exitedAt: DispatchTime?
         var drainUntil: DispatchTime?
 
         while true {
             let now = DispatchTime.now()
-            if exitedAt == nil, control.hasMainExited {
+            if exitedAt == nil, control.hasMainExited || mainExitedOnCheck() {
                 exitedAt = now
                 // 清掉步驟留下的子程序。主程序還沒回收，pgid 不會被重用。
                 control.signalGroup(SIGTERM)
@@ -319,6 +347,11 @@ private struct StepSupervisor {
                 killAt = now + plan.terminateGrace
                 control.signalGroup(SIGTERM)
             }
+            if killAt != nil, let abandonAt, now >= abandonAt {
+                // 殺不死的程序（不可中斷 I/O）不能讓檢查、合併與同 Project 的佇列永遠等。
+                abandoned = true
+                break
+            }
             if let deadline = killAt {
                 // 停止或逾時時，主程序常常很快就結束（正式環境的主程序多半就是使用者的指令），
                 // 但同群組的子程序可能忽略 TERM。主程序結束後仍要等到寬限結束再 SIGKILL 整個群組，
@@ -328,19 +361,22 @@ private struct StepSupervisor {
                     killAt = nil
                 } else if now >= deadline {
                     control.signalGroup(SIGKILL)
+                    if abandonAt == nil { abandonAt = now + plan.abandonAfterKill }
                 }
             }
             if exitedAt != nil, killAt == nil, drainUntil == nil { drainUntil = now + plan.outputDrain }
             if killAt == nil, let drainUntil, !outputOpen || now >= drainUntil { break }
+            let pendingAbandon = abandonAt.flatMap { $0 > now ? $0 : nil }
             let wakeAt: DispatchTime?
             if exitedAt == nil {
-                // 已送過 SIGKILL 就只等主程序結束的事件，不重複喚醒。
-                wakeAt = [stopping ? nil : timeoutAt, killAt.flatMap { $0 > now ? $0 : nil }].compactMap { $0 }.min()
+                // 已送過 SIGKILL 就只等主程序結束的事件或放棄期限，不重複喚醒。
+                wakeAt = [stopping ? nil : timeoutAt, killAt.flatMap { $0 > now ? $0 : nil }, pendingAbandon]
+                    .compactMap { $0 }.min()
             } else if let killAt {
                 // 群組成員結束沒有事件可等，短間隔輪詢是否只剩殭屍。
-                wakeAt = killAt > now ? min(killAt, now + 0.05) : now + 0.05
+                wakeAt = [killAt > now ? min(killAt, now + 0.05) : now + 0.05, pendingAbandon].compactMap { $0 }.min()
             } else {
-                wakeAt = drainUntil
+                wakeAt = [drainUntil, pendingAbandon].compactMap { $0 }.min()
             }
             waitForEvent(output: outputOpen ? outputFD : -1, until: wakeAt)
             if outputOpen {
@@ -356,7 +392,14 @@ private struct StepSupervisor {
         close(outputFD)
         log.close()
         control.releaseGroup()
-        let exitCode = Self.reap(child)
+        let exitCode: Int32
+        if abandoned, exitedAt == nil {
+            // 主程序殺不死：同步回收會一直卡住，改在背景等它結束；結束碼照被 SIGKILL 記。
+            DispatchQueue.global(qos: .utility).async { [child] in _ = Self.reap(child) }
+            exitCode = 128 + SIGKILL
+        } else {
+            exitCode = Self.reap(child)
+        }
         let duration = Double((exitedAt ?? .now()).uptimeNanoseconds - spawnedAt.uptimeNanoseconds) / 1_000_000_000
         return Result(ending: timedOut ? .timedOut : .exited(exitCode), tail: tail.text, duration: duration)
     }
@@ -366,8 +409,14 @@ private struct StepSupervisor {
             var info = siginfo_t()
             // WNOWAIT：只等結束、不回收；回收留到送完訊號之後（見 GroupControl）。
             while waitid(P_PID, id_t(child), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
-            control.markMainExited()
+            control.markMainExited(child)
         }
+    }
+
+    /// 每輪自己查一次，不只靠 `watchForExit` 的通知。WNOWAIT 不回收，WNOHANG 不等待。
+    private func mainExitedOnCheck() -> Bool {
+        var info = siginfo_t()
+        return waitid(P_PID, id_t(child), &info, WEXITED | WNOWAIT | WNOHANG) == 0 && info.si_pid == child
     }
 
     private func waitForEvent(output: Int32, until deadline: DispatchTime?) {

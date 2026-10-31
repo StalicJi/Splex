@@ -122,6 +122,8 @@ struct TaskCheckPlan: Sendable {
     var terminateGrace: TimeInterval = 5
     /// 主程序結束後最多再讀幾秒輸出。
     var outputDrain: TimeInterval = 1
+    /// SIGKILL 之後最多再等幾秒；殺不死的程序（例如卡在不可中斷 I/O）不能讓檢查與合併永遠等。
+    var abandonAfterKill: TimeInterval = 5
 
     static func logFileName(step index: Int, checkID: CheckID) -> String {
         "\(index)-\(checkID.rawValue.uuidString).log"
