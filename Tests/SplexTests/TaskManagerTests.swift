@@ -114,6 +114,24 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(saved.count, 1)
     }
 
+    /// 與 `TaskCheckCoordinator.stopAll` 一致：被中斷的步驟沒有結果，從 running 改回 pending。
+    func testInterruptedCheckStepsReturnToPendingAtInit() async throws {
+        let seed = makeManager()
+        let id = try await seed.create(draft)
+        let steps = [
+            TaskCheckStep(checkID: CheckID(), name: "建置", command: "make", state: .passed, duration: 3),
+            TaskCheckStep(checkID: CheckID(), name: "測試", command: "make test", state: .running),
+            TaskCheckStep(checkID: CheckID(), name: "Lint", command: "make lint", state: .pending),
+        ]
+        var tasks = seed.tasks
+        tasks[0].lastCheck = TaskCheckRun(
+            startFingerprint: nil, endFingerprint: nil, startedAt: Self.now, finishedAt: nil, steps: steps, outcome: .running)
+
+        let manager = makeManager(document: TaskDocument(tasks: tasks))
+
+        XCTAssertEqual(manager.task(id)?.lastCheck?.steps.map(\.state), [.passed, .pending, .pending])
+    }
+
     func testPreviewReportsExistingBranchOrFolderAndBlankFields() async throws {
         let manager = makeManager()
         let clean = await manager.preview(draft)

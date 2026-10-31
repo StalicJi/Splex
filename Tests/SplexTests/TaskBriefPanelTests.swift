@@ -296,16 +296,17 @@ final class TaskBriefPanelTests: XCTestCase {
         XCTAssertTrue(descendants(of: NSTextView.self, in: panel).first === output, "重建時沿用輸出")
         XCTAssertTrue(window.firstResponder === output, "重建後焦點還原到輸出")
 
-        // 勾選框能不能當 first responder 取決於「鍵盤完整操作」設定；能的話重建後要回到同一個語意位置。
+        // 勾選框能不能當 first responder 取決於「鍵盤完整操作」設定；不能時明確標成略過，不靜默通過。
         let checkbox = try checkbox(labeled: "可以登入", in: panel)
-        if window.makeFirstResponder(checkbox) {
-            var confirmed = task
-            confirmed.confirmedCriteria = [0]
-            panel.update(task: confirmed, status: failedStatus, attachesFailure: false, hasChecks: true)
-            let rebuilt = try self.checkbox(labeled: "可以登入", in: panel)
-            XCTAssertEqual(rebuilt.state, .on)
-            XCTAssertTrue(window.firstResponder === rebuilt, "重建後焦點回到同一條驗收條件")
+        guard window.makeFirstResponder(checkbox) else {
+            throw XCTSkip("勾選框無法取得焦點（系統沒開「鍵盤完整操作」），略過重建後的勾選框焦點檢查")
         }
+        var confirmed = task
+        confirmed.confirmedCriteria = [0]
+        panel.update(task: confirmed, status: failedStatus, attachesFailure: false, hasChecks: true)
+        let rebuilt = try self.checkbox(labeled: "可以登入", in: panel)
+        XCTAssertEqual(rebuilt.state, .on)
+        XCTAssertTrue(window.firstResponder === rebuilt, "重建後焦點回到同一條驗收條件")
     }
 
     /// App 當掉時紀錄停在 outcome `.running`、步驟 `.running`，phase 是 `.incomplete`：不能顯示成還在跑。

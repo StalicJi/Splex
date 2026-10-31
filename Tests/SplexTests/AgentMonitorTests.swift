@@ -178,7 +178,7 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(forwarded.count, 1, "同一次回答只轉發一次")
     }
 
-    /// 使用者正在看那個窗格時 `raiseAgentAlert` 回 false（不提示），檢查仍要照常觸發。
+    /// 使用者正在看那個窗格時，回答完成仍要轉發，檢查照常觸發。
     func testAnsweredForwardedEvenWhileUserIsViewing() throws {
         let manager = makeManager()
         let (a, sessionID, monitor) = try makeBackgroundClaude(in: manager)

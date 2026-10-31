@@ -112,10 +112,14 @@ final class TaskManager {
     }
 
     /// App 結束或當掉時檢查還在跑；重新啟動後沒有程序了，記為中斷。
+    /// 被打斷的步驟沒有結果，從 running 改回 pending（與 `TaskCheckCoordinator.stopAll` 一致）。
     private func interruptRunningChecks() {
         var changed = false
         for index in tasks.indices where tasks[index].lastCheck?.outcome == .running {
-            tasks[index].lastCheck?.outcome = .interrupted
+            guard var run = tasks[index].lastCheck else { continue }
+            run.outcome = .interrupted
+            for step in run.steps.indices where run.steps[step].state == .running { run.steps[step].state = .pending }
+            tasks[index].lastCheck = run
             changed = true
         }
         if changed { save(document) }

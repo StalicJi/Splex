@@ -305,7 +305,7 @@ private struct StepSupervisor {
     }
 
     let child: pid_t
-    /// 逾時與耗時從啟動那一刻算，不含等待 `onProgress` 回到主執行緒的時間。
+    /// 逾時與耗時從啟動那一刻算，包含等 `onProgress` 回到主執行緒的時間。
     let spawnedAt: DispatchTime
     let outputFD: Int32
     let plan: TaskCheckPlan
