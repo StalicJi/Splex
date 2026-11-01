@@ -146,8 +146,18 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         accessoryView.spacing = Spacing.small
         // 審閱區很窄時裁掉控制項，不要把整個視窗撐大。
         accessoryView.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        keyViewLoop = KeyViewLoop([searchField, outline, diffView.keyViewLoopMember])
+        let loop = KeyViewLoop(members: { [weak self] in self?.keyViewMembers ?? [] })
+        searchField.keyViewLoop = loop
+        outline.keyViewLoop = loop
+        diffView.keyViewLoopMember.keyViewLoop = loop
+        expandedList.keyViewLoop = loop
+        keyViewLoop = loop
         applyScope()
+    }
+
+    /// Tab 循環的成員：逐檔範圍是搜尋欄、檔案清單、diff；「全部」範圍沒有前兩者，是各檔案區段展開中的 diff。
+    private var keyViewMembers: [any KeyViewLoopMember] {
+        scope == .singleFile ? [searchField, outline, diffView.keyViewLoopMember] : expandedList.keyViewMembers
     }
 
     /// 焦點交給檔案清單；「全部」範圍沒有檔案清單、或還不在視窗裡時回傳 false。

@@ -70,7 +70,7 @@ final class ReviewKeyboardPathTests: XCTestCase {
     }
 
     /// 選取進行中的任務「Fix Login」，視窗顯示後用任務選單的動作進入審閱，等第一個檔案（f0.txt）的 diff 載入。
-    private func enterReview(lastCheck: TaskCheckRun? = nil) throws -> (NSWindow, TaskModel, TaskReviewViewController) {
+    private func enterReview(lastCheck: TaskCheckRun? = nil, waitsForFileDiff: Bool = true) throws -> (NSWindow, TaskModel, TaskReviewViewController) {
         let (controller, window, task) = try makeController(taskState: .working, lastCheck: lastCheck)
         window.orderFront(nil)
 
@@ -78,9 +78,11 @@ final class ReviewKeyboardPathTests: XCTestCase {
 
         XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
         let review = try XCTUnwrap(reviewController(in: try XCTUnwrap(window.contentViewController)))
-        waitUntil("f0.txt 的 diff 載入") {
-            (try? self.diffView(in: window))?.commentChange?.path == "f0.txt"
-                && (try? self.diffView(in: window))?.rows.isEmpty == false
+        if waitsForFileDiff {
+            waitUntil("f0.txt 的 diff 載入") {
+                (try? self.diffView(in: window))?.commentChange?.path == "f0.txt"
+                    && (try? self.diffView(in: window))?.rows.isEmpty == false
+            }
         }
         return (window, task, review)
     }
@@ -191,6 +193,43 @@ final class ReviewKeyboardPathTests: XCTestCase {
         XCTAssertTrue(isFocused(searchField, in: window), "收起時 diff → 搜尋欄")
         window.sendEvent(try key(.tab, modifiers: .shift, in: window))
         XCTAssertTrue(window.firstResponder === diffTable, "收起時 ⇧Tab 搜尋欄 → diff")
+    }
+
+    /// 「全部」範圍沒有搜尋欄與檔案清單：Tab 依序停在各檔案區段的 diff，接著走簡報面板，面板最後一個回到第一個區段；⇧Tab 反向。
+    func testTabInAllScopeCyclesSectionDiffsAndBriefPanel() throws {
+        let (window, sections) = try enterAllScopeReview(lastCheck: .failedTestRun())
+        let panel = try visibleBriefPanel(in: window)
+        let expected = focusableControls(in: panel)
+        XCTAssertFalse(expected.isEmpty)
+        XCTAssertTrue(window.makeFirstResponder(sections[0]))
+
+        pressTab(in: window)
+        XCTAssertTrue(window.firstResponder === sections[1], "第一個區段 → 第二個區段")
+        let visited = tabThroughBriefPanel(in: window)
+        XCTAssertEqual(visited, expected, "最後一個區段 → 面板的控制項依序走完")
+        XCTAssertTrue(window.firstResponder === sections[0], "面板最後一個 → 回到第一個區段")
+
+        pressTab(shift: true, in: window)
+        XCTAssertTrue(window.firstResponder === expected.last, "⇧Tab：第一個區段 → 面板最後一個")
+        for _ in 1..<expected.count { pressTab(shift: true, in: window) }
+        XCTAssertTrue(window.firstResponder === expected.first, "⇧Tab：走回面板第一個")
+        pressTab(shift: true, in: window)
+        XCTAssertTrue(window.firstResponder === sections[1], "⇧Tab：面板第一個 → 最後一個區段")
+        pressTab(shift: true, in: window)
+        XCTAssertTrue(window.firstResponder === sections[0], "⇧Tab：第二個區段 → 第一個區段")
+    }
+
+    /// 「全部」範圍、簡報收起：只在各區段的 diff 之間循環。
+    func testTabInAllScopeCyclesSectionDiffsWhenBriefCollapsed() throws {
+        let (window, sections) = try enterAllScopeReview(lastCheck: .failedTestRun(), briefVisible: false)
+        XCTAssertTrue(window.makeFirstResponder(sections[0]))
+
+        pressTab(in: window)
+        XCTAssertTrue(window.firstResponder === sections[1])
+        pressTab(in: window)
+        XCTAssertTrue(window.firstResponder === sections[0], "最後一個區段 → 第一個區段")
+        pressTab(shift: true, in: window)
+        XCTAssertTrue(window.firstResponder === sections[1], "⇧Tab：第一個區段 → 最後一個區段")
     }
 
     /// 審閱畫面隱藏時，它的 Tab 循環不能截斷主視窗的 Tab 鏈：離開審閱後 Sidebar 照樣 Tab／⇧Tab 得出去，
@@ -312,6 +351,24 @@ final class ReviewKeyboardPathTests: XCTestCase {
             case .character(let character): String(character)
             }
         }
+    }
+
+    /// 切到「全部」範圍進入審閱，等兩個檔案區段的 diff 都載入；回傳視窗與依畫面由上到下排的區段 diff 表格。
+    private func enterAllScopeReview(
+        lastCheck: TaskCheckRun?, briefVisible: Bool = true
+    ) throws -> (NSWindow, [NSTableView]) {
+        UserDefaults.standard.set("all", forKey: "SplexGitChangesScope")
+        let (window, _, review) = try enterReview(lastCheck: lastCheck, waitsForFileDiff: false)
+        review.isBriefVisible = briefVisible
+        let root = try reviewRoot(in: window)
+        let tables: () -> [NSTableView] = {
+            self.descendants(of: GitDiffView.self, in: root)
+                .filter { !$0.isHiddenOrHasHiddenAncestor && !$0.rows.isEmpty }
+                .map(\.tableView)
+                .sorted { self.isVisuallyBefore($0, $1) }
+        }
+        waitUntil("兩個區段的 diff 載入") { tables().count == 2 }
+        return (window, tables())
     }
 
     /// 和實際按鍵一樣：⇧Tab 的字元是 backtab（U+0019），方向鍵帶 numericPad 與 function 旗標。

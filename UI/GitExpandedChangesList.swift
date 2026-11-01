@@ -17,6 +17,14 @@ final class GitExpandedChangesList: NSObject {
     /// 某個檔案的 diff 載入完成（成功或失敗）。
     var onDiffLoad: (() -> Void)?
 
+    /// Tab 循環；各區段的 diff 表格建立時、區段重建時都要接上。
+    weak var keyViewLoop: KeyViewLoop? {
+        didSet { sections.forEach { $0.keyViewLoop = keyViewLoop } }
+    }
+
+    /// 展開中的區段的 diff 表格，依由上到下的順序。
+    var keyViewMembers: [any KeyViewLoopMember] { sections.compactMap(\.keyViewMember) }
+
     private let scrollView = NSScrollView()
     private let stack = NSStackView()
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
@@ -78,6 +86,7 @@ final class GitExpandedChangesList: NSObject {
         sections = source.changes.map { change in
             let section = GitCommitFileSection(change: change)
             section.commenting = commenting
+            section.keyViewLoop = keyViewLoop
             section.onToggle = { [weak self] in self?.loadNextDiff() }
             section.onOpenInChanges = { [weak self] change in self?.onOpenChange?(change) }
             return section
@@ -172,6 +181,13 @@ final class GitCommitFileSection: NSObject {
         didSet { if hasDiffView { diffView.commenting = commenting } }
     }
 
+    weak var keyViewLoop: KeyViewLoop? {
+        didSet { if hasDiffView { diffView.keyViewLoopMember.keyViewLoop = keyViewLoop } }
+    }
+
+    /// 展開中才有；收合的區段不在 Tab 循環裡。
+    var keyViewMember: (any KeyViewLoopMember)? { isExpanded ? diffView.keyViewLoopMember : nil }
+
     private(set) var isExpanded = false
     private(set) var isLoaded = false
     private(set) var isLoading = false
@@ -209,6 +225,7 @@ final class GitCommitFileSection: NSObject {
         diffView.onContentChange = { [weak self] in self?.updateDiffHeight() }
         diffView.commentChange = change
         diffView.commenting = commenting
+        diffView.keyViewLoopMember.keyViewLoop = keyViewLoop
         return diffView
     }
 
