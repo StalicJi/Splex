@@ -193,7 +193,12 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         let width = view.bounds.width
         let hasRoom = width == 0 || width >= Self.minimumChangesWidth + TaskBriefPanel.width + 1
         let isHidden = !(isBriefVisible && hasRoom)
-        if briefContainer.isHidden != isHidden { briefContainer.isHidden = isHidden }
+        guard briefContainer.isHidden != isHidden else { return }
+        // 焦點在面板裡時先交還變更區，否則隱藏後焦點會掉到視窗本身，鍵盤操作要重新點一下才接得上。
+        if isHidden, let focused = view.window?.firstResponder as? NSView, focused.isDescendant(of: briefPanel) {
+            focus()
+        }
+        briefContainer.isHidden = isHidden
     }
 
     /// 開始審閱這個任務：重新讀取摘要與變更。

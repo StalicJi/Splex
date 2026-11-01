@@ -726,6 +726,8 @@ private final class WorkspaceRowView: NSTableCellView {
         firstLine.setCustomSpacing(Spacing.small, after: nameLabel)
         let secondLine = NSStackView(views: [detailIcon, detailLabel, checkIcon, countLabel])
         secondLine.spacing = Spacing.tight
+        // 檢查符號和數量是兩件事，多留一點距離，免得看成一組。
+        secondLine.setCustomSpacing(Spacing.small, after: checkIcon)
         secondLine.alignment = .firstBaseline
         self.secondLine = secondLine
         for line in [firstLine, secondLine] {
@@ -758,7 +760,9 @@ private final class WorkspaceRowView: NSTableCellView {
         super.layout()
         guard let secondLine else { return }
         let countWidth = countLabel.isHidden ? 0 : countLabel.intrinsicContentSize.width + secondLine.spacing
-        let checkWidth = checkIcon.isHidden ? 0 : checkIcon.intrinsicContentSize.width + secondLine.spacing
+        // 符號前面隔 spacing；後面接數量時那段距離是 Spacing.small（countWidth 已經算了 spacing，這裡補差額）。
+        let gapAfterCheck = countLabel.isHidden ? 0 : Spacing.small - secondLine.spacing
+        let checkWidth = checkIcon.isHidden ? 0 : checkIcon.intrinsicContentSize.width + secondLine.spacing + gapAfterCheck
         let width = max(
             0, secondLine.frame.width - detailIcon.intrinsicContentSize.width - secondLine.spacing - countWidth - checkWidth)
         if abs(detailLabel.preferredMaxLayoutWidth - width) > 0.5 {
@@ -795,6 +799,7 @@ private final class WorkspaceRowView: NSTableCellView {
         }
         let check = row.detail.check
         checkIcon.image = check?.symbolImage()
+        checkIcon.toolTip = check == nil ? nil : row.detail.tooltip
         checkIcon.isHidden = check == nil
         detailLabel.maximumNumberOfLines = isNotice ? 2 : 1
         detailBelowName.isActive = !isNotice

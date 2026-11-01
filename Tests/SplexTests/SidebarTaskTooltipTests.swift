@@ -148,6 +148,15 @@ final class SidebarTaskTooltipTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(frame.width, icon.intrinsicContentSize.width - 0.5, "符號完整")
         XCTAssertTrue(cell.bounds.contains(frame), "符號在列裡面：\(frame) / \(cell.bounds)")
         XCTAssertEqual(icon.contentCompressionResistancePriority(for: .horizontal), .required)
+        XCTAssertTrue(icon.toolTip?.contains(phrase) == true, "符號本身也有 tooltip：\(String(describing: icon.toolTip))")
+        let count = try XCTUnwrap(descendants(of: NSTextField.self, in: cell).first {
+            !$0.isHiddenOrHasHiddenAncestor && $0.toolTip == "還開著／全部終端機"
+        }, "任務層顯示終端機數量")
+        let countFrame = count.convert(count.bounds, to: cell)
+        XCTAssertLessThanOrEqual(frame.maxX, countFrame.minX, "符號在數量前面、不重疊")
+        let secondLine = try XCTUnwrap(icon.superview as? NSStackView)
+        XCTAssertEqual(secondLine.customSpacing(after: icon), Spacing.small, "符號與數量之間留 Spacing.small")
+        XCTAssertGreaterThan(countFrame.minX - frame.maxX, secondLine.spacing, "比一般間距寬")
 
         let label = try taskLabel(table, row: 1)
         XCTAssertLessThanOrEqual(label.convert(label.bounds, to: cell).maxX, frame.minX, "前段文字在符號前面截斷")
@@ -171,6 +180,7 @@ final class SidebarTaskTooltipTests: XCTestCase {
         }
         XCTAssertEqual(icons.count, 1, "第二行尾端有檢查符號")
         XCTAssertEqual(icons.first?.contentCompressionResistancePriority(for: .horizontal), .required)
+        XCTAssertTrue(icons.first?.toolTip?.contains("測試失敗") == true, "提示層的符號也有 tooltip：\(String(describing: icons.first?.toolTip))")
         XCTAssertTrue(cell.accessibilityLabel()?.contains("測試失敗") == true, "\(String(describing: cell.accessibilityLabel()))")
         let notice = try XCTUnwrap(descendants(of: NSTextField.self, in: cell).first { !$0.isHidden && $0.stringValue.contains("改好了") })
         XCTAssertTrue(notice.toolTip?.contains("測試失敗") == true, "\(String(describing: notice.toolTip))")

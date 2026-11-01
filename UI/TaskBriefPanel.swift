@@ -328,6 +328,7 @@ final class TaskBriefPanel: NSView {
     }
 
     /// stack 的子 View 依排列順序存放，深度優先走一遍就是視覺順序。
+    /// 前提是面板只用 `NSStackView(views:)`／`addArrangedSubview` 依序建立；改用其他方式插入子 View 時要重新確認順序。
     private static func keyViews(in root: NSView) -> [NSView] {
         root.subviews.flatMap { subview -> [NSView] in
             subview is BriefKeyView ? [subview] : keyViews(in: subview)

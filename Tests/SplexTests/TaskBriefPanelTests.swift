@@ -309,9 +309,9 @@ final class TaskBriefPanelTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === rebuilt, "重建後焦點回到同一條驗收條件")
     }
 
-    /// App 當掉時紀錄停在 outcome `.running`、步驟 `.running`，phase 是 `.incomplete`：不能顯示成還在跑。
     /// 接進審閱畫面 Tab 循環的控制項依視覺順序：驗收條件勾選框、「執行檢查」、展開鈕、輸出尾段、附上勾選框、
     /// 「完整輸出…」；說明文字與任務描述不在其中。不靠 Full Keyboard Access，按鈕也列得出來。
+    /// 面板重建後列出的是新的那一批控制項。
     func testKeyViewsFollowVisualOrder() {
         let panel = makePanel(task: makeTask(criteria: ["可以登入"]))
 
@@ -327,6 +327,7 @@ final class TaskBriefPanelTests: XCTestCase {
         XCTAssertEqual(panel.keyViews.compactMap { ($0 as? NSButton)?.title }, ["編輯檢查…"], "重建後換成新的控制項")
     }
 
+    /// App 當掉時紀錄停在 outcome `.running`、步驟 `.running`，phase 是 `.incomplete`：不能顯示成還在跑。
     func testRunningStepOutsideRunningPhaseIsNotInProgress() throws {
         let crashed = makePanel(status: status(.incomplete, steps: [
             step("建置", .passed, duration: 12),

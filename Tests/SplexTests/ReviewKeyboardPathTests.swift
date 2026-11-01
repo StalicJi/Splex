@@ -160,6 +160,23 @@ final class ReviewKeyboardPathTests: XCTestCase {
         XCTAssertEqual(visited, focusableControls(in: panel))
     }
 
+    /// 焦點在面板的控制項時收起簡報：焦點交還變更區（檔案清單或 diff），不會留在隱藏的控制項或掉到視窗本身。
+    func testCollapsingBriefMovesFocusOutOfPanel() throws {
+        let (window, _, review) = try enterReview(lastCheck: .failedTestRun())
+        let panel = try visibleBriefPanel(in: window)
+        let output = try XCTUnwrap(focusableControls(in: panel).first { $0 is NSTextView }, "輸出尾段能取得焦點")
+        XCTAssertTrue(window.makeFirstResponder(output))
+
+        review.isBriefVisible = false
+
+        let responder = window.firstResponder
+        let fileList = try fileList(in: window)
+        let diffTable = try diffView(in: window).tableView
+        XCTAssertTrue(
+            responder === fileList || responder === diffTable,
+            "收起後焦點在檔案清單或 diff：\(String(describing: responder))")
+    }
+
     /// 簡報收起時面板的控制項都隱藏，Tab 不會走進去：diff → 搜尋欄，⇧Tab 搜尋欄 → diff。
     func testTabSkipsCollapsedBriefPanel() throws {
         let (window, _, review) = try enterReview(lastCheck: .failedTestRun())

@@ -368,6 +368,7 @@ final class TaskReviewViewTests: XCTestCase {
         let (review, window) = try makeStandaloneReview(width: 1000)
         let layout = try reviewLayout(of: review)
         XCTAssertEqual(layout.body.frame.width, 1000, accuracy: 1)
+        XCTAssertEqual(layout.header.frame.width, layout.body.frame.width, accuracy: 1, "摘要列也撐滿寬度")
         XCTAssertFalse(layout.panel.isHiddenOrHasHiddenAncestor, "1000pt 時顯示簡報")
         XCTAssertEqual(layout.changes.frame.width, layout.body.frame.width - 321, accuracy: 1, "顯示時留給面板 320＋分隔線")
 
@@ -422,11 +423,14 @@ final class TaskReviewViewTests: XCTestCase {
     }
 
     /// 審閱畫面下方的 body（變更區＋簡報外框）；面板的外框就是 body 的第二個子 View。
-    private func reviewLayout(of review: TaskReviewViewController) throws -> (body: NSView, changes: NSView, panel: TaskBriefPanel) {
+    private func reviewLayout(
+        of review: TaskReviewViewController
+    ) throws -> (header: NSView, body: NSView, changes: NSView, panel: TaskBriefPanel) {
         let panel = try XCTUnwrap(descendants(of: TaskBriefPanel.self, in: review.view).first)
         let body = try XCTUnwrap(panel.superview?.superview as? NSStackView)
         let changes = try XCTUnwrap(body.arrangedSubviews.first)
-        return (body, changes, panel)
+        let header = try XCTUnwrap((body.superview as? NSStackView)?.arrangedSubviews.first, "摘要列是外層 stack 的第一個")
+        return (header, body, changes, panel)
     }
 
     func testCommentCountIncludesAttachedFailure() throws {

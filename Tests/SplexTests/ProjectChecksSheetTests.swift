@@ -129,6 +129,13 @@ final class ProjectChecksSheetTests: XCTestCase {
         XCTAssertEqual(try names(table), ["A", "B", "C"], "帶 .numericPad 的 ⌥↓ 也要下移")
         XCTAssertEqual(table.selectedRow, 2)
 
+        table.keyDown(with: try arrowEvent(.upArrow, modifiers: [.option, .capsLock, .function], in: sheet))
+        XCTAssertEqual(try names(table), ["A", "C", "B"], "開著 Caps Lock 的 ⌥↑ 也要上移")
+        XCTAssertEqual(table.selectedRow, 1)
+        table.keyDown(with: try arrowEvent(.downArrow, modifiers: [.option, .function], in: sheet))
+        XCTAssertEqual(try names(table), ["A", "B", "C"])
+        XCTAssertEqual(table.selectedRow, 2)
+
         table.keyDown(with: try arrowEvent(.upArrow, modifiers: [.function], in: sheet))
         XCTAssertEqual(try names(table), ["A", "B", "C"], "沒有 ⌥ 的方向鍵只移動選取，不排序")
         XCTAssertEqual(table.selectedRow, 1)

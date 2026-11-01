@@ -333,8 +333,10 @@ private final class ChecksTableView: NSTableView {
     var onMoveRow: ((Int) -> Void)?
 
     override func keyDown(with event: NSEvent) {
-        // 方向鍵事件一定帶 .function（數字鍵盤的還帶 .numericPad），比對前要先拿掉，否則 ⌥ 永遠對不上。
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.function, .numericPad])
+        // 方向鍵事件一定帶 .function（數字鍵盤的還帶 .numericPad），開著 Caps Lock 時還帶 .capsLock；
+        // 比對前要先拿掉，否則 ⌥ 永遠對不上。
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.function, .numericPad, .capsLock])
         if modifiers == .option, let special = event.specialKey, special == .upArrow || special == .downArrow {
             onMoveRow?(special == .upArrow ? -1 : 1)
             return
