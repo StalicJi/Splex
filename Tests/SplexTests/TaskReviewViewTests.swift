@@ -363,6 +363,72 @@ final class TaskReviewViewTests: XCTestCase {
         XCTAssertNotNil(visiblePanel(in: window))
     }
 
+    /// 簡報顯示時變更區是審閱畫面寬度減掉面板（320）與分隔線（1）；收起（手動或窄於 681pt 自動收起）時撐滿整個寬度。
+    func testChangesAreaFillsWidthWhenBriefCollapses() throws {
+        let (review, window) = try makeStandaloneReview(width: 1000)
+        let layout = try reviewLayout(of: review)
+        XCTAssertEqual(layout.body.frame.width, 1000, accuracy: 1)
+        XCTAssertFalse(layout.panel.isHiddenOrHasHiddenAncestor, "1000pt 時顯示簡報")
+        XCTAssertEqual(layout.changes.frame.width, layout.body.frame.width - 321, accuracy: 1, "顯示時留給面板 320＋分隔線")
+
+        review.isBriefVisible = false
+        settle(window)
+        XCTAssertTrue(layout.panel.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(layout.changes.frame.width, layout.body.frame.width, accuracy: 1, "手動收起後變更區撐滿")
+
+        review.isBriefVisible = true
+        settle(window)
+        XCTAssertEqual(layout.changes.frame.width, layout.body.frame.width - 321, accuracy: 1, "再顯示時回到原寬度")
+
+        window.setContentSize(NSSize(width: 681, height: 600))
+        settle(window)
+        XCTAssertFalse(layout.panel.isHiddenOrHasHiddenAncestor, "681pt 仍顯示簡報")
+        XCTAssertEqual(layout.changes.frame.width, 360, accuracy: 1)
+
+        window.setContentSize(NSSize(width: 680, height: 600))
+        settle(window)
+        XCTAssertTrue(layout.panel.isHiddenOrHasHiddenAncestor, "680pt 自動收起")
+        XCTAssertEqual(layout.body.frame.width, 680, accuracy: 1)
+        XCTAssertEqual(layout.changes.frame.width, layout.body.frame.width, accuracy: 1, "自動收起後變更區撐滿")
+
+        // 640pt 最小視窗扣掉 Sidebar 後審閱畫面約 420pt：撐滿寬度的限制不能把視窗撐寬。
+        window.setContentSize(NSSize(width: 420, height: 600))
+        settle(window)
+        XCTAssertEqual(window.contentView?.frame.width ?? 0, 420, accuracy: 1, "審閱畫面不把視窗撐寬")
+        XCTAssertEqual(layout.body.frame.width, 420, accuracy: 1)
+        XCTAssertEqual(layout.changes.frame.width, 420, accuracy: 1)
+    }
+
+    /// 獨立的審閱畫面放在指定寬度的視窗裡，載入任務「Fix Login」。
+    private func makeStandaloneReview(width: CGFloat) throws -> (TaskReviewViewController, NSWindow) {
+        setReview(files: 2, insertions: 3, deletions: 1, ahead: 0)
+        let (_, _, task) = try makeController()
+        let review = TaskReviewViewController(comments: ReviewCommentBook())
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 600), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        window.contentViewController = review
+        window.setContentSize(NSSize(width: width, height: 600))
+        window.orderFront(nil)
+        addTeardownBlock { window.orderOut(nil) }
+        review.load(task, from: tasks)
+        settle(window)
+        return (review, window)
+    }
+
+    /// 面板顯示與否在 `viewDidLayout` 決定，改了之後要再排一次版才看得到結果。
+    private func settle(_ window: NSWindow) {
+        for _ in 0..<3 { window.contentView?.layoutSubtreeIfNeeded() }
+    }
+
+    /// 審閱畫面下方的 body（變更區＋簡報外框）；面板的外框就是 body 的第二個子 View。
+    private func reviewLayout(of review: TaskReviewViewController) throws -> (body: NSView, changes: NSView, panel: TaskBriefPanel) {
+        let panel = try XCTUnwrap(descendants(of: TaskBriefPanel.self, in: review.view).first)
+        let body = try XCTUnwrap(panel.superview?.superview as? NSStackView)
+        let changes = try XCTUnwrap(body.arrangedSubviews.first)
+        return (body, changes, panel)
+    }
+
     func testCommentCountIncludesAttachedFailure() throws {
         // 指紋與檢查結束時相同：進入審閱重算過期時不會把附上旗標關掉。
         git.fingerprints = ["end"]

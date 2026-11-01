@@ -123,9 +123,12 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         rule.boxType = .separator
 
         buildBriefContainer()
-        // 變更區吃掉多出來的寬度，簡報面板固定 320pt。
+        // 變更區吃掉多出來的寬度，簡報面板固定 320pt；面板收起（隱藏）時從排列中拿掉，變更區撐滿整個寬度。
+        // 預設的 gravityAreas 不會把變更區拉到 body 的尾端，收起後右側會留下一片空白，所以用 fill。
         changes.view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let body = NSStackView(views: [changes.view, briefContainer])
+        body.distribution = .fill
+        body.detachesHiddenViews = true
         body.spacing = 0
         body.alignment = .height
         body.setHuggingPriority(.defaultLow, for: .vertical)
@@ -138,6 +141,8 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         NSLayoutConstraint.activate([
+            // alignment .width 只讓排列的 View 彼此等寬，不保證貼齊 stack 兩側；body 明確撐滿審閱畫面的寬度。
+            body.widthAnchor.constraint(equalTo: stack.widthAnchor),
             stack.topAnchor.constraint(equalTo: root.topAnchor),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
