@@ -46,7 +46,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         case directory(String)
         /// `check` 只在第二行是任務 Workspace 的提示時有值：尾端放一個不壓縮的檢查符號，短句寫進 tooltip 與語音名稱。
         case notice(String, check: TaskCheckSummary? = nil)
-        /// 任務狀態；tooltip 是同一句，CLI 開的任務再加一行開啟者。`check` 是接在狀態後面的檢查片段。
+        /// 任務狀態；tooltip 是同一句，CLI 開的任務再加一行開啟者。`check` 是接在狀態後面的檢查短句，
+        /// 符號和提示層一樣放在尾端、不壓縮，窄 Sidebar 截斷的是前段文字。
         case task(String, tooltip: String, check: TaskCheckSummary? = nil)
 
         /// 顯示與語音朗讀用的文字；任務層的檢查短句已包含在內（符號只畫在畫面上）。
@@ -61,6 +62,14 @@ final class WorkspaceSidebarViewController: NSViewController {
             case .task(_, let tooltip, _): tooltip
             case .notice(let text, let check?): "\(text)\n\(check.text)"
             default: text
+            }
+        }
+
+        /// 第二行尾端要畫的檢查符號；branch、目錄沒有。
+        var check: TaskCheckSummary? {
+            switch self {
+            case .notice(_, let check), .task(_, _, let check): check
+            case .branch, .directory: nil
             }
         }
 
@@ -672,7 +681,7 @@ private final class WorkspaceRowView: NSTableCellView {
     private let nameLabel = NSTextField(labelWithString: "")
     private let detailIcon = NSImageView()
     private let detailLabel = NSTextField(wrappingLabelWithString: "")
-    /// 提示層尾端的檢查符號，不壓縮。
+    /// 第二行尾端的檢查符號（提示層與任務層），不壓縮。
     private let checkIcon = NSImageView()
     private let countLabel = Typography.dataLabel()
     private let shortcutLabel = Typography.dataLabel()
@@ -779,13 +788,14 @@ private final class WorkspaceRowView: NSTableCellView {
             detailIcon.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
             detailLabel.lineBreakMode = .byTruncatingTail
             isNotice = false
-        case .notice(_, let check):
-            checkIcon.image = check?.symbolImage()
+        case .notice:
             detailIcon.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
             detailLabel.lineBreakMode = .byWordWrapping
             isNotice = true
         }
-        if case .notice(_, let check) = row.detail { checkIcon.isHidden = check == nil } else { checkIcon.isHidden = true }
+        let check = row.detail.check
+        checkIcon.image = check?.symbolImage()
+        checkIcon.isHidden = check == nil
         detailLabel.maximumNumberOfLines = isNotice ? 2 : 1
         detailBelowName.isActive = !isNotice
         detailBelowBadge.isActive = isNotice
@@ -801,19 +811,15 @@ private final class WorkspaceRowView: NSTableCellView {
         setAccessibilityLabel("\(row.name)\(status)，\(row.detail.spokenText)\(count)\(shortcut)")
     }
 
-    /// 任務層：「任務 · 進行中 · 」後面接彩色符號與短句；符號用 attachment，顏色烤進圖裡。
+    /// 任務層：「任務 · 進行中 · 」後面接彩色短句；符號在尾端的 `checkIcon`，文字太長時截斷的是這段。
     private static func taskText(
         _ text: String, check: TaskCheckSummary, in appearance: NSAppearance
     ) -> NSAttributedString {
-        let color = check.color(in: appearance)
         let plain: [NSAttributedString.Key: Any] = [.font: Typography.data, .foregroundColor: NSColor.secondaryLabelColor]
         let prefix = String(text.dropLast(check.text.count))
         let result = NSMutableAttributedString(string: prefix, attributes: plain)
-        let attachment = NSTextAttachment()
-        attachment.image = check.symbolImage().withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold).applying(.init(paletteColors: [color])))
-        result.append(NSAttributedString(attachment: attachment))
-        result.append(NSAttributedString(string: " \(check.text)", attributes: [.font: Typography.data, .foregroundColor: color]))
+        result.append(NSAttributedString(
+            string: check.text, attributes: [.font: Typography.data, .foregroundColor: check.color(in: appearance)]))
         return result
     }
 
@@ -834,10 +840,9 @@ private final class WorkspaceRowView: NSTableCellView {
         detailLabel.font = isNotice ? Typography.text : Typography.data
         detailLabel.textColor = isNotice ? .labelColor : .secondaryLabelColor
         detailIcon.contentTintColor = .secondaryLabelColor
-        switch detail {
-        case .notice(_, let check?): checkIcon.contentTintColor = check.color(in: effectiveAppearance)
-        case .task(let text, _, let check?): detailLabel.attributedStringValue = Self.taskText(text, check: check, in: effectiveAppearance)
-        default: break
+        if let check = detail.check { checkIcon.contentTintColor = check.color(in: effectiveAppearance) }
+        if case .task(let text, _, let check?) = detail {
+            detailLabel.attributedStringValue = Self.taskText(text, check: check, in: effectiveAppearance)
         }
         countLabel.textColor = .secondaryLabelColor
         shortcutLabel.textColor = .secondaryLabelColor

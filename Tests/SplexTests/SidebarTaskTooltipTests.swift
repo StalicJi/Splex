@@ -86,9 +86,10 @@ final class SidebarTaskTooltipTests: XCTestCase {
     // MARK: - 檢查狀態
 
     private func checkStatus(
-        _ phase: TaskCheckStatus.Phase, stale: Bool = false, stepState: TaskCheckStep.StepState = .failed(exitCode: 1)
+        _ phase: TaskCheckStatus.Phase, stale: Bool = false, stepState: TaskCheckStep.StepState = .failed(exitCode: 1),
+        stepName: String = "測試"
     ) -> TaskCheckStatus {
-        let step = TaskCheckStep(checkID: CheckID(), name: "測試", command: "make test", state: stepState, duration: 3)
+        let step = TaskCheckStep(checkID: CheckID(), name: stepName, command: "make test", state: stepState, duration: 3)
         return TaskCheckStatus(
             phase: phase, isStale: stale, modifiedPaths: [], steps: [step],
             startedAt: Date(timeIntervalSince1970: 1_792_000_000), finishedAt: Date(timeIntervalSince1970: 1_792_000_003),
@@ -111,9 +112,47 @@ final class SidebarTaskTooltipTests: XCTestCase {
         try applyCheckStatus(checkStatus(.failed(step: 0)))
 
         let label = try taskLabel(table, row: 1)
-        XCTAssertEqual(label.stringValue, "任務 · 進行中 · \u{FFFC} 測試失敗", "狀態後接符號與短句")
+        XCTAssertEqual(label.stringValue, "任務 · 進行中 · 測試失敗", "狀態後接短句；符號在第二行尾端")
+        let icons = descendants(of: NSImageView.self, in: try rowCell(table, row: 1)).filter {
+            !$0.isHiddenOrHasHiddenAncestor && $0.image?.accessibilityDescription == "測試失敗"
+        }
+        XCTAssertEqual(icons.count, 1, "第二行尾端有檢查符號")
         XCTAssertTrue(label.toolTip?.contains("第 1/1 項，結束碼 1") == true, "\(String(describing: label.toolTip))")
         XCTAssertTrue(try rowCell(table, row: 1).accessibilityLabel()?.contains("測試失敗") == true)
+    }
+
+    /// 220pt 的 Sidebar、任務層第二行很長：前段文字（任務狀態＋短句）截斷，尾端的檢查符號完整可見；
+    /// 完整短句寫在 tooltip 與語音名稱。
+    func testTaskLayerCheckSymbolStaysVisibleInNarrowSidebar() throws {
+        let window = try makeController(existingTasks: [nil])
+        window.orderFront(nil)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        split.splitView.setPosition(220, ofDividerAt: 0)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let table = try sidebarTable(in: window)
+        XCTAssertFalse(table.isHiddenOrHasHiddenAncestor, "Sidebar 沒有收合")
+        XCTAssertEqual(table.frame.width, 220, accuracy: 1, "Sidebar 縮到最窄 220pt")
+        let phrase = "端對端整合測試資料庫遷移失敗"
+        try applyCheckStatus(checkStatus(.failed(step: 0), stepName: "端對端整合測試資料庫遷移"))
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let cell = try rowCell(table, row: 1)
+        cell.layoutSubtreeIfNeeded()
+        let icons = descendants(of: NSImageView.self, in: cell).filter {
+            !$0.isHiddenOrHasHiddenAncestor && $0.image?.accessibilityDescription == phrase
+        }
+        XCTAssertEqual(icons.count, 1, "任務層第二行尾端有檢查符號")
+        let icon = try XCTUnwrap(icons.first)
+        let frame = icon.convert(icon.bounds, to: cell)
+        XCTAssertGreaterThan(frame.width, 0, "符號沒有被壓扁")
+        XCTAssertGreaterThanOrEqual(frame.width, icon.intrinsicContentSize.width - 0.5, "符號完整")
+        XCTAssertTrue(cell.bounds.contains(frame), "符號在列裡面：\(frame) / \(cell.bounds)")
+        XCTAssertEqual(icon.contentCompressionResistancePriority(for: .horizontal), .required)
+
+        let label = try taskLabel(table, row: 1)
+        XCTAssertLessThanOrEqual(label.convert(label.bounds, to: cell).maxX, frame.minX, "前段文字在符號前面截斷")
+        XCTAssertTrue(label.toolTip?.contains(phrase) == true, "\(String(describing: label.toolTip))")
+        XCTAssertTrue(cell.accessibilityLabel()?.contains(phrase) == true, "\(String(describing: cell.accessibilityLabel()))")
     }
 
     /// WAIT 的「回答完成」那一層：第二行尾端放不壓縮的符號，短句只在語音名稱與 tooltip。
