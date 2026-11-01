@@ -114,6 +114,38 @@ final class ProjectChecksSheetTests: XCTestCase {
         XCTAssertEqual(try names(table), ["C", "A", "B"])
     }
 
+    /// 真實的方向鍵事件一定帶 `.function`（數字鍵盤的還帶 `.numericPad`），⌥↑／⌥↓ 仍要能排序。
+    func testOptionArrowKeysMoveRowWithRealArrowEvents() throws {
+        let sheet = try presentSheet()
+        let table = try table(in: sheet)
+        for name in ["A", "B", "C"] { try addRow(name: name, command: "echo \(name)", in: sheet) }
+
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        table.keyDown(with: try arrowEvent(.upArrow, modifiers: [.option, .function], in: sheet))
+        XCTAssertEqual(try names(table), ["A", "C", "B"], "⌥↑ 把選取的列上移")
+        XCTAssertEqual(table.selectedRow, 1, "選取跟著移動的列")
+
+        table.keyDown(with: try arrowEvent(.downArrow, modifiers: [.option, .function, .numericPad], in: sheet))
+        XCTAssertEqual(try names(table), ["A", "B", "C"], "帶 .numericPad 的 ⌥↓ 也要下移")
+        XCTAssertEqual(table.selectedRow, 2)
+
+        table.keyDown(with: try arrowEvent(.upArrow, modifiers: [.function], in: sheet))
+        XCTAssertEqual(try names(table), ["A", "B", "C"], "沒有 ⌥ 的方向鍵只移動選取，不排序")
+        XCTAssertEqual(table.selectedRow, 1)
+
+        table.keyDown(with: try arrowEvent(.upArrow, modifiers: [.option, .shift, .function], in: sheet))
+        XCTAssertEqual(try names(table), ["A", "B", "C"], "⌥⇧↑ 不是排序快捷鍵")
+    }
+
+    private func arrowEvent(_ key: NSEvent.SpecialKey, modifiers: NSEvent.ModifierFlags, in sheet: NSWindow) throws -> NSEvent {
+        let characters = String(Character(UnicodeScalar(key.rawValue)!))
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: sheet.windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false,
+            keyCode: key == .upArrow ? 126 : 125))
+    }
+
     func testCancelDoesNotCreateProject() throws {
         let sheet = try presentSheet()
         try addRow(name: "建置", command: "make", in: sheet)
