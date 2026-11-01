@@ -43,7 +43,8 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     private let outline = KeyViewLoopOutlineView()
     private let diffView = GitDiffView()
     /// 逐檔範圍不用滑鼠也能審閱：Tab／⇧Tab 在搜尋檔案 → 檔案清單 → diff 之間循環。
-    private var keyViewLoop: KeyViewLoop?
+    /// 外層可以用 `trailingViews` 把自己的控制項接在 diff 後面（審閱畫面的簡報面板）。
+    private(set) var keyViewLoop: KeyViewLoop?
     private let pathLabel = Typography.dataLabel()
     private let modeControl = NSSegmentedControl()
     private let diffRequest = LatestRequest()

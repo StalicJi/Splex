@@ -84,6 +84,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         }
         updateCommentButtons()
         connectBriefPanel()
+        connectBriefKeyViews()
     }
 
     @available(*, unavailable)
@@ -171,6 +172,14 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
             briefPanel.bottomAnchor.constraint(equalTo: briefContainer.bottomAnchor),
             briefPanel.leadingAnchor.constraint(equalTo: separator.trailingAnchor),
         ])
+    }
+
+    /// 簡報面板接在變更區 Tab 循環（搜尋欄 → 檔案清單 → diff）的尾端；面板收起時它的控制項隱藏，loop 自動略過。
+    /// 由這裡接，`GitChangesPane` 不必認識簡報面板。
+    private func connectBriefKeyViews() {
+        guard let loop = changes.keyViewLoop else { return }
+        loop.trailingViews = { [weak briefPanel] in briefPanel?.keyViews ?? [] }
+        briefPanel.keyViewLoop = loop
     }
 
     private func updateBriefVisibility() {

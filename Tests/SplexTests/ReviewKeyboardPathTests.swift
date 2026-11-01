@@ -46,17 +46,22 @@ final class ReviewKeyboardPathTests: XCTestCase {
     }
 
     /// 建立「App」與任務「Fix Login」兩個 Workspace，選取任務那個；視窗還沒顯示。
-    private func makeController(taskState: TaskState) throws -> (MainWindowController, NSWindow, TaskModel) {
+    /// `lastCheck`：任務上一次的檢查結果；有的話同時替 repository 設定一項檢查，簡報面板才會列出步驟。
+    private func makeController(
+        taskState: TaskState, lastCheck: TaskCheckRun? = nil
+    ) throws -> (MainWindowController, NSWindow, TaskModel) {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
-        let task = TaskModel(
+        var task = TaskModel(
             id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
+        task.lastCheck = lastCheck
+        if lastCheck != nil { workspaces.saveTestCheck(forRepository: "/work/app") }
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let controller = MainWindowController(manager: workspaces, tasks: tasks, reviewComments: book,
             logRoot: TestCheckLogs.root)
@@ -65,8 +70,8 @@ final class ReviewKeyboardPathTests: XCTestCase {
     }
 
     /// 選取進行中的任務「Fix Login」，視窗顯示後用任務選單的動作進入審閱，等第一個檔案（f0.txt）的 diff 載入。
-    private func enterReview() throws -> (NSWindow, TaskModel, TaskReviewViewController) {
-        let (controller, window, task) = try makeController(taskState: .working)
+    private func enterReview(lastCheck: TaskCheckRun? = nil) throws -> (NSWindow, TaskModel, TaskReviewViewController) {
+        let (controller, window, task) = try makeController(taskState: .working, lastCheck: lastCheck)
         window.orderFront(nil)
 
         controller.toggleReview(nil)
@@ -99,13 +104,76 @@ final class ReviewKeyboardPathTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === fileList, "搜尋欄 → 檔案清單")
         pressTab(in: window)
         XCTAssertTrue(window.firstResponder === diffTable, "檔案清單 → diff")
-        pressTab(in: window)
-        XCTAssertTrue(isFocused(searchField, in: window), "diff → 回到搜尋欄")
+        // 簡報面板裡能取得焦點的控制項接在 diff 後面（Full Keyboard Access 開啟時才含按鈕），走完回到搜尋欄。
+        let panelViews = tabThroughBriefPanel(in: window)
+        XCTAssertTrue(isFocused(searchField, in: window), "diff → （簡報面板）→ 回到搜尋欄")
 
         window.sendEvent(try key(.tab, modifiers: .shift, in: window))
-        XCTAssertTrue(window.firstResponder === diffTable, "⇧Tab 反向：搜尋欄 → diff")
+        XCTAssertTrue(window.firstResponder === (panelViews.last ?? diffTable), "⇧Tab 反向：搜尋欄 → 面板最後一個或 diff")
+        for _ in panelViews { pressTab(shift: true, in: window) }
+        XCTAssertTrue(window.firstResponder === diffTable, "⇧Tab 反向：面板 → diff")
         pressTab(shift: true, in: window)
         XCTAssertTrue(window.firstResponder === fileList, "⇧Tab 反向：diff → 檔案清單")
+    }
+
+    /// 簡報面板顯示時，Tab 從 diff 進到面板第一個能取得焦點的控制項，依視覺順序走完再回到搜尋欄；⇧Tab 反向。
+    /// 本機 Full Keyboard Access 關閉時按鈕不能取得焦點，至少失敗步驟的輸出尾段（可選取的文字）在路徑上。
+    func testTabEntersBriefPanelAndReturnsToSearch() throws {
+        let (window, _, _) = try enterReview(lastCheck: .failedTestRun())
+        let panel = try visibleBriefPanel(in: window)
+        let searchField = try searchField(in: window)
+        let diffTable = try diffView(in: window).tableView
+        let expected = focusableControls(in: panel)
+        XCTAssertTrue(expected.contains { $0 is NSTextView }, "失敗步驟的輸出尾段能取得焦點")
+
+        XCTAssertTrue(window.makeFirstResponder(diffTable))
+        let visited = tabThroughBriefPanel(in: window)
+        XCTAssertEqual(visited.first, expected.first, "diff → 面板第一個控制項")
+        XCTAssertEqual(visited, expected, "依視覺順序走完面板裡能取得焦點的控制項")
+        XCTAssertTrue(isFocused(searchField, in: window), "面板最後一個 → 回到搜尋欄")
+
+        window.sendEvent(try key(.tab, modifiers: .shift, in: window))
+        XCTAssertTrue(window.firstResponder === expected.last, "⇧Tab：搜尋欄 → 面板最後一個")
+        XCTAssertTrue(window.makeFirstResponder(try XCTUnwrap(expected.first)))
+        pressTab(shift: true, in: window)
+        XCTAssertTrue(window.firstResponder === diffTable, "⇧Tab：面板第一個 → diff")
+    }
+
+    /// 面板重建（換了一次檢查、輸出不同）後，Tab 走到的是新的控制項，不是重建前的舊 View。
+    func testTabFollowsRebuiltBriefPanel() throws {
+        let (window, task, review) = try enterReview(lastCheck: .failedTestRun(tail: "FAIL 1"))
+        let panel = try visibleBriefPanel(in: window)
+        let run = TaskCheckRun.failedTestRun(tail: "FAIL 2")
+        controller?.checkStatusProvider = { _ in
+            TaskCheckStatus(
+                phase: .failed(step: 0), isStale: false, modifiedPaths: [], steps: run.steps,
+                startedAt: run.startedAt.addingTimeInterval(60), finishedAt: run.finishedAt?.addingTimeInterval(60))
+        }
+        review.refreshBrief()
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+
+        XCTAssertTrue(window.makeFirstResponder(try diffView(in: window).tableView))
+        let visited = tabThroughBriefPanel(in: window)
+        let outputs = visited.compactMap { $0 as? NSTextView }
+        XCTAssertEqual(outputs.map(\.string), ["FAIL 2"], "Tab 走到重建後的輸出尾段：\(visited)")
+        XCTAssertTrue(outputs.allSatisfy { $0.isDescendant(of: panel) && $0.window != nil })
+        XCTAssertEqual(visited, focusableControls(in: panel))
+    }
+
+    /// 簡報收起時面板的控制項都隱藏，Tab 不會走進去：diff → 搜尋欄，⇧Tab 搜尋欄 → diff。
+    func testTabSkipsCollapsedBriefPanel() throws {
+        let (window, _, review) = try enterReview(lastCheck: .failedTestRun())
+        let panel = try visibleBriefPanel(in: window)
+        review.isBriefVisible = false
+        XCTAssertTrue(panel.isHiddenOrHasHiddenAncestor)
+        let searchField = try searchField(in: window)
+        let diffTable = try diffView(in: window).tableView
+
+        XCTAssertTrue(window.makeFirstResponder(diffTable))
+        pressTab(in: window)
+        XCTAssertTrue(isFocused(searchField, in: window), "收起時 diff → 搜尋欄")
+        window.sendEvent(try key(.tab, modifiers: .shift, in: window))
+        XCTAssertTrue(window.firstResponder === diffTable, "收起時 ⇧Tab 搜尋欄 → diff")
     }
 
     /// 審閱畫面隱藏時，它的 Tab 循環不能截斷主視窗的 Tab 鏈：離開審閱後 Sidebar 照樣 Tab／⇧Tab 得出去，
@@ -250,6 +318,38 @@ final class ReviewKeyboardPathTests: XCTestCase {
         } else {
             window.selectNextKeyView(nil)
         }
+    }
+
+    /// 從目前焦點（diff）連按 Tab，回傳依序落在簡報面板裡的 View；離開面板就停（最多 30 次）。
+    private func tabThroughBriefPanel(in window: NSWindow) -> [NSView] {
+        let panel = try? visibleBriefPanel(in: window)
+        var visited: [NSView] = []
+        for _ in 0..<30 {
+            pressTab(in: window)
+            guard let panel, let view = window.firstResponder as? NSView, view.isDescendant(of: panel) else { break }
+            visited.append(view)
+        }
+        return visited
+    }
+
+    /// 面板裡此刻能取得焦點的按鈕與輸出文字，依視覺順序（上到下、同一列左到右）。
+    private func focusableControls(in panel: NSView) -> [NSView] {
+        let buttons: [NSView] = descendants(of: NSButton.self, in: panel)
+        let texts: [NSView] = descendants(of: NSTextView.self, in: panel)
+        let focusable = (buttons + texts).filter { !$0.isHiddenOrHasHiddenAncestor && $0.canBecomeKeyView }
+        return focusable.sorted { isVisuallyBefore($0, $1) }
+    }
+
+    private func isVisuallyBefore(_ lhs: NSView, _ rhs: NSView) -> Bool {
+        let left = lhs.convert(lhs.bounds, to: nil)
+        let right = rhs.convert(rhs.bounds, to: nil)
+        if abs(left.maxY - right.maxY) > 1 { return left.maxY > right.maxY }
+        return left.minX < right.minX
+    }
+
+    private func visibleBriefPanel(in window: NSWindow) throws -> TaskBriefPanel {
+        try XCTUnwrap(descendants(of: TaskBriefPanel.self, in: window.contentView).first { !$0.isHiddenOrHasHiddenAncestor },
+                      "簡報面板顯示中")
     }
 
     /// 搜尋欄編輯中時 first responder 是視窗的欄位編輯器，它的 delegate 是搜尋欄。

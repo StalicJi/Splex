@@ -25,6 +25,12 @@ final class TaskBriefPanel: NSView {
     var logURLForStep: (Int) -> URL? = { _ in nil }
     /// 執行中步驟的經過時間以這個時間計算；測試換成固定時間。
     var now: () -> Date = Date.init
+    /// 審閱畫面把面板接進變更區的 Tab 循環（搜尋欄 → 檔案清單 → diff → 面板）；面板的控制項按 Tab 時先問它。
+    weak var keyViewLoop: KeyViewLoop?
+
+    /// 面板裡能用 Tab 走到的控制項（按鈕、勾選框、輸出尾段），依視覺順序：上到下、同一列左到右。
+    /// 每次都從目前的子 View 找，重建後自然是新的那一批。
+    var keyViews: [NSView] { Self.keyViews(in: stack) }
 
     private struct Content: Equatable {
         let task: TaskModel
@@ -321,6 +327,13 @@ final class TaskBriefPanel: NSView {
         window.makeFirstResponder((target as? NSScrollView)?.documentView ?? target)
     }
 
+    /// stack 的子 View 依排列順序存放，深度優先走一遍就是視覺順序。
+    private static func keyViews(in root: NSView) -> [NSView] {
+        root.subviews.flatMap { subview -> [NSView] in
+            subview is BriefKeyView ? [subview] : keyViews(in: subview)
+        }
+    }
+
     private static func descendant(identifiedBy key: NSUserInterfaceItemIdentifier, in root: NSView) -> NSView? {
         for subview in root.subviews {
             if subview.identifier == key { return subview }
@@ -447,7 +460,7 @@ final class TaskBriefPanel: NSView {
     }
 
     private static func makeOutputView(_ text: String, width: CGFloat) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = OutputTextView.scrollableTextView()
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
@@ -472,10 +485,33 @@ final class TaskBriefPanel: NSView {
     }
 }
 
+/// 面板裡能用 Tab 走到的 View：按 Tab／⇧Tab 時先問面板接上的 `KeyViewLoop`，沒接上時照 AppKit 的順序。
+@MainActor
+private protocol BriefKeyView: NSView {}
+
+extension BriefKeyView {
+    var briefKeyViewLoop: KeyViewLoop? {
+        var view = superview
+        while let current = view {
+            if let panel = current as? TaskBriefPanel { return panel.keyViewLoop }
+            view = current.superview
+        }
+        return nil
+    }
+}
+
 /// 點了就呼叫 handler 的按鈕；面板每次重建，用閉包比用 tag 對回步驟簡單。
 @MainActor
-private final class ActionButton: NSButton {
+private final class ActionButton: NSButton, BriefKeyView {
     var handler: () -> Void
+
+    override var nextValidKeyView: NSView? {
+        briefKeyViewLoop?.next(after: self) ?? super.nextValidKeyView
+    }
+
+    override var previousValidKeyView: NSView? {
+        briefKeyViewLoop?.previous(before: self) ?? super.previousValidKeyView
+    }
 
     init(title: String, handler: @escaping () -> Void) {
         self.handler = handler
@@ -491,6 +527,18 @@ private final class ActionButton: NSButton {
     }
 
     @objc private func runHandler() { handler() }
+}
+
+/// 輸出尾段的文字：可選取、可用 Tab 走到。
+@MainActor
+private final class OutputTextView: NSTextView, BriefKeyView {
+    override var nextValidKeyView: NSView? {
+        briefKeyViewLoop?.next(after: self) ?? super.nextValidKeyView
+    }
+
+    override var previousValidKeyView: NSView? {
+        briefKeyViewLoop?.previous(before: self) ?? super.previousValidKeyView
+    }
 }
 
 @MainActor

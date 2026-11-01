@@ -16,6 +16,10 @@ protocol KeyViewLoopMember: NSView {
 @MainActor
 final class KeyViewLoop {
     private let members: [any KeyViewLoopMember]
+    /// 接在成員後面一起循環的 View（例如審閱畫面的簡報面板），依 Tab 的順序。每次按 Tab 時才取，
+    /// 外層重建子 View 後自然換成新的；不在畫面上的略過，不影響成員的循環。
+    /// 這些 View 要像成員一樣覆寫 `nextValidKeyView`／`previousValidKeyView` 先問這個 loop，否則走不回成員。
+    var trailingViews: () -> [NSView] = { [] }
 
     /// 成員依 Tab 的順序排列；成員只弱參照這個 loop，由建立者持有。
     init(_ members: [any KeyViewLoopMember]) {
@@ -31,12 +35,19 @@ final class KeyViewLoop {
         neighbor(of: view, offset: -1)
     }
 
+    /// 跳過此刻不能取得焦點的 View（例如 Full Keyboard Access 關閉時的按鈕）。
     private func neighbor(of view: NSView, offset: Int) -> NSView? {
-        guard isOnScreen, let index = members.firstIndex(where: { $0 === view }) else { return nil }
-        return members[(index + offset + members.count) % members.count]
+        guard members.allSatisfy(Self.isOnScreen) else { return nil }
+        let order: [NSView] = members + trailingViews().filter(Self.isOnScreen)
+        guard let index = order.firstIndex(where: { $0 === view }) else { return nil }
+        for distance in 1...order.count {
+            let candidate = order[(index + offset * distance + order.count * distance) % order.count]
+            if candidate.canBecomeKeyView { return candidate }
+        }
+        return nil
     }
 
-    private var isOnScreen: Bool {
-        members.allSatisfy { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor }
+    private static func isOnScreen(_ view: NSView) -> Bool {
+        view.window != nil && !view.isHiddenOrHasHiddenAncestor
     }
 }
