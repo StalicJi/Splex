@@ -15,8 +15,8 @@ Vendor/GhosttyKit.xcframework/
 Vendor/GhosttyResources/
 Vendor/.ghosttykit-build-key
 
-# Claude Code 個人設定（不進版控）
-.claude/settings.local.json
+# Claude Code 個人設定與 agent 記憶（不進版控）
+.claude/
 
 # Impeccable 過程產物（評審報告、截圖、執行期 log、個人設定）
 .impeccable/critique/
