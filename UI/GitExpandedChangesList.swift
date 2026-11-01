@@ -22,7 +22,7 @@ final class GitExpandedChangesList: NSObject {
         didSet { sections.forEach { $0.keyViewLoop = keyViewLoop } }
     }
 
-    /// 展開中的區段的 diff 表格，依由上到下的順序。
+    /// 展開且已載入的區段的 diff 表格，依由上到下的順序。
     var keyViewMembers: [any KeyViewLoopMember] { sections.compactMap(\.keyViewMember) }
 
     private let scrollView = NSScrollView()
@@ -185,8 +185,10 @@ final class GitCommitFileSection: NSObject {
         didSet { if hasDiffView { diffView.keyViewLoopMember.keyViewLoop = keyViewLoop } }
     }
 
-    /// 展開中才有；收合的區段不在 Tab 循環裡。
-    var keyViewMember: (any KeyViewLoopMember)? { isExpanded ? diffView.keyViewLoopMember : nil }
+    /// 展開且 diff 已載入有內容才是 Tab 停點；收合、讀取中、載入失敗或沒有內容的區段略過，免得焦點停在沒東西可操作的表格。
+    var keyViewMember: (any KeyViewLoopMember)? {
+        isExpanded && loadedRows?.isEmpty == false ? diffView.keyViewLoopMember : nil
+    }
 
     private(set) var isExpanded = false
     private(set) var isLoaded = false
@@ -226,6 +228,11 @@ final class GitCommitFileSection: NSObject {
         diffView.commentChange = change
         diffView.commenting = commenting
         diffView.keyViewLoopMember.keyViewLoop = keyViewLoop
+        // Tab 移到捲出可視範圍的區段時，把整個區段捲進來，焦點不會停在看不見的表格。
+        diffView.onFocus = { [weak self] in
+            guard let self else { return }
+            self.view.scrollToVisible(self.view.bounds)
+        }
         return diffView
     }
 

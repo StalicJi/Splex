@@ -404,6 +404,98 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertEqual(logScroll.frame.width, expandedWidth, "回到收合前的寬度")
     }
 
+    // MARK: - 「全部」範圍的 Tab 循環
+
+    /// 兩個區段：Tab 在區段的 diff 之間循環（Git 歷史沒有簡報面板），⇧Tab 反向。
+    func testTabInAllScopeCyclesSectionDiffs() throws {
+        let (window, pane) = try makeAllScopePane(changes: ["a.txt", "b.txt"])
+        let tables = try loadedSectionTables(in: pane, count: 2)
+        XCTAssertTrue(window.makeFirstResponder(tables[0]))
+
+        window.selectNextKeyView(nil)
+        XCTAssertTrue(window.firstResponder === tables[1], "第一個區段 → 第二個區段")
+        window.selectNextKeyView(nil)
+        XCTAssertTrue(window.firstResponder === tables[0], "最後一個區段 → 繞回第一個")
+        window.selectPreviousKeyView(nil)
+        XCTAssertTrue(window.firstResponder === tables[1], "⇧Tab 反向")
+    }
+
+    /// 讀取中的區段不是停點：還沒載完的 c.txt 被略過。
+    func testTabInAllScopeSkipsLoadingSection() throws {
+        let (window, pane) = try makeAllScopePane(changes: ["a.txt", "b.txt", "c.txt"], hangingPath: "c.txt")
+        let tables = try loadedSectionTables(in: pane, count: 2)
+        XCTAssertTrue(window.makeFirstResponder(tables[0]))
+
+        window.selectNextKeyView(nil)
+        XCTAssertTrue(window.firstResponder === tables[1])
+        window.selectNextKeyView(nil)
+        XCTAssertTrue(window.firstResponder === tables[0], "略過讀取中的區段，直接繞回第一個")
+        window.selectPreviousKeyView(nil)
+        XCTAssertTrue(window.firstResponder === tables[1], "⇧Tab 也略過")
+    }
+
+    /// Tab 到捲出可視範圍的區段時，清單會把它捲進來（往下、往回兩個方向）。
+    func testTabScrollsFocusedSectionIntoView() throws {
+        let paths = (0..<12).map { "f\($0).txt" }
+        let (window, pane) = try makeAllScopePane(changes: paths)
+        let tables = try loadedSectionTables(in: pane, count: paths.count)
+        let scroll = try XCTUnwrap(descendants(of: NSScrollView.self, in: pane.view)
+            .first { $0.accessibilityLabel() == "全部變更" })
+        let document = try XCTUnwrap(scroll.documentView)
+        func isVisible(_ table: NSTableView) -> Bool {
+            scroll.documentVisibleRect.intersects(table.convert(table.bounds, to: document))
+        }
+        XCTAssertTrue(window.makeFirstResponder(tables[0]))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: document.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        XCTAssertFalse(isVisible(tables[0]), "前提：第一個區段已捲出可視範圍")
+
+        window.makeFirstResponder(tables[tables.count - 1])
+        window.selectNextKeyView(nil)
+        XCTAssertTrue(window.firstResponder === tables[0])
+        XCTAssertTrue(isVisible(tables[0]), "Tab 回到第一個區段時捲進可視範圍")
+
+        window.selectPreviousKeyView(nil)
+        XCTAssertTrue(window.firstResponder === tables[tables.count - 1])
+        XCTAssertTrue(isVisible(tables[tables.count - 1]), "⇧Tab 回到最後一個區段時捲進可視範圍")
+    }
+
+    private func makeAllScopePane(
+        changes paths: [String], hangingPath: String? = nil
+    ) throws -> (NSWindow, GitChangesPane) {
+        let scopeKey = "SplexGitChangesScope"
+        let saved = UserDefaults.standard.object(forKey: scopeKey)
+        addTeardownBlock { UserDefaults.standard.set(saved, forKey: scopeKey) }
+        let pane = GitChangesPane()
+        pane.setScope(.all)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 300), styleMask: [.titled, .resizable],
+            backing: .buffered, defer: false)
+        pane.view.frame = try XCTUnwrap(window.contentView).bounds
+        pane.view.autoresizingMask = [.width, .height]
+        window.contentView?.addSubview(pane.view)
+        window.orderFront(nil)
+        addTeardownBlock { window.orderOut(nil) }
+        pane.show(FakeChangeSource(
+            changes: paths.map { GitFileChange(status: .modified, path: $0, oldPath: nil) }, hangingPath: hangingPath))
+        return (window, pane)
+    }
+
+    /// 等 `count` 個區段的 diff 載入，回傳它們的表格（由上到下）。
+    private func loadedSectionTables(in pane: GitChangesPane, count: Int) throws -> [NSTableView] {
+        let tables: () -> [NSTableView] = {
+            self.descendants(of: GitDiffView.self, in: pane.view)
+                .filter { !$0.isHiddenOrHasHiddenAncestor && !$0.rows.isEmpty }
+                .map(\.tableView)
+                .sorted {
+                    $0.convert($0.bounds.origin, to: $0.window?.contentView).y
+                        > $1.convert($1.bounds.origin, to: $1.window?.contentView).y
+                }
+        }
+        waitUntil("\(count) 個區段的 diff 載入") { tables().count == count }
+        return tables()
+    }
+
     // MARK: - 輔助
 
     /// 變更分頁不綁 commit：任何一組變更都能顯示檔案樹與逐檔 diff，沒有變更時顯示來源自己的說明。
@@ -515,9 +607,12 @@ private struct FakeGitRepository: GitRepository {
 /// 不屬於任何 commit 的一組變更；每個檔案的 diff 都是一行新增。
 private struct FakeChangeSource: GitChangeSource {
     let changes: [GitFileChange]
+    /// 這個路徑的 diff 永遠讀取中（模擬還沒載完的區段）。
+    var hangingPath: String?
     var emptyMessage: String { "沒有任何修改。" }
 
     func diff(of change: GitFileChange) async throws -> GitDiff {
-        GitDiff(lines: [GitDiffLine(kind: .addition, text: "+\(change.path)")], isBinary: false, isTruncated: false)
+        if change.path == hangingPath { try await Task.sleep(nanoseconds: 600_000_000_000) }
+        return GitDiff(lines: [GitDiffLine(kind: .addition, text: "+\(change.path)")], isBinary: false, isTruncated: false)
     }
 }

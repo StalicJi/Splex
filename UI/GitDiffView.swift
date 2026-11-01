@@ -85,6 +85,12 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     /// 測試用。
     var tableView: NSTableView { table }
 
+    /// 表格取得焦點時呼叫；「全部」範圍用它把該區段捲進可視範圍。
+    var onFocus: (() -> Void)? {
+        get { table.onFocus }
+        set { table.onFocus = newValue }
+    }
+
     /// 外層把 diff 表格加進 Tab 循環（`KeyViewLoop`）用。
     var keyViewLoopMember: any KeyViewLoopMember { table }
 
@@ -524,6 +530,7 @@ private final class GitDiffTableView: NSTableView, KeyViewLoopMember {
     var copyText: ((IndexSet) -> String)?
     var pasteboard = NSPasteboard.general
     weak var keyViewLoop: KeyViewLoop?
+    var onFocus: (() -> Void)?
 
     override var nextValidKeyView: NSView? {
         keyViewLoop?.next(after: self) ?? super.nextValidKeyView
@@ -531,6 +538,12 @@ private final class GitDiffTableView: NSTableView, KeyViewLoopMember {
 
     override var previousValidKeyView: NSView? {
         keyViewLoop?.previous(before: self) ?? super.previousValidKeyView
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocus?() }
+        return accepted
     }
     /// 只有可以留言時才設定；nil 時 Return 照原本交給 NSTableView（Git 歷史）。
     var onReturn: (() -> Void)?
