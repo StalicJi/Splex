@@ -427,6 +427,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.toggleGitHistory()
     }
 
+    /// 焦點不在 Git 歷史裡時（例如切回 Workspace 後還留在 Sidebar），Esc 不會經過 Git 歷史，
+    /// 由視窗這層接住，開著 Git 歷史就一律能回到終端機。
+    /// 其他情況交給下一個 responder；NSResponder 在執行期沒有實作 cancelOperation，不能呼叫 super（會閃退）。
+    override func cancelOperation(_ sender: Any?) {
+        if content.isShowingGitHistory {
+            content.setGitHistoryVisible(false)
+        } else {
+            nextResponder?.doCommand(by: #selector(cancelOperation(_:)))
+        }
+    }
+
     private func updateGitHistoryButton() {
         guard let item = gitHistoryItem else { return }
         let isOn = content.isShowingGitHistory

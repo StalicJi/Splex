@@ -1250,6 +1250,33 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: appSession.view), true)
     }
 
+    /// 點 Sidebar 切走再切回來時焦點留在 Workspace 清單，不在 Git 歷史裡，Esc 仍要能關閉 Git 歷史並回到終端機。
+    func testEscapeClosesGitHistoryWhenFocusStayedInSidebarAfterSwitchingBack() throws {
+        engine.makeFocusView = { FocusableView() }
+        let manager = makeManager()
+        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let appSession = try XCTUnwrap(engine.createdSessions.last)
+        let (controller, window) = try makeController(manager)
+        controller.toggleGitHistory(nil)
+        let other = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        controller.focusWorkspaceList(nil)
+        manager.selectWorkspace(other)
+        manager.selectWorkspace(app)
+        XCTAssertTrue(controller.isGitHistoryVisible)
+        let sidebarList = try XCTUnwrap(window.firstResponder as? NSTableView, "切回來後焦點還在 Workspace 清單")
+
+        // 測試行程不在前景，`window.sendEvent` 送的 Esc 不會轉換，比照 ReviewFeedbackFlowTests 從 first responder 送出。
+        sidebarList.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+
+        XCTAssertFalse(controller.isGitHistoryVisible)
+        waitForLayout()
+        XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: appSession.view), true)
+
+        // Git 歷史已關閉時 Esc 照常往下傳，不會又把它打開。
+        controller.cancelOperation(nil)
+        XCTAssertFalse(controller.isGitHistoryVisible)
+    }
+
     /// 提示看過、但 claude 仍在等：⇧⌘U 仍可用；跳到它之後它就在畫面上，沒有下一個時停用。
     func testJumpMenuItemEnabledWhileAgentStillWaiting() throws {
         let manager = makeManager()
