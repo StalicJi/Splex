@@ -24,7 +24,8 @@ final class StatusBadge: NSView {
             NotificationCenter.default.post(name: paletteDidChange, object: nil)
         }
     }
-    private static let paletteDidChange = Notification.Name("SplexStatusBadgePaletteDidChange")
+    /// 色盤改變時發出；自己取狀態色的 View（例如 SSH 列的連線圖示）監聽它重新上色。
+    static let paletteDidChange = Notification.Name("SplexStatusBadgePaletteDidChange")
 
     static let fullWidth: CGFloat = 52
     private static let height: CGFloat = 16

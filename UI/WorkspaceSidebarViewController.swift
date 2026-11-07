@@ -305,8 +305,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         }
     }
 
-    /// `clickedRow` 是按下時的列號，放開時列可能已經移動：點 Workspace 列會切換選取，收合群組裡前一個選取的成員
-    /// 回到隱藏，底下的列往上移，舊列號就指到別列（例如下面的群組列）。所以要核對還是不是按下的那一列。
+    /// `clickedRow` 是按下時的列號，放開時列可能已經變動：狀態重載可能讓 SSH 列出現或消失、群組展開或收合，
+    /// 舊列號就指到別列（例如下面的群組列）。所以要核對還是不是按下的那一列。
     @objc private func tableViewClicked() {
         let row = tableView.clickedRow
         guard rows.indices.contains(row), rows[row].id == pressedRowID else { return }
@@ -507,7 +507,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         menu.popUp(positioning: nil, at: center, in: contentView)
     }
 
-    /// SSH 選單：Sidebar 顯示時貼在選取的 Workspace 列下方；收起（例如 Focus Mode）或選取列不在畫面上時在視窗中央。
+    /// SSH 選單：Sidebar 顯示時貼在選取卡片下方；收起（例如 Focus Mode）或卡片不在畫面上時在視窗中央。
     func presentSSHMenu(_ menu: NSMenu) {
         if let anchor = sshMenuAnchor {
             menu.popUp(positioning: nil, at: anchor, in: tableView)
@@ -516,13 +516,16 @@ final class WorkspaceSidebarViewController: NSViewController {
         }
     }
 
-    /// SSH 選單貼的位置（表格座標）；nil 表示改在視窗中央。選取列被捲出畫面時貼過去看不到，也改在中央。
+    /// SSH 選單貼的位置（表格座標）：選取卡片最下面一列的卡片下緣（扣掉下方留白）。選取的 Workspace 有 SSH 列時是
+    /// 最後一條 SSH 列，選單才不會蓋住它自己的 SSH 列；選取被收進收合的群組時是群組列（表格這時沒有選取列）。
+    /// nil 表示改在視窗中央；那一列被捲出畫面時貼過去看不到，也改在中央。
     var sshMenuAnchor: NSPoint? {
-        let row = tableView.selectedRow
-        guard row >= 0, tableView.window != nil, !tableView.isHiddenOrHasHiddenAncestor else { return nil }
+        guard let row = cardSegments.lastIndex(where: { $0 != nil }), row < tableView.numberOfRows,
+              tableView.window != nil, !tableView.isHiddenOrHasHiddenAncestor
+        else { return nil }
         let rowRect = tableView.rect(ofRow: row)
         guard tableView.visibleRect.contains(rowRect) else { return nil }
-        return NSPoint(x: rowRect.minX, y: rowRect.maxY)
+        return NSPoint(x: rowRect.minX, y: rowRect.maxY - gaps(atRow: row).bottomHeight)
     }
 
     @objc private func openProject(_ sender: NSMenuItem) {
@@ -898,7 +901,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 
     // MARK: 拖曳排序
 
-    /// 群組收合時成員不能拖（規格 4.1）；群組列拖的是整組；SSH 列跟著所屬的 Workspace，自己不能拖。
+    /// 群組列拖的是整組（收合的群組沒有成員列，成員只能在展開時於群組內拖，規格 4.1）；
+    /// SSH 列跟著所屬的 Workspace，自己不能拖。
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         draggingItem = nil
         guard rows.indices.contains(row) else { return nil }
@@ -908,7 +912,6 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         case .group(let group):
             draggingItem = .group(group.projectID)
         case .workspace(let workspace):
-            if let projectID = manager.groupID(of: workspace.id), manager.isGroupCollapsed(projectID) { return nil }
             draggingItem = .workspace(workspace.id)
         }
         let item = NSPasteboardItem()
@@ -1034,8 +1037,16 @@ private final class SidebarTableView: NSTableView {
         onFocusChange?()
     }
 
+    /// 群組前後的留白算在列高裡，`row(at:)` 會落在留白所屬的那一列，但留白不屬於任何項目：
+    /// 點在留白不交給表格，不切換選取，也不觸發那一列的動作（例如未連線的 SSH 項目開始連線、群組收合）。
     override func mouseDown(with event: NSEvent) {
-        onMouseDown?(row(at: convert(event.locationInWindow, from: nil)), event.clickCount)
+        let point = convert(event.locationInWindow, from: nil)
+        let row = row(at: point)
+        if row >= 0, let rowView = rowView(atRow: row, makeIfNecessary: false) as? SidebarTableRowView,
+           rowView.isInGap(convert(point, to: rowView)) {
+            return
+        }
+        onMouseDown?(row, event.clickCount)
         super.mouseDown(with: event)
     }
 

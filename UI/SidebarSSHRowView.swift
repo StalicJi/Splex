@@ -62,6 +62,9 @@ final class SidebarSSHRowView: NSTableCellView {
         connectionIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
         connectionIcon.setAccessibilityElement(false)
         connectionIcon.translatesAutoresizingMaskIntoConstraints = false
+        // 換終端機主題時 WAIT 的黃色跟著換，不用等 Sidebar 重載。
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(paletteDidChange), name: StatusBadge.paletteDidChange, object: nil)
 
         // 狀態欄照留固定寬度（不放符號），`SSH` 與名稱才和其他列的欄位對齊、位置不變。
         let statusColumn = NSView()
@@ -125,6 +128,10 @@ final class SidebarSSHRowView: NSTableCellView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        applyIconColor()
+    }
+
+    @objc private func paletteDidChange() {
         applyIconColor()
     }
 

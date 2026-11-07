@@ -79,13 +79,23 @@ class SidebarTableRowView: NSTableRowView {
         fatalError("SidebarTableRowView 不支援從 Interface Builder 建立")
     }
 
-    /// 列框是 flipped（原點在上）：cell 從上方留白下面開始，高度扣掉上下留白。
+    /// 這個點（列框座標）落在上方或下方的留白裡。留白不屬於任何項目，點在這裡不該觸發這一列的動作。
+    func isInGap(_ point: NSPoint) -> Bool {
+        bounds.contains(point) && !contentRect.contains(point)
+    }
+
+    /// 扣掉上下留白的範圍。列框是 flipped（原點在上），上方留白在 minY 那一側。
+    private var contentRect: NSRect {
+        NSRect(
+            x: bounds.minX, y: bounds.minY + gaps.topHeight, width: bounds.width,
+            height: max(0, bounds.height - gaps.topHeight - gaps.bottomHeight))
+    }
+
+    /// cell 從上方留白下面開始，高度扣掉上下留白。
     /// 框在這裡直接算、不加 constraint；cell 裡的內容和沒有留白的列完全相同。
     override func layout() {
         super.layout()
-        let content = NSRect(
-            x: bounds.minX, y: bounds.minY + gaps.topHeight, width: bounds.width,
-            height: max(0, bounds.height - gaps.topHeight - gaps.bottomHeight))
+        let content = contentRect
         if let cell = view(atColumn: 0) as? NSView {
             cell.frame = NSRect(x: cell.frame.minX, y: content.minY, width: cell.frame.width, height: content.height)
         }

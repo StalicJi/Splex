@@ -729,7 +729,62 @@ final class SidebarGroupRowTests: XCTestCase {
         table.scrollRowToVisible(selectedRow)
         XCTAssertTrue(isRowFullyVisible(selectedRow), "前提：選取列在畫面上")
         let rect = table.rect(ofRow: selectedRow)
-        XCTAssertEqual(sidebar.sshMenuAnchor, NSPoint(x: rect.minX, y: rect.maxY))
+        // 部署是群組最後一個成員，下方有留白；選單貼在卡片下緣，不貼在留白下面。
+        XCTAssertEqual(sidebar.sshMenuAnchor, NSPoint(x: rect.minX, y: rect.maxY - SidebarRowGaps.height))
+    }
+
+    /// 選取被收進收合的群組時（表格沒有選取列），`⌥⌘S` 的選單貼在卡片所在的群組列下方，不退到視窗中央。
+    func testSSHMenuAnchorsToGroupRowWhenSelectionIsHidden() throws {
+        try makeDefaultSidebar()
+        manager.selectWorkspace(try XCTUnwrap(ids["苗栗案"]))
+        manager.setGroupCollapsed(project.id, true)
+        window?.orderFront(nil)
+        layoutWindow()
+        XCTAssertEqual(table.selectedRow, -1, "前提：選取被收起來")
+
+        let rect = table.rect(ofRow: groupRow)
+        XCTAssertEqual(
+            sidebar.sshMenuAnchor, NSPoint(x: rect.minX, y: rect.maxY - SidebarRowGaps.height),
+            "收合的群組列下方有留白，選單貼在卡片下緣")
+    }
+
+    // MARK: - 點到留白
+
+    /// 留白算在列高裡，但不屬於任何項目：點群組列上方的留白不收合群組，點最後一個成員下方的留白不切換選取。
+    func testClickInGapsDoesNothing() throws {
+        try makeDefaultSidebar()
+        let selected = manager.selectedWorkspace?.id
+        let selectedRow = table.selectedRow
+        let groupRect = table.rect(ofRow: groupRow)
+        let lastMember = try rowIndex(of: "部署")
+        let lastMemberRect = table.rect(ofRow: lastMember)
+
+        // 先點部署下方的留白：群組要是先被收起來，部署就沒有列了。
+        click(atTablePoint: NSPoint(x: lastMemberRect.midX, y: lastMemberRect.maxY - SidebarRowGaps.height / 2))
+        XCTAssertEqual(manager.selectedWorkspace?.id, selected, "部署下方的留白：不切換 Workspace")
+        XCTAssertEqual(table.selectedRow, selectedRow)
+
+        click(atTablePoint: NSPoint(x: groupRect.midX, y: groupRect.minY + SidebarRowGaps.height / 2))
+        XCTAssertFalse(manager.isGroupCollapsed(project.id), "群組列上方的留白：收合狀態不變")
+
+        click(row: groupRow)
+        XCTAssertTrue(manager.isGroupCollapsed(project.id), "前提：點群組列本身照樣收合")
+    }
+
+    /// 選取被收起來時卡片畫在群組列上；Sidebar 是 first responder 時群組列的卡片外框一樣是強調色。
+    func testHiddenSelectionCardOnGroupRowUsesAccentWhenFocused() throws {
+        try makeDefaultSidebar()
+        manager.selectWorkspace(try XCTUnwrap(ids["苗栗案"]))
+        manager.setGroupCollapsed(project.id, true)
+        layoutWindow()
+        XCTAssertEqual(try cardRows(), [groupRow], "前提：卡片在群組列")
+        XCTAssertEqual(try rowView(groupRow).cardBorderColor, .tertiaryLabelColor)
+
+        window?.makeFirstResponder(table)
+        XCTAssertEqual(try rowView(groupRow).cardBorderColor, .controlAccentColor)
+
+        window?.makeFirstResponder(nil)
+        XCTAssertEqual(try rowView(groupRow).cardBorderColor, .tertiaryLabelColor)
     }
 
     func testSelectingOffscreenMemberScrollsItIntoView() throws {
@@ -1239,6 +1294,20 @@ final class SidebarGroupRowTests: XCTestCase {
         let down = mouseEvent(.leftMouseDown, row: row, clickCount: clickCount)
         window?.postEvent(mouseEvent(.leftMouseUp, row: row, clickCount: clickCount), atStart: false)
         table.mouseDown(with: down)
+    }
+
+    /// 點在表格座標的某一點（例如留白）。點擊被忽略時放開事件沒有被追蹤迴圈取走，要清掉，免得影響下一次點擊。
+    private func click(atTablePoint point: NSPoint) {
+        window?.makeFirstResponder(table)
+        let location = table.convert(point, to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        window?.postEvent(event(.leftMouseUp), atStart: false)
+        table.mouseDown(with: event(.leftMouseDown))
+        NSApp.discardEvents(matching: .leftMouseUp, before: nil)
     }
 
     private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {

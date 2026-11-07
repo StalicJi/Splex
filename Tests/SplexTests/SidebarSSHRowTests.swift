@@ -181,6 +181,33 @@ final class SidebarSSHRowTests: XCTestCase {
         XCTAssertEqual(try connectionIcon(row: try rowIndex(of: "pj2603018-1")).contentTintColor, .secondaryLabelColor, "未連線的項目不受影響")
     }
 
+    /// 換終端機主題（色盤改變）時，響鈴中的圖示跟著換成新的黃色；不用等 Sidebar 重載。
+    func testRingingIconFollowsPaletteChange() throws {
+        let previousPalette = StatusBadge.palette
+        defer { StatusBadge.palette = previousPalette }
+        StatusBadge.palette = palette(yellow: NSColor(srgbRed: 0.85, green: 0.45, blue: 0.05, alpha: 1))
+        try makeSidebar()
+        let deploy = try XCTUnwrap(ids["部署"])
+        XCTAssertTrue(try XCTUnwrap(fakes[deploy]).simulateAttention(.bell), "前提：部署不是正在看的 Workspace")
+        sidebar.reload()
+        let row = try rowIndex(of: "autoserver")
+        let before = try XCTUnwrap(try connectionIcon(row: row).contentTintColor).resolvedSRGB
+
+        StatusBadge.palette = palette(yellow: NSColor(srgbRed: 0.95, green: 0.85, blue: 0.1, alpha: 1))
+
+        let icon = try connectionIcon(row: row)
+        let expected = StatusColors.resolve(
+            .waiting, palette: StatusBadge.palette, appearance: icon.effectiveAppearance, isPlate: false).foreground
+        XCTAssertEqual(try XCTUnwrap(icon.contentTintColor).resolvedSRGB, expected.resolvedSRGB)
+        XCTAssertNotEqual(expected.resolvedSRGB, before, "前提：兩個主題的黃色不同")
+    }
+
+    private func palette(yellow: NSColor) -> ANSIPalette {
+        ANSIPalette(
+            red: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), green: NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1),
+            yellow: yellow, brightBlack: NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+    }
+
     // MARK: - 點擊與選取
 
     func testClickOpensEntry() throws {
@@ -228,6 +255,41 @@ final class SidebarSSHRowTests: XCTestCase {
 
         let deploy = try XCTUnwrap(ids["部署"])
         XCTAssertEqual(requests, [OpenRequest(entry: .saved(pjID), workspace: deploy, mode: .jumpOrOpen)])
+    }
+
+    /// 群組最後一條 SSH 列下方的留白不屬於那一列：點下去不開始連線，選取也不變；點在列本身照樣開啟。
+    func testClickInGapBelowLastSSHRowDoesNotOpenEntry() throws {
+        try makeSidebar(groupedIn: ProjectModel(id: ProjectID(), name: "l1-ems", rootDirectory: "/a"))
+        var requests: [OpenRequest] = []
+        sidebar.onOpenSSH = { requests.append(OpenRequest(entry: $0, workspace: $1, mode: $2)) }
+        let selected = manager.selectedWorkspace?.id
+        let selectedRow = table.selectedRow
+        let row = try rowIndex(of: "pj2603018-1")
+        XCTAssertEqual(row, try rowIndex(of: "splex") - 1, "前提：pj2603018-1 是群組最後一列")
+        let rect = table.rect(ofRow: row)
+        XCTAssertEqual(rect.height, 24 + SidebarRowGaps.height, "前提：下方有留白")
+
+        click(atTablePoint: NSPoint(x: rect.midX, y: rect.maxY - SidebarRowGaps.height / 2))
+
+        XCTAssertEqual(requests, [], "未連線的項目不能因為點到留白就開始連線")
+        XCTAssertEqual(manager.selectedWorkspace?.id, selected)
+        XCTAssertEqual(table.selectedRow, selectedRow)
+
+        click(atTablePoint: NSPoint(x: rect.midX, y: rect.minY + 12))
+        let deploy = try XCTUnwrap(ids["部署"])
+        XCTAssertEqual(requests, [OpenRequest(entry: .saved(pjID), workspace: deploy, mode: .jumpOrOpen)], "點在列本身照樣開啟")
+    }
+
+    /// `⌥⌘S` 的選單貼在選取卡片的最下面一列：選取的部署有 SSH 列時，貼在最後一條 SSH 列下方，不蓋住它自己的 SSH 列。
+    func testSSHMenuAnchorsBelowLastSSHRowOfSelectedWorkspace() throws {
+        try makeSidebar(selecting: "部署")
+        window?.orderFront(nil)
+        layoutWindow()
+        let lastSSH = try rowIndex(of: "pj2603018-1")
+        XCTAssertEqual(lastSSH, try rowIndex(of: "部署") + 2, "前提：部署底下兩條 SSH 列")
+
+        let rect = table.rect(ofRow: lastSSH)
+        XCTAssertEqual(sidebar.sshMenuAnchor, NSPoint(x: rect.minX, y: rect.maxY))
     }
 
     func testSSHRowCannotBeSelected() throws {
@@ -649,6 +711,15 @@ final class SidebarSSHRowTests: XCTestCase {
 
     private func center(of view: NSView) -> NSPoint {
         view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    }
+
+    /// 點在表格座標的某一點（例如留白）。點擊被忽略時放開事件沒有被追蹤迴圈取走，要清掉，免得影響下一次點擊。
+    private func click(atTablePoint point: NSPoint) {
+        window?.makeFirstResponder(table)
+        let location = table.convert(point, to: nil)
+        window?.postEvent(mouseEvent(.leftMouseUp, at: location), atStart: false)
+        table.mouseDown(with: mouseEvent(.leftMouseDown, at: location))
+        NSApp.discardEvents(matching: .leftMouseUp, before: nil)
     }
 
     /// 走 NSTableView 真正的滑鼠流程：它在 mouseDown 裡用追蹤迴圈等放開，所以先把放開事件排進佇列。
