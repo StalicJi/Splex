@@ -39,14 +39,33 @@ extension ProcessArguments {
         "zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh",
     ]
 
+    /// 下一個參數是選項的值，不是腳本。其他帶值的寫法（`-lo vi`、fish 的 `-C`）會被當成在跑腳本：
+    /// 認不出來時寧可顯示 RUN、多開一個區塊，也不能把執行中的腳本當成提示字元結束掉。
+    private static let optionsTakingValue: Set<String> = ["--rcfile", "--init-file", "-o", "+o", "-O", "+O"]
+
     /// 前景程序是互動式 Shell 本身，也就是停在提示字元、沒有在跑指令。
     /// 程式名稱是常見 Shell（登入 Shell 的 argv[0] 開頭有 `-`，例如 `-zsh`、`-/bin/zsh`）；
-    /// 帶 `-c` 是用 Shell 執行一段指令，不算。Splex 接回 claude 對話時用的是合併寫法 `-lic`，也要認得。
+    /// 帶 `-c` 是用 Shell 執行一段指令，帶腳本路徑是在跑腳本（`#!/bin/bash` 的腳本 argv 就是這樣），都不算。
+    /// Splex 接回 claude 對話時用的是合併寫法 `-lic`，也要認得。
     static func isInteractiveShell(_ arguments: [String]) -> Bool {
         guard let program = arguments.first else { return false }
         let name = (program as NSString).lastPathComponent
         let shellName = name.hasPrefix("-") ? String(name.dropFirst()) : name
-        return interactiveShells.contains(shellName) && !arguments.dropFirst().contains(where: isCommandFlag)
+        return interactiveShells.contains(shellName) && !runsCommandOrScript(arguments.dropFirst())
+    }
+
+    private static func runsCommandOrScript(_ arguments: ArraySlice<String>) -> Bool {
+        var remaining = arguments.makeIterator()
+        while let argument = remaining.next() {
+            // `-`、`--` 之後不再是選項，有東西就是腳本。
+            if argument == "-" || argument == "--" { return remaining.next() != nil }
+            if optionsTakingValue.contains(argument) {
+                _ = remaining.next()
+            } else if isCommandFlag(argument) || !(argument.hasPrefix("-") || argument.hasPrefix("+")) {
+                return true
+            }
+        }
+        return false
     }
 
     private static func isCommandFlag(_ argument: String) -> Bool {

@@ -359,6 +359,43 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     }
 
     /// 照 App 的做法把搜尋列放在終端機旁邊（兄弟 View，不在終端機的 responder chain 上），並綁定這個窗格。
+    /// 腳本停在 `read` 時沒有子程序，只有 argv 分得出它不是提示字元；認錯的話點 SSH 項目會結束執行中的腳本。
+    func testRunningShellScriptIsNotAtPrompt() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let script = directory.appendingPathComponent("wait.sh")
+        try "echo script-waiting\nread -r answer\necho script-finished\n".write(to: script, atomically: true, encoding: .utf8)
+        let session = try startSession(Self.isolatedShell)
+        run("echo ready", in: session)
+        waitForLine(in: session, description: "就緒") { $0 == "ready" }
+        waitUntil("一般 Shell 停在提示字元", condition: { session.isAtShellPrompt })
+
+        run("/bin/bash \(script.path)", in: session)
+        waitForLine(in: session, description: "腳本開始等待") { $0 == "script-waiting" }
+        waitUntil("跑腳本時不算停在提示字元", condition: { !session.isAtShellPrompt })
+        XCTAssertFalse(session.isForegroundIdle, "跑腳本的窗格是 RUN，不是 IDLE")
+        XCTAssertFalse(session.hasForegroundChildProcesses, "前提：停在 read 時沒有子程序，子程序條件擋不住")
+
+        session.sendReturnKey()
+        waitForLine(in: session, description: "腳本結束") { $0 == "script-finished" }
+        waitUntil("回到提示字元", condition: { session.isAtShellPrompt })
+    }
+
+    /// 經過 libghostty 實際啟動的一般 Shell 都要認得，否則狀態會一直顯示 RUN、區塊也不能重用。
+    func testPlainShellsCountAsAtPrompt() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let emptyRC = directory.appendingPathComponent("rc")
+        try "".write(to: emptyRC, atomically: true, encoding: .utf8)
+
+        let login = try startSession(TerminalSessionConfiguration())
+        waitUntil("預設登入 Shell", timeout: 30, condition: { login.isAtShellPrompt })
+        let bash = try startSession(TerminalSessionConfiguration(command: "/bin/bash --noprofile --rcfile \(emptyRC.path)"))
+        waitUntil("帶 --rcfile 的 bash", condition: { bash.isAtShellPrompt })
+    }
+
     private func startSessionWithSearchBar() throws -> (GhosttyTerminalSession, TerminalSearchBar) {
         let bar = TerminalSearchBar()
         let session = try startSession(Self.isolatedShell, besides: bar)

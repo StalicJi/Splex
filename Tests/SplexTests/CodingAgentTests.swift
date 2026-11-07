@@ -79,4 +79,47 @@ final class CodingAgentTests: XCTestCase {
         XCTAssertFalse(ProcessArguments.isInteractiveShell(["node", "/usr/local/bin/claude"]))
         XCTAssertFalse(ProcessArguments.isInteractiveShell([]))
     }
+
+    /// 前景在跑腳本時 argv 是 Shell 加腳本路徑；當成提示字元的話，點 SSH 項目會結束執行中的腳本。
+    func testRunningScriptIsNotInteractiveShell() {
+        let runningScript: [[String]] = [
+            ["/bin/bash", "deploy.sh"],
+            ["/bin/zsh", "./x.sh"],
+            ["bash", "-x", "deploy.sh"],
+            ["-/bin/zsh", "-l", "x.sh"],
+            ["bash", "+x", "deploy.sh"],
+            ["bash", "-o", "pipefail", "deploy.sh"],
+            ["bash", "--rcfile", "/x", "deploy.sh"],
+            ["bash", "--", "deploy.sh"],
+            ["bash", "-", "deploy.sh"],
+        ]
+        for arguments in runningScript {
+            XCTAssertFalse(ProcessArguments.isInteractiveShell(arguments), "\(arguments)")
+        }
+    }
+
+    /// 帶值的選項，下一個參數是選項的值，不是腳本；誤判的話 bash 使用者的一般 Shell 會一直顯示 RUN。
+    /// `-/opt/homebrew/bin/bash --posix` 是 Ghostty 的 shell integration 啟動 bash 時實際的 argv。
+    func testPlainShellWithOptionsIsInteractiveShell() {
+        let plainShells: [[String]] = [
+            ["-zsh"],
+            ["/bin/zsh", "-l"],
+            ["/bin/zsh", "-f"],
+            ["bash", "--rcfile", "/x"],
+            ["bash", "--init-file", "/x"],
+            ["bash", "--posix"],
+            ["-/opt/homebrew/bin/bash", "--posix"],
+            ["/bin/bash", "--noprofile", "--norc"],
+            ["/bin/zsh", "-o", "vi"],
+            ["bash", "+o", "vi"],
+            ["bash", "-O", "extglob"],
+            ["bash", "+O", "extglob"],
+            ["bash", "+x"],
+            ["bash", "--"],
+            ["bash", "-"],
+        ]
+        for arguments in plainShells {
+            XCTAssertTrue(ProcessArguments.isInteractiveShell(arguments), "\(arguments)")
+        }
+    }
 }

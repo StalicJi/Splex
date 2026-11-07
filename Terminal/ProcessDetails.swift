@@ -27,9 +27,15 @@ enum ProcessDetails {
     }
 
     /// 查不出來時當成有：這個結果決定能不能結束 Shell，寧可多開一個區塊，也不結束可能還在跑的工作。
-    static func hasChildProcesses(pid: pid_t) -> Bool {
+    /// 系統呼叫失敗時 `proc_listchildpids` 回 0 而不是 -1，要另外看 errno。不存在的 pid 回 0、errno 也是 0，算沒有。
+    /// `listChildren` 只有測試會換掉，真的系統呼叫很難讓它失敗。
+    static func hasChildProcesses(
+        pid: pid_t, listChildren: (pid_t, UnsafeMutableRawPointer?, Int32) -> Int32 = proc_listchildpids
+    ) -> Bool {
         guard pid > 0 else { return true }
         var firstChild: pid_t = 0
-        return proc_listchildpids(pid, &firstChild, Int32(MemoryLayout<pid_t>.size)) != 0
+        errno = 0
+        let count = listChildren(pid, &firstChild, Int32(MemoryLayout<pid_t>.size))
+        return count != 0 || errno != 0
     }
 }
