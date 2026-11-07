@@ -107,15 +107,15 @@ final class AgentConversationLocatorTests: XCTestCase {
 
     func testResumeLaunchPassesIdThroughEnvironment() {
         let launch = AgentConversation(agent: .claude, id: "abc'; rm -rf ~; '").resumeLaunch
-        XCTAssertTrue(launch.command.contains(#"claude --resume "$SPLEX_RESUME_CONVERSATION""#))
-        XCTAssertFalse(launch.command.contains("rm -rf"), "對話 ID 不拼進指令字串")
+        XCTAssertTrue(launch.command!.contains(#"claude --resume "$SPLEX_RESUME_CONVERSATION""#))
+        XCTAssertFalse(launch.command!.contains("rm -rf"), "對話 ID 不拼進指令字串")
         XCTAssertEqual(launch.environment[AgentConversation.resumeEnvironmentKey], "abc'; rm -rf ~; '")
-        XCTAssertTrue(launch.command.hasSuffix(#"exec "${SHELL:-/bin/zsh}" -l'"#), "AI CLI 結束後回到 Shell")
+        XCTAssertTrue(launch.command!.hasSuffix(#"exec "${SHELL:-/bin/zsh}" -l'"#), "AI CLI 結束後回到 Shell")
 
-        XCTAssertTrue(AgentConversation(agent: .copilot, id: "x").resumeLaunch.command.contains(#"copilot --resume "$SPLEX_RESUME_CONVERSATION""#))
-        XCTAssertTrue(AgentConversation(agent: .codex, id: "x").resumeLaunch.command.contains(#"codex resume "$SPLEX_RESUME_CONVERSATION""#))
+        XCTAssertTrue(AgentConversation(agent: .copilot, id: "x").resumeLaunch.command!.contains(#"copilot --resume "$SPLEX_RESUME_CONVERSATION""#))
+        XCTAssertTrue(AgentConversation(agent: .codex, id: "x").resumeLaunch.command!.contains(#"codex resume "$SPLEX_RESUME_CONVERSATION""#))
         let picker = AgentConversation(agent: .codex, id: nil).resumeLaunch
-        XCTAssertTrue(picker.command.contains("'codex resume;"), "分不出對話時開 Codex 的選單")
+        XCTAssertTrue(picker.command!.contains("'codex resume;"), "分不出對話時開 Codex 的選單")
         XCTAssertTrue(picker.environment.isEmpty)
     }
 
@@ -140,7 +140,7 @@ final class AgentConversationLocatorTests: XCTestCase {
 
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/bash")
-        shell.arguments = ["--noprofile", "--norc", "-c", "exec -l \(launch.command)"]
+        shell.arguments = ["--noprofile", "--norc", "-c", "exec -l \(launch.command!)"]
         shell.environment = ["SHELL": fakeShell.path, "PATH": "/usr/bin:/bin"].merging(launch.environment) { $1 }
         let output = Pipe()
         shell.standardOutput = output

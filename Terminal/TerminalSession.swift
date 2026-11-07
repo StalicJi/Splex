@@ -11,6 +11,10 @@ struct TerminalSessionConfiguration: Equatable, Sendable, Codable {
 
     /// 額外附加給子程序的環境變數（會覆蓋同名變數）。
     var environment: [String: String] = [:]
+
+    /// 登入 Shell 啟動後輸入的文字（含換行才會執行）；只在第一次啟動使用，不寫進 Session 紀錄。
+    /// 與 command 不同，Shell 會照常載入設定與 shell integration，結束後也會正常關閉。
+    var initialInput: String?
 }
 
 /// 終端機內部（例如使用者在 Ghostty 設定檔自訂的 keybind）要求上層執行的版面操作。

@@ -93,6 +93,16 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         XCTAssertTrue(copied.contains("pasted-from-clipboard"))
     }
 
+    func testInitialInputRunsInDefaultShell() throws {
+        let session = try startSession(TerminalSessionConfiguration(initialInput: "echo marker-$((40+2))\n"))
+        waitForLine(in: session, timeout: 15, description: "輸入被執行") { $0 == "marker-42" }
+    }
+
+    func testInitialInputShellHasShellIntegration() throws {
+        let session = try startSession(TerminalSessionConfiguration(initialInput: "cd /private/tmp\n"))
+        waitUntil("OSC 7 回報", timeout: 15, condition: { session.workingDirectory == "/private/tmp" })
+    }
+
     func testShellExitRequestsSessionClose() throws {
         // 指定 command 時 libghostty 會強制 wait-after-command（程序結束後保留畫面），
         // 因此這裡使用與 App 相同的預設 Shell 設定。

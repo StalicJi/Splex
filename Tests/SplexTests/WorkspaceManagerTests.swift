@@ -342,6 +342,18 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertFalse(configuration.command?.contains("第一行") ?? true)
     }
 
+    func testInitialInputIsNotPersistedAndSkipsCommand() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(
+            name: "a", workingDirectory: "/work/a", linkToProject: false,
+            firstLaunch: SessionLaunch(command: nil, environment: [:], initialInput: "ssh host\n"))
+
+        let configuration = try XCTUnwrap(engine.createdSessions.last).configuration
+        XCTAssertNil(configuration.command)
+        XCTAssertEqual(configuration.initialInput, "ssh host\n")
+        XCTAssertNil(manager.workspace(id)?.sessions.values.first?.configuration.initialInput)
+    }
+
     /// 一次性設定不寫進 Session 紀錄：重新啟動時回到一般 shell，不會再帶著描述啟動 claude。
     func testFirstLaunchIsNotPersisted() throws {
         let manager = makeManager()

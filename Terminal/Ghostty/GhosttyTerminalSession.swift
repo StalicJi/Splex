@@ -408,6 +408,7 @@ final class GhosttyTerminalSession: TerminalSession {
         // 從 Finder 啟動時行程的工作目錄是 /，因此預設明確使用家目錄。
         surfaceConfig.working_directory = duplicate(configuration.workingDirectory ?? NSHomeDirectory())
         surfaceConfig.command = duplicate(configuration.command)
+        surfaceConfig.initial_input = duplicate(configuration.initialInput)
 
         var environment = configuration.environment
             .sorted { $0.key < $1.key }

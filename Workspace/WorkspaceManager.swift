@@ -26,8 +26,15 @@ enum WorkspaceManagerError: LocalizedError, Equatable {
 
 /// 只用在終端機第一次啟動的指令與環境變數；不寫進 `SessionMetadata`，重新啟動時回到一般 shell。
 struct SessionLaunch: Equatable, Sendable {
-    var command: String
+    var command: String?
     var environment: [String: String]
+    var initialInput: String?
+
+    init(command: String?, environment: [String: String], initialInput: String? = nil) {
+        self.command = command
+        self.environment = environment
+        self.initialInput = initialInput
+    }
 }
 
 /// Workspace 系統的唯一變更入口：選單、Sidebar、libghostty 的 keybind 都透過這裡操作。
@@ -1067,6 +1074,7 @@ final class WorkspaceManager {
             .merging(metadata.configuration.environment) { $1 }
         if let launch {
             configuration.command = launch.command
+            configuration.initialInput = launch.initialInput
             configuration.environment.merge(launch.environment) { $1 }
         }
         if let sessionEnvironment {
