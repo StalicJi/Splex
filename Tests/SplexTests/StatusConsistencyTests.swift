@@ -169,27 +169,75 @@ final class StatusConsistencyTests: XCTestCase {
     // MARK: - SSH
 
     func testStatusBarShowsSSHDestinationInsteadOfBranchAndPath() throws {
-        let scene = try makeScene()
+        let repository = try makeRepository(branch: "feat-x")
+        defer { try? FileManager.default.removeItem(at: repository) }
+        let scene = try makeScene(directoryA: repository.path)
         let session = try XCTUnwrap(workspaces.liveSession(scene.claudeSession) as? FakeTerminalSession)
         session.codingAgent = nil
-        session.sshCommand = SSHCommand(arguments: ["u@host"])
         workspaces.selectWorkspace(scene.a)
+
+        waitUntil("狀態列讀到 branch") { visibleTexts(in: scene.window).contains("feat-x") }
+        XCTAssertFalse(visibleTexts(in: scene.window).contains("SSH u@host"))
+        // Sidebar 的 Workspace 列也會顯示 branch，所以用出現次數判斷狀態列那一個。
+        let branchCountBefore = visibleTexts(in: scene.window).filter { $0 == "feat-x" }.count
+
+        session.sshCommand = SSHCommand(arguments: ["u@host"])
         try contentController(of: scene.window).reloadAttentionMarks()
         scene.window.contentView?.layoutSubtreeIfNeeded()
 
-        let fields = descendants(of: NSTextField.self, in: scene.window.contentView)
+        let texts = visibleTexts(in: scene.window)
+        XCTAssertTrue(texts.contains("SSH u@host"), "\(texts)")
+        XCTAssertEqual(texts.filter { $0 == "feat-x" }.count, branchCountBefore - 1, "狀態列不顯示本機 Branch：\(texts)")
+    }
+
+    /// 遠端不會送 title 更新，只靠 `AgentMonitor` 每輪呼叫的 `refreshStatuses()` 也要更新兩處標示。
+    func testSSHChangeUpdatesHeaderAndStatusBarWithoutTitleEvent() throws {
+        let scene = try makeScene()
+        let session = try XCTUnwrap(workspaces.liveSession(scene.claudeSession) as? FakeTerminalSession)
+        session.codingAgent = nil
+        workspaces.selectWorkspace(scene.a)
+        scene.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertFalse(try sshTokenVisible(in: scene.window))
+
+        session.sshCommand = SSHCommand(arguments: ["u@host"])
+        workspaces.refreshStatuses()
+        scene.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(try sshTokenVisible(in: scene.window))
+        XCTAssertTrue(visibleTexts(in: scene.window).contains("SSH u@host"))
+
+        session.sshCommand = nil
+        workspaces.refreshStatuses()
+        scene.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertFalse(try sshTokenVisible(in: scene.window))
+        XCTAssertFalse(visibleTexts(in: scene.window).contains("SSH u@host"))
+    }
+
+    private func sshTokenVisible(in window: NSWindow) throws -> Bool {
+        descendants(of: NSTextField.self, in: window.contentView)
+            .contains { $0.identifier?.rawValue == "sshToken" && !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    private func visibleTexts(in window: NSWindow) -> [String] {
+        descendants(of: NSTextField.self, in: window.contentView)
             .filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
-        XCTAssertTrue(fields.contains("SSH u@host"), "\(fields)")
+    }
+
+    private func makeRepository(branch: String) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("splex-status-\(UUID().uuidString)")
+        let dotGit = root.appendingPathComponent(".git")
+        try FileManager.default.createDirectory(at: dotGit, withIntermediateDirectories: true)
+        try "ref: refs/heads/\(branch)\n".write(to: dotGit.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        return root
     }
 
     // MARK: - 輔助
 
     /// `taskState` 不是 nil 時，A 是這個狀態的任務 Workspace。
-    private func makeScene(taskState: TaskState? = nil) throws -> Scene {
+    private func makeScene(taskState: TaskState? = nil, directoryA: String = "/work/a") throws -> Scene {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/a", "/work/b"].contains($0) })
-        let a = try workspaces.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+            directoryExists: { [directoryA, "/work/b"].contains($0) })
+        let a = try workspaces.createWorkspace(name: "A", workingDirectory: directoryA, linkToProject: false)
         workspaces.newTab(in: a)
         let tab = try XCTUnwrap(workspaces.workspace(a)?.selectedTab)
         XCTAssertEqual(workspaces.workspace(a)?.tabs.last?.id, tab.id, "claude 在 Tab 2")
