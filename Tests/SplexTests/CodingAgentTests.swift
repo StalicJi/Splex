@@ -98,6 +98,17 @@ final class CodingAgentTests: XCTestCase {
         }
     }
 
+    /// 只有 bash 的 `-O`、`+O` 帶 shopt 名稱；zsh 的 `-O` 是不帶值的單字母選項（實測 `zsh -f -O x.sh` 會執行腳本），
+    /// 把後面的腳本當成值的話，執行中的腳本會被當成提示字元。
+    func testCapitalOTakesValueOnlyInBash() {
+        XCTAssertFalse(ProcessArguments.isInteractiveShell(["zsh", "-O", "x.sh"]))
+        XCTAssertFalse(ProcessArguments.isInteractiveShell(["/bin/zsh", "-f", "-O", "x.sh"]))
+        XCTAssertFalse(ProcessArguments.isInteractiveShell(["-/bin/zsh", "+O", "x.sh"]))
+        XCTAssertTrue(ProcessArguments.isInteractiveShell(["bash", "-O", "extglob"]))
+        XCTAssertTrue(ProcessArguments.isInteractiveShell(["-/opt/homebrew/bin/bash", "+O", "extglob"]))
+        XCTAssertTrue(ProcessArguments.isInteractiveShell(["zsh", "-O"]), "zsh 的 -O 本身仍是一般 Shell")
+    }
+
     /// 帶值的選項，下一個參數是選項的值，不是腳本；誤判的話 bash 使用者的一般 Shell 會一直顯示 RUN。
     /// `-/opt/homebrew/bin/bash --posix` 是 Ghostty 的 shell integration 啟動 bash 時實際的 argv。
     func testPlainShellWithOptionsIsInteractiveShell() {
