@@ -116,6 +116,30 @@ final class WorkspaceManager {
         return document.projects.first { $0.id == id }
     }
 
+    /// Workspace 所屬的群組；不成群（成員不到 2 個、任務 Workspace、沒有 Project）時為 nil。
+    func groupID(of id: WorkspaceID) -> ProjectID? {
+        WorkspaceOrdering.groups(workspaces: document.workspaces, projects: document.projects)
+            .first { $0.value.contains(id) }?.key
+    }
+
+    func isGroupCollapsed(_ projectID: ProjectID) -> Bool {
+        document.collapsedProjectIDs?.contains(projectID) == true
+    }
+
+    /// 只有成群的 Project 能收合；收合狀態存進文件，下次開啟還原。
+    func setGroupCollapsed(_ projectID: ProjectID, _ isCollapsed: Bool) {
+        guard isCollapsed != isGroupCollapsed(projectID) else { return }
+        if isCollapsed {
+            let groups = WorkspaceOrdering.groups(workspaces: document.workspaces, projects: document.projects)
+            guard groups[projectID] != nil else { return }
+            document.collapsedProjectIDs = (document.collapsedProjectIDs ?? []).union([projectID])
+        } else {
+            document.collapsedProjectIDs?.remove(projectID)
+            if document.collapsedProjectIDs?.isEmpty == true { document.collapsedProjectIDs = nil }
+        }
+        commit([.list])
+    }
+
     /// 執行中的終端機（供 UI 取得 View）；Session 尚未啟動或已結束時為 nil。
     /// Workspace 目前作用中終端機的目錄；沒有終端機時為 Workspace 的工作目錄。
     func currentDirectory(in id: WorkspaceID) -> String? {
@@ -183,6 +207,7 @@ final class WorkspaceManager {
             createdAt: now,
             updatedAt: now)
         document.workspaces.append(workspace)
+        keepGroupsAdjacent(joining: workspace.id)
         if select { document.selectedWorkspaceID = workspace.id }
         addTab(to: workspace.id, workingDirectory: directory, launch: firstLaunch)
         commit([.list, .content(workspace.id)])
@@ -209,6 +234,7 @@ final class WorkspaceManager {
     func linkWorkspace(_ id: WorkspaceID, toProject projectID: ProjectID) {
         guard project(projectID) != nil, workspace(id)?.projectID != projectID else { return }
         mutateWorkspace(id) { $0.projectID = projectID }
+        keepGroupsAdjacent(joining: id)
         commit([.list])
     }
 
@@ -270,6 +296,7 @@ final class WorkspaceManager {
 
     /// Sidebar 拖曳排序。`destination` 是放開的位置：插在原清單第幾列之前（0...數量，與 NSTableView 的 drop row 相同）。
     /// 只改順序（⌘N 編號跟著變），選取與 Session 不變；順序沒變或超出範圍時不動作。
+    /// `destination` 與 `id` 都是文件順序（不是畫面上的列），群組與收合不影響它的算法。
     func moveWorkspace(_ id: WorkspaceID, to destination: Int) {
         guard let source = document.workspaces.firstIndex(where: { $0.id == id }),
               (0...document.workspaces.count).contains(destination) else { return }
@@ -277,6 +304,16 @@ final class WorkspaceManager {
         let target = destination > source ? destination - 1 : destination
         guard target != source else { return }
         document.workspaces.insert(document.workspaces.remove(at: source), at: target)
+        commit([.list])
+    }
+
+    /// 以整段為單位搬移（拖拉整個群組）：`block` 依段內順序插在 `before` 之前，`before` 為 nil 代表移到最後。
+    /// `before` 在 `block` 裡時等於放回原處，視為不移動；順序沒變時不存檔也不通知。
+    func moveWorkspaces(_ block: [WorkspaceID], before: WorkspaceID?) {
+        if let before, block.contains(before) { return }
+        let reordered = WorkspaceOrdering.moving(block: block, before: before, in: document.workspaces)
+        guard reordered.map(\.id) != document.workspaces.map(\.id) else { return }
+        document.workspaces = reordered
         commit([.list])
     }
 
@@ -348,6 +385,7 @@ final class WorkspaceManager {
             workspace.settings.environment = draft.environment
             workspace.projectID = projectID
         }
+        keepGroupsAdjacent(joining: id)
         commit([.list, .content(id)])
     }
 
@@ -367,6 +405,7 @@ final class WorkspaceManager {
         guard let index = document.workspaces.firstIndex(where: { $0.id == id }) else { return }
         document.workspaces[index].sessions.keys.forEach(sessions.terminate)
         document.workspaces.remove(at: index)
+        dropCollapsedStateOfDissolvedGroups()
         if document.selectedWorkspaceID == id {
             let neighbor = document.workspaces.indices.contains(index) ? index : document.workspaces.count - 1
             document.selectedWorkspaceID = neighbor >= 0 ? document.workspaces[neighbor].id : nil
@@ -911,6 +950,25 @@ final class WorkspaceManager {
 
     // MARK: - 私有輔助
 
+    /// 成員變動後讓同一個群組在文件裡重新相鄰：`joining` 的 Workspace 排到群組最後，解散或離開的成員留在原處。
+    /// 群組解散時一併清掉它的收合狀態，之後再成群會是展開的。
+    private func keepGroupsAdjacent(joining id: WorkspaceID) {
+        let joined = WorkspaceOrdering.joining(id, in: document.workspaces, projects: document.projects)
+        document.workspaces = WorkspaceOrdering.normalized(joined, projects: document.projects)
+        dropCollapsedStateOfDissolvedGroups()
+    }
+
+    private func dropCollapsedStateOfDissolvedGroups() {
+        Self.dropCollapsedStateOfDissolvedGroups(in: &document)
+    }
+
+    private static func dropCollapsedStateOfDissolvedGroups(in document: inout WorkspaceDocument) {
+        guard let collapsed = document.collapsedProjectIDs else { return }
+        let groupIDs = Set(WorkspaceOrdering.groups(workspaces: document.workspaces, projects: document.projects).keys)
+        let remaining = collapsed.intersection(groupIDs)
+        document.collapsedProjectIDs = remaining.isEmpty ? nil : remaining
+    }
+
     private func commit(_ changes: [WorkspaceChange]) {
         autosaver?.scheduleSave(document)
         var changes = changes
@@ -1100,6 +1158,8 @@ final class WorkspaceManager {
         if !document.workspaces.contains(where: { $0.id == document.selectedWorkspaceID }) {
             document.selectedWorkspaceID = document.workspaces.first?.id
         }
+        document.workspaces = WorkspaceOrdering.normalized(document.workspaces, projects: document.projects)
+        dropCollapsedStateOfDissolvedGroups(in: &document)
         return document
     }
 

@@ -158,4 +158,6 @@ struct WorkspaceDocument: Codable, Equatable, Sendable {
     var projects: [ProjectModel] = []
     var workspaces: [WorkspaceModel] = []
     var selectedWorkspaceID: WorkspaceID?
+    /// 收合的群組（以 Project 識別）；舊版文件沒有這個欄位，nil 代表全部展開。
+    var collapsedProjectIDs: Set<ProjectID>?
 }
