@@ -12,6 +12,18 @@ enum WorkspaceChange: Equatable {
     case attention
 }
 
+enum SSHConnectionError: Error, Equatable {
+    case workspaceNotFound
+    case duplicate
+
+    var message: String {
+        switch self {
+        case .workspaceNotFound: return "這個 Workspace 已不存在。"
+        case .duplicate: return "這個 Workspace 已經有相同參數的連線。"
+        }
+    }
+}
+
 enum WorkspaceManagerError: LocalizedError, Equatable {
     case directoryNotFound(String)
     case workspaceNotFound
@@ -236,6 +248,61 @@ final class WorkspaceManager {
         }
         commit([.list])
         return projectID
+    }
+
+    // MARK: - 保存的 SSH 連線
+
+    func sshConnections(in workspaceID: WorkspaceID) -> [SSHConnection] {
+        workspace(workspaceID)?.sshConnections?.elements ?? []
+    }
+
+    /// 名稱空白時用連線目標。同一個 Workspace 內參數相同視為重複。
+    @discardableResult
+    func addSSHConnection(name: String, command: SSHCommand, to workspaceID: WorkspaceID) throws -> SSHConnectionID {
+        guard workspace(workspaceID) != nil else { throw SSHConnectionError.workspaceNotFound }
+        guard !sshConnections(in: workspaceID).contains(where: { $0.command == command }) else {
+            throw SSHConnectionError.duplicate
+        }
+        let connection = SSHConnection(id: SSHConnectionID(), name: Self.connectionName(name, for: command), command: command)
+        mutateWorkspace(workspaceID) { workspace in
+            workspace.sshConnections = LossyArray((workspace.sshConnections?.elements ?? []) + [connection])
+        }
+        commit([.list])
+        return connection.id
+    }
+
+    /// 只改清單項目；已開啟的窗格維持原樣，下次開啟才用新參數。
+    func updateSSHConnection(
+        _ id: SSHConnectionID, name: String, command: SSHCommand, in workspaceID: WorkspaceID
+    ) throws {
+        guard workspace(workspaceID) != nil else { throw SSHConnectionError.workspaceNotFound }
+        let connections = sshConnections(in: workspaceID)
+        guard let index = connections.firstIndex(where: { $0.id == id }) else { return }
+        guard !connections.contains(where: { $0.id != id && $0.command == command }) else {
+            throw SSHConnectionError.duplicate
+        }
+        var updated = connections
+        updated[index].name = Self.connectionName(name, for: command)
+        updated[index].command = command
+        mutateWorkspace(workspaceID) { $0.sshConnections = LossyArray(updated) }
+        commit([.list])
+    }
+
+    /// 只移除清單項目，不中斷連線中的窗格；窗格之後視為未保存，所以清掉指向它的對應。
+    func removeSSHConnection(_ id: SSHConnectionID, in workspaceID: WorkspaceID) {
+        guard sshConnections(in: workspaceID).contains(where: { $0.id == id }) else { return }
+        mutateWorkspace(workspaceID) { workspace in
+            workspace.sshConnections = LossyArray(workspace.sshConnections?.elements.filter { $0.id != id } ?? [])
+            for sessionID in workspace.sessions.keys where workspace.sessions[sessionID]?.sshConnectionID == id {
+                workspace.sessions[sessionID]?.sshConnectionID = nil
+            }
+        }
+        commit([.list])
+    }
+
+    private static func connectionName(_ name: String, for command: SSHCommand) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? command.destination : trimmed
     }
 
     func linkWorkspace(_ id: WorkspaceID, toProject projectID: ProjectID) {

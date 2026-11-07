@@ -84,6 +84,15 @@ struct SessionMetadata: Codable, Equatable, Sendable {
     var agentConversation: AgentConversation? = nil
     /// App 結束（或當掉）時還在執行：下次開啟 App 時自動重新啟動，有 AI 對話就接回。舊版設定檔沒有這個欄位。
     var restartsOnLaunch: Bool? = nil
+    /// 這個窗格對應的保存連線；用來在斷線或 App 重開後重用同一個區塊。舊版設定檔沒有這個欄位。
+    var sshConnectionID: SSHConnectionID? = nil
+}
+
+/// 一條保存在 Workspace 裡的 SSH 連線。
+struct SSHConnection: Codable, Equatable, Identifiable, Sendable {
+    let id: SSHConnectionID
+    var name: String
+    var command: SSHCommand
 }
 
 /// 終端機裡 AI CLI 的一段對話，重新開啟 App 時用來接回。
@@ -131,6 +140,8 @@ struct WorkspaceModel: Codable, Equatable, Identifiable, Sendable {
     var sessions: [SessionID: SessionMetadata] = [:]
     let createdAt: Date
     var updatedAt: Date
+    /// nil 視為空清單；用容錯包裝解碼，壞掉的連線只丟棄該筆。舊版設定檔沒有這個欄位。
+    var sshConnections: LossyArray<SSHConnection>? = nil
 
     var selectedTab: TerminalTabModel? {
         tabs.first { $0.id == selectedTabID } ?? tabs.first

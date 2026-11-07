@@ -43,9 +43,11 @@ enum WorkspaceIDTag {}
 enum TabIDTag {}
 enum PaneIDTag {}
 enum SessionIDTag {}
+enum SSHConnectionIDTag {}
 
 typealias ProjectID = TypedID<ProjectIDTag>
 typealias WorkspaceID = TypedID<WorkspaceIDTag>
 typealias TabID = TypedID<TabIDTag>
 typealias PaneID = TypedID<PaneIDTag>
 typealias SessionID = TypedID<SessionIDTag>
+typealias SSHConnectionID = TypedID<SSHConnectionIDTag>
