@@ -17,6 +17,10 @@ final class WorkspaceSidebarViewController: NSViewController {
     private let manager: WorkspaceManager
     private let tableView = SidebarTableView()
     private var rows: [Row] = []
+    /// 產生 `rows` 的那一份版面；拖放要用它算放置點，不能重算（重算可能和畫面上的列不一致）。
+    private var entries: [SidebarEntry] = []
+    /// 正在拖的項目；用識別值記，拖曳途中列會變動，列號會失效。拖曳結束就清掉。
+    private var draggingItem: SidebarDrag?
     /// 這一輪重載前狀態有改變的 Workspace 原本的狀態；建立 cell 時交給狀態欄位判斷要不要閃，用過就拿掉。
     /// 重載會換成新的 cell，所以狀態的前後比較只能由這裡記，不能靠 cell。
     private var previousStatuses: [WorkspaceID: SessionStatus?] = [:]
@@ -33,7 +37,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     fileprivate static let rowContentIndent = contentLeading - 16
     /// 群組成員的名稱比未分組的 Workspace 多內縮的距離，一眼看得出屬於上面的群組列。
     fileprivate static let memberNameIndent = Spacing.small
-    /// 拖曳排序時剪貼簿裡的列號；只在這個清單內使用。
+    /// 拖曳排序時剪貼簿的型別，只用來讓表格接受這次拖放；拖的是什麼看 `draggingItem`。
     fileprivate static let rowDragType = NSPasteboard.PasteboardType("dev.splex.workspace-row")
     private let branches = GitBranchCache()
 
@@ -146,7 +150,6 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.target = self
         tableView.action = #selector(tableViewClicked)
         tableView.menu = makeContextMenu()
-        tableView.allowsContextMenu = { [weak self] row in self?.isGroupRow(row) != true }
         tableView.onMouseDown = { [weak self] row in
             guard let self else { return }
             pressedRowID = rows.indices.contains(row) ? rows[row].id : nil
@@ -213,7 +216,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     func reload() {
         // status(ofWorkspace:) 每次都會讀程序 argv，一輪只算一次，版面和閃爍比對共用這一份。
         let statuses = Dictionary(uniqueKeysWithValues: manager.workspaces.map { ($0.id, manager.status(ofWorkspace: $0.id)) })
-        let newRows = makeRows(statuses: statuses)
+        entries = makeEntries(statuses: statuses)
+        let newRows = makeRows(entries: entries, statuses: statuses)
         if newRows != rows {
             previousStatuses = statuses.reduce(into: [:]) { changes, entry in
                 if let old = lastStatuses[entry.key], old != entry.value { changes[entry.key] = old }
@@ -229,12 +233,15 @@ final class WorkspaceSidebarViewController: NSViewController {
         reloadOrphanedTasks()
     }
 
-    private func makeRows(statuses: [WorkspaceID: SessionStatus?]) -> [Row] {
-        let entries = SidebarLayout.entries(
+    private func makeEntries(statuses: [WorkspaceID: SessionStatus?]) -> [SidebarEntry] {
+        SidebarLayout.entries(
             workspaces: manager.workspaces, projects: manager.document.projects,
             collapsed: manager.document.collapsedProjectIDs ?? [], selected: manager.selectedWorkspace?.id,
             status: { statuses[$0] ?? nil })
-        return entries.compactMap { entry in
+    }
+
+    private func makeRows(entries: [SidebarEntry], statuses: [WorkspaceID: SessionStatus?]) -> [Row] {
+        entries.compactMap { entry in
             switch entry {
             case .group(let group):
                 return .group(group)
@@ -524,38 +531,66 @@ final class WorkspaceSidebarViewController: NSViewController {
         if isNewSelection { tableView.scrollRowToVisible(row) }
     }
 
-    /// 從這個清單拖來的那一列對應的 Workspace；其他來源（例如從 Finder 拖來的檔案）為 nil。
-    fileprivate func draggedWorkspaceID(from info: NSDraggingInfo) -> WorkspaceID? {
-        guard info.draggingSource as? NSTableView === tableView,
-              let row = info.draggingPasteboard.string(forType: Self.rowDragType).flatMap({ Int($0) }) else { return nil }
-        return workspaceID(atRow: row)
+    /// 從這個清單拖來的項目；其他來源（例如從 Finder 拖來的檔案）為 nil。
+    fileprivate func draggedItem(from info: NSDraggingInfo) -> SidebarDrag? {
+        info.draggingSource as? NSTableView === tableView ? draggingItem : nil
+    }
+
+    func finishDrag() {
+        draggingItem = nil
+    }
+
+    /// 這次拖放真正的放置點；不合法時為 nil。
+    fileprivate func drop(proposedRow row: Int, info: NSDraggingInfo) -> SidebarDrop? {
+        guard let dragging = draggedItem(from: info) else { return nil }
+        return SidebarLayout.drop(
+            proposedRow: row, dragging: dragging, entries: entries, workspaces: manager.workspaces)
     }
 
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
+        populateWorkspaceItems(menu, isTask: false)
+        return menu
+    }
+
+    private func populateWorkspaceItems(_ menu: NSMenu, isTask: Bool) {
+        menu.removeAllItems()
         menu.addItem(withTitle: "重新命名…", action: #selector(renameClickedWorkspace), keyEquivalent: "")
         menu.addItem(withTitle: "Workspace 設定…", action: #selector(editClickedWorkspaceSettings), keyEquivalent: "")
         menu.addItem(withTitle: "關閉（結束其中的終端機）", action: #selector(closeClickedWorkspace), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "刪除 Workspace…", action: #selector(deleteClickedWorkspace), keyEquivalent: "")
+        // 任務 Workspace 的「刪除」其實是丟棄任務（只刪 Workspace 會留下 worktree 與 branch），標題要照實寫。
+        menu.addItem(withTitle: isTask ? "丟棄任務…" : "刪除 Workspace…", action: #selector(deleteClickedWorkspace), keyEquivalent: "")
         menu.items.forEach { $0.target = self }
-        menu.delegate = self
-        return menu
     }
 
-    /// 右鍵點到的列；選單開啟時記下，動作執行時 `clickedRow` 可能已失效。
-    private var contextMenuRow = -1
+    /// 右鍵點到的項目；選單開啟時記下識別值。計時器在 `.common` 模式，選單開著時列會變動，
+    /// 列號和 `clickedRow` 都可能已經指到別列。
+    private var contextMenuTarget: RowID?
 
-    /// 任務 Workspace 的「刪除」其實是丟棄任務（只刪 Workspace 會留下 worktree 與 branch），標題要照實寫。
+    /// 選單依列的種類重建：群組列只有展開或收合，Workspace 列是既有項目。
     func prepareContextMenu(_ menu: NSMenu, forRow row: Int) {
-        contextMenuRow = row
-        let isTaskRow = workspaceID(atRow: row).flatMap { tasks?.task(forWorkspace: $0) } != nil
-        menu.items.first { $0.action == #selector(deleteClickedWorkspace) }?.title =
-            isTaskRow ? "丟棄任務…" : "刪除 Workspace…"
+        contextMenuTarget = rows.indices.contains(row) ? rows[row].id : nil
+        if case .group(let projectID) = contextMenuTarget {
+            menu.removeAllItems()
+            let item = menu.addItem(
+                withTitle: manager.isGroupCollapsed(projectID) ? "展開" : "收合",
+                action: #selector(toggleClickedGroup), keyEquivalent: "")
+            item.target = self
+            return
+        }
+        let isTask = clickedWorkspaceID.flatMap { tasks?.task(forWorkspace: $0) } != nil
+        populateWorkspaceItems(menu, isTask: isTask)
     }
 
     private var clickedWorkspaceID: WorkspaceID? {
-        workspaceID(atRow: contextMenuRow)
+        if case .workspace(let id) = contextMenuTarget { id } else { nil }
+    }
+
+    @objc private func toggleClickedGroup() {
+        guard case .group(let projectID) = contextMenuTarget else { return }
+        manager.setGroupCollapsed(projectID, !manager.isGroupCollapsed(projectID))
     }
 
     @objc private func createWorkspace() {
@@ -645,15 +680,31 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 
     // MARK: 拖曳排序
 
+    /// 群組收合時成員不能拖（規格 4.1）；群組列拖的是整組。
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard workspaceID(atRow: row) != nil else { return nil }
+        draggingItem = nil
+        guard rows.indices.contains(row) else { return nil }
+        switch rows[row] {
+        case .group(let group):
+            draggingItem = .group(group.projectID)
+        case .workspace(let workspace):
+            if let projectID = manager.groupID(of: workspace.id), manager.isGroupCollapsed(projectID) { return nil }
+            draggingItem = .workspace(workspace.id)
+        }
         let item = NSPasteboardItem()
-        item.setString(String(row), forType: Self.rowDragType)
+        item.setString("row", forType: Self.rowDragType)
         return item
     }
 
-    /// 排序：只接受從這個清單拖來的列，放到某一列上時改成插在那一列之前。
-    /// 搬終端機：放到目標 Workspace 那一列上，不能是終端機目前所在的 Workspace。
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        finishDrag()
+    }
+
+    /// 排序：放置點交給 `SidebarLayout.drop` 調整（成員留在群組內、外人不切開群組）。
+    /// 搬終端機：放到目標 Workspace 那一列上，不能是終端機目前所在的 Workspace，群組列不接受。
     func tableView(
         _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
@@ -666,9 +717,9 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
             }
             return .move
         }
-        guard draggedWorkspaceID(from: info) != nil else { return [] }
-        if dropOperation == .on {
-            tableView.setDropRow(row, dropOperation: .above)
+        guard let drop = drop(proposedRow: row, info: info) else { return [] }
+        if drop.row != row || dropOperation != .above {
+            tableView.setDropRow(drop.row, dropOperation: .above)
         }
         return .move
     }
@@ -683,8 +734,15 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
             onActivateTerminal?()
             return true
         }
-        guard let id = draggedWorkspaceID(from: info) else { return false }
-        manager.moveWorkspace(id, to: row)
+        guard let dragging = draggedItem(from: info), let drop = drop(proposedRow: row, info: info) else { return false }
+        switch dragging {
+        case .workspace(let id):
+            manager.moveWorkspaces([id], before: drop.before)
+        case .group(let projectID):
+            // 收合時被藏的成員也要一起搬，所以用文件順序的全部成員。
+            let block = manager.workspaces.map(\.id).filter { manager.groupID(of: $0) == projectID }
+            manager.moveWorkspaces(block, before: drop.before)
+        }
         return true
     }
 
@@ -698,14 +756,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 /// 按 Return 時把焦點交回終端機的清單。
 private final class SidebarTableView: NSTableView {
     var onReturn: (() -> Void)?
-    /// 這一列能不能開右鍵選單。
-    var allowsContextMenu: (Int) -> Bool = { _ in true }
     /// 按下滑鼠時游標下的列，在 AppKit 開始追蹤這次點擊之前回報。
     var onMouseDown: ((Int) -> Void)?
-
-    override func menu(for event: NSEvent) -> NSMenu? {
-        allowsContextMenu(row(at: convert(event.locationInWindow, from: nil))) ? super.menu(for: event) : nil
-    }
 
     override func mouseDown(with event: NSEvent) {
         onMouseDown?(row(at: convert(event.locationInWindow, from: nil)))

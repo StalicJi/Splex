@@ -413,16 +413,146 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertTrue(isRowFullyVisible(row), "切換選取要捲到看得見")
     }
 
-    // MARK: - Task 8 之前的拖放與右鍵
+    // MARK: - 拖放與右鍵（用識別值，不用列號）
 
-    func testGroupRowCannotBeDraggedAndOpensNoWorkspaceMenu() throws {
+    func testGroupRowIsDraggableAndOffersOnlyExpandCollapse() throws {
         try makeDefaultSidebar()
         layoutWindow()
 
-        XCTAssertNil(table.dataSource?.tableView?(table, pasteboardWriterForRow: groupRow), "群組列不能拖")
-        XCTAssertNotNil(table.dataSource?.tableView?(table, pasteboardWriterForRow: 0), "Workspace 列照舊可以拖")
-        XCTAssertNil(table.menu(for: mouseEvent(.rightMouseDown, row: groupRow)), "群組列不開 Workspace 右鍵選單")
-        XCTAssertNotNil(table.menu(for: mouseEvent(.rightMouseDown, row: 0)), "Workspace 列照舊")
+        XCTAssertNotNil(writer(forRow: groupRow), "群組列可以拖")
+        XCTAssertNotNil(writer(forRow: 0), "Workspace 列可以拖")
+        XCTAssertEqual(try menuTitles(forRow: groupRow), ["收合"])
+        manager.setGroupCollapsed(project.id, true)
+        XCTAssertEqual(try menuTitles(forRow: groupRow), ["展開"])
+        XCTAssertEqual(try menuTitles(forRow: 0).first, "重新命名…", "Workspace 列的選單換回來")
+    }
+
+    func testGroupRowContextMenuOffersExpandCollapse() throws {
+        try makeDefaultSidebar()
+        let menu = try XCTUnwrap(table.menu(for: mouseEvent(.rightMouseDown, row: groupRow)), "群組列也開選單")
+        // 選單顯示前 AppKit 會呼叫 menuNeedsUpdate，用實際點擊的列重建內容。
+        sidebar.prepareContextMenu(menu, forRow: groupRow)
+
+        XCTAssertEqual(menu.items.map(\.title), ["收合"])
+        perform(menu.items[0])
+        XCTAssertTrue(manager.isGroupCollapsed(project.id))
+        sidebar.prepareContextMenu(menu, forRow: groupRow)
+        XCTAssertEqual(menu.items.map(\.title), ["展開"])
+        perform(menu.items[0])
+        XCTAssertFalse(manager.isGroupCollapsed(project.id))
+    }
+
+    func testRightClickActsOnOriginalWorkspaceAfterRowsShift() throws {
+        try makeDefaultSidebar()
+        let menu = try XCTUnwrap(table.menu)
+        let splexRow = try rowIndex(of: "splex")
+        sidebar.prepareContextMenu(menu, forRow: splexRow)
+
+        // 選單開著時群組收合，列往上移；原本的列號現在指到別列。
+        manager.setGroupCollapsed(project.id, true)
+        XCTAssertNotEqual(try rowIndex(of: "splex"), splexRow)
+        let close = try XCTUnwrap(menu.items.first { $0.title.hasPrefix("關閉") })
+        perform(close)
+
+        XCTAssertTrue(fakes[ids["splex"]!]!.isClosed, "動作作用在原本的 Workspace")
+        XCTAssertFalse(fakes[ids["站場模擬器"]!]!.isClosed)
+        XCTAssertFalse(fakes[ids["部署"]!]!.isClosed)
+    }
+
+    func testRightClickOnGroupActsOnOriginalGroupAfterRowsShift() throws {
+        try makeSidebar(
+            workspaces: [("a1", project), ("a2", project), ("b1", otherProject), ("b2", otherProject)], selecting: "a1")
+        let menu = try XCTUnwrap(table.menu)
+        sidebar.prepareContextMenu(menu, forRow: 0)
+
+        manager.setGroupCollapsed(project.id, true)
+        manager.moveWorkspaces([ids["a1"]!, ids["a2"]!], before: nil)
+        perform(menu.items[0])
+
+        XCTAssertFalse(manager.isGroupCollapsed(project.id), "原本是收合，再點一次展開")
+        XCTAssertFalse(manager.isGroupCollapsed(otherProject.id), "不能動到現在落在第 0 列的群組")
+    }
+
+    func testGroupRowDragMovesWholeBlock() throws {
+        try makeDefaultSidebar()
+        let drag = try beginDrag(row: groupRow)
+
+        // 拖到最後面（splex 之後）
+        XCTAssertEqual(validate(drag, row: table.numberOfRows), .move)
+        XCTAssertTrue(accept(drag, row: table.numberOfRows))
+
+        XCTAssertEqual(manager.workspaces.map(\.id), ["站場模擬器", "設備模擬器", "splex"].map { ids[$0]! } + members.map { ids[$0]! })
+        sidebar.finishDrag()
+    }
+
+    func testCollapsedGroupDragMovesHiddenMembersToo() throws {
+        try makeDefaultSidebar()
+        manager.setGroupCollapsed(project.id, true)
+        let drag = try beginDrag(row: groupRow)
+        let rowCount = table.numberOfRows
+
+        XCTAssertTrue(accept(drag, row: rowCount))
+
+        XCTAssertEqual(manager.workspaces.map(\.id), ["站場模擬器", "設備模擬器", "splex"].map { ids[$0]! } + members.map { ids[$0]! })
+    }
+
+    func testCollapsedMemberCannotBeDragged() throws {
+        try makeDefaultSidebar()
+        manager.setGroupCollapsed(project.id, true)
+        manager.selectWorkspace(ids["苗栗案"]!)
+        let visibleMemberRow = try rowIndex(of: "苗栗案")
+
+        XCTAssertNil(writer(forRow: visibleMemberRow))
+        manager.setGroupCollapsed(project.id, false)
+        XCTAssertNotNil(writer(forRow: try rowIndex(of: "苗栗案")), "展開後可以在群組內拖")
+    }
+
+    func testDropAtEndBeyondDocumentCountWorks() throws {
+        try makeDefaultSidebar()
+        // 收合後可見列比文件少，放在最後面的列號（可見列數）小於文件索引；展開時反過來，驗證兩者互不相干。
+        manager.setGroupCollapsed(project.id, true)
+        manager.selectWorkspace(ids["站場模擬器"]!)
+        let drag = try beginDrag(row: 0)
+
+        XCTAssertEqual(validate(drag, row: table.numberOfRows), .move)
+        XCTAssertTrue(accept(drag, row: table.numberOfRows))
+
+        XCTAssertEqual(manager.workspaces.last?.id, ids["站場模擬器"], "放到尾端真的移動")
+    }
+
+    func testMemberDropOutsideOwnGroupIsRejected() throws {
+        try makeDefaultSidebar()
+        let drag = try beginDrag(row: groupRow + 1)
+
+        XCTAssertEqual(validate(drag, row: 0), [], "成員不能離開群組")
+        XCTAssertFalse(accept(drag, row: 0))
+        XCTAssertEqual(manager.workspaces.map(\.name), ["站場模擬器", "設備模擬器"] + members + ["splex"])
+    }
+
+    func testDragIsForgottenWhenSessionEnds() throws {
+        try makeDefaultSidebar()
+        let drag = try beginDrag(row: 0)
+        XCTAssertEqual(validate(drag, row: 2), .move)
+
+        sidebar.finishDrag()
+
+        XCTAssertEqual(validate(drag, row: 2), [], "拖曳結束後不再接受")
+    }
+
+    func testTerminalTransferOntoGroupRowIsRejected() throws {
+        try makeDefaultSidebar()
+        let pane = try XCTUnwrap(manager.workspace(ids["站場模擬器"]!)?.selectedTab?.activePaneID)
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([TerminalTransfer.pane(pane).pasteboardItem])
+        let drag = SidebarFakeDraggingInfo(pasteboard: pasteboard, source: nil)
+
+        XCTAssertEqual(
+            table.dataSource?.tableView?(table, validateDrop: drag, proposedRow: groupRow, proposedDropOperation: .on), [])
+        XCTAssertEqual(
+            table.dataSource?.tableView?(table, validateDrop: drag, proposedRow: groupRow + 1, proposedDropOperation: .on), .move,
+            "成員列照舊接受")
     }
 
     // MARK: - 輔助
@@ -467,6 +597,37 @@ final class SidebarGroupRowTests: XCTestCase {
         manager.onChange = { [weak sidebar] _ in sidebar?.reload() }
         sidebar.reload()
         layoutWindow()
+    }
+
+    private func writer(forRow row: Int) -> NSPasteboardWriting? {
+        table.dataSource?.tableView?(table, pasteboardWriterForRow: row)
+    }
+
+    private func menuTitles(forRow row: Int) throws -> [String] {
+        let menu = try XCTUnwrap(table.menu)
+        sidebar.prepareContextMenu(menu, forRow: row)
+        return menu.items.map(\.title)
+    }
+
+    private func perform(_ item: NSMenuItem) {
+        NSApp.sendAction(item.action!, to: item.target, from: item)
+    }
+
+    /// 模擬從第 `row` 列開始拖曳：寫進剪貼簿，來源是這個清單。
+    private func beginDrag(row: Int) throws -> SidebarFakeDraggingInfo {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))
+        addTeardownBlock { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([try XCTUnwrap(writer(forRow: row), "第 \(row) 列要能拖")])
+        return SidebarFakeDraggingInfo(pasteboard: pasteboard, source: table)
+    }
+
+    private func validate(_ drag: SidebarFakeDraggingInfo, row: Int) -> NSDragOperation {
+        table.dataSource?.tableView?(table, validateDrop: drag, proposedRow: row, proposedDropOperation: .above) ?? []
+    }
+
+    private func accept(_ drag: SidebarFakeDraggingInfo, row: Int) -> Bool {
+        table.dataSource?.tableView?(table, acceptDrop: drag, row: row, dropOperation: .above) ?? false
     }
 
     private func layoutWindow() {
@@ -571,4 +732,34 @@ final class SidebarGroupRowTests: XCTestCase {
 /// NSTableView 只在 key window 處理點擊，而測試程序在背景，真的視窗成不了 key。
 private final class AlwaysKeyWindow: NSWindow {
     override var isKeyWindow: Bool { true }
+}
+
+/// 代替系統的拖曳資訊：只提供剪貼簿與拖曳來源。
+@MainActor
+private final class SidebarFakeDraggingInfo: NSObject, @MainActor NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    let draggingSource: Any?
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let draggingLocation: NSPoint = .zero
+
+    init(pasteboard: NSPasteboard, source: Any?) {
+        draggingPasteboard = pasteboard
+        draggingSource = source
+    }
+
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .move }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSequenceNumber: Int { 0 }
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
 }
