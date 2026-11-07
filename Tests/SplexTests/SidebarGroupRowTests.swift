@@ -30,42 +30,74 @@ final class SidebarGroupRowTests: XCTestCase {
 
     // MARK: - 群組列的內容
 
-    func testGroupRowIs28PointsAndShowsNameRangeAndChevron() throws {
+    func testGroupRowIs32PointsAndShowsNameCountAndChevron() throws {
         try makeDefaultSidebar()
 
-        XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow), 28)
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow), 32)
         XCTAssertEqual(delegate.tableView!(table, heightOfRow: 0), 60, "未分組的 Workspace 沿用 60pt")
         XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow + 1), 60, "成員沿用 60pt")
-        let texts = visibleTexts(row: groupRow)
-        XCTAssertTrue(texts.contains("l1-ems"), "\(texts)")
-        XCTAssertTrue(texts.contains("⌘3–7"), "\(texts)")
+        XCTAssertEqual(visibleTexts(row: groupRow), ["l1-ems", "5 個"])
         XCTAssertTrue(try isShowingSymbol("chevron.down", row: groupRow), "展開時朝下")
 
         manager.setGroupCollapsed(project.id, true)
 
-        XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow), 28)
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow), 32)
         XCTAssertTrue(try isShowingSymbol("chevron.right", row: groupRow), "收合時朝右")
         let cell = try cell(row: groupRow)
         cell.layoutSubtreeIfNeeded()
-        let range = try label("⌘3–7", row: groupRow)
+        let count = try label("5 個", row: groupRow)
         let chevron = try chevron(row: groupRow)
-        XCTAssertLessThanOrEqual(range.convert(range.bounds, to: cell).maxX, chevron.convert(chevron.bounds, to: cell).minX,
-                                 "chevron 在列尾，編號範圍在它前面")
+        XCTAssertLessThanOrEqual(count.convert(count.bounds, to: cell).maxX, chevron.convert(chevron.bounds, to: cell).minX,
+                                 "chevron 在列尾，成員數在它前面")
         XCTAssertLessThanOrEqual(chevron.convert(chevron.bounds, to: cell).maxX, cell.bounds.maxX)
     }
 
-    func testGroupRowShowsSingleNumberWhenOnlyOneMemberIsNumbered() throws {
-        let ungrouped = (1...8).map { "w\($0)" }.map { (name: $0, project: ProjectModel?.none) }
-        try makeSidebar(workspaces: ungrouped + [("g1", project), ("g2", project)], selecting: "w1")
+    /// 右側只寫成員數，不寫 ⌘ 編號範圍（「5 個 · ⌘2–6」的 6 會被看成數量）：
+    /// 有成員排得到編號、沒有成員排得到編號，Sidebar 寬或窄，都一樣。
+    func testGroupRowShowsOnlyMemberCountWhetherOrNotMembersAreNumbered() throws {
+        let oneNumbered = (1...8).map { "w\($0)" }.map { (name: $0, project: ProjectModel?.none) }
+        try makeSidebar(
+            workspaces: oneNumbered + [("g1", project), ("g2", project)], selecting: "w1", width: 360)
+        XCTAssertEqual(visibleTexts(row: 8), ["l1-ems", "2 個"], "g1 排得到 ⌘9，也不寫編號")
 
-        XCTAssertTrue(visibleTexts(row: 8).contains("⌘9"), "只有第一個成員排得到 ⌘9，不寫成 ⌘9–9：\(visibleTexts(row: 8))")
+        let noneNumbered = (1...9).map { "w\($0)" }.map { (name: $0, project: ProjectModel?.none) }
+        try makeSidebar(workspaces: noneNumbered + [("g1", project), ("g2", project)], selecting: "w1")
+        XCTAssertEqual(visibleTexts(row: 9), ["l1-ems", "2 個"])
     }
 
-    func testGroupRowHidesRangeWhenNoMemberIsNumbered() throws {
-        let ungrouped = (1...9).map { "w\($0)" }.map { (name: $0, project: ProjectModel?.none) }
-        try makeSidebar(workspaces: ungrouped + [("g1", project), ("g2", project)], selecting: "w1")
+    /// 群組列像標題：32pt、粗體名稱、名稱前一個灰色資料夾圖示，右側是成員數。
+    func testGroupRowIs32PointsBoldWithFolderIconAndCount() throws {
+        try makeTwoToSixSidebar()
+        let row = 1
 
-        XCTAssertEqual(visibleTexts(row: 9), ["l1-ems"], "沒有編號時只剩名稱")
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: row), 32)
+        let name = try label("l1-ems", row: row)
+        XCTAssertEqual(name.font, Typography.textEmphasized)
+        XCTAssertEqual(visibleTexts(row: row), ["l1-ems", "5 個"], "5 個成員，編號 2～6 不寫出來")
+
+        let cell = try cell(row: row)
+        cell.layoutSubtreeIfNeeded()
+        let icon = try folderIcon(row: row)
+        XCTAssertEqual(icon.contentTintColor, .secondaryLabelColor)
+        let iconFrame = icon.convert(icon.bounds, to: cell)
+        let nameFrame = name.convert(name.bounds, to: cell)
+        XCTAssertLessThanOrEqual(iconFrame.maxX, nameFrame.minX, "圖示在名稱前面")
+        XCTAssertEqual(iconFrame.midY, nameFrame.midY, accuracy: 2, "和名稱同一行")
+    }
+
+    /// Sidebar 的下限 220pt：右側只有「5 個」，名稱完整顯示不截斷；展開、收合（狀態欄有字）都一樣。
+    func testNarrowSidebarShowsCountAndFullName() throws {
+        try makeTwoToSixSidebar(width: 220)
+        let row = 1
+
+        for isCollapsed in [false, true] {
+            manager.setGroupCollapsed(project.id, isCollapsed)
+            layoutWindow()
+            let state = isCollapsed ? "收合" : "展開"
+            XCTAssertEqual(try badge(row: row).status == nil, !isCollapsed, "前提：只有收合時狀態欄有字")
+            XCTAssertEqual(textsOutsideBadge(row: row), ["l1-ems", "5 個"], "\(state)：右側只寫成員數")
+            try assertNameFits("l1-ems", row: row, "\(state)：名稱完整顯示")
+        }
     }
 
     func testGroupRowHasNoSelectionCard() throws {
@@ -75,8 +107,8 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertTrue(table.rowView(atRow: 0, makeIfNecessary: true) is WorkspaceTableRowView)
     }
 
-    /// 名稱太長時截斷的是名稱，編號範圍與 chevron 維持完整，寬度取 Sidebar 的下限 220pt。
-    func testLongProjectNameKeepsRangeAndChevronVisibleInNarrowSidebar() throws {
+    /// 名稱太長、Sidebar 是下限 220pt：截斷名稱尾端，資料夾圖示、成員數與 chevron 維持完整。
+    func testLongProjectNameTruncatesButKeepsCountAndChevronInNarrowSidebar() throws {
         let longProject = ProjectModel(
             id: ProjectID(), name: "一個名稱長到絕對放不下的 Project 用來確認截斷的位置", rootDirectory: "/a/long")
         try makeSidebar(
@@ -84,10 +116,16 @@ final class SidebarGroupRowTests: XCTestCase {
 
         let cell = try cell(row: 0)
         cell.layoutSubtreeIfNeeded()
-        let range = try label("⌘1–2", row: 0)
+        let name = try label(longProject.name, row: 0)
+        let count = try label("2 個", row: 0)
         let chevron = try chevron(row: 0)
         let chevronFrame = chevron.convert(chevron.bounds, to: cell)
-        XCTAssertGreaterThanOrEqual(range.frame.width, range.intrinsicContentSize.width - 0.5, "編號範圍不壓縮")
+        let icon = try folderIcon(row: 0)
+        XCTAssertEqual(name.lineBreakMode, .byTruncatingTail)
+        XCTAssertLessThan(name.alignmentRect(forFrame: name.frame).width, name.intrinsicContentSize.width, "名稱被截斷")
+        XCTAssertGreaterThanOrEqual(icon.frame.width, icon.intrinsicContentSize.width - 0.5, "資料夾圖示不壓縮")
+        XCTAssertGreaterThanOrEqual(
+            count.alignmentRect(forFrame: count.frame).width, count.intrinsicContentSize.width - 0.5, "成員數不壓縮")
         XCTAssertGreaterThanOrEqual(chevronFrame.width, chevron.intrinsicContentSize.width - 0.5, "chevron 不壓縮")
         XCTAssertLessThanOrEqual(chevronFrame.maxX, cell.bounds.maxX)
         XCTAssertEqual(cell.toolTip, "\(longProject.name)\n2 個 Workspace")
@@ -223,7 +261,8 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertNil(try badge(row: groupRow).toolTip, "重用的 cell 不留收合時的狀態 tooltip")
     }
 
-    /// The Fixed Column Rule：群組列、成員、未分組的狀態欄都在同一個 x、同樣 52pt，群組名稱對齊未分組的名稱。
+    /// The Fixed Column Rule：群組列、成員、未分組的狀態欄都在同一個 x、同樣 52pt；
+    /// 群組列的內容（資料夾圖示）從未分組名稱那條線開始，名稱接在圖示後面。
     func testStatusColumnLinesUpAcrossRowKinds() throws {
         try makeDefaultSidebar()
         layoutWindow()
@@ -238,7 +277,10 @@ final class SidebarGroupRowTests: XCTestCase {
 
         XCTAssertEqual(Set(frames.map(\.minX)).count, 1, "\(frames)")
         XCTAssertEqual(frames.map(\.width), [StatusBadge.fullWidth, StatusBadge.fullWidth, StatusBadge.fullWidth])
-        XCTAssertEqual(try nameX("l1-ems", row: groupRow), try nameX("站場模擬器", row: 0), "群組名稱對齊未分組的名稱")
+        // 比排版用的對齊框：文字欄位的框比文字多 2pt 內距，圖示沒有。
+        XCTAssertEqual(
+            try alignmentX(try folderIcon(row: groupRow), row: groupRow),
+            try alignmentX(try label("站場模擬器", row: 0), row: 0), accuracy: 0.5, "資料夾圖示對齊未分組的名稱")
     }
 
     // MARK: - 成員的名稱
@@ -268,6 +310,84 @@ final class SidebarGroupRowTests: XCTestCase {
         manager.setGroupCollapsed(project.id, false)
         layoutWindow()
         try assertLabels()
+    }
+
+    // MARK: - 群組的線
+
+    /// 群組列上方、群組最後一列（部署的 SSH 列）下方各一條分隔線，群組外的 splex 明顯落在外面。
+    /// 線只畫不排版：列高照舊，群組外的下一列位置與內容都和沒有線的列一樣。
+    func testGroupHasSeparatorsAboveAndAfterLastRow() throws {
+        try makeSidebarWithMemberSSH()
+        let (group, lastRow, outside) = (1, 4, 5)
+        XCTAssertEqual(try rowIndex(of: "autoserver"), lastRow, "前提：群組最後一列是成員的 SSH 列")
+
+        let above = try XCTUnwrap(try separators(row: group).first)
+        XCTAssertEqual(try separators(row: group).count, 1)
+        XCTAssertEqual(above.minY, table.rect(ofRow: group).minY, "在群組列的上緣")
+        XCTAssertEqual(above.height, 1)
+        XCTAssertGreaterThan(above.width, table.rect(ofRow: group).width * 0.8, "橫跨幾乎整列")
+        let below = try XCTUnwrap(try separators(row: lastRow).first)
+        XCTAssertEqual(try separators(row: lastRow).count, 1)
+        XCTAssertEqual(below.maxY, table.rect(ofRow: lastRow).maxY, "在最後一列的下緣，不跨到下一列")
+        XCTAssertEqual(below.height, 1)
+        for row in [0, 2, 3, outside] {
+            XCTAssertEqual(try separators(row: row), [], "第 \(row) 列沒有分隔線")
+        }
+        for line in try hairlines(row: group) + hairlines(row: lastRow) {
+            XCTAssertEqual(line.color, .separatorColor)
+        }
+
+        // 沒有被推動：每一列只佔 delegate 給的高度加上表格的列距（以沒有線的第 0 列量），
+        // 群組外的列就落在這些高度加總的位置，列框也就是表格給的位置。
+        let rowSpacing = table.rect(ofRow: 0).height - delegate.tableView!(table, heightOfRow: 0)
+        let expectedY = (0..<outside).reduce(table.rect(ofRow: 0).minY) { y, row in
+            y + delegate.tableView!(table, heightOfRow: row) + rowSpacing
+        }
+        XCTAssertEqual(
+            table.rect(ofRow: outside).minY, expectedY, accuracy: 0.5, "\((0...outside).map { table.rect(ofRow: $0) })")
+        XCTAssertEqual(try rowView(outside).frame, table.rect(ofRow: outside))
+        XCTAssertEqual(try badgeFrame(row: outside), try badgeFrame(row: 0), "和沒有線的未分組列相同")
+        XCTAssertEqual(try nameX("splex", row: outside), try nameX("站場模擬器", row: 0))
+    }
+
+    /// 成員列與它們的 SSH 列在狀態欄左邊的留白畫一條垂直導引線，從群組列底部連到群組最後一列；
+    /// 狀態欄仍和未分組的列同一個 x（The Fixed Column Rule），收合後也照樣連到留下來的成員。
+    func testMemberRowsDrawGuideLineWithoutShiftingColumns() throws {
+        try makeSidebarWithMemberSSH()
+        try assertGuideLine(group: 1, members: [2, 3, 4], outside: [0, 5])
+
+        manager.setGroupCollapsed(project.id, true)
+        manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
+        layoutWindow()
+        // 0 站場模擬器、1 群組列、2 部署（選取中，有卡片）、3 autoserver、4 splex
+        XCTAssertEqual(try rowIndex(of: "autoserver"), 3, "前提：收合後只留下部署與它的 SSH 列")
+        try assertGuideLine(group: 1, members: [2, 3], outside: [0, 4])
+    }
+
+    private func assertGuideLine(
+        group: Int, members: [Int], outside: [Int], file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let lines = try members.map { row in
+            try XCTUnwrap(try guideLines(row: row).first, "第 \(row) 列沒有導引線", file: file, line: line)
+        }
+        let statusX = try badgeFrame(row: 0, in: table).minX
+        XCTAssertEqual(Set(lines.map(\.minX)).count, 1, "同一個 x：\(lines)", file: file, line: line)
+        XCTAssertEqual(lines.first?.width, 1, file: file, line: line)
+        XCTAssertEqual(lines.first?.minY, table.rect(ofRow: group).maxY, "從群組列底部開始", file: file, line: line)
+        for (upper, lower) in zip(lines, lines.dropFirst()) {
+            XCTAssertEqual(upper.maxY, lower.minY, "相鄰的列接成一條", file: file, line: line)
+        }
+        let bottomSeparator = try XCTUnwrap(try separators(row: members.last!).first, file: file, line: line)
+        XCTAssertEqual(lines.last?.maxY, bottomSeparator.minY, "接到最後一列下方的分隔線", file: file, line: line)
+        for (row, guide) in zip(members, lines) {
+            XCTAssertLessThanOrEqual(guide.maxX, statusX, "第 \(row) 列：在狀態欄左邊的留白", file: file, line: line)
+            XCTAssertEqual(try badgeFrame(row: row, in: table).minX, statusX, accuracy: 0.5,
+                           "第 \(row) 列：狀態欄和未分組的列同一個 x", file: file, line: line)
+            for hairline in try hairlines(row: row) { XCTAssertEqual(hairline.color, .separatorColor, file: file, line: line) }
+        }
+        for row in [group] + outside {
+            XCTAssertEqual(try guideLines(row: row), [], "第 \(row) 列沒有導引線", file: file, line: line)
+        }
     }
 
     func testGroupRowSpokenLabelAndTooltip() throws {
@@ -667,6 +787,24 @@ final class SidebarGroupRowTests: XCTestCase {
             selecting: "站場模擬器", height: height)
     }
 
+    /// 前面一個未分組的 Workspace，成員編號 ⌘2–6：0 站場模擬器、1 群組列、2～6 成員、7 splex。
+    private func makeTwoToSixSidebar(width: CGFloat = 260) throws {
+        let members = members.map { (name: $0, project: Optional(project)) }
+        try makeSidebar(
+            workspaces: [("站場模擬器", nil)] + members + [("splex", nil)], selecting: "站場模擬器", width: width)
+    }
+
+    /// 名稱的對齊框（扣掉文字欄位的內距）不小於它要的寬度，代表沒有被截斷。
+    private func assertNameFits(
+        _ name: String, row: Int, _ message: String, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        try cell(row: row).layoutSubtreeIfNeeded()
+        let label = try label(name, row: row)
+        XCTAssertGreaterThanOrEqual(
+            label.alignmentRect(forFrame: label.frame).width, label.intrinsicContentSize.width - 0.5, message,
+            file: file, line: line)
+    }
+
     /// 走真實的通知路徑：Manager 的變更和主視窗一樣同步重載 Sidebar。
     private func makeSidebar(
         workspaces: [(name: String, project: ProjectModel?)], selecting selected: String, width: CGFloat = 260,
@@ -696,6 +834,16 @@ final class SidebarGroupRowTests: XCTestCase {
         table = try XCTUnwrap(descendants(of: NSTableView.self, in: sidebar.view).first)
         manager.onChange = { [weak sidebar] _ in sidebar?.reload() }
         sidebar.reload()
+        layoutWindow()
+    }
+
+    /// 群組最後一個成員底下有 SSH 列：0 站場模擬器、1 群組列、2 茂林案、3 部署、4 autoserver（部署的 SSH，未連線）、5 splex。
+    private func makeSidebarWithMemberSSH() throws {
+        try makeSidebar(
+            workspaces: [("站場模擬器", nil), ("茂林案", project), ("部署", project), ("splex", nil)],
+            selecting: "站場模擬器")
+        try manager.addSSHConnection(
+            name: "autoserver", command: SSHCommand.parse("autoserver.invalid").get(), to: try XCTUnwrap(ids["部署"]))
         layoutWindow()
     }
 
@@ -779,6 +927,49 @@ final class SidebarGroupRowTests: XCTestCase {
         })
     }
 
+    private func folderIcon(row: Int) throws -> NSImageView {
+        let expected = try XCTUnwrap(NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil))
+        return try XCTUnwrap(descendants(of: NSImageView.self, in: try cell(row: row)).first {
+            !$0.isHiddenOrHasHiddenAncestor && $0.image?.tiffRepresentation == expected.tiffRepresentation
+        }, "第 \(row) 列沒有資料夾圖示")
+    }
+
+    private func rowView(_ row: Int) throws -> SidebarTableRowView {
+        try XCTUnwrap(table.rowView(atRow: row, makeIfNecessary: true) as? SidebarTableRowView, "第 \(row) 列不是 Sidebar 的列框")
+    }
+
+    /// 列框裡畫出來的線（隱藏的不算）。
+    private func hairlines(row: Int) throws -> [SidebarHairlineView] {
+        let rowView = try rowView(row)
+        rowView.layoutSubtreeIfNeeded()
+        return descendants(of: SidebarHairlineView.self, in: rowView).filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    /// 橫的線（分隔線），換算到表格座標。
+    private func separators(row: Int) throws -> [NSRect] {
+        try hairlines(row: row).map { $0.convert($0.bounds, to: table) }.filter { $0.width > $0.height }
+    }
+
+    /// 直的線（導引線），換算到表格座標。
+    private func guideLines(row: Int) throws -> [NSRect] {
+        try hairlines(row: row).map { $0.convert($0.bounds, to: table) }.filter { $0.height > $0.width }
+    }
+
+    /// 狀態欄的框；`view` 為 nil 時換算到 cell 座標。
+    private func badgeFrame(row: Int, in view: NSView? = nil) throws -> NSRect {
+        let cell = try cell(row: row)
+        cell.layoutSubtreeIfNeeded()
+        let badge = try badge(row: row)
+        return badge.convert(badge.bounds, to: view ?? cell)
+    }
+
+    /// 狀態欄以外的文字（狀態欄裡的狀態字由 `StatusBadge` 自己管）。
+    private func textsOutsideBadge(row: Int) -> [String] {
+        descendants(of: NSTextField.self, in: table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            .filter { !$0.isHiddenOrHasHiddenAncestor && !$0.stringValue.isEmpty && !isInsideBadge($0) }
+            .map(\.stringValue)
+    }
+
     private func isInsideBadge(_ view: NSView) -> Bool {
         var current = view.superview
         while let ancestor = current {
@@ -791,6 +982,14 @@ final class SidebarGroupRowTests: XCTestCase {
     private func isShowingSymbol(_ symbol: String, row: Int) throws -> Bool {
         let expected = try XCTUnwrap(NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
         return try chevron(row: row).image?.tiffRepresentation == expected.tiffRepresentation
+    }
+
+    /// 排版用的對齊框左緣（NSStackView 對齊的是它），換算到 cell 座標。
+    private func alignmentX(_ view: NSView, row: Int) throws -> CGFloat {
+        let cell = try cell(row: row)
+        cell.layoutSubtreeIfNeeded()
+        let superview = try XCTUnwrap(view.superview)
+        return superview.convert(view.alignmentRect(forFrame: view.frame), to: cell).minX
     }
 
     /// 文字實際的起點，換算到 cell 座標。

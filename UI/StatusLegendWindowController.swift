@@ -89,7 +89,7 @@ final class StatusLegendWindowController: NSWindowController {
 
     private func groupAndSSHRows() -> [NSView] {
         [
-            dataRow("⌘3–7", "群組列：同一個 Project 的 Workspace 收在一起，右側是成員的編號範圍；點一下展開或收合"),
+            dataRow("5 個", "群組列：同一個 Project 的 Workspace 收在一起，右側是成員數；點一下展開或收合"),
             dataRow("SSH", "Workspace 底下的 SSH 連線；點一下連線或跳到該窗格，灰字代表未連線"),
         ]
     }

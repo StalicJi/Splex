@@ -10,13 +10,13 @@ struct SidebarSSHRow: Equatable {
 
 /// Sidebar 的 SSH 列，一行：狀態欄、`SSH`、名稱；未保存的項目在滑過或右鍵選單開著時，尾端多一個保存按鈕。
 ///
-///     [◐ ] SSH autoserver
-///     [  ] SSH pj2603018-1        ← 灰字＝未連線
+///     [◐ ]      SSH autoserver
+///     [  ]      SSH pj2603018-1        ← 灰字＝未連線
 ///
 /// 狀態欄沿用固定 52pt（The Fixed Column Rule），裡面只放符號版的 `StatusBadge` 靠左，和其他列的符號對齊；
 /// 未連線時留寬但隱藏，文字轉灰。畫面上不寫「連線中」「未連線」，這些放在 tooltip 與語音。
 /// `SSH` 是無框無底色的灰字，WAIT 仍是唯一的有色色塊（One Plate Rule）。
-/// `SSH` 和名稱跟群組成員的名稱一樣多內縮 8pt，看得出屬於上面那個 Workspace。
+/// `SSH` 和名稱比群組成員的名稱再內縮 12pt（`sshTextIndent`），名稱是等寬小字，看得出是上面那個 Workspace 底下的一層。
 final class SidebarSSHRowView: NSTableCellView {
     /// 按下保存按鈕。
     var onSave: (() -> Void)?
@@ -51,7 +51,7 @@ final class SidebarSSHRowView: NSTableCellView {
         tokenLabel.setContentHuggingPriority(.required, for: .horizontal)
         tokenLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         tokenLabel.setAccessibilityElement(false)
-        nameLabel.font = Typography.text
+        nameLabel.font = Typography.data
         // 名稱常是 user@host，頭部截斷才看得到 host。
         nameLabel.lineBreakMode = .byTruncatingHead
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -60,7 +60,7 @@ final class SidebarSSHRowView: NSTableCellView {
         let statusColumn = makeStatusColumn()
         let line = NSStackView(views: [statusColumn, tokenLabel, nameLabel, NSView(), saveButton])
         line.spacing = Spacing.tight
-        line.setCustomSpacing(Spacing.tight + WorkspaceSidebarViewController.memberNameIndent, after: statusColumn)
+        line.setCustomSpacing(Spacing.tight + WorkspaceSidebarViewController.sshTextIndent, after: statusColumn)
         line.translatesAutoresizingMaskIntoConstraints = false
         addSubview(line)
         let indent = WorkspaceSidebarViewController.rowContentIndent

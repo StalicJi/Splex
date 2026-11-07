@@ -71,14 +71,33 @@ final class SidebarSSHRowTests: XCTestCase {
         XCTAssertLessThanOrEqual(name.convert(name.bounds, to: cell).maxX, cell.bounds.maxX, "不超出列")
     }
 
-    /// The Fixed Column Rule：狀態欄和 Workspace 列同一個 x；`SSH` 和成員名稱一樣比 Workspace 名稱多內縮 8pt。
-    func testStatusColumnAlignsAndTextIndentsEightPoints() throws {
+    /// The Fixed Column Rule：狀態欄和 Workspace 列同一個 x。
+    func testStatusColumnAlignsWithWorkspaceRow() throws {
         try makeSidebar()
         let row = try rowIndex(of: "autoserver")
         let deploy = try rowIndex(of: "部署")
 
         XCTAssertEqual(try badgeX(row: row), try badgeX(row: deploy), accuracy: 0.5)
-        XCTAssertEqual(try textX("SSH", row: row) - (try textX("部署", row: deploy)), 8, accuracy: 0.5)
+    }
+
+    /// 群組、成員、SSH 三層分得出來：`SSH` 與名稱比成員名稱再內縮約 12pt；
+    /// 名稱改等寬小字（Data），`SSH` 照舊是 Token 字型的灰字。
+    func testSSHRowIndentsFurtherAndUsesMonospacedName() throws {
+        try makeSidebar(groupedIn: ProjectModel(id: ProjectID(), name: "l1-ems", rootDirectory: "/a"))
+        let member = try rowIndex(of: "部署")
+        let row = try rowIndex(of: "autoserver")
+        XCTAssertEqual(row, member + 1, "前提：部署是群組成員，SSH 列緊接在它底下")
+        XCTAssertEqual(try label("部署", row: member).lineBreakMode, .byTruncatingMiddle, "前提：部署照成員排版")
+
+        XCTAssertEqual(try textX("SSH", row: row) - (try textX("部署", row: member)), 12, accuracy: 0.5)
+        let name = try label("autoserver", row: row)
+        XCTAssertEqual(name.font, Typography.data)
+        XCTAssertEqual(name.lineBreakMode, .byTruncatingHead, "頭部截斷照舊")
+        XCTAssertEqual(try label("SSH", row: row).font, Typography.token)
+        XCTAssertEqual(try label("SSH", row: row).textColor, .secondaryLabelColor)
+        let ungroupedSSH = try rowIndex(of: "dev@10.0.0.5")
+        XCTAssertEqual(
+            try textX("SSH", row: ungroupedSSH), try textX("SSH", row: row), accuracy: 0.5, "SSH 列的內縮不分是不是群組成員")
     }
 
     func testConnectedRowShowsBadgeDisconnectedRowIsDimmed() throws {
@@ -435,12 +454,19 @@ final class SidebarSSHRowTests: XCTestCase {
 
     /// 三個 Workspace：部署有保存的 autoserver（窗格正在連）與 pj2603018-1（未連線），splex 的窗格手打 ssh（未保存）。
     /// 列：0 站場模擬器、1 部署、2 autoserver、3 pj2603018-1、4 splex、5 dev@10.0.0.5。
-    private func makeSidebar(selecting selected: String = "站場模擬器", width: CGFloat = 260) throws {
+    /// 有 `project` 時站場模擬器與部署是它的成員，最上面多一條群組列，其餘列往下一列。
+    private func makeSidebar(
+        selecting selected: String = "站場模擬器", width: CGFloat = 260, groupedIn project: ProjectModel? = nil
+    ) throws {
+        var document = WorkspaceDocument()
+        document.projects = project.map { [$0] } ?? []
         manager = WorkspaceManager(
-            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { _ in true })
         for name in ["站場模擬器", "部署", "splex"] {
-            let id = try manager.createWorkspace(name: name, workingDirectory: "/a/\(name)", linkToProject: false)
+            let id = try manager.createWorkspace(
+                name: name, workingDirectory: "/a/\(name)", linkToProject: false,
+                projectID: name == "splex" ? nil : project?.id)
             ids[name] = id
             fakes[id] = try XCTUnwrap(engine.createdSessions.last)
         }

@@ -55,8 +55,11 @@ final class StatusLegendTests: XCTestCase {
         let texts = allSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
 
         XCTAssertTrue(controller.sectionTitles.contains("群組與 SSH"))
-        XCTAssertTrue(texts.contains("⌘3–7"), "\(texts)")
-        XCTAssertTrue(texts.contains { $0.contains("群組") && $0.contains("成員") && $0.contains("編號範圍") }, "\(texts)")
+        XCTAssertTrue(texts.contains("5 個"), "範例和 Sidebar 群組列的寫法一樣：\(texts)")
+        let groupMeaning = try XCTUnwrap(texts.first { $0.hasPrefix("群組列") }, "\(texts)")
+        XCTAssertTrue(groupMeaning.contains("右側是成員數"), groupMeaning)
+        XCTAssertFalse(groupMeaning.contains("編號範圍"), "群組列不再寫編號範圍：\(groupMeaning)")
+        XCTAssertFalse(texts.contains { $0.contains("⌘3–7") }, "\(texts)")
         XCTAssertTrue(texts.contains("SSH"), "\(texts)")
         XCTAssertTrue(texts.contains { $0.contains("灰字") && $0.contains("未連線") }, "\(texts)")
     }

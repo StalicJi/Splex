@@ -7,8 +7,6 @@ struct SidebarGroup: Equatable {
     /// 文件順序的第一個成員（收合時可能被隱藏），拖到群組前面時用它當插入點。
     let firstMember: WorkspaceID
     let isCollapsed: Bool
-    /// 成員 `⌘` 編號的範圍，只含 1～9；沒有任何成員有編號時為 nil。
-    let shortcutRange: ClosedRange<Int>?
     /// 收合時被隱藏的成員合併後的狀態；展開或沒有隱藏成員時為 nil。
     let hiddenStatus: SessionStatus?
     /// 收合時所有成員中等待使用者的數量（給語音標籤用）；展開時為 0。
@@ -20,6 +18,16 @@ enum SidebarEntry: Equatable {
     case workspace(WorkspaceID, group: ProjectID?, shortcut: Int?)
     /// 緊接在所屬 Workspace 列之後；Workspace 收合隱藏時一起隱藏。
     case ssh(WorkspaceID, SSHEntry)
+}
+
+/// 一列要畫的群組線，讓群組、成員、SSH 三層分得出來。線只畫不排版，不推動任何列的內容。
+struct SidebarRowDecoration: Equatable {
+    /// 群組列上緣的分隔線。
+    var separatorAbove = false
+    /// 群組最後一列（含最後一個成員的 SSH 列）下緣的分隔線，群組外的下一列才不會看起來像群組的一員。
+    var separatorBelow = false
+    /// 成員列與它們的 SSH 列左側的垂直導引線；相鄰的列接成一條，從群組列底部連到群組最後一列。
+    var guideLine = false
 }
 
 enum SidebarDrag: Equatable {
@@ -68,8 +76,7 @@ enum SidebarLayout {
                     let keptIDs = isCollapsed
                         ? ids.filter { isKeptWhenCollapsed($0, selected: selected, status: status) } : ids
                     result.append(.group(makeGroup(
-                        project: project, ids: ids, keptIDs: keptIDs, isCollapsed: isCollapsed,
-                        shortcuts: shortcutByWorkspace, status: status)))
+                        project: project, ids: ids, keptIDs: keptIDs, isCollapsed: isCollapsed, status: status)))
                     for id in keptIDs { appendWorkspace(id, group: projectID) }
                 }
                 continue
@@ -88,17 +95,32 @@ enum SidebarLayout {
 
     private static func makeGroup(
         project: ProjectModel, ids: [WorkspaceID], keptIDs: [WorkspaceID], isCollapsed: Bool,
-        shortcuts: [WorkspaceID: Int?], status: (WorkspaceID) -> SessionStatus?
+        status: (WorkspaceID) -> SessionStatus?
     ) -> SidebarGroup {
-        let memberShortcuts = ids.compactMap { shortcuts[$0] ?? nil }
         let keptSet = Set(keptIDs)
         let hiddenStatuses = ids.filter { !keptSet.contains($0) }.compactMap(status)
         return SidebarGroup(
             projectID: project.id, name: project.name, memberCount: ids.count, firstMember: ids[0],
             isCollapsed: isCollapsed,
-            shortcutRange: memberShortcuts.min().flatMap { low in memberShortcuts.max().map { low...$0 } },
             hiddenStatus: isCollapsed ? SessionStatus.summary(of: hiddenStatuses) : nil,
             waitingCount: isCollapsed ? ids.filter { status($0) == .waiting }.count : 0)
+    }
+
+    /// 每一列要畫的群組線，和 `entries` 一一對應。群組的下一列是另一個群組列時，最後一列不畫下方分隔線，
+    /// 由那個群組列上方的分隔線代替，兩組之間才不會疊成一條 2pt 的粗線。
+    static func decorations(for entries: [SidebarEntry]) -> [SidebarRowDecoration] {
+        var result = Array(repeating: SidebarRowDecoration(), count: entries.count)
+        for span in groupSpans(in: entries) {
+            result[span.headerRow].separatorAbove = true
+            for row in span.headerRow + 1 ..< span.endRow { result[row].guideLine = true }
+            let isFollowedByGroup = span.endRow < entries.count && isGroup(entries[span.endRow])
+            if !isFollowedByGroup { result[span.endRow - 1].separatorBelow = true }
+        }
+        return result
+    }
+
+    private static func isGroup(_ entry: SidebarEntry) -> Bool {
+        if case .group = entry { true } else { false }
     }
 
     /// 回傳 nil 代表這個位置不能放。

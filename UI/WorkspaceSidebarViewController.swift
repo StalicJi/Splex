@@ -8,6 +8,7 @@ import AppKit
 /// - 每列像一行終端機 prompt：固定欄位的狀態字（WAIT／RUN／EXIT／FAIL）、名稱、⌘N；
 ///   第二行是 branch（不在 Git repository 時是目錄），需要注意或 claude 仍在等你時改為通知內容，順序見 `detail(for:)`。
 /// - 同一個 Project 有 2 個以上成員時自動成群（`SidebarLayout`）：群組列點一下展開或收合，不是選取列。
+///   群組列上方與群組最後一列下方有分隔線，成員與它們的 SSH 列左側有導引線（`SidebarTableRowView`）。
 /// - 每個 Workspace 列底下是它的 SSH 項目（`SidebarSSHRowView`）：點一下開啟或跳到連線中的窗格，也不是選取列。
 /// - 下方 Quick Access：從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）。
 ///   也可以用選單指令 ⇧⌘O / ⌥⌘O 開啟同樣的選單，⇧⌘L 把鍵盤焦點移到清單。
@@ -22,6 +23,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var rows: [Row] = []
     /// 產生 `rows` 的那一份版面；拖放要用它算放置點，不能重算（重算可能和畫面上的列不一致）。
     private var entries: [SidebarEntry] = []
+    /// 每一列要畫的群組線，和 `entries`、`rows` 一一對應。
+    private var rowDecorations: [SidebarRowDecoration] = []
     /// 正在拖的項目；用識別值記，拖曳途中列會變動，列號會失效。拖曳結束就清掉。
     private var draggingItem: SidebarDrag?
     /// 這一輪重載前狀態有改變的 Workspace 原本的狀態；建立 cell 時交給狀態欄位判斷要不要閃，用過就拿掉。
@@ -38,8 +41,10 @@ final class WorkspaceSidebarViewController: NSViewController {
     fileprivate static let contentLeading: CGFloat = 20
     /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
     static let rowContentIndent = contentLeading - 16
-    /// 群組成員的名稱與 SSH 列比未分組的 Workspace 名稱多內縮的距離，一眼看得出屬於上面那一列。
+    /// 群組成員的名稱比未分組的 Workspace 名稱多內縮的距離，一眼看得出屬於上面那一列。
     static let memberNameIndent = Spacing.small
+    /// SSH 列的 `SSH` 與名稱比成員名稱再內縮 12pt：群組、成員、SSH 三層的起點各差一階，層級才分得出來。
+    static let sshTextIndent = memberNameIndent + Spacing.gutter
     /// 拖曳排序時剪貼簿的型別，只用來讓表格接受這次拖放；拖的是什麼看 `draggingItem`。
     fileprivate static let rowDragType = NSPasteboard.PasteboardType("dev.splex.workspace-row")
     private let branches = GitBranchCache()
@@ -227,6 +232,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         let statuses = Dictionary(
             manager.workspaces.map { ($0.id, manager.status(ofWorkspace: $0.id)) }, uniquingKeysWith: { first, _ in first })
         entries = makeEntries(statuses: statuses)
+        // 線只看列的排列；排列沒變時 `rows` 也相等、表格不重載，舊的列框畫的線仍然正確。
+        rowDecorations = SidebarLayout.decorations(for: entries)
         let newRows = makeRows(entries: entries, statuses: statuses)
         if newRows != rows {
             previousStatuses = statuses.reduce(into: [:]) { changes, entry in
@@ -771,12 +778,14 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
     }
 
     fileprivate static let noticeRowHeight: CGFloat = 74
-    fileprivate static let groupRowHeight: CGFloat = 28
+    fileprivate static let groupRowHeight: CGFloat = 32
     fileprivate static let sshRowHeight: CGFloat = 24
 
-    /// 群組列和 SSH 列不是選取列，不畫卡片。
+    /// 群組列和 SSH 列不是選取列，不畫卡片；每一列都依它在群組裡的位置畫分隔線與導引線。
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        workspaceID(atRow: row) == nil ? NSTableRowView() : WorkspaceTableRowView()
+        let rowView = workspaceID(atRow: row) == nil ? SidebarTableRowView() : WorkspaceTableRowView()
+        rowView.decoration = rowDecorations.indices.contains(row) ? rowDecorations[row] : SidebarRowDecoration()
+        return rowView
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -935,12 +944,77 @@ private final class SidebarTableView: NSTableView {
     }
 }
 
+/// Sidebar 的列框：依 `SidebarRowDecoration` 畫群組的分隔線與成員導引線（1pt、`separatorColor`，和 Inspector 的樹狀線同色）。
+///
+/// 線是列框裡的子 View，框在 `layout()` 直接算、不加 constraint，cell 與任何列的內容都不會被推動（The Fixed Column Rule）。
+/// 線疊在選取卡片之上，導引線經過選取中的成員時才不會被卡片蓋住而斷開。
+class SidebarTableRowView: NSTableRowView {
+    /// 導引線的 x（列框座標）：選取卡片左緣與狀態欄左緣（source list 的列內容從 16pt 開始）的中間，
+    /// 落在狀態欄左邊的留白裡；分隔線也從這裡畫起，和導引線在群組最後一列接成一個角。
+    static let guideLineX = (WorkspaceTableRowView.cardInset.width + WorkspaceSidebarViewController.contentLeading
+        - WorkspaceSidebarViewController.rowContentIndent) / 2
+
+    var decoration = SidebarRowDecoration() {
+        didSet {
+            topSeparator.isHidden = !decoration.separatorAbove
+            bottomSeparator.isHidden = !decoration.separatorBelow
+            guideLine.isHidden = !decoration.guideLine
+            needsLayout = true
+        }
+    }
+
+    private let topSeparator = SidebarHairlineView()
+    private let bottomSeparator = SidebarHairlineView()
+    private let guideLine = SidebarHairlineView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        for line in [topSeparator, bottomSeparator, guideLine] {
+            line.isHidden = true
+            addSubview(line)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarTableRowView 不支援從 Interface Builder 建立")
+    }
+
+    override func layout() {
+        super.layout()
+        let lineX = Self.guideLineX
+        let separatorWidth = max(0, bounds.width - 2 * lineX)
+        let (topY, bottomY) = isFlipped ? (bounds.minY, bounds.maxY - 1) : (bounds.maxY - 1, bounds.minY)
+        topSeparator.frame = NSRect(x: lineX, y: topY, width: separatorWidth, height: 1)
+        bottomSeparator.frame = NSRect(x: lineX, y: bottomY, width: separatorWidth, height: 1)
+        // 下緣有分隔線時導引線停在它上面：兩條半透明的線疊在一起，交會處會變深。
+        let guideHeight = bounds.height - (decoration.separatorBelow ? 1 : 0)
+        let guideY = isFlipped ? bounds.minY : bounds.maxY - guideHeight
+        guideLine.frame = NSRect(x: lineX, y: guideY, width: 1, height: guideHeight)
+    }
+}
+
+/// 1pt 的線，填滿自己的框；顏色在繪製時依目前外觀解析，淺色、深色切換不用重設。
+/// 不接滑鼠，點在線上就是點在那一列。
+final class SidebarHairlineView: NSView {
+    let color: NSColor = .separatorColor
+
+    override func draw(_ dirtyRect: NSRect) {
+        color.setFill()
+        bounds.fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
 /// Workspace 列的選取卡片：無彩淺灰底、1pt 細框、圓角，沒有陰影。
 ///
 /// source list 的選取由系統以 visual effect 畫出，沒辦法改成卡片，所以表格關掉系統選取，改在列裡放一層 View。
 /// 卡片是無彩的灰，不是狀態色，不違反 One Plate Rule；文字維持一般顏色，不反白。
 /// Sidebar 取得鍵盤焦點時，細框改用強調色，看得出焦點在清單上。
-final class WorkspaceTableRowView: NSTableRowView {
+final class WorkspaceTableRowView: SidebarTableRowView {
     static let cornerRadius: CGFloat = 10
     /// 卡片左右離 Sidebar 邊緣 4pt；上下各內縮 4pt，相鄰兩列之間留 8pt 空隙。
     static let cardInset = NSSize(width: Spacing.tight, height: Spacing.tight)
@@ -1193,34 +1267,42 @@ private final class WorkspaceRowView: NSTableCellView {
     }
 }
 
-/// Sidebar 的群組列，一行：狀態欄、Project 名稱、成員編號範圍、列尾 chevron。
+/// Sidebar 的群組列，像一個小標題：狀態欄、資料夾圖示、粗體的 Project 名稱、成員數、列尾 chevron。
+///
+///     [    ] <folder.fill> l1-ems               5 個 ⌄
 ///
 /// 狀態欄和其他列對齊同一條線（The Fixed Column Rule）：展開時留寬但隱藏，收合時是被藏起來的成員的彙總。
 /// 在等你或失敗的成員收合時仍然留著自己的列，彙總裡不會有它們，所以這裡不會出現第二個 WAIT 色塊，也不用閃爍。
+/// 資料夾圖示從未分組名稱那條線開始，名稱接在圖示後面，比成員名稱更靠右，看得出是這一組的標題。
+/// 右側只寫成員數、不寫成員的 ⌘ 編號範圍：「5 個 · ⌘2–6」的 6 會被看成數量，範圍也會把 220pt 下限的名稱擠掉。
 final class SidebarGroupRowView: NSTableCellView {
     /// VoiceOver 的「按下」；回傳是否有處理。點擊不走這裡，由表格的動作處理。
     var onPress: (() -> Bool)?
     private let badge = StatusBadge()
+    private let folderIcon = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
-    private let shortcutLabel = Typography.dataLabel()
+    private let countLabel = Typography.dataLabel()
     private let chevron = NSImageView()
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
-        nameLabel.font = Typography.text
+        folderIcon.image = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil)
+        folderIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        folderIcon.contentTintColor = .secondaryLabelColor
+        nameLabel.font = Typography.textEmphasized
         nameLabel.lineBreakMode = .byTruncatingTail
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
         chevron.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
         chevron.contentTintColor = .secondaryLabelColor
-        chevron.setContentHuggingPriority(.required, for: .horizontal)
-        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for view in [shortcutLabel, chevron] as [NSView] {
+        // 名稱太長時截斷的是名稱，圖示、成員數與 chevron 維持完整。
+        for view in [folderIcon, countLabel, chevron] as [NSView] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
             view.setAccessibilityElement(false)
         }
 
-        let line = NSStackView(views: [badge, nameLabel, NSView(), shortcutLabel, chevron])
+        let line = NSStackView(views: [badge, folderIcon, nameLabel, NSView(), countLabel, chevron])
         line.spacing = Spacing.tight
         line.setCustomSpacing(Spacing.small, after: nameLabel)
         line.translatesAutoresizingMaskIntoConstraints = false
@@ -1243,8 +1325,7 @@ final class SidebarGroupRowView: NSTableCellView {
         // 狀態欄隱藏時不留舊狀態的 tooltip（cell 會重用），滑過去看到的是群組列自己的。
         badge.toolTip = group.hiddenStatus?.spokenName
         nameLabel.stringValue = group.name
-        shortcutLabel.stringValue = group.shortcutRange.map(Self.shortcutText) ?? ""
-        shortcutLabel.isHidden = group.shortcutRange == nil
+        countLabel.stringValue = "\(group.memberCount) 個"
         chevron.image = NSImage(
             systemSymbolName: group.isCollapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)
 
@@ -1257,11 +1338,6 @@ final class SidebarGroupRowView: NSTableCellView {
 
     override func accessibilityPerformPress() -> Bool {
         onPress?() ?? false
-    }
-
-    /// 只剩一個成員排得到編號時（第 9、10 個）只寫一個數字。
-    private static func shortcutText(_ range: ClosedRange<Int>) -> String {
-        range.lowerBound == range.upperBound ? "⌘\(range.lowerBound)" : "⌘\(range.lowerBound)–\(range.upperBound)"
     }
 }
 
