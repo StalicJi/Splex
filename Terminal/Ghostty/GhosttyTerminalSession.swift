@@ -99,14 +99,27 @@ final class GhosttyTerminalSession: TerminalSession {
 
     /// 每次都重讀 argv，不能用 pid 快取：exec 換程式時 pid 不變。Shell 執行指令時，fork 出的子程序
     /// 先成為前景、exec 前 argv 仍是 Shell；`zsh -lic '…; exec zsh -l'` 也是同一個 pid 從執行指令變回提示字元。
+    private var foregroundArguments: [String]? {
+        guard let pid = foregroundProcessID else { return nil }
+        return ProcessArguments.read(pid: pid)
+    }
+
     var isAtShellPrompt: Bool {
-        guard let pid = foregroundProcessID, let arguments = ProcessArguments.read(pid: pid) else { return false }
-        return ProcessArguments.isInteractiveShell(arguments)
+        foregroundArguments.map(ProcessArguments.isInteractiveShell) ?? false
     }
 
     var codingAgent: CodingAgent? {
-        guard let pid = foregroundProcessID, let arguments = ProcessArguments.read(pid: pid) else { return nil }
-        return CodingAgent.detect(arguments: arguments)
+        foregroundArguments.flatMap(CodingAgent.detect)
+    }
+
+    var sshCommand: SSHCommand? {
+        foregroundArguments.flatMap(SSHCommand.detect)
+    }
+
+    /// 只讀一次 argv：分兩次讀的話，中間前景換了程式會得到互相矛盾的結果。
+    var isForegroundIdle: Bool {
+        guard let arguments = foregroundArguments else { return false }
+        return ProcessArguments.isInteractiveShell(arguments) || SSHCommand.detect(arguments: arguments) != nil
     }
 
     /// 讓 `theme = light:X,dark:Y` 這類條件式設定跟著 Splex 的淺色／深色切換。

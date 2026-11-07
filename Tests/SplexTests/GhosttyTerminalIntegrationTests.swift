@@ -194,6 +194,18 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitUntil("程式結束回到 Shell 後不再是 AI CLI", condition: { session.codingAgent == nil })
     }
 
+    func testForegroundSshIsDetected() throws {
+        let session = try startSession(Self.isolatedShell)
+        run("echo ready", in: session)
+        waitForLine(in: session, description: "就緒") { $0 == "ready" }
+        XCTAssertNil(session.sshCommand, "Shell 本身不是 ssh")
+
+        // 以 ssh 當 argv[0] 執行 sleep，不連任何主機。
+        run("(exec -a ssh sleep 3)", in: session)
+        waitUntil("認出 ssh", condition: { session.sshCommand?.arguments == ["3"] })
+        waitUntil("結束後回到 nil", condition: { session.sshCommand == nil })
+    }
+
     func testNarrowSplitPaneKeepsTerminalWithinPaneBounds() throws {
         let session = try startSession(Self.isolatedShell)
         let window = try XCTUnwrap(session.view.window)

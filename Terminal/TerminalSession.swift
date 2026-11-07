@@ -82,6 +82,8 @@ extension TerminalSession {
     /// 預設取不到；Ghostty 的實作從 surface 讀取。
     var foregroundProcessID: Int32? { nil }
     var isAtShellPrompt: Bool { false }
+    var sshCommand: SSHCommand? { nil }
+    var isForegroundIdle: Bool { isAtShellPrompt || sshCommand != nil }
     var searchTarget: TerminalSearchTarget? { nil }
 }
 
@@ -122,6 +124,12 @@ protocol TerminalSession: AnyObject {
 
     /// 前景是 Shell 本身（停在提示字元，沒有在跑指令）；取不到前景程序時為 false。
     var isAtShellPrompt: Bool { get }
+
+    /// 前景正在執行的互動式 ssh；回到 Shell 或執行其他程式時為 nil。每次讀取都重新判斷。
+    var sshCommand: SSHCommand? { get }
+
+    /// 前景沒有東西在本機跑：停在 Shell 提示字元，或正在 ssh 到別台主機（工作在遠端）。
+    var isForegroundIdle: Bool { get }
 
     /// 標題列搜尋列綁定這個窗格時用的接線；nil 表示不支援捲動緩衝搜尋。
     var searchTarget: TerminalSearchTarget? { get }

@@ -46,6 +46,9 @@ final class FakeTerminalSession: TerminalSession {
     var foregroundProcessID: Int32?
     /// 模擬 Shell 停在提示字元。
     var isAtShellPrompt = false
+    /// 模擬前景執行中的互動式 ssh。
+    var sshCommand: SSHCommand?
+    var isForegroundIdle: Bool { isAtShellPrompt || sshCommand != nil }
     /// 模擬支援捲動緩衝搜尋的窗格。
     var searchTarget: TerminalSearchTarget?
     private(set) var closeCount = 0

@@ -62,6 +62,7 @@ final class WorkspaceManager {
     private var idleAgentSessions: Set<SessionID> = []
     /// 上一輪算出的終端機狀態。前景指令開始、結束沒有事件，靠 `refreshStatuses()` 定期比對，有變才重繪。
     private var lastStatuses: [SessionID: SessionStatus] = [:]
+    private var lastSSHCommands: [SessionID: SSHCommand] = [:]
     /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
     private var lastVisitedAt: [SessionID: Date] = [:]
     private let now: () -> Date
@@ -700,7 +701,7 @@ final class WorkspaceManager {
     }
 
     private func isIdle(_ sessionID: SessionID) -> Bool {
-        idleAgentSessions.contains(sessionID) || sessions.session(for: sessionID)?.isAtShellPrompt == true
+        idleAgentSessions.contains(sessionID) || sessions.session(for: sessionID)?.isForegroundIdle == true
     }
 
     /// 重算所有終端機的狀態，和上一輪不同時通知 UI。`AgentMonitor` 每一輪讀完呼叫。
@@ -711,8 +712,13 @@ final class WorkspaceManager {
                 statuses[sessionID] = status(of: sessionID, in: workspace.id)
             }
         }
-        guard statuses != lastStatuses else { return }
+        // ssh 窗格和 Shell 窗格同樣是 IDLE，狀態比對看不出差別，所以另外比對 ssh 指令。
+        let sshCommands = statuses.keys.reduce(into: [SessionID: SSHCommand]()) { commands, sessionID in
+            commands[sessionID] = liveSession(sessionID)?.sshCommand
+        }
+        guard statuses != lastStatuses || sshCommands != lastSSHCommands else { return }
         lastStatuses = statuses
+        lastSSHCommands = sshCommands
         onChange?(.attention)
     }
 
