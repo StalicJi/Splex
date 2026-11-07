@@ -25,4 +25,11 @@ enum ProcessDetails {
         }
         return path.isEmpty ? nil : path
     }
+
+    /// 查不出來時當成有：這個結果決定能不能結束 Shell，寧可多開一個區塊，也不結束可能還在跑的工作。
+    static func hasChildProcesses(pid: pid_t) -> Bool {
+        guard pid > 0 else { return true }
+        var firstChild: pid_t = 0
+        return proc_listchildpids(pid, &firstChild, Int32(MemoryLayout<pid_t>.size)) != 0
+    }
 }

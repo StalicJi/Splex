@@ -122,6 +122,10 @@ final class GhosttyTerminalSession: TerminalSession {
         return ProcessArguments.isInteractiveShell(arguments) || SSHCommand.detect(arguments: arguments) != nil
     }
 
+    var hasForegroundChildProcesses: Bool {
+        foregroundProcessID.map { ProcessDetails.hasChildProcesses(pid: $0) } ?? true
+    }
+
     /// 讓 `theme = light:X,dark:Y` 這類條件式設定跟著 Splex 的淺色／深色切換。
     func setColorScheme(_ scheme: ghostty_color_scheme_e) {
         guard let surface else { return }

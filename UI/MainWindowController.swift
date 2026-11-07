@@ -985,6 +985,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 造訪時間由 `revealSession` 記下。
     func reveal(_ sessionID: SessionID) {
         guard manager.revealSession(sessionID), let workspaceID = manager.selectedWorkspace?.id else { return }
+        uncoverAndFocusTerminal(of: workspaceID)
+    }
+
+    /// 開啟 SSH 項目（spec 5.3）。和 `reveal` 相同的順序：焦點要進終端機，密碼才打得進去，開著 Git 歷史或審閱時也才看得到結果。
+    func openSSH(_ entryID: SSHEntry.ID, in workspaceID: WorkspaceID, mode: SSHOpenMode) {
+        guard manager.openSSH(entryID, in: workspaceID, mode: mode) != nil else { return }
+        uncoverAndFocusTerminal(of: workspaceID)
+    }
+
+    /// 順序不能換：`focusActiveTerminal` 不會把焦點給被蓋住的終端機。
+    private func uncoverAndFocusTerminal(of workspaceID: WorkspaceID) {
         content.setGitHistoryVisible(false)
         if let task = tasks.task(forWorkspace: workspaceID), task.state == .reviewing {
             tasks.resumeWork(task.id)

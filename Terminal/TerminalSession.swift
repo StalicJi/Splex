@@ -88,6 +88,7 @@ extension TerminalSession {
     var isAtShellPrompt: Bool { false }
     var sshCommand: SSHCommand? { nil }
     var isForegroundIdle: Bool { isAtShellPrompt || sshCommand != nil }
+    var hasForegroundChildProcesses: Bool { true }
     var searchTarget: TerminalSearchTarget? { nil }
 }
 
@@ -134,6 +135,9 @@ protocol TerminalSession: AnyObject {
 
     /// 前景沒有東西在本機跑：停在 Shell 提示字元，或正在 ssh 到別台主機（工作在遠端）。
     var isForegroundIdle: Bool { get }
+
+    /// 前景程序底下還有子程序（Shell 的背景或暫停中的工作）；查不出來時為 true，結束 Shell 前才不會誤判成沒事。
+    var hasForegroundChildProcesses: Bool { get }
 
     /// 標題列搜尋列綁定這個窗格時用的接線；nil 表示不支援捲動緩衝搜尋。
     var searchTarget: TerminalSearchTarget? { get }

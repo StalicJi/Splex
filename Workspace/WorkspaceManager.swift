@@ -49,6 +49,14 @@ struct SessionLaunch: Equatable, Sendable {
     }
 }
 
+/// 點 SSH 項目時要不要先跳到連線中的窗格。
+enum SSHOpenMode {
+    /// 有窗格連線中就跳過去，連點才不會開出兩個連線；沒有才開。
+    case jumpOrOpen
+    /// 「再開一個區塊」：已經有窗格連線中也開新的。
+    case openAnother
+}
+
 /// Workspace 系統的唯一變更入口：選單、Sidebar、libghostty 的 keybind 都透過這裡操作。
 ///
 /// 職責分工：
@@ -86,6 +94,8 @@ final class WorkspaceManager {
     private(set) var launchedSSH: [SessionID: LaunchedSSH] = [:]
     /// 剛發出啟動卻一直讀不到 `ssh`（例如 .zshrc 吃掉輸入）時，多久後放棄。
     static let launchedSSHTimeout: TimeInterval = 10
+    /// 回到本機 Shell 之後還沒按過鍵的窗格，點 SSH 項目時才能在同一個區塊換 Session 重連。
+    private var reconnectableSessions: Set<SessionID> = []
     /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
     private var lastVisitedAt: [SessionID: Date] = [:]
     private let now: () -> Date
@@ -401,6 +411,91 @@ final class WorkspaceManager {
         return changed || metadataChanged
     }
 
+    // MARK: - 開啟 SSH
+
+    /// 依序判斷（spec 5.3）：切到該 Workspace、跳到連線中的窗格、重用同一個區塊、向右分割、開新 Tab。
+    /// 回傳的窗格已經是作用中窗格；連線已被刪除或 Workspace 不存在時回傳 nil，不做任何事。
+    @discardableResult
+    func openSSH(_ entryID: SSHEntry.ID, in workspaceID: WorkspaceID, mode: SSHOpenMode) -> SessionID? {
+        guard workspace(workspaceID) != nil, let entry = sshEntry(entryID, in: workspaceID) else { return nil }
+        selectWorkspace(workspaceID)
+        if mode == .jumpOrOpen, let connected = nextSession(among: entry.sessions, in: workspaceID) {
+            revealSession(connected)
+            return connected
+        }
+        let connection: SSHConnectionID? = if case .saved(let id) = entryID { id } else { nil }
+        // command 是 nil 才會蓋掉 defaultCommand：ssh 要在一般登入 Shell 裡跑，結束後才回得到本機 Shell。
+        let launch = SessionLaunch(command: nil, environment: [:], initialInput: entry.command.launchInput)
+        let reopened = connection.flatMap { reopenInReusablePane(connection: $0, launch: launch, in: workspaceID) }
+        guard let sessionID = reopened ?? openNewSSHPane(launch: launch, in: workspaceID) else { return nil }
+        if let connection {
+            mutateSession(sessionID, in: workspaceID) { $0.sshConnectionID = connection }
+        }
+        // 啟動失敗時沒有 Shell 會跑 ssh，不算連線中；窗格留著 `sshConnectionID`，再點一次會在同一個區塊重試。
+        if sessions.isLive(sessionID) {
+            markLaunched(sessionID, connection: connection, command: entry.command)
+        }
+        revealSession(sessionID)
+        return sessionID
+    }
+
+    /// 未保存的項目可能剛好隨著 `ssh` 結束而消失；參數還在識別值裡，照樣開得起來。
+    private func sshEntry(_ id: SSHEntry.ID, in workspaceID: WorkspaceID) -> SSHEntry? {
+        if let entry = sshEntries(in: workspaceID).first(where: { $0.id == id }) { return entry }
+        guard case .unsaved(let command) = id else { return nil }
+        return SSHEntry(id: id, name: command.destination, command: command, sessions: [])
+    }
+
+    /// 從目前窗格往後找第一個還活著的 `candidates`，到尾端繞回開頭；目前窗格排在最後，只有它符合時就是它。
+    /// 項目讀的是上一輪輪詢的快取，裡面可能有剛結束的 Session，那種窗格要走重啟，不是跳過去。
+    private func nextSession(among candidates: [SessionID], in workspaceID: WorkspaceID) -> SessionID? {
+        guard let workspace = workspace(workspaceID) else { return nil }
+        let order = workspace.tabs.flatMap { tab in tab.layout.paneIDs.compactMap { tab.paneSessions[$0] } }
+        let current = workspace.selectedTab.flatMap { $0.paneSessions[$0.activePaneID] }
+        let start = current.flatMap(order.firstIndex(of:)).map { $0 + 1 } ?? 0
+        return (order[start...] + order[..<start]).first { candidates.contains($0) && sessions.isLive($0) }
+    }
+
+    /// 在同一個 Pane 換新 Session 並連線。`terminate` 走 `close()`，它先把 `surface` 設 nil，
+    /// 關閉回呼會被 guard 擋掉，所以只換 Session、不會關掉 Pane；Pane 已停止時 `terminate` 沒有作用。
+    private func reopenInReusablePane(
+        connection: SSHConnectionID, launch: SessionLaunch, in workspaceID: WorkspaceID
+    ) -> SessionID? {
+        guard let workspace = workspace(workspaceID), let candidate = panesInSearchOrder(of: workspace)
+            .first(where: { isReusable($0.sessionID, for: connection, in: workspace) }) else { return nil }
+        sessions.terminate(candidate.sessionID)
+        return restart(candidate.pane, in: workspaceID, resumingConversation: false, launch: launch)
+    }
+
+    /// 換 Session 會清掉畫面內容和 Shell 的環境變數，所以活著的 Session 三個條件都要符合：
+    /// 停在提示字元、沒有子程序、`ssh` 結束後沒按過鍵。只查按鍵擋不住手打 `npm run dev &` 之後才 `ssh`，
+    /// 只查子程序擋不住用過一小時的 Shell。Pane 已停止時沒有東西會被結束。
+    private func isReusable(_ sessionID: SessionID, for connection: SSHConnectionID, in workspace: WorkspaceModel) -> Bool {
+        guard workspace.sessions[sessionID]?.sshConnectionID == connection else { return false }
+        guard let session = liveSession(sessionID) else { return true }
+        return reconnectableSessions.contains(sessionID)
+            && session.isAtShellPrompt
+            && !session.hasForegroundChildProcesses
+    }
+
+    private func openNewSSHPane(launch: SessionLaunch, in workspaceID: WorkspaceID) -> SessionID? {
+        guard let workspace = workspace(workspaceID) else { return nil }
+        if let pane = workspace.selectedTab?.activePaneID {
+            return split(pane, placement: .right, in: workspaceID, launch: launch)
+        }
+        let sessionID = addTab(to: workspaceID, workingDirectory: workspace.workingDirectory, launch: launch)
+        commit([.list, .content(workspaceID)])
+        return sessionID
+    }
+
+    /// 輪詢第一次看到窗格從 `ssh` 回到提示字元，才開始算按鍵：從最後一次看到 `ssh` 起算的話，輸入 `exit` 本身就算按過鍵。
+    /// 這一輪之前打的字不算（最多約 2.5 秒的空窗），背景工作由子程序條件擋住。
+    private func noteSSHEnded(previous: [SessionID: SSHCommand], current: [SessionID: SSHCommand]) {
+        for sessionID in previous.keys where current[sessionID] == nil && liveSession(sessionID)?.isAtShellPrompt == true {
+            reconnectableSessions.insert(sessionID)
+        }
+    }
+
     private static func connectionName(_ name: String, for command: SSHCommand) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? command.destination : trimmed
@@ -638,10 +733,13 @@ final class WorkspaceManager {
 
     // MARK: - Pane 操作
 
-    /// 在指定 Pane 旁邊開新的終端機，沿用原 Pane 目前的工作目錄。
-    func split(_ pane: PaneID, placement: SplitPlacement, in workspaceID: WorkspaceID) {
+    /// 在指定 Pane 旁邊開新的終端機，沿用原 Pane 目前的工作目錄。`launch` 只套用在這個終端機的第一次啟動。
+    @discardableResult
+    func split(
+        _ pane: PaneID, placement: SplitPlacement, in workspaceID: WorkspaceID, launch: SessionLaunch? = nil
+    ) -> SessionID? {
         guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane) else {
-            return
+            return nil
         }
         let directory = workingDirectory(ofPane: pane, in: workspace) ?? workspace.workingDirectory
         let newPane = PaneID()
@@ -652,8 +750,9 @@ final class WorkspaceManager {
             workspace.tabs[tabIndex].paneSessions[newPane] = sessionID
             workspace.tabs[tabIndex].activate(newPane)
         }
-        startSession(sessionID, in: workspaceID)
+        startSession(sessionID, in: workspaceID, launch: launch)
         commit([.list, .content(workspaceID)])
+        return sessionID
     }
 
     /// 關閉 Pane 並結束其 Session；Tab 的最後一個 Pane 關閉時，Tab 也一併關閉。
@@ -831,11 +930,14 @@ final class WorkspaceManager {
         }
     }
 
-    private func restart(_ pane: PaneID, in workspaceID: WorkspaceID, resumingConversation: Bool) {
+    @discardableResult
+    private func restart(
+        _ pane: PaneID, in workspaceID: WorkspaceID, resumingConversation: Bool, launch: SessionLaunch? = nil
+    ) -> SessionID? {
         guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane),
               let oldSessionID = workspace.tabs[tabIndex].paneSessions[pane],
               !sessions.isLive(oldSessionID)
-        else { return }
+        else { return nil }
         let previous = workspace.sessions[oldSessionID]
         let directory = previous?.lastWorkingDirectory ?? previous?.configuration.workingDirectory
         let newSessionID = makeSessionMetadata(
@@ -843,14 +945,23 @@ final class WorkspaceManager {
             workingDirectory: directory ?? workspace.workingDirectory,
             command: previous?.configuration.command)
         let conversation = resumingConversation ? previous?.agentConversation : nil
+        let sshConnectionID = previous?.sshConnectionID
         mutateWorkspace(workspaceID) { workspace in
             workspace.sessions.removeValue(forKey: oldSessionID)
             workspace.tabs[tabIndex].paneSessions[pane] = newSessionID
             // 接回的對話先記著，AI CLI 還沒啟動完就又結束 App 時才不會遺失。
             workspace.sessions[newSessionID]?.agentConversation = conversation
+            workspace.sessions[newSessionID]?.sshConnectionID = sshConnectionID
         }
-        startSession(newSessionID, in: workspaceID, launch: conversation?.resumeLaunch)
+        let firstLaunch = launch ?? conversation?.resumeLaunch
+        // 重開後是全新的本機 Shell，還沒按過鍵，點 SSH 項目時可以在同一個區塊連線。
+        // 帶 launch 的不算：要連線的還在等 ssh 結束，現在就換掉它會中斷這次連線。
+        if firstLaunch == nil, sshConnectionID != nil {
+            reconnectableSessions.insert(newSessionID)
+        }
+        startSession(newSessionID, in: workspaceID, launch: firstLaunch)
         commit([.list, .content(workspaceID)])
+        return newSessionID
     }
 
     /// 重新啟動 Workspace 內所有已結束的 Session。
@@ -936,6 +1047,7 @@ final class WorkspaceManager {
             commands[sessionID] = liveSession(sessionID)?.sshCommand
         }
         let sshCommandsChanged = sshCommands != lastSSHCommands
+        noteSSHEnded(previous: lastSSHCommands, current: sshCommands)
         lastSSHCommands = sshCommands
         let mappingChanged = updateSSHMapping(with: sshCommands)
         guard statuses != lastStatuses || sshCommandsChanged || mappingChanged else { return }
@@ -963,20 +1075,21 @@ final class WorkspaceManager {
     /// Workspace 裡跑著指定 agent 的窗格。搜尋順序：目前 Tab 的作用中窗格、同 Tab 其他窗格、其他 Tab（依 Tab 順序）。
     func agentPane(running agent: CodingAgent, in workspaceID: WorkspaceID) -> AgentPane? {
         guard let workspace = workspace(workspaceID) else { return nil }
+        return panesInSearchOrder(of: workspace)
+            .first { liveSession($0.sessionID)?.codingAgent == agent }
+            .map { AgentPane(pane: $0.pane, sessionID: $0.sessionID) }
+    }
+
+    /// 找窗格時共用的順序：目前 Tab 的作用中窗格、同 Tab 其他窗格、其他 Tab（依 Tab 順序）。
+    private func panesInSearchOrder(of workspace: WorkspaceModel) -> [(pane: PaneID, sessionID: SessionID)] {
         let currentTab = workspace.selectedTab
         let otherTabs = workspace.tabs.filter { $0.id != currentTab?.id }
-        let orderedTabs = (currentTab.map { [$0] } ?? []) + otherTabs
-        for tab in orderedTabs {
+        return ((currentTab.map { [$0] } ?? []) + otherTabs).flatMap { tab in
             let panes = tab.id == currentTab?.id
                 ? [tab.activePaneID] + tab.layout.paneIDs.filter { $0 != tab.activePaneID }
                 : tab.layout.paneIDs
-            for pane in panes {
-                guard let sessionID = tab.paneSessions[pane],
-                      liveSession(sessionID)?.codingAgent == agent else { continue }
-                return AgentPane(pane: pane, sessionID: sessionID)
-            }
+            return panes.compactMap { pane in tab.paneSessions[pane].map { (pane, $0) } }
         }
-        return nil
     }
 
     /// `AgentMonitor` 讀到需要使用者處理或知道的事（主對話在等你、子代理失敗、回答完成）。
@@ -1181,6 +1294,7 @@ final class WorkspaceManager {
         lastVisitedAt = lastVisitedAt.filter { sessions.isLive($0.key) }
         let launchedCount = launchedSSH.count
         launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
+        reconnectableSessions = reconnectableSessions.filter(sessions.isLive)
         return removedNotices || agentWaitingBySession.count != waitingCount || launchedSSH.count != launchedCount
     }
 
@@ -1208,7 +1322,8 @@ final class WorkspaceManager {
         document.workspaces[index].sessions[id] = metadata
     }
 
-    private func addTab(to workspaceID: WorkspaceID, workingDirectory: String, launch: SessionLaunch? = nil) {
+    @discardableResult
+    private func addTab(to workspaceID: WorkspaceID, workingDirectory: String, launch: SessionLaunch? = nil) -> SessionID {
         let pane = PaneID()
         let sessionID = makeSessionMetadata(in: workspaceID, workingDirectory: workingDirectory)
         let tab = TerminalTabModel(
@@ -1218,6 +1333,7 @@ final class WorkspaceManager {
             workspace.selectedTabID = tab.id
         }
         startSession(sessionID, in: workspaceID, launch: launch)
+        return sessionID
     }
 
     private func makeSessionMetadata(
@@ -1396,8 +1512,11 @@ extension WorkspaceManager: TerminalSessionDelegate {
     }
 
     /// 使用者在終端機裡輸入就是回應了它，連回答完成也清掉（The Answered Rule）。
+    /// 按過鍵的 Shell 也不能再被重用；這和有沒有提示無關，所以要在判斷提示之前處理。
     func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {
-        guard let (_, sessionID) = location(of: session), pendingAttention.remove(sessionID) else { return }
+        guard let (_, sessionID) = location(of: session) else { return }
+        reconnectableSessions.remove(sessionID)
+        guard pendingAttention.remove(sessionID) else { return }
         onChange?(.attention)
     }
 
