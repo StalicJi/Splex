@@ -21,9 +21,9 @@ enum SSHConfigHosts {
         return hosts
     }
 
-    /// 支援 `Host a b`、`host<Tab>c`、`Host=d`；`HostName` 等其他關鍵字不算。
+    /// 支援 `Host a b`、`host<Tab>c`、`Host=d`；`HostName` 等其他關鍵字不算。從第一個 `#` 起是註解（`Host foo # 公司`）。
     private static func hostNames(inLine line: Substring) -> [String] {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let trimmed = line.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
         guard trimmed.lowercased().hasPrefix("host") else { return [] }
         let rest = trimmed.dropFirst("host".count)
         guard let first = rest.first, first == "=" || first.isWhitespace else { return [] }

@@ -42,22 +42,22 @@ struct SSHCommand: Codable, Equatable, Hashable, Sendable {
 
     // MARK: - 偵測
 
-    /// 完整 argv（含 argv[0]）是互動式 ssh 連線才回傳。
+    /// 完整 argv（含 argv[0]）是互動式 ssh 連線才回傳。連線目標是空字串（`ssh ''`）不算。
     static func detect(arguments: [String]) -> SSHCommand? {
         guard let program = arguments.first,
               (program as NSString).lastPathComponent == "ssh" else { return nil }
         let rest = Array(arguments.dropFirst())
-        guard scan(rest)?.isInteractive == true else { return nil }
+        guard let scan = scan(rest), scan.isInteractive, !scan.destination.isEmpty else { return nil }
         return SSHCommand(arguments: rest)
     }
 
     // MARK: - 使用者輸入
 
-    /// 解析使用者輸入的文字；開頭的 `ssh` 可有可無。
+    /// 解析使用者輸入的文字；開頭的 `ssh` 可有可無。引號包住的空字串（`""`、`''`）當成沒輸入連線目標。
     static func parse(_ text: String, homeDirectory: String = NSHomeDirectory()) -> Result<SSHCommand, SSHCommandError> {
         guard var tokens = tokenize(text, homeDirectory: homeDirectory) else { return .failure(.unbalancedQuotes) }
         if tokens.first.map({ ($0 as NSString).lastPathComponent == "ssh" }) == true { tokens.removeFirst() }
-        guard !tokens.isEmpty else { return .failure(.empty) }
+        guard !tokens.isEmpty, scan(tokens)?.destination.isEmpty != true else { return .failure(.empty) }
         guard let command = detect(arguments: ["ssh"] + tokens) else { return .failure(.notInteractive) }
         guard !command.containsSecretTool else { return .failure(.secretTool) }
         return .success(command)

@@ -51,6 +51,15 @@ final class SSHCommandTests: XCTestCase {
         XCTAssertEqual(SSHCommand.parse(#"-o "ProxyCommand=sshpass -p x nc %h %p" host"#), .failure(.secretTool))
     }
 
+    /// 引號包住的空字串不是連線目標：當成沒輸入，偵測也不認。
+    func testEmptyQuotedDestinationIsRejected() {
+        for text in [#""""#, "''", #"ssh """#, "-p 22 ''"] {
+            XCTAssertEqual(SSHCommand.parse(text), .failure(.empty), text)
+        }
+        XCTAssertNil(SSHCommand.detect(arguments: ["ssh", ""]))
+        XCTAssertNil(SSHCommand.detect(arguments: ["ssh", "-p", "22", ""]))
+    }
+
     func testContainsSecretTool() {
         XCTAssertTrue(SSHCommand(arguments: ["-o", "ProxyCommand=sshpass -p x nc %h %p", "host"]).containsSecretTool)
         XCTAssertFalse(SSHCommand(arguments: ["host"]).containsSecretTool)
