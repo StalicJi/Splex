@@ -338,6 +338,12 @@ final class WorkspaceManager {
         let linked = sshEntries(in: workspaceID).first { $0.id == .saved(id) }?.sessions ?? []
         for sessionID in linked {
             mutateSession(sessionID, in: workspaceID) { $0.sshConnectionID = id }
+            // 寫入啟動紀錄，之後編輯連線參數，這些窗格仍屬於它（不靠參數比對）。
+            if launchedSSH[sessionID] != nil {
+                launchedSSH[sessionID]?.connection = id
+            } else {
+                launchedSSH[sessionID] = LaunchedSSH(connection: id, command: command, startedAt: now(), hasStarted: true)
+            }
         }
         if !linked.isEmpty { commit([.list]) }
         return id

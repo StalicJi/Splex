@@ -256,4 +256,25 @@ final class SSHEntryMappingTests: XCTestCase {
         XCTAssertEqual(entries[0].sessions, [sessionID])
         XCTAssertEqual(connectionID(of: sessionID), id)
     }
+
+    func testEditingAfterSaveKeepsPaneMappedAndRecordClearedWhenSshEnds() throws {
+        let sessionID = try XCTUnwrap(paneSessionIDs().first)
+        let fake = try fakeSession(sessionID)
+        fake.sshCommand = try command("host")
+        manager.refreshStatuses()
+
+        let id = try manager.saveUnsavedSSH(command("host"), in: workspaceID)
+        XCTAssertEqual(manager.launchedSSH[sessionID]?.connection, id)
+        XCTAssertEqual(manager.launchedSSH[sessionID]?.hasStarted, true)
+
+        try manager.updateSSHConnection(id, name: "甲", command: command("-p 2222 host"), in: workspaceID)
+        manager.refreshStatuses()
+        XCTAssertEqual(manager.sshEntries(in: workspaceID).map(\.id), [.saved(id)])
+        XCTAssertEqual(connectionID(of: sessionID), id)
+
+        fake.sshCommand = nil
+        manager.refreshStatuses()
+        XCTAssertNil(manager.launchedSSH[sessionID])
+        XCTAssertFalse(manager.sshEntries(in: workspaceID)[0].isConnected)
+    }
 }
