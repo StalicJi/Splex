@@ -58,9 +58,13 @@ final class StatusLegendTests: XCTestCase {
         XCTAssertTrue(texts.contains("5 個"), "範例和 Sidebar 群組列的寫法一樣：\(texts)")
         let groupMeaning = try XCTUnwrap(texts.first { $0.hasPrefix("群組列") }, "\(texts)")
         XCTAssertTrue(groupMeaning.contains("右側是成員數"), groupMeaning)
+        XCTAssertTrue(groupMeaning.contains("收合時整組收起"), groupMeaning)
+        XCTAssertTrue(groupMeaning.contains("整組的狀態"), groupMeaning)
         XCTAssertFalse(groupMeaning.contains("編號範圍"), "群組列不再寫編號範圍：\(groupMeaning)")
         XCTAssertFalse(texts.contains { $0.contains("⌘3–7") }, "\(texts)")
-        XCTAssertTrue(texts.contains("SSH"), "\(texts)")
+        XCTAssertEqual(texts.filter { $0 == "SSH" }.count, 2, "連線中、未連線各一行：\(texts)")
+        XCTAssertEqual(controller.sshSymbolNames, ["network", "network.slash"], "畫出 SSH 列的兩個連線圖示")
+        XCTAssertTrue(texts.contains { $0.contains("連線中") && $0.contains("WAIT") }, "\(texts)")
         XCTAssertTrue(texts.contains { $0.contains("灰字") && $0.contains("未連線") }, "\(texts)")
     }
 

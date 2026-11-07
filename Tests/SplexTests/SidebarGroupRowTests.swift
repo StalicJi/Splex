@@ -2,8 +2,8 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// Sidebar 的群組列（spec 第 4 節、4.1、4.3）：列高與內容、點擊只收合、不能選取、狀態欄、成員的名稱，
-/// 以及列變動時選取與閃爍都不能跟著跑掉。Task 8 之前群組列不能拖、不開 Workspace 右鍵選單。
+/// Sidebar 的群組列（spec 第 4 節、4.1、4.3）：列高與內容、點擊只收合、不能選取、收合時的整組狀態、成員的名稱、
+/// 群組前後的留白、選取卡片（包住 SSH 列、選取被收起來時畫在群組列），以及列變動時選取與閃爍都不能跟著跑掉。
 /// 使用假引擎，不啟動 Shell。
 @MainActor
 final class SidebarGroupRowTests: XCTestCase {
@@ -30,10 +30,11 @@ final class SidebarGroupRowTests: XCTestCase {
 
     // MARK: - 群組列的內容
 
-    func testGroupRowIs32PointsAndShowsNameCountAndChevron() throws {
+    /// 群組列 32pt，上方再留 10pt 白（算在列高裡）；收合時群組列也是群組的最後一列，下方再留 10pt。
+    func testGroupRowIs32PointsPlusGapsAndShowsNameCountAndChevron() throws {
         try makeDefaultSidebar()
 
-        XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow), 32)
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow), 32 + 10)
         XCTAssertEqual(delegate.tableView!(table, heightOfRow: 0), 60, "未分組的 Workspace 沿用 60pt")
         XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow + 1), 60, "成員沿用 60pt")
         XCTAssertEqual(visibleTexts(row: groupRow), ["l1-ems", "5 個"])
@@ -41,7 +42,7 @@ final class SidebarGroupRowTests: XCTestCase {
 
         manager.setGroupCollapsed(project.id, true)
 
-        XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow), 32)
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: groupRow), 32 + 10 + 10)
         XCTAssertTrue(try isShowingSymbol("chevron.right", row: groupRow), "收合時朝右")
         let cell = try cell(row: groupRow)
         cell.layoutSubtreeIfNeeded()
@@ -65,12 +66,12 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(visibleTexts(row: 9), ["l1-ems", "2 個"])
     }
 
-    /// 群組列像標題：32pt、粗體名稱、名稱前一個灰色資料夾圖示，右側是成員數。
+    /// 群組列像標題：32pt（加上方留白）、粗體名稱、名稱前一個灰色資料夾圖示，右側是成員數。
     func testGroupRowIs32PointsBoldWithFolderIconAndCount() throws {
         try makeTwoToSixSidebar()
         let row = 1
 
-        XCTAssertEqual(delegate.tableView!(table, heightOfRow: row), 32)
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: row), 32 + 10)
         let name = try label("l1-ems", row: row)
         XCTAssertEqual(name.font, Typography.textEmphasized)
         XCTAssertEqual(visibleTexts(row: row), ["l1-ems", "5 個"], "5 個成員，編號 2～6 不寫出來")
@@ -94,17 +95,102 @@ final class SidebarGroupRowTests: XCTestCase {
             manager.setGroupCollapsed(project.id, isCollapsed)
             layoutWindow()
             let state = isCollapsed ? "收合" : "展開"
-            XCTAssertEqual(try badge(row: row).status == nil, !isCollapsed, "前提：只有收合時狀態欄有字")
+            XCTAssertEqual(try badge(row: row).status == nil, !isCollapsed, "前提：只有收合時有狀態")
             XCTAssertEqual(textsOutsideBadge(row: row), ["l1-ems", "5 個"], "\(state)：右側只寫成員數")
             try assertNameFits("l1-ems", row: row, "\(state)：名稱完整顯示")
         }
     }
 
-    func testGroupRowHasNoSelectionCard() throws {
+    /// 父層在左、子層在右：資料夾圖示從狀態欄左緣開始（和 Workspace 列狀態符號的左緣同一條線），
+    /// 名稱緊接在圖示後面，所以群組名稱在成員名稱的左邊。
+    func testFolderIconAlignsWithStatusGlyphAndGroupNameSitsLeftOfMemberNames() throws {
+        try makeDefaultSidebar()
+        layoutWindow()
+
+        XCTAssertEqual(
+            try alignmentX(try folderIcon(row: groupRow), row: groupRow), try alignmentX(try statusGlyph(row: 0), row: 0),
+            accuracy: 0.5, "資料夾圖示對齊未分組列的狀態符號")
+        XCTAssertEqual(
+            try alignmentX(try folderIcon(row: groupRow), row: groupRow),
+            try alignmentX(try statusGlyph(row: groupRow + 1), row: groupRow + 1), accuracy: 0.5, "也對齊成員的狀態符號")
+        let icon = try folderIcon(row: groupRow)
+        let name = try label("l1-ems", row: groupRow)
+        XCTAssertEqual(
+            try alignmentX(name, row: groupRow) - (try alignmentX(icon, row: groupRow)) - icon.alignmentRect(forFrame: icon.frame).width,
+            Spacing.tight, accuracy: 0.5, "名稱緊接在圖示後面")
+        XCTAssertLessThan(try alignmentX(name, row: groupRow), try alignmentX(try label("茂林案", row: groupRow + 1), row: groupRow + 1))
+    }
+
+    /// 收合且有成員在等你：右側是 WAIT 色塊（完整樣式），在名稱右邊、成員數左邊；Sidebar 最窄 220pt 時名稱仍完整。
+    func testCollapsedGroupWithWaitingMemberShowsPlateBeforeCount() throws {
+        try makeTwoToSixSidebar(width: 220)
+        let row = 1
+        manager.setGroupCollapsed(project.id, true)
+        XCTAssertTrue(try XCTUnwrap(fakes[try XCTUnwrap(ids["苗栗案"])]).simulateAttention(.bell))
+        sidebar.reload()
+        layoutWindow()
+
+        let badge = try badge(row: row)
+        XCTAssertEqual(badge.status, .waiting)
+        XCTAssertEqual(badge.style, .full)
+        XCTAssertTrue(badge.isShowingPlate, "WAIT 是色塊")
+        XCTAssertFalse(badge.isHiddenOrHasHiddenAncestor)
+        let cell = try cell(row: row)
+        let badgeFrame = badge.convert(badge.bounds, to: cell)
+        let name = try label("l1-ems", row: row)
+        let count = try label("5 個", row: row)
+        XCTAssertGreaterThanOrEqual(badgeFrame.minX, name.convert(name.bounds, to: cell).maxX, "在名稱右邊")
+        XCTAssertLessThanOrEqual(badgeFrame.maxX, count.convert(count.bounds, to: cell).minX, "在成員數左邊")
+        try assertNameFits("l1-ems", row: row, "220pt 時名稱完整顯示")
+        XCTAssertEqual(textsOutsideBadge(row: row), ["l1-ems", "5 個"])
+    }
+
+    /// FAIL 和 WAIT 一樣用完整樣式（狀態字），其他狀態只有符號；展開時不顯示狀態，也不留寬。
+    func testGroupStatusStyleFollowsSummary() throws {
+        try makeSidebar(
+            workspaces: [("站場模擬器", nil)] + members.map { (name: $0, project: Optional(project)) },
+            selecting: "站場模擬器", failing: ["屏東案"])
+        let row = 1
+        manager.setGroupCollapsed(project.id, true)
+        layoutWindow()
+
+        XCTAssertEqual(try badge(row: row).status, .failed)
+        XCTAssertEqual(try badge(row: row).style, .full)
+        XCTAssertTrue(visibleTexts(row: row).contains("FAIL"), "FAIL 寫出狀態字：\(visibleTexts(row: row))")
+        XCTAssertFalse(try badge(row: row).isShowingPlate, "只有 WAIT 是色塊")
+
+        manager.setGroupCollapsed(project.id, false)
+        layoutWindow()
+        XCTAssertTrue(try badge(row: row).isHiddenOrHasHiddenAncestor, "展開時不顯示")
+        let cell = try cell(row: row)
+        XCTAssertTrue(
+            descendants(of: StatusBadge.self, in: cell).allSatisfy { $0.isHidden },
+            "展開時狀態不留寬：隱藏的欄位由 NSStackView 收掉")
+        XCTAssertEqual(visibleTexts(row: row), ["l1-ems", "5 個"])
+    }
+
+    /// 收合且整組 IDLE：只有符號，沒有狀態字。
+    func testCollapsedIdleGroupShowsGlyphOnly() throws {
+        try makeDefaultSidebar()
+        for member in members { try XCTUnwrap(fakes[try XCTUnwrap(ids[member])]).isAtShellPrompt = true }
+        manager.setGroupCollapsed(project.id, true)
+        sidebar.reload()
+        layoutWindow()
+
+        let badge = try badge(row: groupRow)
+        XCTAssertEqual(badge.status, .idle)
+        XCTAssertEqual(badge.style, .glyph)
+        XCTAssertFalse(badge.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(visibleTexts(row: groupRow).contains("IDLE"), "\(visibleTexts(row: groupRow))")
+        XCTAssertEqual(visibleTexts(row: groupRow), ["l1-ems", "5 個"])
+    }
+
+    func testGroupRowHasNoSelectionCardWhileSelectionIsVisible() throws {
         try makeDefaultSidebar()
 
-        XCTAssertFalse(table.rowView(atRow: groupRow, makeIfNecessary: true) is WorkspaceTableRowView, "群組列不畫卡片")
-        XCTAssertTrue(table.rowView(atRow: 0, makeIfNecessary: true) is WorkspaceTableRowView)
+        XCTAssertFalse(table.rowView(atRow: groupRow, makeIfNecessary: true) is WorkspaceTableRowView)
+        XCTAssertFalse(try rowView(groupRow).isShowingCard, "選取的 Workspace 看得到時，群組列不畫卡片")
+        XCTAssertTrue(try rowView(0).isShowingCard)
     }
 
     /// 名稱太長、Sidebar 是下限 220pt：截斷名稱尾端，資料夾圖示、成員數與 chevron 維持完整。
@@ -209,22 +295,24 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertFalse(manager.isGroupCollapsed(project.id))
     }
 
-    /// 收合群組裡選取中的成員排在 X 前面，下面接另一個群組：點 X 之後前一個成員回到隱藏、列往上移，
-    /// `clickedRow` 的舊列號此時指到下面的群組列，不能把那個群組收起來。
-    func testClickingWorkspaceThatHidesPreviousSelectionDoesNotToggleNextGroup() throws {
+    /// 選取的 a1 收在收合的群組裡（卡片在群組列），下面接 x 與另一個群組：點 x 只切換選取，
+    /// 選取不影響版面，列數不變，也不能把下面沒點到的群組收起來。
+    func testClickingWorkspaceBelowCollapsedGroupDoesNotToggleNextGroup() throws {
         try makeSidebar(
             workspaces: [("a1", project), ("a2", project), ("x", nil), ("b1", otherProject), ("b2", otherProject)],
             selecting: "a1")
         manager.setGroupCollapsed(project.id, true)
-        // 群組 l1-ems、a1（選取中）、x、群組 gateway、b1、b2
-        XCTAssertEqual(table.numberOfRows, 6)
+        // 群組 l1-ems（卡片）、x、群組 gateway、b1、b2
+        XCTAssertEqual(table.numberOfRows, 5)
 
-        click(row: 2)
+        click(row: 1)
 
         XCTAssertEqual(manager.selectedWorkspace?.id, ids["x"])
-        XCTAssertEqual(table.numberOfRows, 5, "a1 回到隱藏")
+        XCTAssertEqual(table.numberOfRows, 5, "選取不影響版面")
         XCTAssertFalse(manager.isGroupCollapsed(otherProject.id), "不能收合沒點到的群組")
         XCTAssertEqual(table.selectedRow, 1)
+        XCTAssertFalse(try rowView(0).isShowingCard, "卡片離開群組列")
+        XCTAssertTrue(try rowView(1).isShowingCard)
     }
 
     func testGroupRowCannotBeSelected() throws {
@@ -237,7 +325,8 @@ final class SidebarGroupRowTests: XCTestCase {
 
     // MARK: - 狀態欄
 
-    func testExpandedGroupRowHidesStatusCollapsedShowsHiddenSummary() throws {
+    /// 展開時不顯示狀態（也不留寬）；收合時是全部成員的彙總。
+    func testGroupStatusShowsOnlyWhenCollapsedAndSummarizesAllMembers() throws {
         try makeDefaultSidebar()
         for member in members { fakes[ids[member]!]!.isAtShellPrompt = true }
         fakes[ids["苗栗案"]!]!.isAtShellPrompt = false
@@ -245,11 +334,11 @@ final class SidebarGroupRowTests: XCTestCase {
 
         let expanded = try badge(row: groupRow)
         XCTAssertNil(expanded.status, "展開時不顯示")
-        XCTAssertEqual(expanded.alphaValue, 0, "留寬但隱藏")
-        XCTAssertFalse(expanded.isHidden, "isHidden 會讓 NSStackView 收掉欄位")
+        XCTAssertTrue(expanded.isHidden, "不留寬：NSStackView 收掉隱藏的欄位")
 
         manager.setGroupCollapsed(project.id, true)
-        XCTAssertEqual(try badge(row: groupRow).status, .running, "被藏的成員有一個在跑")
+        XCTAssertEqual(try badge(row: groupRow).status, .running, "有一個成員在跑")
+        XCTAssertFalse(try badge(row: groupRow).isHidden)
         XCTAssertEqual(try badge(row: groupRow).alphaValue, 1)
 
         fakes[ids["苗栗案"]!]!.isAtShellPrompt = true
@@ -258,15 +347,16 @@ final class SidebarGroupRowTests: XCTestCase {
 
         manager.setGroupCollapsed(project.id, false)
         XCTAssertNil(try badge(row: groupRow).status)
+        XCTAssertTrue(try badge(row: groupRow).isHidden)
         XCTAssertNil(try badge(row: groupRow).toolTip, "重用的 cell 不留收合時的狀態 tooltip")
     }
 
-    /// The Fixed Column Rule：群組列、成員、未分組的狀態欄都在同一個 x、同樣 52pt；
-    /// 群組列的內容（資料夾圖示）從未分組名稱那條線開始，名稱接在圖示後面。
-    func testStatusColumnLinesUpAcrossRowKinds() throws {
+    /// The Fixed Column Rule：成員與未分組的狀態欄在同一個 x、同樣 52pt。群組列是標題，狀態放在右側，
+    /// 資料夾圖示的位置見 `testFolderIconAlignsWithStatusGlyphAndGroupNameSitsLeftOfMemberNames`。
+    func testStatusColumnLinesUpAcrossWorkspaceRows() throws {
         try makeDefaultSidebar()
         layoutWindow()
-        let rows = [groupRow, groupRow + 1, 0]
+        let rows = [groupRow + 1, 0]
 
         let frames = try rows.map { row -> NSRect in
             let cell = try cell(row: row)
@@ -276,11 +366,7 @@ final class SidebarGroupRowTests: XCTestCase {
         }
 
         XCTAssertEqual(Set(frames.map(\.minX)).count, 1, "\(frames)")
-        XCTAssertEqual(frames.map(\.width), [StatusBadge.fullWidth, StatusBadge.fullWidth, StatusBadge.fullWidth])
-        // 比排版用的對齊框：文字欄位的框比文字多 2pt 內距，圖示沒有。
-        XCTAssertEqual(
-            try alignmentX(try folderIcon(row: groupRow), row: groupRow),
-            try alignmentX(try label("站場模擬器", row: 0), row: 0), accuracy: 0.5, "資料夾圖示對齊未分組的名稱")
+        XCTAssertEqual(frames.map(\.width), [StatusBadge.fullWidth, StatusBadge.fullWidth])
     }
 
     // MARK: - 成員的名稱
@@ -302,92 +388,147 @@ final class SidebarGroupRowTests: XCTestCase {
         }
 
         try assertLabels()
-        // cell 會重用，換列之後成員與未分組的設定不能互相殘留。
+        // cell 會重用，收合（成員的列消失）再展開之後，成員與未分組的設定不能互相殘留。
         manager.setGroupCollapsed(project.id, true)
         manager.selectWorkspace(ids["茂林案"]!)
         layoutWindow()
-        try assertLabels()
+        XCTAssertEqual(try label("站場模擬器", row: 0).lineBreakMode, .byTruncatingTail)
+        XCTAssertNil(try label("站場模擬器", row: 0).toolTip)
         manager.setGroupCollapsed(project.id, false)
         layoutWindow()
         try assertLabels()
     }
 
-    // MARK: - 群組的線
+    // MARK: - 留白
 
-    /// 群組列上方、群組最後一列（部署的 SSH 列）下方各一條分隔線，群組外的 splex 明顯落在外面。
-    /// 線只畫不排版：列高照舊，群組外的下一列位置與內容都和沒有線的列一樣。
-    func testGroupHasSeparatorsAboveAndAfterLastRow() throws {
-        try makeSidebarWithMemberSSH()
-        let (group, lastRow, outside) = (1, 4, 5)
-        XCTAssertEqual(try rowIndex(of: "autoserver"), lastRow, "前提：群組最後一列是成員的 SSH 列")
+    /// 群組列上方、群組最後一列下方的留白算在列高裡，由列框把 cell 放在留白以外：群組列的 cell 從留白下方開始，
+    /// 最後一個成員的 cell 停在留白上方；選取卡片也不包到留白。
+    func testGapsAreRowHeightAndRowViewPlacesCellOutsideThem() throws {
+        try makeDefaultSidebar()
+        let lastMember = try rowIndex(of: "部署")
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: lastMember), 60 + 10)
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: lastMember + 1), 60, "群組外的 splex 不留白")
 
-        let above = try XCTUnwrap(try separators(row: group).first)
-        XCTAssertEqual(try separators(row: group).count, 1)
-        XCTAssertEqual(above.minY, table.rect(ofRow: group).minY, "在群組列的上緣")
-        XCTAssertEqual(above.height, 1)
-        XCTAssertGreaterThan(above.width, table.rect(ofRow: group).width * 0.8, "橫跨幾乎整列")
-        let below = try XCTUnwrap(try separators(row: lastRow).first)
-        XCTAssertEqual(try separators(row: lastRow).count, 1)
-        XCTAssertEqual(below.maxY, table.rect(ofRow: lastRow).maxY, "在最後一列的下緣，不跨到下一列")
-        XCTAssertEqual(below.height, 1)
-        for row in [0, 2, 3, outside] {
-            XCTAssertEqual(try separators(row: row), [], "第 \(row) 列沒有分隔線")
-        }
-        for line in try hairlines(row: group) + hairlines(row: lastRow) {
-            XCTAssertEqual(line.color, .separatorColor)
-        }
+        XCTAssertEqual(try cellFrameInRowView(groupRow).minY, 10, "群組列的 cell 從上方留白下面開始")
+        XCTAssertEqual(try cellFrameInRowView(groupRow).height, 32)
+        XCTAssertEqual(try cellFrameInRowView(lastMember).minY, 0)
+        XCTAssertEqual(try cellFrameInRowView(lastMember).height, 60)
+        XCTAssertEqual(try badgeFrame(row: lastMember), try badgeFrame(row: 0), "cell 裡的內容和沒有留白的列相同")
 
-        // 沒有被推動：每一列只佔 delegate 給的高度加上表格的列距（以沒有線的第 0 列量），
-        // 群組外的列就落在這些高度加總的位置，列框也就是表格給的位置。
-        let rowSpacing = table.rect(ofRow: 0).height - delegate.tableView!(table, heightOfRow: 0)
-        let expectedY = (0..<outside).reduce(table.rect(ofRow: 0).minY) { y, row in
-            y + delegate.tableView!(table, heightOfRow: row) + rowSpacing
-        }
-        XCTAssertEqual(
-            table.rect(ofRow: outside).minY, expectedY, accuracy: 0.5, "\((0...outside).map { table.rect(ofRow: $0) })")
-        XCTAssertEqual(try rowView(outside).frame, table.rect(ofRow: outside))
-        XCTAssertEqual(try badgeFrame(row: outside), try badgeFrame(row: 0), "和沒有線的未分組列相同")
-        XCTAssertEqual(try nameX("splex", row: outside), try nameX("站場模擬器", row: 0))
-    }
-
-    /// 成員列與它們的 SSH 列在狀態欄左邊的留白畫一條垂直導引線，從群組列底部連到群組最後一列；
-    /// 狀態欄仍和未分組的列同一個 x（The Fixed Column Rule），收合後也照樣連到留下來的成員。
-    func testMemberRowsDrawGuideLineWithoutShiftingColumns() throws {
-        try makeSidebarWithMemberSSH()
-        try assertGuideLine(group: 1, members: [2, 3, 4], outside: [0, 5])
-
-        manager.setGroupCollapsed(project.id, true)
         manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
         layoutWindow()
-        // 0 站場模擬器、1 群組列、2 部署（選取中，有卡片）、3 autoserver、4 splex
-        XCTAssertEqual(try rowIndex(of: "autoserver"), 3, "前提：收合後只留下部署與它的 SSH 列")
-        try assertGuideLine(group: 1, members: [2, 3], outside: [0, 4])
+        let card = try XCTUnwrap(try rowView(lastMember).visibleCardFrame)
+        XCTAssertLessThanOrEqual(card.maxY, 60 - 4 + 0.5, "卡片停在留白上方：\(card)")
+        XCTAssertEqual(card.minY, 4, accuracy: 0.5)
+
+        manager.setGroupCollapsed(project.id, true)
+        layoutWindow()
+        XCTAssertEqual(try cellFrameInRowView(groupRow).minY, 10, "收合時群組列上下都有留白，cell 在中間")
+        XCTAssertEqual(try cellFrameInRowView(groupRow).height, 32)
+        let groupCard = try XCTUnwrap(try rowView(groupRow).visibleCardFrame, "選取的部署被收起來，卡片在群組列")
+        XCTAssertGreaterThanOrEqual(groupCard.minY, 10)
+        XCTAssertLessThanOrEqual(groupCard.maxY, 10 + 32)
     }
 
-    private func assertGuideLine(
-        group: Int, members: [Int], outside: [Int], file: StaticString = #filePath, line: UInt = #line
-    ) throws {
-        let lines = try members.map { row in
-            try XCTUnwrap(try guideLines(row: row).first, "第 \(row) 列沒有導引線", file: file, line: line)
+    /// Task 18 的分隔線與導引線全部拿掉，群組之間只靠留白：列框裡沒有任何 1pt 的線。
+    func testNoSeparatorOrGuideLineViews() throws {
+        try makeSidebarWithMemberSSH()
+        manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
+        layoutWindow()
+
+        for row in 0..<table.numberOfRows {
+            let rowView = try rowView(row)
+            rowView.layoutSubtreeIfNeeded()
+            let lines = descendants(of: NSView.self, in: rowView).filter { view in
+                !view.isHiddenOrHasHiddenAncestor && (view.frame.width <= 1 || view.frame.height <= 1)
+                    && !(view is NSTextField) && !(view is NSImageView) && view.frame.width + view.frame.height > 2
+            }
+            XCTAssertEqual(lines, [], "第 \(row) 列不能有線：\(lines.map(\.frame))")
         }
-        let statusX = try badgeFrame(row: 0, in: table).minX
-        XCTAssertEqual(Set(lines.map(\.minX)).count, 1, "同一個 x：\(lines)", file: file, line: line)
-        XCTAssertEqual(lines.first?.width, 1, file: file, line: line)
-        XCTAssertEqual(lines.first?.minY, table.rect(ofRow: group).maxY, "從群組列底部開始", file: file, line: line)
-        for (upper, lower) in zip(lines, lines.dropFirst()) {
-            XCTAssertEqual(upper.maxY, lower.minY, "相鄰的列接成一條", file: file, line: line)
+    }
+
+    // MARK: - 選取卡片
+
+    /// 選取的成員被收合藏起來：表格沒有選取列，卡片畫在群組列（群組列仍不能選取），語音加「含目前的 Workspace」；
+    /// → 展開後卡片回到該成員，成員成為選取列。
+    func testHiddenSelectionDrawsCardOnGroupRowAndExpandingMovesItBack() throws {
+        try makeDefaultSidebar()
+        manager.selectWorkspace(try XCTUnwrap(ids["苗栗案"]))
+        manager.setGroupCollapsed(project.id, true)
+        layoutWindow()
+
+        XCTAssertEqual(table.selectedRow, -1, "表格沒有選取列")
+        XCTAssertTrue(try rowView(groupRow).isShowingCard)
+        XCTAssertEqual(try cardRows(), [groupRow], "只有群組列有卡片")
+        XCTAssertFalse(delegate.tableView!(table, shouldSelectRow: groupRow), "群組列仍然不是選取列")
+        XCTAssertEqual(
+            try cell(row: groupRow).accessibilityLabel(), "l1-ems，群組，5 個 Workspace，含目前的 Workspace，已收合")
+
+        pressArrow(keyCode: 124)
+
+        XCTAssertFalse(manager.isGroupCollapsed(project.id), "→ 展開")
+        let member = try rowIndex(of: "苗栗案")
+        XCTAssertEqual(table.selectedRow, member, "成為選取列")
+        XCTAssertEqual(try cardRows(), [member], "卡片回到該成員")
+        XCTAssertEqual(try cell(row: groupRow).accessibilityLabel(), "l1-ems，群組，5 個 Workspace，已展開")
+    }
+
+    /// 卡片包住選取的 Workspace 和它的 SSH 列：三段列框各畫一段，接起來是一張卡片，
+    /// 圓角只在整張卡片的上下兩端；Sidebar 有鍵盤焦點時三段的外框都是強調色。
+    func testSelectionCardWrapsSSHRows() throws {
+        try makeSidebarWithMemberSSH()
+        try manager.addSSHConnection(
+            name: "pj2603018-1", command: SSHCommand.parse("pj2603018-1.invalid").get(), to: try XCTUnwrap(ids["部署"]))
+        manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
+        layoutWindow()
+        let deploy = try rowIndex(of: "部署")
+        let rows = [deploy, deploy + 1, deploy + 2]
+        XCTAssertEqual(try rowIndex(of: "pj2603018-1"), deploy + 2, "前提：部署底下兩條 SSH 列")
+
+        XCTAssertEqual(try cardRows(), rows)
+        XCTAssertEqual(try rows.map { try rowView($0).cardSegment }, [.top, .middle, .bottom])
+        let frames = try rows.map { row in
+            let view = try rowView(row)
+            return view.convert(try XCTUnwrap(view.visibleCardFrame), to: table)
         }
-        let bottomSeparator = try XCTUnwrap(try separators(row: members.last!).first, file: file, line: line)
-        XCTAssertEqual(lines.last?.maxY, bottomSeparator.minY, "接到最後一列下方的分隔線", file: file, line: line)
-        for (row, guide) in zip(members, lines) {
-            XCTAssertLessThanOrEqual(guide.maxX, statusX, "第 \(row) 列：在狀態欄左邊的留白", file: file, line: line)
-            XCTAssertEqual(try badgeFrame(row: row, in: table).minX, statusX, accuracy: 0.5,
-                           "第 \(row) 列：狀態欄和未分組的列同一個 x", file: file, line: line)
-            for hairline in try hairlines(row: row) { XCTAssertEqual(hairline.color, .separatorColor, file: file, line: line) }
+        for (upper, lower) in zip(frames, frames.dropFirst()) {
+            XCTAssertEqual(upper.maxY, lower.minY, accuracy: 0.5, "段與段接在一起：\(frames)")
+            XCTAssertEqual(upper.minX, lower.minX)
+            XCTAssertEqual(upper.width, lower.width)
         }
-        for row in [group] + outside {
-            XCTAssertEqual(try guideLines(row: row), [], "第 \(row) 列沒有導引線", file: file, line: line)
-        }
+        let top: CACornerMask = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        let bottom: CACornerMask = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        XCTAssertEqual(try rows.map { try rowView($0).cardRoundedCorners }, [top, [], bottom], "只有兩端有圓角")
+
+        XCTAssertEqual(try rows.map { try rowView($0).cardBorderColor }, Array(repeating: .tertiaryLabelColor, count: 3))
+        window?.makeFirstResponder(table)
+        XCTAssertEqual(
+            try rows.map { try rowView($0).cardBorderColor }, Array(repeating: .controlAccentColor, count: 3),
+            "Sidebar 是 first responder：三段都是強調色")
+        window?.makeFirstResponder(nil)
+        XCTAssertEqual(try rows.map { try rowView($0).cardBorderColor }, Array(repeating: .tertiaryLabelColor, count: 3))
+    }
+
+    /// 換選取只更新受影響列的列框，不重載表格（Sidebar 曾因重載閃爍）：舊卡片消失、新卡片出現；
+    /// 選取換到收合群組裡的成員時，卡片移到群組列，語音也跟著更新。
+    func testChangingSelectionMovesCardWithoutReloadingTable() throws {
+        try makeDefaultSidebar()
+        manager.setGroupCollapsed(project.id, true)
+        try cell(row: groupRow).toolTip = "未重載"
+        try label("站場模擬器", row: 0).toolTip = "未重載"
+        XCTAssertEqual(try cardRows(), [0])
+
+        manager.selectWorkspace(try XCTUnwrap(ids["設備模擬器"]))
+        XCTAssertEqual(try cardRows(), [1])
+        XCTAssertEqual(table.selectedRow, 1)
+
+        manager.selectWorkspace(try XCTUnwrap(ids["屏東案"]))
+        XCTAssertEqual(try cardRows(), [groupRow])
+        XCTAssertEqual(table.selectedRow, -1)
+        XCTAssertTrue(try XCTUnwrap(try cell(row: groupRow).accessibilityLabel()).contains("含目前的 Workspace"))
+
+        XCTAssertEqual(try cell(row: groupRow).toolTip, "未重載", "換選取不呼叫 reloadData")
+        XCTAssertEqual(try label("站場模擬器", row: 0).toolTip, "未重載")
     }
 
     func testGroupRowSpokenLabelAndTooltip() throws {
@@ -406,22 +547,23 @@ final class SidebarGroupRowTests: XCTestCase {
 
     // MARK: - 列變動
 
-    func testRowsShiftingAboveSelectionDoesNotChangeSelectedWorkspace() throws {
+    /// 選取的部署收在收合的群組裡；同一組的茂林案響鈴只改群組列的狀態，不會長出列，選取與卡片都不動。
+    func testHiddenMemberTurningWaitKeepsHiddenSelectionOnGroupRow() throws {
         try makeDefaultSidebar()
         manager.setGroupCollapsed(project.id, true)
         let selected = try XCTUnwrap(ids["部署"])
         manager.selectWorkspace(selected)
-        let rowBefore = table.selectedRow
-        XCTAssertEqual(rowBefore, try rowIndex(of: "部署"))
+        XCTAssertEqual(table.selectedRow, -1)
+        let rowCount = table.numberOfRows
 
-        // 收合、選取最後一個成員；前面被藏的成員響鈴，列出現在選取列上方
-        let fake = try XCTUnwrap(fakes[ids["茂林案"]!])
-        fake.simulateAttention(.bell)
+        try XCTUnwrap(fakes[ids["茂林案"]!]).simulateAttention(.bell)
         sidebar.reload()
 
+        XCTAssertEqual(try badge(row: groupRow).status, .waiting, "前提：群組列轉 WAIT")
+        XCTAssertEqual(table.numberOfRows, rowCount, "收合的群組不因 WAIT 長出列")
         XCTAssertEqual(manager.selectedWorkspace?.id, selected)
-        XCTAssertEqual(table.selectedRow, try rowIndex(of: "部署"))
-        XCTAssertEqual(table.selectedRow, rowBefore + 1, "選取跟著 Workspace 往下移")
+        XCTAssertEqual(table.selectedRow, -1)
+        XCTAssertEqual(try cardRows(), [groupRow])
     }
 
     /// 收合讓列數變少：表格留著的舊選取列號超出範圍或指到別列時，都不能切換 Workspace。
@@ -437,21 +579,38 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(table.selectedRow, 3)
     }
 
-    func testHiddenMemberTurningWaitFlashesWhenItAppears() throws {
+    /// 收合時成員由非 WAIT 變 WAIT：群組列的 WAIT 色塊閃一次。重載會換成新的 cell，轉變前的狀態要以群組為單位記；
+    /// 收合當下已經有成員在等你，不是轉變，不閃。
+    func testGroupRowFlashesWhenHiddenMemberTurnsWait() throws {
         try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
         try makeDefaultSidebar()
         manager.setGroupCollapsed(project.id, true)
         layoutWindow()
         XCTAssertFalse((0..<table.numberOfRows).contains { visibleTexts(row: $0).contains("茂林案") }, "收合時藏起來")
+        XCTAssertNotEqual(try badge(row: groupRow).status, .waiting, "前提：還沒有人在等你")
 
         try XCTUnwrap(fakes[ids["茂林案"]!]).simulateAttention(.bell)
         sidebar.reload()
         // 閃爍動畫只有 0.12 秒，不能等版面動畫結束再檢查。
         window?.contentView?.layoutSubtreeIfNeeded()
 
-        let badge = try badge(row: try rowIndex(of: "茂林案"))
-        XCTAssertEqual(badge.status, .waiting)
-        XCTAssertTrue(badge.isFlashing, "列出現時收到轉變前的狀態（RUN），由非 WAIT 變 WAIT 要閃一次")
+        XCTAssertEqual(try badge(row: groupRow).status, .waiting)
+        XCTAssertTrue(try badge(row: groupRow).isShowingPlate)
+        XCTAssertTrue(try badge(row: groupRow).isFlashing, "群組由非 WAIT 變 WAIT 要閃一次")
+    }
+
+    /// 收合當下就已經有成員在等你：群組列的狀態是從「不顯示」變成 WAIT，不是成員的轉變，不閃。
+    func testCollapsingGroupWithWaitingMemberDoesNotFlash() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
+        try makeDefaultSidebar()
+        try XCTUnwrap(fakes[ids["茂林案"]!]).simulateAttention(.bell)
+        sidebar.reload()
+
+        manager.setGroupCollapsed(project.id, true)
+        window?.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(try badge(row: groupRow).status, .waiting)
+        XCTAssertFalse(try badge(row: groupRow).isFlashing)
     }
 
     func testReloadWithSameRowsDoesNotReloadTable() throws {
@@ -499,11 +658,11 @@ final class SidebarGroupRowTests: XCTestCase {
 
     // MARK: - 捲動
 
-    /// 使用者捲離選取列時，上方被藏的成員轉 WAIT 只改列號，不能把清單拉回選取列，剛出現的 WAIT 列才不會被捲走。
-    func testHiddenMemberAppearingAboveSelectionDoesNotScrollList() throws {
+    /// 使用者捲離選取列時，收合群組裡的成員轉 WAIT 讓群組列重載，不能把清單拉回選取列。
+    func testHiddenMemberTurningWaitDoesNotScrollList() throws {
         try makeDefaultSidebar(height: Self.shortWindowHeight)
         manager.setGroupCollapsed(project.id, true)
-        manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
+        manager.selectWorkspace(try XCTUnwrap(ids["splex"]))
         let selectedRow = table.selectedRow
         scrollList(toY: 0)
         let origin = scrollOrigin
@@ -512,7 +671,8 @@ final class SidebarGroupRowTests: XCTestCase {
         try XCTUnwrap(fakes[ids["茂林案"]!]).simulateAttention(.bell)
         sidebar.reload()
 
-        XCTAssertEqual(table.selectedRow, selectedRow + 1, "列號照舊更新")
+        XCTAssertEqual(try badge(row: groupRow).status, .waiting, "前提：群組列真的重載了")
+        XCTAssertEqual(table.selectedRow, selectedRow)
         XCTAssertEqual(scrollOrigin, origin, "選取的 Workspace 沒變就不捲動")
     }
 
@@ -583,19 +743,28 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertTrue(isRowFullyVisible(target), "切換選取要捲到看得見")
     }
 
-    /// 跳到被藏的成員時，前一個選取的成員回到隱藏，新的成員可能剛好落在同一個列號；列號沒變，但選取換了，還是要捲過去。
-    func testJumpingToHiddenMemberAtSameRowScrollsIntoView() throws {
+    /// `⌘` 數字（文件順序的編號）跳到收合群組裡的成員：群組維持收合、卡片在群組列，群組列捲到看得見；
+    /// 上一個／下一個 Workspace 走到同一組的另一個成員時，卡片留在群組列。
+    func testNumberShortcutToCollapsedMemberKeepsGroupCollapsedWithCardOnGroupRow() throws {
         try makeDefaultSidebar(height: Self.shortWindowHeight)
         manager.setGroupCollapsed(project.id, true)
-        manager.selectWorkspace(try XCTUnwrap(ids["茂林案"]))
-        let row = table.selectedRow
+        manager.selectWorkspace(try XCTUnwrap(ids["splex"]))
         scrollList(toY: 0)
-        XCTAssertFalse(isRowFullyVisible(row), "前提：選取列在畫面外：\(visibleListRect)")
+        XCTAssertFalse(isRowFullyVisible(groupRow), "前提：群組列在畫面外：\(visibleListRect)")
 
-        manager.selectWorkspace(try XCTUnwrap(ids["苗栗案"]))
+        manager.selectWorkspace(atIndex: 4)
 
-        XCTAssertEqual(table.selectedRow, row, "前提：新的成員落在同一個列號")
-        XCTAssertTrue(isRowFullyVisible(row), "切換選取要捲到看得見")
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["苗栗案"], "⌘5 是苗栗案")
+        XCTAssertTrue(manager.isGroupCollapsed(project.id), "跳轉不展開群組")
+        XCTAssertEqual(table.selectedRow, -1)
+        XCTAssertEqual(try cardRows(), [groupRow])
+        XCTAssertTrue(isRowFullyVisible(groupRow), "切換選取要捲到看得見卡片所在的群組列")
+
+        manager.selectAdjacentWorkspace(offset: 1)
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["屏東案"])
+        XCTAssertTrue(manager.isGroupCollapsed(project.id))
+        XCTAssertEqual(try cardRows(), [groupRow])
     }
 
     // MARK: - 拖放與右鍵（用識別值，不用列號）
@@ -681,13 +850,14 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(manager.workspaces.map(\.id), ["站場模擬器", "設備模擬器", "splex"].map { ids[$0]! } + members.map { ids[$0]! })
     }
 
-    func testCollapsedMemberCannotBeDragged() throws {
+    /// 收合時成員沒有列（選取中的也一樣），只能整組拖；展開後成員才能在群組內拖。
+    func testCollapsedGroupOffersOnlyGroupRowToDrag() throws {
         try makeDefaultSidebar()
         manager.setGroupCollapsed(project.id, true)
         manager.selectWorkspace(ids["苗栗案"]!)
-        let visibleMemberRow = try rowIndex(of: "苗栗案")
 
-        XCTAssertNil(writer(forRow: visibleMemberRow))
+        XCTAssertFalse((0..<table.numberOfRows).contains { visibleTexts(row: $0).contains("苗栗案") }, "選取中也沒有列")
+        XCTAssertNotNil(writer(forRow: groupRow), "群組列整組拖")
         manager.setGroupCollapsed(project.id, false)
         XCTAssertNotNil(writer(forRow: try rowIndex(of: "苗栗案")), "展開後可以在群組內拖")
     }
@@ -757,6 +927,41 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertFalse(manager.isGroupCollapsed(project.id), "→ 展開")
     }
 
+    /// 選取被收起來（表格沒有選取列）時，↑／↓ 以群組列的位置當起點，移到上方或下方最近的可見 Workspace；
+    /// 已收合時 ← 不做事。
+    func testArrowKeysFromHiddenSelectionMoveToNearestVisibleWorkspace() throws {
+        try makeDefaultSidebar()
+        manager.selectWorkspace(try XCTUnwrap(ids["苗栗案"]))
+        manager.setGroupCollapsed(project.id, true)
+        XCTAssertEqual(table.selectedRow, -1, "前提：選取被收起來")
+
+        pressArrow(keyCode: 123)
+        XCTAssertTrue(manager.isGroupCollapsed(project.id), "← 不做事")
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["苗栗案"])
+
+        try pressVerticalArrow(keyCode: 125)
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["splex"], "↓ 移到群組列下方最近的 Workspace")
+        XCTAssertEqual(table.selectedRow, try rowIndex(of: "splex"))
+        XCTAssertTrue(manager.isGroupCollapsed(project.id))
+
+        manager.selectWorkspace(try XCTUnwrap(ids["苗栗案"]))
+        try pressVerticalArrow(keyCode: 126)
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["設備模擬器"], "↑ 移到群組列上方最近的 Workspace")
+        XCTAssertEqual(table.selectedRow, 1)
+    }
+
+    /// 群組在清單最上面、選取被收起來時，↑ 上面沒有 Workspace，不做事。
+    func testUpArrowFromHiddenSelectionAtTopDoesNothing() throws {
+        try makeSidebar(workspaces: [("a1", project), ("a2", project), ("x", nil)], selecting: "a2")
+        manager.setGroupCollapsed(project.id, true)
+
+        try pressVerticalArrow(keyCode: 126)
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["a2"])
+        XCTAssertEqual(table.selectedRow, -1)
+        XCTAssertEqual(try cardRows(), [0])
+    }
+
     func testArrowsPassThroughWhenSelectionIsNotInAGroup() throws {
         try makeDefaultSidebar()
         let selectedBefore = manager.selectedWorkspace?.id
@@ -774,6 +979,18 @@ final class SidebarGroupRowTests: XCTestCase {
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window?.windowNumber ?? 0,
             context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode)
         table.keyDown(with: try! XCTUnwrap(event))
+    }
+
+    /// 125 是 ↓、126 是 ↑；表格靠方向鍵字元判斷動作，事件要帶上。
+    private func pressVerticalArrow(keyCode: UInt16) throws {
+        window?.makeFirstResponder(table)
+        let functionKey = keyCode == 125 ? NSDownArrowFunctionKey : NSUpArrowFunctionKey
+        let characters = String(try XCTUnwrap(UnicodeScalar(functionKey)))
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+            windowNumber: window?.windowNumber ?? 0, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))
+        table.keyDown(with: event)
     }
 
 
@@ -806,9 +1023,10 @@ final class SidebarGroupRowTests: XCTestCase {
     }
 
     /// 走真實的通知路徑：Manager 的變更和主視窗一樣同步重載 Sidebar。
+    /// `failing` 裡的 Workspace 啟動失敗（FAIL），沒有假 Session。
     private func makeSidebar(
         workspaces: [(name: String, project: ProjectModel?)], selecting selected: String, width: CGFloat = 260,
-        height: CGFloat = 1000, projects extraProjects: [ProjectModel] = []
+        height: CGFloat = 1000, projects extraProjects: [ProjectModel] = [], failing: Set<String> = []
     ) throws {
         var document = WorkspaceDocument()
         document.projects = [project, otherProject] + extraProjects
@@ -816,11 +1034,12 @@ final class SidebarGroupRowTests: XCTestCase {
             document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { _ in true })
         for workspace in workspaces {
+            engine.failNextSession = failing.contains(workspace.name)
             let id = try manager.createWorkspace(
                 name: workspace.name, workingDirectory: workspace.project?.rootDirectory ?? "/a/\(workspace.name)",
                 linkToProject: false, projectID: workspace.project?.id)
             ids[workspace.name] = id
-            fakes[id] = try XCTUnwrap(engine.createdSessions.last)
+            if !failing.contains(workspace.name) { fakes[id] = try XCTUnwrap(engine.createdSessions.last) }
         }
         manager.selectWorkspace(try XCTUnwrap(ids[selected]))
 
@@ -838,6 +1057,7 @@ final class SidebarGroupRowTests: XCTestCase {
     }
 
     /// 群組最後一個成員底下有 SSH 列：0 站場模擬器、1 群組列、2 茂林案、3 部署、4 autoserver（部署的 SSH，未連線）、5 splex。
+    /// SSH 的 Host 一律用 `.invalid`。
     private func makeSidebarWithMemberSSH() throws {
         try makeSidebar(
             workspaces: [("站場模擬器", nil), ("茂林案", project), ("部署", project), ("splex", nil)],
@@ -938,21 +1158,22 @@ final class SidebarGroupRowTests: XCTestCase {
         try XCTUnwrap(table.rowView(atRow: row, makeIfNecessary: true) as? SidebarTableRowView, "第 \(row) 列不是 Sidebar 的列框")
     }
 
-    /// 列框裡畫出來的線（隱藏的不算）。
-    private func hairlines(row: Int) throws -> [SidebarHairlineView] {
+    /// 正在畫選取卡片的列。
+    private func cardRows() throws -> [Int] {
+        layoutWindow()
+        return try (0..<table.numberOfRows).filter { try rowView($0).isShowingCard }
+    }
+
+    /// cell 在列框裡的位置（列框座標，原點在上）。
+    private func cellFrameInRowView(_ row: Int) throws -> NSRect {
         let rowView = try rowView(row)
         rowView.layoutSubtreeIfNeeded()
-        return descendants(of: SidebarHairlineView.self, in: rowView).filter { !$0.isHiddenOrHasHiddenAncestor }
+        return try cell(row: row).frame
     }
 
-    /// 橫的線（分隔線），換算到表格座標。
-    private func separators(row: Int) throws -> [NSRect] {
-        try hairlines(row: row).map { $0.convert($0.bounds, to: table) }.filter { $0.width > $0.height }
-    }
-
-    /// 直的線（導引線），換算到表格座標。
-    private func guideLines(row: Int) throws -> [NSRect] {
-        try hairlines(row: row).map { $0.convert($0.bounds, to: table) }.filter { $0.height > $0.width }
+    /// Workspace 列狀態欄裡的符號。
+    private func statusGlyph(row: Int) throws -> NSImageView {
+        try XCTUnwrap(descendants(of: NSImageView.self, in: try badge(row: row)).first, "第 \(row) 列沒有狀態符號")
     }
 
     /// 狀態欄的框；`view` 為 nil 時換算到 cell 座標。

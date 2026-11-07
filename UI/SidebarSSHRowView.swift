@@ -8,13 +8,15 @@ struct SidebarSSHRow: Equatable {
     let status: SessionStatus?
 }
 
-/// Sidebar 的 SSH 列，一行：狀態欄、`SSH`、名稱；未保存的項目在滑過或右鍵選單開著時，尾端多一個保存按鈕。
+/// Sidebar 的 SSH 列，一行：（空的）狀態欄、連線圖示、`SSH`、名稱；未保存的項目在滑過或右鍵選單開著時，尾端多一個保存按鈕。
 ///
-///     [◐ ]      SSH autoserver
-///     [  ]      SSH pj2603018-1        ← 灰字＝未連線
+///     [    ]  <network>       SSH autoserver
+///     [    ]  <network.slash> SSH pj2603018-1        ← 灰字＝未連線
 ///
-/// 狀態欄沿用固定 52pt（The Fixed Column Rule），裡面只放符號版的 `StatusBadge` 靠左，和其他列的符號對齊；
-/// 未連線時留寬但隱藏，文字轉灰。畫面上不寫「連線中」「未連線」，這些放在 tooltip 與語音。
+/// 連線狀態不放在狀態欄（The Fixed Column Rule 的例外），改用貼著 `SSH` 的 12pt 圖示：連線中是 `network`
+/// （含未保存的手打 ssh），未連線是 `network.slash` 並轉灰，遠端響鈴時圖示轉成 WAIT 的顏色。
+/// 狀態欄照留 52pt 的寬，`SSH` 與名稱的位置不變；圖示不排進同一行，換圖示也不會推動文字。
+/// 畫面上不寫「連線中」「未連線」，這些放在 tooltip 與語音。
 /// `SSH` 是無框無底色的灰字，WAIT 仍是唯一的有色色塊（One Plate Rule）。
 /// `SSH` 和名稱比群組成員的名稱再內縮 12pt（`sshTextIndent`），名稱是等寬小字，看得出是上面那個 Workspace 底下的一層。
 final class SidebarSSHRowView: NSTableCellView {
@@ -27,11 +29,12 @@ final class SidebarSSHRowView: NSTableCellView {
         didSet { updateSaveButton() }
     }
 
-    private let badge = StatusBadge(style: .glyph)
+    private let connectionIcon = NSImageView()
     private let tokenLabel = NSTextField(labelWithString: "SSH")
     private let nameLabel = NSTextField(labelWithString: "")
     private let saveButton = SidebarRowButton()
     private var isSaved = true
+    private var connection = Connection.disconnected
     private var isHovered = false {
         didSet { updateSaveButton() }
     }
@@ -56,38 +59,32 @@ final class SidebarSSHRowView: NSTableCellView {
         nameLabel.lineBreakMode = .byTruncatingHead
         nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         configureSaveButton()
+        connectionIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        connectionIcon.setAccessibilityElement(false)
+        connectionIcon.translatesAutoresizingMaskIntoConstraints = false
 
-        let statusColumn = makeStatusColumn()
+        // 狀態欄照留固定寬度（不放符號），`SSH` 與名稱才和其他列的欄位對齊、位置不變。
+        let statusColumn = NSView()
+        statusColumn.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth).isActive = true
         let line = NSStackView(views: [statusColumn, tokenLabel, nameLabel, NSView(), saveButton])
         line.spacing = Spacing.tight
         line.setCustomSpacing(Spacing.tight + WorkspaceSidebarViewController.sshTextIndent, after: statusColumn)
         line.translatesAutoresizingMaskIntoConstraints = false
         addSubview(line)
+        addSubview(connectionIcon)
         let indent = WorkspaceSidebarViewController.rowContentIndent
         NSLayoutConstraint.activate([
             line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent - Spacing.tight),
             line.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -indent),
             line.centerYAnchor.constraint(equalTo: centerYAnchor),
+            connectionIcon.trailingAnchor.constraint(equalTo: tokenLabel.leadingAnchor, constant: -Spacing.tight),
+            connectionIcon.centerYAnchor.constraint(equalTo: tokenLabel.centerYAnchor),
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("SidebarSSHRowView 不支援從 Interface Builder 建立")
-    }
-
-    /// 固定 52pt 的欄位，符號版的狀態靠左，和完整版狀態欄的符號落在同一個 x。
-    private func makeStatusColumn() -> NSView {
-        let column = NSView()
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        column.addSubview(badge)
-        NSLayoutConstraint.activate([
-            column.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth),
-            column.heightAnchor.constraint(equalTo: badge.heightAnchor),
-            badge.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            badge.centerYAnchor.constraint(equalTo: column.centerYAnchor),
-        ])
-        return column
     }
 
     private func configureSaveButton() {
@@ -106,9 +103,9 @@ final class SidebarSSHRowView: NSTableCellView {
 
     func configure(_ row: SidebarSSHRow) {
         let entry = row.entry
-        badge.status = row.status
-        // 狀態欄隱藏時不留舊狀態的 tooltip（cell 會重用），滑過去看到的是這一列自己的。
-        badge.toolTip = row.status?.spokenName
+        connection = Connection(row)
+        connectionIcon.image = NSImage(systemSymbolName: connection.symbolName, accessibilityDescription: nil)
+        applyIconColor()
         nameLabel.stringValue = entry.name
         nameLabel.textColor = entry.isConnected ? .labelColor : .secondaryLabelColor
         isSaved = entry.isSaved
@@ -124,6 +121,36 @@ final class SidebarSSHRowView: NSTableCellView {
 
     private func updateSaveButton() {
         saveButton.isHidden = isSaved || !(isHovered || isMenuOpen)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyIconColor()
+    }
+
+    /// WAIT 的顏色要在這個 View 的外觀下取，和 `StatusBadge` 同一個來源（終端機主題的黃色，對比不足時調整）。
+    private func applyIconColor() {
+        connectionIcon.contentTintColor = switch connection {
+        case .connected: .labelColor
+        case .disconnected: .secondaryLabelColor
+        case .ringing:
+            StatusColors.resolve(.waiting, palette: StatusBadge.palette, appearance: effectiveAppearance, isPlate: false).foreground
+        }
+    }
+
+    /// `SSH` 前的連線圖示要表達的狀態。
+    private enum Connection {
+        /// 有窗格連著（含未保存的手打 ssh）。
+        case connected
+        case disconnected
+        /// 連線中且遠端響鈴（狀態是 WAIT）。
+        case ringing
+
+        init(_ row: SidebarSSHRow) {
+            self = if !row.entry.isConnected { .disconnected } else if row.status == .waiting { .ringing } else { .connected }
+        }
+
+        var symbolName: String { self == .disconnected ? "network.slash" : "network" }
     }
 
     @objc private func savePressed() {

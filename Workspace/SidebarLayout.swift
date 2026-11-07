@@ -3,14 +3,17 @@ import Foundation
 struct SidebarGroup: Equatable {
     let projectID: ProjectID
     let name: String
-    let memberCount: Int
-    /// 文件順序的第一個成員（收合時可能被隱藏），拖到群組前面時用它當插入點。
-    let firstMember: WorkspaceID
+    /// 文件順序的全部成員；收合時都沒有列，選取卡片靠它找到被收起來的選取。
+    let members: [WorkspaceID]
     let isCollapsed: Bool
-    /// 收合時被隱藏的成員合併後的狀態；展開或沒有隱藏成員時為 nil。
-    let hiddenStatus: SessionStatus?
+    /// 收合時全部成員合併後的狀態（WAIT 優先），顯示在群組列上；展開時為 nil。
+    let collapsedStatus: SessionStatus?
     /// 收合時所有成員中等待使用者的數量（給語音標籤用）；展開時為 0。
     let waitingCount: Int
+
+    var memberCount: Int { members.count }
+    /// 文件順序的第一個成員（收合時沒有列），拖到群組前面時用它當插入點。
+    var firstMember: WorkspaceID { members[0] }
 }
 
 enum SidebarEntry: Equatable {
@@ -20,14 +23,22 @@ enum SidebarEntry: Equatable {
     case ssh(WorkspaceID, SSHEntry)
 }
 
-/// 一列要畫的群組線，讓群組、成員、SSH 三層分得出來。線只畫不排版，不推動任何列的內容。
-struct SidebarRowDecoration: Equatable {
-    /// 群組列上緣的分隔線。
-    var separatorAbove = false
-    /// 群組最後一列（含最後一個成員的 SSH 列）下緣的分隔線，群組外的下一列才不會看起來像群組的一員。
-    var separatorBelow = false
-    /// 成員列與它們的 SSH 列左側的垂直導引線；相鄰的列接成一條，從群組列底部連到群組最後一列。
-    var guideLine = false
+/// 一列上下要不要留白。群組之間只靠留白分開（不畫線），留白算在列高裡。
+struct SidebarRowGaps: Equatable {
+    /// 群組列上方：和上面的列分開。
+    var above = false
+    /// 群組最後一列（含最後一個成員的 SSH 列）下方：群組外的下一列才不會看起來像群組的一員。
+    var below = false
+}
+
+/// 選取卡片在一列裡畫的那一段。選取的 Workspace 有 SSH 列時，卡片從 Workspace 列（上段）一路包到
+/// 最後一條 SSH 列（下段），各列各畫一段，接起來是一張卡片。
+enum SidebarCardSegment: Equatable {
+    /// 卡片只在這一列：上下兩端都是圓角。
+    case whole
+    case top
+    case middle
+    case bottom
 }
 
 enum SidebarDrag: Equatable {
@@ -46,10 +57,10 @@ enum SidebarLayout {
     private static let maxShortcut = 9
 
     /// `sshEntries` 只對看得到的 Workspace 呼叫，被收合藏起來的成員不讀。
+    /// 選取不影響版面：選取的成員被收起來時，由 `cardSegments` 把卡片畫在群組列上。
     static func entries(
         workspaces: [WorkspaceModel], projects: [ProjectModel], collapsed: Set<ProjectID>,
-        selected: WorkspaceID?, status: (WorkspaceID) -> SessionStatus?,
-        sshEntries: (WorkspaceID) -> [SSHEntry] = { _ in [] }
+        status: (WorkspaceID) -> SessionStatus?, sshEntries: (WorkspaceID) -> [SSHEntry] = { _ in [] }
     ) -> [SidebarEntry] {
         // `groups` 會碰檔案系統，整個版面只算一次。
         let members = WorkspaceOrdering.groups(workspaces: workspaces, projects: projects)
@@ -72,12 +83,12 @@ enum SidebarLayout {
                 guard let ids = members[projectID], let project = projects.first(where: { $0.id == projectID })
                 else { continue }
                 if emitted.insert(projectID).inserted {
+                    // 收合就整組收起，選取中、WAIT、FAIL 的成員也一樣；誰在等你看群組列的整組狀態。
                     let isCollapsed = collapsed.contains(projectID)
-                    let keptIDs = isCollapsed
-                        ? ids.filter { isKeptWhenCollapsed($0, selected: selected, status: status) } : ids
-                    result.append(.group(makeGroup(
-                        project: project, ids: ids, keptIDs: keptIDs, isCollapsed: isCollapsed, status: status)))
-                    for id in keptIDs { appendWorkspace(id, group: projectID) }
+                    result.append(.group(makeGroup(project: project, ids: ids, isCollapsed: isCollapsed, status: status)))
+                    if !isCollapsed {
+                        for id in ids { appendWorkspace(id, group: projectID) }
+                    }
                 }
                 continue
             }
@@ -86,35 +97,46 @@ enum SidebarLayout {
         return result
     }
 
-    /// 收合時仍要看得到的成員：正在看的，以及需要使用者處理的（WAIT、FAIL）。
-    private static func isKeptWhenCollapsed(
-        _ id: WorkspaceID, selected: WorkspaceID?, status: (WorkspaceID) -> SessionStatus?
-    ) -> Bool {
-        id == selected || status(id) == .waiting || status(id) == .failed
-    }
-
     private static func makeGroup(
-        project: ProjectModel, ids: [WorkspaceID], keptIDs: [WorkspaceID], isCollapsed: Bool,
-        status: (WorkspaceID) -> SessionStatus?
+        project: ProjectModel, ids: [WorkspaceID], isCollapsed: Bool, status: (WorkspaceID) -> SessionStatus?
     ) -> SidebarGroup {
-        let keptSet = Set(keptIDs)
-        let hiddenStatuses = ids.filter { !keptSet.contains($0) }.compactMap(status)
-        return SidebarGroup(
-            projectID: project.id, name: project.name, memberCount: ids.count, firstMember: ids[0],
-            isCollapsed: isCollapsed,
-            hiddenStatus: isCollapsed ? SessionStatus.summary(of: hiddenStatuses) : nil,
+        SidebarGroup(
+            projectID: project.id, name: project.name, members: ids, isCollapsed: isCollapsed,
+            collapsedStatus: isCollapsed ? SessionStatus.summary(of: ids.compactMap(status)) : nil,
             waitingCount: isCollapsed ? ids.filter { status($0) == .waiting }.count : 0)
     }
 
-    /// 每一列要畫的群組線，和 `entries` 一一對應。群組的下一列是另一個群組列時，最後一列不畫下方分隔線，
-    /// 由那個群組列上方的分隔線代替，兩組之間才不會疊成一條 2pt 的粗線。
-    static func decorations(for entries: [SidebarEntry]) -> [SidebarRowDecoration] {
-        var result = Array(repeating: SidebarRowDecoration(), count: entries.count)
+    /// 每一列上下的留白，和 `entries` 一一對應。清單第一列是群組列時上方不留；
+    /// 群組的下一列是另一個群組列時，最後一列下方不留，由那個群組列上方的留白代替，兩組之間才不會疊成兩倍。
+    static func gaps(for entries: [SidebarEntry]) -> [SidebarRowGaps] {
+        var result = Array(repeating: SidebarRowGaps(), count: entries.count)
         for span in groupSpans(in: entries) {
-            result[span.headerRow].separatorAbove = true
-            for row in span.headerRow + 1 ..< span.endRow { result[row].guideLine = true }
+            result[span.headerRow].above = span.headerRow > 0
             let isFollowedByGroup = span.endRow < entries.count && isGroup(entries[span.endRow])
-            if !isFollowedByGroup { result[span.endRow - 1].separatorBelow = true }
+            if !isFollowedByGroup { result[span.endRow - 1].below = true }
+        }
+        return result
+    }
+
+    /// 選取卡片在每一列畫哪一段，和 `entries` 一一對應：包住選取的 Workspace 和它的 SSH 列；
+    /// 選取的成員被收合藏起來時，卡片畫在它的群組列上（群組列仍然不是選取列）。
+    static func cardSegments(for entries: [SidebarEntry], selected: WorkspaceID?) -> [SidebarCardSegment?] {
+        var result = [SidebarCardSegment?](repeating: nil, count: entries.count)
+        guard let selected else { return result }
+        if let row = entries.firstIndex(where: { if case .workspace(selected, _, _) = $0 { true } else { false } }) {
+            var lastRow = row
+            while lastRow + 1 < entries.count, case .ssh(selected, _) = entries[lastRow + 1] { lastRow += 1 }
+            if lastRow == row {
+                result[row] = .whole
+            } else {
+                result[row] = .top
+                for middle in row + 1 ..< lastRow { result[middle] = .middle }
+                result[lastRow] = .bottom
+            }
+        } else if let groupRow = entries.firstIndex(where: {
+            if case .group(let group) = $0 { group.isCollapsed && group.members.contains(selected) } else { false }
+        }) {
+            result[groupRow] = .whole
         }
         return result
     }

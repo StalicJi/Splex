@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// Sidebar 的 SSH 列（spec 第 4 節、4.1、4.3、5.2）：列高與內容、狀態欄、點擊開啟、不能選取、
+/// Sidebar 的 SSH 列（spec 第 4 節、4.1、4.3、5.2）：列高與內容、`SSH` 前的連線圖示、點擊開啟、不能選取、
 /// 未保存項目的保存按鈕、tooltip 與語音、終端機拖到 SSH 列，以及列出現或消失時選取與重載都不能跑掉。
 /// 使用假引擎，不啟動 Shell，也不執行真的 ssh：「窗格正在跑 ssh」是直接設定假 Session 的 `sshCommand`。
 @MainActor
@@ -71,13 +71,61 @@ final class SidebarSSHRowTests: XCTestCase {
         XCTAssertLessThanOrEqual(name.convert(name.bounds, to: cell).maxX, cell.bounds.maxX, "不超出列")
     }
 
-    /// The Fixed Column Rule：狀態欄和 Workspace 列同一個 x。
-    func testStatusColumnAlignsWithWorkspaceRow() throws {
+    /// 狀態欄不再放狀態符號，但欄寬照留：`SSH` 與名稱的位置和 Task 18 相同（`SSH` 比未分組的名稱多 20pt，
+    /// 名稱接在 `SSH` 後面 4pt），名稱寬度不受影響。
+    func testStatusColumnKeepsWidthWithoutGlyph() throws {
         try makeSidebar()
         let row = try rowIndex(of: "autoserver")
         let deploy = try rowIndex(of: "部署")
 
-        XCTAssertEqual(try badgeX(row: row), try badgeX(row: deploy), accuracy: 0.5)
+        XCTAssertEqual(descendants(of: StatusBadge.self, in: try cell(row: row)), [], "狀態欄沒有任何符號")
+        let token = try label("SSH", row: row)
+        let name = try label("autoserver", row: row)
+        XCTAssertEqual(
+            try alignmentFrame(token, row: row).minX - (try alignmentFrame(try label("部署", row: deploy), row: deploy).minX),
+            20, accuracy: 0.5)
+        XCTAssertEqual(try alignmentFrame(name, row: row).minX - (try alignmentFrame(token, row: row).maxX), Spacing.tight, accuracy: 0.5)
+        let icon = try connectionIcon(row: row)
+        XCTAssertGreaterThanOrEqual(
+            try alignmentFrame(icon, row: row).minX, StatusBadge.fullWidth + WorkspaceSidebarViewController.rowContentIndent - Spacing.tight,
+            "圖示在狀態欄右邊，不佔狀態欄")
+    }
+
+    /// 連線中（含未保存的手打 ssh）：`SSH` 前 4pt 一個 12pt 的 `network`，`labelColor`，和 `SSH` 垂直置中。
+    func testConnectedRowShowsNetworkIconBeforeToken() throws {
+        try makeSidebar()
+        for target in ["autoserver", "dev@10.0.0.5"] {
+            let row = try rowIndex(of: target)
+            let icon = try connectionIcon(row: row)
+            XCTAssertTrue(try isShowing("network", in: icon), "\(target)：連線中是 network")
+            XCTAssertEqual(icon.contentTintColor, .labelColor, target)
+            XCTAssertEqual(icon.symbolConfiguration, NSImage.SymbolConfiguration(pointSize: 12, weight: .regular))
+            let token = try label("SSH", row: row)
+            XCTAssertEqual(
+                try alignmentFrame(icon, row: row).maxX + Spacing.tight, try alignmentFrame(token, row: row).minX, accuracy: 0.5,
+                "\(target)：圖示右緣＋4pt＝SSH 字樣左緣")
+            XCTAssertEqual(try alignmentFrame(icon, row: row).midY, try alignmentFrame(token, row: row).midY, accuracy: 0.5)
+        }
+        XCTAssertEqual(try label("autoserver", row: try rowIndex(of: "autoserver")).textColor, .labelColor)
+    }
+
+    /// 未連線：`network.slash`、`secondaryLabelColor`，文字也轉灰；ssh 結束時重用的 cell 跟著換。
+    func testDisconnectedRowShowsSlashedNetworkIconAndIsDimmed() throws {
+        try makeSidebar()
+        let disconnectedRow = try rowIndex(of: "pj2603018-1")
+        let icon = try connectionIcon(row: disconnectedRow)
+        XCTAssertTrue(try isShowing("network.slash", in: icon))
+        XCTAssertEqual(icon.contentTintColor, .secondaryLabelColor)
+        XCTAssertEqual(try label("pj2603018-1", row: disconnectedRow).textColor, .secondaryLabelColor)
+        XCTAssertEqual(try label("SSH", row: disconnectedRow).textColor, .secondaryLabelColor)
+
+        try XCTUnwrap(fakes[try XCTUnwrap(ids["部署"])]).sshCommand = nil
+        manager.refreshStatuses()
+
+        let ended = try rowIndex(of: "autoserver")
+        XCTAssertTrue(try isShowing("network.slash", in: try connectionIcon(row: ended)))
+        XCTAssertEqual(try connectionIcon(row: ended).contentTintColor, .secondaryLabelColor)
+        XCTAssertEqual(try label("autoserver", row: ended).textColor, .secondaryLabelColor)
     }
 
     /// 群組、成員、SSH 三層分得出來：`SSH` 與名稱比成員名稱再內縮約 12pt；
@@ -100,35 +148,15 @@ final class SidebarSSHRowTests: XCTestCase {
             try textX("SSH", row: ungroupedSSH), try textX("SSH", row: row), accuracy: 0.5, "SSH 列的內縮不分是不是群組成員")
     }
 
-    func testConnectedRowShowsBadgeDisconnectedRowIsDimmed() throws {
-        try makeSidebar()
-        let connectedRow = try rowIndex(of: "autoserver")
-        let connected = try badge(row: connectedRow)
-        XCTAssertEqual(connected.style, .glyph, "只有符號版")
-        XCTAssertEqual(connected.status, .idle)
-        XCTAssertEqual(connected.alphaValue, 1)
-        XCTAssertEqual(try label("autoserver", row: connectedRow).textColor, .labelColor)
-
-        let disconnectedRow = try rowIndex(of: "pj2603018-1")
-        let disconnected = try badge(row: disconnectedRow)
-        XCTAssertNil(disconnected.status)
-        XCTAssertEqual(disconnected.alphaValue, 0, "留寬但隱藏")
-        XCTAssertFalse(disconnected.isHidden, "isHidden 會讓 NSStackView 收掉欄位")
-        XCTAssertEqual(try label("pj2603018-1", row: disconnectedRow).textColor, .secondaryLabelColor)
-        XCTAssertEqual(try label("SSH", row: disconnectedRow).textColor, .secondaryLabelColor)
-
-        // ssh 結束：項目變灰，重用的 cell 不留連線中的狀態與 tooltip。
-        try XCTUnwrap(fakes[try XCTUnwrap(ids["部署"])]).sshCommand = nil
-        manager.refreshStatuses()
-
-        let ended = try rowIndex(of: "autoserver")
-        XCTAssertNil(try badge(row: ended).status)
-        XCTAssertNil(try badge(row: ended).toolTip)
-        XCTAssertEqual(try label("autoserver", row: ended).textColor, .secondaryLabelColor)
-    }
-
-    /// 遠端響鈴時 SSH 列顯示 WAIT：狀態讀 `status(of:)`，多個窗格取彙總。
-    func testRemoteBellShowsWaitOnSSHRow() throws {
+    /// 遠端響鈴時圖示轉成 WAIT 的顏色：狀態讀 `status(of:)`，多個窗格取彙總；顏色和 `StatusBadge` 同一個來源
+    /// （終端機主題的黃色），不是寫死的系統黃。
+    func testRemoteBellTintsNetworkIconWithWaitColor() throws {
+        let previousPalette = StatusBadge.palette
+        defer { StatusBadge.palette = previousPalette }
+        StatusBadge.palette = ANSIPalette(
+            red: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), green: NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1),
+            yellow: NSColor(srgbRed: 0.85, green: 0.45, blue: 0.05, alpha: 1),
+            brightBlack: NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
         try makeSidebar()
         let deploy = try XCTUnwrap(ids["部署"])
         let firstPane = try XCTUnwrap(manager.workspace(deploy)?.selectedTab?.activePaneID)
@@ -137,13 +165,20 @@ final class SidebarSSHRowTests: XCTestCase {
         second.sshCommand = try command("autoserver")
         manager.selectWorkspace(try XCTUnwrap(ids["站場模擬器"]))
         manager.refreshStatuses()
-        XCTAssertEqual(try badge(row: try rowIndex(of: "autoserver")).status, .idle, "前提：兩個窗格都連線中、都閒置")
+        XCTAssertEqual(try connectionIcon(row: try rowIndex(of: "autoserver")).contentTintColor, .labelColor, "前提：連線中、閒置")
 
         XCTAssertTrue(second.simulateAttention(.bell), "前提：部署不是正在看的 Workspace，響鈴要標示")
         sidebar.reload()
 
-        XCTAssertEqual(try badge(row: try rowIndex(of: "autoserver")).status, .waiting)
-        XCTAssertNil(try badge(row: try rowIndex(of: "pj2603018-1")).status, "未連線的項目不受影響")
+        let icon = try connectionIcon(row: try rowIndex(of: "autoserver"))
+        XCTAssertTrue(try isShowing("network", in: icon), "還是連線中的圖示")
+        let waitColor = StatusColors.resolve(
+            .waiting, palette: StatusBadge.palette, appearance: icon.effectiveAppearance, isPlate: false).foreground
+        XCTAssertEqual(try XCTUnwrap(icon.contentTintColor).resolvedSRGB, waitColor.resolvedSRGB)
+        icon.effectiveAppearance.performAsCurrentDrawingAppearance {
+            XCTAssertNotEqual(icon.contentTintColor?.resolvedSRGB, NSColor.systemYellow.resolvedSRGB, "不是系統黃")
+        }
+        XCTAssertEqual(try connectionIcon(row: try rowIndex(of: "pj2603018-1")).contentTintColor, .secondaryLabelColor, "未連線的項目不受影響")
     }
 
     // MARK: - 點擊與選取
@@ -201,9 +236,9 @@ final class SidebarSSHRowTests: XCTestCase {
         XCTAssertFalse(delegate.tableView!(table, shouldSelectRow: try rowIndex(of: "autoserver")))
         XCTAssertFalse(delegate.tableView!(table, shouldSelectRow: try rowIndex(of: "dev@10.0.0.5")))
         XCTAssertTrue(delegate.tableView!(table, shouldSelectRow: try rowIndex(of: "部署")))
-        XCTAssertFalse(
-            table.rowView(atRow: try rowIndex(of: "autoserver"), makeIfNecessary: true) is WorkspaceTableRowView,
-            "SSH 列不畫選取卡片")
+        let rowView = try XCTUnwrap(table.rowView(atRow: try rowIndex(of: "autoserver"), makeIfNecessary: true) as? SidebarTableRowView)
+        XCTAssertFalse(rowView is WorkspaceTableRowView)
+        XCTAssertFalse(rowView.isShowingCard, "選取的站場模擬器沒有 SSH 列，部署的 SSH 列不畫卡片")
     }
 
     /// spec 4.1：↑／↓ 只走 Workspace 列。
@@ -546,11 +581,22 @@ final class SidebarSSHRowTests: XCTestCase {
         try XCTUnwrap(descendants(of: StatusBadge.self, in: try cell(row: row)).first)
     }
 
-    private func badgeX(row: Int) throws -> CGFloat {
+    /// `SSH` 字樣前的連線圖示（SSH 列裡唯一的圖片 View；保存按鈕是 NSButton）。
+    private func connectionIcon(row: Int) throws -> NSImageView {
+        try XCTUnwrap(descendants(of: NSImageView.self, in: try cell(row: row)).first, "第 \(row) 列沒有連線圖示")
+    }
+
+    private func isShowing(_ symbol: String, in imageView: NSImageView) throws -> Bool {
+        let expected = try XCTUnwrap(NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
+        return imageView.image?.tiffRepresentation == expected.tiffRepresentation
+    }
+
+    /// 排版用的對齊框（文字欄位扣掉 2pt 內距，就是文字實際的位置），換算到 cell 座標。
+    private func alignmentFrame(_ view: NSView, row: Int) throws -> NSRect {
         let cell = try cell(row: row)
         cell.layoutSubtreeIfNeeded()
-        let badge = try badge(row: row)
-        return badge.convert(badge.bounds, to: cell).minX
+        let superview = try XCTUnwrap(view.superview)
+        return superview.convert(view.alignmentRect(forFrame: view.frame), to: cell)
     }
 
     /// 文字實際的起點，換算到 cell 座標。

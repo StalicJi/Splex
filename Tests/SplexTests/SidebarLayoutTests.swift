@@ -19,12 +19,10 @@ final class SidebarLayoutTests: XCTestCase {
     }
 
     private func entries(
-        _ workspaces: [WorkspaceModel], collapsed: Set<ProjectID> = [], selected: WorkspaceID? = nil,
-        status: [WorkspaceID: SessionStatus] = [:]
+        _ workspaces: [WorkspaceModel], collapsed: Set<ProjectID> = [], status: [WorkspaceID: SessionStatus] = [:]
     ) -> [SidebarEntry] {
         SidebarLayout.entries(
-            workspaces: workspaces, projects: [project, otherProject], collapsed: collapsed,
-            selected: selected, status: { status[$0] })
+            workspaces: workspaces, projects: [project, otherProject], collapsed: collapsed, status: { status[$0] })
     }
 
     private func group(in entries: [SidebarEntry]) -> SidebarGroup {
@@ -40,7 +38,7 @@ final class SidebarLayoutTests: XCTestCase {
         let (workspaces, members) = makeFiveMemberFixture()
         let result = entries(workspaces, status: [members[0].id: .running])
         let group = group(in: result)
-        XCTAssertNil(group.hiddenStatus)
+        XCTAssertNil(group.collapsedStatus, "展開時群組列不顯示狀態")
         XCTAssertFalse(group.isCollapsed)
         XCTAssertEqual(group.memberCount, 5)
         XCTAssertEqual(group.name, "l1-ems")
@@ -49,44 +47,45 @@ final class SidebarLayoutTests: XCTestCase {
         XCTAssertEqual(result.count, 8)
     }
 
-    func testCollapsedKeepsSelectedAndWaitingAndFailedMembers() {
+    /// 收合就整組收起：成員和它們的 SSH 列一律不輸出，WAIT、FAIL 的成員也一樣（選取與否不影響版面）。
+    func testCollapsedGroupHidesEveryMemberEvenWaitingOrFailed() {
         let (workspaces, members) = makeFiveMemberFixture()
         let result = entries(
-            workspaces, collapsed: [project.id], selected: members[3].id,
+            workspaces, collapsed: [project.id],
             status: [members[1].id: .waiting, members[4].id: .failed, members[2].id: .running])
-        XCTAssertEqual(
-            visibleWorkspaceIDs(result),
-            [workspaces[0].id, workspaces[1].id, members[1].id, members[3].id, members[4].id])
+        XCTAssertEqual(visibleWorkspaceIDs(result), [workspaces[0].id, workspaces[1].id])
+        XCTAssertEqual(result.count, 3, "兩個未分組的 Workspace 加群組列")
         XCTAssertTrue(group(in: result).isCollapsed)
+        XCTAssertEqual(group(in: result).memberCount, 5)
+        XCTAssertEqual(group(in: result).members, members.map(\.id))
     }
 
-    func testHiddenStatusSummarizesOnlyHiddenMembers() {
+    /// 收合時群組列顯示全部成員的彙總：WAIT 優先，再來 FAIL、RUN、IDLE。
+    func testCollapsedStatusSummarizesAllMembersWaitFirst() {
         let (workspaces, members) = makeFiveMemberFixture()
-        let result = entries(
-            workspaces, collapsed: [project.id], selected: members[0].id,
-            status: [members[0].id: .waiting, members[1].id: .running, members[2].id: .idle])
-        // m1 被選取而留下；隱藏的 m2、m3 有 RUN 與 IDLE。
-        XCTAssertEqual(group(in: result).hiddenStatus, .running)
+        func collapsedStatus(_ status: [WorkspaceID: SessionStatus]) -> SessionStatus? {
+            group(in: entries(workspaces, collapsed: [project.id], status: status)).collapsedStatus
+        }
+        XCTAssertEqual(collapsedStatus([members[0].id: .failed, members[3].id: .waiting, members[4].id: .running]), .waiting)
+        XCTAssertEqual(collapsedStatus([members[0].id: .running, members[3].id: .failed]), .failed)
+        XCTAssertEqual(collapsedStatus([members[0].id: .idle, members[3].id: .running]), .running)
+        XCTAssertEqual(collapsedStatus(Dictionary(uniqueKeysWithValues: members.map { ($0.id, .idle) })), .idle)
+        XCTAssertNil(collapsedStatus([:]), "沒有任何終端機")
     }
 
-    func testHiddenStatusIsNilWhenNothingIsHidden() {
-        let (workspaces, members) = makeFiveMemberFixture()
-        let status = Dictionary(uniqueKeysWithValues: members.map { ($0.id, SessionStatus.waiting) })
-        XCTAssertNil(group(in: entries(workspaces, collapsed: [project.id], status: status)).hiddenStatus)
-    }
-
+    /// 收合不改編號：群組後面的 Workspace 照樣是 ⌘8。
     func testShortcutsDoNotChangeWhenCollapsed() {
-        let (workspaces, members) = makeFiveMemberFixture()
-        let status = [members[1].id: SessionStatus.waiting, members[3].id: .failed]
+        let (fixture, _) = makeFiveMemberFixture()
+        let workspaces = fixture + [workspace("s3")]
         func shortcuts(_ entries: [SidebarEntry]) -> [WorkspaceID: Int] {
             var result: [WorkspaceID: Int] = [:]
             for case .workspace(let id, _, let shortcut?) in entries { result[id] = shortcut }
             return result
         }
-        let expanded = shortcuts(entries(workspaces, status: status))
-        let collapsed = shortcuts(entries(workspaces, collapsed: [project.id], status: status))
-        XCTAssertEqual(collapsed[members[1].id], 4)
-        XCTAssertEqual(collapsed[members[3].id], 6)
+        let expanded = shortcuts(entries(workspaces))
+        let collapsed = shortcuts(entries(workspaces, collapsed: [project.id]))
+        XCTAssertEqual(collapsed[workspaces[7].id], 8)
+        XCTAssertEqual(collapsed.count, 3)
         for (id, shortcut) in collapsed { XCTAssertEqual(expanded[id], shortcut) }
     }
 
@@ -187,11 +186,11 @@ final class SidebarLayoutTests: XCTestCase {
 
     private func entries(
         _ workspaces: [WorkspaceModel], ssh: [WorkspaceID: [SSHEntry]], collapsed: Set<ProjectID> = [],
-        selected: WorkspaceID? = nil, status: [WorkspaceID: SessionStatus] = [:]
+        status: [WorkspaceID: SessionStatus] = [:]
     ) -> [SidebarEntry] {
         SidebarLayout.entries(
             workspaces: workspaces, projects: [project, otherProject], collapsed: collapsed,
-            selected: selected, status: { status[$0] }, sshEntries: { ssh[$0] ?? [] })
+            status: { status[$0] }, sshEntries: { ssh[$0] ?? [] })
     }
 
     /// 每一列寫成好讀的文字：群組列加方括號，SSH 列寫成「Workspace › 項目」。
@@ -218,16 +217,13 @@ final class SidebarLayoutTests: XCTestCase {
             "s1", "s1 › autoserver", "s1 › pj2603018-1", "s2",
             "[l1-ems]", "m1", "m2", "m2 › hidden", "m3", "m4", "m4 › kept", "m5",
         ])
-        // 收合：選取中的 m4 留下，SSH 列跟著留；m2 被藏，SSH 列一起藏。
+        // 收合：成員連同 SSH 列全部收起，m2 轉 WAIT 也一樣。
         XCTAssertEqual(
-            labels(entries(workspaces, ssh: ssh, collapsed: [project.id], selected: members[3].id), in: workspaces),
-            ["s1", "s1 › autoserver", "s1 › pj2603018-1", "s2", "[l1-ems]", "m4", "m4 › kept"])
-        // m2 轉 WAIT 留下來時，它的 SSH 列也回來。
+            labels(entries(workspaces, ssh: ssh, collapsed: [project.id]), in: workspaces),
+            ["s1", "s1 › autoserver", "s1 › pj2603018-1", "s2", "[l1-ems]"])
         XCTAssertEqual(
-            labels(entries(
-                workspaces, ssh: ssh, collapsed: [project.id], selected: members[3].id,
-                status: [members[1].id: .waiting]), in: workspaces),
-            ["s1", "s1 › autoserver", "s1 › pj2603018-1", "s2", "[l1-ems]", "m2", "m2 › hidden", "m4", "m4 › kept"])
+            labels(entries(workspaces, ssh: ssh, collapsed: [project.id], status: [members[1].id: .waiting]), in: workspaces),
+            ["s1", "s1 › autoserver", "s1 › pj2603018-1", "s2", "[l1-ems]"])
     }
 
     func testDropBetweenWorkspaceAndItsSSHRowsRetargetsAfterThem() {
@@ -273,41 +269,96 @@ final class SidebarLayoutTests: XCTestCase {
             SidebarDrop(row: 1, before: members[0].id), "外人落在群組上半部，改到群組上方")
     }
 
-    // MARK: - 群組的線
+    // MARK: - 留白
 
-    /// 群組列上方、群組最後一列（含成員的 SSH 列）下方畫分隔線，中間的成員與 SSH 列畫導引線。
-    /// 下一列是另一個群組列時由它上方的分隔線代替，兩組之間不疊成兩條；群組外的列什麼都不畫。
-    func testRowDecorationsMarkGroupEdgesAndMembers() {
+    /// 群組列上方、群組最後一列（含成員的 SSH 列）下方各留一次白；兩組相鄰時只留一次（下一組群組列的上方），
+    /// 群組外的列不留。
+    func testGapsSurroundEachGroupOnce() {
         let members = (1...3).map { workspace("m\($0)", in: project) }
         let others = (1...2).map { workspace("o\($0)", in: otherProject) }
         let workspaces = [workspace("s1")] + members + others + [workspace("s2")]
         let ssh = [members[2].id: [sshEntry("y")], others[1].id: [sshEntry("z")]]
-        let none = SidebarRowDecoration()
-        let header = SidebarRowDecoration(separatorAbove: true)
-        let member = SidebarRowDecoration(guideLine: true)
-        let last = SidebarRowDecoration(separatorBelow: true, guideLine: true)
+        let none = SidebarRowGaps()
+        let above = SidebarRowGaps(above: true)
+        let below = SidebarRowGaps(below: true)
 
         let expanded = entries(workspaces, ssh: ssh)
         XCTAssertEqual(
             labels(expanded, in: workspaces),
             ["s1", "[l1-ems]", "m1", "m2", "m3", "m3 › y", "[web]", "o1", "o2", "o2 › z", "s2"])
         XCTAssertEqual(
-            SidebarLayout.decorations(for: expanded),
-            [none, header, member, member, member, member, header, member, member, last, none])
+            SidebarLayout.gaps(for: expanded),
+            [none, above, none, none, none, none, above, none, none, below, none])
 
-        // 收合：留下的成員照樣接上導引線；沒有成員留下時，群組列自己就是群組最後一列。
-        let collapsed = entries(
-            workspaces, ssh: ssh, collapsed: [project.id, otherProject.id], selected: members[1].id)
-        XCTAssertEqual(labels(collapsed, in: workspaces), ["s1", "[l1-ems]", "m2", "[web]", "s2"])
+        // 收合：群組列自己就是群組的最後一列，留白都在群組列上；相鄰的兩組之間仍然只留一次。
+        let collapsed = entries(workspaces, ssh: ssh, collapsed: [project.id, otherProject.id])
+        XCTAssertEqual(labels(collapsed, in: workspaces), ["s1", "[l1-ems]", "[web]", "s2"])
         XCTAssertEqual(
-            SidebarLayout.decorations(for: collapsed),
-            [none, header, member, SidebarRowDecoration(separatorAbove: true, separatorBelow: true), none])
+            SidebarLayout.gaps(for: collapsed), [none, above, SidebarRowGaps(above: true, below: true), none])
     }
 
-    func testRowDecorationsAreEmptyWithoutGroups() {
+    /// 清單第一列是群組列時上方不留白；群組在清單最後時，最後一列下方照樣留白。
+    func testGapsAtListEdges() {
+        let members = (1...2).map { workspace("m\($0)", in: project) }
+        let groupFirst = members + [workspace("s1")]
+        let leading = entries(groupFirst)
+        XCTAssertEqual(labels(leading, in: groupFirst), ["[l1-ems]", "m1", "m2", "s1"])
+        XCTAssertEqual(
+            SidebarLayout.gaps(for: leading), [SidebarRowGaps(), SidebarRowGaps(), SidebarRowGaps(below: true), SidebarRowGaps()])
+
+        let collapsedFirst = entries(groupFirst, collapsed: [project.id])
+        XCTAssertEqual(SidebarLayout.gaps(for: collapsedFirst), [SidebarRowGaps(below: true), SidebarRowGaps()])
+
+        let groupLast = [workspace("s1")] + members
+        let trailing = entries(groupLast)
+        XCTAssertEqual(labels(trailing, in: groupLast), ["s1", "[l1-ems]", "m1", "m2"])
+        XCTAssertEqual(
+            SidebarLayout.gaps(for: trailing), [SidebarRowGaps(), SidebarRowGaps(above: true), SidebarRowGaps(), SidebarRowGaps(below: true)])
+    }
+
+    func testNoGapsWithoutGroups() {
         let workspaces = [workspace("s1"), workspace("s2")]
         let layout = entries(workspaces, ssh: [workspaces[0].id: [sshEntry("a")]])
-        XCTAssertEqual(SidebarLayout.decorations(for: layout), Array(repeating: SidebarRowDecoration(), count: 3))
+        XCTAssertEqual(SidebarLayout.gaps(for: layout), Array(repeating: SidebarRowGaps(), count: 3))
+    }
+
+    // MARK: - 選取卡片
+
+    /// 選取的 Workspace 有 SSH 列時，卡片分成上、中、下段，接起來是一張；沒有 SSH 列時是完整的一張。
+    func testCardSegmentsWrapSelectedWorkspaceAndItsSSHRows() {
+        let members = (1...2).map { workspace("m\($0)", in: project) }
+        let workspaces = [workspace("s1"), workspace("s2")] + members
+        let ssh = [
+            workspaces[0].id: [sshEntry("a"), sshEntry("b"), sshEntry("c")],
+            members[1].id: [sshEntry("d")],
+        ]
+        let layout = entries(workspaces, ssh: ssh)
+        XCTAssertEqual(
+            labels(layout, in: workspaces), ["s1", "s1 › a", "s1 › b", "s1 › c", "s2", "[l1-ems]", "m1", "m2", "m2 › d"])
+
+        XCTAssertEqual(
+            SidebarLayout.cardSegments(for: layout, selected: workspaces[0].id),
+            [.top, .middle, .middle, .bottom, nil, nil, nil, nil, nil])
+        XCTAssertEqual(
+            SidebarLayout.cardSegments(for: layout, selected: workspaces[1].id),
+            [nil, nil, nil, nil, .whole, nil, nil, nil, nil])
+        XCTAssertEqual(
+            SidebarLayout.cardSegments(for: layout, selected: members[1].id),
+            [nil, nil, nil, nil, nil, nil, nil, .top, .bottom], "群組成員也一樣，卡片不畫在群組列")
+        XCTAssertEqual(SidebarLayout.cardSegments(for: layout, selected: nil), Array(repeating: nil, count: 9))
+    }
+
+    /// 選取的成員被收合藏起來時，卡片畫在群組列上；只有它所屬的那一組。
+    func testCardSitsOnCollapsedGroupRowWhenSelectionIsHidden() {
+        let members = (1...2).map { workspace("m\($0)", in: project) }
+        let others = (1...2).map { workspace("o\($0)", in: otherProject) }
+        let workspaces = [workspace("s1")] + members + others
+        let layout = entries(workspaces, ssh: [members[1].id: [sshEntry("d")]], collapsed: [project.id, otherProject.id])
+        XCTAssertEqual(labels(layout, in: workspaces), ["s1", "[l1-ems]", "[web]"])
+
+        XCTAssertEqual(SidebarLayout.cardSegments(for: layout, selected: members[1].id), [nil, .whole, nil])
+        XCTAssertEqual(SidebarLayout.cardSegments(for: layout, selected: others[0].id), [nil, nil, .whole])
+        XCTAssertEqual(SidebarLayout.cardSegments(for: layout, selected: workspaces[0].id), [.whole, nil, nil])
     }
 
     /// `workspaces.json` 被手動編輯或合併出重複的 WorkspaceID 時不能當掉；編號照第一次出現的位置。

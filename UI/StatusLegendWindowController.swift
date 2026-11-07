@@ -11,6 +11,8 @@ final class StatusLegendWindowController: NSWindowController {
     private(set) var checkSymbolNames: [String] = []
     /// 測試用：「檢查」一段的符號 view。
     private(set) var checkSymbolViews: [CheckSymbolView] = []
+    /// 測試用：「群組與 SSH」一段畫出的 SSH 連線圖示名稱。
+    private(set) var sshSymbolNames: [String] = []
     /// 測試用：面板內各段的標題。
     private(set) var sectionTitles: [String] = []
 
@@ -89,9 +91,30 @@ final class StatusLegendWindowController: NSWindowController {
 
     private func groupAndSSHRows() -> [NSView] {
         [
-            dataRow("5 個", "群組列：同一個 Project 的 Workspace 收在一起，右側是成員數；點一下展開或收合"),
-            dataRow("SSH", "Workspace 底下的 SSH 連線；點一下連線或跳到該窗格，灰字代表未連線"),
+            dataRow(
+                "5 個",
+                "群組列：同一個 Project 的 Workspace 收在一起，右側是成員數；點一下展開或收合。"
+                    + "收合時整組收起，成員數前面是整組的狀態，有人在等你就是 WAIT 色塊"),
+            sshRow(
+                symbol: "network", color: .labelColor,
+                "Workspace 底下的 SSH 連線，連線中；點一下跳到該窗格，遠端響鈴時圖示轉成 WAIT 的顏色"),
+            sshRow(symbol: "network.slash", color: .secondaryLabelColor, "未連線（灰字）；點一下連線"),
         ]
+    }
+
+    /// 和 Sidebar 的 SSH 列一樣：12pt 的連線圖示，後面 4pt 接 Token 字型的 `SSH`。
+    private func sshRow(symbol: String, color: NSColor, _ meaning: String) -> NSView {
+        sshSymbolNames.append(symbol)
+        let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        icon.contentTintColor = color
+        let token = NSTextField(labelWithString: "SSH")
+        token.font = Typography.token
+        token.textColor = .secondaryLabelColor
+        let sample = NSStackView(views: [icon, token])
+        sample.spacing = Spacing.tight
+        sample.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        return row(sample, meaning)
     }
 
     private func numberRows() -> [NSView] {
