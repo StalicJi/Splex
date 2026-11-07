@@ -374,6 +374,7 @@ final class WorkspaceManager {
             document.projects[index].environment = projectDraft.environment
         }
 
+        let wasGroupMember = groupID(of: id) != nil
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = draft.defaultCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         mutateWorkspace(id) { workspace in
@@ -385,7 +386,8 @@ final class WorkspaceManager {
             workspace.settings.environment = draft.environment
             workspace.projectID = projectID
         }
-        keepGroupsAdjacent(joining: id)
+        // 原本就在群組內的成員只靠攏、不排到最後，否則改名等設定會讓 ⌘ 編號無故改變。
+        keepGroupsAdjacent(joining: wasGroupMember ? nil : id)
         commit([.list, .content(id)])
     }
 
@@ -950,10 +952,11 @@ final class WorkspaceManager {
 
     // MARK: - 私有輔助
 
-    /// 成員變動後讓同一個群組在文件裡重新相鄰：`joining` 的 Workspace 排到群組最後，解散或離開的成員留在原處。
+    /// 成員變動後讓同一個群組在文件裡重新相鄰：新加入的 `joining` Workspace 排到群組最後（nil 表示沒有新成員），解散或離開的成員留在原處。
     /// 群組解散時一併清掉它的收合狀態，之後再成群會是展開的。
-    private func keepGroupsAdjacent(joining id: WorkspaceID) {
-        let joined = WorkspaceOrdering.joining(id, in: document.workspaces, projects: document.projects)
+    private func keepGroupsAdjacent(joining id: WorkspaceID?) {
+        let joined = id.map { WorkspaceOrdering.joining($0, in: document.workspaces, projects: document.projects) }
+            ?? document.workspaces
         document.workspaces = WorkspaceOrdering.normalized(joined, projects: document.projects)
         dropCollapsedStateOfDissolvedGroups()
     }

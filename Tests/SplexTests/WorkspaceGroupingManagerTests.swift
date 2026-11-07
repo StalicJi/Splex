@@ -114,6 +114,20 @@ final class WorkspaceGroupingManagerTests: XCTestCase {
         XCTAssertEqual(abs(try XCTUnwrap(order.firstIndex(of: "g1")) - XCTUnwrap(order.firstIndex(of: "g3"))), 1)
     }
 
+    func testEditingMemberSettingsKeepsOrder() throws {
+        let g1 = model("g1"), g2 = model("g2"), g3 = model("g3")
+        let manager = makeManager(workspaces: [g1, g2, g3])
+        var draft = try XCTUnwrap(manager.settingsDraft(for: g1.id))
+        draft.name = "renamed"
+
+        try manager.applySettings(draft, to: g1.id)
+        XCTAssertEqual(names(manager), ["renamed", "g2", "g3"])
+
+        draft.workingDirectory = "/a/l1-ems/sub"
+        try manager.applySettings(draft, to: g1.id)
+        XCTAssertEqual(names(manager), ["renamed", "g2", "g3"])
+    }
+
     func testChangingDirectoryIntoProjectJoinsGroup() throws {
         let outside = model("o", inProject: true, directory: "/elsewhere")
         let manager = makeManager(workspaces: [outside, model("x", inProject: false), model("g1"), model("g2")])
