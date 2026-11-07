@@ -328,6 +328,32 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(try label("站場模擬器", row: 0).toolTip, "未重載")
     }
 
+    /// `workspaces.json` 有重複的 WorkspaceID（手動編輯、合併衝突）時，App 啟動後第一次重載不能當掉。
+    func testReloadSurvivesDuplicateWorkspaceIDsInDocument() throws {
+        let id = WorkspaceID()
+        var document = WorkspaceDocument()
+        document.workspaces = ["甲", "乙"].map { name in
+            WorkspaceModel(
+                id: id, name: name, projectID: nil, workingDirectory: "/a/\(name)",
+                createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: 0))
+        }
+        document.selectedWorkspaceID = id
+        manager = WorkspaceManager(
+            document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true })
+        manager.restoreSessionsFromLastRun()
+        sidebar = WorkspaceSidebarViewController(manager: manager)
+        let window = AlwaysKeyWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 260, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentViewController = sidebar
+        self.window = window
+        table = try XCTUnwrap(descendants(of: NSTableView.self, in: sidebar.view).first)
+
+        sidebar.reload()
+
+        XCTAssertEqual(table.numberOfRows, 2, "兩筆都列出來，不當掉")
+    }
+
     // MARK: - 捲動
 
     /// 使用者捲離選取列時，上方被藏的成員轉 WAIT 只改列號，不能把清單拉回選取列，剛出現的 WAIT 列才不會被捲走。

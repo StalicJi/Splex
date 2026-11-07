@@ -222,7 +222,9 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     func reload() {
         // status(ofWorkspace:) 每次都會讀程序 argv，一輪只算一次，版面和閃爍比對共用這一份。
-        let statuses = Dictionary(uniqueKeysWithValues: manager.workspaces.map { ($0.id, manager.status(ofWorkspace: $0.id)) })
+        // workspaces.json 被手動編輯或合併出重複的 WorkspaceID 時取第一筆，不能在啟動時當掉。
+        let statuses = Dictionary(
+            manager.workspaces.map { ($0.id, manager.status(ofWorkspace: $0.id)) }, uniquingKeysWith: { first, _ in first })
         entries = makeEntries(statuses: statuses)
         let newRows = makeRows(entries: entries, statuses: statuses)
         if newRows != rows {

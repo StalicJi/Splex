@@ -279,6 +279,20 @@ final class SidebarLayoutTests: XCTestCase {
             SidebarDrop(row: 1, before: members[0].id), "外人落在群組上半部，改到群組上方")
     }
 
+    /// `workspaces.json` 被手動編輯或合併出重複的 WorkspaceID 時不能當掉；編號照第一次出現的位置。
+    func testDuplicateWorkspaceIDsDoNotCrash() {
+        let first = workspace("a")
+        let copy = WorkspaceModel(
+            id: first.id, name: "a-copy", projectID: nil, workingDirectory: "/tmp/a-copy",
+            createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: 0))
+        let result = entries([first, workspace("b"), copy])
+
+        XCTAssertEqual(visibleWorkspaceIDs(result).count, 3)
+        guard case .workspace(let id, _, let shortcut) = result.first else { return XCTFail("第一列不是 Workspace") }
+        XCTAssertEqual(id, first.id)
+        XCTAssertEqual(shortcut, 1)
+    }
+
     func testDropBeforeCollapsedGroupUsesFirstMember() {
         let members = (1...3).map { workspace("m\($0)", in: project) }
         let workspaces = [workspace("s1")] + members + [workspace("s2")]
