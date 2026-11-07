@@ -221,7 +221,7 @@ final class WorkspaceManager {
         return InheritedSessionEnvironment.removingControlVariables(from: merged)
     }
 
-    private static func canonicalPath(_ path: String) -> String {
+    nonisolated static func canonicalPath(_ path: String) -> String {
         ((path as NSString).standardizingPath as NSString).resolvingSymlinksInPath
     }
 
