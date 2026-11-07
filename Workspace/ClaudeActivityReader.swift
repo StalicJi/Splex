@@ -5,6 +5,9 @@ import Foundation
 /// 這些都是 Claude Code 的內部格式（2.1.303 實測），不是公開介面；讀不到、格式不符時當作沒有資訊。
 /// - `~/.claude/sessions/<pid>.json`：sessionId、status（busy／idle／waiting）、waitingFor、statusUpdatedAt（毫秒）。
 ///   Claude Code 結束時會刪掉。
+///   2.1.319 會把對話停放（park）成背景 job：前景程序的登記檔停在 idle、多了 `parkedJobId`，
+///   對話 fork 成新 session，交給 daemon 底下的背景程序（`kind: bg`、`jobId` 相同）繼續跑，前景只負責顯示。
+///   這時窗格的狀態、對話與子代理都改讀背景 job 的登記檔；找不到（job 已結束）才用前景自己的。
 /// - `~/.claude/projects/<資料夾>/<sessionId>.jsonl`：主對話紀錄，一行一筆 JSON，持續往後加。
 ///   背景子代理結束時會有一行帶 `<task-notification>`（`<tool-use-id>`、`<status>`、`<summary>`）。
 /// - `~/.claude/projects/<資料夾>/<sessionId>/subagents/agent-<id>.meta.json`（description、toolUseId、finished）
@@ -15,8 +18,10 @@ actor ClaudeActivityReader {
     private let home: URL
     /// sessionId → 這個 session 累積下來的內容。這一輪沒問到的 session 會被移除。
     private var sessions: [String: SessionLog] = [:]
-    /// pid → 上一次讀成功的登記檔；讀到寫一半的內容時沿用。
+    /// pid → 上一次讀成功的登記檔；讀到寫一半的內容時沿用。窗格的前景程序與它停放的背景 job 程序都記在這裡。
     private var registrations: [Int32: Registration] = [:]
+    /// 背景 job 的 jobId → 上一輪找到它的程序 pid；下一輪直接讀那個檔，不用再掃整個登記檔資料夾。
+    private var jobPids: [String: Int32] = [:]
 
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.home = home
@@ -26,8 +31,16 @@ actor ClaudeActivityReader {
     func activities(forPids pids: [Int32]) -> [Int32: AgentActivity] {
         var activities: [Int32: AgentActivity] = [:]
         var activeSessions: Set<String> = []
+        var activePids = Set(pids)
+        var activeJobs: Set<String> = []
         for pid in pids {
-            guard let registration = registration(pid: pid) else { continue }
+            guard let own = registration(pid: pid) else { continue }
+            var registration = own
+            if let jobId = own.parkedJobId, let job = jobRegistration(jobId: jobId) {
+                registration = job.registration
+                activePids.insert(job.pid)
+                activeJobs.insert(jobId)
+            }
             activeSessions.insert(registration.sessionId)
             let log = updatedLog(sessionId: registration.sessionId, processStartedAt: registration.processStartedAt)
             activities[pid] = AgentActivity(
@@ -38,7 +51,8 @@ actor ClaudeActivityReader {
                 subagents: log.subagents)
         }
         sessions = sessions.filter { activeSessions.contains($0.key) }
-        registrations = registrations.filter { pids.contains($0.key) }
+        registrations = registrations.filter { activePids.contains($0.key) }
+        jobPids = jobPids.filter { activeJobs.contains($0.key) }
         return activities
     }
 
@@ -57,6 +71,32 @@ actor ClaudeActivityReader {
         }
         registrations[pid] = registration
         return registration
+    }
+
+    /// 背景 job 程序的登記檔。先試上一輪找到的 pid（寫一半時 `registration(pid:)` 會沿用上一輪的內容，
+    /// 不會退回前景的 idle）；對不上（job 結束、換了程序）才掃一次登記檔資料夾。
+    private func jobRegistration(jobId: String) -> (pid: Int32, registration: Registration)? {
+        if let pid = jobPids[jobId], let job = registration(pid: pid), job.jobId == jobId {
+            return (pid, job)
+        }
+        for pid in registeredPids() {
+            if let job = registration(pid: pid), job.jobId == jobId {
+                jobPids[jobId] = pid
+                return (pid, job)
+            }
+        }
+        jobPids[jobId] = nil
+        return nil
+    }
+
+    /// 登記檔資料夾裡所有 `<pid>.json` 的 pid。
+    private func registeredPids() -> [Int32] {
+        let folder = home.appendingPathComponent(".claude/sessions")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.compactMap { name in
+            guard name.hasSuffix(".json") else { return nil }
+            return Int32(name.dropLast(".json".count))
+        }
     }
 
     private func updatedLog(sessionId: String, processStartedAt: Date?) -> SessionLog {
@@ -92,6 +132,10 @@ private struct Registration: Decodable {
     let statusUpdatedAt: Double?
     /// Claude Code 程序啟動的時間（毫秒）。
     let startedAt: Double?
+    /// 前景程序把對話停放成背景 job 時，那個 job 的 id。
+    let parkedJobId: String?
+    /// 背景 job 程序自己的 job id；與前景的 `parkedJobId` 相同時，就是它停放出去的對話。
+    let jobId: String?
 
     var processStartedAt: Date? { startedAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
 

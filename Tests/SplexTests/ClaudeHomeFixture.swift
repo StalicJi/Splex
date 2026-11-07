@@ -13,10 +13,17 @@ struct ClaudeHomeFixture {
     }
 
     /// `startedAt`：Claude Code 程序啟動的時間（毫秒）；nil 時不寫這個欄位。
+    /// `parkedJobId`／`jobId`：對話停放成背景 job 時，前景程序寫前者、背景 job 程序寫後者（2.1.319）；nil 時不寫。
     func register(pid: Int32, sessionId: String, status: String?, waitingFor: String? = nil,
-                  statusUpdatedAt: Double = 1_792_000_000_000, startedAt: Double? = nil) throws {
+                  statusUpdatedAt: Double = 1_792_000_000_000, startedAt: Double? = nil,
+                  parkedJobId: String? = nil, jobId: String? = nil) throws {
         var registration: [String: Any] = ["pid": pid, "sessionId": sessionId, "cwd": "/w", "updatedAt": statusUpdatedAt]
         if let startedAt { registration["startedAt"] = startedAt }
+        if let parkedJobId { registration["parkedJobId"] = parkedJobId }
+        if let jobId {
+            registration["jobId"] = jobId
+            registration["kind"] = "bg"
+        }
         if let status {
             registration["status"] = status
             registration["statusUpdatedAt"] = statusUpdatedAt

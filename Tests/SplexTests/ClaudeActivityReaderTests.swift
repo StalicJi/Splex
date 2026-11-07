@@ -149,4 +149,58 @@ final class ClaudeActivityReaderTests: XCTestCase {
         XCTAssertEqual(states["old"], .stopped)
         XCTAssertEqual(states["new"], .running)
     }
+
+    // MARK: - 停放成背景 job
+
+    /// Claude Code 2.1.319 會把對話停放（park）成背景 job（2026-11-07 實機觀察）：前景程序的登記檔停在 idle、
+    /// 多了 parkedJobId；對話 fork 成新 session，交給 daemon 底下的背景程序（kind: bg、jobId 相同）繼續跑。
+    /// 窗格顯示的是背景 job 的進度，所以狀態、最後回答與子代理都要讀背景 job 的。
+    func testParkedSessionReadsBackgroundJob() async throws {
+        try fixture.register(pid: 4242, sessionId: "front", status: "idle", parkedJobId: "job1")
+        try fixture.appendTranscript(sessionId: "front", [ClaudeHomeFixture.assistantText("停放前的回答")])
+        try fixture.register(pid: 5353, sessionId: "forked", status: "busy", statusUpdatedAt: 1_792_000_100_000, jobId: "job1")
+        try fixture.appendTranscript(sessionId: "forked", [ClaudeHomeFixture.assistantText("背景 job 的回答")])
+        try fixture.addSubagent(sessionId: "forked", id: "a1", description: "最終審查修正", toolUseId: "t1", finished: false,
+                                lines: [ClaudeHomeFixture.toolUse("Bash", input: ["command": "make"])])
+        // daemon 預先開好的備用程序也是 bg，但 jobId 不同，不能被認成這個窗格的 job。
+        try fixture.register(pid: 6464, sessionId: "spare", status: "idle", jobId: "spare1")
+
+        let activities = await reader.activities(forPids: [4242])
+        let activity = try XCTUnwrap(activities[4242])
+        XCTAssertEqual(activity.sessionId, "forked")
+        XCTAssertEqual(activity.status, .busy)
+        XCTAssertEqual(activity.statusChangedAt, Date(timeIntervalSince1970: 1_792_000_100))
+        XCTAssertEqual(activity.lastAnswer, "背景 job 的回答")
+        XCTAssertEqual(activity.subagents.map(\.name), ["最終審查修正"])
+        XCTAssertEqual(activity.subagents.map(\.state), [.running])
+        XCTAssertEqual(Set(activities.keys), [4242], "只回傳問到的 pid")
+    }
+
+    /// 背景 job 的登記檔讀到寫一半時沿用上一輪；退回前景的 idle 會被當成一輪回答結束而亮 WAIT。
+    func testHalfWrittenJobRegistrationKeepsPreviousJobStatus() async throws {
+        try fixture.register(pid: 4242, sessionId: "front", status: "idle", parkedJobId: "job1")
+        try fixture.register(pid: 5353, sessionId: "forked", status: "busy", jobId: "job1")
+        try fixture.appendTranscript(sessionId: "forked", [])
+        _ = await reader.activities(forPids: [4242])
+        try "{\"sessionId\":\"forked\",\"sta".write(
+            to: fixture.home.appendingPathComponent(".claude/sessions/5353.json"), atomically: true, encoding: .utf8)
+        let halfWritten = await reader.activities(forPids: [4242])
+        XCTAssertEqual(halfWritten[4242]?.sessionId, "forked")
+        XCTAssertEqual(halfWritten[4242]?.status, .busy)
+    }
+
+    /// 背景 job 結束（登記檔被刪）或從來找不到時，改用前景自己的登記檔。
+    func testParkedSessionWithoutJobFallsBackToOwnRegistration() async throws {
+        try fixture.register(pid: 4242, sessionId: "front", status: "idle", parkedJobId: "job1")
+        try fixture.appendTranscript(sessionId: "front", [])
+        try fixture.register(pid: 5353, sessionId: "forked", status: "busy", jobId: "job1")
+        try fixture.appendTranscript(sessionId: "forked", [])
+        let running = await reader.activities(forPids: [4242])
+        XCTAssertEqual(running[4242]?.sessionId, "forked")
+
+        try fixture.unregister(pid: 5353)
+        let ended = await reader.activities(forPids: [4242])
+        XCTAssertEqual(ended[4242]?.sessionId, "front")
+        XCTAssertEqual(ended[4242]?.status, .idle)
+    }
 }
