@@ -8,11 +8,14 @@ import AppKit
 /// - 每列像一行終端機 prompt：固定欄位的狀態字（WAIT／RUN／EXIT／FAIL）、名稱、⌘N；
 ///   第二行是 branch（不在 Git repository 時是目錄），需要注意或 claude 仍在等你時改為通知內容，順序見 `detail(for:)`。
 /// - 同一個 Project 有 2 個以上成員時自動成群（`SidebarLayout`）：群組列點一下展開或收合，不是選取列。
+/// - 每個 Workspace 列底下是它的 SSH 項目（`SidebarSSHRowView`）：點一下開啟或跳到連線中的窗格，也不是選取列。
 /// - 下方 Quick Access：從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）。
 ///   也可以用選單指令 ⇧⌘O / ⌥⌘O 開啟同樣的選單，⇧⌘L 把鍵盤焦點移到清單。
 @MainActor
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
+    /// 點 SSH 列、或選單的「連線」「再開一個區塊」，交給主視窗開啟（spec 5.3）。
+    var onOpenSSH: ((SSHEntry.ID, WorkspaceID, SSHOpenMode) -> Void)?
 
     private let manager: WorkspaceManager
     private let tableView = SidebarTableView()
@@ -34,9 +37,9 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 標題與 Quick Access 對齊到同一條線。
     fileprivate static let contentLeading: CGFloat = 20
     /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
-    fileprivate static let rowContentIndent = contentLeading - 16
-    /// 群組成員的名稱比未分組的 Workspace 多內縮的距離，一眼看得出屬於上面的群組列。
-    fileprivate static let memberNameIndent = Spacing.small
+    static let rowContentIndent = contentLeading - 16
+    /// 群組成員的名稱與 SSH 列比未分組的 Workspace 名稱多內縮的距離，一眼看得出屬於上面那一列。
+    static let memberNameIndent = Spacing.small
     /// 拖曳排序時剪貼簿的型別，只用來讓表格接受這次拖放；拖的是什麼看 `draggingItem`。
     fileprivate static let rowDragType = NSPasteboard.PasteboardType("dev.splex.workspace-row")
     private let branches = GitBranchCache()
@@ -44,16 +47,19 @@ final class WorkspaceSidebarViewController: NSViewController {
     fileprivate enum RowID: Hashable {
         case workspace(WorkspaceID)
         case group(ProjectID)
+        case ssh(WorkspaceID, SSHEntry.ID)
     }
 
     fileprivate enum Row: Equatable {
         case workspace(WorkspaceRow)
         case group(SidebarGroup)
+        case ssh(SidebarSSHRow)
 
         var id: RowID {
             switch self {
             case .workspace(let row): .workspace(row.id)
             case .group(let group): .group(group.projectID)
+            case .ssh(let row): .ssh(row.workspaceID, row.entry.id)
             }
         }
     }
@@ -238,7 +244,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         SidebarLayout.entries(
             workspaces: manager.workspaces, projects: manager.document.projects,
             collapsed: manager.document.collapsedProjectIDs ?? [], selected: manager.selectedWorkspace?.id,
-            status: { statuses[$0] ?? nil })
+            status: { statuses[$0] ?? nil }, sshEntries: { manager.sshEntries(in: $0) })
     }
 
     private func makeRows(entries: [SidebarEntry], statuses: [WorkspaceID: SessionStatus?]) -> [Row] {
@@ -256,14 +262,25 @@ final class WorkspaceSidebarViewController: NSViewController {
                     runningCount: manager.sessionCounts(in: id),
                     shortcutNumber: shortcut,
                     isGrouped: group != nil))
+            case .ssh(let workspaceID, let entry):
+                let status = SessionStatus.summary(of: entry.sessions.map { manager.status(of: $0, in: workspaceID) })
+                return .ssh(SidebarSSHRow(workspaceID: workspaceID, entry: entry, status: status))
             }
         }
     }
 
-    /// 點到群組列只展開或收合，不切換 Workspace；Workspace 列的切換走選取事件。
+    /// 點到群組列只展開或收合，不切換 Workspace；點到 SSH 列開啟該項目（由開啟流程切到它的 Workspace）。
+    /// 兩者都不是選取列，Workspace 列的切換走選取事件。
     func activateRow(_ row: Int) {
-        guard rows.indices.contains(row), case .group(let group) = rows[row] else { return }
-        manager.setGroupCollapsed(group.projectID, !manager.isGroupCollapsed(group.projectID))
+        guard rows.indices.contains(row) else { return }
+        switch rows[row] {
+        case .group(let group):
+            manager.setGroupCollapsed(group.projectID, !manager.isGroupCollapsed(group.projectID))
+        case .ssh(let ssh):
+            onOpenSSH?(ssh.entry.id, ssh.workspaceID, .jumpOrOpen)
+        case .workspace:
+            break
+        }
     }
 
     /// `clickedRow` 是按下時的列號，放開時列可能已經移動：點 Workspace 列會切換選取，收合群組裡前一個選取的成員
@@ -274,12 +291,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         activateRow(row)
     }
 
-    private func isGroupRow(_ row: Int) -> Bool {
-        guard rows.indices.contains(row), case .group = rows[row] else { return false }
-        return true
-    }
-
-    /// 這一列代表的 Workspace；群組列與超出範圍的列號是 nil。
+    /// 這一列代表的 Workspace；群組列、SSH 列與超出範圍的列號是 nil。
     private func workspaceID(atRow row: Int) -> WorkspaceID? {
         guard rows.indices.contains(row), case .workspace(let workspace) = rows[row] else { return nil }
         return workspace.id
@@ -559,6 +571,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         menu.removeAllItems()
         menu.addItem(withTitle: "重新命名…", action: #selector(renameClickedWorkspace), keyEquivalent: "")
         menu.addItem(withTitle: "Workspace 設定…", action: #selector(editClickedWorkspaceSettings), keyEquivalent: "")
+        menu.addItem(withTitle: "新增 SSH 連線…", action: #selector(addSSHToClickedWorkspace), keyEquivalent: "")
         menu.addItem(withTitle: "關閉（結束其中的終端機）", action: #selector(closeClickedWorkspace), keyEquivalent: "")
         menu.addItem(.separator())
         // 任務 Workspace 的「刪除」其實是丟棄任務（只刪 Workspace 會留下 worktree 與 branch），標題要照實寫。
@@ -569,20 +582,43 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 右鍵點到的項目；選單開啟時記下識別值。計時器在 `.common` 模式，選單開著時列會變動，
     /// 列號和 `clickedRow` 都可能已經指到別列。
     private var contextMenuTarget: RowID?
+    /// 右鍵選單開著的那一列；選單關閉時清掉（`contextMenuTarget` 要留到選單項目的動作執行完）。
+    private var menuOpenRowID: RowID? {
+        didSet { refreshSSHMenuState() }
+    }
 
-    /// 選單依列的種類重建：群組列只有展開或收合，Workspace 列是既有項目。
+    /// 選單依列的種類重建（spec 5.5）：群組列只有展開或收合，SSH 列看保存與否，Workspace 列是既有項目。
     func prepareContextMenu(_ menu: NSMenu, forRow row: Int) {
         contextMenuTarget = rows.indices.contains(row) ? rows[row].id : nil
-        if case .group(let projectID) = contextMenuTarget {
-            menu.removeAllItems()
-            let item = menu.addItem(
-                withTitle: manager.isGroupCollapsed(projectID) ? "展開" : "收合",
-                action: #selector(toggleClickedGroup), keyEquivalent: "")
-            item.target = self
-            return
+        switch contextMenuTarget {
+        case .group(let projectID):
+            populate(menu, with: [(manager.isGroupCollapsed(projectID) ? "展開" : "收合", #selector(toggleClickedGroup))])
+        case .ssh(_, .saved):
+            populate(menu, with: [
+                ("連線", #selector(connectClickedSSH)), ("再開一個區塊", #selector(openAnotherClickedSSH)),
+                ("編輯…", #selector(editClickedSSH)), ("刪除", #selector(deleteClickedSSH)),
+            ])
+        case .ssh(_, .unsaved):
+            populate(menu, with: [("保存", #selector(saveClickedSSH)), ("再開一個區塊", #selector(openAnotherClickedSSH))])
+        case .workspace, nil:
+            let isTask = clickedWorkspaceID.flatMap { tasks?.task(forWorkspace: $0) } != nil
+            populateWorkspaceItems(menu, isTask: isTask)
         }
-        let isTask = clickedWorkspaceID.flatMap { tasks?.task(forWorkspace: $0) } != nil
-        populateWorkspaceItems(menu, isTask: isTask)
+    }
+
+    private func populate(_ menu: NSMenu, with items: [(title: String, action: Selector)]) {
+        menu.removeAllItems()
+        for item in items {
+            menu.addItem(withTitle: item.title, action: item.action, keyEquivalent: "").target = self
+        }
+    }
+
+    /// 未保存的 SSH 列在自己的選單開著時也顯示保存按鈕（spec 4.3）。
+    private func refreshSSHMenuState() {
+        tableView.enumerateAvailableRowViews { rowView, row in
+            guard let cell = rowView.view(atColumn: 0) as? SidebarSSHRowView, rows.indices.contains(row) else { return }
+            cell.isMenuOpen = rows[row].id == menuOpenRowID
+        }
     }
 
     private var clickedWorkspaceID: WorkspaceID? {
@@ -599,6 +635,56 @@ final class WorkspaceSidebarViewController: NSViewController {
     @objc private func toggleClickedGroup() {
         guard case .group(let projectID) = contextMenuTarget else { return }
         manager.setGroupCollapsed(projectID, !manager.isGroupCollapsed(projectID))
+    }
+
+    @objc private func connectClickedSSH() {
+        guard case .ssh(let workspaceID, let entryID) = contextMenuTarget else { return }
+        onOpenSSH?(entryID, workspaceID, .jumpOrOpen)
+    }
+
+    @objc private func openAnotherClickedSSH() {
+        guard case .ssh(let workspaceID, let entryID) = contextMenuTarget else { return }
+        onOpenSSH?(entryID, workspaceID, .openAnother)
+    }
+
+    @objc private func editClickedSSH() {
+        guard case .ssh(let workspaceID, .saved(let id)) = contextMenuTarget, let window = view.window else { return }
+        SSHConnectionSheet.present(workspaceID: workspaceID, editing: id, manager: manager, window: window)
+    }
+
+    /// 只移除清單項目，不中斷連線中的區塊（spec 5.5），所以不用確認。
+    @objc private func deleteClickedSSH() {
+        guard case .ssh(let workspaceID, .saved(let id)) = contextMenuTarget else { return }
+        manager.removeSSHConnection(id, in: workspaceID)
+    }
+
+    @objc private func saveClickedSSH() {
+        guard case .ssh(let workspaceID, .unsaved(let command)) = contextMenuTarget else { return }
+        saveUnsavedSSH(command, in: workspaceID)
+    }
+
+    @objc private func addSSHToClickedWorkspace() {
+        guard let id = clickedWorkspaceID, let window = view.window else { return }
+        SSHConnectionSheet.present(workspaceID: id, editing: nil, manager: manager, window: window)
+    }
+
+    /// 用連線目標當名稱直接存（spec 5.5）；參數有 sshpass 這類存不了的情況要說明原因。
+    private func saveUnsavedSSH(_ command: SSHCommand, in workspaceID: WorkspaceID) {
+        do {
+            try manager.saveUnsavedSSH(command, in: workspaceID)
+        } catch {
+            guard let window = view.window else { return }
+            Self.saveFailureAlert(for: error).beginSheetModal(for: window)
+        }
+    }
+
+    static func saveFailureAlert(for error: Error) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "無法保存連線"
+        alert.informativeText = (error as? SSHCommandError)?.message ?? (error as? SSHConnectionError)?.message
+            ?? error.localizedDescription
+        return alert
     }
 
     @objc private func createWorkspace() {
@@ -643,6 +729,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         switch rows[row] {
         case .group:
             return Self.groupRowHeight
+        case .ssh:
+            return Self.sshRowHeight
         case .workspace(let workspace):
             if case .notice = workspace.detail { return Self.noticeRowHeight }
             return tableView.rowHeight
@@ -651,10 +739,11 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 
     fileprivate static let noticeRowHeight: CGFloat = 74
     fileprivate static let groupRowHeight: CGFloat = 28
+    fileprivate static let sshRowHeight: CGFloat = 24
 
-    /// 群組列不是選取列，不畫卡片。
+    /// 群組列和 SSH 列不是選取列，不畫卡片。
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        isGroupRow(row) ? NSTableRowView() : WorkspaceTableRowView()
+        workspaceID(atRow: row) == nil ? NSTableRowView() : WorkspaceTableRowView()
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -668,6 +757,17 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
             let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarGroupRowView
                 ?? SidebarGroupRowView(identifier: identifier)
             cell.configure(group)
+            return cell
+        case .ssh(let ssh):
+            let identifier = NSUserInterfaceItemIdentifier("SidebarSSHRow")
+            let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarSSHRowView
+                ?? SidebarSSHRowView(identifier: identifier)
+            cell.configure(ssh)
+            cell.isMenuOpen = menuOpenRowID == rows[row].id
+            cell.onSave = nil
+            if case .unsaved(let command) = ssh.entry.id {
+                cell.onSave = { [weak self] in self?.saveUnsavedSSH(command, in: ssh.workspaceID) }
+            }
             return cell
         case .workspace(let current):
             let identifier = NSUserInterfaceItemIdentifier("WorkspaceRow")
@@ -688,11 +788,13 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 
     // MARK: 拖曳排序
 
-    /// 群組收合時成員不能拖（規格 4.1）；群組列拖的是整組。
+    /// 群組收合時成員不能拖（規格 4.1）；群組列拖的是整組；SSH 列跟著所屬的 Workspace，自己不能拖。
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         draggingItem = nil
         guard rows.indices.contains(row) else { return nil }
         switch rows[row] {
+        case .ssh:
+            return nil
         case .group(let group):
             draggingItem = .group(group.projectID)
         case .workspace(let workspace):
@@ -711,17 +813,17 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         finishDrag()
     }
 
-    /// 排序：放置點交給 `SidebarLayout.drop` 調整（成員留在群組內、外人不切開群組）。
-    /// 搬終端機：放到目標 Workspace 那一列上，不能是終端機目前所在的 Workspace，群組列不接受。
+    /// 排序：放置點交給 `SidebarLayout.drop` 調整（成員留在群組內、外人不切開群組、不切開 Workspace 和它的 SSH 列）。
+    /// 搬終端機：放到目標 Workspace 那一列或它的 SSH 列上，不能是終端機目前所在的 Workspace，群組列不接受。
     func tableView(
         _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
         if let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard) {
-            guard let target = transferTargetRow(proposedRow: row), let workspace = workspaceID(atRow: target),
-                  manager.canTransfer(transfer, to: workspace) else { return [] }
-            if target != row || dropOperation != .on {
-                tableView.setDropRow(target, dropOperation: .on)
+            guard let target = transferTarget(proposedRow: row), manager.canTransfer(transfer, to: target.workspaceID)
+            else { return [] }
+            if target.row != row || dropOperation != .on {
+                tableView.setDropRow(target.row, dropOperation: .on)
             }
             return .move
         }
@@ -737,8 +839,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
         if let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard) {
-            guard let target = transferTargetRow(proposedRow: row), let workspace = workspaceID(atRow: target),
-                  manager.transfer(transfer, to: workspace) else { return false }
+            guard let target = transferTarget(proposedRow: row), manager.transfer(transfer, to: target.workspaceID)
+            else { return false }
             onActivateTerminal?()
             return true
         }
@@ -754,10 +856,20 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         return true
     }
 
-    /// 終端機要放到哪一列：游標在列與列之間時算下面那一列，在清單最後面時算最後一列。
-    private func transferTargetRow(proposedRow row: Int) -> Int? {
-        let target = min(row, rows.count - 1)
-        return rows.indices.contains(target) ? target : nil
+    /// 終端機要搬到哪個 Workspace、標示哪一列：游標在列與列之間時算下面那一列，在清單最後面時算最後一列。
+    /// SSH 列算它所屬的 Workspace，標示改到那個 Workspace 列，看得出終端機會搬去哪裡；群組列不接受。
+    private func transferTarget(proposedRow row: Int) -> (row: Int, workspaceID: WorkspaceID)? {
+        let candidate = min(row, rows.count - 1)
+        guard rows.indices.contains(candidate) else { return nil }
+        switch rows[candidate] {
+        case .workspace(let workspace):
+            return (candidate, workspace.id)
+        case .ssh(let ssh):
+            guard let owner = rows.firstIndex(where: { $0.id == .workspace(ssh.workspaceID) }) else { return nil }
+            return (owner, ssh.workspaceID)
+        case .group:
+            return nil
+        }
     }
 }
 
@@ -1113,5 +1225,14 @@ final class SidebarGroupRowView: NSTableCellView {
 extension WorkspaceSidebarViewController: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         prepareContextMenu(menu, forRow: tableView.clickedRow)
+    }
+
+    /// `menuNeedsUpdate` 先執行，這時 `contextMenuTarget` 已經是這次點到的列。
+    func menuWillOpen(_ menu: NSMenu) {
+        menuOpenRowID = contextMenuTarget
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuOpenRowID = nil
     }
 }

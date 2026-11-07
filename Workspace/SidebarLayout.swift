@@ -18,6 +18,8 @@ struct SidebarGroup: Equatable {
 enum SidebarEntry: Equatable {
     case group(SidebarGroup)
     case workspace(WorkspaceID, group: ProjectID?, shortcut: Int?)
+    /// 緊接在所屬 Workspace 列之後；Workspace 收合隱藏時一起隱藏。
+    case ssh(WorkspaceID, SSHEntry)
 }
 
 enum SidebarDrag: Equatable {
@@ -35,9 +37,11 @@ struct SidebarDrop: Equatable {
 enum SidebarLayout {
     private static let maxShortcut = 9
 
+    /// `sshEntries` 只對看得到的 Workspace 呼叫，被收合藏起來的成員不讀。
     static func entries(
         workspaces: [WorkspaceModel], projects: [ProjectModel], collapsed: Set<ProjectID>,
-        selected: WorkspaceID?, status: (WorkspaceID) -> SessionStatus?
+        selected: WorkspaceID?, status: (WorkspaceID) -> SessionStatus?,
+        sshEntries: (WorkspaceID) -> [SSHEntry] = { _ in [] }
     ) -> [SidebarEntry] {
         // `groups` 會碰檔案系統，整個版面只算一次。
         let members = WorkspaceOrdering.groups(workspaces: workspaces, projects: projects)
@@ -47,6 +51,10 @@ enum SidebarLayout {
             uniqueKeysWithValues: workspaces.enumerated().map { ($0.element.id, $0.offset + 1 <= maxShortcut ? $0.offset + 1 : nil) })
 
         var result: [SidebarEntry] = []
+        func appendWorkspace(_ id: WorkspaceID, group: ProjectID?) {
+            result.append(.workspace(id, group: group, shortcut: shortcutByWorkspace[id] ?? nil))
+            result += sshEntries(id).map { .ssh(id, $0) }
+        }
         var emitted = Set<ProjectID>()
         for workspace in workspaces {
             let projectID = groupByWorkspace[workspace.id]
@@ -60,11 +68,11 @@ enum SidebarLayout {
                     result.append(.group(makeGroup(
                         project: project, ids: ids, keptIDs: keptIDs, isCollapsed: isCollapsed,
                         shortcuts: shortcutByWorkspace, status: status)))
-                    result += keptIDs.map { .workspace($0, group: projectID, shortcut: shortcutByWorkspace[$0] ?? nil) }
+                    for id in keptIDs { appendWorkspace(id, group: projectID) }
                 }
                 continue
             }
-            result.append(.workspace(workspace.id, group: nil, shortcut: shortcutByWorkspace[workspace.id] ?? nil))
+            appendWorkspace(workspace.id, group: nil)
         }
         return result
     }
@@ -92,6 +100,7 @@ enum SidebarLayout {
     }
 
     /// 回傳 nil 代表這個位置不能放。
+    /// - 落在 Workspace 列與它的 SSH 列之間（或 SSH 列彼此之間），改成這些 SSH 列之後，Workspace 和它的 SSH 列才不會被切開；
     /// - 成員只能在自己的群組內換位置；
     /// - 外人（獨立 Workspace、別組成員、整個群組）落在別組的成員之間時，改放到那一組的上方或下方，群組才不會被切開；
     /// - 整個群組不能放進自己的範圍。
@@ -100,6 +109,7 @@ enum SidebarLayout {
         proposedRow: Int, dragging: SidebarDrag, entries: [SidebarEntry], workspaces: [WorkspaceModel]
     ) -> SidebarDrop? {
         guard (0...entries.count).contains(proposedRow) else { return nil }
+        let proposedRow = rowAfterSSHRows(from: proposedRow, in: entries)
         let spans = groupSpans(in: entries)
 
         switch dragging {
@@ -124,7 +134,13 @@ enum SidebarLayout {
         }
     }
 
-    /// 群組列與它底下可見成員的列範圍；`endRow` 是最後一個可見成員的下一列。
+    private static func rowAfterSSHRows(from row: Int, in entries: [SidebarEntry]) -> Int {
+        var row = row
+        while row < entries.count, case .ssh = entries[row] { row += 1 }
+        return row
+    }
+
+    /// 群組列與它底下可見成員（含成員的 SSH 列）的列範圍；`endRow` 是最後一個可見成員最後一列的下一列。
     private struct GroupSpan {
         let group: SidebarGroup
         let headerRow: Int
@@ -136,10 +152,19 @@ enum SidebarLayout {
         for (row, entry) in entries.enumerated() {
             guard case .group(let group) = entry else { continue }
             var endRow = row + 1
-            while endRow < entries.count, case .workspace(_, group.projectID, _) = entries[endRow] { endRow += 1 }
+            while endRow < entries.count, belongs(entries[endRow], to: group.projectID) { endRow += 1 }
             spans.append(GroupSpan(group: group, headerRow: row, endRow: endRow))
         }
         return spans
+    }
+
+    /// SSH 列一定緊接在所屬的 Workspace 列之後，所以跟在成員後面的 SSH 列就屬於那個成員的群組。
+    private static func belongs(_ entry: SidebarEntry, to projectID: ProjectID) -> Bool {
+        switch entry {
+        case .workspace(_, let group, _): group == projectID
+        case .ssh: true
+        case .group: false
+        }
     }
 
     /// 外層是 nil 代表找不到這個 Workspace；內層是它所屬的群組（獨立 Workspace 為 nil）。
@@ -148,12 +173,13 @@ enum SidebarLayout {
         return nil
     }
 
-    /// 該列代表的文件位置：Workspace 列是它自己，群組列是第一個成員，最後一列之後為 nil。
+    /// 該列代表的文件位置：Workspace 列是它自己，群組列是第一個成員，SSH 列算它後面的下一列，最後一列之後為 nil。
     private static func entryID(at row: Int, in entries: [SidebarEntry]) -> WorkspaceID? {
         guard row < entries.count else { return nil }
         switch entries[row] {
         case .group(let group): return group.firstMember
         case .workspace(let id, _, _): return id
+        case .ssh: return entryID(at: row + 1, in: entries)
         }
     }
 
@@ -161,9 +187,9 @@ enum SidebarLayout {
         guard let span = spans.first(where: { $0.headerRow < row && row < $0.endRow }) else {
             return SidebarDrop(row: row, before: entryID(at: row, in: entries))
         }
-        let memberCount = span.endRow - span.headerRow - 1
-        // 已經越過一半以上的成員就算下半部。
-        if (row - span.headerRow - 1) * 2 <= memberCount {
+        let rowCount = span.endRow - span.headerRow - 1
+        // 已經越過群組內一半以上的列就算下半部。
+        if (row - span.headerRow - 1) * 2 <= rowCount {
             return SidebarDrop(row: span.headerRow, before: span.group.firstMember)
         }
         return SidebarDrop(row: span.endRow, before: entryID(at: span.endRow, in: entries))

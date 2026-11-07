@@ -185,6 +185,100 @@ final class SidebarLayoutTests: XCTestCase {
             SidebarDrop(row: entries.count, before: nil))
     }
 
+    // MARK: - SSH 列
+
+    private func sshEntry(_ name: String) -> SSHEntry {
+        SSHEntry(id: .saved(SSHConnectionID()), name: name, command: SSHCommand(arguments: [name]), sessions: [])
+    }
+
+    private func entries(
+        _ workspaces: [WorkspaceModel], ssh: [WorkspaceID: [SSHEntry]], collapsed: Set<ProjectID> = [],
+        selected: WorkspaceID? = nil, status: [WorkspaceID: SessionStatus] = [:]
+    ) -> [SidebarEntry] {
+        SidebarLayout.entries(
+            workspaces: workspaces, projects: [project, otherProject], collapsed: collapsed,
+            selected: selected, status: { status[$0] }, sshEntries: { ssh[$0] ?? [] })
+    }
+
+    /// 每一列寫成好讀的文字：群組列加方括號，SSH 列寫成「Workspace › 項目」。
+    private func labels(_ entries: [SidebarEntry], in workspaces: [WorkspaceModel]) -> [String] {
+        let names = Dictionary(uniqueKeysWithValues: workspaces.map { ($0.id, $0.name) })
+        return entries.map { entry in
+            switch entry {
+            case .group(let group): "[\(group.name)]"
+            case .workspace(let id, _, _): names[id] ?? "?"
+            case .ssh(let id, let ssh): "\(names[id] ?? "?") › \(ssh.name)"
+            }
+        }
+    }
+
+    func testSSHRowsFollowTheirWorkspaceAndHideWithHiddenMember() {
+        let (workspaces, members) = makeFiveMemberFixture()
+        let ssh = [
+            workspaces[0].id: [sshEntry("autoserver"), sshEntry("pj2603018-1")],
+            members[1].id: [sshEntry("hidden")],
+            members[3].id: [sshEntry("kept")],
+        ]
+
+        XCTAssertEqual(labels(entries(workspaces, ssh: ssh), in: workspaces), [
+            "s1", "s1 › autoserver", "s1 › pj2603018-1", "s2",
+            "[l1-ems]", "m1", "m2", "m2 › hidden", "m3", "m4", "m4 › kept", "m5",
+        ])
+        // 收合：選取中的 m4 留下，SSH 列跟著留；m2 被藏，SSH 列一起藏。
+        XCTAssertEqual(
+            labels(entries(workspaces, ssh: ssh, collapsed: [project.id], selected: members[3].id), in: workspaces),
+            ["s1", "s1 › autoserver", "s1 › pj2603018-1", "s2", "[l1-ems]", "m4", "m4 › kept"])
+        // m2 轉 WAIT 留下來時，它的 SSH 列也回來。
+        XCTAssertEqual(
+            labels(entries(
+                workspaces, ssh: ssh, collapsed: [project.id], selected: members[3].id,
+                status: [members[1].id: .waiting]), in: workspaces),
+            ["s1", "s1 › autoserver", "s1 › pj2603018-1", "s2", "[l1-ems]", "m2", "m2 › hidden", "m4", "m4 › kept"])
+    }
+
+    func testDropBetweenWorkspaceAndItsSSHRowsRetargetsAfterThem() {
+        let workspaces = [workspace("s1"), workspace("s2"), workspace("s3")]
+        // 0 s1, 1 s1 › a, 2 s1 › b, 3 s2, 4 s3
+        let layout = entries(workspaces, ssh: [workspaces[0].id: [sshEntry("a"), sshEntry("b")]])
+        let drag = SidebarDrag.workspace(workspaces[2].id)
+        for row in [1, 2, 3] {
+            XCTAssertEqual(
+                SidebarLayout.drop(proposedRow: row, dragging: drag, entries: layout, workspaces: workspaces),
+                SidebarDrop(row: 3, before: workspaces[1].id), "第 \(row) 列：放到 SSH 列之後")
+        }
+        XCTAssertEqual(
+            SidebarLayout.drop(proposedRow: 0, dragging: drag, entries: layout, workspaces: workspaces),
+            SidebarDrop(row: 0, before: workspaces[0].id), "Workspace 列上方不受影響")
+    }
+
+    /// 群組的範圍包含成員的 SSH 列：成員可以放到最後一個成員的 SSH 列之後，外人不能切開成員和它的 SSH 列。
+    func testGroupSpanIncludesMembersSSHRows() {
+        let members = (1...3).map { workspace("m\($0)", in: project) }
+        let workspaces = [workspace("s1")] + members + [workspace("s2")]
+        // 0 s1, 1 群組列, 2 m1, 3 m1 › x, 4 m2, 5 m3, 6 m3 › y, 7 s2
+        let layout = entries(workspaces, ssh: [members[0].id: [sshEntry("x")], members[2].id: [sshEntry("y")]])
+        XCTAssertEqual(labels(layout, in: workspaces), ["s1", "[l1-ems]", "m1", "m1 › x", "m2", "m3", "m3 › y", "s2"])
+
+        let member = SidebarDrag.workspace(members[0].id)
+        XCTAssertEqual(
+            SidebarLayout.drop(proposedRow: 6, dragging: member, entries: layout, workspaces: workspaces),
+            SidebarDrop(row: 7, before: workspaces[4].id), "m3 和它的 SSH 列之間，改成 SSH 列之後，仍在群組內")
+        XCTAssertEqual(
+            SidebarLayout.drop(proposedRow: 7, dragging: member, entries: layout, workspaces: workspaces),
+            SidebarDrop(row: 7, before: workspaces[4].id))
+        XCTAssertEqual(
+            SidebarLayout.drop(proposedRow: 3, dragging: .workspace(members[2].id), entries: layout, workspaces: workspaces),
+            SidebarDrop(row: 4, before: members[1].id), "m1 和它的 SSH 列之間，改成 SSH 列之後")
+
+        let outsider = SidebarDrag.workspace(workspaces[0].id)
+        XCTAssertEqual(
+            SidebarLayout.drop(proposedRow: 6, dragging: outsider, entries: layout, workspaces: workspaces),
+            SidebarDrop(row: 7, before: workspaces[4].id), "外人落在 m3 和它的 SSH 列之間，改到群組下方（SSH 列之後）")
+        XCTAssertEqual(
+            SidebarLayout.drop(proposedRow: 3, dragging: outsider, entries: layout, workspaces: workspaces),
+            SidebarDrop(row: 1, before: members[0].id), "外人落在群組上半部，改到群組上方")
+    }
+
     func testDropBeforeCollapsedGroupUsesFirstMember() {
         let members = (1...3).map { workspace("m\($0)", in: project) }
         let workspaces = [workspace("s1")] + members + [workspace("s2")]

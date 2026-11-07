@@ -1,0 +1,539 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// Sidebar 的 SSH 列（spec 第 4 節、4.1、4.3、5.2）：列高與內容、狀態欄、點擊開啟、不能選取、
+/// 未保存項目的保存按鈕、tooltip 與語音、終端機拖到 SSH 列，以及列出現或消失時選取與重載都不能跑掉。
+/// 使用假引擎，不啟動 Shell，也不執行真的 ssh：「窗格正在跑 ssh」是直接設定假 Session 的 `sshCommand`。
+@MainActor
+final class SidebarSSHRowTests: XCTestCase {
+    private let engine = FakeTerminalEngine()
+    private var window: NSWindow?
+    private var controller: MainWindowController?
+    private var manager: WorkspaceManager!
+    private var sidebar: WorkspaceSidebarViewController!
+    private var table: NSTableView!
+    private var delegate: NSTableViewDelegate { table.delegate! }
+    private var ids: [String: WorkspaceID] = [:]
+    private var fakes: [WorkspaceID: FakeTerminalSession] = [:]
+    private var pjID: SSHConnectionID!
+
+    /// 點 SSH 列或選單時交給主視窗的開啟要求。
+    private struct OpenRequest: Equatable {
+        let entry: SSHEntry.ID
+        let workspace: WorkspaceID
+        let mode: SSHOpenMode
+    }
+
+    override func tearDown() async throws {
+        window?.orderOut(nil)
+        window = nil
+        controller?.window?.orderOut(nil)
+        controller = nil
+        NSApp.dockTile.badgeLabel = nil
+        try await super.tearDown()
+    }
+
+    // MARK: - 列的內容
+
+    func testSSHRowIs24PointsWithTokenAndName() throws {
+        try makeSidebar()
+        XCTAssertEqual(
+            try ["站場模擬器", "部署", "autoserver", "pj2603018-1", "splex", "dev@10.0.0.5"].map(rowIndex(of:)),
+            [0, 1, 2, 3, 4, 5], "SSH 列緊接在所屬 Workspace 之後，保存的在前、未保存的在後")
+
+        let row = try rowIndex(of: "autoserver")
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: row), 24)
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: try rowIndex(of: "部署")), 60, "Workspace 列沿用 60pt")
+        XCTAssertEqual(textsOutsideBadge(row: row), ["SSH", "autoserver"])
+        let token = try label("SSH", row: row)
+        XCTAssertEqual(token.font, Typography.token)
+        XCTAssertEqual(token.textColor, .secondaryLabelColor)
+        XCTAssertEqual(try label("autoserver", row: row).lineBreakMode, .byTruncatingHead)
+        for text in visibleTexts(row: row) {
+            XCTAssertFalse(text.contains("[SSH]") || text.contains("連線中") || text.contains("未連線"), "畫面上不寫狀態文字：\(text)")
+        }
+    }
+
+    /// spec 4.3：Sidebar 最窄 220pt 時名稱約 90pt（估算）；長的連線目標頭部截斷，尾端的 host 看得到。
+    func testLongTargetFitsNarrowSidebar() throws {
+        try makeSidebar(width: 220)
+        let target = "icpsi-lab@192.168.105.216"
+        try XCTUnwrap(fakes[try XCTUnwrap(ids["splex"])]).sshCommand = try command(target)
+        manager.refreshStatuses()
+        let row = try rowIndex(of: target)
+        let cell = try cell(row: row)
+        cell.layoutSubtreeIfNeeded()
+        let name = try label(target, row: row)
+
+        XCTAssertEqual(name.lineBreakMode, .byTruncatingHead)
+        XCTAssertGreaterThanOrEqual(name.frame.width, 80, "名稱約 90pt，實際 \(name.frame.width)pt")
+        XCTAssertLessThanOrEqual(name.convert(name.bounds, to: cell).maxX, cell.bounds.maxX, "不超出列")
+    }
+
+    /// The Fixed Column Rule：狀態欄和 Workspace 列同一個 x；`SSH` 和成員名稱一樣比 Workspace 名稱多內縮 8pt。
+    func testStatusColumnAlignsAndTextIndentsEightPoints() throws {
+        try makeSidebar()
+        let row = try rowIndex(of: "autoserver")
+        let deploy = try rowIndex(of: "部署")
+
+        XCTAssertEqual(try badgeX(row: row), try badgeX(row: deploy), accuracy: 0.5)
+        XCTAssertEqual(try textX("SSH", row: row) - (try textX("部署", row: deploy)), 8, accuracy: 0.5)
+    }
+
+    func testConnectedRowShowsBadgeDisconnectedRowIsDimmed() throws {
+        try makeSidebar()
+        let connectedRow = try rowIndex(of: "autoserver")
+        let connected = try badge(row: connectedRow)
+        XCTAssertEqual(connected.style, .glyph, "只有符號版")
+        XCTAssertEqual(connected.status, .idle)
+        XCTAssertEqual(connected.alphaValue, 1)
+        XCTAssertEqual(try label("autoserver", row: connectedRow).textColor, .labelColor)
+
+        let disconnectedRow = try rowIndex(of: "pj2603018-1")
+        let disconnected = try badge(row: disconnectedRow)
+        XCTAssertNil(disconnected.status)
+        XCTAssertEqual(disconnected.alphaValue, 0, "留寬但隱藏")
+        XCTAssertFalse(disconnected.isHidden, "isHidden 會讓 NSStackView 收掉欄位")
+        XCTAssertEqual(try label("pj2603018-1", row: disconnectedRow).textColor, .secondaryLabelColor)
+        XCTAssertEqual(try label("SSH", row: disconnectedRow).textColor, .secondaryLabelColor)
+
+        // ssh 結束：項目變灰，重用的 cell 不留連線中的狀態與 tooltip。
+        try XCTUnwrap(fakes[try XCTUnwrap(ids["部署"])]).sshCommand = nil
+        manager.refreshStatuses()
+
+        let ended = try rowIndex(of: "autoserver")
+        XCTAssertNil(try badge(row: ended).status)
+        XCTAssertNil(try badge(row: ended).toolTip)
+        XCTAssertEqual(try label("autoserver", row: ended).textColor, .secondaryLabelColor)
+    }
+
+    /// 遠端響鈴時 SSH 列顯示 WAIT：狀態讀 `status(of:)`，多個窗格取彙總。
+    func testRemoteBellShowsWaitOnSSHRow() throws {
+        try makeSidebar()
+        let deploy = try XCTUnwrap(ids["部署"])
+        let firstPane = try XCTUnwrap(manager.workspace(deploy)?.selectedTab?.activePaneID)
+        manager.split(firstPane, placement: .right, in: deploy)
+        let second = try XCTUnwrap(engine.createdSessions.last)
+        second.sshCommand = try command("autoserver")
+        manager.selectWorkspace(try XCTUnwrap(ids["站場模擬器"]))
+        manager.refreshStatuses()
+        XCTAssertEqual(try badge(row: try rowIndex(of: "autoserver")).status, .idle, "前提：兩個窗格都連線中、都閒置")
+
+        XCTAssertTrue(second.simulateAttention(.bell), "前提：部署不是正在看的 Workspace，響鈴要標示")
+        sidebar.reload()
+
+        XCTAssertEqual(try badge(row: try rowIndex(of: "autoserver")).status, .waiting)
+        XCTAssertNil(try badge(row: try rowIndex(of: "pj2603018-1")).status, "未連線的項目不受影響")
+    }
+
+    // MARK: - 點擊與選取
+
+    func testClickOpensEntry() throws {
+        try makeSidebar()
+        var requests: [OpenRequest] = []
+        sidebar.onOpenSSH = { requests.append(OpenRequest(entry: $0, workspace: $1, mode: $2)) }
+        let selected = manager.selectedWorkspace?.id
+        let selectedRow = table.selectedRow
+
+        click(row: try rowIndex(of: "pj2603018-1"))
+
+        let deploy = try XCTUnwrap(ids["部署"])
+        XCTAssertEqual(requests, [OpenRequest(entry: .saved(pjID), workspace: deploy, mode: .jumpOrOpen)])
+        XCTAssertEqual(manager.selectedWorkspace?.id, selected, "點擊本身不選取這一列，切換交給開啟流程")
+        XCTAssertEqual(table.selectedRow, selectedRow)
+
+        sidebar.activateRow(try rowIndex(of: "dev@10.0.0.5"))
+
+        let splex = try XCTUnwrap(ids["splex"])
+        XCTAssertEqual(
+            requests.last, OpenRequest(entry: .unsaved(try command("dev@10.0.0.5")), workspace: splex, mode: .jumpOrOpen))
+    }
+
+    func testSSHRowCannotBeSelected() throws {
+        try makeSidebar()
+
+        XCTAssertFalse(delegate.tableView!(table, shouldSelectRow: try rowIndex(of: "autoserver")))
+        XCTAssertFalse(delegate.tableView!(table, shouldSelectRow: try rowIndex(of: "dev@10.0.0.5")))
+        XCTAssertTrue(delegate.tableView!(table, shouldSelectRow: try rowIndex(of: "部署")))
+        XCTAssertFalse(
+            table.rowView(atRow: try rowIndex(of: "autoserver"), makeIfNecessary: true) is WorkspaceTableRowView,
+            "SSH 列不畫選取卡片")
+    }
+
+    /// spec 4.1：↑／↓ 只走 Workspace 列。
+    func testArrowKeysSkipSSHRows() throws {
+        try makeSidebar()
+        try pressArrow(keyCode: 125)
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["部署"], "前提：相鄰的 Workspace 列照常移動")
+
+        try pressArrow(keyCode: 125)
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["splex"], "↓ 跳過部署底下的 SSH 列")
+        XCTAssertEqual(table.selectedRow, try rowIndex(of: "splex"))
+
+        try pressArrow(keyCode: 126)
+        XCTAssertEqual(manager.selectedWorkspace?.id, ids["部署"], "↑ 同樣跳過")
+    }
+
+    // MARK: - 保存按鈕
+
+    func testSaveButtonOnlyOnUnsavedAndOnlyWhileHovered() throws {
+        try makeSidebar()
+        let manualCell = try sshCell(row: try rowIndex(of: "dev@10.0.0.5"))
+        let button = try saveButton(in: manualCell)
+        XCTAssertTrue(button.isHidden, "預設隱藏")
+
+        manualCell.mouseEntered(with: try hoverEvent(.mouseEntered))
+        XCTAssertFalse(button.isHidden, "滑過才出現")
+        manualCell.mouseExited(with: try hoverEvent(.mouseExited))
+        XCTAssertTrue(button.isHidden, "移開就收起")
+
+        let savedCell = try sshCell(row: try rowIndex(of: "autoserver"))
+        savedCell.mouseEntered(with: try hoverEvent(.mouseEntered))
+        XCTAssertTrue(try saveButton(in: savedCell).isHidden, "保存的項目沒有保存按鈕")
+
+        manualCell.mouseEntered(with: try hoverEvent(.mouseEntered))
+        button.performClick(nil)
+
+        let splex = try XCTUnwrap(ids["splex"])
+        XCTAssertEqual(manager.sshConnections(in: splex).map(\.command), [try command("dev@10.0.0.5")])
+        XCTAssertEqual(manager.sshEntries(in: splex).map(\.isSaved), [true], "連線中的窗格對到剛保存的連線")
+    }
+
+    /// spec 4.3：未保存項目的右鍵選單開著時也顯示保存按鈕，列重載也一樣；選單關閉後收起。
+    func testSaveButtonShowsWhileItsContextMenuIsOpen() throws {
+        try makeSidebar()
+        let menu = try XCTUnwrap(table.menu)
+        sidebar.prepareContextMenu(menu, forRow: try rowIndex(of: "dev@10.0.0.5"))
+        sidebar.menuWillOpen(menu)
+        XCTAssertFalse(try saveButton(row: "dev@10.0.0.5").isHidden)
+
+        // 選單開著時別列的狀態改變，表格重載換成新的 cell。
+        try XCTUnwrap(fakes[try XCTUnwrap(ids["站場模擬器"])]).isAtShellPrompt = true
+        manager.refreshStatuses()
+        XCTAssertEqual(try badge(row: 0).status, .idle, "前提：別列的狀態真的變了")
+        XCTAssertFalse(try saveButton(row: "dev@10.0.0.5").isHidden, "重載後仍顯示")
+
+        sidebar.menuDidClose(menu)
+        XCTAssertTrue(try saveButton(row: "dev@10.0.0.5").isHidden)
+
+        sidebar.prepareContextMenu(menu, forRow: try rowIndex(of: "部署"))
+        sidebar.menuWillOpen(menu)
+        XCTAssertTrue(try saveButton(row: "dev@10.0.0.5").isHidden, "別列的選單不影響")
+    }
+
+    /// 保存失敗（參數有 sshpass、已有相同參數的連線）時說明原因。
+    /// 只檢查 alert 的內容，不實際顯示：測試環境顯示 NSAlert sheet 會丟出 AppKit 內部的錯誤（同 QuitConfirmationTests 的做法）。
+    func testSaveFailureAlertExplainsReason() {
+        let secret = WorkspaceSidebarViewController.saveFailureAlert(for: SSHCommandError.secretTool)
+        XCTAssertEqual(secret.messageText, "無法保存連線")
+        XCTAssertEqual(secret.informativeText, SSHCommandError.secretTool.message)
+        XCTAssertEqual(
+            WorkspaceSidebarViewController.saveFailureAlert(for: SSHConnectionError.duplicate).informativeText,
+            SSHConnectionError.duplicate.message)
+    }
+
+    // MARK: - tooltip 與語音
+
+    func testTooltipAndSpokenLabel() throws {
+        try makeSidebar()
+        let row = try cell(row: try rowIndex(of: "autoserver"))
+        let disconnected = try cell(row: try rowIndex(of: "pj2603018-1"))
+        let manual = try cell(row: try rowIndex(of: "dev@10.0.0.5"))
+
+        XCTAssertEqual(row.accessibilityLabel(), "autoserver，SSH，連線中，按下切換窗格")
+        XCTAssertEqual(disconnected.accessibilityLabel(), "pj2603018-1，SSH，未連線，按下連線")
+        XCTAssertEqual(manual.accessibilityLabel(), "dev@10.0.0.5，SSH，未保存，按下切換窗格")
+        // tooltip：完整指令、窗格數、狀態
+        XCTAssertEqual(row.toolTip, "ssh autoserver\n1 個窗格\n連線中")
+        XCTAssertEqual(disconnected.toolTip, "ssh pj2603018-1\n0 個窗格\n未連線")
+        XCTAssertEqual(manual.toolTip, "ssh dev@10.0.0.5\n1 個窗格\n未保存")
+        XCTAssertEqual(try saveButton(in: manual).accessibilityLabel(), "保存連線：dev@10.0.0.5")
+    }
+
+    // MARK: - 拖放
+
+    func testTerminalDropOnSSHRowTargetsItsWorkspace() throws {
+        try makeSidebar()
+        let station = try XCTUnwrap(ids["站場模擬器"])
+        let deploy = try XCTUnwrap(ids["部署"])
+        let pane = try XCTUnwrap(manager.workspace(station)?.selectedTab?.activePaneID)
+        let drag = transferDrag(.pane(pane))
+        let sshRow = try rowIndex(of: "pj2603018-1")
+
+        XCTAssertEqual(
+            table.dataSource?.tableView?(table, validateDrop: drag, proposedRow: sshRow, proposedDropOperation: .on), .move)
+        XCTAssertTrue(table.dataSource?.tableView?(table, acceptDrop: drag, row: sshRow, dropOperation: .on) ?? false)
+
+        XCTAssertTrue(paneIDs(in: deploy).contains(pane), "搬到 SSH 列所屬的 Workspace")
+        XCTAssertFalse(paneIDs(in: station).contains(pane))
+    }
+
+    func testTerminalDropOnOwnWorkspacesSSHRowIsRejected() throws {
+        try makeSidebar()
+        let deploy = try XCTUnwrap(ids["部署"])
+        let pane = try XCTUnwrap(manager.workspace(deploy)?.selectedTab?.activePaneID)
+
+        XCTAssertEqual(
+            table.dataSource?.tableView?(
+                table, validateDrop: transferDrag(.pane(pane)), proposedRow: try rowIndex(of: "autoserver"),
+                proposedDropOperation: .on), [], "終端機已經在這個 Workspace")
+    }
+
+    // MARK: - 列變動
+
+    func testSSHRowAppearingAboveSelectionKeepsSelection() throws {
+        try makeSidebar(selecting: "splex")
+        let selected = try XCTUnwrap(ids["splex"])
+        let rowBefore = table.selectedRow
+        XCTAssertEqual(rowBefore, try rowIndex(of: "splex"))
+
+        // 上方的 Workspace 手打 ssh，SSH 列出現在選取列上方。
+        let station = try XCTUnwrap(fakes[try XCTUnwrap(ids["站場模擬器"])])
+        station.sshCommand = try command("ops@10.0.0.7")
+        manager.refreshStatuses()
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, selected)
+        XCTAssertEqual(table.selectedRow, rowBefore + 1, "選取跟著 Workspace 往下移")
+        XCTAssertEqual(try rowIndex(of: "ops@10.0.0.7"), 1)
+
+        // ssh 結束，列消失，選取跟著回來。
+        station.sshCommand = nil
+        manager.refreshStatuses()
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, selected)
+        XCTAssertEqual(table.selectedRow, rowBefore)
+    }
+
+    func testUnchangedEntriesDoNotReloadTable() throws {
+        try makeSidebar()
+        try cell(row: try rowIndex(of: "autoserver")).toolTip = "未重載"
+        try label("站場模擬器", row: 0).toolTip = "未重載"
+
+        for _ in 0..<3 {
+            manager.refreshStatuses()
+            sidebar.reload()
+        }
+
+        XCTAssertEqual(try cell(row: try rowIndex(of: "autoserver")).toolTip, "未重載", "Row 相等時不呼叫 reloadData，防止 Sidebar 閃爍")
+        XCTAssertEqual(try label("站場模擬器", row: 0).toolTip, "未重載")
+    }
+
+    // MARK: - 主視窗接線
+
+    /// 主視窗把 SSH 列的點擊交給 `openSSH`：沒有連線中的窗格時向右分割，新窗格帶著 ssh 的啟動輸入。
+    func testClickingSSHRowInMainWindowStartsSSHInNewPane() throws {
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true })
+        let id = try manager.createWorkspace(name: "部署", workingDirectory: "/a/部署", linkToProject: false)
+        try manager.addSSHConnection(name: "autoserver", command: command("autoserver"), to: id)
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
+        self.controller = controller
+        let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController as? WorkspaceSidebarViewController)
+        let sessionCount = engine.createdSessions.count
+
+        sidebar.activateRow(1)
+
+        XCTAssertEqual(engine.createdSessions.count, sessionCount + 1, "向右分割出新窗格")
+        XCTAssertEqual(engine.createdSessions.last?.configuration.initialInput, try command("autoserver").launchInput)
+    }
+
+    // MARK: - 輔助
+
+    private func command(_ text: String) throws -> SSHCommand {
+        try SSHCommand.parse(text).get()
+    }
+
+    /// 三個 Workspace：部署有保存的 autoserver（窗格正在連）與 pj2603018-1（未連線），splex 的窗格手打 ssh（未保存）。
+    /// 列：0 站場模擬器、1 部署、2 autoserver、3 pj2603018-1、4 splex、5 dev@10.0.0.5。
+    private func makeSidebar(selecting selected: String = "站場模擬器", width: CGFloat = 260) throws {
+        manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true })
+        for name in ["站場模擬器", "部署", "splex"] {
+            let id = try manager.createWorkspace(name: name, workingDirectory: "/a/\(name)", linkToProject: false)
+            ids[name] = id
+            fakes[id] = try XCTUnwrap(engine.createdSessions.last)
+        }
+        let deploy = try XCTUnwrap(ids["部署"])
+        try manager.addSSHConnection(name: "autoserver", command: command("autoserver"), to: deploy)
+        pjID = try manager.addSSHConnection(name: "pj2603018-1", command: command("pj2603018-1"), to: deploy)
+        try XCTUnwrap(fakes[deploy]).sshCommand = try command("autoserver")
+        try XCTUnwrap(fakes[try XCTUnwrap(ids["splex"])]).sshCommand = try command("dev@10.0.0.5")
+        manager.selectWorkspace(try XCTUnwrap(ids[selected]))
+        manager.refreshStatuses()
+
+        sidebar = WorkspaceSidebarViewController(manager: manager)
+        let window = SSHRowTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 1000), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        window.contentViewController = sidebar
+        // 指定 contentViewController 時視窗會改成 View 的大小，要在之後才設定。
+        window.setContentSize(NSSize(width: width, height: 1000))
+        self.window = window
+        table = try XCTUnwrap(descendants(of: NSTableView.self, in: sidebar.view).first)
+        manager.onChange = { [weak sidebar] _ in sidebar?.reload() }
+        sidebar.reload()
+        layoutWindow()
+    }
+
+    private func layoutWindow() {
+        window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func paneIDs(in workspaceID: WorkspaceID) -> [PaneID] {
+        manager.workspace(workspaceID)?.tabs.flatMap(\.layout.paneIDs) ?? []
+    }
+
+    private func cell(row: Int) throws -> NSView {
+        try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true), "第 \(row) 列沒有 cell")
+    }
+
+    private func sshCell(row: Int) throws -> SidebarSSHRowView {
+        try XCTUnwrap(try cell(row: row) as? SidebarSSHRowView, "第 \(row) 列不是 SSH 列")
+    }
+
+    private func saveButton(in cell: NSView) throws -> NSButton {
+        try XCTUnwrap(descendants(of: NSButton.self, in: cell).first, "SSH 列要有保存按鈕")
+    }
+
+    private func saveButton(row name: String) throws -> NSButton {
+        try saveButton(in: try sshCell(row: try rowIndex(of: name)))
+    }
+
+    private func visibleTexts(row: Int) -> [String] {
+        descendants(of: NSTextField.self, in: table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            .filter { !$0.isHiddenOrHasHiddenAncestor && !$0.stringValue.isEmpty }.map(\.stringValue)
+    }
+
+    /// 狀態欄以外的文字（狀態欄裡的狀態字由 `StatusBadge` 自己管）。
+    private func textsOutsideBadge(row: Int) -> [String] {
+        descendants(of: NSTextField.self, in: table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            .filter { !$0.isHiddenOrHasHiddenAncestor && !$0.stringValue.isEmpty && !isInsideBadge($0) }
+            .map(\.stringValue)
+    }
+
+    private func isInsideBadge(_ view: NSView) -> Bool {
+        var current = view.superview
+        while let ancestor = current {
+            if ancestor is StatusBadge { return true }
+            current = ancestor.superview
+        }
+        return false
+    }
+
+    private func label(_ text: String, row: Int) throws -> NSTextField {
+        try XCTUnwrap(descendants(of: NSTextField.self, in: try cell(row: row)).first { $0.stringValue == text },
+                      "第 \(row) 列沒有「\(text)」：\(visibleTexts(row: row))")
+    }
+
+    private func badge(row: Int) throws -> StatusBadge {
+        try XCTUnwrap(descendants(of: StatusBadge.self, in: try cell(row: row)).first)
+    }
+
+    private func badgeX(row: Int) throws -> CGFloat {
+        let cell = try cell(row: row)
+        cell.layoutSubtreeIfNeeded()
+        let badge = try badge(row: row)
+        return badge.convert(badge.bounds, to: cell).minX
+    }
+
+    /// 文字實際的起點，換算到 cell 座標。
+    private func textX(_ text: String, row: Int) throws -> CGFloat {
+        let cell = try cell(row: row)
+        cell.layoutSubtreeIfNeeded()
+        let label = try label(text, row: row)
+        return label.convert(label.bounds, to: cell).minX
+    }
+
+    private func rowIndex(of name: String) throws -> Int {
+        try XCTUnwrap((0..<table.numberOfRows).first { visibleTexts(row: $0).contains(name) }, "看不到「\(name)」")
+    }
+
+    private func hoverEvent(_ type: NSEvent.EventType) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.enterExitEvent(
+            with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window?.windowNumber ?? 0,
+            context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+    }
+
+    /// 125 是 ↓、126 是 ↑；表格靠方向鍵字元判斷動作，事件要帶上。
+    private func pressArrow(keyCode: UInt16) throws {
+        window?.makeFirstResponder(table)
+        let functionKey = keyCode == 125 ? NSDownArrowFunctionKey : NSUpArrowFunctionKey
+        let characters = String(try XCTUnwrap(UnicodeScalar(functionKey)))
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+            windowNumber: window?.windowNumber ?? 0, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))
+        table.keyDown(with: event)
+    }
+
+    private func mouseEvent(_ type: NSEvent.EventType, row: Int) -> NSEvent {
+        let rect = table.rect(ofRow: row)
+        return NSEvent.mouseEvent(
+            with: type, location: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
+    /// 走 NSTableView 真正的滑鼠流程：它在 mouseDown 裡用追蹤迴圈等放開，所以先把放開事件排進佇列。
+    private func click(row: Int) {
+        window?.makeFirstResponder(table)
+        let down = mouseEvent(.leftMouseDown, row: row)
+        window?.postEvent(mouseEvent(.leftMouseUp, row: row), atStart: false)
+        table.mouseDown(with: down)
+    }
+
+    /// 從窗格標題列或 Tab 拖來的終端機。
+    private func transferDrag(_ transfer: TerminalTransfer) -> SSHRowFakeDraggingInfo {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))
+        addTeardownBlock { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.writeObjects([transfer.pasteboardItem])
+        return SSHRowFakeDraggingInfo(pasteboard: pasteboard, source: nil)
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+}
+
+/// NSTableView 只在 key window 處理點擊與按鍵，而測試程序在背景，真的視窗成不了 key。
+private final class SSHRowTestWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+}
+
+/// 代替系統的拖曳資訊：只提供剪貼簿與拖曳來源。
+@MainActor
+private final class SSHRowFakeDraggingInfo: NSObject, @MainActor NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    let draggingSource: Any?
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let draggingLocation: NSPoint = .zero
+
+    init(pasteboard: NSPasteboard, source: Any?) {
+        draggingPasteboard = pasteboard
+        draggingSource = source
+    }
+
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .move }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSequenceNumber: Int { 0 }
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(
+        options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+        using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
+}

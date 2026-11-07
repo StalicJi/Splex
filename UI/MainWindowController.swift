@@ -144,6 +144,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             MainActor.assumeIsolated { self?.updateBrandVisibility() }
         }
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
+        sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         attentionMenu.onSelect = { [weak self] in self?.reveal($0) }
         inspector.onRevealSession = { [weak self] in self?.reveal($0) }
