@@ -168,16 +168,16 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Hierarchy
 - **Text**（400，12pt）：Workspace／Tab／終端機名稱、Inspector 卡片的標題與最後回答、狀態列標題、WAIT 通知摘要。
-- **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab、作用中終端機）、Inspector 作用中窗格卡片的標題。
+- **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab、作用中終端機）、Inspector 作用中窗格卡片的標題、Sidebar 群組列的 Project 名稱。
 - **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES、QUICK ACCESS，以及 Inspector 分組卡片外的標題（「AI 窗格」這種中文標題不必大寫）。用 SF Pro 而不是等寬字，因為標題不是資料。
 - **Subsection Title**（400，12pt，`secondaryLabelColor`，不全大寫，`Typography.subsectionTitle`）：卡片內的 L2 小標（Inspector 的「子代理」）。比 Section Header 低一階，靠字重與大小寫區分，不換字級；右側可放數量。
-- **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號。
+- **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號、SSH 列的連線目標（`user@host` 或 Host 別名）。
 - **Token**（SF Mono 600，11pt）：狀態字 WAIT／RUN／EXIT／FAIL。
 
 ### Named Rules
 **The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。
 
-**The Mono Is Data Rule.** 等寬字只用在狀態字與資料（branch、路徑、數量、編號）。標題、名稱、說明文字用 SF Pro。
+**The Mono Is Data Rule.** 等寬字只用在狀態字與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro。SSH 列的名稱是連線目標，算資料，所以用等寬字。
 
 ## Layout
 
