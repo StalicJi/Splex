@@ -7,6 +7,7 @@ import AppKit
 /// - 清單順序固定，不因狀態改變重新排序，⌘1~9 的對應才不會跑掉。
 /// - 每列像一行終端機 prompt：固定欄位的狀態字（WAIT／RUN／EXIT／FAIL）、名稱、⌘N；
 ///   第二行是 branch（不在 Git repository 時是目錄），需要注意或 claude 仍在等你時改為通知內容，順序見 `detail(for:)`。
+/// - 同一個 Project 有 2 個以上成員時自動成群（`SidebarLayout`）：群組列點一下展開或收合，不是選取列。
 /// - 下方 Quick Access：從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）。
 ///   也可以用選單指令 ⇧⌘O / ⌥⌘O 開啟同樣的選單，⇧⌘L 把鍵盤焦點移到清單。
 @MainActor
@@ -19,17 +20,40 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 這一輪重載前狀態有改變的 Workspace 原本的狀態；建立 cell 時交給狀態欄位判斷要不要閃，用過就拿掉。
     /// 重載會換成新的 cell，所以狀態的前後比較只能由這裡記，不能靠 cell。
     private var previousStatuses: [WorkspaceID: SessionStatus?] = [:]
+    /// 上一輪所有 Workspace 的狀態，包含收合時沒有列的成員：它們轉 WAIT 時列才出現，只看可見列會比不出轉變前的狀態。
+    private var lastStatuses: [WorkspaceID: SessionStatus?] = [:]
     private var isApplyingSelection = false
+    /// 這次滑鼠按下時點到的列；用識別值記，點擊過程中列可能變動。
+    private var pressedRowID: RowID?
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
     /// 標題與 Quick Access 對齊到同一條線。
     fileprivate static let contentLeading: CGFloat = 20
     /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
     fileprivate static let rowContentIndent = contentLeading - 16
+    /// 群組成員的名稱比未分組的 Workspace 多內縮的距離，一眼看得出屬於上面的群組列。
+    fileprivate static let memberNameIndent = Spacing.small
     /// 拖曳排序時剪貼簿裡的列號；只在這個清單內使用。
     fileprivate static let rowDragType = NSPasteboard.PasteboardType("dev.splex.workspace-row")
     private let branches = GitBranchCache()
 
-    fileprivate struct Row: Equatable {
+    fileprivate enum RowID: Hashable {
+        case workspace(WorkspaceID)
+        case group(ProjectID)
+    }
+
+    fileprivate enum Row: Equatable {
+        case workspace(WorkspaceRow)
+        case group(SidebarGroup)
+
+        var id: RowID {
+            switch self {
+            case .workspace(let row): .workspace(row.id)
+            case .group(let group): .group(group.projectID)
+            }
+        }
+    }
+
+    fileprivate struct WorkspaceRow: Equatable {
         let id: WorkspaceID
         let name: String
         /// nil 表示沒有終端機。
@@ -38,6 +62,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         let runningCount: RunningCount
         /// 1~9 對應 ⌘1~⌘9；第 10 個以後沒有快捷鍵。
         let shortcutNumber: Int?
+        /// 群組成員的名稱多內縮一層，並改成中段截斷。
+        let isGrouped: Bool
     }
 
     /// 第二行的內容。
@@ -116,7 +142,14 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.rowHeight = 60
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.target = self
+        tableView.action = #selector(tableViewClicked)
         tableView.menu = makeContextMenu()
+        tableView.allowsContextMenu = { [weak self] row in self?.isGroupRow(row) != true }
+        tableView.onMouseDown = { [weak self] row in
+            guard let self else { return }
+            pressedRowID = rows.indices.contains(row) ? rows[row].id : nil
+        }
         // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置；
         // 窗格標題列或 Tab 拖到某一列上，則是把終端機搬到那個 Workspace。
         tableView.registerForDraggedTypes([Self.rowDragType, TerminalTransfer.pasteboardType])
@@ -177,25 +210,70 @@ final class WorkspaceSidebarViewController: NSViewController {
     }
 
     func reload() {
-        let newRows = manager.workspaces.enumerated().map { index, workspace in
-            Row(
-                id: workspace.id,
-                name: workspace.name,
-                status: manager.status(ofWorkspace: workspace.id),
-                detail: detail(for: workspace),
-                runningCount: manager.sessionCounts(in: workspace.id),
-                shortcutNumber: index < 9 ? index + 1 : nil)
-        }
+        // status(ofWorkspace:) 每次都會讀程序 argv，一輪只算一次，版面和閃爍比對共用這一份。
+        let statuses = Dictionary(uniqueKeysWithValues: manager.workspaces.map { ($0.id, manager.status(ofWorkspace: $0.id)) })
+        let newRows = makeRows(statuses: statuses)
         if newRows != rows {
-            let oldStatuses = Dictionary(rows.map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
-            previousStatuses = newRows.reduce(into: [:]) { changes, row in
-                if let old = oldStatuses[row.id], old != row.status { changes[row.id] = old }
+            previousStatuses = statuses.reduce(into: [:]) { changes, entry in
+                if let old = lastStatuses[entry.key], old != entry.value { changes[entry.key] = old }
             }
             rows = newRows
+            // 列變動時表格留著舊的選取列號，可能發出選取事件；這不是使用者切換 Workspace。
+            isApplyingSelection = true
             tableView.reloadData()
+            isApplyingSelection = false
         }
+        lastStatuses = statuses
         applySelection()
         reloadOrphanedTasks()
+    }
+
+    private func makeRows(statuses: [WorkspaceID: SessionStatus?]) -> [Row] {
+        let entries = SidebarLayout.entries(
+            workspaces: manager.workspaces, projects: manager.document.projects,
+            collapsed: manager.document.collapsedProjectIDs ?? [], selected: manager.selectedWorkspace?.id,
+            status: { statuses[$0] ?? nil })
+        return entries.compactMap { entry in
+            switch entry {
+            case .group(let group):
+                return .group(group)
+            case .workspace(let id, let group, let shortcut):
+                guard let workspace = manager.workspace(id) else { return nil }
+                return .workspace(WorkspaceRow(
+                    id: id,
+                    name: workspace.name,
+                    status: statuses[id] ?? nil,
+                    detail: detail(for: workspace),
+                    runningCount: manager.sessionCounts(in: id),
+                    shortcutNumber: shortcut,
+                    isGrouped: group != nil))
+            }
+        }
+    }
+
+    /// 點到群組列只展開或收合，不切換 Workspace；Workspace 列的切換走選取事件。
+    func activateRow(_ row: Int) {
+        guard rows.indices.contains(row), case .group(let group) = rows[row] else { return }
+        manager.setGroupCollapsed(group.projectID, !manager.isGroupCollapsed(group.projectID))
+    }
+
+    /// `clickedRow` 是按下時的列號，放開時列可能已經移動：點 Workspace 列會切換選取，收合群組裡前一個選取的成員
+    /// 回到隱藏，底下的列往上移，舊列號就指到別列（例如下面的群組列）。所以要核對還是不是按下的那一列。
+    @objc private func tableViewClicked() {
+        let row = tableView.clickedRow
+        guard rows.indices.contains(row), rows[row].id == pressedRowID else { return }
+        activateRow(row)
+    }
+
+    private func isGroupRow(_ row: Int) -> Bool {
+        guard rows.indices.contains(row), case .group = rows[row] else { return false }
+        return true
+    }
+
+    /// 這一列代表的 Workspace；群組列與超出範圍的列號是 nil。
+    private func workspaceID(atRow row: Int) -> WorkspaceID? {
+        guard rows.indices.contains(row), case .workspace(let workspace) = rows[row] else { return nil }
+        return workspace.id
     }
 
     private func reloadOrphanedTasks() {
@@ -429,7 +507,7 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     private func applySelection() {
         guard let selectedID = manager.selectedWorkspace?.id,
-              let row = rows.firstIndex(where: { $0.id == selectedID }) else {
+              let row = rows.firstIndex(where: { $0.id == .workspace(selectedID) }) else {
             tableView.deselectAll(nil)
             return
         }
@@ -443,9 +521,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 從這個清單拖來的那一列對應的 Workspace；其他來源（例如從 Finder 拖來的檔案）為 nil。
     fileprivate func draggedWorkspaceID(from info: NSDraggingInfo) -> WorkspaceID? {
         guard info.draggingSource as? NSTableView === tableView,
-              let row = info.draggingPasteboard.string(forType: Self.rowDragType).flatMap({ Int($0) }),
-              rows.indices.contains(row) else { return nil }
-        return rows[row].id
+              let row = info.draggingPasteboard.string(forType: Self.rowDragType).flatMap({ Int($0) }) else { return nil }
+        return workspaceID(atRow: row)
     }
 
     private func makeContextMenu() -> NSMenu {
@@ -466,13 +543,13 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 任務 Workspace 的「刪除」其實是丟棄任務（只刪 Workspace 會留下 worktree 與 branch），標題要照實寫。
     func prepareContextMenu(_ menu: NSMenu, forRow row: Int) {
         contextMenuRow = row
-        let isTaskRow = rows.indices.contains(row) && tasks?.task(forWorkspace: rows[row].id) != nil
+        let isTaskRow = workspaceID(atRow: row).flatMap { tasks?.task(forWorkspace: $0) } != nil
         menu.items.first { $0.action == #selector(deleteClickedWorkspace) }?.title =
             isTaskRow ? "丟棄任務…" : "刪除 Workspace…"
     }
 
     private var clickedWorkspaceID: WorkspaceID? {
-        rows.indices.contains(contextMenuRow) ? rows[contextMenuRow].id : nil
+        workspaceID(atRow: contextMenuRow)
     }
 
     @objc private func createWorkspace() {
@@ -513,37 +590,57 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 
     /// 需要注意的列多一行，通知內容才看得到重點（例如「需要你的許可才能執行 git push」）。
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard rows.indices.contains(row), case .notice = rows[row].detail else { return tableView.rowHeight }
-        return Self.noticeRowHeight
+        guard rows.indices.contains(row) else { return tableView.rowHeight }
+        switch rows[row] {
+        case .group:
+            return Self.groupRowHeight
+        case .workspace(let workspace):
+            if case .notice = workspace.detail { return Self.noticeRowHeight }
+            return tableView.rowHeight
+        }
     }
 
     fileprivate static let noticeRowHeight: CGFloat = 74
+    fileprivate static let groupRowHeight: CGFloat = 28
 
+    /// 群組列不是選取列，不畫卡片。
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        WorkspaceTableRowView()
+        isGroupRow(row) ? NSTableRowView() : WorkspaceTableRowView()
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        workspaceID(atRow: row) != nil
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let identifier = NSUserInterfaceItemIdentifier("WorkspaceRow")
-        let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? WorkspaceRowView
-            ?? WorkspaceRowView(identifier: identifier)
-        let current = rows[row]
-        let previous = previousStatuses.removeValue(forKey: current.id) ?? current.status
-        cell.configure(current, previousStatus: previous)
-        cell.isSelectedRow = row == tableView.selectedRow
-        return cell
+        switch rows[row] {
+        case .group(let group):
+            let identifier = NSUserInterfaceItemIdentifier("SidebarGroupRow")
+            let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarGroupRowView
+                ?? SidebarGroupRowView(identifier: identifier)
+            cell.configure(group)
+            return cell
+        case .workspace(let current):
+            let identifier = NSUserInterfaceItemIdentifier("WorkspaceRow")
+            let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? WorkspaceRowView
+                ?? WorkspaceRowView(identifier: identifier)
+            let previous = previousStatuses.removeValue(forKey: current.id) ?? current.status
+            cell.configure(current, previousStatus: previous)
+            cell.isSelectedRow = row == tableView.selectedRow
+            return cell
+        }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         refreshSelectionStyle()
-        guard !isApplyingSelection, rows.indices.contains(tableView.selectedRow) else { return }
-        manager.selectWorkspace(rows[tableView.selectedRow].id)
+        guard !isApplyingSelection, let id = workspaceID(atRow: tableView.selectedRow) else { return }
+        manager.selectWorkspace(id)
     }
 
     // MARK: 拖曳排序
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard rows.indices.contains(row) else { return nil }
+        guard workspaceID(atRow: row) != nil else { return nil }
         let item = NSPasteboardItem()
         item.setString(String(row), forType: Self.rowDragType)
         return item
@@ -556,8 +653,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
         if let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard) {
-            guard let target = transferTargetRow(proposedRow: row),
-                  manager.canTransfer(transfer, to: rows[target].id) else { return [] }
+            guard let target = transferTargetRow(proposedRow: row), let workspace = workspaceID(atRow: target),
+                  manager.canTransfer(transfer, to: workspace) else { return [] }
             if target != row || dropOperation != .on {
                 tableView.setDropRow(target, dropOperation: .on)
             }
@@ -575,8 +672,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
         if let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard) {
-            guard let target = transferTargetRow(proposedRow: row),
-                  manager.transfer(transfer, to: rows[target].id) else { return false }
+            guard let target = transferTargetRow(proposedRow: row), let workspace = workspaceID(atRow: target),
+                  manager.transfer(transfer, to: workspace) else { return false }
             onActivateTerminal?()
             return true
         }
@@ -595,6 +692,19 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 /// 按 Return 時把焦點交回終端機的清單。
 private final class SidebarTableView: NSTableView {
     var onReturn: (() -> Void)?
+    /// 這一列能不能開右鍵選單。
+    var allowsContextMenu: (Int) -> Bool = { _ in true }
+    /// 按下滑鼠時游標下的列，在 AppKit 開始追蹤這次點擊之前回報。
+    var onMouseDown: ((Int) -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        allowsContextMenu(row(at: convert(event.locationInWindow, from: nil))) ? super.menu(for: event) : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown?(row(at: convert(event.locationInWindow, from: nil)))
+        super.mouseDown(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 || event.keyCode == 76 {
@@ -688,6 +798,7 @@ private final class WorkspaceRowView: NSTableCellView {
     private var detail: WorkspaceSidebarViewController.Detail = .directory("")
     private var detailBelowName: NSLayoutConstraint!
     private var detailBelowBadge: NSLayoutConstraint!
+    private weak var firstLine: NSStackView?
     private weak var secondLine: NSStackView?
 
     /// 兩行文字在 60pt 的列（52pt 的卡片）裡上下置中；通知列多出的一行往下長。
@@ -729,6 +840,7 @@ private final class WorkspaceRowView: NSTableCellView {
         // 檢查符號和數量是兩件事，多留一點距離，免得看成一組。
         secondLine.setCustomSpacing(Spacing.small, after: checkIcon)
         secondLine.alignment = .firstBaseline
+        self.firstLine = firstLine
         self.secondLine = secondLine
         for line in [firstLine, secondLine] {
             line.translatesAutoresizingMaskIntoConstraints = false
@@ -772,10 +884,17 @@ private final class WorkspaceRowView: NSTableCellView {
     }
 
     /// previousStatus：這個 Workspace 上一輪的狀態（由清單提供，不看 cell 自己顯示過什麼）。
-    fileprivate func configure(_ row: WorkspaceSidebarViewController.Row, previousStatus: SessionStatus?) {
+    fileprivate func configure(_ row: WorkspaceSidebarViewController.WorkspaceRow, previousStatus: SessionStatus?) {
         badge.setStatus(row.status, previous: previousStatus)
         detail = row.detail
         nameLabel.stringValue = row.name
+        // 成員的名稱常常前綴相同（案號、Project 名），改中段截斷才看得到尾端的差異；被截斷時 tooltip 看完整名稱。
+        nameLabel.lineBreakMode = row.isGrouped ? .byTruncatingMiddle : .byTruncatingTail
+        nameLabel.toolTip = row.isGrouped ? row.name : nil
+        if let firstLine {
+            let indent = row.isGrouped ? WorkspaceSidebarViewController.memberNameIndent : 0
+            firstLine.setCustomSpacing(firstLine.spacing + indent, after: badge)
+        }
         detailLabel.stringValue = row.detail.text
         detailLabel.toolTip = row.detail.tooltip
         let isNotice: Bool
@@ -851,6 +970,72 @@ private final class WorkspaceRowView: NSTableCellView {
         }
         countLabel.textColor = .secondaryLabelColor
         shortcutLabel.textColor = .secondaryLabelColor
+    }
+}
+
+/// Sidebar 的群組列，一行：狀態欄、Project 名稱、成員編號範圍、列尾 chevron。
+///
+/// 狀態欄和其他列對齊同一條線（The Fixed Column Rule）：展開時留寬但隱藏，收合時是被藏起來的成員的彙總。
+/// 在等你或失敗的成員收合時仍然留著自己的列，彙總裡不會有它們，所以這裡不會出現第二個 WAIT 色塊，也不用閃爍。
+final class SidebarGroupRowView: NSTableCellView {
+    private let badge = StatusBadge()
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let shortcutLabel = Typography.dataLabel()
+    private let chevron = NSImageView()
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: .zero)
+        self.identifier = identifier
+        nameLabel.font = Typography.text
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
+        chevron.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+        chevron.setContentCompressionResistancePriority(.required, for: .horizontal)
+        for view in [shortcutLabel, chevron] as [NSView] {
+            view.setAccessibilityElement(false)
+        }
+
+        let line = NSStackView(views: [badge, nameLabel, NSView(), shortcutLabel, chevron])
+        line.spacing = Spacing.tight
+        line.setCustomSpacing(Spacing.small, after: nameLabel)
+        line.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(line)
+        let indent = WorkspaceSidebarViewController.rowContentIndent
+        NSLayoutConstraint.activate([
+            line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent - Spacing.tight),
+            line.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -indent),
+            line.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SidebarGroupRowView 不支援從 Interface Builder 建立")
+    }
+
+    func configure(_ group: SidebarGroup) {
+        badge.status = group.hiddenStatus
+        // 狀態欄隱藏時不留舊狀態的 tooltip（cell 會重用），滑過去看到的是群組列自己的。
+        badge.toolTip = group.hiddenStatus?.spokenName
+        nameLabel.stringValue = group.name
+        shortcutLabel.stringValue = group.shortcutRange.map(Self.shortcutText) ?? ""
+        shortcutLabel.isHidden = group.shortcutRange == nil
+        chevron.image = NSImage(
+            systemSymbolName: group.isCollapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)
+
+        let count = "\(group.memberCount) 個 Workspace"
+        toolTip = "\(group.name)\n\(count)"
+        let waiting = group.waitingCount > 0 ? "\(group.waitingCount) 個在等你" : nil
+        let spoken = [group.name, "群組", count, waiting, group.isCollapsed ? "已收合" : "已展開"].compactMap { $0 }
+        setAccessibilityLabel(spoken.joined(separator: "，"))
+    }
+
+    /// 只剩一個成員排得到編號時（第 9、10 個）只寫一個數字。
+    private static func shortcutText(_ range: ClosedRange<Int>) -> String {
+        range.lowerBound == range.upperBound ? "⌘\(range.lowerBound)" : "⌘\(range.lowerBound)–\(range.upperBound)"
     }
 }
 
