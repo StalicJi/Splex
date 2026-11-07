@@ -42,6 +42,46 @@ final class GhosttyInputTests: XCTestCase {
         XCTAssertNil(GhosttyInput.characters(for: event))
     }
 
+    /// 用目前的鍵盤配置產生真實按鍵事件；手動設定字元的 NSEvent 不會反映配置，重現不出注音鍵盤的行為。
+    func testCommandLetterKeyReportsLatinUnshiftedCodepointOnAnyKeyboardLayout() throws {
+        let cCode: CGKeyCode = 8
+        let cgEvent = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: cCode, keyDown: true))
+        cgEvent.flags = .maskCommand
+        let event = try XCTUnwrap(NSEvent(cgEvent: cgEvent))
+
+        let keyEvent = GhosttyInput.keyEvent(from: event, action: GHOSTTY_ACTION_PRESS)
+
+        XCTAssertLessThan(keyEvent.unshifted_codepoint, 0x80, "Cmd 組合鍵要回報拉丁字母，注音鍵盤也一樣")
+    }
+
+    /// 模擬注音鍵盤的 C 鍵：只有按著 Command 才是拉丁字母。
+    private func zhuyinCKey(_ flags: NSEvent.ModifierFlags) -> String? {
+        flags.contains(.command) ? "c" : "ㄏ"
+    }
+
+    func testCommandOnNonLatinLayoutUsesLatinCodepoint() {
+        let expected: UInt32 = 0x63
+        XCTAssertEqual(GhosttyInput.unshiftedCodepoint(modifiers: .command, characters: zhuyinCKey), expected)
+        XCTAssertEqual(GhosttyInput.unshiftedCodepoint(modifiers: [.command, .shift], characters: zhuyinCKey), expected)
+    }
+
+    func testNonLatinCodepointIsKeptWithoutCommand() {
+        let bopomofoH: UInt32 = 0x310F
+        XCTAssertEqual(GhosttyInput.unshiftedCodepoint(modifiers: [], characters: zhuyinCKey), bopomofoH)
+        XCTAssertEqual(GhosttyInput.unshiftedCodepoint(modifiers: .control, characters: zhuyinCKey), bopomofoH)
+    }
+
+    /// Dvorak-QWERTY⌘ 這類配置的 Command 對照和一般按鍵不同，拉丁鍵盤的行為不能變。
+    func testLatinLayoutKeepsUnmodifiedCodepointWithCommand() {
+        let dvorakQwertyCommand: (NSEvent.ModifierFlags) -> String? = { $0.contains(.command) ? "j" : "h" }
+        XCTAssertEqual(GhosttyInput.unshiftedCodepoint(modifiers: .command, characters: dvorakQwertyCommand), 0x68)
+    }
+
+    func testMissingCharactersReportNoCodepoint() {
+        XCTAssertEqual(GhosttyInput.unshiftedCodepoint(modifiers: .command) { _ in nil }, 0)
+        XCTAssertEqual(GhosttyInput.unshiftedCodepoint(modifiers: .command) { $0.isEmpty ? "ㄏ" : nil }, 0)
+    }
+
     func testMouseButtonMapping() {
         XCTAssertEqual(GhosttyInput.mouseButton(fromButtonNumber: 0), GHOSTTY_MOUSE_LEFT)
         XCTAssertEqual(GhosttyInput.mouseButton(fromButtonNumber: 1), GHOSTTY_MOUSE_RIGHT)

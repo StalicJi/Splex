@@ -53,12 +53,26 @@ enum GhosttyInput {
             from: (translationMods ?? event.modifierFlags).subtracting([.control, .command]))
 
         keyEvent.unshifted_codepoint = 0
-        if event.type == .keyDown || event.type == .keyUp,
-           let characters = event.characters(byApplyingModifiers: []),
-           let scalar = characters.unicodeScalars.first {
-            keyEvent.unshifted_codepoint = scalar.value
+        if event.type == .keyDown || event.type == .keyUp {
+            keyEvent.unshifted_codepoint = unshiftedCodepoint(
+                modifiers: event.modifierFlags, characters: event.characters(byApplyingModifiers:))
         }
         return keyEvent
+    }
+
+    /// Ghostty 用這個值比對快捷鍵，也用它編碼 kitty keyboard 的鍵碼。
+    /// 注音等非拉丁鍵盤不帶修飾鍵時，C 鍵是「ㄏ」，按著 Command 系統才會轉成 c。
+    /// 這裡若回報「ㄏ」，Cmd+C 會編碼成 Cmd+ㄏ，Claude Code 這類應用程式會把它當成輸入的文字。
+    /// 拉丁鍵盤維持不帶修飾鍵的字元，只有非拉丁字元才改看 Command 的對照。
+    static func unshiftedCodepoint(
+        modifiers: NSEvent.ModifierFlags,
+        characters: (NSEvent.ModifierFlags) -> String?
+    ) -> UInt32 {
+        var unshifted = characters([])
+        if modifiers.contains(.command), unshifted?.allSatisfy(\.isASCII) == false {
+            unshifted = characters(.command)
+        }
+        return unshifted?.unicodeScalars.first?.value ?? 0
     }
 
     /// 要隨按鍵事件送給 Ghostty 的文字。控制字元交給 Ghostty 自己編碼，功能鍵（PUA 區段）不送文字。
