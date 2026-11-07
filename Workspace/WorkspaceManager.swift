@@ -94,7 +94,7 @@ final class WorkspaceManager {
     private(set) var launchedSSH: [SessionID: LaunchedSSH] = [:]
     /// 剛發出啟動卻一直讀不到 `ssh`（例如 .zshrc 吃掉輸入）時，多久後放棄。
     static let launchedSSHTimeout: TimeInterval = 10
-    /// 回到本機 Shell 之後還沒按過鍵的窗格，點 SSH 項目時才能在同一個區塊換 Session 重連。
+    /// 從發出 `ssh` 或回到本機 Shell 之後還沒按過鍵的窗格，點 SSH 項目時才能在同一個區塊換 Session 重連。
     private var reconnectableSessions: Set<SessionID> = []
     /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
     private var lastVisitedAt: [SessionID: Date] = [:]
@@ -360,8 +360,11 @@ final class WorkspaceManager {
     }
 
     /// Splex 剛發出 `ssh` 啟動（Task 13 的 `openSSH` 使用）；`connection` 為 nil 表示未保存項目的再開一個區塊。
+    /// 發出啟動時就算可重用：連線很快失敗（主機名打錯、連線被拒、`.zshrc` 吃掉輸入）時輪詢看不到 `ssh`，
+    /// 等「看到回到提示字元」就永遠等不到，每點一次會多一個區塊。這段時間按過鍵一樣會移除。
     func markLaunched(_ session: SessionID, connection: SSHConnectionID?, command: SSHCommand) {
         launchedSSH[session] = LaunchedSSH(connection: connection, command: command, startedAt: now(), hasStarted: false)
+        reconnectableSessions.insert(session)
         onChange?(.attention)
     }
 
@@ -469,11 +472,13 @@ final class WorkspaceManager {
 
     /// 換 Session 會清掉畫面內容和 Shell 的環境變數，所以活著的 Session 三個條件都要符合：
     /// 停在提示字元、沒有子程序、`ssh` 結束後沒按過鍵。只查按鍵擋不住手打 `npm run dev &` 之後才 `ssh`，
-    /// 只查子程序擋不住用過一小時的 Shell。Pane 已停止時沒有東西會被結束。
+    /// 只查子程序擋不住用過一小時的 Shell。還在 `launchedSSH` 裡的也不算：`ssh` 跑起來前 Shell 看起來停在提示字元，
+    /// 換掉會中斷這次連線。Pane 已停止時沒有東西會被結束。
     private func isReusable(_ sessionID: SessionID, for connection: SSHConnectionID, in workspace: WorkspaceModel) -> Bool {
         guard workspace.sessions[sessionID]?.sshConnectionID == connection else { return false }
         guard let session = liveSession(sessionID) else { return true }
-        return reconnectableSessions.contains(sessionID)
+        return launchedSSH[sessionID] == nil
+            && reconnectableSessions.contains(sessionID)
             && session.isAtShellPrompt
             && !session.hasForegroundChildProcesses
     }
@@ -955,7 +960,7 @@ final class WorkspaceManager {
         }
         let firstLaunch = launch ?? conversation?.resumeLaunch
         // 重開後是全新的本機 Shell，還沒按過鍵，點 SSH 項目時可以在同一個區塊連線。
-        // 帶 launch 的不算：要連線的還在等 ssh 結束，現在就換掉它會中斷這次連線。
+        // 帶 launch 的不是閒置的 Shell：接回的 AI 對話不算，SSH 連線由 `markLaunched` 接手。
         if firstLaunch == nil, sshConnectionID != nil {
             reconnectableSessions.insert(newSessionID)
         }
