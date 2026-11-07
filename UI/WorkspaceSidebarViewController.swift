@@ -25,6 +25,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var isApplyingSelection = false
     /// 這次滑鼠按下時點到的列；用識別值記，點擊過程中列可能變動。
     private var pressedRowID: RowID?
+    private var lastSelectedWorkspaceID: WorkspaceID?
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
     /// 標題與 Quick Access 對齊到同一條線。
     fileprivate static let contentLeading: CGFloat = 20
@@ -506,16 +507,21 @@ final class WorkspaceSidebarViewController: NSViewController {
     }
 
     private func applySelection() {
-        guard let selectedID = manager.selectedWorkspace?.id,
-              let row = rows.firstIndex(where: { $0.id == .workspace(selectedID) }) else {
+        let selectedID = manager.selectedWorkspace?.id
+        let isNewSelection = selectedID != lastSelectedWorkspaceID
+        lastSelectedWorkspaceID = selectedID
+        guard let selectedID, let row = rows.firstIndex(where: { $0.id == .workspace(selectedID) }) else {
             tableView.deselectAll(nil)
             return
         }
-        guard tableView.selectedRow != row else { return }
-        isApplyingSelection = true
-        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        tableView.scrollRowToVisible(row)
-        isApplyingSelection = false
+        if tableView.selectedRow != row {
+            isApplyingSelection = true
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            isApplyingSelection = false
+        }
+        // 只有選取換了才捲動。重載與列號改變不代表使用者要看選取列（別列的狀態更新、被藏的成員轉 WAIT、點群組列展開），
+        // 這時捲動會把剛出現的 WAIT 列或游標下的群組列捲走。不看列號：跳到被藏的成員時可能剛好落在同一列。
+        if isNewSelection { tableView.scrollRowToVisible(row) }
     }
 
     /// 從這個清單拖來的那一列對應的 Workspace；其他來源（例如從 Finder 拖來的檔案）為 nil。

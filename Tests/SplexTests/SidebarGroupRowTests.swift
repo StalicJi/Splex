@@ -328,6 +328,91 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(try label("站場模擬器", row: 0).toolTip, "未重載")
     }
 
+    // MARK: - 捲動
+
+    /// 使用者捲離選取列時，上方被藏的成員轉 WAIT 只改列號，不能把清單拉回選取列，剛出現的 WAIT 列才不會被捲走。
+    func testHiddenMemberAppearingAboveSelectionDoesNotScrollList() throws {
+        try makeDefaultSidebar(height: Self.shortWindowHeight)
+        manager.setGroupCollapsed(project.id, true)
+        manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
+        let selectedRow = table.selectedRow
+        scrollList(toY: 0)
+        let origin = scrollOrigin
+        XCTAssertFalse(isRowFullyVisible(selectedRow), "前提：已經捲離選取列：\(visibleListRect)")
+
+        try XCTUnwrap(fakes[ids["茂林案"]!]).simulateAttention(.bell)
+        sidebar.reload()
+
+        XCTAssertEqual(table.selectedRow, selectedRow + 1, "列號照舊更新")
+        XCTAssertEqual(scrollOrigin, origin, "選取的 Workspace 沒變就不捲動")
+    }
+
+    /// 2 秒一輪的狀態更新最常見：別的 Workspace 狀態改變讓表格重載，列號都沒變，也不能把清單拉回選取列。
+    func testStatusChangeOnOtherRowDoesNotScrollList() throws {
+        try makeDefaultSidebar(height: Self.shortWindowHeight)
+        manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
+        let selectedRow = table.selectedRow
+        scrollList(toY: 0)
+        let origin = scrollOrigin
+        XCTAssertFalse(isRowFullyVisible(selectedRow), "前提：已經捲離選取列：\(visibleListRect)")
+
+        try XCTUnwrap(fakes[ids["站場模擬器"]!]).isAtShellPrompt = true
+        sidebar.reload()
+
+        XCTAssertEqual(try badge(row: 0).status, .idle, "前提：別列的狀態真的變了")
+        XCTAssertEqual(table.selectedRow, selectedRow)
+        XCTAssertEqual(scrollOrigin, origin, "選取的 Workspace 沒變就不捲動")
+    }
+
+    /// 點群組列展開會把選取列推出畫面：清單不能捲動，群組列留在游標下，原地再點一下還是收合，不會切換 Workspace。
+    func testClickingGroupRowDoesNotScrollListSoSecondClickStaysOnGroupRow() throws {
+        try makeDefaultSidebar(height: Self.shortWindowHeight)
+        manager.setGroupCollapsed(project.id, true)
+        let selected = try XCTUnwrap(ids["splex"])
+        manager.selectWorkspace(selected)
+        scrollList(toY: table.rect(ofRow: groupRow).minY)
+        let origin = scrollOrigin
+        XCTAssertTrue(isRowFullyVisible(groupRow), "前提：群組列在畫面上：\(visibleListRect)")
+
+        click(row: groupRow)
+
+        XCTAssertFalse(manager.isGroupCollapsed(project.id))
+        XCTAssertEqual(table.selectedRow, 8, "選取列被推到下面，列號照舊更新")
+        XCTAssertFalse(isRowFullyVisible(8), "前提：選取列被推出畫面")
+        XCTAssertEqual(scrollOrigin, origin, "點群組列不捲動")
+
+        click(row: groupRow)
+
+        XCTAssertTrue(manager.isGroupCollapsed(project.id), "原地再點一下還是點到群組列")
+        XCTAssertEqual(manager.selectedWorkspace?.id, selected, "不切換 Workspace")
+    }
+
+    func testSelectingOffscreenMemberScrollsItIntoView() throws {
+        try makeDefaultSidebar(height: Self.shortWindowHeight)
+        let target = try rowIndex(of: "部署")
+        scrollList(toY: 0)
+        XCTAssertFalse(isRowFullyVisible(target), "前提：目標在畫面外：\(visibleListRect)")
+
+        manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
+
+        XCTAssertTrue(isRowFullyVisible(target), "切換選取要捲到看得見")
+    }
+
+    /// 跳到被藏的成員時，前一個選取的成員回到隱藏，新的成員可能剛好落在同一個列號；列號沒變，但選取換了，還是要捲過去。
+    func testJumpingToHiddenMemberAtSameRowScrollsIntoView() throws {
+        try makeDefaultSidebar(height: Self.shortWindowHeight)
+        manager.setGroupCollapsed(project.id, true)
+        manager.selectWorkspace(try XCTUnwrap(ids["茂林案"]))
+        let row = table.selectedRow
+        scrollList(toY: 0)
+        XCTAssertFalse(isRowFullyVisible(row), "前提：選取列在畫面外：\(visibleListRect)")
+
+        manager.selectWorkspace(try XCTUnwrap(ids["苗栗案"]))
+
+        XCTAssertEqual(table.selectedRow, row, "前提：新的成員落在同一個列號")
+        XCTAssertTrue(isRowFullyVisible(row), "切換選取要捲到看得見")
+    }
+
     // MARK: - Task 8 之前的拖放與右鍵
 
     func testGroupRowCannotBeDraggedAndOpensNoWorkspaceMenu() throws {
@@ -342,17 +427,20 @@ final class SidebarGroupRowTests: XCTestCase {
 
     // MARK: - 輔助
 
-    private func makeDefaultSidebar() throws {
+    /// 矮到清單只放得下約兩列（約 130pt）：捲到頂端時，群組列之後的列都在畫面外，才看得出有沒有捲動。
+    private static let shortWindowHeight: CGFloat = 270
+
+    private func makeDefaultSidebar(height: CGFloat = 1000) throws {
         let members = members.map { (name: $0, project: Optional(project)) }
         try makeSidebar(
             workspaces: [("站場模擬器", nil), ("設備模擬器", nil)] + members + [("splex", nil)],
-            selecting: "站場模擬器")
+            selecting: "站場模擬器", height: height)
     }
 
     /// 走真實的通知路徑：Manager 的變更和主視窗一樣同步重載 Sidebar。
     private func makeSidebar(
         workspaces: [(name: String, project: ProjectModel?)], selecting selected: String, width: CGFloat = 260,
-        projects extraProjects: [ProjectModel] = []
+        height: CGFloat = 1000, projects extraProjects: [ProjectModel] = []
     ) throws {
         var document = WorkspaceDocument()
         document.projects = [project, otherProject] + extraProjects
@@ -370,8 +458,10 @@ final class SidebarGroupRowTests: XCTestCase {
 
         sidebar = WorkspaceSidebarViewController(manager: manager)
         let window = AlwaysKeyWindow(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: 1000), styleMask: [.titled], backing: .buffered, defer: false)
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentViewController = sidebar
+        // 指定 contentViewController 時視窗會改成 View 的大小，要在之後才設定。
+        window.setContentSize(NSSize(width: width, height: height))
         self.window = window
         table = try XCTUnwrap(descendants(of: NSTableView.self, in: sidebar.view).first)
         manager.onChange = { [weak sidebar] _ in sidebar?.reload() }
@@ -381,6 +471,27 @@ final class SidebarGroupRowTests: XCTestCase {
 
     private func layoutWindow() {
         window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private var scrollOrigin: NSPoint {
+        layoutWindow()
+        return table.enclosingScrollView?.contentView.bounds.origin ?? .zero
+    }
+
+    private var visibleListRect: NSRect {
+        layoutWindow()
+        return table.enclosingScrollView?.documentVisibleRect ?? .zero
+    }
+
+    /// 視窗要在畫面上：`scrollRowToVisible` 看的是 `visibleRect`，視窗沒顯示時是空的，捲動量就不是真實的值。
+    private func scrollList(toY y: CGFloat) {
+        window?.orderFront(nil)
+        layoutWindow()
+        table.scroll(NSPoint(x: 0, y: y))
+    }
+
+    private func isRowFullyVisible(_ row: Int) -> Bool {
+        visibleListRect.contains(table.rect(ofRow: row))
     }
 
     private func cell(row: Int) throws -> NSView {
