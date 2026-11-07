@@ -233,6 +233,67 @@ final class SidebarSSHRowTests: XCTestCase {
             SSHConnectionError.duplicate.message)
     }
 
+    /// 別列的狀態改變會讓表格整個重載、換成新的 cell；新裝的 tracking area 不會補送 mouseEntered，
+    /// 按鈕不能因此在游標底下消失，否則照原位置點下去打到的是列本身（開啟項目）。
+    func testSaveButtonStaysWhenTableReloadsUnderCursor() throws {
+        try makeSidebar()
+        let row = try rowIndex(of: "dev@10.0.0.5")
+        let rect = table.rect(ofRow: row)
+        try moveMouse(to: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil))
+        try sshCell(row: row).mouseEntered(with: try hoverEvent(.mouseEntered))
+        XCTAssertFalse(try saveButton(row: "dev@10.0.0.5").isHidden, "前提：滑過時顯示")
+
+        try XCTUnwrap(fakes[try XCTUnwrap(ids["站場模擬器"])]).isAtShellPrompt = true
+        manager.refreshStatuses()
+        layoutWindow()
+
+        XCTAssertEqual(try badge(row: 0).status, .idle, "前提：別列的狀態真的變了，表格重載")
+        XCTAssertFalse(try saveButton(row: "dev@10.0.0.5").isHidden, "游標還在這一列上，按鈕要留著")
+    }
+
+    /// Sidebar 表格裡第一個可以點的按鈕：走視窗真正的滑鼠流程，點保存只保存，不能同時開啟項目。
+    func testClickingSaveButtonOnlySaves() throws {
+        try makeSidebar()
+        var requests: [OpenRequest] = []
+        sidebar.onOpenSSH = { requests.append(OpenRequest(entry: $0, workspace: $1, mode: $2)) }
+        let row = try rowIndex(of: "dev@10.0.0.5")
+        let rect = table.rect(ofRow: row)
+        try moveMouse(to: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil))
+        let cell = try sshCell(row: row)
+        cell.mouseEntered(with: try hoverEvent(.mouseEntered))
+        layoutWindow()
+        let button = try saveButton(in: cell)
+        let location = center(of: button)
+        try moveMouse(to: location)
+        // 測試程序在背景，`sendEvent` 不會把這一下交給按鈕（實測）；照視窗分派滑鼠按下的做法：
+        // hitTest 找到點中的 View，交給它的 mouseDown。按鈕藏起來時點中的是列，事件會一路傳到表格。
+        let target = try XCTUnwrap(window?.contentView?.superview?.hitTest(location))
+        XCTAssertTrue(target === button, "點中的是保存按鈕，不是列：\(target)")
+        window?.postEvent(mouseEvent(.leftMouseUp, at: location), atStart: false)
+        target.mouseDown(with: mouseEvent(.leftMouseDown, at: location))
+
+        let splex = try XCTUnwrap(ids["splex"])
+        XCTAssertEqual(manager.sshConnections(in: splex).map(\.command), [try command("dev@10.0.0.5")])
+        XCTAssertEqual(requests, [], "按保存不能同時開啟項目")
+    }
+
+    /// 保存按鈕平常隱藏，VoiceOver 找不到：未保存的列本身提供「保存連線」動作，執行時和按鈕相同。
+    func testUnsavedRowOffersSaveAsAccessibilityAction() throws {
+        try makeSidebar()
+        let actions = try sshCell(row: try rowIndex(of: "dev@10.0.0.5")).accessibilityCustomActions() ?? []
+        XCTAssertEqual(actions.map(\.name), ["保存連線"])
+        XCTAssertEqual(
+            (try sshCell(row: try rowIndex(of: "autoserver")).accessibilityCustomActions() ?? []).map(\.name), [],
+            "保存的項目沒有這個動作")
+
+        XCTAssertTrue(try XCTUnwrap(actions.first?.handler)())
+
+        let splex = try XCTUnwrap(ids["splex"])
+        XCTAssertEqual(manager.sshConnections(in: splex).map(\.command), [try command("dev@10.0.0.5")])
+        let reused = try sshCell(row: try rowIndex(of: "dev@10.0.0.5"))
+        XCTAssertEqual((reused.accessibilityCustomActions() ?? []).map(\.name), [], "保存後（cell 可能重用）動作要拿掉")
+    }
+
     // MARK: - tooltip 與語音
 
     func testTooltipAndSpokenLabel() throws {
@@ -472,10 +533,24 @@ final class SidebarSSHRowTests: XCTestCase {
 
     private func mouseEvent(_ type: NSEvent.EventType, row: Int) -> NSEvent {
         let rect = table.rect(ofRow: row)
-        return NSEvent.mouseEvent(
-            with: type, location: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), modifierFlags: [],
+        return mouseEvent(type, at: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil))
+    }
+
+    /// `location` 是視窗座標。
+    private func mouseEvent(_ type: NSEvent.EventType, at location: NSPoint) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: type, location: location, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil,
             eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
+    /// 測試視窗回報的游標位置（視窗座標）。
+    private func moveMouse(to location: NSPoint) throws {
+        try XCTUnwrap(window as? SSHRowTestWindow).mouseLocation = location
+    }
+
+    private func center(of view: NSView) -> NSPoint {
+        view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
     }
 
     /// 走 NSTableView 真正的滑鼠流程：它在 mouseDown 裡用追蹤迴圈等放開，所以先把放開事件排進佇列。
@@ -504,8 +579,11 @@ final class SidebarSSHRowTests: XCTestCase {
 }
 
 /// NSTableView 只在 key window 處理點擊與按鍵，而測試程序在背景，真的視窗成不了 key。
+/// 游標位置也由測試指定（預設在視窗外），結果才不受執行測試時真實滑鼠的位置影響。
 private final class SSHRowTestWindow: NSWindow {
+    var mouseLocation = NSPoint(x: -10_000, y: -10_000)
     override var isKeyWindow: Bool { true }
+    override var mouseLocationOutsideOfEventStream: NSPoint { mouseLocation }
 }
 
 /// 代替系統的拖曳資訊：只提供剪貼簿與拖曳來源。

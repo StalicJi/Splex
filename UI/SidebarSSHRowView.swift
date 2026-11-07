@@ -28,12 +28,18 @@ final class SidebarSSHRowView: NSTableCellView {
     private let badge = StatusBadge(style: .glyph)
     private let tokenLabel = NSTextField(labelWithString: "SSH")
     private let nameLabel = NSTextField(labelWithString: "")
-    private let saveButton = NSButton()
+    private let saveButton = SidebarRowButton()
     private var isSaved = true
     private var isHovered = false {
         didSet { updateSaveButton() }
     }
     private var hoverArea: NSTrackingArea?
+    /// 保存按鈕平常是隱藏的，VoiceOver 找不到；未保存的列本身提供同一個動作。
+    private lazy var saveAction = NSAccessibilityCustomAction(name: "保存連線") { [weak self] in
+        guard let onSave = self?.onSave else { return false }
+        onSave()
+        return true
+    }
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -111,6 +117,7 @@ final class SidebarSSHRowView: NSTableCellView {
         let hint = entry.isConnected ? "按下切換窗格" : "按下連線"
         setAccessibilityLabel([entry.name, "SSH", state, hint].joined(separator: "，"))
         saveButton.setAccessibilityLabel("保存連線：\(entry.command.destination)")
+        setAccessibilityCustomActions(entry.isSaved ? [] : [saveAction])
     }
 
     private func updateSaveButton() {
@@ -127,9 +134,27 @@ final class SidebarSSHRowView: NSTableCellView {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
         let area = NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self)
+            rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(area)
         hoverArea = area
+        syncHoverWithMouse()
+    }
+
+    /// 位置到排版時才確定（重用的 cell 換到別列也會重新排版），這時再對一次游標。
+    override func layout() {
+        super.layout()
+        syncHoverWithMouse()
+    }
+
+    /// 新裝的 tracking area 在游標已經在裡面時不會補送 mouseEntered。表格重載換 cell 時就是這樣，
+    /// 不補的話保存按鈕會在游標底下消失，照原位置點下去打到的是列本身（開啟項目），所以裝好後直接看游標位置。
+    /// 和 `.activeInKeyWindow` 一致：視窗不是 key（App 不在前景時一定不是）就當成沒有滑過。
+    private func syncHoverWithMouse() {
+        guard let window, window.isKeyWindow else {
+            isHovered = false
+            return
+        }
+        isHovered = visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -144,5 +169,16 @@ final class SidebarSSHRowView: NSTableCellView {
     override func prepareForReuse() {
         super.prepareForReuse()
         isHovered = false
+    }
+}
+
+/// Sidebar 表格裡的按鈕，要自己處理點擊。
+///
+/// `SidebarTableView` 覆寫了 mouseDown（記下按下的列），AppKit 因此停用表格的手勢辨識，滑鼠事件改走 responder chain。
+/// 沒有覆寫 mouseDown 的 NSButton 這時會把這一下往上交給表格，變成點那一列（實測：按保存變成開啟項目）。
+/// 按鈕也覆寫 mouseDown 就會改走同一套舊行為，自己追蹤點擊；看起來沒做事，但不能刪（`testClickingSaveButtonOnlySaves` 守著）。
+private final class SidebarRowButton: NSButton {
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
     }
 }
