@@ -9,7 +9,7 @@ import AppKit
 /// 所有選單指令都在這裡處理（視窗 delegate 位於 responder chain 上），並轉給 `WorkspaceManager`
 /// 或需要確認的 `WorkspaceActions`。UI 只依賴 `TerminalSession` 協定，不接觸終端機引擎。
 @MainActor
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NSMenuDelegate {
     static let brandToolbarItem = NSToolbarItem.Identifier("Splex.brand")
     static let tabsToolbarItem = NSToolbarItem.Identifier("Splex.tabs")
     /// 視窗很窄時 Tab 列至少保留的寬度，再窄就捲動。
@@ -135,6 +135,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         super.init(window: window)
 
         window.delegate = self
+        attachSSHSubmenu()
         let toolbar = NSToolbar(identifier: "SplexMainToolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -936,13 +937,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let summary = try? await tasks.discardSummary(id)
             let commits = summary.map { "（相對建任務時多了 \($0.commitCount) 個 commit）" } ?? ""
             let uncommitted = summary.map { "（含 \($0.uncommittedCount) 個尚未 commit 的檔案）" } ?? ""
+            let sshNote = WorkspaceActions.sshDeletionNote(count: manager.sshConnections(in: task.workspaceID).count)
             let detail = [
                 "會刪除：",
                 "・branch \(task.branch)\(commits)",
                 "・worktree 資料夾 \(task.worktreePath)\(uncommitted)",
                 "・這個任務的 Workspace 與其中的終端機",
+                sshNote.map { "・\($0)" },
                 "無法復原。",
-            ].joined(separator: "\n")
+            ].compactMap { $0 }.joined(separator: "\n")
             WorkspaceActions.confirm(
                 on: window, message: "要丟棄任務「\(task.name)」嗎？", detail: detail, confirmTitle: "丟棄"
             ) { [weak self] in
@@ -1002,6 +1005,73 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             tasks.resumeWork(task.id)
         }
         content.focusActiveTerminal(force: true)
+    }
+
+    // MARK: - SSH 選單
+
+    /// 作用中窗格所屬的 SSH 項目；窗格沒有在跑 `ssh` 時是 nil。
+    private var activePaneSSHEntry: SSHEntry? {
+        guard let workspace = manager.selectedWorkspace, let tab = workspace.selectedTab,
+              let sessionID = tab.paneSessions[tab.activePaneID] else { return nil }
+        return manager.sshEntries(in: workspace.id).first { $0.sessions.contains(sessionID) }
+    }
+
+    func fillSSHMenu(_ menu: NSMenu) {
+        let workspaceID = manager.selectedWorkspace?.id
+        SSHMenuBuilder.fill(
+            menu, workspaceID: workspaceID, entries: workspaceID.map(manager.sshEntries(in:)) ?? [],
+            activePaneEntry: activePaneSSHEntry, target: self)
+    }
+
+    /// 把「終端機 › SSH 連線」子選單交給這個視窗填內容；子選單在 `MainMenu` 建立，當時還沒有視窗。
+    private func attachSSHSubmenu() {
+        let terminalMenu = NSApp.mainMenu?.items.first { $0.submenu?.title == "終端機" }?.submenu
+        terminalMenu?.items.first { $0.submenu?.title == "SSH 連線" }?.submenu?.delegate = self
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        fillSSHMenu(menu)
+    }
+
+    /// 打字可選的 SSH 選單（`⌥⌘S`）。這個動作不列入 `terminalActions`：開著 Git 歷史或審閱也能用。
+    @objc func presentSSHMenu(_ sender: Any?) {
+        let menu = NSMenu(title: "SSH 連線")
+        fillSSHMenu(menu)
+        sidebar.presentSSHMenu(menu)
+    }
+
+    @objc func openSSHMenuItem(_ sender: NSMenuItem) {
+        guard let selection = sender.representedObject as? SSHMenuSelection else { return }
+        openSSH(selection.entryID, in: selection.workspaceID, mode: selection.mode)
+    }
+
+    @objc func saveActivePaneSSH(_ sender: Any?) {
+        guard let workspaceID = manager.selectedWorkspace?.id, let entry = activePaneSSHEntry, !entry.isSaved,
+              let window else { return }
+        do {
+            try manager.saveUnsavedSSH(entry.command, in: workspaceID)
+        } catch {
+            WorkspaceSidebarViewController.saveFailureAlert(for: error).beginSheetModal(for: window)
+        }
+    }
+
+    @objc func newSSHConnection(_ sender: Any?) {
+        guard let workspaceID = manager.selectedWorkspace?.id, let window else { return }
+        SSHConnectionSheet.present(workspaceID: workspaceID, editing: nil, manager: manager, window: window)
+    }
+
+    @objc func editSSHConnection(_ sender: NSMenuItem) {
+        guard let selection = sender.representedObject as? SSHMenuSelection, case .saved(let id) = selection.entryID,
+              let window else { return }
+        SSHConnectionSheet.present(
+            workspaceID: selection.workspaceID, editing: id, manager: manager, window: window)
+    }
+
+    /// 只移除清單項目，不中斷連線中的區塊（spec 5.5），所以不用確認。
+    @objc func deleteSSHConnection(_ sender: NSMenuItem) {
+        guard let selection = sender.representedObject as? SSHMenuSelection,
+              case .saved(let id) = selection.entryID else { return }
+        manager.removeSSHConnection(id, in: selection.workspaceID)
     }
 
     @objc func jumpToAttention(_ sender: Any?) {
@@ -1155,6 +1225,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return isReviewing
         case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)),
              #selector(editWorkspaceSettings(_:)), #selector(openFromWorktree(_:)):
+            return workspace != nil
+        case #selector(presentSSHMenu(_:)):
             return workspace != nil
         case #selector(toggleSelectedGroup(_:)):
             return workspace.flatMap { manager.groupID(of: $0.id) } != nil

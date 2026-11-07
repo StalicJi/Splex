@@ -136,6 +136,24 @@ final class MainMenuShortcutTests: XCTestCase {
         XCTAssertNil(Self.shortcut("b", [.option, .command]), "⌥⌘B 留給 Git 歷史")
     }
 
+    func testOptionCommandSIsFreeAndAssigned() throws {
+        let terminalMenu = try submenu("終端機", in: MainMenu.make())
+        let owners = terminalMenu.items.filter {
+            $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == [.command, .option]
+        }
+        XCTAssertEqual(owners.map(\.title), ["選擇 SSH 連線…"])
+        XCTAssertEqual(owners.first?.action, #selector(MainWindowController.presentSSHMenu(_:)))
+        let others = MainMenu.make().items.compactMap(\.submenu).filter { $0.title != "終端機" }.flatMap(\.items).filter {
+            $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == [.command, .option]
+        }
+        XCTAssertTrue(others.isEmpty, "其他選單不能用 ⌥⌘S：\(others.map(\.title))")
+    }
+
+    func testTerminalMenuHasSSHSubmenu() throws {
+        let terminalMenu = try submenu("終端機", in: MainMenu.make())
+        XCTAssertNotNil(terminalMenu.items.first { $0.title == "SSH 連線" }?.submenu)
+    }
+
     func testHelpMenuHasSingleLegendItem() throws {
         let mainMenu = MainMenu.make()
         let helpItem = try XCTUnwrap(mainMenu.items.last)

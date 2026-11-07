@@ -163,6 +163,11 @@ enum MainMenu {
         menu.addItem(item("放大窗格", #selector(MainWindowController.togglePaneZoom(_:)), "\r", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("關閉窗格", #selector(MainWindowController.closePane(_:)), "w"))
+        menu.addItem(.separator())
+        menu.addItem(item("選擇 SSH 連線…", #selector(MainWindowController.presentSSHMenu(_:)), "s",
+                          [.command, .option]))
+        // 內容在選單打開時由 `MainWindowController` 填入（見 `attachSSHSubmenu`）。
+        menu.addItem(submenuItem(NSMenu(title: "SSH 連線")))
         return menu
     }
 

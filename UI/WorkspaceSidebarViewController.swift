@@ -467,9 +467,25 @@ final class WorkspaceSidebarViewController: NSViewController {
     private func present(_ menu: NSMenu, anchoredTo button: NSButton) {
         if button.window != nil && !button.isHiddenOrHasHiddenAncestor {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + Spacing.tight), in: button)
-        } else if let contentView = view.window?.contentView {
-            let center = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
-            menu.popUp(positioning: nil, at: center, in: contentView)
+        } else {
+            presentAtWindowCenter(menu)
+        }
+    }
+
+    private func presentAtWindowCenter(_ menu: NSMenu) {
+        guard let contentView = view.window?.contentView else { return }
+        let center = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+        menu.popUp(positioning: nil, at: center, in: contentView)
+    }
+
+    /// SSH 選單：Sidebar 顯示時貼在選取的 Workspace 列下方；收起（例如 Focus Mode）時在視窗中央。
+    func presentSSHMenu(_ menu: NSMenu) {
+        let row = tableView.selectedRow
+        if row >= 0, tableView.window != nil, !tableView.isHiddenOrHasHiddenAncestor {
+            let rowRect = tableView.rect(ofRow: row)
+            menu.popUp(positioning: nil, at: NSPoint(x: rowRect.minX, y: rowRect.maxY), in: tableView)
+        } else {
+            presentAtWindowCenter(menu)
         }
     }
 

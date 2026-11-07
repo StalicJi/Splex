@@ -68,6 +68,11 @@ enum WorkspaceActions {
         }
     }
 
+    /// 刪除 Workspace 或丟棄任務時附上的提醒；沒有保存的連線就不提。
+    static func sshDeletionNote(count: Int) -> String? {
+        count > 0 ? "也會一併刪除 \(count) 個 SSH 連線設定。" : nil
+    }
+
     /// 刪除 Workspace 設定。有執行中的終端機時明確警告，並提供取消。
     static func deleteWorkspace(_ id: WorkspaceID, manager: WorkspaceManager, window: NSWindow) {
         guard let workspace = manager.workspace(id) else { return }
@@ -75,9 +80,11 @@ enum WorkspaceActions {
         let message = running > 0
             ? "「\(workspace.name)」中有 \(running) 個執行中的終端機"
             : "要刪除 Workspace「\(workspace.name)」嗎？"
-        let detail = running > 0
+        let baseDetail = running > 0
             ? "刪除 Workspace 會終止這些終端機中的程序，且無法復原。不會刪除任何檔案。"
             : "只會移除 Splex 中的 Workspace 設定，不會刪除任何檔案。"
+        let detail = [baseDetail, sshDeletionNote(count: manager.sshConnections(in: id).count)]
+            .compactMap { $0 }.joined(separator: "\n")
         confirm(on: window, message: message, detail: detail,
                 confirmTitle: running > 0 ? "結束終端機並刪除" : "刪除") {
             manager.deleteWorkspace(id)
