@@ -27,6 +27,7 @@ final class StatusLegendWindowController: NSWindowController {
         let content = NSStackView(views: [
             section("終端機", terminalRows()),
             section("檢查", checkRows()),
+            section("群組與 SSH", groupAndSSHRows()),
             section("數字", numberRows()),
         ])
         content.orientation = .vertical
@@ -84,6 +85,13 @@ final class StatusLegendWindowController: NSWindowController {
         case .failed: "有檢查失敗、逾時或無法開始"
         case .incomplete: "檢查被停止或 App 結束時中斷"
         }
+    }
+
+    private func groupAndSSHRows() -> [NSView] {
+        [
+            dataRow("⌘3–7", "群組列：同一個 Project 的 Workspace 收在一起，右側是成員的編號範圍；點一下展開或收合"),
+            dataRow("SSH", "Workspace 底下的 SSH 連線；點一下連線或跳到該窗格，灰字代表未連線"),
+        ]
     }
 
     private func numberRows() -> [NSView] {

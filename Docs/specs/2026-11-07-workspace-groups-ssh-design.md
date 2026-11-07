@@ -1,6 +1,6 @@
 # Workspace 分組與 SSH 連線管理設計
 
-> 尚未實作。
+> 已實作（commit 範圍：`84c4a30` 之後到本次文件 commit，共 25 個 commit，見 `git log 84c4a30..HEAD`）。實作時和原文不同之處以「實作時調整」標明。
 
 2026-11-07。本版已納入對抗檢視（攻方 A 正確性、攻方 B 介面化簡、守方查證）的結論與使用者拍板，紀錄見第 11 節。
 
@@ -204,7 +204,11 @@ Sidebar 第一行可用約 184pt（寬度 220pt 時），上限 360pt。狀態�
 
 **重用的代價：** 換 Session 會清掉這個區塊的畫面內容和 Shell 的環境變數。子程序與按鍵兩個條件要並用：只查按鍵擋不住手打 `npm run dev &` 之後才 `ssh`；只查子程序擋不住用過一小時的 Shell。
 
+> **實作時調整（`ProcessArguments.isInteractiveShell`）：** Shell 帶了腳本參數（例如 `bash deploy.sh`）就不算停在提示字元，所以跑腳本的窗格會顯示 RUN；bash 的 `--rcfile`、`--init-file`、`-o`、`+o`、`-O`、`+O` 的下一個參數視為選項的值，不當成腳本。
+
 **按鍵的起算點：** `WorkspaceManager` 用執行期的 `reconnectableSessions: Set<SessionID>` 記錄。輪詢第一次看到窗格從 `ssh` 回到提示字元時加入，`terminalSessionDidReceiveUserInput` 時移除。不能從最後一次看到 `ssh` 起算，否則輸入 `exit` 本身就算按過鍵。最多有約 2.5 秒的空窗，這段時間打的字不算；背景工作由子程序條件擋住。
+
+> **實作時調整（按鍵的起算點）：** Splex 發出啟動時就把窗格列入 `reconnectableSessions`，連線很快失敗、輪詢從沒看過 `ssh` 時也能重用同一個區塊；還在 `launchedSSH` 裡的窗格不重用。App 重開時，只有這次啟動不會跑任何指令的窗格（沒有 `defaultCommand`）才列入。
 
 **啟動方式：** `SessionLaunch.command` 改成 Optional，新增 `initialInput`。SSH 啟動時 `command` 是 nil（也略過 `defaultCommand`），`initialInput` 是 `SSHCommand.launchInput`，由 `GhosttyTerminalSession.makeSurface` 設到 `surfaceConfig.initial_input`：
 
@@ -241,7 +245,7 @@ ssh <逐一 POSIX 單引號的參數>\n
 | 新增 | Workspace 右鍵、選單列、`⌥⌘S` | 開 sheet |
 | 保存手動的 `ssh` | 項目尾端按鈕、項目右鍵、選單列 | 用連線目標當名稱直接存；連線中的窗格寫入 `launchedSSH` 並覆寫 `sshConnectionID` |
 | 編輯 | 項目右鍵、選單列 | 開 sheet，可改名稱和連線目標。Splex 開的窗格維持對應，改動下次開啟才生效 |
-| 刪除 | 項目右鍵、選單列 | 只移除清單項目，不中斷連線中的區塊；該區塊之後顯示為未保存，清掉指向它的 `sshConnectionID` 和 `launchedSSH` 紀錄 |
+| 刪除 | 項目右鍵、選單列 | **實作時調整：不跳確認。** 只移除清單項目，不中斷連線中的區塊；該區塊之後顯示為未保存，清掉指向它的 `sshConnectionID` 和 `launchedSSH` 紀錄 |
 | 刪除 Workspace | 既有的確認視窗 | 有保存連線時，訊息多寫一句會一併刪除 N 個 SSH 連線設定 |
 | 丟棄任務 | `MainWindowController.discardTask` 的確認視窗 | detail 清單同樣多寫一行 |
 

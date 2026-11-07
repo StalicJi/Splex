@@ -49,6 +49,18 @@ final class StatusLegendTests: XCTestCase {
         XCTAssertLessThanOrEqual(staleLabel.intrinsicContentSize.width, StatusBadge.fullWidth, "和符號同一欄，不被截掉")
     }
 
+    func testLegendExplainsGroupRowAndSSHRow() throws {
+        let controller = StatusLegendWindowController()
+        let contentView = try XCTUnwrap(controller.window?.contentView)
+        let texts = allSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
+
+        XCTAssertTrue(controller.sectionTitles.contains("群組與 SSH"))
+        XCTAssertTrue(texts.contains("⌘3–7"), "\(texts)")
+        XCTAssertTrue(texts.contains { $0.contains("群組") && $0.contains("成員") && $0.contains("編號範圍") }, "\(texts)")
+        XCTAssertTrue(texts.contains("SSH"), "\(texts)")
+        XCTAssertTrue(texts.contains { $0.contains("灰字") && $0.contains("未連線") }, "\(texts)")
+    }
+
     func testCheckSymbolTintFollowsAppearance() throws {
         let previous = StatusBadge.palette
         defer { StatusBadge.palette = previous }

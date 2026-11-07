@@ -10,6 +10,8 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 - 多個 Workspace（獨立的工作環境），左側 Sidebar 切換；切換時其他 Workspace 的程序持續執行
 - 每個 Workspace 可有多個 Tab，Tab 內可水平 / 垂直分割，分隔線可拖曳
+- 同一個 Project 有 2 個以上 Workspace 時，Sidebar 自動收成一組：群組列顯示編號範圍（例如 ⌘3–7），點一下展開或收合；收合時選取中、等你或失敗的成員仍會留在下方；任務 Workspace 不併入
+- SSH 連線：每個 Workspace 底下列出保存的連線，以及窗格裡手打的 `ssh`（可一鍵保存）；點一下連線或跳到該窗格，按住 ⌥ 再開一個區塊；斷線後灰字顯示未連線，可在同一個區塊重連。新增、編輯、刪除用 Workspace 右鍵、項目右鍵或 ⌥⌘S 選單。不儲存密碼，App 重開也不自動重連；窗格標題列與狀態列會標示 `SSH` 與連線目標
 - Workspace 可關聯 Project（同一目錄共用），標頭顯示目錄、Git branch、執行中數量
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
 - Workspace 設定自動保存；重新開啟 App 時還原版面，經使用者同意才重新啟動終端機
@@ -108,6 +110,7 @@ Bash(splex task wait:*)
 | 新任務 | ⇧⌘N |
 | 把鍵盤焦點移到 Workspace 清單 | ⇧⌘L（方向鍵切換，Return 回到終端機） |
 | 跳到需要注意的終端機 | ⌘⇧U |
+| SSH 連線選單 | ⌥⌘S |
 
 完整說明與 Ghostty 預設快捷鍵的差異見 [Docs/WORKSPACE_ARCHITECTURE.md](Docs/WORKSPACE_ARCHITECTURE.md) 第 7 節。
 
