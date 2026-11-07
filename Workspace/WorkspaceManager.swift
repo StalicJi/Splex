@@ -15,11 +15,13 @@ enum WorkspaceChange: Equatable {
 enum SSHConnectionError: Error, Equatable {
     case workspaceNotFound
     case duplicate
+    case connectionNotFound
 
     var message: String {
         switch self {
         case .workspaceNotFound: return "這個 Workspace 已不存在。"
         case .duplicate: return "這個 Workspace 已經有相同參數的連線。"
+        case .connectionNotFound: return "這個連線已被刪除。"
         }
     }
 }
@@ -286,12 +288,15 @@ final class WorkspaceManager {
     }
 
     /// 只改清單項目；已開啟的窗格維持原樣，下次開啟才用新參數。
+    /// 編輯 sheet 開著時連線可能已從選單刪掉，這時丟出錯誤，sheet 才不會當成儲存成功。
     func updateSSHConnection(
         _ id: SSHConnectionID, name: String, command: SSHCommand, in workspaceID: WorkspaceID
     ) throws {
         guard workspace(workspaceID) != nil else { throw SSHConnectionError.workspaceNotFound }
         let connections = sshConnections(in: workspaceID)
-        guard let index = connections.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = connections.firstIndex(where: { $0.id == id }) else {
+            throw SSHConnectionError.connectionNotFound
+        }
         guard !connections.contains(where: { $0.id != id && $0.command == command }) else {
             throw SSHConnectionError.duplicate
         }

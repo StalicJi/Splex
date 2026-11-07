@@ -101,6 +101,21 @@ final class SSHConnectionSheetTests: XCTestCase {
         XCTAssertTrue(labels(in: sheet).contains { !$0.isHidden && $0.stringValue == SSHConnectionError.workspaceNotFound.message })
     }
 
+    func testSavingAfterConnectionDeletedShowsErrorAndStaysOpen() throws {
+        let (manager, id, window) = try makeFixture()
+        let command = try XCTUnwrap(try? SSHCommand.parse("u@host").get())
+        let connectionID = try manager.addSSHConnection(name: "prod", command: command, to: id)
+        SSHConnectionSheet.present(workspaceID: id, editing: connectionID, manager: manager, window: window, hosts: [])
+        let sheet = try XCTUnwrap(window.attachedSheet)
+
+        manager.removeSSHConnection(connectionID, in: id)
+        try button("儲存", in: sheet).performClick(nil)
+
+        XCTAssertTrue(window.attachedSheet === sheet, "不能當成成功關掉")
+        XCTAssertTrue(labels(in: sheet).contains { !$0.isHidden && $0.stringValue == SSHConnectionError.connectionNotFound.message })
+        XCTAssertEqual(manager.sshConnections(in: id), [])
+    }
+
     // MARK: - 輔助
 
     private func makeFixture() throws -> (WorkspaceManager, WorkspaceID, NSWindow) {

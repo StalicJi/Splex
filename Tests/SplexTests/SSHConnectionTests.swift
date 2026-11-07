@@ -112,6 +112,20 @@ final class SSHConnectionTests: XCTestCase {
         XCTAssertEqual(manager.sshConnections(in: workspaceID).first?.command, try command("a@one"))
     }
 
+    /// 編輯 sheet 開著時從選單刪掉這條連線：按儲存要回報錯誤，不能當成成功。
+    func testUpdateOfDeletedConnectionThrows() throws {
+        let manager = makeManager()
+        let workspaceID = try makeWorkspace(in: manager)
+        let id = try manager.addSSHConnection(name: "甲", command: command("a@one"), to: workspaceID)
+        manager.removeSSHConnection(id, in: workspaceID)
+
+        XCTAssertThrowsError(
+            try manager.updateSSHConnection(id, name: "改名", command: command("a@one"), in: workspaceID)
+        ) { XCTAssertEqual($0 as? SSHConnectionError, .connectionNotFound) }
+        XCTAssertEqual(manager.sshConnections(in: workspaceID), [], "不會因為儲存又加回來")
+        XCTAssertEqual(SSHConnectionError.connectionNotFound.message, "這個連線已被刪除。")
+    }
+
     func testRemoveDeletesOnlyThatConnection() throws {
         let manager = makeManager()
         let workspaceID = try makeWorkspace(in: manager)
