@@ -382,6 +382,21 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitUntil("回到提示字元", condition: { session.isAtShellPrompt })
     }
 
+    /// 一般流程仍能重用：照 Splex 開 SSH 窗格的方式啟動（預設登入 Shell 加 `initialInput`，這裡用 echo 代替 ssh），
+    /// 指令結束回到有 shell integration 的提示字元後，PTY 上只有 login 和 Shell，關閉也不用確認。
+    /// 用的是使用者真實的登入 Shell 與設定（同 App）：設定 ZDOTDIR 來隔離會蓋掉 Ghostty 注入的 shell integration（實測），
+    /// 關閉確認就會一直是 true。
+    func testLoginShellBackAtPromptPassesReuseChecks() throws {
+        var configuration = TerminalSessionConfiguration()
+        configuration.initialInput = "echo splex-launch-done\n"
+        let session = try startSession(configuration)
+
+        waitForLine(in: session, timeout: 30, description: "啟動輸入執行完") { $0 == "splex-launch-done" }
+        waitUntil("回到提示字元", timeout: 30, condition: { session.isAtShellPrompt })
+        waitUntil("shell integration 回報停在提示字元，關閉不用確認", condition: { !session.needsCloseConfirmation })
+        XCTAssertFalse(session.hasOtherProcessesOnTerminal, "PTY 上只有 login 和 Shell")
+    }
+
     /// 重用區塊前查整個 PTY：經過 libghostty 與 login 包裝啟動的 Shell 停在提示字元時不能誤擋（login 是 root，
     /// 讀得到才算祖先）；進了巢狀 Shell 之後，外層的背景工作不是前景的子程序，也要擋下。
     func testOtherProcessesOnTerminalIncludeOuterShellJobs() throws {
