@@ -508,7 +508,9 @@ final class WorkspaceContentViewController: NSViewController {
         let branch = branches.branch(for: directory)
         branchLabel.stringValue = branch ?? ""
         branchGroup.setAccessibilityLabel(branch.map { "Branch：\($0)" })
-        let path = (directory as NSString).abbreviatingWithTildeInPath
+        // ssh 窗格的本機目錄與 Branch 不代表遠端，改顯示連線目標。
+        let sshDestination = activeSession.flatMap { manager.liveSession($0) }?.sshCommand?.destination
+        let path = sshDestination.map { "SSH \($0)" } ?? (directory as NSString).abbreviatingWithTildeInPath
         pathLabel.stringValue = path
         pathLabel.toolTip = path
         let hasStoppedSessions = workspace.tabs.contains { tab in
@@ -517,7 +519,7 @@ final class WorkspaceContentViewController: NSViewController {
 
         var segments: [NSView] = []
         if activeTab?.zoomedPaneID != nil { segments.append(zoomLabel) }
-        if branch != nil { segments.append(branchGroup) }
+        if branch != nil, sshDestination == nil { segments.append(branchGroup) }
         segments.append(pathLabel)
         if hasStoppedSessions { segments.append(restartAllButton) }
         setStatusSegments(segments)
@@ -591,6 +593,7 @@ final class WorkspaceContentViewController: NSViewController {
                 status: manager.status(of: sessionID, in: workspace.id),
                 codingAgent: agents[pane],
                 agentBadge: agents[pane].map(AgentMonitor.monitoredAgents.contains) == true ? agentBadge(sessionID) : nil,
+                sshDestination: live?.sshCommand?.destination,
                 directory: (directory(of: sessionID, in: workspace) as NSString).abbreviatingWithTildeInPath,
                 isZoomed: tab.zoomedPaneID == pane,
                 canZoom: canZoom)

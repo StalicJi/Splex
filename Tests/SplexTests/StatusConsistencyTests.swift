@@ -166,6 +166,22 @@ final class StatusConsistencyTests: XCTestCase {
                        .waiting("等你授權"))
     }
 
+    // MARK: - SSH
+
+    func testStatusBarShowsSSHDestinationInsteadOfBranchAndPath() throws {
+        let scene = try makeScene()
+        let session = try XCTUnwrap(workspaces.liveSession(scene.claudeSession) as? FakeTerminalSession)
+        session.codingAgent = nil
+        session.sshCommand = SSHCommand(arguments: ["u@host"])
+        workspaces.selectWorkspace(scene.a)
+        try contentController(of: scene.window).reloadAttentionMarks()
+        scene.window.contentView?.layoutSubtreeIfNeeded()
+
+        let fields = descendants(of: NSTextField.self, in: scene.window.contentView)
+            .filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+        XCTAssertTrue(fields.contains("SSH u@host"), "\(fields)")
+    }
+
     // MARK: - 輔助
 
     /// `taskState` 不是 nil 時，A 是這個狀態的任務 Workspace。

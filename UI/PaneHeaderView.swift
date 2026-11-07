@@ -8,6 +8,8 @@ struct PaneHeader: Equatable {
     let codingAgent: CodingAgent?
     /// Claude Code 執行中的子代理數（來自 `AgentMonitor`）；nil 時不顯示。
     var agentBadge: AgentBadge? = nil
+    /// 前景是互動式 ssh 時的連線目標；非 nil 時目錄欄改顯示它，並在名稱前加 SSH 標記。
+    var sshDestination: String? = nil
     /// 已縮寫成 `~` 開頭的目前目錄。
     let directory: String
     let isZoomed: Bool
@@ -59,6 +61,7 @@ final class PaneHeaderView: NSView {
 
     private let badge = StatusBadge(style: .glyph)
     private let agentIcon = NSImageView()
+    private let sshLabel = NSTextField(labelWithString: "SSH")
     private let subagentCount = SubagentCountView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let directoryLabel = Typography.dataLabel()
@@ -106,10 +109,19 @@ final class PaneHeaderView: NSView {
             agentIcon.heightAnchor.constraint(equalToConstant: Self.agentIconSize),
         ])
 
+        // agentIcon 固定 12×12 放不下文字，所以 SSH 標記是獨立的標籤。
+        sshLabel.identifier = NSUserInterfaceItemIdentifier("sshToken")
+        sshLabel.font = Typography.token
+        sshLabel.textColor = .secondaryLabelColor
+        sshLabel.isHidden = true
+        sshLabel.setAccessibilityElement(false)
+        sshLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        directoryLabel.identifier = NSUserInterfaceItemIdentifier("paneDirectory")
+
         configureButtons()
         configureMoreMenu()
 
-        let texts = NSStackView(views: [badge, agentIcon, subagentCount, titleLabel, directoryLabel])
+        let texts = NSStackView(views: [badge, agentIcon, sshLabel, subagentCount, titleLabel, directoryLabel])
         texts.spacing = Spacing.tight
         let buttons = NSStackView(views: [moreButton, zoomButton, splitButton, closeButton])
         buttons.spacing = Spacing.hairline
@@ -170,11 +182,13 @@ final class PaneHeaderView: NSView {
         subagentCount.badge = newHeader.agentBadge
         titleLabel.stringValue = newHeader.title
         titleLabel.toolTip = newHeader.title
-        directoryLabel.stringValue = newHeader.directory
-        directoryLabel.toolTip = newHeader.directory
+        let shownDirectory = newHeader.sshDestination ?? newHeader.directory
+        sshLabel.isHidden = newHeader.sshDestination == nil
+        directoryLabel.stringValue = shownDirectory
+        directoryLabel.toolTip = shownDirectory
         setAccessibilityLabel(
             [newHeader.codingAgent?.displayName, subagentCount.spokenText, newHeader.title,
-             newHeader.status?.spokenName, newHeader.directory]
+             newHeader.status?.spokenName, newHeader.sshDestination.map { "SSH，\($0)" } ?? newHeader.directory]
                 .compactMap { $0 }.joined(separator: "，"))
 
         let zoomTitle = newHeader.isZoomed ? "還原窗格" : "放大窗格"

@@ -265,6 +265,53 @@ final class PaneHeaderTests: XCTestCase {
         return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
     }
 
+    // MARK: - SSH 標示
+
+    func testSSHHeaderShowsTokenAndDestination() {
+        let view = PaneHeaderView(pane: PaneID())
+        view.update(sshHeader(sshDestination: "u@host"), isActive: true)
+
+        XCTAssertFalse(sshLabel(in: view).isHidden)
+        XCTAssertEqual(sshLabel(in: view).stringValue, "SSH")
+        XCTAssertEqual(directoryLabel(in: view).stringValue, "u@host")
+        XCTAssertTrue(view.accessibilityLabel()?.contains("SSH，u@host") == true, "\(view.accessibilityLabel() ?? "")")
+    }
+
+    func testNonSSHHeaderHidesToken() {
+        let view = PaneHeaderView(pane: PaneID())
+        view.update(sshHeader(sshDestination: nil), isActive: true)
+
+        XCTAssertTrue(sshLabel(in: view).isHidden)
+        XCTAssertEqual(directoryLabel(in: view).stringValue, "~/p")
+        XCTAssertFalse(view.accessibilityLabel()?.contains("SSH") == true)
+    }
+
+    func testHeaderRefreshesWhenOnlySSHDestinationChanges() {
+        let view = PaneHeaderView(pane: PaneID())
+        view.update(sshHeader(sshDestination: nil), isActive: true)
+        view.update(sshHeader(sshDestination: "u@host"), isActive: true)
+        XCTAssertEqual(directoryLabel(in: view).stringValue, "u@host")
+        XCTAssertFalse(sshLabel(in: view).isHidden)
+
+        view.update(sshHeader(sshDestination: nil), isActive: true)
+        XCTAssertEqual(directoryLabel(in: view).stringValue, "~/p")
+        XCTAssertTrue(sshLabel(in: view).isHidden)
+    }
+
+    private func sshHeader(sshDestination: String?) -> PaneHeader {
+        PaneHeader(
+            title: "u@box: ~", status: nil, codingAgent: nil, sshDestination: sshDestination, directory: "~/p",
+            isZoomed: false, canZoom: false)
+    }
+
+    private func sshLabel(in view: NSView) -> NSTextField {
+        descendants(of: NSTextField.self, in: view).first { $0.identifier?.rawValue == "sshToken" } ?? NSTextField()
+    }
+
+    private func directoryLabel(in view: NSView) -> NSTextField {
+        descendants(of: NSTextField.self, in: view).first { $0.identifier?.rawValue == "paneDirectory" } ?? NSTextField()
+    }
+
     private func makeWorkspace() throws -> (WorkspaceManager, WorkspaceID, PaneID) {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(),
