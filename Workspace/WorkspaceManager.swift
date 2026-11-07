@@ -82,6 +82,10 @@ final class WorkspaceManager {
     /// 上一輪算出的終端機狀態。前景指令開始、結束沒有事件，靠 `refreshStatuses()` 定期比對，有變才重繪。
     private var lastStatuses: [SessionID: SessionStatus] = [:]
     private var lastSSHCommands: [SessionID: SSHCommand] = [:]
+    /// Splex 自己開的 `ssh` 窗格；開啟後第一次讀到 `sshCommand` 前也算連線中。
+    private(set) var launchedSSH: [SessionID: LaunchedSSH] = [:]
+    /// 剛發出啟動卻一直讀不到 `ssh`（例如 .zshrc 吃掉輸入）時，多久後放棄。
+    static let launchedSSHTimeout: TimeInterval = 10
     /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
     private var lastVisitedAt: [SessionID: Date] = [:]
     private let now: () -> Date
@@ -297,7 +301,98 @@ final class WorkspaceManager {
                 workspace.sessions[sessionID]?.sshConnectionID = nil
             }
         }
+        launchedSSH = launchedSSH.filter { $0.value.connection != id }
         commit([.list])
+    }
+
+    // MARK: - SSH 項目與窗格的對應
+
+    /// 保存的連線依清單順序在前，未保存的依窗格順序在後。
+    func sshEntries(in workspaceID: WorkspaceID) -> [SSHEntry] {
+        guard let workspace = workspace(workspaceID) else { return [] }
+        let connections = sshConnections(in: workspaceID)
+        var sessionsByEntry: [SSHEntry.ID: [SessionID]] = [:]
+        var unsavedOrder: [SSHEntry.ID] = []
+        for sessionID in workspace.tabs.flatMap({ tab in tab.layout.paneIDs.compactMap { tab.paneSessions[$0] } }) {
+            guard let entryID = sshEntryID(of: sessionID, connections: connections) else { continue }
+            if sessionsByEntry[entryID] == nil, case .unsaved = entryID { unsavedOrder.append(entryID) }
+            sessionsByEntry[entryID, default: []].append(sessionID)
+        }
+        let saved = connections.map { connection in
+            SSHEntry(id: .saved(connection.id), name: connection.name, command: connection.command,
+                     sessions: sessionsByEntry[.saved(connection.id)] ?? [])
+        }
+        let unsaved = unsavedOrder.compactMap { entryID -> SSHEntry? in
+            guard case .unsaved(let command) = entryID else { return nil }
+            return SSHEntry(id: entryID, name: command.destination, command: command,
+                            sessions: sessionsByEntry[entryID] ?? [])
+        }
+        return saved + unsaved
+    }
+
+    /// 把手打的 `ssh` 存成連線，並讓已連線中的窗格立刻對到它。
+    @discardableResult
+    func saveUnsavedSSH(_ command: SSHCommand, in workspaceID: WorkspaceID) throws -> SSHConnectionID {
+        guard !command.containsSecretTool else { throw SSHCommandError.secretTool }
+        let id = try addSSHConnection(name: "", command: command, to: workspaceID)
+        let linked = sshEntries(in: workspaceID).first { $0.id == .saved(id) }?.sessions ?? []
+        for sessionID in linked {
+            mutateSession(sessionID, in: workspaceID) { $0.sshConnectionID = id }
+        }
+        if !linked.isEmpty { commit([.list]) }
+        return id
+    }
+
+    /// Splex 剛發出 `ssh` 啟動（Task 13 的 `openSSH` 使用）；`connection` 為 nil 表示未保存項目的再開一個區塊。
+    func markLaunched(_ session: SessionID, connection: SSHConnectionID?, command: SSHCommand) {
+        launchedSSH[session] = LaunchedSSH(connection: connection, command: command, startedAt: now(), hasStarted: false)
+        onChange?(.attention)
+    }
+
+    /// 窗格屬於哪個項目：Splex 自己開的算那個連線，不比對參數（別名會讓參數不同）；
+    /// 其他窗格參數完全相同才算保存的連線；都不符合就是未保存。尚未讀到 `ssh` 時用啟動時的參數。
+    private func sshEntryID(
+        of sessionID: SessionID, connections: [SSHConnection], observed: SSHCommand? = nil
+    ) -> SSHEntry.ID? {
+        let launched = launchedSSH[sessionID]
+        if let id = launched?.connection, connections.contains(where: { $0.id == id }) { return .saved(id) }
+        guard let command = observed ?? lastSSHCommands[sessionID] ?? launched?.command else { return nil }
+        if let saved = connections.first(where: { $0.command == command }) { return .saved(saved.id) }
+        return .unsaved(command)
+    }
+
+    /// 更新啟動紀錄與窗格的 `sshConnectionID`；只有值真的改變才寫入，避免每 2 秒存一次檔。回傳是否有變。
+    private func updateSSHMapping(with sshCommands: [SessionID: SSHCommand]) -> Bool {
+        var changed = false
+        var metadataChanged = false
+        for workspace in document.workspaces {
+            let connections = sshConnections(in: workspace.id)
+            for sessionID in workspace.tabs.flatMap(\.paneSessions.values) {
+                let observed = sshCommands[sessionID]
+                if var launched = launchedSSH[sessionID] {
+                    if observed != nil {
+                        if !launched.hasStarted {
+                            launched.hasStarted = true
+                            launchedSSH[sessionID] = launched
+                            changed = true
+                        }
+                    } else if launched.hasStarted || now().timeIntervalSince(launched.startedAt) >= Self.launchedSSHTimeout {
+                        launchedSSH.removeValue(forKey: sessionID)
+                        changed = true
+                    }
+                }
+                guard let observed else { continue }
+                var target: SSHConnectionID?
+                if case .saved(let id) = sshEntryID(of: sessionID, connections: connections, observed: observed) {
+                    target = id
+                }
+                guard workspace.sessions[sessionID]?.sshConnectionID != target else { continue }
+                mutateSession(sessionID, in: workspace.id) { $0.sshConnectionID = target }
+                metadataChanged = true
+            }
+        }
+        if metadataChanged { autosaver?.scheduleSave(document) }
+        return changed || metadataChanged
     }
 
     private static func connectionName(_ name: String, for command: SSHCommand) -> String {
@@ -576,6 +671,7 @@ final class WorkspaceManager {
                 workspace.sessions.removeValue(forKey: sessionID)
             }
         }
+        if let sessionID { launchedSSH.removeValue(forKey: sessionID) }
         commit([.list, .content(workspaceID)])
     }
 
@@ -601,6 +697,8 @@ final class WorkspaceManager {
         mutateWorkspace(target) { workspace in
             for var metadata in moved.sessions {
                 metadata.workspaceID = target
+                metadata.sshConnectionID = nil
+                launchedSSH.removeValue(forKey: metadata.id)
                 workspace.sessions[metadata.id] = metadata
             }
             workspace.tabs.append(moved.tab)
@@ -831,9 +929,11 @@ final class WorkspaceManager {
         let sshCommands = statuses.keys.reduce(into: [SessionID: SSHCommand]()) { commands, sessionID in
             commands[sessionID] = liveSession(sessionID)?.sshCommand
         }
-        guard statuses != lastStatuses || sshCommands != lastSSHCommands else { return }
-        lastStatuses = statuses
+        let sshCommandsChanged = sshCommands != lastSSHCommands
         lastSSHCommands = sshCommands
+        let mappingChanged = updateSSHMapping(with: sshCommands)
+        guard statuses != lastStatuses || sshCommandsChanged || mappingChanged else { return }
+        lastStatuses = statuses
         onChange?(.attention)
     }
 
@@ -1073,7 +1173,9 @@ final class WorkspaceManager {
         let waitingCount = agentWaitingBySession.count
         agentWaitingBySession = agentWaitingBySession.filter { sessions.isLive($0.key) }
         lastVisitedAt = lastVisitedAt.filter { sessions.isLive($0.key) }
-        return removedNotices || agentWaitingBySession.count != waitingCount
+        let launchedCount = launchedSSH.count
+        launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
+        return removedNotices || agentWaitingBySession.count != waitingCount || launchedSSH.count != launchedCount
     }
 
     private func mutateWorkspace(_ id: WorkspaceID, _ body: (inout WorkspaceModel) -> Void) {
