@@ -122,8 +122,8 @@ final class GhosttyTerminalSession: TerminalSession {
         return ProcessArguments.isInteractiveShell(arguments) || SSHCommand.detect(arguments: arguments) != nil
     }
 
-    var hasForegroundChildProcesses: Bool {
-        foregroundProcessID.map { ProcessDetails.hasChildProcesses(pid: $0) } ?? true
+    var hasOtherProcessesOnTerminal: Bool {
+        foregroundProcessID.map { ProcessDetails.hasOtherProcessesOnTerminal(foreground: $0) } ?? true
     }
 
     /// 讓 `theme = light:X,dark:Y` 這類條件式設定跟著 Splex 的淺色／深色切換。

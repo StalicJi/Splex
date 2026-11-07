@@ -48,8 +48,8 @@ final class FakeTerminalSession: TerminalSession {
     var isAtShellPrompt = false
     /// 模擬前景執行中的互動式 ssh。
     var sshCommand: SSHCommand?
-    /// 模擬 Shell 底下還有背景或暫停中的工作。
-    var hasForegroundChildProcesses = false
+    /// 模擬 PTY 上還有前景 Shell 與其祖先以外的程序：Shell 的背景工作，或巢狀 Shell 時外層的背景工作。
+    var hasOtherProcessesOnTerminal = false
     var isForegroundIdle: Bool { isAtShellPrompt || sshCommand != nil }
     /// 模擬支援捲動緩衝搜尋的窗格。
     var searchTarget: TerminalSearchTarget?

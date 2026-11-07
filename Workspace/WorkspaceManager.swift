@@ -470,17 +470,19 @@ final class WorkspaceManager {
         return restart(candidate.pane, in: workspaceID, resumingConversation: false, launch: launch)
     }
 
-    /// 換 Session 會清掉畫面內容和 Shell 的環境變數，所以活著的 Session 三個條件都要符合：
-    /// 停在提示字元、沒有子程序、`ssh` 結束後沒按過鍵。只查按鍵擋不住手打 `npm run dev &` 之後才 `ssh`，
-    /// 只查子程序擋不住用過一小時的 Shell。還在 `launchedSSH` 裡的也不算：`ssh` 跑起來前 Shell 看起來停在提示字元，
-    /// 換掉會中斷這次連線。Pane 已停止時沒有東西會被結束。
+    /// 換 Session 會清掉畫面內容和 Shell 的環境變數，還會不經確認就結束 PTY，所以活著的 Session 這些條件都要符合：
+    /// 停在提示字元、PTY 上沒有別的程序、關閉不用確認、`ssh` 結束後沒按過鍵。只查按鍵擋不住手打 `npm run dev &`
+    /// 之後才 `ssh`；只查前景的子程序擋不住巢狀 Shell（外層的背景工作掛在外層 Shell 底下）；只查程序擋不住用過一小時的 Shell。
+    /// 關閉確認和關閉窗格用同一個判斷，也照使用者的 `confirm-close-surface` 設定。
+    /// 還在 `launchedSSH` 裡的也不算：`ssh` 跑起來前 Shell 看起來停在提示字元，換掉會中斷這次連線。Pane 已停止時沒有東西會被結束。
     private func isReusable(_ sessionID: SessionID, for connection: SSHConnectionID, in workspace: WorkspaceModel) -> Bool {
         guard workspace.sessions[sessionID]?.sshConnectionID == connection else { return false }
         guard let session = liveSession(sessionID) else { return true }
         return launchedSSH[sessionID] == nil
             && reconnectableSessions.contains(sessionID)
             && session.isAtShellPrompt
-            && !session.hasForegroundChildProcesses
+            && !session.hasOtherProcessesOnTerminal
+            && !session.needsCloseConfirmation
     }
 
     private func openNewSSHPane(launch: SessionLaunch, in workspaceID: WorkspaceID) -> SessionID? {
@@ -494,7 +496,7 @@ final class WorkspaceManager {
     }
 
     /// 輪詢第一次看到窗格從 `ssh` 回到提示字元，才開始算按鍵：從最後一次看到 `ssh` 起算的話，輸入 `exit` 本身就算按過鍵。
-    /// 這一輪之前打的字不算（最多約 2.5 秒的空窗），背景工作由子程序條件擋住。
+    /// 這一輪之前打的字不算（最多約 2.5 秒的空窗），背景工作由 PTY 上的程序條件擋住。
     private func noteSSHEnded(previous: [SessionID: SSHCommand], current: [SessionID: SSHCommand]) {
         for sessionID in previous.keys where current[sessionID] == nil && liveSession(sessionID)?.isAtShellPrompt == true {
             reconnectableSessions.insert(sessionID)

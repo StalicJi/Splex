@@ -204,6 +204,8 @@ Sidebar 第一行可用約 184pt（寬度 220pt 時），上限 360pt。狀態�
 
 **重用的代價：** 換 Session 會清掉這個區塊的畫面內容和 Shell 的環境變數。子程序與按鍵兩個條件要並用：只查按鍵擋不住手打 `npm run dev &` 之後才 `ssh`；只查子程序擋不住用過一小時的 Shell。
 
+> **實作時調整（重用前查整個 PTY 與關閉確認）：** 檢查的是整個 PTY 上的程序與關閉確認，不只前景程序的子程序。巢狀 Shell（`bash`、`poetry shell`、`nix develop`、`sudo -s`）時，外層的背景工作掛在外層 Shell 底下，前景的內層 Shell 沒有子程序；換 Session 關掉 PTY 後外層收到 SIGHUP 會轉給它。所以 `ProcessDetails.hasOtherProcessesOnTerminal` 用 `proc_pidinfo(PROC_PIDTBSDINFO)` 從前景 pid 取 tty（`e_tdev`），以 `proc_listpids(PROC_TTY_ONLY)` 列出同一個 tty 上的程序，只允許前景程序和它的祖先（login、外層 Shell），前景有子程序也算；查不出來（例如 `sudo -s` 的 root Shell）時當成有別的程序。另外要求 `needsCloseConfirmation` 是 false，和關閉窗格的確認一致，也照使用者的 `confirm-close-surface` 設定。
+
 > **實作時調整（`ProcessArguments.isInteractiveShell`）：** Shell 帶了腳本參數（例如 `bash deploy.sh`）就不算停在提示字元，所以跑腳本的窗格會顯示 RUN；bash 的 `--rcfile`、`--init-file`、`-o`、`+o`、`-O`、`+O` 的下一個參數視為選項的值，不當成腳本。
 
 **按鍵的起算點：** `WorkspaceManager` 用執行期的 `reconnectableSessions: Set<SessionID>` 記錄。輪詢第一次看到窗格從 `ssh` 回到提示字元時加入，`terminalSessionDidReceiveUserInput` 時移除。不能從最後一次看到 `ssh` 起算，否則輸入 `exit` 本身就算按過鍵。最多有約 2.5 秒的空窗，這段時間打的字不算；背景工作由子程序條件擋住。

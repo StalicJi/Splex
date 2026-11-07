@@ -375,11 +375,33 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitForLine(in: session, description: "腳本開始等待") { $0 == "script-waiting" }
         waitUntil("跑腳本時不算停在提示字元", condition: { !session.isAtShellPrompt })
         XCTAssertFalse(session.isForegroundIdle, "跑腳本的窗格是 RUN，不是 IDLE")
-        XCTAssertFalse(session.hasForegroundChildProcesses, "前提：停在 read 時沒有子程序，子程序條件擋不住")
+        XCTAssertFalse(session.hasOtherProcessesOnTerminal, "前提：停在 read 時 PTY 上沒有別的程序，這個條件擋不住")
 
         session.sendReturnKey()
         waitForLine(in: session, description: "腳本結束") { $0 == "script-finished" }
         waitUntil("回到提示字元", condition: { session.isAtShellPrompt })
+    }
+
+    /// 重用區塊前查整個 PTY：經過 libghostty 與 login 包裝啟動的 Shell 停在提示字元時不能誤擋（login 是 root，
+    /// 讀得到才算祖先）；進了巢狀 Shell 之後，外層的背景工作不是前景的子程序，也要擋下。
+    func testOtherProcessesOnTerminalIncludeOuterShellJobs() throws {
+        let session = try startSession(Self.isolatedShell)
+        run("echo ready", in: session)
+        waitForLine(in: session, description: "就緒") { $0 == "ready" }
+        waitUntil("停在提示字元", condition: { session.isAtShellPrompt })
+        let outer = try XCTUnwrap(session.foregroundProcessID)
+        XCTAssertFalse(session.hasOtherProcessesOnTerminal, "只有 login 和 Shell，可以重用")
+
+        run("sleep 300 &", in: session)
+        waitUntil("背景工作算別的程序", condition: { session.hasOtherProcessesOnTerminal })
+        run("/bin/bash --norc --noprofile -i", in: session)
+        waitUntil("內層 bash 成為前景", condition: { session.isAtShellPrompt && session.foregroundProcessID != outer })
+        XCTAssertTrue(session.hasOtherProcessesOnTerminal, "外層的 sleep 還在同一個 PTY 上")
+
+        run("exit", in: session)
+        waitUntil("回到外層 Shell", condition: { session.foregroundProcessID == outer })
+        run("kill %1", in: session)
+        waitUntil("背景工作結束後又可以重用", condition: { !session.hasOtherProcessesOnTerminal })
     }
 
     /// 經過 libghostty 實際啟動的一般 Shell 都要認得，否則狀態會一直顯示 RUN、區塊也不能重用。
