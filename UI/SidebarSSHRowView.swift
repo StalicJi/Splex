@@ -20,6 +20,8 @@ struct SidebarSSHRow: Equatable {
 final class SidebarSSHRowView: NSTableCellView {
     /// 按下保存按鈕。
     var onSave: (() -> Void)?
+    /// VoiceOver 的「按下」（語音念的「按下連線」）；回傳是否有處理。點擊不走這裡，由表格的動作處理。
+    var onPress: (() -> Bool)?
     /// 這一列的右鍵選單開著；開著時保存按鈕也要顯示，看得出選單作用在哪一列。
     var isMenuOpen = false {
         didSet { updateSaveButton() }
@@ -126,6 +128,10 @@ final class SidebarSSHRowView: NSTableCellView {
 
     @objc private func savePressed() {
         onSave?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?() ?? false
     }
 
     // MARK: - 滑過

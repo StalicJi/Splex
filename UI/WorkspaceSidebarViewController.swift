@@ -30,7 +30,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 上一輪所有 Workspace 的狀態，包含收合時沒有列的成員：它們轉 WAIT 時列才出現，只看可見列會比不出轉變前的狀態。
     private var lastStatuses: [WorkspaceID: SessionStatus?] = [:]
     private var isApplyingSelection = false
-    /// 這次滑鼠按下時點到的列；用識別值記，點擊過程中列可能變動。
+    /// 這次滑鼠按下時點到的列；用識別值記，點擊過程中列可能變動。連點的第二下以後是 nil。
     private var pressedRowID: RowID?
     private var lastSelectedWorkspaceID: WorkspaceID?
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
@@ -156,9 +156,10 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.target = self
         tableView.action = #selector(tableViewClicked)
         tableView.menu = makeContextMenu()
-        tableView.onMouseDown = { [weak self] row in
+        // 連點的第二下不記：群組列會收合又展開；第一下切換 Workspace 讓列移動的話，第二下還會打到別列。
+        tableView.onMouseDown = { [weak self] row, clickCount in
             guard let self else { return }
-            pressedRowID = rows.indices.contains(row) ? rows[row].id : nil
+            pressedRowID = clickCount == 1 && rows.indices.contains(row) ? rows[row].id : nil
         }
         // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置；
         // 窗格標題列或 Tab 拖到某一列上，則是把終端機搬到那個 Workspace。
@@ -291,6 +292,13 @@ final class WorkspaceSidebarViewController: NSViewController {
         let row = tableView.clickedRow
         guard rows.indices.contains(row), rows[row].id == pressedRowID else { return }
         activateRow(row)
+    }
+
+    /// VoiceOver 的「按下」：cell 可能是重載前建立的，用識別值找回現在的列號。
+    private func activateRow(withID id: RowID) -> Bool {
+        guard let row = rows.firstIndex(where: { $0.id == id }) else { return false }
+        activateRow(row)
+        return true
     }
 
     /// 這一列代表的 Workspace；群組列、SSH 列與超出範圍的列號是 nil。
@@ -480,15 +488,22 @@ final class WorkspaceSidebarViewController: NSViewController {
         menu.popUp(positioning: nil, at: center, in: contentView)
     }
 
-    /// SSH 選單：Sidebar 顯示時貼在選取的 Workspace 列下方；收起（例如 Focus Mode）時在視窗中央。
+    /// SSH 選單：Sidebar 顯示時貼在選取的 Workspace 列下方；收起（例如 Focus Mode）或選取列不在畫面上時在視窗中央。
     func presentSSHMenu(_ menu: NSMenu) {
-        let row = tableView.selectedRow
-        if row >= 0, tableView.window != nil, !tableView.isHiddenOrHasHiddenAncestor {
-            let rowRect = tableView.rect(ofRow: row)
-            menu.popUp(positioning: nil, at: NSPoint(x: rowRect.minX, y: rowRect.maxY), in: tableView)
+        if let anchor = sshMenuAnchor {
+            menu.popUp(positioning: nil, at: anchor, in: tableView)
         } else {
             presentAtWindowCenter(menu)
         }
+    }
+
+    /// SSH 選單貼的位置（表格座標）；nil 表示改在視窗中央。選取列被捲出畫面時貼過去看不到，也改在中央。
+    var sshMenuAnchor: NSPoint? {
+        let row = tableView.selectedRow
+        guard row >= 0, tableView.window != nil, !tableView.isHiddenOrHasHiddenAncestor else { return nil }
+        let rowRect = tableView.rect(ofRow: row)
+        guard tableView.visibleRect.contains(rowRect) else { return nil }
+        return NSPoint(x: rowRect.minX, y: rowRect.maxY)
     }
 
     @objc private func openProject(_ sender: NSMenuItem) {
@@ -775,13 +790,17 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
             let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarGroupRowView
                 ?? SidebarGroupRowView(identifier: identifier)
             cell.configure(group)
+            let rowID = rows[row].id
+            cell.onPress = { [weak self] in self?.activateRow(withID: rowID) ?? false }
             return cell
         case .ssh(let ssh):
             let identifier = NSUserInterfaceItemIdentifier("SidebarSSHRow")
             let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarSSHRowView
                 ?? SidebarSSHRowView(identifier: identifier)
             cell.configure(ssh)
-            cell.isMenuOpen = menuOpenRowID == rows[row].id
+            let rowID = rows[row].id
+            cell.onPress = { [weak self] in self?.activateRow(withID: rowID) ?? false }
+            cell.isMenuOpen = menuOpenRowID == rowID
             cell.onSave = nil
             if case .unsaved(let command) = ssh.entry.id {
                 cell.onSave = { [weak self] in self?.saveUnsavedSSH(command, in: ssh.workspaceID) }
@@ -896,11 +915,11 @@ private final class SidebarTableView: NSTableView {
     var onReturn: (() -> Void)?
     /// ←（false 代表收合）與 →（true 代表展開）；回傳 false 表示沒處理，照表格原本的行為。
     var onHorizontalArrow: ((_ isExpanding: Bool) -> Bool)?
-    /// 按下滑鼠時游標下的列，在 AppKit 開始追蹤這次點擊之前回報。
-    var onMouseDown: ((Int) -> Void)?
+    /// 按下滑鼠時游標下的列與連點次數，在 AppKit 開始追蹤這次點擊之前回報。
+    var onMouseDown: ((_ row: Int, _ clickCount: Int) -> Void)?
 
     override func mouseDown(with event: NSEvent) {
-        onMouseDown?(row(at: convert(event.locationInWindow, from: nil)))
+        onMouseDown?(row(at: convert(event.locationInWindow, from: nil)), event.clickCount)
         super.mouseDown(with: event)
     }
 
@@ -1179,6 +1198,8 @@ private final class WorkspaceRowView: NSTableCellView {
 /// 狀態欄和其他列對齊同一條線（The Fixed Column Rule）：展開時留寬但隱藏，收合時是被藏起來的成員的彙總。
 /// 在等你或失敗的成員收合時仍然留著自己的列，彙總裡不會有它們，所以這裡不會出現第二個 WAIT 色塊，也不用閃爍。
 final class SidebarGroupRowView: NSTableCellView {
+    /// VoiceOver 的「按下」；回傳是否有處理。點擊不走這裡，由表格的動作處理。
+    var onPress: (() -> Bool)?
     private let badge = StatusBadge()
     private let nameLabel = NSTextField(labelWithString: "")
     private let shortcutLabel = Typography.dataLabel()
@@ -1232,6 +1253,10 @@ final class SidebarGroupRowView: NSTableCellView {
         let waiting = group.waitingCount > 0 ? "\(group.waitingCount) 個在等你" : nil
         let spoken = [group.name, "群組", count, waiting, group.isCollapsed ? "已收合" : "已展開"].compactMap { $0 }
         setAccessibilityLabel(spoken.joined(separator: "，"))
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?() ?? false
     }
 
     /// 只剩一個成員排得到編號時（第 9、10 個）只寫一個數字。

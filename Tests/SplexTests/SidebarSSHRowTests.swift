@@ -150,6 +150,32 @@ final class SidebarSSHRowTests: XCTestCase {
             requests.last, OpenRequest(entry: .unsaved(try command("dev@10.0.0.5")), workspace: splex, mode: .jumpOrOpen))
     }
 
+    /// 雙擊時第二下不再開啟：否則第一下開啟後清單變動，第二下可能打到別列，或對同一列再送一次。
+    func testDoubleClickOpensEntryOnce() throws {
+        try makeSidebar()
+        var requests: [OpenRequest] = []
+        sidebar.onOpenSSH = { requests.append(OpenRequest(entry: $0, workspace: $1, mode: $2)) }
+        let row = try rowIndex(of: "pj2603018-1")
+
+        click(row: row)
+        click(row: row, clickCount: 2)
+
+        let deploy = try XCTUnwrap(ids["部署"])
+        XCTAssertEqual(requests, [OpenRequest(entry: .saved(pjID), workspace: deploy, mode: .jumpOrOpen)])
+    }
+
+    /// VoiceOver 的「按下」不經過滑鼠，要直接走和點擊相同的開啟流程。
+    func testAccessibilityPressOpensEntry() throws {
+        try makeSidebar()
+        var requests: [OpenRequest] = []
+        sidebar.onOpenSSH = { requests.append(OpenRequest(entry: $0, workspace: $1, mode: $2)) }
+
+        XCTAssertTrue(try sshCell(row: try rowIndex(of: "pj2603018-1")).accessibilityPerformPress())
+
+        let deploy = try XCTUnwrap(ids["部署"])
+        XCTAssertEqual(requests, [OpenRequest(entry: .saved(pjID), workspace: deploy, mode: .jumpOrOpen)])
+    }
+
     func testSSHRowCannotBeSelected() throws {
         try makeSidebar()
 
@@ -531,17 +557,17 @@ final class SidebarSSHRowTests: XCTestCase {
         table.keyDown(with: event)
     }
 
-    private func mouseEvent(_ type: NSEvent.EventType, row: Int) -> NSEvent {
+    private func mouseEvent(_ type: NSEvent.EventType, row: Int, clickCount: Int = 1) -> NSEvent {
         let rect = table.rect(ofRow: row)
-        return mouseEvent(type, at: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil))
+        return mouseEvent(type, at: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), clickCount: clickCount)
     }
 
     /// `location` 是視窗座標。
-    private func mouseEvent(_ type: NSEvent.EventType, at location: NSPoint) -> NSEvent {
+    private func mouseEvent(_ type: NSEvent.EventType, at location: NSPoint, clickCount: Int = 1) -> NSEvent {
         NSEvent.mouseEvent(
             with: type, location: location, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil,
-            eventNumber: 0, clickCount: 1, pressure: 1)!
+            eventNumber: 0, clickCount: clickCount, pressure: 1)!
     }
 
     /// 測試視窗回報的游標位置（視窗座標）。
@@ -554,10 +580,10 @@ final class SidebarSSHRowTests: XCTestCase {
     }
 
     /// 走 NSTableView 真正的滑鼠流程：它在 mouseDown 裡用追蹤迴圈等放開，所以先把放開事件排進佇列。
-    private func click(row: Int) {
+    private func click(row: Int, clickCount: Int = 1) {
         window?.makeFirstResponder(table)
-        let down = mouseEvent(.leftMouseDown, row: row)
-        window?.postEvent(mouseEvent(.leftMouseUp, row: row), atStart: false)
+        let down = mouseEvent(.leftMouseDown, row: row, clickCount: clickCount)
+        window?.postEvent(mouseEvent(.leftMouseUp, row: row, clickCount: clickCount), atStart: false)
         table.mouseDown(with: down)
     }
 

@@ -115,6 +115,29 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(table.numberOfRows, 9)
     }
 
+    /// 雙擊群組列只收合一次：第二下不處理，否則會收合又展開，或在列移動後打到別列。
+    func testDoubleClickOnGroupRowTogglesOnce() throws {
+        try makeDefaultSidebar()
+        let selected = manager.selectedWorkspace?.id
+
+        click(row: groupRow)
+        click(row: groupRow, clickCount: 2)
+
+        XCTAssertTrue(manager.isGroupCollapsed(project.id), "只收合一次")
+        XCTAssertEqual(manager.selectedWorkspace?.id, selected)
+    }
+
+    /// VoiceOver 的「按下」不經過滑鼠，要直接走和點擊相同的收合流程。
+    func testAccessibilityPressTogglesGroup() throws {
+        try makeDefaultSidebar()
+
+        XCTAssertTrue(try cell(row: groupRow).accessibilityPerformPress())
+        XCTAssertTrue(manager.isGroupCollapsed(project.id))
+
+        XCTAssertTrue(try cell(row: groupRow).accessibilityPerformPress(), "重載後的 cell 一樣能按")
+        XCTAssertFalse(manager.isGroupCollapsed(project.id))
+    }
+
     func testActivatingWorkspaceRowOrOutOfRangeRowDoesNothing() throws {
         try makeDefaultSidebar()
         let selected = manager.selectedWorkspace?.id
@@ -411,6 +434,22 @@ final class SidebarGroupRowTests: XCTestCase {
 
         XCTAssertTrue(manager.isGroupCollapsed(project.id), "原地再點一下還是點到群組列")
         XCTAssertEqual(manager.selectedWorkspace?.id, selected, "不切換 Workspace")
+    }
+
+    /// `⌥⌘S` 的選單貼在選取列下方；使用者把選取列捲出畫面時，貼過去會看不到，改在視窗中央彈出（nil）。
+    func testSSHMenuAnchorsToSelectedRowOnlyWhenVisible() throws {
+        try makeDefaultSidebar(height: Self.shortWindowHeight)
+        manager.selectWorkspace(try XCTUnwrap(ids["部署"]))
+        let selectedRow = table.selectedRow
+        scrollList(toY: 0)
+        XCTAssertFalse(isRowFullyVisible(selectedRow), "前提：選取列捲出畫面：\(visibleListRect)")
+
+        XCTAssertNil(sidebar.sshMenuAnchor, "看不到選取列時改在視窗中央")
+
+        table.scrollRowToVisible(selectedRow)
+        XCTAssertTrue(isRowFullyVisible(selectedRow), "前提：選取列在畫面上")
+        let rect = table.rect(ofRow: selectedRow)
+        XCTAssertEqual(sidebar.sshMenuAnchor, NSPoint(x: rect.minX, y: rect.maxY))
     }
 
     func testSelectingOffscreenMemberScrollsItIntoView() throws {
@@ -766,19 +805,19 @@ final class SidebarGroupRowTests: XCTestCase {
         try XCTUnwrap((0..<table.numberOfRows).first { visibleTexts(row: $0).contains(name) }, "看不到「\(name)」")
     }
 
-    private func mouseEvent(_ type: NSEvent.EventType, row: Int) -> NSEvent {
+    private func mouseEvent(_ type: NSEvent.EventType, row: Int, clickCount: Int = 1) -> NSEvent {
         let rect = table.rect(ofRow: row)
         return NSEvent.mouseEvent(
             with: type, location: table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil,
-            eventNumber: 0, clickCount: 1, pressure: 1)!
+            eventNumber: 0, clickCount: clickCount, pressure: 1)!
     }
 
     /// 走 NSTableView 真正的滑鼠流程：它在 mouseDown 裡用追蹤迴圈等放開，所以先把放開事件排進佇列。
-    private func click(row: Int) {
+    private func click(row: Int, clickCount: Int = 1) {
         window?.makeFirstResponder(table)
-        let down = mouseEvent(.leftMouseDown, row: row)
-        window?.postEvent(mouseEvent(.leftMouseUp, row: row), atStart: false)
+        let down = mouseEvent(.leftMouseDown, row: row, clickCount: clickCount)
+        window?.postEvent(mouseEvent(.leftMouseUp, row: row, clickCount: clickCount), atStart: false)
         table.mouseDown(with: down)
     }
 
