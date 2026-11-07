@@ -61,6 +61,38 @@ final class MainMenuShortcutTests: XCTestCase {
         XCTAssertEqual(list.action, #selector(MainWindowController.showAttentionMenu(_:)))
     }
 
+    func testWorkspaceMenuHasToggleGroupItem() throws {
+        let workspaceMenu = try submenu("Workspace", in: MainMenu.make())
+        let item = try XCTUnwrap(workspaceMenu.items.first { $0.title == "展開／收合目前的群組" })
+        XCTAssertEqual(item.action, #selector(MainWindowController.toggleSelectedGroup(_:)))
+
+        let engine = FakeTerminalEngine()
+        let project = ProjectModel(id: ProjectID(), name: "l1-ems", rootDirectory: "/a/l1-ems")
+        var document = WorkspaceDocument()
+        document.projects = [project]
+        let manager = WorkspaceManager(
+            document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true })
+        let alone = try manager.createWorkspace(name: "獨立", workingDirectory: "/a/alone", linkToProject: false)
+        let first = try manager.createWorkspace(
+            name: "甲", workingDirectory: "/a/l1-ems", linkToProject: false, projectID: project.id)
+        _ = try manager.createWorkspace(
+            name: "乙", workingDirectory: "/a/l1-ems", linkToProject: false, projectID: project.id)
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
+        defer { controller.window?.orderOut(nil) }
+
+        manager.selectWorkspace(alone)
+        XCTAssertFalse(controller.validateMenuItem(item), "選取的 Workspace 不在群組內時停用")
+
+        manager.selectWorkspace(first)
+        XCTAssertTrue(controller.validateMenuItem(item))
+
+        controller.toggleSelectedGroup(nil)
+        XCTAssertTrue(manager.isGroupCollapsed(project.id))
+        controller.toggleSelectedGroup(nil)
+        XCTAssertFalse(manager.isGroupCollapsed(project.id))
+    }
+
     func testTaskMenuItems() throws {
         let mainMenu = MainMenu.make()
         let titles = mainMenu.items.map(\.title)

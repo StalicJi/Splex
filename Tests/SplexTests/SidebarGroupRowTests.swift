@@ -555,7 +555,42 @@ final class SidebarGroupRowTests: XCTestCase {
             "成員列照舊接受")
     }
 
+    // MARK: - 鍵盤
+
+    func testLeftArrowCollapsesAndRightArrowExpandsSelectedMembersGroup() throws {
+        try makeDefaultSidebar()
+        manager.selectWorkspace(try XCTUnwrap(ids["苗栗案"]))
+        let selectedBefore = manager.selectedWorkspace?.id
+
+        pressArrow(keyCode: 123)
+
+        XCTAssertTrue(manager.isGroupCollapsed(project.id), "← 收合選取成員所在的群組")
+        XCTAssertEqual(manager.selectedWorkspace?.id, selectedBefore, "收合不改選取")
+
+        pressArrow(keyCode: 124)
+
+        XCTAssertFalse(manager.isGroupCollapsed(project.id), "→ 展開")
+    }
+
+    func testArrowsPassThroughWhenSelectionIsNotInAGroup() throws {
+        try makeDefaultSidebar()
+        let selectedBefore = manager.selectedWorkspace?.id
+
+        pressArrow(keyCode: 123)
+        pressArrow(keyCode: 124)
+
+        XCTAssertFalse(manager.isGroupCollapsed(project.id), "選取的 Workspace 不在群組內，不改任何群組")
+        XCTAssertEqual(manager.selectedWorkspace?.id, selectedBefore)
+    }
+
     // MARK: - 輔助
+    private func pressArrow(keyCode: UInt16) {
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window?.windowNumber ?? 0,
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode)
+        table.keyDown(with: try! XCTUnwrap(event))
+    }
+
 
     /// 矮到清單只放得下約兩列（約 130pt）：捲到頂端時，群組列之後的列都在畫面外，才看得出有沒有捲動。
     private static let shortWindowHeight: CGFloat = 270

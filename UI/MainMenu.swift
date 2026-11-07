@@ -67,6 +67,7 @@ enum MainMenu {
                           [.command, .option]))
         menu.addItem(item("移到 Workspace 清單", #selector(MainWindowController.focusWorkspaceList(_:)), "l",
                           [.command, .shift]))
+        menu.addItem(item("展開／收合目前的群組", #selector(MainWindowController.toggleSelectedGroup(_:)), ""))
         menu.addItem(.separator())
         menu.addItem(item("上一個 Workspace", #selector(MainWindowController.selectPreviousWorkspace(_:)), "[",
                           [.command, .control]))

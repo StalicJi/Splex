@@ -160,6 +160,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.draggingDestinationFeedbackStyle = .gap
         tableView.setDraggingSourceOperationMask(.move, forLocal: true)
         tableView.onReturn = { [weak self] in self?.onActivateTerminal?() }
+        tableView.onHorizontalArrow = { [weak self] isExpanding in self?.setSelectedGroupCollapsed(!isExpanding) ?? false }
         tableView.setAccessibilityLabel("Workspace 清單")
 
         let scrollView = NSScrollView()
@@ -588,6 +589,13 @@ final class WorkspaceSidebarViewController: NSViewController {
         if case .workspace(let id) = contextMenuTarget { id } else { nil }
     }
 
+    /// 選取的成員在群組內才處理，回傳是否已處理；不在群組內時方向鍵交還給表格。
+    private func setSelectedGroupCollapsed(_ isCollapsed: Bool) -> Bool {
+        guard let id = manager.selectedWorkspace?.id, let projectID = manager.groupID(of: id) else { return false }
+        manager.setGroupCollapsed(projectID, isCollapsed)
+        return true
+    }
+
     @objc private func toggleClickedGroup() {
         guard case .group(let projectID) = contextMenuTarget else { return }
         manager.setGroupCollapsed(projectID, !manager.isGroupCollapsed(projectID))
@@ -756,6 +764,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 /// 按 Return 時把焦點交回終端機的清單。
 private final class SidebarTableView: NSTableView {
     var onReturn: (() -> Void)?
+    /// ←（false 代表收合）與 →（true 代表展開）；回傳 false 表示沒處理，照表格原本的行為。
+    var onHorizontalArrow: ((_ isExpanding: Bool) -> Bool)?
     /// 按下滑鼠時游標下的列，在 AppKit 開始追蹤這次點擊之前回報。
     var onMouseDown: ((Int) -> Void)?
 
@@ -767,6 +777,9 @@ private final class SidebarTableView: NSTableView {
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 || event.keyCode == 76 {
             onReturn?()
+        } else if event.keyCode == 123 || event.keyCode == 124,
+                  onHorizontalArrow?(event.keyCode == 124) == true {
+            return
         } else {
             super.keyDown(with: event)
         }

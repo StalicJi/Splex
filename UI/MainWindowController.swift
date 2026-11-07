@@ -382,6 +382,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.focusWorkspaceList()
     }
 
+    @objc func toggleSelectedGroup(_ sender: Any?) {
+        guard let id = manager.selectedWorkspace?.id, let projectID = manager.groupID(of: id) else { return }
+        manager.setGroupCollapsed(projectID, !manager.isGroupCollapsed(projectID))
+    }
+
     @objc func openFromProject(_ sender: Any?) {
         sidebar.presentProjectsMenu()
     }
@@ -1139,6 +1144,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(renameWorkspace(_:)), #selector(deleteWorkspace(_:)), #selector(newTab(_:)),
              #selector(editWorkspaceSettings(_:)), #selector(openFromWorktree(_:)):
             return workspace != nil
+        case #selector(toggleSelectedGroup(_:)):
+            return workspace.flatMap { manager.groupID(of: $0.id) } != nil
         case #selector(closeWorkspace(_:)):
             return workspace.map { manager.runningSessionCount(in: $0.id) > 0 } ?? false
         case #selector(selectNextWorkspace(_:)), #selector(selectPreviousWorkspace(_:)):
