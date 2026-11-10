@@ -151,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.logger.error("無法建立設定檔目錄：\(error.localizedDescription, privacy: .public)")
             let manager = WorkspaceManager(
                 document: WorkspaceDocument(), sessions: sessions, autosaver: nil, isAppActive: isUserViewingWindow,
-                sessionEnvironment: sessionEnvironment)
+                commandFinishRule: { CommandFinishPreferences.rule }, sessionEnvironment: sessionEnvironment)
             return (manager, "無法建立設定檔目錄，這次的 Workspace 變更不會被保存。\n\(error.localizedDescription)")
         }
 
@@ -169,7 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let manager = WorkspaceManager(
             document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository),
-            isAppActive: isUserViewingWindow, sessionEnvironment: sessionEnvironment)
+            isAppActive: isUserViewingWindow,
+            commandFinishRule: { CommandFinishPreferences.rule }, sessionEnvironment: sessionEnvironment)
         return (manager, loadProblem)
     }
 

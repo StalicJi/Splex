@@ -1,11 +1,11 @@
 import AppKit
 
-/// App 層級的設定視窗（Splex › 設定…，⌘,）：外觀（跟隨系統／淺色／深色）、狀態列要顯示哪幾家 AI CLI 的用量，
-/// 以及是否發出系統通知；macOS 沒有允許通知時，在通知那一列下方提示並提供「打開通知設定」。
+/// App 層級的設定視窗（Splex › 設定…，⌘,）：外觀（跟隨系統／淺色／深色）、狀態列要顯示哪幾家 AI CLI 的用量、
+/// 長指令結束提示的開關與門檻秒數，以及是否發出系統通知；macOS 沒有允許通知時，在通知那一列下方提示並提供「打開通知設定」。
 ///
 /// 只有一個視窗，關掉後再開沿用同一個；每次顯示都重新讀取目前的外觀，選單改過外觀時也會同步。
 @MainActor
-final class SettingsWindowController: NSWindowController {
+final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     private let appearanceControl = NSSegmentedControl(
         labels: AppearanceMode.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private lazy var usageCheckboxes: [(AgentUsageProvider, NSButton)] = [
@@ -14,6 +14,10 @@ final class SettingsWindowController: NSWindowController {
     ]
     private lazy var notificationCheckbox = NSButton(
         checkboxWithTitle: "App 不在前景時發出通知", target: self, action: #selector(notificationsChanged(_:)))
+    private lazy var finishCheckbox = NSButton(
+        checkboxWithTitle: "長指令結束時提示", target: self, action: #selector(finishNoticeChanged(_:)))
+    private lazy var thresholdField = NSTextField(string: "")
+    private let thresholdStepper = NSStepper()
     private let authorization: NotificationAuthorizing
     private let usageReader: (AgentUsageProvider) -> AgentUsage?
     private let usageEmptyNote = NSTextField(wrappingLabelWithString: "")
@@ -34,6 +38,7 @@ final class SettingsWindowController: NSWindowController {
         window.title = "設定"
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.delegate = self
 
         appearanceControl.target = self
         appearanceControl.action = #selector(appearanceChanged)
@@ -61,10 +66,19 @@ final class SettingsWindowController: NSWindowController {
         usageEmptyNote.textColor = .secondaryLabelColor
         usageEmptyNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
+        let finishLabel = NSTextField(labelWithString: "長指令：")
+        finishLabel.font = Typography.text
+        let finishControls = makeFinishControls()
+        let finishNote = NSTextField(wrappingLabelWithString:
+            "背景窗格的指令跑超過設定秒數、結束時標成需要注意：成功 WAIT、失敗 FAIL。不含互動式 ssh；需要 shell integration；不讀 Ghostty 的 notify-on-command-finish 設定。")
+        finishNote.font = Typography.text
+        finishNote.textColor = .secondaryLabelColor
+        finishNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
+
         let notificationLabel = NSTextField(labelWithString: "系統通知：")
         notificationLabel.font = Typography.text
         let notificationNote = NSTextField(wrappingLabelWithString:
-            "終端機需要注意時（例如 Claude Code 等你授權或回覆、回答完成、子代理失敗、響鈴）跳出 macOS 通知，點通知切到那個終端機。")
+            "終端機需要注意時（例如 Claude Code 等你授權或回覆、回答完成、子代理失敗、長指令結束、響鈴）跳出 macOS 通知，點通知切到那個終端機。")
         notificationNote.font = Typography.text
         notificationNote.textColor = .secondaryLabelColor
         notificationNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
@@ -75,19 +89,22 @@ final class SettingsWindowController: NSWindowController {
             [label, appearanceControl], [NSGridCell.emptyContentView, note],
             [usageLabel, usageBoxes], [NSGridCell.emptyContentView, usageNote],
             [NSGridCell.emptyContentView, usageEmptyNote],
+            [finishLabel, finishControls], [NSGridCell.emptyContentView, finishNote],
             [notificationLabel, notificationCheckbox], [NSGridCell.emptyContentView, notificationNote],
             [NSGridCell.emptyContentView, permissionWarning],
         ])
-        usageEmptyNoteRow = grid.row(at: 4)
+        // 依 view 找列：之後再插入新的一組也不會讓列號位移。
+        usageEmptyNoteRow = grid.cell(for: usageEmptyNote)?.row
         usageEmptyNoteRow?.isHidden = true
-        permissionWarningRow = grid.row(at: 7)
+        permissionWarningRow = grid.cell(for: permissionWarning)?.row
         permissionWarningRow?.isHidden = true
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = Spacing.small
-        // 外觀、用量、通知三組之間多留一點距離。
-        grid.row(at: 2).topPadding = Spacing.gutter
-        grid.row(at: 5).topPadding = Spacing.gutter
+        // 外觀、用量、長指令、通知四組之間多留一點距離。
+        for groupLabel in [usageLabel, finishLabel, notificationLabel] {
+            grid.cell(for: groupLabel)?.row?.topPadding = Spacing.gutter
+        }
         grid.columnSpacing = Spacing.small
         note.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
@@ -124,9 +141,90 @@ final class SettingsWindowController: NSWindowController {
         let enabled = AgentUsagePreferences.enabledProviders
         for (provider, checkbox) in usageCheckboxes { checkbox.state = enabled.contains(provider) ? .on : .off }
         notificationCheckbox.state = NotificationPreferences.isEnabled ? .on : .off
+        reloadFinishControls()
         reloadUsageEmptyNote()
         reloadPermissionWarning()
         super.showWindow(sender)
+        // 視窗顯示時 AppKit 會重排按鍵循環，顯示後再指定，勾選框的下一個才是秒數欄位。
+        finishCheckbox.nextKeyView = thresholdField
+    }
+
+    private func makeFinishControls() -> NSStackView {
+        let prefix = NSTextField(labelWithString: "跑超過")
+        let suffix = NSTextField(labelWithString: "秒")
+        for label in [prefix, suffix] { label.font = Typography.text }
+        thresholdField.font = Typography.text
+        thresholdField.alignment = .right
+        thresholdField.target = self
+        thresholdField.action = #selector(thresholdEntered)
+        thresholdField.delegate = self
+        thresholdField.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        thresholdStepper.minValue = Double(CommandFinishRule.secondsRange.lowerBound)
+        thresholdStepper.maxValue = Double(CommandFinishRule.secondsRange.upperBound)
+        thresholdStepper.increment = 1
+        thresholdStepper.valueWraps = false
+        thresholdStepper.target = self
+        thresholdStepper.action = #selector(thresholdStepped)
+        for control in [thresholdField, thresholdStepper] as [NSControl] {
+            control.setAccessibilityLabel("提示門檻（秒）")
+        }
+        let controls = NSStackView(views: [finishCheckbox, prefix, thresholdField, thresholdStepper, suffix])
+        controls.orientation = .horizontal
+        controls.alignment = .firstBaseline
+        controls.spacing = Spacing.tight
+        return controls
+    }
+
+    private func reloadFinishControls() {
+        finishCheckbox.state = CommandFinishPreferences.isEnabled ? .on : .off
+        showThreshold(CommandFinishPreferences.minimumSeconds)
+        updateThresholdControlsEnabled()
+    }
+
+    private func showThreshold(_ seconds: Int) {
+        thresholdField.stringValue = String(seconds)
+        thresholdStepper.integerValue = seconds
+    }
+
+    private func updateThresholdControlsEnabled() {
+        let isEnabled = finishCheckbox.state == .on
+        thresholdField.isEnabled = isEnabled
+        thresholdStepper.isEnabled = isEnabled
+    }
+
+    @objc private func finishNoticeChanged(_ sender: NSButton) {
+        CommandFinishPreferences.isEnabled = sender.state == .on
+        updateThresholdControlsEnabled()
+    }
+
+    @objc private func thresholdEntered() {
+        commitThreshold()
+    }
+
+    @objc private func thresholdStepped() {
+        CommandFinishPreferences.minimumSeconds = thresholdStepper.integerValue
+        showThreshold(thresholdStepper.integerValue)
+    }
+
+    /// 範圍內的整數才寫入並同步箭頭；其他輸入（非數字、超出範圍）退回目前儲存的值，不寫入。
+    private func commitThreshold() {
+        let text = thresholdField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let seconds = Int(text), CommandFinishRule.secondsRange.contains(seconds) {
+            CommandFinishPreferences.minimumSeconds = seconds
+            showThreshold(seconds)
+        } else {
+            showThreshold(CommandFinishPreferences.minimumSeconds)
+        }
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard (notification.object as? NSTextField) === thresholdField else { return }
+        commitThreshold()
+    }
+
+    /// 還在編輯秒數時直接關視窗，也要把輸入寫進去。
+    func windowWillClose(_ notification: Notification) {
+        window?.makeFirstResponder(nil)
     }
 
     @objc private func notificationsChanged(_ sender: NSButton) {
