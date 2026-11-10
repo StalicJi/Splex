@@ -126,7 +126,6 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         XCTAssertEqual(session.gridSize.columns, 0, "關閉後 surface 應已釋放")
     }
 
-    /// 程式送出 BEL 與 OSC 9 桌面通知時，libghostty 的 action 要轉成 `TerminalAttention` 交給上層。
     /// 需要 shell integration：`isolatedShell`（zsh -f）不讀啟動檔，沒有 integration，所以用預設登入 Shell。
     func testCommandFinishedReachesDelegate() throws {
         let session = try startSession(TerminalSessionConfiguration(initialInput: "echo ready\n"))
@@ -152,12 +151,15 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         run("echo ready", in: session)
         waitForLine(in: session, description: "Shell 就緒") { $0 == "ready" }
         run("sleep 5", in: session)
-        waitUntil("讀到 sleep 的 argv", condition: { session.foregroundArguments == ["sleep", "5"] })
+        waitUntil("讀到 sleep 的 argv", condition: { session.foregroundArguments == ["sleep", "5"] }, onTimeout: {
+            "讀到的 argv：\(String(describing: session.foregroundArguments))"
+        })
         waitUntil("回到提示字元後是互動式 Shell", timeout: 15, condition: {
             session.foregroundArguments.map(ProcessArguments.isInteractiveShell) == true
         })
     }
 
+    /// 程式送出 BEL 與 OSC 9 桌面通知時，libghostty 的 action 要轉成 `TerminalAttention` 交給上層。
     func testBellAndDesktopNotificationReachDelegate() throws {
         let session = try startSession(Self.isolatedShell)
         let delegate = AttentionRecordingDelegate()

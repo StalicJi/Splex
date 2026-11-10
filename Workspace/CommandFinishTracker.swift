@@ -15,7 +15,7 @@ enum CommandOutcome: Equatable {
     case failed
     case stoppedByUser
 
-    /// 130（Ctrl-C）、143（SIGTERM）、145（SIGTSTP）、146（SIGCONT）是使用者自己停的或暫停，
+    /// 130（SIGINT，Ctrl-C）、143（SIGTERM）、145（SIGSTOP）、146（SIGTSTP，Ctrl-Z）是使用者自己停的或暫停，
     /// 暫停不是結束，不當成失敗提示（見 spec 第 3 節 #9）。
     init(exitCode: Int?) {
         switch exitCode {
