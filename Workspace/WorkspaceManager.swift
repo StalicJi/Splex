@@ -85,11 +85,14 @@ final class WorkspaceManager {
     /// 終端機前景 AI CLI 目前的對話；不是 AI CLI 或對不上時回傳 nil。
     private let locateConversation: @MainActor (TerminalSession) -> AgentConversation?
     private var pendingAttention = AttentionQueue()
+    private var commandTracker = CommandFinishTracker()
+    /// 長指令提示的設定；每次指令結束時才讀，設定改了不用重啟。
+    private let commandFinishRule: () -> CommandFinishRule
     /// claude 仍在等使用者的終端機；以 SessionID 記錄，搬到別的 Workspace 時不用改。
     private var agentWaitingBySession: [SessionID: AgentWaiting] = [:]
     /// AI CLI 主對話閒置的終端機，由 `AgentMonitor` 每一輪寫入。
     private var idleAgentSessions: Set<SessionID> = []
-    /// 上一輪算出的終端機狀態。前景指令開始、結束沒有事件，靠 `refreshStatuses()` 定期比對，有變才重繪。
+    /// 上一輪算出的終端機狀態。前景指令開始沒有事件，結束時有 shell integration 才有事件；狀態靠 `refreshStatuses()` 定期比對，有變才重繪。
     private var lastStatuses: [SessionID: SessionStatus] = [:]
     private var lastSSHCommands: [SessionID: SSHCommand] = [:]
     /// Splex 自己開的 `ssh` 窗格；開啟後第一次讀到 `sshCommand` 前也算連線中。
@@ -115,6 +118,7 @@ final class WorkspaceManager {
         autosaver: WorkspaceAutosaver?,
         directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory,
         isAppActive: @escaping () -> Bool = { true },
+        commandFinishRule: @escaping () -> CommandFinishRule = { .default },
         locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation? = WorkspaceManager.foregroundAgentConversation,
         now: @escaping () -> Date = Date.init,
         sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])? = nil
@@ -123,6 +127,7 @@ final class WorkspaceManager {
         self.sessions = sessions
         self.autosaver = autosaver
         self.directoryExists = directoryExists
+        self.commandFinishRule = commandFinishRule
         self.isAppActive = isAppActive
         self.locateConversation = locateConversation
         self.now = now
@@ -1030,7 +1035,7 @@ final class WorkspaceManager {
         pendingAttention.notice(for: sessionID)
     }
 
-    /// 終端機的顯示狀態：取「提示的狀態」（子代理失敗是 FAIL，其餘是 WAIT）與「claude 仍在等 ? WAIT」較高的；
+    /// 終端機的顯示狀態：取「提示的狀態」（子代理失敗、指令失敗是 FAIL，其餘是 WAIT）與「claude 仍在等 ? WAIT」較高的；
     /// 兩者都沒有才看程序：還活著時，AI CLI 主對話閒置或 Shell 停在提示字元是 IDLE，其餘是 RUN。
     /// 看過提示但 claude 還在等時仍是 WAIT。
     func status(of sessionID: SessionID, in workspaceID: WorkspaceID) -> SessionStatus {
@@ -1056,6 +1061,9 @@ final class WorkspaceManager {
             for sessionID in workspace.tabs.flatMap(\.paneSessions.values) {
                 statuses[sessionID] = status(of: sessionID, in: workspace.id)
             }
+        }
+        for sessionID in statuses.keys {
+            commandTracker.observe(sessionID, arguments: liveSession(sessionID)?.foregroundArguments)
         }
         // ssh 窗格和 Shell 窗格同樣是 IDLE，狀態比對看不出差別，所以另外比對 ssh 指令。
         let sshCommands = statuses.keys.reduce(into: [SessionID: SSHCommand]()) { commands, sessionID in
@@ -1310,6 +1318,7 @@ final class WorkspaceManager {
         let launchedCount = launchedSSH.count
         launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
         reconnectableSessions = reconnectableSessions.filter(sessions.isLive)
+        commandTracker.retain { sessions.isLive($0) }
         return removedNotices || agentWaitingBySession.count != waitingCount || launchedSSH.count != launchedCount
     }
 
@@ -1542,6 +1551,16 @@ extension WorkspaceManager: TerminalSessionDelegate {
         raiseAttention(AttentionNotice(
             sessionID: sessionID, workspaceID: workspaceID, reason: .terminal(attention), receivedAt: Date()))
         return true
+    }
+
+    /// 先交給 tracker 判斷（連正在看的窗格也要清掉它的紀錄），再決定要不要提示：正在看的窗格不提示。
+    func terminalSession(_ session: TerminalSession, didFinishCommand result: CommandResult) {
+        guard let (workspaceID, sessionID) = location(of: session),
+              let completion = commandTracker.finish(
+                  sessionID, result: result, foreground: session.foregroundArguments, rule: commandFinishRule()),
+              sessionID != viewedSessionID else { return }
+        raiseAttention(AttentionNotice(
+            sessionID: sessionID, workspaceID: workspaceID, reason: .command(completion), receivedAt: now()))
     }
 
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool {
