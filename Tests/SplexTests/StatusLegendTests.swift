@@ -82,4 +82,13 @@ final class StatusLegendTests: XCTestCase {
         let dark = try XCTUnwrap(passedSymbol.contentTintColor).resolvedSRGB
         XCTAssertNotEqual(light, dark)
     }
+
+    func testLegendMentionsLongCommands() throws {
+        let controller = StatusLegendWindowController()
+        let contentView = try XCTUnwrap(controller.window?.contentView)
+        let texts = allSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
+
+        XCTAssertTrue(texts.contains { $0.hasPrefix("輪到你") && $0.contains("長指令結束") }, "\(texts)")
+        XCTAssertTrue(texts.contains { $0.hasPrefix("啟動失敗") && $0.contains("長指令失敗") }, "\(texts)")
+    }
 }

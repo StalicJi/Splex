@@ -32,7 +32,7 @@ final class AttentionMenu: NSObject, NSMenuDelegate {
         let stillWaiting = manager.stillWaitingSessions
         if notices.isEmpty && stillWaiting.isEmpty {
             menu.addItem(disabledItem("沒有需要注意的終端機"))
-            menu.addItem(disabledItem("claude 在等你、回答完成、子代理失敗、響鈴或送出通知時會列在這裡"))
+            menu.addItem(disabledItem("claude 在等你、回答完成、子代理失敗、長指令結束、響鈴或送出通知時會列在這裡"))
         }
         if !notices.isEmpty {
             menu.addItem(sectionHeader("新的（\(notices.count)）"))

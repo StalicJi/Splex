@@ -56,8 +56,8 @@ final class StatusLegendWindowController: NSWindowController {
     private static let terminalMeaning: [SessionStatus: String] = Dictionary(
         uniqueKeysWithValues: SessionStatus.allCases.map { status in
             switch status {
-            case .waiting: (status, "輪到你：claude 等你授權或回覆、回答完成、響鈴或送出通知")
-            case .failed: (status, "啟動失敗或子代理失敗")
+            case .waiting: (status, "輪到你：claude 等你授權或回覆、回答完成、長指令結束、響鈴或送出通知")
+            case .failed: (status, "啟動失敗、子代理失敗或長指令失敗")
             case .running: (status, "前景有指令在跑，或 claude 在忙")
             case .idle: (status, "開著但沒在做事：Shell 停在提示字元，或 claude 閒置")
             case .exited: (status, "已結束，可以重新啟動")

@@ -91,11 +91,30 @@ final class AttentionMenuTests: XCTestCase {
 
         XCTAssertEqual(menu.items.prefix(2).map(\.title), [
             "沒有需要注意的終端機",
-            "claude 在等你、回答完成、子代理失敗、響鈴或送出通知時會列在這裡",
+            "claude 在等你、回答完成、子代理失敗、長指令結束、響鈴或送出通知時會列在這裡",
         ])
         XCTAssertFalse(menu.items[0].isEnabled)
         XCTAssertFalse(menu.items[1].isEnabled)
         XCTAssertEqual(menu.items.last?.title, "跳到下一個需要注意的終端機")
         XCTAssertEqual(menu.items.last?.isEnabled, false, "沒有下一站時停用")
+    }
+
+    func testCommandNoticeIsListed() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let appSession = try XCTUnwrap(engine.createdSessions.last)
+        _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
+        appSession.foregroundArguments = ["make"]
+        manager.refreshStatuses()
+        appSession.foregroundArguments = ["-zsh"]
+        appSession.simulateCommandFinished(exitCode: 1, duration: 12)
+        let attentionMenu = AttentionMenu(manager: manager, now: { self.referenceDate })
+
+        let menu = refreshedMenu(attentionMenu)
+
+        let titles = menu.items.map { $0.attributedTitle?.string ?? $0.title }
+        XCTAssertEqual(titles.first, "新的（1）")
+        let noticeTitle = try XCTUnwrap(titles.first { $0.hasPrefix("App · ") })
+        XCTAssertTrue(noticeTitle.components(separatedBy: "\n").last?.contains("指令失敗（結束碼 1，12 秒）：") == true, noticeTitle)
     }
 }
