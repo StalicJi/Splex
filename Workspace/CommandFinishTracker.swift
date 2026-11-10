@@ -37,6 +37,7 @@ struct CommandCompletion: Equatable {
 
     var status: SessionStatus { outcome == .failed ? .failed : .waiting }
 
+    /// stoppedByUser 不會顯示到畫面：CommandFinishTracker 已先丟掉這種結果。
     var summary: String {
         let elapsed = ElapsedText.format(seconds: result.duration)
         let headline: String
@@ -70,5 +71,60 @@ struct CommandCompletion: Equatable {
 
     private static func isSeparator(_ character: Character) -> Bool {
         character.isWhitespace || character.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    }
+}
+
+/// 判斷「該不該提示一筆結束的指令」的規則引擎：記住每個窗格最後看到的前景指令，
+/// 指令結束事件到達時，依序套用門檻、使用者中斷、互動式 ssh 等規則（見 spec 4.1）。
+struct CommandFinishTracker {
+    private struct Record {
+        let arguments: [String]
+        let sampledAt: TimeInterval
+    }
+
+    /// 取樣時間可以比指令起點早的容許誤差（秒）。
+    private static let sampleTolerance: TimeInterval = 0.5
+
+    private let uptime: () -> TimeInterval
+    private var records: [SessionID: Record] = [:]
+
+    init(uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.uptime = uptime
+    }
+
+    /// 記下前景程序的 argv；互動式 Shell 代表回到提示字元，不覆蓋上一筆指令。
+    mutating func observe(_ sessionID: SessionID, arguments: [String]?) {
+        guard let arguments, !arguments.isEmpty, !ProcessArguments.isInteractiveShell(arguments) else { return }
+        records[sessionID] = Record(arguments: arguments, sampledAt: uptime())
+    }
+
+    mutating func finish(
+        _ sessionID: SessionID,
+        result: CommandResult,
+        foreground: [String]?,
+        rule: CommandFinishRule
+    ) -> CommandCompletion? {
+        // 事件來自前景程式內部（例如 ssh 裡的遠端 Shell）而非本窗格的 Shell：丟掉，且不動紀錄。
+        if let foreground, !ProcessArguments.isInteractiveShell(foreground) { return nil }
+
+        let record = records.removeValue(forKey: sessionID)
+        guard rule.isEnabled, result.duration >= rule.minimumDuration else { return nil }
+        guard CommandOutcome(exitCode: result.exitCode) != .stoppedByUser else { return nil }
+
+        // 紀錄的取樣時間早於指令起點，代表是更早之前的指令，不能拿來命名這一筆。
+        let commandStart = uptime() - result.duration - Self.sampleTolerance
+        let matchedRecord = record.flatMap { $0.sampledAt >= commandStart ? $0 : nil }
+
+        // 互動式 ssh 結束只是登出遠端，不是長指令完成。
+        if let matchedRecord, SSHCommand.detect(arguments: matchedRecord.arguments) != nil { return nil }
+
+        return CommandCompletion(
+            result: result,
+            commandText: matchedRecord.flatMap { CommandCompletion.commandText(from: $0.arguments) }
+        )
+    }
+
+    mutating func retain(where isKept: (SessionID) -> Bool) {
+        records = records.filter { isKept($0.key) }
     }
 }
