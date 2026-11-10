@@ -74,10 +74,7 @@ struct AgentPaneSummary: Equatable {
     }
 
     static func elapsed(from start: Date, to end: Date) -> String {
-        let seconds = max(Int(end.timeIntervalSince(start)), 0)
-        if seconds < 60 { return "\(seconds) 秒" }
-        if seconds < 3_600 { return "\(seconds / 60) 分 \(seconds % 60) 秒" }
-        return "\(seconds / 3_600) 小時 \(seconds % 3_600 / 60) 分"
+        ElapsedText.format(seconds: end.timeIntervalSince(start))
     }
 }
 

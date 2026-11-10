@@ -39,6 +39,18 @@ extension ProcessArguments {
         "zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh",
     ]
 
+    /// 除了互動式 Shell，這些程式後面接的才是真正的指令（`env FOO=1 make`、`node server.js`）。
+    private static let otherInterpreters: Set<String> = ["env", "node", "bun", "deno", "ruby", "perl"]
+
+    /// 程式是 Shell 或直譯器：顯示指令名稱時要略過它，改看後面的參數。
+    /// 比對檔名、不分大小寫（macOS 內建 Python 的執行檔叫 `Python`）；`python` 後面可接版本號（`python3.12`）。
+    static func isInterpreter(_ program: String) -> Bool {
+        let name = (program as NSString).lastPathComponent
+        let lowercasedName = (name.hasPrefix("-") ? String(name.dropFirst()) : name).lowercased()
+        if interactiveShells.contains(lowercasedName) || otherInterpreters.contains(lowercasedName) { return true }
+        return lowercasedName.wholeMatch(of: /python[0-9]*(\.[0-9]+)*/) != nil
+    }
+
     /// 下一個參數是選項的值，不是腳本。其他帶值的寫法（`-lo vi`、fish 的 `-C`）會被當成在跑腳本：
     /// 認不出來時寧可顯示 RUN、多開一個區塊，也不能把執行中的腳本當成提示字元結束掉。
     private static let optionsTakingValue: Set<String> = ["--rcfile", "--init-file", "-o", "+o"]
