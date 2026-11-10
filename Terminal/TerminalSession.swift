@@ -46,6 +46,14 @@ enum TerminalAttention: Equatable {
     }
 }
 
+/// 一個指令（需要 shell integration）執行完畢的結果。
+struct CommandResult: Equatable, Sendable {
+    /// nil 表示 Shell 沒有回報結束碼。
+    let exitCode: Int?
+    /// 指令從開始到結束經過的秒數。
+    let duration: TimeInterval
+}
+
 @MainActor
 protocol TerminalSessionDelegate: AnyObject {
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String)
@@ -69,6 +77,9 @@ protocol TerminalSessionDelegate: AnyObject {
     /// 引擎要求關閉此 Session。processAlive 為 false 表示 Shell 程序已經結束。
     /// 一律在下一輪 run loop 才呼叫，接收端可以安全地在這裡呼叫 `close()`。
     func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool)
+
+    /// Shell 回報一個指令執行完畢（需要 shell integration）。
+    func terminalSession(_ session: TerminalSession, didFinishCommand result: CommandResult)
 }
 
 extension TerminalSessionDelegate {
@@ -78,6 +89,7 @@ extension TerminalSessionDelegate {
     func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {}
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool { false }
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool { false }
+    func terminalSession(_ session: TerminalSession, didFinishCommand result: CommandResult) {}
 }
 
 extension TerminalSession {
@@ -87,6 +99,7 @@ extension TerminalSession {
     var foregroundProcessID: Int32? { nil }
     var isAtShellPrompt: Bool { false }
     var sshCommand: SSHCommand? { nil }
+    var foregroundArguments: [String]? { nil }
     var isForegroundIdle: Bool { isAtShellPrompt || sshCommand != nil }
     var hasOtherProcessesOnTerminal: Bool { true }
     var searchTarget: TerminalSearchTarget? { nil }
@@ -129,6 +142,9 @@ protocol TerminalSession: AnyObject {
 
     /// 前景是 Shell 本身（停在提示字元，沒有在跑指令）；取不到前景程序時為 false。
     var isAtShellPrompt: Bool { get }
+
+    /// 前景程序的原始 argv；讀不到時為 nil。每次讀取都重新判斷。
+    var foregroundArguments: [String]? { get }
 
     /// 前景正在執行的互動式 ssh；回到 Shell 或執行其他程式時為 nil。每次讀取都重新判斷。
     var sshCommand: SSHCommand? { get }

@@ -99,7 +99,7 @@ final class GhosttyTerminalSession: TerminalSession {
 
     /// 每次都重讀 argv，不能用 pid 快取：exec 換程式時 pid 不變。Shell 執行指令時，fork 出的子程序
     /// 先成為前景、exec 前 argv 仍是 Shell；`zsh -lic '…; exec zsh -l'` 也是同一個 pid 從執行指令變回提示字元。
-    private var foregroundArguments: [String]? {
+    var foregroundArguments: [String]? {
         guard let pid = foregroundProcessID else { return nil }
         return ProcessArguments.read(pid: pid)
     }
@@ -239,6 +239,10 @@ final class GhosttyTerminalSession: TerminalSession {
                 title: notification.title.map { String(cString: $0) } ?? "",
                 body: notification.body.map { String(cString: $0) } ?? "")
             _ = delegate?.terminalSession(self, didRequestAttention: attention)
+            return true
+
+        case GHOSTTY_ACTION_COMMAND_FINISHED:
+            delegate?.terminalSession(self, didFinishCommand: CommandResult(action.action.command_finished))
             return true
 
         case GHOSTTY_ACTION_START_SEARCH:

@@ -127,6 +127,37 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     }
 
     /// 程式送出 BEL 與 OSC 9 桌面通知時，libghostty 的 action 要轉成 `TerminalAttention` 交給上層。
+    /// 需要 shell integration：`isolatedShell`（zsh -f）不讀啟動檔，沒有 integration，所以用預設登入 Shell。
+    func testCommandFinishedReachesDelegate() throws {
+        let session = try startSession(TerminalSessionConfiguration(initialInput: "echo ready\n"))
+        let delegate = CommandRecordingDelegate()
+        session.delegate = delegate
+        waitForLine(in: session, timeout: 15, description: "Shell 就緒") { $0 == "ready" }
+
+        run("sh -c 'sleep 1; exit 3'", in: session)
+        waitUntil("收到結束碼 3", timeout: 15, condition: { delegate.results.contains { $0.exitCode == 3 } },
+                  onTimeout: { "收到的事件：\(delegate.results)" })
+        let failed = try XCTUnwrap(delegate.results.last { $0.exitCode == 3 })
+        XCTAssertGreaterThanOrEqual(failed.duration, 1)
+
+        let countAfterFailure = delegate.results.count
+        run("true", in: session)
+        waitUntil("再收到結束碼 0", timeout: 15, condition: {
+            delegate.results.dropFirst(countAfterFailure).contains { $0.exitCode == 0 }
+        }, onTimeout: { "收到的事件：\(delegate.results)" })
+    }
+
+    func testForegroundArgumentsWhileRunning() throws {
+        let session = try startSession(Self.isolatedShell)
+        run("echo ready", in: session)
+        waitForLine(in: session, description: "Shell 就緒") { $0 == "ready" }
+        run("sleep 5", in: session)
+        waitUntil("讀到 sleep 的 argv", condition: { session.foregroundArguments == ["sleep", "5"] })
+        waitUntil("回到提示字元後是互動式 Shell", timeout: 15, condition: {
+            session.foregroundArguments.map(ProcessArguments.isInteractiveShell) == true
+        })
+    }
+
     func testBellAndDesktopNotificationReachDelegate() throws {
         let session = try startSession(Self.isolatedShell)
         let delegate = AttentionRecordingDelegate()
@@ -507,6 +538,17 @@ private final class AttentionRecordingDelegate: TerminalSessionDelegate {
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool {
         attentions.append(attention)
         return true
+    }
+
+    func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool) {}
+}
+
+@MainActor
+private final class CommandRecordingDelegate: TerminalSessionDelegate {
+    private(set) var results: [CommandResult] = []
+
+    func terminalSession(_ session: TerminalSession, didFinishCommand result: CommandResult) {
+        results.append(result)
     }
 
     func terminalSessionDidRequestClose(_ session: TerminalSession, processAlive: Bool) {}

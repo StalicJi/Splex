@@ -48,6 +48,8 @@ final class FakeTerminalSession: TerminalSession {
     var isAtShellPrompt = false
     /// 模擬前景執行中的互動式 ssh。
     var sshCommand: SSHCommand?
+    /// 模擬前景程序的 argv。
+    var foregroundArguments: [String]?
     /// 模擬 PTY 上還有前景 Shell 與其祖先以外的程序：Shell 的背景工作，或巢狀 Shell 時外層的背景工作。
     var hasOtherProcessesOnTerminal = false
     var isForegroundIdle: Bool { isAtShellPrompt || sshCommand != nil }
@@ -89,6 +91,11 @@ final class FakeTerminalSession: TerminalSession {
     @discardableResult
     func simulateAttention(_ attention: TerminalAttention) -> Bool {
         delegate?.terminalSession(self, didRequestAttention: attention) ?? false
+    }
+
+    /// 模擬 Shell 回報指令執行完畢。
+    func simulateCommandFinished(exitCode: Int?, duration: TimeInterval) {
+        delegate?.terminalSession(self, didFinishCommand: CommandResult(exitCode: exitCode, duration: duration))
     }
 
     /// 模擬前景程式更新終端機標題（OSC 0/2）。
