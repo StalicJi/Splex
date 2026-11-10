@@ -20,7 +20,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - Quick Access：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
 - 任務（⇧⌘N）：填名稱與描述，自動建立 `task/` branch 與 worktree，開一個 Workspace 並以描述啟動 claude 或 codex（建立時選）；完成後在 Splex 內審閱 diff（含未 commit 的修改），squash 合併回基底 branch 或丟棄，worktree、branch 與 Workspace 一併清除；審閱時可以在 diff 上雙擊或右鍵留意見，按「貼到 {agent}」（claude 或 codex）把所有意見整理成一段貼進該任務 agent 的輸入框（不會自動送出，確認後自己按 Return）
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
-- 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；⌘⇧U 依新到舊跳到需要注意的終端機
+- 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；背景窗格的長指令（跑超過門檻，預設 10 秒，可在設定調整）結束時也會標示，成功 WAIT、失敗 FAIL，需要 shell integration；⌘⇧U 依新到舊跳到需要注意的終端機
 
 **終端機**
 

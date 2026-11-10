@@ -1,6 +1,6 @@
 # 已知問題與限制
 
-最後更新：2026-10-15
+最後更新：2026-11-11
 
 ## 相依套件與建置
 
@@ -31,6 +31,18 @@
 - Shell 自行結束（`exit`）時窗格直接移除，所以 `exited` 狀態不會保留在版面上。
 - `unfocused-split-opacity` / `unfocused-split-fill` 只在 App 啟動時讀取一次，修改 Ghostty 設定檔後需要重新開啟 Splex。
 - 放大窗格時沒有其他窗格的縮圖或數量提示，只在內容區標頭顯示「已放大窗格」。
+- 長指令完成提示：任務窗格與接回對話的 AI 窗格用 `"${SHELL:-/bin/zsh}" -lic '…; exec …'` 啟動，Ghostty 認不出 shell、沒有注入 shell integration，沒有指令結束事件；同一個 Workspace 另開的分割或 Tab 不受影響。
+- 長指令完成提示：Workspace「預設指令」窗格（`command`）同樣沒有 shell integration，例如設成 `/bin/bash`（Apple bash 被 Ghostty 排除）或 `tmux`。
+- 長指令完成提示：`exec zsh`（例如 `omz reload`）之後 shell integration 消失，不再提示。
+- 長指令完成提示：Ghostty 設定 `shell-integration = none` 或 shell 不支援時功能不作用，也不警告。
+- 長指令完成提示：`ssh`、`docker exec` 等前景程式裡面的指令不提示，只在程式本身結束時判斷。
+- 長指令完成提示：背景工作（`&`）跑完時沒有事件，不提示。
+- 長指令完成提示：`sudo …`（讀不到 root 程序的 argv）與以 subshell 開頭的管線沒有指令名稱。
+- 長指令完成提示：管線的名稱是第一個指令、結束碼卻是最後一個（沒開 `pipefail` 時），例如 `xcodebuild test | xcpretty` 顯示 `xcodebuild test`，成功或失敗看的是 `xcpretty`。
+- 長指令完成提示：`;`、`||` 串起來時結束碼來自最後一段、名稱可能是前一段，例如 `make test; echo done` 會顯示「指令完成：make test」，即使 make 失敗。
+- 長指令完成提示：前景指令約每 2 秒取樣一次，跑不到一次取樣的指令沒有名稱，最後一次取樣之後才換上的指令可能顯示成前一個；App Nap 可能拉長取樣間隔。
+- 長指令完成提示不讀 Ghostty 的 `notify-on-command-finish*` 設定，以 Splex 設定視窗為準。
+- `splex task wait` 在 agent 狀態未知時用 Workspace 彙總是否為 RUN 判斷「啟動中」或「已結束」；任務 Workspace 的另一個窗格在 agent 啟動的前幾秒出現長指令提示（響鈴本來就有同樣問題）時，會被判成已結束。
 - 「需要注意」提示只存在執行期間，不寫入 `workspaces.json`；App 不在前景時另外發送 macOS 系統通知（可在設定視窗關閉）。
 - 正在看的終端機（作用中 App、選取的 Workspace 與 Tab 的作用中窗格）響鈴時不標示，只發出系統提示音。
 - 環境變數以明文存在 `workspaces.json`，不適合放密碼或 token；之後可考慮改存 Keychain。
