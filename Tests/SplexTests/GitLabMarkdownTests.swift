@@ -1,0 +1,103 @@
+import XCTest
+import AppKit
+@testable import Splex
+
+@MainActor
+final class GitLabMarkdownTests: XCTestCase {
+    private let baseURL = URL(string: "http://h/gitlab")!
+    private let projectURL = URL(string: "http://h/gitlab/grp/proj")
+
+    private func render(_ markdown: String) -> NSAttributedString {
+        GitLabMarkdown.render(markdown, projectURL: projectURL, baseURL: baseURL)
+    }
+
+    private func font(of text: NSAttributedString, at needle: String) -> NSFont? {
+        let range = (text.string as NSString).range(of: needle)
+        guard range.location != NSNotFound else { return nil }
+        return text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+    }
+
+    private func paragraphStyle(of text: NSAttributedString, at needle: String) -> NSParagraphStyle? {
+        let range = (text.string as NSString).range(of: needle)
+        guard range.location != NSNotFound else { return nil }
+        return text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+    }
+
+    func testBlocksAreSeparatedByNewlines() {
+        XCTAssertEqual(render("# 標題\n\n段落").string, "標題\n段落")
+    }
+
+    func testHeadingIsBoldNotLarger() {
+        let text = render("# 標題\n\n段落")
+        XCTAssertEqual(font(of: text, at: "標題"), Typography.textEmphasized)
+        XCTAssertEqual(font(of: text, at: "標題")?.pointSize, 12)
+        XCTAssertEqual(font(of: text, at: "段落"), Typography.text)
+    }
+
+    func testSoftBreakStaysLineBreak() {
+        XCTAssertEqual(render("第一行\n第二行").string, "第一行\n第二行")
+    }
+
+    func testCRLFAndChineseLineBreaks() {
+        XCTAssertEqual(render("甲\r\n乙\r\n\r\n丙").string, "甲\n乙\n丙")
+    }
+
+    func testListsHaveMarkersAndIndent() {
+        let text = render("- a\n\n1. b\n\n- [ ] 待辦")
+        XCTAssertTrue(text.string.contains("• a"), text.string)
+        XCTAssertTrue(text.string.contains("1. b"), text.string)
+        XCTAssertTrue(text.string.contains("[ ] 待辦"), text.string)
+        XCTAssertEqual(paragraphStyle(of: text, at: "a")?.headIndent, 16)
+        XCTAssertEqual(paragraphStyle(of: text, at: "b")?.headIndent, 16)
+    }
+
+    func testCodeIsMonospaced() {
+        let text = render("行內 `code` 文字\n\n```\nblock line\n```")
+        XCTAssertEqual(font(of: text, at: "code"), Typography.data)
+        XCTAssertEqual(font(of: text, at: "block line"), Typography.data)
+        XCTAssertEqual(font(of: text, at: "行內"), Typography.text)
+    }
+
+    func testHTMLIsShownAsText() {
+        XCTAssertTrue(render("<details>x</details>").string.contains("<details>x</details>"))
+    }
+
+    func testTableKeepsSource() {
+        let source = "| 欄 | 值 |\n|---|---|\n| 甲 | 一 |"
+        let text = render(source)
+        XCTAssertEqual(text.string, source)
+        XCTAssertEqual(font(of: text, at: "甲"), Typography.data)
+    }
+
+    func testTableWithChineseKeepsSource() {
+        let source = "前言\n\n| 欄位 | 值 |\n|---|---|\n| 甲乙 | 一二 |\n\n後記"
+        let text = render(source)
+        XCTAssertEqual(text.string, "前言\n| 欄位 | 值 |\n|---|---|\n| 甲乙 | 一二 |\n後記")
+        XCTAssertEqual(font(of: text, at: "一二"), Typography.data)
+    }
+
+    func testImageBecomesTextLink() throws {
+        let text = render("![截圖](/uploads/abc/a.png)")
+        XCTAssertTrue(text.string.contains("[圖片] 截圖"), text.string)
+        let range = (text.string as NSString).range(of: "截圖")
+        XCTAssertEqual(text.attribute(.link, at: range.location, effectiveRange: nil) as? URL,
+                       URL(string: "http://h/gitlab/grp/proj/uploads/abc/a.png"))
+        XCTAssertTrue(render("![](/uploads/abc/a.png)").string.contains("[圖片] a.png"))
+    }
+
+    func testResolveRules() {
+        func resolve(_ reference: String) -> URL? {
+            GitLabMarkdown.resolve(reference, projectURL: projectURL, baseURL: baseURL)
+        }
+        XCTAssertEqual(resolve("https://x.test/a"), URL(string: "https://x.test/a"))
+        XCTAssertEqual(resolve("/uploads/def/a.pdf"), URL(string: "http://h/gitlab/grp/proj/uploads/def/a.pdf"))
+        XCTAssertEqual(resolve("/grp/other/-/issues/1"), URL(string: "http://h/gitlab/grp/other/-/issues/1"))
+        XCTAssertEqual(resolve("docs/x.md"), URL(string: "http://h/gitlab/grp/proj/docs/x.md"))
+    }
+
+    func testLinksUseResolvedURL() {
+        let text = render("[附件](/uploads/def/a.pdf)")
+        XCTAssertEqual(text.attribute(.link, at: 0, effectiveRange: nil) as? URL,
+                       URL(string: "http://h/gitlab/grp/proj/uploads/def/a.pdf"))
+    }
+}
