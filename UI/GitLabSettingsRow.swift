@@ -23,6 +23,8 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
     private var formatError = false
     /// 儲存後那次背景檢查；測試用來等它結束。
     private(set) var pendingCheck: Task<Void, Never>?
+    /// 網址變動或重新載入時遞增，讓晚回來的舊檢查結果不會蓋掉新狀態。
+    private var checkGeneration = 0
 
     init(preferences: GitLabPreferences, tokenReader: any GitLabTokenReading) {
         self.preferences = preferences
@@ -50,8 +52,15 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
     func reload() {
         field.stringValue = preferences.baseURL?.absoluteString ?? ""
         formatError = false
+        invalidatePendingCheck()
         tokenStatus = .unchecked
         updateStatus()
+    }
+
+    private func invalidatePendingCheck() {
+        checkGeneration += 1
+        pendingCheck?.cancel()
+        pendingCheck = nil
     }
 
     func commit() {
@@ -61,8 +70,15 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
             updateStatus()
         case .success(let url):
             formatError = false
+            // 只有網址真的改變才重新檢查：開關視窗或重複 commit 不該去讀鑰匙圈。
+            let previousURL = preferences.baseURL
             preferences.save(url)
             if let url { field.stringValue = url.absoluteString }
+            guard preferences.baseURL != previousURL else {
+                updateStatus()
+                return
+            }
+            invalidatePendingCheck()
             tokenStatus = .unchecked
             updateStatus()
             guard url != nil else { return }
@@ -72,12 +88,16 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
 
     func recheck() async {
         guard preferences.baseURL != nil else { return }
+        let generation = checkGeneration
+        let result: TokenStatus
         do throws(GitLabError) {
             _ = try await tokenReader.read()
-            tokenStatus = .readable
+            result = .readable
         } catch {
-            tokenStatus = .failed(error)
+            result = .failed(error)
         }
+        guard generation == checkGeneration else { return }
+        tokenStatus = result
         updateStatus()
     }
 
@@ -88,6 +108,7 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
     @objc private func fieldEntered() { commit() }
 
     @objc private func recheckPressed() {
+        invalidatePendingCheck()
         pendingCheck = Task { await recheck() }
     }
 

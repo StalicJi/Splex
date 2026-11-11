@@ -127,6 +127,56 @@ final class GitLabSettingsTests: XCTestCase {
         for _ in 0..<50 where counter.count == 0 { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(counter.count, 1)
     }
+
+    func testOpenAndCloseWindowDoesNotReadToken() {
+        preferences.save(URL(string: "https://gitlab.example.com"))
+        let controller = makeSettings()
+        controller.close()
+        XCTAssertEqual(counter.count, 0)
+    }
+
+    func testRepeatedCommitWithSameURLReadsTokenOnce() async {
+        let row = makeRow(reader: GitLabFakeTokenReader(counter: counter))
+        row.field.stringValue = "https://gitlab.example.com"
+        row.commit()
+        row.commit()
+        await row.pendingCheck?.value
+        XCTAssertEqual(counter.count, 1)
+    }
+
+    func testStaleCheckDoesNotOverwriteStatus() async throws {
+        let reader = GitLabGatedTokenReader()
+        let row = makeRow(reader: reader)
+        row.field.stringValue = "https://gitlab.example.com"
+        row.commit()
+        let staleCheck = try XCTUnwrap(row.pendingCheck)
+        for _ in 0..<50 where !reader.isWaiting { try await Task.sleep(for: .milliseconds(20)) }
+        row.field.stringValue = ""
+        row.commit()
+        reader.release()
+        await staleCheck.value
+        XCTAssertEqual(row.statusLine.stringValue, "填入網址後，標題列會出現 GitLab 清單按鈕。")
+    }
+}
+
+private final class GitLabGatedTokenReader: GitLabTokenReading, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var waiting = false
+
+    var isWaiting: Bool { lock.lock(); defer { lock.unlock() }; return waiting }
+
+    func release() {
+        lock.lock(); let pending = continuation; continuation = nil; lock.unlock()
+        pending?.resume()
+    }
+
+    func read() async throws(GitLabError) -> String {
+        await withCheckedContinuation { (pending: CheckedContinuation<Void, Never>) in
+            lock.lock(); continuation = pending; waiting = true; lock.unlock()
+        }
+        return "test-token-not-real"
+    }
 }
 
 private struct GitLabFailingTokenReader: GitLabTokenReading {
