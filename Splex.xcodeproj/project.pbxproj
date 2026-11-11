@@ -402,6 +402,8 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Splex contributors. MIT License.";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_FILE = Resources/Info.plist;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Splex 會連到你在設定裡填的 GitLab，也讓終端機裡的程式（例如 ssh）連到區域網路上的裝置。";
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
 				OTHER_LDFLAGS = (
@@ -424,6 +426,8 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 Splex contributors. MIT License.";
 				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				INFOPLIST_FILE = Resources/Info.plist;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Splex 會連到你在設定裡填的 GitLab，也讓終端機裡的程式（例如 ssh）連到區域網路上的裝置。";
 				CURRENT_PROJECT_VERSION = 1;
 				MARKETING_VERSION = 0.1.0;
 				OTHER_LDFLAGS = (
