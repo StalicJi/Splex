@@ -1,0 +1,554 @@
+import AppKit
+
+/// 文字動作按鈕（工具列的「重新整理」「關閉」、留言的「重試」）：無外框、`controlAccentColor` 文字。
+@MainActor
+final class GitLabTextButton: NSButton {
+    override var isEnabled: Bool {
+        didSet { applyTitleColor() }
+    }
+
+    private let label: String
+
+    init(title: String, action: Selector?, target: AnyObject? = nil) {
+        label = title
+        super.init(frame: .zero)
+        self.title = title
+        self.action = action
+        self.target = target
+        isBordered = false
+        alignment = .left
+        setButtonType(.momentaryChange)
+        applyTitleColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitLabTextButton 不支援從 Interface Builder 建立")
+    }
+
+    private func applyTitleColor() {
+        attributedTitle = NSAttributedString(string: label, attributes: [
+            .font: Typography.text,
+            .foregroundColor: isEnabled ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor,
+        ])
+    }
+}
+
+/// 詳細內容：由上到下是單號與類型、標題、byline、小標、描述、最近留言與三顆按鈕，整個在右欄內捲動。
+/// 換選取時重建上半部並捲回頂端；只有留言狀態或相對時間變動時，只重建留言段，不動捲動位置。
+@MainActor
+final class GitLabDetailView: NSView, NSTextViewDelegate {
+    enum CopyKind { case prompt, link }
+
+    static let defaultCopiedFeedbackDuration: TimeInterval = 1.5
+    private static let copiedTitle = "已拷貝"
+    private static let promptTitle = "拷貝成 prompt"
+    private static let openTitle = "在瀏覽器開啟"
+    private static let linkTitle = "拷貝連結"
+
+    let scrollView = NSScrollView()
+    var onRetryNotes: (() -> Void)?
+    var copiedFeedbackDuration = GitLabDetailView.defaultCopiedFeedbackDuration
+
+    private let openURL: (URL) -> Void
+    private let documentView = GitLabFlippedView()
+    private let contentStack = NSStackView()
+    private let itemStack = NSStackView()
+    private let notesStack = NSStackView()
+    private let promptButton = NSButton(title: GitLabDetailView.promptTitle, target: nil,
+                                        action: #selector(GitLabActions.copyGitLabPrompt(_:)))
+    private let openButton = NSButton(title: GitLabDetailView.openTitle, target: nil,
+                                      action: #selector(GitLabActions.openGitLabItemInBrowser(_:)))
+    private let linkButton = NSButton(title: GitLabDetailView.linkTitle, target: nil,
+                                      action: #selector(GitLabActions.copyGitLabLink(_:)))
+    private var revertWorkItems: [CopyKind: DispatchWorkItem] = [:]
+
+    private var shownItem: GitLabItem?
+    private var shownMe: GitLabUser?
+    private var shownBaseURL: URL?
+    private var shownByline: String?
+    private var shownNotes: NotesRenderKey?
+
+    /// 留言的內容加上「現在」所在的分鐘；時間過了一分鐘，相對時間要重算。
+    private struct NotesRenderKey: Equatable {
+        let state: GitLabBoard.NotesState
+        let minute: Int
+    }
+
+    init(openURL: @escaping (URL) -> Void) {
+        self.openURL = openURL
+        super.init(frame: .zero)
+        configureScrollView()
+        configureStacks()
+        configureButtons()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitLabDetailView 不支援從 Interface Builder 建立")
+    }
+
+    private func configureScrollView() {
+        scrollView.hasVerticalScroller = true
+        scrollView.drawsBackground = false
+        scrollView.autohidesScrollers = true
+        scrollView.documentView = documentView
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scrollView)
+        documentView.translatesAutoresizingMaskIntoConstraints = false
+        let clip = scrollView.contentView
+        NSLayoutConstraint.activate([
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            documentView.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            documentView.trailingAnchor.constraint(equalTo: clip.trailingAnchor),
+            documentView.topAnchor.constraint(equalTo: clip.topAnchor),
+        ])
+    }
+
+    private func configureStacks() {
+        for stack in [contentStack, itemStack, notesStack] {
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.translatesAutoresizingMaskIntoConstraints = false
+        }
+        contentStack.spacing = Spacing.section
+        itemStack.spacing = Spacing.small
+        notesStack.spacing = Spacing.small
+        documentView.addSubview(contentStack)
+        NSLayoutConstraint.activate([
+            contentStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: Spacing.gutter),
+            contentStack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -Spacing.gutter),
+            contentStack.topAnchor.constraint(equalTo: documentView.topAnchor, constant: Spacing.gutter),
+            contentStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -Spacing.section),
+        ])
+    }
+
+    private func configureButtons() {
+        for button in [promptButton, openButton, linkButton] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.font = Typography.text
+            button.target = nil
+        }
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+        let row = NSStackView(views: [promptButton, openButton, linkButton, spacer])
+        row.spacing = Spacing.small
+        setViews([itemStack, notesStack, row], in: contentStack)
+    }
+
+    // MARK: - 顯示
+
+    func show(item: GitLabItem?, me: GitLabUser?, notes: GitLabBoard.NotesState?, baseURL: URL?, now: Date) {
+        documentView.isHidden = item == nil
+        guard let item else {
+            shownItem = nil
+            return
+        }
+        let byline = GitLabDisplayText.byline(for: item, me: me, now: now)
+        let isNewSelection = item.id != shownItem?.id
+        let itemChanged = isNewSelection || item != shownItem || me != shownMe
+            || baseURL != shownBaseURL || byline != shownByline
+        if isNewSelection { resetCopyFeedback() }
+        if itemChanged {
+            rebuildItem(item, byline: byline, baseURL: baseURL)
+            shownItem = item
+            shownMe = me
+            shownBaseURL = baseURL
+            shownByline = byline
+        }
+
+        let notesKey = NotesRenderKey(state: notes ?? .loading, minute: Int(now.timeIntervalSince1970 / 60))
+        if itemChanged || notesKey != shownNotes {
+            rebuildNotes(notesKey.state, item: item, me: me, baseURL: baseURL, now: now)
+            shownNotes = notesKey
+        }
+        if isNewSelection { scrollToTop() }
+    }
+
+    private func scrollToTop() {
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    func showCopied(_ kind: CopyKind) {
+        let button = self.button(for: kind)
+        button.title = Self.copiedTitle
+        revertWorkItems[kind]?.cancel()
+        let workItem = DispatchWorkItem { [weak self] in self?.revert(kind) }
+        revertWorkItems[kind] = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + copiedFeedbackDuration, execute: workItem)
+    }
+
+    private func revert(_ kind: CopyKind) {
+        revertWorkItems[kind] = nil
+        button(for: kind).title = originalTitle(of: kind)
+    }
+
+    private func resetCopyFeedback() {
+        for kind in [CopyKind.prompt, .link] {
+            revertWorkItems[kind]?.cancel()
+            revert(kind)
+        }
+    }
+
+    private func button(for kind: CopyKind) -> NSButton {
+        kind == .prompt ? promptButton : linkButton
+    }
+
+    private func originalTitle(of kind: CopyKind) -> String {
+        kind == .prompt ? Self.promptTitle : Self.linkTitle
+    }
+
+    // MARK: - 上半部：單的內容
+
+    private func rebuildItem(_ item: GitLabItem, byline: String, baseURL: URL?) {
+        var views: [NSView] = []
+
+        let reference = Typography.dataLabel(item.ref, color: .labelColor)
+        reference.setContentHuggingPriority(.required, for: .horizontal)
+        let kind = NSTextField(labelWithString: " · \(item.kind.title)")
+        kind.font = Typography.text
+        kind.textColor = .secondaryLabelColor
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+        let heading = NSStackView(views: [reference, kind, spacer])
+        heading.spacing = 0
+        views.append(heading)
+
+        let title = NSTextField(wrappingLabelWithString: item.title)
+        title.font = Typography.textEmphasized
+        title.isSelectable = true
+        views.append(title)
+
+        let bylineLabel = NSTextField(wrappingLabelWithString: byline)
+        bylineLabel.font = Typography.text
+        bylineLabel.textColor = .secondaryLabelColor
+        bylineLabel.isSelectable = true
+        views.append(bylineLabel)
+
+        let tags = Self.makeTags(for: item)
+        if !tags.isEmpty { views.append(GitLabFlowView(tags: tags)) }
+
+        views.append(Typography.subsectionTitle("描述"))
+        views.append(descriptionView(for: item, baseURL: baseURL))
+        setViews(views, in: itemStack)
+    }
+
+    private func descriptionView(for item: GitLabItem, baseURL: URL?) -> NSView {
+        guard let description = item.description,
+              !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let empty = NSTextField(labelWithString: "沒有描述。")
+            empty.font = Typography.text
+            empty.textColor = .secondaryLabelColor
+            return empty
+        }
+        return makeMarkdownView(description, item: item, baseURL: baseURL)
+    }
+
+    private static func makeTags(for item: GitLabItem) -> [GitLabTagView] {
+        var tags: [GitLabTagView] = item.labels.map { GitLabTagView(text: NSAttributedString(
+            string: $0, attributes: [.font: Typography.text, .foregroundColor: NSColor.labelColor])) }
+        if let milestone = item.milestone, !milestone.isEmpty {
+            tags.append(GitLabTagView(text: NSAttributedString(
+                string: milestone, attributes: [.font: Typography.text, .foregroundColor: NSColor.labelColor])))
+        }
+        if let due = item.dueDate.flatMap(GitLabDisplayText.dueDate) {
+            tags.append(GitLabTagView(text: dueText(due)))
+        }
+        return tags
+    }
+
+    /// 「期限 11/20」：說明文字用 Text，日期是資料用 Data。
+    private static func dueText(_ due: String) -> NSAttributedString {
+        let prefix = "期限 "
+        let result = NSMutableAttributedString(
+            string: prefix, attributes: [.font: Typography.text, .foregroundColor: NSColor.labelColor])
+        result.append(NSAttributedString(
+            string: String(due.dropFirst(prefix.count)),
+            attributes: [.font: Typography.data, .foregroundColor: NSColor.labelColor]))
+        return result
+    }
+
+    // MARK: - 下半部：留言
+
+    private func rebuildNotes(
+        _ state: GitLabBoard.NotesState, item: GitLabItem, me: GitLabUser?, baseURL: URL?, now: Date
+    ) {
+        var views: [NSView] = [Self.makeSeparator()]
+        var shownCount: Int?
+        var footerViews: [NSView] = []
+        var bodyViews: [NSView] = []
+
+        switch state {
+        case .loading:
+            bodyViews = [Self.secondaryLabel("讀取留言中…")]
+        case .failed(let error):
+            let message = NSTextField(wrappingLabelWithString: error.message)
+            message.font = Typography.text
+            message.textColor = .secondaryLabelColor
+            message.isSelectable = true
+            let retry = GitLabTextButton(title: "重試", action: #selector(retryNotes(_:)), target: self)
+            bodyViews = [message, retry]
+        case .loaded(let notes):
+            if notes.notes.isEmpty {
+                bodyViews = [Self.secondaryLabel(notes.hasMore ? "最近 100 筆動態裡沒有留言。" : "還沒有留言。")]
+            } else {
+                shownCount = notes.notes.count
+                bodyViews = noteViews(notes.notes, item: item, me: me, baseURL: baseURL, now: now)
+            }
+            if notes.hasMore {
+                footerViews = [GitLabTextButton(title: "在瀏覽器看全部留言", action: #selector(openAllNotes(_:)), target: self)]
+            }
+        }
+
+        views.append(notesHeader(count: shownCount))
+        views += bodyViews + footerViews
+        setViews(views, in: notesStack)
+    }
+
+    private func notesHeader(count: Int?) -> NSView {
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+        var views: [NSView] = [Typography.subsectionTitle("最近留言"), spacer]
+        if let count { views.append(Typography.dataLabel(String(count))) }
+        let header = NSStackView(views: views)
+        header.spacing = Spacing.small
+        return header
+    }
+
+    private func noteViews(_ notes: [GitLabNote], item: GitLabItem, me: GitLabUser?, baseURL: URL?, now: Date) -> [NSView] {
+        var views: [NSView] = []
+        for (index, note) in notes.enumerated() {
+            if index > 0 { views.append(Self.makeSeparator()) }
+            let author = GitLabDisplayText.person(note.author, me: me)
+            let time = GitLabDisplayText.relativeTime(note.createdAt, now: now)
+            let meta = NSTextField(labelWithString: "\(author) · \(time)")
+            meta.font = Typography.text
+            meta.textColor = .secondaryLabelColor
+            views.append(meta)
+            views.append(makeMarkdownView(note.body, item: item, baseURL: baseURL))
+        }
+        return views
+    }
+
+    @objc private func retryNotes(_ sender: Any?) {
+        onRetryNotes?()
+    }
+
+    @objc private func openAllNotes(_ sender: Any?) {
+        guard let url = shownItem.flatMap({ URL(string: $0.webURL) }) else { return }
+        openURL(url)
+    }
+
+    // MARK: - 共用零件
+
+    private func makeMarkdownView(_ markdown: String, item: GitLabItem, baseURL: URL?) -> NSView {
+        let textView = GitLabTextView()
+        textView.delegate = self
+        let attributed = baseURL.map { GitLabMarkdown.render(markdown, projectURL: item.projectURL, baseURL: $0) }
+            ?? NSAttributedString(string: markdown, attributes: [.font: Typography.text])
+        textView.textStorage?.setAttributedString(Self.linkStyled(attributed))
+        return textView
+    }
+
+    /// `GitLabMarkdown` 讓連結用一般文字色；在檢視層把連結改回連結色，才看得出能點。
+    private static func linkStyled(_ text: NSAttributedString) -> NSAttributedString {
+        let styled = NSMutableAttributedString(attributedString: text)
+        styled.enumerateAttribute(.link, in: NSRange(location: 0, length: styled.length)) { value, range, _ in
+            if value != nil { styled.addAttribute(.foregroundColor, value: NSColor.linkColor, range: range) }
+        }
+        return styled
+    }
+
+    private static func secondaryLabel(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text)
+        label.font = Typography.text
+        label.textColor = .secondaryLabelColor
+        return label
+    }
+
+    private static func makeSeparator() -> NSView {
+        let separator = NSBox()
+        separator.boxType = .separator
+        return separator
+    }
+
+    private func setViews(_ views: [NSView], in stack: NSStackView) {
+        for view in stack.arrangedSubviews {
+            stack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for view in views {
+            stack.addArrangedSubview(view)
+            // 靠左對齊的垂直 stack 不會自己撐滿寬度；每個子 View 都撐滿，換行與分隔線才有正確的寬度。
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+    }
+
+    // MARK: - NSTextViewDelegate
+
+    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
+        guard let url else { return false }
+        openURL(url)
+        return true
+    }
+}
+
+@MainActor
+final class GitLabFlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// 描述與留言內容：唯讀、可選取、沒有自己的捲動，高度跟著內容走。
+@MainActor
+final class GitLabTextView: NSTextView {
+    private var reportedHeight: CGFloat = 0
+
+    init() {
+        // 手動組 TextKit 1：下面用 layoutManager 量內容高度。
+        let storage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        storage.addLayoutManager(layoutManager)
+        layoutManager.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
+        isEditable = false
+        isSelectable = true
+        drawsBackground = false
+        isRichText = true
+        isHorizontallyResizable = false
+        isVerticallyResizable = false
+        textContainerInset = .zero
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = true
+        translatesAutoresizingMaskIntoConstraints = false
+        linkTextAttributes = [
+            .foregroundColor: NSColor.linkColor,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .cursor: NSCursor.pointingHand,
+        ]
+        setContentHuggingPriority(.required, for: .vertical)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitLabTextView 不支援從 Interface Builder 建立")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        guard let container = textContainer, let layoutManager else { return super.intrinsicContentSize }
+        if bounds.width > 0 { container.containerSize = NSSize(width: bounds.width, height: .greatestFiniteMagnitude) }
+        layoutManager.ensureLayout(for: container)
+        return NSSize(width: NSView.noIntrinsicMetric, height: ceil(layoutManager.usedRect(for: container).height))
+    }
+
+    override func layout() {
+        super.layout()
+        // 寬度變了，同樣的文字會折成不同行數；高度跟著變才不會截掉或留白。
+        let height = intrinsicContentSize.height
+        guard height != reportedHeight else { return }
+        reportedHeight = height
+        invalidateIntrinsicContentSize()
+    }
+}
+
+/// 標籤、里程碑、期限的小標：1pt `separatorColor` 細框，比照 Git 標籤的樣式；不用 GitLab 標籤的顏色。
+@MainActor
+final class GitLabTagView: NSView {
+    private static let horizontalInset: CGFloat = 4
+    private static let verticalInset: CGFloat = 1
+    private let label: NSTextField
+
+    /// 標籤自己排版（不用 Auto Layout），放進寬度還沒定的容器時才不會和 0 寬度衝突。
+    var preferredSize: NSSize {
+        let content = label.intrinsicContentSize
+        return NSSize(width: ceil(content.width) + 2 * Self.horizontalInset,
+                      height: ceil(content.height) + 2 * Self.verticalInset)
+    }
+
+    init(text: NSAttributedString) {
+        label = NSTextField(labelWithAttributedString: text)
+        super.init(frame: .zero)
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+        wantsLayer = true
+        layer?.cornerRadius = 3
+        layer?.borderWidth = 1
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitLabTagView 不支援從 Interface Builder 建立")
+    }
+
+    override func layout() {
+        super.layout()
+        label.frame = bounds.insetBy(dx: Self.horizontalInset, dy: Self.verticalInset)
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
+}
+
+/// 小標太多時自動換行的容器；高度由寬度決定，所以排版時回報新的固有高度。
+@MainActor
+final class GitLabFlowView: NSView {
+    private static let spacing: CGFloat = Spacing.tight
+    private var reportedHeight: CGFloat = 0
+
+    init(tags: [GitLabTagView]) {
+        super.init(frame: .zero)
+        for tag in tags { addSubview(tag) }
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitLabFlowView 不支援從 Interface Builder 建立")
+    }
+
+    override var isFlipped: Bool { true }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: place(width: bounds.width > 0 ? bounds.width : 10_000, apply: false))
+    }
+
+    override func layout() {
+        super.layout()
+        let height = place(width: bounds.width, apply: true)
+        guard height != reportedHeight else { return }
+        reportedHeight = height
+        invalidateIntrinsicContentSize()
+    }
+
+    /// 由左到右排，放不下就換行；回傳需要的總高度。
+    @discardableResult
+    private func place(width: CGFloat, apply: Bool) -> CGFloat {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        for case let tag as GitLabTagView in subviews {
+            let size = tag.preferredSize
+            if x > 0, x + size.width > width {
+                x = 0
+                y += rowHeight + Self.spacing
+                rowHeight = 0
+            }
+            if apply { tag.frame = NSRect(origin: NSPoint(x: x, y: y), size: size) }
+            x += size.width + Self.spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return y + rowHeight
+    }
+}

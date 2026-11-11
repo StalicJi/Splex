@@ -63,6 +63,8 @@ final class GitLabBoard {
 
     var isConfigured: Bool { environment.preferences.baseURL != nil }
 
+    var baseURL: URL? { environment.preferences.baseURL }
+
     var isLoading: Bool {
         if case .loading = state { return true }
         return false
