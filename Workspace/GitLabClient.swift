@@ -1,0 +1,152 @@
+import Foundation
+
+struct GitLabResponse: Sendable {
+    let status: Int
+    /// header 名稱一律小寫。
+    let headers: [String: String]
+    let body: Data
+}
+
+protocol GitLabTransport: Sendable {
+    func get(_ url: URL, token: String) async throws -> GitLabResponse
+}
+
+/// 以 ephemeral session 送出請求。token 只放在 `PRIVATE-TOKEN` header，
+/// 轉址到不同主機時拒絕跟隨，避免 token 被送到別處。
+final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTaskDelegate {
+    // 建構時一次指定（delegate 需要 self），之後不再改動。
+    private nonisolated(unsafe) var session: URLSession!
+
+    override init() {
+        super.init()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }
+
+    func get(_ url: URL, token: String) async throws -> GitLabResponse {
+        var request = URLRequest(url: url)
+        request.setValue(token, forHTTPHeaderField: "PRIVATE-TOKEN")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        // 轉址被拒絕時，URLSession 會把 3xx 回應原樣交回來。
+        if (300..<400).contains(http.statusCode), http.value(forHTTPHeaderField: "Location") != nil {
+            throw GitLabError.redirectedToOtherHost
+        }
+        var headers: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            headers[String(describing: key).lowercased()] = String(describing: value)
+        }
+        return GitLabResponse(status: http.statusCode, headers: headers, body: data)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let originalHost = task.originalRequest?.url?.host
+        completionHandler(request.url?.host == originalHost ? request : nil)
+    }
+}
+
+struct GitLabClient {
+    private static let notesShown = 5
+
+    let baseURL: URL
+    let token: String
+    let transport: any GitLabTransport
+
+    init(baseURL: URL, token: String, transport: any GitLabTransport) {
+        self.baseURL = baseURL
+        self.token = token
+        self.transport = transport
+    }
+
+    func currentUser() async throws(GitLabError) -> GitLabUser {
+        let response = try await fetch(path: "user", query: [])
+        return try GitLabDecoding.user(from: response.body)
+    }
+
+    func openItems() async throws(GitLabError) -> GitLabItemList {
+        var seenIDs = Set<Int>()
+        var items: [GitLabItem] = []
+        var isTruncated = false
+        for scope in ["assigned_to_me", "created_by_me"] {
+            let response = try await fetch(path: "issues", query: [
+                URLQueryItem(name: "scope", value: scope),
+                URLQueryItem(name: "state", value: "opened"),
+                URLQueryItem(name: "per_page", value: "100"),
+            ])
+            for item in try GitLabDecoding.items(from: response.body) where seenIDs.insert(item.id).inserted {
+                items.append(item)
+            }
+            isTruncated = isTruncated || Self.hasNextPage(response)
+        }
+        return GitLabItemList(items: items, isTruncated: isTruncated)
+    }
+
+    /// 只留人寫的留言，顯示最新 5 則並由舊排到新；系統留言不算。
+    func recentNotes(for item: GitLabItem) async throws(GitLabError) -> GitLabNotes {
+        let response = try await fetch(path: "projects/\(item.projectID)/issues/\(item.iid)/notes", query: [
+            URLQueryItem(name: "sort", value: "desc"),
+            URLQueryItem(name: "order_by", value: "created_at"),
+            URLQueryItem(name: "per_page", value: "100"),
+        ])
+        let humanNotes = try GitLabDecoding.notes(from: response.body).filter { !$0.isSystem }
+        let newest = Array(humanNotes.prefix(Self.notesShown).reversed())
+        return GitLabNotes(
+            notes: newest,
+            hasMore: humanNotes.count > Self.notesShown || Self.hasNextPage(response))
+    }
+
+    static func mapError(_ error: any Error, host: String) -> GitLabError {
+        if let gitLabError = error as? GitLabError { return gitLabError }
+        if error is CancellationError { return .cancelled }
+        guard let urlError = error as? URLError else { return .network(code: (error as NSError).code) }
+        switch urlError.code {
+        case .timedOut, .cannotConnectToHost, .cannotFindHost, .notConnectedToInternet,
+             .networkConnectionLost, .dnsLookupFailed:
+            return .unreachable(host: host)
+        case .appTransportSecurityRequiresSecureConnection:
+            return .insecureHTTPBlocked
+        case .cancelled:
+            return .cancelled
+        default:
+            return .network(code: urlError.errorCode)
+        }
+    }
+
+    private func fetch(path: String, query: [URLQueryItem]) async throws(GitLabError) -> GitLabResponse {
+        // 逐段附加路徑，才能保留網址本身的前綴（例如 /gitlab）。
+        var url = baseURL
+        for component in ("api/v4/" + path).split(separator: "/") {
+            url.appendPathComponent(String(component))
+        }
+        if !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.queryItems = query
+            url = components.url ?? url
+        }
+
+        let response: GitLabResponse
+        do {
+            response = try await transport.get(url, token: token)
+        } catch {
+            throw Self.mapError(error, host: baseURL.host ?? "")
+        }
+        switch response.status {
+        case 200..<300: return response
+        case 401: throw .unauthorized
+        case 403: throw .forbidden
+        default: throw .http(status: response.status, path: url.path)
+        }
+    }
+
+    /// `X-Next-Page` 只有解析得出整數才算還有下一頁（沒有時 GitLab 會回空字串）。
+    private static func hasNextPage(_ response: GitLabResponse) -> Bool {
+        guard let value = response.headers["x-next-page"] else { return false }
+        return Int(value.trimmingCharacters(in: .whitespaces)) != nil
+    }
+}
