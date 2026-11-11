@@ -100,4 +100,25 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertEqual(text.attribute(.link, at: 0, effectiveRange: nil) as? URL,
                        URL(string: "http://h/gitlab/grp/proj/uploads/def/a.pdf"))
     }
+
+    func testListContinuationLinesAlignWithItemText() {
+        let text = render("- 甲\n  乙")
+        XCTAssertEqual(text.string, "• 甲\n乙")
+        let first = paragraphStyle(of: text, at: "甲")
+        XCTAssertEqual(first?.firstLineHeadIndent, 0)
+        XCTAssertEqual(first?.headIndent, 16)
+        let continuation = paragraphStyle(of: text, at: "乙")
+        XCTAssertEqual(continuation?.firstLineHeadIndent, 16)
+        XCTAssertEqual(continuation?.headIndent, 16)
+    }
+
+    func testListSecondParagraphAlignsWithItemText() {
+        let text = render("- 甲\n\n  乙")
+        XCTAssertEqual(text.string, "• 甲\n乙")
+        XCTAssertEqual(paragraphStyle(of: text, at: "乙")?.firstLineHeadIndent, 16)
+    }
+
+    func testBlockHTMLHasNoExtraBlankLine() {
+        XCTAssertEqual(render("<details>x</details>\n\n段落").string, "<details>x</details>\n段落")
+    }
 }

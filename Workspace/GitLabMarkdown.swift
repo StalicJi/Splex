@@ -124,8 +124,10 @@ enum GitLabMarkdown {
             return output
         }
 
+        var hasMarker = false
         if let itemIdentity = block.listItemIdentities.first, !markedListItems.contains(itemIdentity) {
             markedListItems.insert(itemIdentity)
+            hasMarker = true
             output.append(NSAttributedString(
                 string: structure.listMarker + " ",
                 attributes: [.font: Typography.text, .foregroundColor: NSColor.labelColor]
@@ -151,12 +153,11 @@ enum GitLabMarkdown {
             index += 1
         }
 
-        if structure.isCodeBlock, output.string.hasSuffix("\n") {
+        // 程式碼區塊與原始 HTML 區塊的文字自帶結尾換行，區塊分隔已經會補，這裡去掉避免多一個空行。
+        if output.string.hasSuffix("\n") {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
         }
-        if let style = paragraphStyle(for: structure) {
-            output.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: output.length))
-        }
+        applyParagraphStyles(to: output, structure: structure, hasMarker: hasMarker)
         return output
     }
 
@@ -260,12 +261,28 @@ enum GitLabMarkdown {
         }
     }
 
-    private static func paragraphStyle(for structure: Structure) -> NSParagraphStyle? {
-        guard structure.listDepth > 0 || structure.quoteDepth > 0 else { return nil }
+    /// 換行會讓 NSTextView 當成新段落，所以逐行設定：只有帶項目符號的那一行用懸掛縮排，
+    /// 其餘行（項目內的換行、第二個段落）都對齊項目文字。
+    private static func applyParagraphStyles(to text: NSMutableAttributedString, structure: Structure, hasMarker: Bool) {
+        guard structure.listDepth > 0 || structure.quoteDepth > 0 else { return }
         let quoteOffset = CGFloat(structure.quoteDepth) * quoteIndent
-        let style = NSMutableParagraphStyle()
-        style.firstLineHeadIndent = quoteOffset + CGFloat(max(structure.listDepth - 1, 0)) * listIndent
-        style.headIndent = quoteOffset + CGFloat(structure.listDepth) * listIndent
-        return style
+        let textIndent = quoteOffset + CGFloat(structure.listDepth) * listIndent
+        let markerIndent = quoteOffset + CGFloat(max(structure.listDepth - 1, 0)) * listIndent
+        var isFirstLine = true
+        var lineStart = 0
+        let nsString = text.string as NSString
+        while lineStart <= nsString.length {
+            let newline = nsString.range(of: "\n", range: NSRange(location: lineStart, length: nsString.length - lineStart))
+            let lineEnd = newline.location == NSNotFound ? nsString.length : newline.location + 1
+            let style = NSMutableParagraphStyle()
+            style.headIndent = textIndent
+            style.firstLineHeadIndent = (isFirstLine && hasMarker) ? markerIndent : textIndent
+            if lineEnd > lineStart {
+                text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: lineStart, length: lineEnd - lineStart))
+            }
+            isFirstLine = false
+            if newline.location == NSNotFound { break }
+            lineStart = lineEnd
+        }
     }
 }
