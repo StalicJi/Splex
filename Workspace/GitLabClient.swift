@@ -24,6 +24,11 @@ final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTask
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
 
+    /// URLSession 會強參照 delegate，不呼叫就永遠不會釋放。
+    func invalidate() {
+        session.invalidateAndCancel()
+    }
+
     func get(_ url: URL, token: String) async throws -> GitLabResponse {
         var request = URLRequest(url: url)
         request.setValue(token, forHTTPHeaderField: "PRIVATE-TOKEN")
