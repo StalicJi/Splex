@@ -81,7 +81,7 @@ final class TaskBriefPanel: NSView {
     func update(task: TaskModel, status: TaskCheckStatus, attachesFailure: Bool, hasChecks: Bool) {
         if content?.task.id != task.id || content?.status.startedAt != status.startedAt { collapsedSteps = [] }
         let next = Content(task: task, status: status, attachesFailure: attachesFailure, hasChecks: hasChecks)
-        // 每 2 秒都會呼叫；內容沒變時只更新經過時間，不重建。
+        // 每秒都會呼叫；內容沒變時只更新經過時間，不重建。
         guard next != content else { return refreshElapsed() }
         content = next
         rebuild()

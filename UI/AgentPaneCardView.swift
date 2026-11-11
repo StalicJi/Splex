@@ -78,7 +78,7 @@ final class AgentPaneCardView: NSView {
         fatalError("AgentPaneCardView 不支援從 Interface Builder 建立")
     }
 
-    /// Inspector 每 2 秒呼叫一次，更新「N 秒前有動作」與子代理的經過時間。
+    /// Inspector 每秒呼叫一次，更新「N 秒前有動作」與子代理的經過時間。
     func show(_ summary: AgentPaneSummary, now: Date) {
         self.summary = summary
         lastShownDate = now

@@ -676,7 +676,7 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(scrollOrigin, origin, "選取的 Workspace 沒變就不捲動")
     }
 
-    /// 2 秒一輪的狀態更新最常見：別的 Workspace 狀態改變讓表格重載，列號都沒變，也不能把清單拉回選取列。
+    /// 每秒一輪的狀態更新最常見：別的 Workspace 狀態改變讓表格重載，列號都沒變，也不能把清單拉回選取列。
     func testStatusChangeOnOtherRowDoesNotScrollList() throws {
         try makeDefaultSidebar(height: Self.shortWindowHeight)
         manager.selectWorkspace(try XCTUnwrap(ids["部署"]))

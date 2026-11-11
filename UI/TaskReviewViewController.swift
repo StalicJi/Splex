@@ -225,7 +225,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
             task: current, status: status, attachesFailure: checks?.attachesFailure(id) ?? false,
             hasChecks: status.phase != .none)
         updateCommentButtons()
-        // 每 2 秒都會呼叫；開著的意見清單只在檢查失敗那一列變了才重排，避免一直重建。
+        // 每秒都會呼叫；開著的意見清單只在檢查失敗那一列變了才重排，避免一直重建。
         if commentList?.checkFailureName != attachedFailureName { refreshCommentList() }
     }
 

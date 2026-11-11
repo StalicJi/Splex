@@ -198,7 +198,7 @@ final class TaskBarTests: XCTestCase {
         XCTAssertEqual(bar.accessibilityLabel(), "任務 Fix Login，進行中，下一步：審閱（⌥⌘R）", "VoiceOver 也念出下一步")
     }
 
-    /// 每 2 秒更新一次任務列；狀態沒變時不重建 ⋯ 選單，避免換掉使用者正打開的選單。
+    /// 每秒更新一次任務列；狀態沒變時不重建 ⋯ 選單，避免換掉使用者正打開的選單。
     func testMoreMenuIsKeptWhileStateIsUnchanged() throws {
         let bar = TaskBarView()
         var task = TaskModel(

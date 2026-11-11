@@ -86,7 +86,7 @@ final class TaskReviewViewTests: XCTestCase {
         try fixture.appendTranscript(sessionId: "s1", [])
     }
 
-    /// 讀一次 claude 狀態並等它讀完；用獨立的 `AgentMonitor`，不必等主視窗每 2 秒一次的定時讀取。
+    /// 讀一次 claude 狀態並等它讀完；用獨立的 `AgentMonitor`，不必等主視窗每秒一次的定時讀取。
     private func refresh(_ monitor: AgentMonitor) {
         var isDone = false
         monitor.refresh { isDone = true }

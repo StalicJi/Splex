@@ -2,7 +2,7 @@ import Foundation
 
 /// 逐次讀取持續變長的 JSONL 檔，只回傳上次之後新增的完整行。
 ///
-/// Claude Code 的對話紀錄一直往後加，長的有好幾 MB；每 2 秒整份重讀太浪費，所以記住讀到哪裡。
+/// Claude Code 的對話紀錄一直往後加，長的有好幾 MB；每秒整份重讀太浪費，所以記住讀到哪裡。
 struct TranscriptFollower: Sendable {
     let url: URL
     private var offset: UInt64 = 0

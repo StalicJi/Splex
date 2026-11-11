@@ -153,7 +153,7 @@ final class AgentWorkbenchViewTests: XCTestCase {
         XCTAssertFalse(visibleTexts(in: workbench).contains("這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。"))
     }
 
-    /// 每 2 秒更新、窗格組成不變時，卡片 View 是同一個物件，不拆掉重建（避免閃爍）。
+    /// 每秒更新、窗格組成不變時，卡片 View 是同一個物件，不拆掉重建（避免閃爍）。
     func testRefreshReusesCardViews() {
         let workbench = laidOut(AgentWorkbenchView())
         let ids = [SessionID(), SessionID(), SessionID()]

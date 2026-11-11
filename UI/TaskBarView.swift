@@ -95,7 +95,7 @@ final class TaskBarView: NSView {
         image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "更多") ?? NSImage(),
         target: nil, action: nil)
     private var primaryAction: TaskBarAction?
-    /// 目前 ⋯ 選單有沒有「只移除紀錄…」；任務列每 2 秒更新一次，內容沒變就不重建，不會換掉使用者正打開的選單。
+    /// 目前 ⋯ 選單有沒有「只移除紀錄…」；任務列每秒更新一次，內容沒變就不重建，不會換掉使用者正打開的選單。
     private var moreMenuIncludesForget: Bool?
 
     /// 視窗窄時的壓縮順序，數字越小越先被截斷：下一步 → 錯誤訊息 → branch → 檢查短句 → 名稱；狀態字與按鈕不壓縮。

@@ -3,7 +3,7 @@ import AppKit
 /// 右側 Inspector：AI 工作台。預設收起，需要時再展開（⌃⌘I）。
 ///
 /// 只有一個「AI 窗格」區段（`AgentWorkbenchView`）：目前 Workspace 每個 Claude Code／Codex 窗格一張卡片，
-/// 顯示狀態、最後回答與執行中的子代理，點卡片切換到那個窗格。資料由 `AgentMonitor` 每 2 秒更新。
+/// 顯示狀態、最後回答與執行中的子代理，點卡片切換到那個窗格。資料由 `AgentMonitor` 每秒更新。
 ///
 /// 區段跟內容一樣高，下方留白；卡片多時在區段內捲動，內容多寡不影響視窗高度。
 /// Inspector 窄於 `InspectorGroup.compactWidth` 時改用精簡版面（狀態欄位只有符號、經過時間移到 tooltip）。
@@ -98,7 +98,7 @@ final class InspectorViewController: NSViewController {
         }
     }
 
-    /// 收起時看不到，略過更新，卡片不必每 2 秒重畫；展開時主視窗會呼叫 `reload()`，拖分隔線展開時見 `scheduleCatchUpIfExpanded()`。
+    /// 收起時看不到，略過更新，卡片不必每秒重畫；展開時主視窗會呼叫 `reload()`，拖分隔線展開時見 `scheduleCatchUpIfExpanded()`。
     private func showAgentPanes() {
         guard isViewLoaded else { return }
         guard !isCollapsed else {

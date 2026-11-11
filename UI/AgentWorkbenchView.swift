@@ -2,7 +2,7 @@ import AppKit
 
 /// Inspector 的「AI 窗格」區段：卡片外的區段標題與數量，下面每個 Claude Code／Codex 窗格一張 `AgentPaneCardView`。
 ///
-/// 卡片依 `sessionID` 保留：每 2 秒更新、窗格組成不變時只更新每張卡片的內容，不拆掉重建，畫面不閃爍；
+/// 卡片依 `sessionID` 保留：每秒更新、窗格組成不變時只更新每張卡片的內容，不拆掉重建，畫面不閃爍；
 /// 組成或順序改變時才重排。卡片多時整個區段在 Inspector 內捲動，不撐高視窗。
 /// 作用中窗格改變時把它的卡片捲到可見範圍；沒變時保留使用者自己捲到的位置。
 @MainActor
@@ -118,7 +118,7 @@ final class AgentWorkbenchView: NSView {
         }
     }
 
-    /// 每 2 秒都會呼叫；數量沒變就不重建。
+    /// 每秒都會呼叫；數量沒變就不重建。
     private func showStatusCounts(_ counts: [AgentPaneSummary.StatusCount]) {
         countGroup.isHidden = counts.isEmpty
         guard counts != shownStatusCounts else { return }

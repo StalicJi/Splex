@@ -390,7 +390,7 @@ final class WorkspaceManager {
         return .unsaved(command)
     }
 
-    /// 更新啟動紀錄與窗格的 `sshConnectionID`；只有值真的改變才寫入，避免每 2 秒存一次檔。回傳是否有變。
+    /// 更新啟動紀錄與窗格的 `sshConnectionID`；只有值真的改變才寫入，避免每秒存一次檔。回傳是否有變。
     private func updateSSHMapping(with sshCommands: [SessionID: SSHCommand]) -> Bool {
         var changed = false
         var metadataChanged = false

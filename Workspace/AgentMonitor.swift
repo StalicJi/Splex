@@ -13,7 +13,8 @@ import Foundation
 ///   但只要 claude 還在等就維持 WAIT。Codex 沒有等授權的狀態，永遠寫 nil。
 @MainActor
 final class AgentMonitor {
-    static let refreshInterval: TimeInterval = 2
+    /// 狀態變化最多約 1.25 秒（含計時器誤差）反映到畫面；對話紀錄只讀新增的行，每秒讀一次的成本很低。
+    static let refreshInterval: TimeInterval = 1
 
     /// 標題列的計數改變時呼叫，讓畫面重繪。
     var onBadgesChange: (() -> Void)?
