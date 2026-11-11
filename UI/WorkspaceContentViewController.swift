@@ -8,6 +8,8 @@ import AppKit
 ///
 /// Git 歷史檢視（每個 Workspace 各自記住是否開啟，只存在記憶體）蓋在終端機與狀態列上面，標題列的 Tab 同時隱藏；
 /// 終端機區域本身不隱藏也不改變大小，裡面執行中的程式不會收到 resize。
+///
+/// GitLab 清單是整個視窗共用的開關，蓋住任務列與底下的一切（spec 4.2）；開著時底下的 Git 歷史、審閱狀態都不動。
 @MainActor
 final class WorkspaceContentViewController: NSViewController {
     private let manager: WorkspaceManager
@@ -88,12 +90,26 @@ final class WorkspaceContentViewController: NSViewController {
     /// 上次告訴 manager 的覆蓋狀態；只在改變時通知，避免每次重繪都重算提示。
     private var reportedTerminalCovered = false
 
+    private let gitLabBoard: GitLabBoard
+    /// GitLab 清單檢視；在瀏覽器開啟時經過 `openGitLabURL`。
+    private(set) lazy var gitLab = GitLabViewController(
+        board: gitLabBoard, openURL: { [weak self] url in self?.openGitLabURL(url) })
+    /// 在瀏覽器開啟 GitLab 單據；測試換成記錄用，不真的開瀏覽器。
+    var openGitLabURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// GitLab 清單是否開著；整個視窗共用，切換 Workspace 不影響。
+    private(set) var isShowingGitLab = false
+    /// GitLab 清單開啟或關閉時呼叫，讓工具列更新按鈕狀態。
+    var onGitLabVisibilityChange: (() -> Void)?
+    /// 任務列加上終端機、Git 歷史、審閱那一欄；GitLab 開著時整欄隱藏。
+    private var column: NSView?
+
     init(
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
-        reviewComments: ReviewCommentBook
+        reviewComments: ReviewCommentBook, gitLab: GitLabBoard
     ) {
         self.manager = manager
+        gitLabBoard = gitLab
         gitHistory = GitHistoryViewController(makeRepository: makeGitRepository)
         review = TaskReviewViewController(comments: reviewComments)
         self.reviewComments = reviewComments
@@ -204,6 +220,20 @@ final class WorkspaceContentViewController: NSViewController {
             emptyState.centerYAnchor.constraint(equalTo: terminalArea.centerYAnchor),
             emptyState.widthAnchor.constraint(lessThanOrEqualTo: terminalArea.widthAnchor, constant: -Spacing.section * 2),
         ])
+        // GitLab 清單和 column 疊在同一個位置，開著時 column 整欄隱藏（連任務列一起蓋住）。
+        addChild(gitLab)
+        let gitLabView = gitLab.view
+        gitLabView.isHidden = true
+        gitLabView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(gitLabView)
+        NSLayoutConstraint.activate([
+            gitLabView.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
+            gitLabView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            gitLabView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            gitLabView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        gitLab.onClose = { [weak self] in self?.setGitLabVisible(false) }
+        self.column = column
         view = container
 
         tabStrip.onSelect = { [weak self] tabID in
@@ -325,8 +355,9 @@ final class WorkspaceContentViewController: NSViewController {
         }
     }
 
-    /// 目前選取的 Workspace 的終端機被 Git 歷史或審閱畫面蓋住；選單、焦點與「正在看」都以它為準。
+    /// 目前選取的 Workspace 的終端機被 GitLab 清單、Git 歷史或審閱畫面蓋住；選單、焦點與「正在看」都以它為準。
     var isTerminalCovered: Bool {
+        if isShowingGitLab { return true }
         guard let workspaceID = manager.selectedWorkspace?.id else { return false }
         return gitHistoryWorkspaces.contains(workspaceID) || tasks?.task(forWorkspace: workspaceID)?.state == .reviewing
     }
@@ -378,14 +409,15 @@ final class WorkspaceContentViewController: NSViewController {
     private func reloadGitHistory() {
         let workspace = manager.selectedWorkspace
         let visible = isShowingGitHistory
-        gitHistory.view.isHidden = !visible
-        terminalChrome?.isHidden = visible
+        // GitLab 開著時底下一律隱藏，底下按鈕的快捷鍵（⌘R、⌥⌘B）才不會先吃到按鍵。
+        gitHistory.view.isHidden = !visible || isShowingGitLab
+        terminalChrome?.isHidden = visible || isShowingGitLab
         if visible, let workspace, gitHistoryLoadedWorkspaceID != workspace.id {
             gitHistoryLoadedWorkspaceID = workspace.id
             // 跟狀態列與 Sidebar 的 branch 一樣讀作用中終端機所在的目錄；cd 進哪個 repo 就看哪個 repo。
             gitHistory.show(directory: activeDirectory(in: workspace, tab: workspace.selectedTab))
-            // 從 Sidebar 用鍵盤切換 Workspace 時不搶焦點，跟終端機的規則一樣。
-            if let window = view.window,
+            // 從 Sidebar 用鍵盤切換 Workspace 時不搶焦點，跟終端機的規則一樣；GitLab 開著時也不搶。
+            if !isShowingGitLab, let window = view.window,
                (window.firstResponder as? NSView)?.isDescendant(of: terminalArea) ?? true {
                 gitHistory.focusCommitList()
             }
@@ -394,6 +426,41 @@ final class WorkspaceContentViewController: NSViewController {
             gitHistory.cancelRequests()
         }
         onGitHistoryVisibilityChange?()
+    }
+
+    // MARK: - GitLab
+
+    func toggleGitLab() {
+        setGitLabVisible(!isShowingGitLab)
+    }
+
+    /// 開啟時重新讀取清單並把焦點移到清單；關閉時取消進行中的請求，焦點還給露出來的畫面。
+    func setGitLabVisible(_ visible: Bool) {
+        guard visible != isShowingGitLab else { return }
+        isShowingGitLab = visible
+        gitLab.view.isHidden = !visible
+        column?.isHidden = visible
+        reload()
+        reportCoverageChange()
+        if visible {
+            gitLabBoard.refresh()
+            gitLab.focusList()
+        } else {
+            gitLabBoard.cancelAll()
+            focusUncoveredContent()
+        }
+        onGitLabVisibilityChange?()
+    }
+
+    /// 關掉 GitLab 後焦點不能留在隱藏的清單上：底下是審閱或 Git 歷史就交給它，否則交給作用中終端機。
+    private func focusUncoveredContent() {
+        if !review.view.isHidden {
+            review.focus()
+        } else if !gitHistory.view.isHidden {
+            gitHistory.focusCommitList()
+        } else {
+            focusActiveTerminal(force: true)
+        }
     }
 
     // MARK: - 狀態列
@@ -454,12 +521,14 @@ final class WorkspaceContentViewController: NSViewController {
             gitHistoryWorkspaces.remove(workspace.id)
             reloadGitHistory()
         }
-        review.view.isHidden = !isReviewing
-        terminalChrome?.isHidden = isShowingGitHistory || isReviewing
+        // GitLab 開著時審閱畫面也隱藏：「貼到 {agent}」的 ⌘↩ 不能在看不到的地方把意見送出去。
+        review.view.isHidden = !isReviewing || isShowingGitLab
+        terminalChrome?.isHidden = isShowingGitHistory || isReviewing || isShowingGitLab
         if isReviewing, let task, let tasks, reviewLoadedTaskID != task.id {
             reviewLoadedTaskID = task.id
             review.load(task, from: tasks)
-            review.focus()
+            // 切到正在審閱的 Workspace 時，GitLab 開著就不搶焦點。
+            if !isShowingGitLab { review.focus() }
         } else if isReviewing {
             review.refreshBrief()
         } else if !isReviewing, reviewLoadedTaskID != nil {

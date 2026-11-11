@@ -49,6 +49,32 @@ final class MainMenuShortcutTests: XCTestCase {
         XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .option])
     }
 
+    /// spec 4.1：「顯示方式」在「Git 歷史」下面的「GitLab」子選單。
+    func testGitLabSubmenu() throws {
+        let viewMenu = try submenu("顯示方式", in: MainMenu.make())
+        let gitHistoryIndex = try XCTUnwrap(viewMenu.items.firstIndex { $0.title == "Git 歷史" })
+        let gitLabItem = viewMenu.items[gitHistoryIndex + 1]
+        XCTAssertEqual(gitLabItem.title, "GitLab")
+        let entries = shortcuts(of: try XCTUnwrap(gitLabItem.submenu))
+
+        let expected: [Shortcut] = [
+            ("顯示或隱藏 GitLab 清單", "g", [.command, .control], #selector(MainWindowController.toggleGitLab(_:))),
+            ("重新整理", "r", [.command], #selector(MainWindowController.refreshGitLab(_:))),
+            ("在瀏覽器開啟", "\r", [.command], #selector(MainWindowController.openGitLabItemInBrowser(_:))),
+            ("拷貝連結", "", [.command], #selector(MainWindowController.copyGitLabLink(_:))),
+            ("拷貝成 prompt", "c", [.command, .option], #selector(MainWindowController.copyGitLabPrompt(_:))),
+        ]
+        XCTAssertEqual(entries.count, expected.count)
+        for (actual, wanted) in zip(entries, expected) {
+            XCTAssertEqual(actual.title, wanted.title)
+            XCTAssertEqual(actual.key, wanted.key, wanted.title)
+            if !wanted.key.isEmpty {
+                XCTAssertEqual(actual.modifiers, wanted.modifiers, wanted.title)
+            }
+            XCTAssertEqual(actual.action, wanted.action, wanted.title)
+        }
+    }
+
     func testWorkspaceMenuHasAttentionEntries() throws {
         let workspaceMenu = try submenu("Workspace", in: MainMenu.make())
         let jump = try XCTUnwrap(workspaceMenu.items.first { $0.title == "跳到下一個需要注意的終端機" })

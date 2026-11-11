@@ -2,14 +2,16 @@ import AppKit
 
 /// Splex 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
 ///
-/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是 Git 歷史、需要注意清單與 Inspector 切換；
+/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是 GitLab 清單（有設定網址時）、Git 歷史、
+/// 需要注意清單與 Inspector 切換；
 /// 分割指令在選單列與窗格標題列。
 /// Focus Mode 收起 Sidebar、Inspector 與內容區的標頭和狀態列，只留終端機；結束時還原原本的狀態。
 ///
 /// 所有選單指令都在這裡處理（視窗 delegate 位於 responder chain 上），並轉給 `WorkspaceManager`
 /// 或需要確認的 `WorkspaceActions`。UI 只依賴 `TerminalSession` 協定，不接觸終端機引擎。
 @MainActor
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NSMenuDelegate {
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NSMenuDelegate,
+    GitLabActions {
     static let brandToolbarItem = NSToolbarItem.Identifier("Splex.brand")
     static let tabsToolbarItem = NSToolbarItem.Identifier("Splex.tabs")
     /// 視窗很窄時 Tab 列至少保留的寬度，再窄就捲動。
@@ -19,6 +21,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private static let inspectorToolbarItem = NSToolbarItem.Identifier("Splex.inspector")
     static let gitHistoryToolbarItem = NSToolbarItem.Identifier("Splex.gitHistory")
     static let notificationsToolbarItem = NSToolbarItem.Identifier("Splex.notifications")
+    static let gitLabToolbarItem = NSToolbarItem.Identifier("Splex.gitLab")
 
     private let manager: WorkspaceManager
     /// 任務流程（新任務、審閱、合併）；同一個 Workspace 清單的任務紀錄。
@@ -50,6 +53,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var gitHistoryItem: NSToolbarItem?
     /// 通知的工具列項目；有需要注意的終端機時 icon 換成強調色，按下去是需要注意清單。
     private var notificationsItem: NSToolbarItem?
+    /// GitLab 清單的狀態；選單啟用條件直接問它（它的 `onChange` 屬於 GitLab 檢視）。
+    private let gitLabBoard: GitLabBoard
+    /// GitLab 清單的工具列項目；只有設定了網址才在工具列上，開啟中時 icon 換成強調色。
+    private var gitLabItem: NSToolbarItem?
+    /// 上次處理過的 GitLab 網址；通知是全域的，網址真的變了才重設清單。
+    private var handledGitLabURL: URL?
+    /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
+    private var reviewingTaskIDs: Set<TaskID> = []
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
     private lazy var settingsWindowController = SettingsWindowController()
     private lazy var statusLegendWindowController = StatusLegendWindowController()
@@ -64,6 +75,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `reviewComments`：審閱意見；測試時傳入以便預先放好意見。
     /// `git`、`makeCheckRunner`：任務檢查讀 worktree 指紋與執行檢查的方式，測試時換成假的。
     /// `logRoot`：檢查 log 的根目錄；測試傳暫存資料夾，任務變動時才不會刪到使用者 Debug 版的 log。
+    /// `gitLab`：GitLab 清單的狀態；省略時讀使用者的設定與 Keychain，測試傳入假環境。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
@@ -73,9 +85,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         reviewComments: ReviewCommentBook = ReviewCommentBook(),
         git: TaskGit = TaskGitCLI(),
         makeCheckRunner: @escaping () -> TaskCheckRunning = { TaskCheckRunner() },
-        logRoot: URL = MainWindowController.checkLogRoot
+        logRoot: URL = MainWindowController.checkLogRoot,
+        gitLab: GitLabBoard? = nil
     ) {
         self.manager = manager
+        gitLabBoard = gitLab ?? GitLabBoard(environment: .live)
+        handledGitLabURL = gitLabBoard.baseURL
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
         self.reviewComments = reviewComments
         agentMonitor = AgentMonitor(
@@ -90,7 +105,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(
             manager: manager, terminalBackground: terminalTheme.background, makeGitRepository: makeGitRepository,
-            reviewComments: reviewComments)
+            reviewComments: reviewComments, gitLab: gitLabBoard)
         inspector = InspectorViewController(manager: manager, agentActivity: { [agentMonitor] in agentMonitor.activity(for: $0) })
 
         let splitViewController = NSSplitViewController()
@@ -147,6 +162,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
+        content.onGitLabVisibilityChange = { [weak self] in self?.updateGitLabButton() }
+        updateGitLabItemPresence()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(gitLabPreferencesDidChange(_:)), name: GitLabPreferences.didChange, object: nil)
         attentionMenu.onSelect = { [weak self] in self?.reveal($0) }
         inspector.onRevealSession = { [weak self] in self?.reveal($0) }
         manager.onChange = { [weak self] change in self?.handle(change) }
@@ -161,11 +180,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.unpastedComments = { [reviewComments] in reviewComments.comments(for: $0).count }
+        reviewingTaskIDs = currentReviewingTaskIDs()
         self.tasks.onChange = { [weak self] in
             guard let self else { return }
             // 離開審閱（繼續修改、Esc、開 Git 歷史）意見都保留，回到審閱再貼；
             // 任務紀錄消失（丟棄或合併完成）才丟掉它的意見。
             reviewComments.keepOnly(Set(self.tasks.tasks.map(\.id)))
+            closeGitLabIfSelectedTaskEnteredReview()
             taskChecks.tasksDidChange()
             reloadAll()
         }
@@ -430,15 +451,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// ⌥⌘G：中央區塊在終端機與 Git 歷史之間切換；每個 Workspace 各自記住。
     /// 選單（⌥⌘G）與工具列都走這裡。審閱與 Git 歷史互斥，打開 Git 歷史會讓審閱中的任務回到進行中；
     /// 未貼上的意見會保留，所以不用確認。
+    /// GitLab 開著時等於「關掉 GitLab，並確保目前 Workspace 的 Git 歷史開著」（spec 4.2）。
     @objc func toggleGitHistory(_ sender: Any?) {
-        content.toggleGitHistory()
+        guard content.isShowingGitLab else {
+            content.toggleGitHistory()
+            return
+        }
+        content.setGitLabVisible(false)
+        if !content.isShowingGitHistory {
+            content.setGitHistoryVisible(true)
+        }
     }
 
     /// 焦點不在 Git 歷史裡時（例如切回 Workspace 後還留在 Sidebar），Esc 不會經過 Git 歷史，
     /// 由視窗這層接住，開著 Git 歷史就一律能回到終端機。
     /// 其他情況交給下一個 responder；NSResponder 在執行期沒有實作 cancelOperation，不能呼叫 super（會閃退）。
     override func cancelOperation(_ sender: Any?) {
-        if content.isShowingGitHistory {
+        if content.isShowingGitLab {
+            content.setGitLabVisible(false)
+        } else if content.isShowingGitHistory {
             content.setGitHistoryVisible(false)
         } else {
             nextResponder?.doCommand(by: #selector(cancelOperation(_:)))
@@ -447,10 +478,91 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func updateGitHistoryButton() {
         guard let item = gitHistoryItem else { return }
-        let isOn = content.isShowingGitHistory
+        // GitLab 蓋住時 Git 歷史看不到，按鈕不呈開啟狀態。
+        let isOn = content.isShowingGitHistory && !content.isShowingGitLab
         item.image = Self.toolbarImage(
             symbol: "arrow.triangle.branch", description: isOn ? "Git 歷史（開啟中）" : "Git 歷史", isHighlighted: isOn)
         item.isEnabled = manager.selectedWorkspace != nil
+    }
+
+    // MARK: - GitLab
+
+    /// ⌃⌘G：整個視窗共用的開關；沒有設定網址時不打開（關閉一律可以）。
+    @objc func toggleGitLab(_ sender: Any?) {
+        guard content.isShowingGitLab || gitLabBoard.isConfigured else { return }
+        content.toggleGitLab()
+    }
+
+    @objc func refreshGitLab(_ sender: Any?) {
+        guard content.isShowingGitLab else { return }
+        content.gitLab.refresh()
+    }
+
+    @objc func openGitLabItemInBrowser(_ sender: Any?) {
+        guard content.isShowingGitLab else { return }
+        content.gitLab.openSelectedInBrowser()
+    }
+
+    @objc func copyGitLabLink(_ sender: Any?) {
+        guard content.isShowingGitLab else { return }
+        content.gitLab.copySelectedLink()
+    }
+
+    @objc func copyGitLabPrompt(_ sender: Any?) {
+        guard content.isShowingGitLab else { return }
+        content.gitLab.copySelectedPrompt()
+    }
+
+    /// 網址改變（含清空）：清單整個重設；開著時清空就關閉，換成另一個就立刻重新整理（spec 7）。
+    /// 通知是全域的（object 為 nil），網址沒變就不動，避免別處（例如測試的另一份設定）重設這裡的清單與已讀紀錄。
+    @objc private func gitLabPreferencesDidChange(_ notification: Notification) {
+        let url = gitLabBoard.baseURL
+        guard url != handledGitLabURL else { return }
+        handledGitLabURL = url
+        gitLabBoard.reset()
+        updateGitLabItemPresence()
+        guard content.isShowingGitLab else { return }
+        if url == nil {
+            content.setGitLabVisible(false)
+        } else {
+            gitLabBoard.refresh()
+        }
+    }
+
+    private func updateGitLabButton() {
+        let isOn = content.isShowingGitLab
+        gitLabItem?.image = Self.toolbarImage(
+            symbol: "list.bullet.rectangle", description: isOn ? "GitLab 清單（開啟中）" : "GitLab 清單",
+            isHighlighted: isOn)
+        updateGitHistoryButton()
+    }
+
+    /// 有設定網址才放上工具列，位置在 Git 歷史左邊。部署目標低於 macOS 15，沒有 `NSToolbarItem.isHidden`，
+    /// 所以和 `updateBrandVisibility` 一樣用移除與插入。
+    private func updateGitLabItemPresence() {
+        guard let toolbar = window?.toolbar else { return }
+        let gitLabIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.gitLabToolbarItem }
+        if !gitLabBoard.isConfigured {
+            gitLabIndex.map(toolbar.removeItem(at:))
+        } else if gitLabIndex == nil,
+                  let gitHistoryIndex = toolbar.items.firstIndex(where: { $0.itemIdentifier == Self.gitHistoryToolbarItem }) {
+            toolbar.insertItem(withItemIdentifier: Self.gitLabToolbarItem, at: gitHistoryIndex)
+        }
+    }
+
+    private func currentReviewingTaskIDs() -> Set<TaskID> {
+        Set(tasks.tasks.filter { $0.state == .reviewing }.map(\.id))
+    }
+
+    /// 選取中 Workspace 的任務剛轉成審閱中就關掉 GitLab，審閱畫面才看得到（spec 4.2）。
+    /// 比對上一輪審閱中的任務，而不是只看「現在是否審閱中」：切到本來就在審閱的 Workspace 之後，
+    /// 任務紀錄因別的原因變動時不能把 GitLab 關掉。
+    private func closeGitLabIfSelectedTaskEnteredReview() {
+        let reviewing = currentReviewingTaskIDs()
+        defer { reviewingTaskIDs = reviewing }
+        guard let workspaceID = manager.selectedWorkspace?.id, let task = tasks.task(forWorkspace: workspaceID),
+              reviewing.contains(task.id), !reviewingTaskIDs.contains(task.id) else { return }
+        content.setGitLabVisible(false)
     }
 
     /// Git 歷史或審閱蓋住終端機時，作用在終端機上的指令停用：被蓋住的終端機看不到結果，也避免誤關。
@@ -482,7 +594,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [Self.brandToolbarItem, Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.tabsToolbarItem,
-         Self.gitHistoryToolbarItem, Self.notificationsToolbarItem, Self.inspectorToolbarItem]
+         Self.gitLabToolbarItem, Self.gitHistoryToolbarItem, Self.notificationsToolbarItem, Self.inspectorToolbarItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -527,6 +639,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.autovalidates = false
             gitHistoryItem = item
             updateGitHistoryButton()
+            return item
+        case Self.gitLabToolbarItem:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "GitLab 清單"
+            item.toolTip = "GitLab 清單（⌃⌘G）"
+            item.action = #selector(toggleGitLab(_:))
+            item.isBordered = false
+            // 只有設定了網址才在工具列上，在的時候一律可按。
+            item.autovalidates = false
+            gitLabItem = item
+            updateGitLabButton()
             return item
         case Self.notificationsToolbarItem:
             // 跟 Git、Inspector 一樣用一般的工具列項目，icon 大小才一致（NSMenuToolbarItem 的 icon 會畫得比較小）；
@@ -611,13 +734,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: - 選單指令：Workspace
 
+    /// D3：新增 Workspace、新任務一開始就關掉 GitLab，之後取消 sheet 也不會再打開。
     @objc func newWorkspace(_ sender: Any?) {
+        content.setGitLabVisible(false)
         guard let window else { return }
         WorkspaceActions.createWorkspace(manager: manager, window: window)
     }
 
     /// 新任務的 repository 預設為作用中終端機所在的 repo。
     @objc func newTask(_ sender: Any?) {
+        content.setGitLabVisible(false)
         guard let window else { return }
         let directory = manager.selectedWorkspace.flatMap { manager.currentDirectory(in: $0.id) }
         NewTaskSheet.present(tasks: tasks, workspaces: manager, directory: directory, window: window)
@@ -984,7 +1110,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     /// 所有跳轉入口共用（spec C4）：⇧⌘U、需要注意清單、系統通知、Inspector 的 AI 窗格卡片。
-    /// 要處理的是終端機，所以先切過去並清掉提示，再收起 Git 歷史、讓審閱中的任務回到進行中（意見保留，沒有代價），
+    /// 要處理的是終端機，所以先切過去並清掉提示，再關掉 GitLab、收起 Git 歷史、讓審閱中的任務回到進行中（意見保留，沒有代價），
     /// 最後才交出焦點：`focusActiveTerminal` 不會把焦點給被蓋住的終端機，順序不能換。
     /// 造訪時間由 `revealSession` 記下。
     func reveal(_ sessionID: SessionID) {
@@ -1000,6 +1126,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 順序不能換：`focusActiveTerminal` 不會把焦點給被蓋住的終端機。
     private func uncoverAndFocusTerminal(of workspaceID: WorkspaceID) {
+        content.setGitLabVisible(false)
         content.setGitHistoryVisible(false)
         if let task = tasks.task(forWorkspace: workspaceID), task.state == .reviewing {
             tasks.resumeWork(task.id)
@@ -1257,8 +1384,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 && AppearanceMode.allCases[menuItem.tag] == AppearanceMode.current ? .on : .off
             return true
         case #selector(toggleGitHistory(_:)):
-            menuItem.state = content.isShowingGitHistory ? .on : .off
+            menuItem.state = content.isShowingGitHistory && !content.isShowingGitLab ? .on : .off
             return workspace != nil
+        case #selector(toggleGitLab(_:)):
+            menuItem.state = content.isShowingGitLab ? .on : .off
+            return gitLabBoard.isConfigured
+        case #selector(refreshGitLab(_:)):
+            return gitLabBoard.isConfigured && content.isShowingGitLab && !gitLabBoard.isLoading
+        case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
+            return gitLabBoard.isConfigured && content.isShowingGitLab && gitLabBoard.selectedItem != nil
         case #selector(toggleFocusMode(_:)):
             menuItem.state = isFocusModeOn ? .on : .off
             return true

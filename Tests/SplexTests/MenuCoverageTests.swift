@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// 畫面上每個動作（任務列、窗格標題列、工具列）都要在主選單找到對應項目，讓鍵盤也能做到。
+/// 畫面上每個動作（任務列、窗格標題列、工具列、GitLab 檢視）都要在主選單找到對應項目，讓鍵盤也能做到。
 @MainActor
 final class MenuCoverageTests: XCTestCase {
     private var controller: MainWindowController?
@@ -66,6 +66,9 @@ final class MenuCoverageTests: XCTestCase {
         }
         for action in Self.paneHeaderActions {
             Self.menuAction(for: action).map { onScreen["窗格標題列 \(action)"] = $0 }
+        }
+        for action in GitLabViewController.buttonActions {
+            onScreen["GitLab 檢視 \(action)"] = action
         }
         for item in window.toolbar?.items ?? [] {
             item.action.map { onScreen["工具列 \(item.itemIdentifier.rawValue)"] = $0 }

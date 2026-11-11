@@ -1,0 +1,581 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// GitLab 清單蓋在內容區上（spec 4.1、4.2）：工具列按鈕、選單、蓋住範圍、焦點、與審閱和 Git 歷史的互動。
+/// 主視窗用假 git、假終端機引擎與假 GitLab 環境（獨立的 UserDefaults、假 token、假傳輸層），不連網路。
+@MainActor
+final class GitLabCoverTests: XCTestCase {
+    private static let splitFramesKey = "NSSplitView Subview Frames SplexGitLabSplit"
+    private static let gitLabURL = URL(string: "http://gitlab.internal")!
+
+    private var engine = FakeTerminalEngine()
+    private let git = FakeTaskGit()
+    private let book = ReviewCommentBook()
+    private var suiteName = ""
+    private var defaults: UserDefaults!
+    private var preferences: GitLabPreferences!
+    private var transport: GitLabFakeTransport!
+    private var board: GitLabBoard!
+    private var manager: WorkspaceManager!
+    private var tasks: TaskManager!
+    private var controller: MainWindowController?
+    private var appWorkspaceID: WorkspaceID!
+    private var taskWorkspaceID: WorkspaceID!
+    private var task: TaskModel!
+    private var opened: [URL] = []
+
+    override func setUp() async throws {
+        try await super.setUp()
+        suiteName = "SplexTests-\(UUID())"
+        defaults = UserDefaults(suiteName: suiteName)
+        preferences = GitLabPreferences(defaults: defaults)
+        preferences.save(Self.gitLabURL)
+        transport = GitLabFakeTransport()
+        transport.set("user", .respond(GitLabJSON.user))
+        transport.set("issues", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1)])))
+        transport.set("notes/1", .respond(GitLabJSON.notes("好")))
+        let fake = transport!
+        board = GitLabBoard(environment: GitLabEnvironment(
+            preferences: preferences,
+            tokenReader: GitLabFakeTokenReader(counter: GitLabCallCounter()),
+            makeTransport: { fake },
+            seenStore: GitLabSeenStore(defaults: defaults),
+            now: { Date() }))
+        opened = []
+        UserDefaults.standard.removeObject(forKey: Self.splitFramesKey)
+        git.review = TaskReview(
+            mergeBase: String(repeating: "a", count: 40),
+            changes: [GitFileChange(status: .modified, path: "f0.txt", oldPath: nil)],
+            insertions: 1, deletions: 0, baseAheadCount: 0)
+        git.diff = Self.diff
+    }
+
+    override func tearDown() async throws {
+        board?.cancelAll()
+        if let window = controller?.window {
+            window.attachedSheet.map(window.endSheet)
+            window.orderOut(nil)
+        }
+        controller = nil
+        defaults.removePersistentDomain(forName: suiteName)
+        UserDefaults.standard.removeObject(forKey: Self.splitFramesKey)
+        try await super.tearDown()
+    }
+
+    private static let diff = GitOutputParser.diff(from: "@@ -10,3 +10,4 @@ f\n a\n b\n+c\n d\n", isTruncated: false)
+
+    // MARK: - 測試用工具
+
+    /// 建立「App」與任務「Fix Login」兩個 Workspace，選取任務那個；`taskState` 是任務的狀態。
+    /// `withComment`：建立主視窗前先替任務存一則意見，審閱畫面的「貼到 claude」才會啟用。
+    private func makeController(
+        taskState: TaskState = .working, withComment: Bool = false
+    ) throws -> (MainWindowController, NSWindow) {
+        manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
+        appWorkspaceID = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        taskWorkspaceID = try manager.createWorkspace(
+            name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
+        task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "把登入修好", repositoryRoot: "/work/app", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
+            worktreePath: "/work/app.worktrees/fix-login", workspaceID: taskWorkspaceID, state: taskState,
+            createdAt: Date())
+        tasks = TaskManager(workspaces: manager, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        if withComment { try saveComment() }
+        let controller = MainWindowController(
+            manager: manager, tasks: tasks, makeGitRepository: { _ in NotARepository() }, reviewComments: book,
+            git: git, logRoot: TestCheckLogs.root, gitLab: board)
+        self.controller = controller
+        let window = try XCTUnwrap(controller.window)
+        window.setFrameAutosaveName("")
+        try contentController(of: window).openGitLabURL = { [unowned self] in opened.append($0) }
+        return (controller, window)
+    }
+
+    private func contentController(of window: NSWindow) throws -> WorkspaceContentViewController {
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { subview in
+            [subview as? View].compactMap { $0 } + descendants(of: type, in: subview)
+        }
+    }
+
+    private func activeSessionID(of workspaceID: WorkspaceID) throws -> SessionID {
+        let tab = try XCTUnwrap(manager.workspace(workspaceID)?.selectedTab)
+        return try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+    }
+
+    private func activeSession(of workspaceID: WorkspaceID) throws -> FakeTerminalSession {
+        try XCTUnwrap(manager.liveSession(try activeSessionID(of: workspaceID)) as? FakeTerminalSession)
+    }
+
+    /// 終端機與狀態列那一層：和審閱畫面、Git 歷史疊在同一塊區域的終端機祖先。
+    private func terminalChrome(in content: WorkspaceContentViewController, of workspaceID: WorkspaceID) throws -> NSView {
+        let reviewView = content.review.view
+        var view: NSView? = try activeSession(of: workspaceID).view
+        while let current = view, current.superview?.subviews.contains(reviewView) != true {
+            view = current.superview
+        }
+        return try XCTUnwrap(view, "找不到終端機那一層")
+    }
+
+    private func gitHistoryView(in content: WorkspaceContentViewController) throws -> NSView {
+        try XCTUnwrap(content.children.first { $0 is GitHistoryViewController }).view
+    }
+
+    private func toolbarItem(_ identifier: NSToolbarItem.Identifier, in window: NSWindow) -> NSToolbarItem? {
+        window.toolbar?.items.first { $0.itemIdentifier == identifier }
+    }
+
+    private func menuItem(_ action: Selector) -> NSMenuItem {
+        NSMenuItem(title: "", action: action, keyEquivalent: "")
+    }
+
+    private func isEnabled(_ action: Selector, in controller: MainWindowController) -> Bool {
+        controller.validateMenuItem(menuItem(action))
+    }
+
+    /// 主選單裡快捷鍵是 `key`＋`modifiers` 的項目（唯一）。
+    private func menuItem(forKey key: String, _ modifiers: NSEvent.ModifierFlags) throws -> NSMenuItem {
+        func items(in menu: NSMenu) -> [NSMenuItem] {
+            menu.items.flatMap { [$0] + ($0.submenu.map(items(in:)) ?? []) }
+        }
+        let matches = items(in: MainMenu.make()).filter {
+            $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
+        }
+        XCTAssertEqual(matches.count, 1, "快捷鍵 \(key) 只能有一個選單項目")
+        return try XCTUnwrap(matches.first)
+    }
+
+    private func keyEvent(_ characters: String, keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags,
+                          in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))
+    }
+
+    private func spinRunLoop(_ seconds: TimeInterval = 0.3) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private func reviewRequestCount() -> Int {
+        git.calls.filter { $0.hasPrefix("review ") || $0 == "review" }.count
+    }
+
+    private func saveComment() throws {
+        let rows = GitDiffLayout.unified(Self.diff)
+        let row = try XCTUnwrap(rows.firstIndex { $0.new?.number == 12 })
+        let anchor = try XCTUnwrap(ReviewCommentAnchor(rows: rows, selection: IndexSet(integer: row), clickedSide: nil))
+        book.save(ReviewComment(
+            change: GitFileChange(status: .modified, path: "f0.txt", oldPath: nil), anchor: anchor, body: "要處理錯誤"),
+            for: task.id)
+    }
+
+    // MARK: - 工具列
+
+    func testToolbarButtonOnlyWhenConfigured() throws {
+        preferences.save(nil)
+        let (_, window) = try makeController()
+        XCTAssertNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window), "沒有網址時不在工具列上")
+
+        preferences.save(Self.gitLabURL)
+
+        let identifiers = try XCTUnwrap(window.toolbar?.items).map(\.itemIdentifier)
+        let gitIndex = try XCTUnwrap(identifiers.firstIndex(of: MainWindowController.gitHistoryToolbarItem))
+        XCTAssertEqual(identifiers[gitIndex - 1], MainWindowController.gitLabToolbarItem, "在 Git 歷史左邊")
+        let item = try XCTUnwrap(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))
+        XCTAssertEqual(item.label, "GitLab 清單")
+        XCTAssertEqual(item.toolTip, "GitLab 清單（⌃⌘G）")
+        XCTAssertEqual(item.action, #selector(MainWindowController.toggleGitLab(_:)))
+        XCTAssertFalse(item.isBordered)
+        XCTAssertFalse(item.autovalidates)
+        XCTAssertEqual(item.image?.accessibilityDescription, "GitLab 清單")
+
+        preferences.save(nil)
+
+        XCTAssertNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window), "清空網址就移除")
+    }
+
+    // MARK: - 蓋住的範圍
+
+    func testToggleCoversColumnAndTerminal() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        window.orderFront(nil)
+        let taskBar = try XCTUnwrap(descendants(of: TaskBarView.self, in: window.contentView).first)
+        XCTAssertFalse(taskBar.isHiddenOrHasHiddenAncestor, "前提：任務列看得到")
+        XCTAssertFalse(content.tabStripView.isHidden, "前提：Tab 列看得到")
+        XCTAssertFalse(content.isTerminalCovered)
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertTrue(content.isShowingGitLab)
+        XCTAssertTrue(content.isTerminalCovered, "照 The Cover Rule 算被蓋住")
+        XCTAssertTrue(taskBar.isHiddenOrHasHiddenAncestor, "任務列一起被蓋住")
+        XCTAssertTrue(content.tabStripView.isHidden, "Tab 列收起")
+        XCTAssertTrue(try activeSession(of: taskWorkspaceID).view.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(content.gitLab.view.isHiddenOrHasHiddenAncestor, "GitLab 檢視看得到")
+        XCTAssertTrue(window.firstResponder === content.gitLab.listView.table, "開啟時焦點在清單")
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertFalse(content.isShowingGitLab)
+        XCTAssertFalse(content.isTerminalCovered)
+        XCTAssertFalse(taskBar.isHiddenOrHasHiddenAncestor)
+        XCTAssertFalse(content.tabStripView.isHidden)
+        XCTAssertTrue(content.gitLab.view.isHidden)
+    }
+
+    func testOpensWithoutAnyWorkspace() throws {
+        manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true })
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root, gitLab: board)
+        self.controller = controller
+        let content = try contentController(of: try XCTUnwrap(controller.window))
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertTrue(content.isShowingGitLab, "沒有任何 Workspace 也能打開")
+        XCTAssertTrue(content.isTerminalCovered)
+    }
+
+    func testUnderlyingViewsHiddenWhileShowing() throws {
+        let (controller, window) = try makeController(taskState: .reviewing)
+        let content = try contentController(of: window)
+        let chrome = try terminalChrome(in: content, of: taskWorkspaceID)
+        let gitHistory = try gitHistoryView(in: content)
+        XCTAssertFalse(content.review.view.isHidden, "前提：審閱中")
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertTrue(chrome.isHidden)
+        XCTAssertTrue(gitHistory.isHidden)
+        XCTAssertTrue(content.review.view.isHidden, "審閱畫面本身也隱藏，按鈕的快捷鍵不會先吃到")
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertFalse(content.review.view.isHidden, "關掉後回到審閱")
+        XCTAssertTrue(chrome.isHidden)
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing, "審閱狀態不動")
+
+        // 底下是 Git 歷史：切到沒有任務的 Workspace 打開 Git 歷史。
+        manager.selectWorkspace(appWorkspaceID)
+        content.setGitHistoryVisible(true)
+        let appChrome = try terminalChrome(in: content, of: appWorkspaceID)
+        XCTAssertFalse(gitHistory.isHidden, "前提：Git 歷史開著")
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertTrue(gitHistory.isHidden)
+        XCTAssertTrue(appChrome.isHidden)
+        XCTAssertTrue(content.review.view.isHidden)
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertFalse(gitHistory.isHidden, "關掉後依原狀態顯示 Git 歷史")
+        XCTAssertTrue(appChrome.isHidden)
+        XCTAssertTrue(controller.isGitHistoryVisible)
+    }
+
+    /// 審閱中打開 GitLab：⌘↩、⌘R 不能落到底下審閱畫面的按鈕（不能把意見貼給 agent），要由 GitLab 的選單項目處理。
+    func testKeyEquivalentsGoToGitLabNotReview() throws {
+        let (controller, window) = try makeController(taskState: .reviewing, withComment: true)
+        let content = try contentController(of: window)
+        window.orderFront(nil)
+        waitUntil("審閱讀取完成") { self.reviewRequestCount() == 1 }
+        var actions: [TaskBarAction] = []
+        content.review.onAction = { actions.append($0) }
+        let commandReturn = try keyEvent("\r", keyCode: 36, .command, in: window)
+        let commandR = try keyEvent("r", keyCode: 15, .command, in: window)
+
+        // 對照組：GitLab 關著時，這兩個快捷鍵確實會觸發審閱畫面的按鈕。
+        XCTAssertTrue(window.performKeyEquivalent(with: commandReturn))
+        XCTAssertEqual(actions, [.pasteFeedback], "前提：審閱畫面接得到 ⌘↩")
+        XCTAssertTrue(window.performKeyEquivalent(with: commandR))
+        waitUntil("前提：審閱畫面接得到 ⌘R") { self.reviewRequestCount() == 2 }
+        actions.removeAll()
+
+        controller.toggleGitLab(nil)
+        waitUntil("GitLab 清單讀取完成") { !self.board.isLoading && self.board.selectedItem != nil }
+        let issueRequests = transport.requestCount("issues")
+
+        XCTAssertFalse(window.performKeyEquivalent(with: commandReturn), "⌘↩ 不被底下的按鈕吃掉")
+        XCTAssertFalse(window.performKeyEquivalent(with: commandR), "⌘R 不被底下的按鈕吃掉")
+        spinRunLoop()
+        XCTAssertEqual(actions, [], "審閱意見沒有被送出")
+        XCTAssertEqual(reviewRequestCount(), 2, "審閱沒有重新整理")
+
+        // 視窗沒接手的快捷鍵輪到主選單：⌘↩、⌘R 對應 GitLab 的選單項目。
+        let openItem = try menuItem(forKey: "\r", .command)
+        XCTAssertEqual(openItem.action, #selector(MainWindowController.openGitLabItemInBrowser(_:)))
+        XCTAssertTrue(controller.validateMenuItem(openItem))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(openItem.action), to: controller, from: openItem))
+        XCTAssertEqual(opened, [URL(string: "http://gitlab.internal/g/p/-/issues/1")!])
+        let refreshItem = try menuItem(forKey: "r", .command)
+        XCTAssertEqual(refreshItem.action, #selector(MainWindowController.refreshGitLab(_:)))
+        XCTAssertTrue(controller.validateMenuItem(refreshItem))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(refreshItem.action), to: controller, from: refreshItem))
+        waitUntil("GitLab 重新讀取清單") { self.transport.requestCount("issues") > issueRequests }
+        XCTAssertEqual(actions, [])
+    }
+
+    // MARK: - 會先關掉 GitLab 的動作
+
+    func testRevealClosesGitLabAndFocusesTerminal() throws {
+        engine.makeFocusView = { FocusableView() }
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        let session = try activeSession(of: appWorkspaceID)
+        controller.toggleGitLab(nil)
+
+        controller.reveal(try activeSessionID(of: appWorkspaceID))
+
+        XCTAssertFalse(content.isShowingGitLab)
+        XCTAssertEqual(manager.selectedWorkspace?.id, appWorkspaceID)
+        XCTAssertFalse(session.view.isHiddenOrHasHiddenAncestor, "終端機露出來")
+        XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: session.view), true,
+                       "焦點在終端機，現在是 \(String(describing: window.firstResponder))")
+    }
+
+    func testOpenSSHClosesGitLab() throws {
+        engine.makeFocusView = { FocusableView() }
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        let connection = try manager.addSSHConnection(
+            name: "甲", command: SSHCommand(arguments: ["a@one"]), to: appWorkspaceID)
+        controller.toggleGitLab(nil)
+
+        controller.openSSH(.saved(connection), in: appWorkspaceID, mode: .jumpOrOpen)
+
+        XCTAssertFalse(content.isShowingGitLab)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        XCTAssertFalse(session.view.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: session.view), true,
+                       "焦點在剛開的終端機，現在是 \(String(describing: window.firstResponder))")
+    }
+
+    /// D3：開始新增 Workspace 或新任務就關掉，即使之後取消 sheet。
+    func testNewWorkspaceAndNewTaskCloseGitLab() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        window.orderFront(nil)
+        controller.toggleGitLab(nil)
+
+        controller.newWorkspace(nil)
+
+        XCTAssertFalse(content.isShowingGitLab, "⌘N 先關掉 GitLab")
+        window.attachedSheet.map(window.endSheet)
+        controller.toggleGitLab(nil)
+        XCTAssertTrue(content.isShowingGitLab)
+
+        controller.newTask(nil)
+
+        XCTAssertFalse(content.isShowingGitLab, "新任務先關掉 GitLab")
+        window.attachedSheet.map(window.endSheet)
+    }
+
+    func testEnteringReviewClosesGitLab() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        window.orderFront(nil)
+        controller.toggleGitLab(nil)
+
+        tasks.startReview(task.id)
+
+        XCTAssertFalse(content.isShowingGitLab, "選取中的任務進入審閱就關掉 GitLab")
+        XCTAssertFalse(content.review.view.isHiddenOrHasHiddenAncestor, "審閱畫面露出來")
+
+        // 切到本來就在審閱的 Workspace：GitLab 保持開著，焦點不被審閱畫面搶走。
+        manager.selectWorkspace(appWorkspaceID)
+        controller.toggleGitLab(nil)
+        XCTAssertTrue(window.firstResponder === content.gitLab.listView.table)
+
+        manager.selectWorkspace(taskWorkspaceID)
+
+        XCTAssertTrue(content.isShowingGitLab)
+        XCTAssertTrue(content.review.view.isHidden)
+        XCTAssertTrue(window.firstResponder === content.gitLab.listView.table, "焦點留在清單")
+
+        // 任務紀錄因為別的原因變動，不算進入審閱。
+        tasks.changeBaseBranch(task.id, to: "develop")
+
+        XCTAssertTrue(content.isShowingGitLab)
+    }
+
+    func testOptionCommandGWhileGitLabOpen() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        manager.selectWorkspace(appWorkspaceID)
+        controller.toggleGitLab(nil)
+
+        controller.toggleGitHistory(nil)
+
+        XCTAssertFalse(content.isShowingGitLab)
+        XCTAssertTrue(controller.isGitHistoryVisible, "底下沒開 Git 歷史：關掉 GitLab 並打開 Git 歷史")
+
+        controller.toggleGitLab(nil)
+        controller.toggleGitHistory(nil)
+
+        XCTAssertFalse(content.isShowingGitLab)
+        XCTAssertTrue(controller.isGitHistoryVisible, "底下本來開著：只是露出來，不會關掉")
+        XCTAssertFalse(try gitHistoryView(in: content).isHidden)
+    }
+
+    func testWindowEscapeClosesGitLabFirst() throws {
+        engine.makeFocusView = { FocusableView() }
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        manager.selectWorkspace(appWorkspaceID)
+        content.setGitHistoryVisible(true)
+        controller.toggleGitLab(nil)
+        let sidebarTable = try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+        XCTAssertTrue(window.makeFirstResponder(sidebarTable))
+
+        controller.cancelOperation(nil)
+
+        XCTAssertFalse(content.isShowingGitLab, "Esc 先關 GitLab")
+        XCTAssertTrue(controller.isGitHistoryVisible, "Git 歷史還開著")
+
+        controller.cancelOperation(nil)
+
+        XCTAssertFalse(controller.isGitHistoryVisible, "再按一次才輪到 Git 歷史")
+        let session = try activeSession(of: appWorkspaceID)
+        XCTAssertEqual((window.firstResponder as? NSView)?.isDescendant(of: session.view), true,
+                       "焦點回終端機，現在是 \(String(describing: window.firstResponder))")
+    }
+
+    func testEscapeInsideListClosesGitLab() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+
+        content.gitLab.cancelOperation(nil)
+
+        XCTAssertFalse(content.isShowingGitLab)
+    }
+
+    func testSwitchingWorkspaceKeepsGitLabOpen() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+
+        manager.selectWorkspace(appWorkspaceID)
+        XCTAssertTrue(content.isShowingGitLab, "從 Sidebar 換 Workspace 不關")
+        controller.selectNextWorkspace(nil)
+        XCTAssertTrue(content.isShowingGitLab, "上一個／下一個 Workspace 不關")
+        XCTAssertTrue(content.isTerminalCovered)
+    }
+
+    // MARK: - 按鈕與選單狀態
+
+    func testButtonStatesAndMenuChecks() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        manager.selectWorkspace(appWorkspaceID)
+        content.setGitHistoryVisible(true)
+        let gitItem = try XCTUnwrap(toolbarItem(MainWindowController.gitHistoryToolbarItem, in: window))
+        XCTAssertEqual(gitItem.image?.accessibilityDescription, "Git 歷史（開啟中）", "前提")
+        let toggleGitLab = menuItem(#selector(MainWindowController.toggleGitLab(_:)))
+        let toggleGitHistory = menuItem(#selector(MainWindowController.toggleGitHistory(_:)))
+
+        controller.toggleGitLab(nil)
+
+        let gitLabItem = try XCTUnwrap(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))
+        XCTAssertEqual(gitLabItem.image?.accessibilityDescription, "GitLab 清單（開啟中）")
+        XCTAssertEqual(gitItem.image?.accessibilityDescription, "Git 歷史", "被蓋住時 Git 歷史按鈕不呈開啟狀態")
+        XCTAssertTrue(controller.validateMenuItem(toggleGitLab))
+        XCTAssertEqual(toggleGitLab.state, .on)
+        _ = controller.validateMenuItem(toggleGitHistory)
+        XCTAssertEqual(toggleGitHistory.state, .off)
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertEqual(gitLabItem.image?.accessibilityDescription, "GitLab 清單")
+        XCTAssertEqual(gitItem.image?.accessibilityDescription, "Git 歷史（開啟中）")
+        _ = controller.validateMenuItem(toggleGitLab)
+        XCTAssertEqual(toggleGitLab.state, .off)
+        _ = controller.validateMenuItem(toggleGitHistory)
+        XCTAssertEqual(toggleGitHistory.state, .on)
+    }
+
+    func testURLChangeResetsBoard() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+        waitUntil("清單讀取完成") { !self.board.isLoading && self.board.selectedItem != nil }
+        let issueRequests = transport.requestCount("issues")
+
+        preferences.save(URL(string: "http://gitlab.other")!)
+
+        XCTAssertTrue(content.isShowingGitLab, "改成另一個網址仍開著")
+        XCTAssertTrue(board.isLoading, "reset 後立刻重新整理")
+        waitUntil("用新網址重新讀取") { !self.board.isLoading && self.transport.requestCount("issues") > issueRequests }
+
+        preferences.save(nil)
+
+        XCTAssertFalse(content.isShowingGitLab, "網址清空就關閉")
+        XCTAssertNil(board.selectedItem, "清單已重設")
+        XCTAssertNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))
+    }
+
+    func testMenuValidation() throws {
+        let gitLabActions: [Selector] = [
+            #selector(MainWindowController.toggleGitLab(_:)), #selector(MainWindowController.refreshGitLab(_:)),
+            #selector(MainWindowController.openGitLabItemInBrowser(_:)), #selector(MainWindowController.copyGitLabLink(_:)),
+            #selector(MainWindowController.copyGitLabPrompt(_:)),
+        ]
+        let itemActions = Array(gitLabActions.dropFirst(2))
+        preferences.save(nil)
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+
+        for action in gitLabActions {
+            XCTAssertFalse(isEnabled(action, in: controller), "沒網址時停用：\(action)")
+        }
+        controller.toggleGitLab(nil)
+        XCTAssertFalse(content.isShowingGitLab, "沒網址時直接呼叫也不打開")
+
+        preferences.save(Self.gitLabURL)
+        XCTAssertTrue(isEnabled(#selector(MainWindowController.toggleGitLab(_:)), in: controller))
+        XCTAssertFalse(isEnabled(#selector(MainWindowController.refreshGitLab(_:)), in: controller), "關著時停用")
+
+        transport.set("issues", .hold)
+        controller.toggleGitLab(nil)
+        XCTAssertTrue(board.isLoading)
+        XCTAssertFalse(isEnabled(#selector(MainWindowController.refreshGitLab(_:)), in: controller), "讀取中停用")
+        for action in itemActions {
+            XCTAssertFalse(isEnabled(action, in: controller), "沒有選取時停用：\(action)")
+        }
+
+        transport.release("issues", json: GitLabJSON.list([GitLabJSON.issue(id: 1)]))
+        waitUntil("清單讀取完成") { !self.board.isLoading && self.board.selectedItem != nil }
+        XCTAssertTrue(isEnabled(#selector(MainWindowController.refreshGitLab(_:)), in: controller))
+        for action in itemActions {
+            XCTAssertTrue(isEnabled(action, in: controller), "有選取時啟用：\(action)")
+        }
+    }
+}
+
+private final class FocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
+/// 不是 repo 的目錄：Git 歷史只顯示空狀態，不跑真的 git。
+private struct NotARepository: GitRepository {
+    func refs() async throws -> GitRefs { throw GitError.notARepository }
+    func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] { throw GitError.notARepository }
+    func commitDetail(sha: String) async throws -> GitCommitDetail { throw GitError.notARepository }
+    func diff(of change: GitFileChange, in commit: GitCommit) async throws -> GitDiff { throw GitError.notARepository }
+    func tree(sha: String, directory: String) async throws -> [GitTreeEntry] { throw GitError.notARepository }
+    func fileContent(sha: String, path: String) async throws -> GitFileContent { throw GitError.notARepository }
+}

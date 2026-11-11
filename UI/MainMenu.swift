@@ -199,6 +199,7 @@ enum MainMenu {
         menu.addItem(item("顯示或隱藏 Inspector", #selector(MainWindowController.toggleInspectorPanel(_:)), "i",
                           [.command, .control]))
         menu.addItem(item("Git 歷史", #selector(MainWindowController.toggleGitHistory(_:)), "g", [.command, .option]))
+        menu.addItem(submenuItem(makeGitLabMenu()))
         // ⌥⌘B 是 Git 歷史「收合／展開日誌欄」的快捷鍵，簡報用 ⌃⌘B。
         menu.addItem(item("顯示／隱藏簡報", #selector(MainWindowController.toggleTaskBrief(_:)), "b",
                           [.command, .control]))
@@ -210,6 +211,21 @@ enum MainMenu {
         }
         menu.addItem(.separator())
         menu.addItem(item("Focus Mode（只顯示終端機）", #selector(MainWindowController.toggleFocusMode(_:)), "f",
+                          [.command, .option]))
+        return menu
+    }
+
+    /// GitLab 清單的動作（spec 4.1）；啟用條件見 `MainWindowController.validateMenuItem`。
+    /// 停用的項目仍會攔下同一個快捷鍵，所以 GitLab 關著時 ⌘R、⌘↩、⌥⌘C 也不會送進終端機。
+    @MainActor
+    private static func makeGitLabMenu() -> NSMenu {
+        let menu = NSMenu(title: "GitLab")
+        menu.addItem(item("顯示或隱藏 GitLab 清單", #selector(MainWindowController.toggleGitLab(_:)), "g",
+                          [.command, .control]))
+        menu.addItem(item("重新整理", #selector(MainWindowController.refreshGitLab(_:)), "r"))
+        menu.addItem(item("在瀏覽器開啟", #selector(MainWindowController.openGitLabItemInBrowser(_:)), "\r"))
+        menu.addItem(item("拷貝連結", #selector(MainWindowController.copyGitLabLink(_:)), ""))
+        menu.addItem(item("拷貝成 prompt", #selector(MainWindowController.copyGitLabPrompt(_:)), "c",
                           [.command, .option]))
         return menu
     }
