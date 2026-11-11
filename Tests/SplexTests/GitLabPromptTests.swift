@@ -1,0 +1,29 @@
+import XCTest
+@testable import Splex
+
+final class GitLabPromptTests: XCTestCase {
+    private typealias Fixtures = GitLabTestFixtures
+
+    func testPromptFormat() {
+        let item = Fixtures.item(title: "準備站場模擬器與設定檔", description: "- [ ] 步驟一")
+        let expected = """
+        請處理這張 GitLab 單：
+        web#65（Task）準備站場模擬器與設定檔
+        http://gitlab.internal/group/web/-/work_items/65
+
+        描述：
+        - [ ] 步驟一
+        """
+        XCTAssertEqual(GitLabPrompt.text(for: item), expected)
+    }
+
+    func testPromptOmitsEmptyDescription() {
+        let expected = """
+        請處理這張 GitLab 單：
+        web#65（Task）標題
+        http://gitlab.internal/group/web/-/work_items/65
+        """
+        XCTAssertEqual(GitLabPrompt.text(for: Fixtures.item(description: nil)), expected)
+        XCTAssertEqual(GitLabPrompt.text(for: Fixtures.item(description: " \n  ")), expected)
+    }
+}

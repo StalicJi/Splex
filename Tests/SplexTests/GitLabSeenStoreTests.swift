@@ -1,0 +1,81 @@
+import XCTest
+@testable import Splex
+
+final class GitLabSeenStoreTests: XCTestCase {
+    private typealias Fixtures = GitLabTestFixtures
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+    private var store: GitLabSeenStore!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "SplexTests-\(UUID())"
+        defaults = UserDefaults(suiteName: suiteName)
+        store = GitLabSeenStore(defaults: defaults)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        super.tearDown()
+    }
+
+    private func list(_ items: [GitLabItem], truncated: Bool = false) -> GitLabItemList {
+        GitLabItemList(items: items, isTruncated: truncated)
+    }
+
+    private func at(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
+
+    func testNothingIsFreshBeforeBaseline() {
+        XCTAssertFalse(store.isFresh(Fixtures.item(id: 1)))
+    }
+
+    func testFirstReconcileMarksAllSeen() {
+        let items = [Fixtures.item(id: 1), Fixtures.item(id: 2)]
+        store.reconcile(with: list(items))
+        XCTAssertFalse(store.isFresh(items[0]))
+        XCTAssertFalse(store.isFresh(items[1]))
+    }
+
+    func testNewerUpdatedAtIsFresh() {
+        store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]))
+        XCTAssertTrue(store.isFresh(Fixtures.item(id: 1, updatedAt: at(200))))
+        XCTAssertFalse(store.isFresh(Fixtures.item(id: 1, updatedAt: at(100))))
+    }
+
+    func testNewItemAfterBaselineIsFresh() {
+        store.reconcile(with: list([Fixtures.item(id: 1)]))
+        XCTAssertTrue(store.isFresh(Fixtures.item(id: 2)))
+    }
+
+    func testMarkSeenClearsFresh() {
+        store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]))
+        let updated = Fixtures.item(id: 1, updatedAt: at(200))
+        store.markSeen(updated)
+        XCTAssertFalse(store.isFresh(updated))
+    }
+
+    func testReconcileDropsMissingIDs() {
+        store.reconcile(with: list([Fixtures.item(id: 1), Fixtures.item(id: 2)]))
+        store.reconcile(with: list([Fixtures.item(id: 1)]))
+        let stored = defaults.dictionary(forKey: "SplexGitLabSeen") as? [String: Double]
+        XCTAssertEqual(Set(stored?.keys.map { $0 } ?? []), ["1"])
+    }
+
+    func testReconcileKeepsIDsWhenTruncated() {
+        store.reconcile(with: list([Fixtures.item(id: 1), Fixtures.item(id: 2)]))
+        store.reconcile(with: list([Fixtures.item(id: 1)], truncated: true))
+        let stored = defaults.dictionary(forKey: "SplexGitLabSeen") as? [String: Double]
+        XCTAssertEqual(Set(stored?.keys.map { $0 } ?? []), ["1", "2"])
+    }
+
+    func testResetRebuildsBaseline() {
+        let item = Fixtures.item(id: 1)
+        store.reconcile(with: list([item]))
+        store.reset()
+        XCTAssertFalse(store.isFresh(Fixtures.item(id: 2)))
+        XCTAssertNil(defaults.object(forKey: "SplexGitLabSeen"))
+        store.reconcile(with: list([item]))
+        XCTAssertFalse(store.isFresh(item))
+        XCTAssertTrue(store.isFresh(Fixtures.item(id: 2)))
+    }
+}
