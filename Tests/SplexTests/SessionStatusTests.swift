@@ -130,10 +130,25 @@ final class SessionStatusTests: XCTestCase {
 
     func testWellContrastedThemeColorIsKeptAsIs() throws {
         let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
-        let green = color(0xA6E3A1)
-        let palette = ANSIPalette(red: color(0xF38BA8), green: green, yellow: color(0xF9E2AF), brightBlack: color(0x9399B2))
-        let resolved = StatusColors.resolve(.running, palette: palette, appearance: appearance, isPlate: false)
-        XCTAssertEqual(resolved.foreground.contrastRatio(with: green), 1, accuracy: 0.01, "對比足夠時沿用主題原色")
+        let red = color(0xF38BA8)
+        let palette = ANSIPalette(red: red, green: color(0xA6E3A1), yellow: color(0xF9E2AF), brightBlack: color(0x9399B2))
+        let resolved = StatusColors.resolve(.failed, palette: palette, appearance: appearance, isPlate: false)
+        XCTAssertEqual(resolved.foreground.contrastRatio(with: red), 1, accuracy: 0.01, "對比足夠時沿用主題原色")
+    }
+
+    /// RUN 不跟終端機主題的綠：深色外觀用亮綠 #4CD964，淺色外觀用深綠 #18773A，所有顯示 RUN 的地方同一個顏色。
+    func testRunningUsesFixedGreenRegardlessOfTheme() throws {
+        let olive = ANSIPalette(
+            red: color(0xCC6666), green: color(0xB5BD68), yellow: color(0xF0C674), brightBlack: color(0x666666))
+        let expected: [(NSAppearance.Name, Int)] = [(.darkAqua, 0x4CD964), (.aqua, 0x18773A)]
+        for (appearanceName, hex) in expected {
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            for palette in [olive, nil] {
+                let resolved = StatusColors.resolve(.running, palette: palette, appearance: appearance, isPlate: false)
+                XCTAssertEqual(resolved.foreground.contrastRatio(with: color(hex)), 1, accuracy: 0.01,
+                               "\(appearanceName.rawValue)，色盤 \(palette == nil ? "無" : "橄欖綠")")
+            }
+        }
     }
 
     private func color(_ hex: Int) -> NSColor {

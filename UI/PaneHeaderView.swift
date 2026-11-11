@@ -54,6 +54,8 @@ extension CodingAgent {
 final class PaneHeaderView: NSView {
     static let height: CGFloat = 24
     private static let agentIconSize: CGFloat = 12
+    /// 右側按鈕的點擊範圍，正方形。
+    private static let iconButtonSize: CGFloat = 20
     /// 分割專用圖示；`plus` 已用在新增 Workspace 與 Tab，`rectangle.split.2x1` 是 diff 並排。
     static let splitSymbolName = "rectangle.righthalf.inset.filled"
 
@@ -301,10 +303,15 @@ final class PaneHeaderView: NSView {
             image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(),
             target: nil, action: nil)
         button.isBordered = false
-        button.imageScaling = .scaleProportionallyDown
+        // 符號照設定的字級與原本的長寬比畫在中央；按鈕高度若跟著各符號的內建尺寸走，
+        // 縮放後四顆按鈕的大小與比例會不一致（放大箭頭被壓進 12pt 高的框）。
+        button.imageScaling = .scaleNone
         button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         button.contentTintColor = .secondaryLabelColor
-        button.widthAnchor.constraint(equalToConstant: 20).isActive = true
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: iconButtonSize),
+            button.heightAnchor.constraint(equalToConstant: iconButtonSize),
+        ])
         return button
     }
 }

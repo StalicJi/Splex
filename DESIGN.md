@@ -3,7 +3,7 @@ name: Splex
 description: 以終端機狀態列語法組織多 Agent 工作情境的原生 macOS 終端機外框
 colors:
   wait-yellow: "#FFCC00"
-  run-green: "#34C759"
+  run-green: "#18773A"
   fail-red: "#FF3B30"
   exit-gray: "#00000080"
   label: "#000000D9"
@@ -126,7 +126,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 **Key Characteristics:**
 - 單一字級（12pt SF Pro），等寬字（11pt SF Mono）只用於狀態字與資料。
 - 全 App 共用同一個狀態欄位元件：SF Symbol＋等寬狀態字，固定寬度上下對齊。
-- 狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝IDLE／EXIT）。
+- 狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、紅＝FAIL、亮黑＝IDLE／EXIT）；RUN 例外，固定用亮綠。
 - WAIT 是唯一的有色反白色塊；選取中的 Tab 與 Sidebar 選取卡片同樣是無彩的淺灰底。
 - 原生材質與系統語意色，無自訂陰影、無漸層。
 
@@ -138,7 +138,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Prompt Yellow**（WAIT，主題 ANSI yellow，退回 `systemYellow`）：只用於 WAIT 色塊。直接使用主題原色、不做對比調整，色塊上的文字在黑與白之中選對背景較高者。色塊不需要對視窗背景達到 3:1，因為狀態同時由狀態字與 SF Symbol 表達；保留主題原色才認得出是同一個黃。
 
 ### Secondary
-- **Running Green**（RUN，主題 ANSI green，退回 `systemGreen`）：Sidebar、狀態列、Inspector 的 RUN 狀態字與符號。
+- **Running Green**（RUN，固定色：深色外觀 `#4CD964`、淺色外觀 `#18773A`，不取主題 ANSI green）：Sidebar、Tab 列、窗格標題列、狀態列、Inspector 的 RUN 狀態字與符號，以及子代理計數與「檢查通過」符號。理由：常見主題（例如 Ghostty 預設）的綠偏橄欖色，小符號看起來接近灰白，認不出在跑。兩個值本身都對 `windowBackgroundColor` 達到 4.5:1。
 - **Failure Red**（FAIL，主題 ANSI red，退回 `systemRed`）：啟動失敗與長指令失敗的狀態字與符號。
 - **Exited Gray**（IDLE／EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：閒置與已結束的狀態字與符號。
 

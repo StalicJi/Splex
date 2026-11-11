@@ -5,7 +5,7 @@ import QuartzCore
 /// 除了終端機狀態（`status`），也顯示 Inspector 的主對話與子代理狀態（`indicator`，例如 IDLE、DONE、STOP）。
 ///
 /// 像終端機狀態列：固定寬度的等寬狀態字，前面是符號，不只靠顏色辨識。
-/// 顏色取自終端機主題的 ANSI 色盤（黃＝WAIT、綠＝RUN、紅＝FAIL、亮黑＝IDLE／EXIT）。
+/// 顏色取自終端機主題的 ANSI 色盤（黃＝WAIT、紅＝FAIL、亮黑＝IDLE／EXIT）；RUN 例外，固定用亮綠（見 `StatusColors.runningGreen`）。
 /// WAIT 是唯一的反白色塊，直接用主題的黃色，色塊上的字選黑或白中對比較高的一個；
 /// 其他狀態是彩色文字，對比不足 4.5:1 時往遠離背景的方向混色（主題色常為深色背景設計，淺色外觀下會太淡）。
 @MainActor
@@ -296,10 +296,18 @@ enum StatusColors {
         return result
     }
 
+    /// RUN 不取主題的綠：常見主題（例如 Ghostty 預設）的綠偏橄欖色，小符號看起來接近灰白，認不出在跑。
+    /// 深色用亮綠，淺色用本身就達到 4.5:1 的深綠，不必再經過混色調整。
+    private static let runningGreen = NSColor(name: "SplexRunningGreen") { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0x4C / 255, green: 0xD9 / 255, blue: 0x64 / 255, alpha: 1)
+            : NSColor(srgbRed: 0x18 / 255, green: 0x77 / 255, blue: 0x3A / 255, alpha: 1)
+    }
+
     private static func baseColor(of status: SessionStatus, palette: ANSIPalette?) -> NSColor {
         switch status {
         case .waiting: palette?.yellow ?? .systemYellow
-        case .running: palette?.green ?? .systemGreen
+        case .running: runningGreen
         case .failed: palette?.red ?? .systemRed
         case .idle, .exited: palette?.brightBlack ?? .secondaryLabelColor
         }
