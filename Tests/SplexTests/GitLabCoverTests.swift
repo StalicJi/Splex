@@ -381,6 +381,27 @@ final class GitLabCoverTests: XCTestCase {
 
         XCTAssertFalse(content.isShowingGitLab, "新任務先關掉 GitLab")
         window.attachedSheet.map(window.endSheet)
+
+        // Sidebar 標題的「+」也走同一個選單動作，不能繞過 `newWorkspace(_:)`。
+        let addButton = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView)
+            .first { $0.toolTip == "新增 Workspace（⌘N）" })
+        XCTAssertNil(addButton.target, "沿 responder chain 送出")
+        XCTAssertEqual(addButton.action, #selector(MainWindowController.newWorkspace(_:)))
+        controller.toggleGitLab(nil)
+        XCTAssertTrue(content.isShowingGitLab)
+
+        XCTAssertTrue(window.firstResponder === content.gitLab.listView.table, "前提：焦點在 GitLab 清單")
+
+        // 測試主程式不在前景、沒有 key window（實測 `NSApp.keyWindow`、`mainWindow` 都不是這個視窗），
+        // target 為 nil 的 `performClick` 會被丟掉；改從目前的 first responder 沿 responder chain 送出按鈕的動作，
+        // 和 App 在前景時點擊走同一條路。
+        let action = try XCTUnwrap(addButton.action)
+        XCTAssertTrue(try XCTUnwrap(window.firstResponder).tryToPerform(action, with: addButton),
+                      "responder chain 找得到主視窗的 newWorkspace(_:)")
+
+        XCTAssertFalse(content.isShowingGitLab, "Sidebar 的「+」先關掉 GitLab")
+        XCTAssertNotNil(window.attachedSheet, "接著出現新增 Workspace 的 sheet")
+        window.attachedSheet.map(window.endSheet)
     }
 
     func testEnteringReviewClosesGitLab() throws {

@@ -188,9 +188,10 @@ final class WorkspaceSidebarViewController: NSViewController {
         scrollView.drawsBackground = false
 
         let header = Typography.sectionHeader("WORKSPACES")
+        // 沿 responder chain 交給 `MainWindowController.newWorkspace(_:)`，和 ⌘N 一樣先關掉蓋住的 GitLab 清單。
         let addButton = NSButton(
             image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Workspace") ?? NSImage(),
-            target: self, action: #selector(createWorkspace))
+            target: nil, action: #selector(MainWindowController.newWorkspace(_:)))
         addButton.bezelStyle = .accessoryBarAction
         addButton.isBordered = false
         addButton.toolTip = "新增 Workspace（⌘N）"
@@ -776,11 +777,6 @@ final class WorkspaceSidebarViewController: NSViewController {
         alert.informativeText = (error as? SSHCommandError)?.message ?? (error as? SSHConnectionError)?.message
             ?? error.localizedDescription
         return alert
-    }
-
-    @objc private func createWorkspace() {
-        guard let window = view.window else { return }
-        WorkspaceActions.createWorkspace(manager: manager, window: window)
     }
 
     @objc private func renameClickedWorkspace() {
