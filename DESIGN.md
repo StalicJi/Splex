@@ -139,7 +139,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Secondary
 - **Running Green**（RUN，固定色：深色外觀 `#4CD964`、淺色外觀 `#18773A`，不取主題 ANSI green）：Sidebar、Tab 列、窗格標題列、狀態列、Inspector 的 RUN 狀態字與符號，以及子代理計數與「檢查通過」符號。理由：常見主題（例如 Ghostty 預設）的綠偏橄欖色，小符號看起來接近灰白，認不出在跑。兩個值本身都對 `windowBackgroundColor` 達到 4.5:1。
-- **Failure Red**（FAIL，主題 ANSI red，退回 `systemRed`）：啟動失敗與長指令失敗的狀態字與符號。
+- **Failure Red**（FAIL，主題 ANSI red，退回 `systemRed`）：啟動失敗與長指令失敗的狀態字與符號，以及 GitLab 檢視「更新失敗」的符號。
 - **Exited Gray**（IDLE／EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：閒置與已結束的狀態字與符號。
 
 ### Neutral
@@ -185,7 +185,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 間距以 4pt 為基準：`hairline` 2、`tight` 4、`small` 8、`gutter` 12、`section` 16。
 
-- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側由左至右是三顆按鈕：Git 歷史、需要注意（「輪到你」的終端機清單，tooltip 寫新的與仍在等的數量，⌥⌘U 也能叫出）、Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
+- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是 App 圖示（20pt，取自執行中的 App，Debug 版自動帶 DEV 標籤）＋「Splex」（系統標題列字型，間距 8pt），不加邊框、沒有膠囊背景；右側由左至右是四顆按鈕：GitLab 清單（`list.bullet.rectangle`，tooltip「GitLab 清單（⌃⌘G）」，沒有設定網址時不在工具列上，開著時呈開啟狀態）、Git 歷史、需要注意（「輪到你」的終端機清單，tooltip 寫新的與仍在等的數量，⌥⌘U 也能叫出）、Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
 - **Sidebar：** 內容左起點 20pt（列內容比 source list 的 16pt 再內縮 4pt，標題與 Quick Access 跟著對齊）；Workspace 清單的捲軸只在超出版面時顯示；每個 Workspace 一列 60pt（通知列 74pt）、兩行；選取列是自繪的卡片（`SidebarTableRowView`，選取的 Workspace 有 SSH 列時連 SSH 列一起包住，見下一段）：`quaternaryLabelColor` 底、1pt `tertiaryLabelColor` 細框（Sidebar 取得鍵盤焦點時改 `controlAccentColor`）、10pt 圓角、無陰影，離 Sidebar 左右邊緣 4pt、上下內縮 4pt（卡片高 52pt，相鄰兩列留 8pt），卡片內左右留白約 16pt、兩行文字上下置中；第一行為狀態欄位＋名稱＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。列上狀態取彙總，第二行是最新一筆提示，兩者可能不同級（例如 WAIT 色塊配上指令失敗的說明）。
 - **Sidebar 群組列與 SSH 列：** 同一個 Project 有 2 個以上 Workspace 時，成員收在一條群組列底下（任務 Workspace 不併入）。群組、成員、SSH 三層要一眼分得出來，群組列的樣式參考 Orca 的專案列。群組列高 32pt、一行：`folder.fill` 資料夾圖示（11pt、`secondaryLabelColor`）從狀態欄左緣開始（和 Workspace 列狀態符號的左緣、`WORKSPACES` 標題同一條線），粗體（Text Emphasized）的 Project 名稱緊接在圖示後面，所以群組名稱在成員名稱的左邊（父層在左、子層在右）；右側由左到右是收合時的整組狀態、Data 字型的成員數（`5 個`）、列尾 chevron。整組狀態是全部成員的彙總（`SessionStatus.summary`，WAIT 優先）：WAIT 或 FAIL 用完整樣式（WAIT 是色塊、FAIL 是狀態字），其他狀態只有符號；展開時成員各自有狀態，這裡不顯示也不留寬；成員由非 WAIT 變成 WAIT 時，群組列的 WAIT 色塊照既有規則閃一下。名稱放不下時才截斷名稱尾端，圖示、狀態、成員數、chevron 不壓縮。群組列點一下只展開或收合，不切換 Workspace，不是選取列。收合時整組收起：成員和它們的 SSH 列都不顯示，選取中、WAIT、FAIL 的成員也一樣。群組之間不畫線，靠留白分開：群組列上方、群組最後一列（展開時是最後一個成員或它的最後一條 SSH 列，收合時是群組列本身）下方各留 10pt；兩組相鄰時只留一次（不疊成 20pt），清單第一列是群組列時上方不留。留白算在列高裡，由列框（`SidebarTableRowView`）把 cell 放在留白以外，cell 裡的內容和沒有留白的列相同，選取卡片也不包到留白。成員列沿用 60／74pt，名稱內縮 8pt、中段截斷。Workspace 底下的 SSH 列高 24pt、一行：狀態欄（照留 52pt 的寬，不放狀態符號）、連線圖示、Token 字型的 `SSH` 文字（一律 `secondaryLabelColor`，無框無底色）、名稱（Data 字型、頭部截斷）；`SSH` 與名稱比成員名稱再內縮 12pt（比未分組的名稱多 20pt）。連線圖示是 12pt 的 SF Symbol，在 `SSH` 前 4pt、和 `SSH` 垂直置中：連線中（含未保存的手打 ssh）是 `network`、`labelColor`；未連線是 `network.slash`、`secondaryLabelColor`，名稱也轉灰；遠端響鈴（連線中且狀態是 WAIT，讀 `status(of:)`）時圖示轉成 WAIT 的顏色，和 `StatusBadge` 同一個來源（終端機主題的黃色）。選取卡片包住選取的 Workspace 和它的 SSH 列：各列的列框各畫一段（上、中、下段），接起來是一張卡片，圓角只在整張卡片的上下兩端，段與段之間不畫橫線，焦點外框也照分段畫；沒有 SSH 列時是完整的一張；有 SSH 列時，卡片的下段貼齊最後一條 SSH 列的底。選取的 Workspace 在收合的群組裡時（`⌘` 數字、上一個／下一個 Workspace、`⇧⌘U`、通知、Inspector 卡片都不展開群組），卡片畫在群組列上（上下內縮 2pt），這只是畫面標示：表格沒有選取列，群組列仍然不是選取列，語音標籤加上「含目前的 Workspace」；這時 `↑`／`↓` 從群組列的位置移到上方或下方最近的 Workspace，`→` 展開群組、卡片回到該成員，`←` 不做事。換選取只更新受影響的列框，不重載表格。展開與收合不做動畫。
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
@@ -287,6 +287,16 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **簡報面板**（`TaskBriefPanel`，審閱畫面右欄，寬 320pt，可收合）：沒有標題，三段用 Subsection Title——任務描述（原文）、驗收條件（沒有時整段隱藏；勾選框清單，右側 `k/N`）、檢查（右側摘要 `k/N 通過`／`檢查中`，過期加「（過期）」，加「執行檢查／停止檢查」）。Project 沒有檢查時只有標題與「編輯檢查…」。每個步驟一列：符號、名稱、右側耗時（`skipped` 寫「略過」，`pending` 留白、名稱轉灰但維持可讀對比）。失敗或逾時的步驟預設展開：指令與結束碼（被訊號結束寫訊號名稱）、輸出尾段（Data 字型、可捲動、最高 150pt）、勾選框「貼到 {agent} 時附上這段」、「完整輸出…」（用系統預設 App 開 log，沒有 log 時停用）；結束碼 127 加一行找不到指令的提示。檢查改了檔案時，步驟清單下方列出至多 5 個路徑（其餘寫「等 N 個」）與一行「合併時會一起帶入；不需要的話加進 .gitignore」。面板正常狀態不顯示說明行，也不放生命週期動作。
 - **簡報面板的顯示與收起**：「顯示方式 › 顯示／隱藏簡報」（⌃⌘B）切換，同一次 App 執行期間記住；「任務 › 執行／停止檢查」是 ⌥⌘K。審閱畫面寬度小於 681pt 時面板自動收起（維持 640pt 最小視窗），不是被裁切；選單開關的狀態不變。
 
+### GitLab 檢視（`GitLabViewController`）
+- **位置與層級：** 掛在內容區 column 層，連任務列一起蓋住，整個視窗共用一個開關（不是每個 Workspace 各自開），切換 Workspace 時保持開著，Sidebar 照常可用。開著時底下的終端機外框、Git 歷史、審閱一律隱藏，各自的狀態不動，關掉就依原狀態顯示。背景是 `windowBackgroundColor`，不用卡片包住（內容區不用圓角卡片）。
+- **工具列**（28pt）：左邊「GitLab · 我的單」（Text Emphasized）接摘要，張數與時間用 Data 字型、說明文字用 Text，都是 `secondaryLabelColor`（例如「Task 9 · Issue 1 · 10:42 更新」，讀取中寫「讀取中…」）；右邊文字動作「重新整理（⌘R）」「關閉（Esc）」用 `controlAccentColor`，讀取中時「重新整理」停用。
+- **左右分欄**（`NSSplitView`，`autosaveName` 為 `SplexGitLabSplit`）：左欄清單預設 340pt、範圍 260～480pt，右欄詳細內容最小 320pt。
+- **清單列：** 依類型分段（Section Header 樣式，`TASK`、`ISSUE`，右側 Data 字型的張數；其他類型依名稱排在後面，0 張的段不顯示），段內依更新時間新到舊。每列兩行：第一行 Data 字型的 `專案#編號`，右側相對時間；第二行標題（Text，最多 2 行、結尾截斷，tooltip 是完整標題）。選取列沿用 Git 歷史清單的無彩灰底（`isEmphasized = false`），不畫卡片。
+- **新動態：** 有新動態的列標題改 Text Emphasized，單號前加 `secondaryLabelColor` 的 `circle.fill`（6pt 灰色圓點），語音名稱加「有新動態」。不使用彩色，也不使用 GitLab 標籤的顏色（One Plate Rule）。
+- **詳細內容**（右欄內捲動，換選取時捲回頂端）：單號與類型、標題（Text Emphasized，可換行、可選取）、一行 `secondaryLabelColor` 的開單人／指派／更新時間；標籤、里程碑、期限用 1pt `separatorColor` 細框小標（比照 `GitBadgeView`）；「描述」與「最近留言」兩段用 Subsection Title，不用卡片，留言段上方與留言之間 1pt `separatorColor` 分隔線；底部三顆 push button「拷貝成 prompt」「在瀏覽器開啟」「拷貝連結」，拷貝後文字暫時換成「已拷貝」1.5 秒。
+- **錯誤狀態：** 從沒成功過時，清單與詳細內容的位置換成置中的說明與動作按鈕，工具列摘要寫「讀取失敗」。之前成功過、這次失敗時保留舊清單與選取，工具列摘要換成 FAIL 符號（`xmark.circle.fill`，經 `StatusBadge` 取主題紅）加「更新失敗：…（顯示 10:42 的資料）」，tooltip 是完整說明。留言抓不到只影響「最近留言」段（一行說明加「重試」）。錯誤說明不含 token。
+- **設定視窗：** 「系統通知」下面一組「GitLab」：網址輸入框（寬約 300pt）與下方一行 `secondaryLabelColor` 狀態，旁邊文字動作「重新檢查」；token 只在網址改變後與按「重新檢查」時才讀，打開視窗時不讀 Keychain。
+
 ### Section Header
 `Typography.sectionHeader`：12pt semibold、全大寫、字距 0.4、`secondaryLabelColor`；右側可放 `+` 工具按鈕或數量。
 
@@ -301,7 +311,11 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 **The Single Source of Check State Rule.** 任務的檢查狀態只有一個答案：`TaskCheckCoordinator.status(of:)`，任務列、Sidebar、合併 sheet、簡報面板都經 `TaskCheckSummary` 轉成符號、短句與 tooltip，不在某一層自己再判斷「檢查過了沒」。檢查狀態只用 SF Symbols 與彩色文字，不加色塊（One Plate Rule）；檢查失敗不新增提示，WAIT 期間由 Sidebar 尾端符號呈現（The Answered Rule 不變）。
 
-**The Cover Rule.** 終端機被 Git 歷史或審閱蓋住時（`isTerminalCovered`），終端機選單指令停用、不交出鍵盤焦點、不算「正在看」（提示照常進來）。跳轉（`reveal`）一律先離開審閱與 Git 歷史再交焦點，意見保留。
+**The Cover Rule.** 終端機被 Git 歷史、審閱或 GitLab 檢視蓋住時（`isTerminalCovered`），終端機選單指令停用、不交出鍵盤焦點、不算「正在看」（提示照常進來）。跳轉（`reveal`）一律先離開審閱，Git 歷史與 GitLab 再交焦點，意見保留。GitLab 檢視另有幾條：
+- 關閉 GitLab 時，焦點交給底下可見的審閱或 Git 歷史，沒有才交給作用中終端機。
+- 先關 GitLab 的動作：⌘N、Sidebar「+」按鈕與新任務在動作一開始就關；所有跳轉（⇧⌘U、需要注意清單、系統通知、Inspector 卡片、開啟 SSH）在交焦點給終端機前先關。
+- 任務狀態轉成審閱中（選取的 Workspace 的任務新進入審閱）才關 GitLab；切換到本來就在審閱中的 Workspace 不關。
+- GitLab 開著時不搶審閱與 Git 歷史的焦點，視窗層的 Esc 先關 GitLab 再輪到 Git 歷史，⌥⌘G 等於關掉 GitLab 並確保目前 Workspace 的 Git 歷史開著。
 
 **The Answered Rule.** 回答完成（`.agent(.answered)`）代表「輪到你」，不是「有事發生、看一眼就好」：使用者正在看那個窗格也照樣顯示 WAIT（但不發系統通知），之後只有兩件事會清掉它——在那個窗格按下會送進終端機的鍵（含貼上，只按修飾鍵不算），或 AI CLI 開始新的一輪（狀態不再是閒置，例如審閱意見自動貼進去送出）。點進窗格、⇧⌘U 跳過去、回到 App、進入審閱都只算「看到」，不清掉。響鈴、通知、等你授權、子代理失敗、長指令結束或失敗仍照舊在使用者看到時清掉。
 
@@ -309,7 +323,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 **The Task Actions Live in the Task Bar Rule.** 任務的生命週期動作（審閱、繼續修改、合併、重試清理、丟棄、只移除紀錄）只放在任務列與「任務」選單，審閱畫面不重複。
 
-**The Every Action Has a Menu Item Rule.** 每個畫面上的動作都要有選單項目（含快捷鍵），選單列是動作的完整索引；只靠按鈕或手勢才能做的動作不得新增。
+**The Every Action Has a Menu Item Rule.** 每個畫面上的動作都要有選單項目（含快捷鍵），選單列是動作的完整索引；只靠按鈕或手勢才能做的動作不得新增。GitLab 檢視的動作在「顯示方式 › GitLab」：顯示或隱藏（⌃⌘G）、重新整理（⌘R）、在瀏覽器開啟（⌘↩）、拷貝連結、拷貝成 prompt（⌥⌘C）。
 
 ## Do's and Don'ts
 

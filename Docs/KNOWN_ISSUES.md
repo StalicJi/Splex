@@ -57,6 +57,15 @@
 - 刪除 Workspace 不會刪除它參照的 Project；沒有任何 Workspace 參照的 Project 目前會留在設定檔中。
 - `lastActivityAt` 只在終端機標題或目錄改變時更新，不代表真正的輸出活動。
 - 選單指令需要 Splex 是作用中的 App（有 key window）才會生效。這是 macOS 的標準行為；從背景送出按鍵的自動化工具會無效。
+- GitLab 清單：`updated_at` 不分是誰改的，自己留言或改標籤也會被標成有新動態。
+- GitLab 清單：Markdown 表格不排版、圖片不下載（顯示成連結）。
+- GitLab 清單：「拷貝成 prompt」的描述是原文，裡面的 `/uploads/…` 相對連結 agent 打不開。
+- GitLab 清單：只列還開著的單，每個 scope 最多 100 張；張數在單數超過 100 張、或資料欄位缺漏時可能和 `gitlab-sync` 不同。
+- GitLab 清單：只支援一台 GitLab；不支援 Merge Request。
+- GitLab 清單：沒有背景更新，檢視開著時的資料停在上次重新整理的時間。
+- GitLab 清單：選單的 `⌘R`、`⌘↩`、`⌥⌘C` 在 GitLab 關著時也會攔下按鍵（停用的選單項目仍會攔下快捷鍵），Ghostty 自訂 keybind 用到這三組時收不到。
+- GitLab 清單：明文 http 只支援區域網路的 IP 位址、`.local` 與不帶點的主機名稱（App Transport Security 設定 `NSAllowsLocalNetworking`），其他網址請用 https。
+- GitLab 清單：拒絕 macOS 的區域網路權限，也會擋住 Splex 終端機裡的程式（例如 ssh）連區域網路。
 - 單元測試以 Test Host 方式執行，測試期間 Splex.app 會啟動但不開視窗；整合測試會建立不顯示的視窗。
 
 ## 行為說明（libghostty 既有行為，非 Splex 錯誤）
