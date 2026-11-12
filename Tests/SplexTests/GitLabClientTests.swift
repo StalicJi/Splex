@@ -204,4 +204,28 @@ final class GitLabClientTests: XCTestCase {
                              newRequest: sameHost) { followed = .some($0) }
         XCTAssertEqual(followed, .some(sameHost))
     }
+
+    private func redirectResult(from original: String, to target: String) throws -> URLRequest? {
+        let transport = URLSessionGitLabTransport()
+        let originalRequest = URLRequest(url: URL(string: original)!)
+        let task = URLSession(configuration: .ephemeral).dataTask(with: originalRequest)
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: originalRequest.url!, statusCode: 302, httpVersion: nil, headerFields: nil))
+        var result: URLRequest?? = .none
+        transport.urlSession(.shared, task: task, willPerformHTTPRedirection: response,
+                             newRequest: URLRequest(url: URL(string: target)!)) { result = .some($0) }
+        return try XCTUnwrap(result)
+    }
+
+    func testRedirectRefusesSchemeAndPortChanges() throws {
+        XCTAssertNil(try redirectResult(from: "https://gitlab.internal/a", to: "http://gitlab.internal/a"), "https 不能降到 http")
+        XCTAssertNil(try redirectResult(from: "http://gitlab.internal/a", to: "https://gitlab.internal/a"), "scheme 不同")
+        XCTAssertNil(try redirectResult(from: "https://gitlab.internal/a", to: "https://gitlab.internal:8443/a"), "埠不同")
+    }
+
+    func testRedirectAllowsSameOriginIgnoringHostCaseAndDefaultPort() throws {
+        XCTAssertNotNil(try redirectResult(from: "https://gitlab.internal/a", to: "https://GitLab.Internal/login"), "主機大小寫不同")
+        XCTAssertNotNil(try redirectResult(from: "https://gitlab.internal/a", to: "https://gitlab.internal:443/login"), "預設埠視為相同")
+        XCTAssertNotNil(try redirectResult(from: "http://gitlab.internal:80/a", to: "http://gitlab.internal/b"))
+    }
 }

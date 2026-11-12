@@ -52,8 +52,17 @@ final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTask
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        let originalHost = task.originalRequest?.url?.host
-        completionHandler(request.url?.host == originalHost ? request : nil)
+        completionHandler(Self.isSameOrigin(task.originalRequest?.url, request.url) ? request : nil)
+    }
+
+    /// token 在標頭裡，所以 scheme、host、port 都要一致；https 不能被導到 http，預設埠視為相同。
+    private static func isSameOrigin(_ original: URL?, _ redirected: URL?) -> Bool {
+        guard let original, let redirected,
+              let originalScheme = original.scheme?.lowercased(), let redirectedScheme = redirected.scheme?.lowercased(),
+              originalScheme == redirectedScheme,
+              original.host?.lowercased() == redirected.host?.lowercased() else { return false }
+        func effectivePort(_ url: URL, _ scheme: String) -> Int? { url.port ?? (scheme == "https" ? 443 : 80) }
+        return effectivePort(original, originalScheme) == effectivePort(redirected, redirectedScheme)
     }
 }
 
