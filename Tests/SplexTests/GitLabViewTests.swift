@@ -63,7 +63,7 @@ final class GitLabViewTests: XCTestCase {
         preferences.save(URL(string: "http://gitlab.internal"))
         let fake = transport!
         let fetchedAt = fetchedAt
-        board = GitLabBoard(environment: GitLabEnvironment(
+        board = GitLabBoard(environment: .gitLab(
             preferences: preferences,
             tokenReader: tokenReader,
             makeTransport: { fake },

@@ -233,7 +233,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             } else {
                 showContent(of: snapshot)
             }
-            setSummary(GitLabDisplayText.summary(of: snapshot.sections, fetchedAt: snapshot.fetchedAt))
+            setSummary(GitLabDisplayText.summary(of: board.visibleSections, fetchedAt: snapshot.fetchedAt))
         case .failed(let error, previous: nil):
             showMessage(.failure(error))
             setSummary("讀取失敗")
@@ -248,11 +248,11 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         messageView.isHidden = true
         shownMessage = nil
         let now = Date()
-        listView.apply(sections: snapshot.sections, isTruncated: snapshot.isTruncated,
+        listView.apply(sections: board.visibleSections, isTruncated: snapshot.isTruncated,
                        selectedID: board.selectedID, isFresh: { [board] in board.isFresh($0) }, now: now)
         let item = board.selectedItem
         detailView.show(item: item, me: board.me, notes: item.flatMap { board.notesState(for: $0.id) },
-                        baseURL: board.baseURL, now: now)
+                        baseURL: board.webBaseURL, now: now)
     }
 
     private func showMessage(_ message: Message) {

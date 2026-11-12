@@ -89,8 +89,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitLab: GitLabBoard? = nil
     ) {
         self.manager = manager
-        gitLabBoard = gitLab ?? GitLabBoard(environment: .live)
-        handledGitLabURL = gitLabBoard.baseURL
+        gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
+        handledGitLabURL = gitLabBoard.webBaseURL
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
         self.reviewComments = reviewComments
         agentMonitor = AgentMonitor(
@@ -489,7 +489,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// ⌃⌘G：整個視窗共用的開關；沒有設定網址時不打開（關閉一律可以）。
     @objc func toggleGitLab(_ sender: Any?) {
-        guard content.isShowingGitLab || gitLabBoard.isConfigured else { return }
+        guard content.isShowingGitLab || gitLabBoard.isEnabled else { return }
         content.toggleGitLab()
     }
 
@@ -516,7 +516,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 網址改變（含清空）：清單整個重設；開著時清空就關閉，換成另一個就立刻重新整理（spec 7）。
     /// 通知是全域的（object 為 nil），網址沒變就不動，避免別處（例如測試的另一份設定）重設這裡的清單與已讀紀錄。
     @objc private func gitLabPreferencesDidChange(_ notification: Notification) {
-        let url = gitLabBoard.baseURL
+        let url = gitLabBoard.webBaseURL
         guard url != handledGitLabURL else { return }
         handledGitLabURL = url
         gitLabBoard.reset()
@@ -542,7 +542,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func updateGitLabItemPresence() {
         guard let toolbar = window?.toolbar else { return }
         let gitLabIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.gitLabToolbarItem }
-        if !gitLabBoard.isConfigured {
+        if !gitLabBoard.isEnabled {
             gitLabIndex.map(toolbar.removeItem(at:))
         } else if gitLabIndex == nil,
                   let gitHistoryIndex = toolbar.items.firstIndex(where: { $0.itemIdentifier == Self.gitHistoryToolbarItem }) {
@@ -1397,11 +1397,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return workspace != nil
         case #selector(toggleGitLab(_:)):
             menuItem.state = content.isShowingGitLab ? .on : .off
-            return gitLabBoard.isConfigured
+            return gitLabBoard.isEnabled
         case #selector(refreshGitLab(_:)):
-            return gitLabBoard.isConfigured && content.isShowingGitLab && !gitLabBoard.isLoading
+            return gitLabBoard.isEnabled && content.isShowingGitLab && !gitLabBoard.isLoading
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
-            return gitLabBoard.isConfigured && content.isShowingGitLab && gitLabBoard.selectedItem != nil
+            return gitLabBoard.isEnabled && content.isShowingGitLab && gitLabBoard.selectedItem != nil
         case #selector(toggleFocusMode(_:)):
             menuItem.state = isFocusModeOn ? .on : .off
             return true

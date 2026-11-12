@@ -36,7 +36,7 @@ final class GitLabCoverTests: XCTestCase {
         transport.set("issues", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1)])))
         transport.set("notes/1", .respond(GitLabJSON.notes("好")))
         let fake = transport!
-        board = GitLabBoard(environment: GitLabEnvironment(
+        board = GitLabBoard(environment: .gitLab(
             preferences: preferences,
             tokenReader: GitLabFakeTokenReader(counter: GitLabCallCounter()),
             makeTransport: { fake },

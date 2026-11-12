@@ -31,17 +31,23 @@ final class GitLabBoardTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
-    private func makeBoard(baseURL: URL?) {
+    private func makeBoard(
+        baseURL: URL?,
+        seenKeys: GitLabSeenStore.Keys = .gitLab,
+        configure: (inout GitLabEnvironment) -> Void = { _ in }
+    ) {
         let preferences = GitLabPreferences(defaults: defaults)
         preferences.save(baseURL)
         let fake = transport!
         let made = transportMade!
-        board = GitLabBoard(environment: GitLabEnvironment(
+        var environment = GitLabEnvironment.gitLab(
             preferences: preferences,
             tokenReader: FakeTokenReader(counter: tokenCounter),
             makeTransport: { made.increment(); return fake },
-            seenStore: GitLabSeenStore(defaults: defaults),
-            now: { Date(timeIntervalSince1970: 5_000) }))
+            seenStore: GitLabSeenStore(defaults: defaults, keys: seenKeys),
+            now: { Date(timeIntervalSince1970: 5_000) })
+        configure(&environment)
+        board = GitLabBoard(environment: environment)
         board.onChange = { [unowned self] in changeCount += 1 }
     }
 
@@ -79,7 +85,7 @@ final class GitLabBoardTests: XCTestCase {
         await waitUntil { !self.board.isLoading }
 
         let snapshot = loadedSnapshot()
-        XCTAssertEqual(snapshot?.sections.map(\.kind), [.task, .issue])
+        XCTAssertEqual(board.visibleSections.map(\.kind), [.task, .issue])
         XCTAssertEqual(snapshot?.fetchedAt, Date(timeIntervalSince1970: 5_000))
         XCTAssertEqual(board.me?.username, "me")
         XCTAssertTrue(snapshot?.items.allSatisfy { !board.isFresh($0) } ?? false)
@@ -239,7 +245,7 @@ final class GitLabBoardTests: XCTestCase {
 
     func testNotConfiguredRefreshDoesNothing() async {
         makeBoard(baseURL: nil)
-        XCTAssertFalse(board.isConfigured)
+        XCTAssertFalse(board.isEnabled)
         board.refresh()
         await settle()
         XCTAssertEqual(board.state, .idle)
@@ -258,6 +264,178 @@ final class GitLabBoardTests: XCTestCase {
         transport.set("issues", .respond("[]"))
         await refreshAndWait()
         XCTAssertEqual(transportMade.count, 2, "reset 後丟掉舊的，重新建立")
+    }
+
+    // MARK: 篩選與選取（spec 5.3）
+
+    /// group/a 的 1、2 與 group/b 的 3、4；同一段內越新的排越前面。
+    private func respondWithTwoProjects() {
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, updated: 9, project: "group/a"), JSON.issue(id: 2, updated: 8, project: "group/a"),
+            JSON.issue(id: 3, updated: 7, project: "group/b"), JSON.issue(id: 4, updated: 6, project: "group/b"),
+        ])))
+        for id in 1...4 { transport.set("notes/\(id)", .respond("[]")) }
+    }
+
+    private var visibleIDs: [Int] { board.visibleSections.flatMap(\.items).map(\.id) }
+
+    func testVisibilityFiltersSectionsAndSelection() async {
+        respondWithTwoProjects()
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedItem?.id, 1)
+
+        board.setVisibility(.project("group/b"))
+        XCTAssertEqual(board.visibility, .project("group/b"))
+        XCTAssertEqual(visibleIDs, [3, 4])
+        XCTAssertEqual(board.visibleItems.map(\.id).sorted(), [3, 4])
+        XCTAssertEqual(board.selectedItem?.id, 3, "原選取看不到了，改選 b 最新那張")
+
+        board.select(1, byUser: true)
+        XCTAssertEqual(board.selectedItem?.id, 3, "看不到的單不能選")
+
+        board.setVisibility(.hidden)
+        XCTAssertNil(board.selectedItem)
+        XCTAssertNil(board.selectedID)
+        XCTAssertTrue(board.visibleSections.isEmpty)
+        XCTAssertTrue(board.visibleItems.isEmpty)
+    }
+
+    func testProjectMatchIsCaseInsensitive() async {
+        respondWithTwoProjects()
+        board.setVisibility(.project("GROUP/B"))
+        await refreshAndWait()
+        XCTAssertEqual(visibleIDs, [3, 4])
+        XCTAssertEqual(board.selectedItem?.id, 3)
+    }
+
+    func testRefreshNeverSelectsOtherProject() async {
+        respondWithTwoProjects()
+        board.setVisibility(.project("group/b"))
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 3, "重新整理後只在 b 裡選第一張")
+        board.select(4, byUser: true)
+
+        // 4 不見了：它在 b 裡已經是最後一張，改選 b 剩下的 3，不能跳去 a。
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, updated: 9, project: "group/a"), JSON.issue(id: 2, updated: 8, project: "group/a"),
+            JSON.issue(id: 3, updated: 7, project: "group/b"),
+        ])))
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 3)
+
+        // b 全部不見：沒有選取，也不替 a 的單抓留言。
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, updated: 9, project: "group/a"), JSON.issue(id: 2, updated: 8, project: "group/a"),
+        ])))
+        await refreshAndWait()
+        await settle()
+        XCTAssertNil(board.selectedID)
+        XCTAssertNil(board.selectedItem)
+        XCTAssertEqual(transport.requestCount("notes/1"), 0)
+        XCTAssertEqual(transport.requestCount("notes/2"), 0)
+    }
+
+    func testSwitchingVisibilityLoadsNotesOnlyOnSelectionChange() async {
+        respondWithTwoProjects()
+        board.setVisibility(.project("group/a"))
+        await refreshAndWait()
+        await waitUntil { self.transport.requestCount("notes/1") == 1 }
+
+        board.setVisibility(.project("group/b"))
+        await waitUntil { self.transport.requestCount("notes/3") == 1 }
+        let changesBefore = changeCount
+        board.setVisibility(.project("group/b"))
+        await settle()
+        XCTAssertEqual(transport.requestCount("notes/3"), 1, "同一個 visibility 不重抓")
+        XCTAssertEqual(changeCount, changesBefore, "同一個 visibility 不做事")
+
+        // 兩個專案都看得到時原選取還在，選取沒變就不抓留言。
+        board.setVisibility(.all)
+        await settle()
+        XCTAssertEqual(board.selectedID, 3)
+        XCTAssertEqual(transport.requestCount("notes/1"), 1)
+        XCTAssertEqual(transport.requestCount("notes/3"), 1)
+    }
+
+    func testDisabledSourceDoesNotFetch() async {
+        makeBoard(baseURL: URL(string: "http://gitlab.internal")) { $0.isEnabled = { false } }
+        XCTAssertFalse(board.isEnabled)
+        board.refresh()
+        await settle()
+        XCTAssertEqual(board.state, .idle)
+        XCTAssertEqual(tokenCounter.count, 0)
+        XCTAssertEqual(transport.requestCount("issues"), 0)
+        XCTAssertEqual(transportMade.count, 0)
+    }
+
+    func testUsesProviderFromEnvironment() async {
+        let apiURL = URL(string: "http://api.internal")!
+        let recorder = GitLabURLRecorder()
+        makeBoard(baseURL: URL(string: "http://gitlab.internal")) { environment in
+            environment.source = .gitHub
+            environment.apiBaseURL = { apiURL }
+            environment.webBaseURL = { URL(string: "http://web.internal") }
+            environment.makeProvider = { url, token, transport in
+                recorder.record(url)
+                return GitLabClient(baseURL: url, token: token, transport: transport)
+            }
+        }
+        XCTAssertEqual(board.source, .gitHub)
+        XCTAssertEqual(board.webBaseURL, URL(string: "http://web.internal"))
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
+        transport.set("notes/1", .respond("[]"))
+        await refreshAndWait()
+        await waitUntil { self.transport.requestCount("notes/1") == 1 }
+        XCTAssertFalse(recorder.urls.isEmpty)
+        XCTAssertTrue(recorder.urls.allSatisfy { $0 == apiURL }, "清單與留言都用 apiBaseURL：\(recorder.urls)")
+        XCTAssertEqual(transport.lastURL("issues")?.host, "api.internal")
+    }
+
+    func testRefetchUserEachRefreshAndResetSeenOnAccountChange() async {
+        makeBoard(baseURL: URL(string: "http://gitlab.internal"), seenKeys: .gitHub) {
+            $0.refetchesUserEachRefresh = true
+        }
+        transport.set("user", .respond(JSON.user(id: 1)))
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1), JSON.issue(id: 2, updated: 2)])))
+        transport.set("notes/1", .respond("[]"))
+        transport.set("notes/2", .respond("[]"))
+        await refreshAndWait()
+        XCTAssertEqual(board.me?.id, 1)
+
+        transport.set("user", .respond(JSON.user(id: 2)))
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 11), JSON.issue(id: 2, updated: 12)])))
+        await refreshAndWait()
+        XCTAssertEqual(transport.requestCount("user"), 2)
+        XCTAssertEqual(board.me?.id, 2)
+        XCTAssertTrue(loadedSnapshot()?.items.allSatisfy { !board.isFresh($0) } ?? false,
+                      "換帳號後重新建立基準，舊帳號的已讀紀錄不算")
+        XCTAssertEqual(defaults.integer(forKey: "SplexGitHubSeenOwner"), 2)
+        XCTAssertNil(defaults.object(forKey: "SplexGitLabSeen"))
+    }
+
+    func testClearDataKeepsSeenAndVisibility() async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1, project: "group/a")])))
+        transport.set("notes/1", .respond("[]"))
+        board.setVisibility(.project("group/a"))
+        await refreshAndWait()
+        XCTAssertNotNil(board.me)
+        let seenBefore = defaults.dictionary(forKey: "SplexGitLabSeen") as? [String: Double]
+        XCTAssertNotNil(seenBefore)
+
+        board.clearData()
+        XCTAssertEqual(board.state, .idle)
+        XCTAssertNil(board.me)
+        XCTAssertNil(board.selectedID)
+        XCTAssertNil(board.notesState(for: 1))
+        XCTAssertEqual(board.visibility, .project("group/a"))
+        XCTAssertEqual(defaults.dictionary(forKey: "SplexGitLabSeen") as? [String: Double], seenBefore)
+        XCTAssertTrue(board.isFresh(GitLabTestFixtures.item(id: 99)), "基準還在，沒看過的單仍算新動態")
+    }
+
+    func testResetKeepsVisibility() async {
+        board.setVisibility(.project("group/a"))
+        board.reset()
+        XCTAssertEqual(board.visibility, .project("group/a"))
     }
 
     private func JSON_item(updated: Int) -> GitLabItem {

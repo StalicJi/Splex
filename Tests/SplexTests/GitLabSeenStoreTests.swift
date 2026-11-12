@@ -68,6 +68,46 @@ final class GitLabSeenStoreTests: XCTestCase {
         XCTAssertEqual(Set(stored?.keys.map { $0 } ?? []), ["1", "2"])
     }
 
+    func testGitHubKeysDoNotTouchGitLab() {
+        store.reconcile(with: list([Fixtures.item(id: 1)]))
+        let gitLabBefore = defaults.dictionary(forKey: "SplexGitLabSeen") as? [String: Double]
+        let gitHub = GitLabSeenStore(defaults: defaults, keys: .gitHub)
+
+        gitHub.reconcile(with: list([Fixtures.item(id: 2)]), ownerID: 7)
+        gitHub.markSeen(Fixtures.item(id: 2, updatedAt: at(5_000)))
+        gitHub.reset()
+        gitHub.reconcile(with: list([Fixtures.item(id: 3)]), ownerID: 7)
+
+        XCTAssertEqual(defaults.dictionary(forKey: "SplexGitLabSeen") as? [String: Double], gitLabBefore)
+        XCTAssertTrue(defaults.bool(forKey: "SplexGitLabSeenBaseline"))
+        XCTAssertEqual(Set((defaults.dictionary(forKey: "SplexGitHubSeen") ?? [:]).keys), ["3"])
+        XCTAssertEqual(defaults.integer(forKey: "SplexGitHubSeenOwner"), 7)
+        XCTAssertFalse(store.isFresh(Fixtures.item(id: 1)))
+        XCTAssertTrue(store.isFresh(Fixtures.item(id: 3)), "GitLab 的紀錄沒有 GitHub 的單")
+    }
+
+    func testOwnerChangeRebuildsBaseline() {
+        let gitHub = GitLabSeenStore(defaults: defaults, keys: .gitHub)
+        gitHub.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]), ownerID: 1)
+        XCTAssertTrue(gitHub.isFresh(Fixtures.item(id: 2)))
+
+        // 同一個帳號：照常比對
+        gitHub.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]), ownerID: 1)
+        XCTAssertTrue(gitHub.isFresh(Fixtures.item(id: 1, updatedAt: at(200))))
+
+        // 換帳號：清掉舊紀錄，用這次的清單重建基準
+        gitHub.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(200))]), ownerID: 2)
+        XCTAssertFalse(gitHub.isFresh(Fixtures.item(id: 1, updatedAt: at(200))))
+        XCTAssertEqual(defaults.integer(forKey: "SplexGitHubSeenOwner"), 2)
+    }
+
+    func testGitLabKeysIgnoreOwner() {
+        store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]), ownerID: 1)
+        store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]), ownerID: 2)
+        XCTAssertTrue(store.isFresh(Fixtures.item(id: 1, updatedAt: at(200))), "沒有 owner key 就不比對帳號")
+        XCTAssertNil(defaults.object(forKey: "SplexGitHubSeenOwner"))
+    }
+
     func testResetRebuildsBaseline() {
         let item = Fixtures.item(id: 1)
         store.reconcile(with: list([item]))

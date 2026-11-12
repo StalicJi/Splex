@@ -38,6 +38,14 @@ struct GitLabFakeTokenReader: GitLabTokenReading {
     }
 }
 
+/// 記下 `makeProvider` 收到的 API 網址，確認 board 用的是環境給的 provider。
+final class GitLabURLRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [URL] = []
+    func record(_ url: URL) { lock.lock(); recorded.append(url); lock.unlock() }
+    var urls: [URL] { lock.lock(); defer { lock.unlock() }; return recorded }
+}
+
 final class GitLabCallCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
@@ -144,10 +152,14 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
 enum GitLabJSON {
     static let user = #"{"id":9,"username":"me","name":"我"}"#
 
-    static func issue(id: Int, kind: String = "task", updated: Int = 1) -> String {
+    static func user(id: Int) -> String {
+        #"{"id":\#(id),"username":"u\#(id)","name":"使用者\#(id)"}"#
+    }
+
+    static func issue(id: Int, kind: String = "task", updated: Int = 1, project: String = "g/p") -> String {
         """
         {"id":\(id),"iid":\(id),"project_id":42,"title":"t\(id)","issue_type":"\(kind)",
-        "web_url":"http://gitlab.internal/g/p/-/issues/\(id)",
+        "web_url":"http://gitlab.internal/\(project)/-/issues/\(id)",
         "updated_at":"2026-01-\(String(format: "%02d", updated))T00:00:00Z",
         "author":{"id":1,"username":"alice"},"assignees":[],"labels":[]}
         """

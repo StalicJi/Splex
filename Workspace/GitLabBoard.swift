@@ -1,34 +1,70 @@
 import Foundation
 
-/// GitLabBoard 需要的外部依賴，測試時整組換成假的。
+/// GitLabBoard 需要的外部依賴，依來源取值；board 不直接讀任何來源的設定，測試時整組換成假的。
 struct GitLabEnvironment {
-    var preferences: GitLabPreferences
+    var source: IssueSource
+    var isEnabled: () -> Bool
+    var apiBaseURL: () -> URL?
+    /// Markdown 與連結用的網址；GitLab 和 API 同一個，GitHub 不同。
+    var webBaseURL: () -> URL?
     var tokenReader: any GitLabTokenReading
     var makeTransport: @Sendable () -> any GitLabTransport
+    var makeProvider: @Sendable (URL, String, any GitLabTransport) -> any IssueProvider
     var seenStore: GitLabSeenStore
+    /// GitHub 會因 `gh auth switch` 換帳號，所以每次重新整理都要重抓目前使用者。
+    var refetchesUserEachRefresh: Bool
     var now: () -> Date
 
-    static var live: GitLabEnvironment {
-        GitLabEnvironment(
+    static var liveGitLab: GitLabEnvironment {
+        gitLab(
             preferences: GitLabPreferences(),
             tokenReader: GitLabTokenReader(),
             makeTransport: { URLSessionGitLabTransport() },
             seenStore: GitLabSeenStore(),
             now: { Date() })
     }
+
+    /// GitLab 來源：啟用與否、API 與網頁網址都來自設定的 GitLab 網址。
+    static func gitLab(
+        preferences: GitLabPreferences,
+        tokenReader: any GitLabTokenReading,
+        makeTransport: @escaping @Sendable () -> any GitLabTransport,
+        seenStore: GitLabSeenStore,
+        now: @escaping () -> Date
+    ) -> GitLabEnvironment {
+        GitLabEnvironment(
+            source: .gitLab,
+            isEnabled: { preferences.baseURL != nil },
+            apiBaseURL: { preferences.baseURL },
+            webBaseURL: { preferences.baseURL },
+            tokenReader: tokenReader,
+            makeTransport: makeTransport,
+            makeProvider: { GitLabClient(baseURL: $0, token: $1, transport: $2) },
+            seenStore: seenStore,
+            refetchesUserEachRefresh: false,
+            now: now)
+    }
 }
 
-/// GitLab 清單的狀態中心。清單與留言各有一個世代編號，回應回來時編號已變就丟棄，
+/// 一個來源的「我的單」狀態中心。清單與留言各有一個世代編號，回應回來時編號已變就丟棄，
 /// 所以取消（關閉檢視、改網址、換選取）後晚到的結果不會改動畫面。
+/// 篩選與選取也住在這裡：選取只會是畫面看得到的單，選單動作才不會作用到看不見的單（spec S10）。
 /// `GitLabSeenStore` 與 `GitLabPreferences` 沒有並行標註，只在這個 main actor 上使用。
 @MainActor
 final class GitLabBoard {
     struct Snapshot: Equatable {
-        let sections: [GitLabSection]
+        let items: [GitLabItem]
         let isTruncated: Bool
         let fetchedAt: Date
+    }
 
-        var items: [GitLabItem] { sections.flatMap(\.items) }
+    /// `.all` 只給既有測試與接線前的預設；畫面只會設 `.project` 或 `.hidden`。
+    enum Visibility: Equatable {
+        case all
+        /// 只看這個專案路徑的單，不分大小寫比對。
+        case project(String)
+        /// 沒有專案（顯示範圍說明），一張都不看。
+        case hidden
     }
 
     enum ListState: Equatable {
@@ -55,15 +91,18 @@ final class GitLabBoard {
     private(set) var state: ListState = .idle
     private(set) var selectedID: Int?
     private(set) var me: GitLabUser?
+    private(set) var visibility: Visibility = .all
     var onChange: (() -> Void)?
 
     init(environment: GitLabEnvironment) {
         self.environment = environment
     }
 
-    var isConfigured: Bool { environment.preferences.baseURL != nil }
+    var source: IssueSource { environment.source }
 
-    var baseURL: URL? { environment.preferences.baseURL }
+    var isEnabled: Bool { environment.isEnabled() }
+
+    var webBaseURL: URL? { environment.webBaseURL() }
 
     var isLoading: Bool {
         if case .loading = state { return true }
@@ -72,33 +111,37 @@ final class GitLabBoard {
 
     var selectedItem: GitLabItem? { item(withID: selectedID) }
 
+    var visibleItems: [GitLabItem] { visibleItems(in: currentSnapshot) }
+
+    var visibleSections: [GitLabSection] { GitLabSections.make(visibleItems) }
+
     func isFresh(_ item: GitLabItem) -> Bool { environment.seenStore.isFresh(item) }
 
     func notesState(for id: Int) -> NotesState? { notesCache[id] }
 
     // MARK: 清單
 
-    /// 讀取中再呼叫不做事；只有 `reset()` 與 `cancelAll()` 會取消進行中的請求。
+    /// 讀取中再呼叫不做事；只有 `reset()`、`clearData()` 與 `cancelAll()` 會取消進行中的請求。
     func refresh() {
-        guard let baseURL = environment.preferences.baseURL, !isLoading else { return }
+        guard environment.isEnabled(), let apiBaseURL = environment.apiBaseURL(), !isLoading else { return }
         let previous = currentSnapshot
         listGeneration += 1
         let generation = listGeneration
         state = .loading(previous: previous)
         notifyChange()
-        listTask = Task { await load(baseURL: baseURL, generation: generation, previous: previous) }
+        listTask = Task { await load(apiBaseURL: apiBaseURL, generation: generation, previous: previous) }
     }
 
-    private func load(baseURL: URL, generation: Int, previous: Snapshot?) async {
+    private func load(apiBaseURL: URL, generation: Int, previous: Snapshot?) async {
         do throws(GitLabError) {
-            let token = try await environment.tokenReader.read()
-            let client = GitLabClient(baseURL: baseURL, token: token, transport: sharedTransport())
+            let provider = try await makeProvider(apiBaseURL: apiBaseURL)
             // 目前使用者失敗不影響清單，只是不顯示「你」。
-            let userTask: Task<GitLabUser?, Never>? = me == nil
-                ? Task { try? await client.currentUser() } : nil
+            let shouldFetchUser = me == nil || environment.refetchesUserEachRefresh
+            let userTask: Task<GitLabUser?, Never>? = shouldFetchUser
+                ? Task { try? await provider.currentUser() } : nil
             let list: GitLabItemList
             do throws(GitLabError) {
-                list = try await client.openItems()
+                list = try await provider.openItems()
             } catch {
                 userTask?.cancel()
                 throw error
@@ -119,9 +162,9 @@ final class GitLabBoard {
     }
 
     private func apply(_ list: GitLabItemList, previous: Snapshot?) {
-        environment.seenStore.reconcile(with: list)
+        environment.seenStore.reconcile(with: list, ownerID: me?.id)
         let snapshot = Snapshot(
-            sections: GitLabSections.make(list.items),
+            items: list.items,
             isTruncated: list.isTruncated,
             fetchedAt: environment.now())
         state = .loaded(snapshot)
@@ -133,17 +176,35 @@ final class GitLabBoard {
         notifyChange()
     }
 
-    /// 原本選的單還在就保留；不在了改選舊清單裡同一段它後面第一張還在的單，再沒有就選第一張。
+    /// 只看可見的單：原本選的單還在就保留；不在了改選舊清單裡同一段它後面第一張還在的單，再沒有就選第一張。
     private func selectionAfterRefresh(from previous: Snapshot?, to snapshot: Snapshot) -> Int? {
-        let newItems = snapshot.items
+        let newItems = displayOrder(of: visibleItems(in: snapshot))
         let newIDs = Set(newItems.map(\.id))
         if let selectedID, newIDs.contains(selectedID) { return selectedID }
-        if let selectedID, let section = previous?.sections.first(where: { $0.items.contains { $0.id == selectedID } }),
+        let previousSections = GitLabSections.make(visibleItems(in: previous))
+        if let selectedID, let section = previousSections.first(where: { $0.items.contains { $0.id == selectedID } }),
            let index = section.items.firstIndex(where: { $0.id == selectedID }),
            let next = section.items[(index + 1)...].first(where: { newIDs.contains($0.id) }) {
             return next.id
         }
         return newItems.first?.id
+    }
+
+    // MARK: 篩選
+
+    /// 原選取還看得到就留著，否則選可見清單第一張（自動選取不算已讀）；選取有變才抓留言。
+    func setVisibility(_ visibility: Visibility) {
+        guard visibility != self.visibility else { return }
+        self.visibility = visibility
+        let visible = displayOrder(of: visibleItems)
+        let keptID = selectedID.flatMap { id in visible.contains { $0.id == id } ? id : nil }
+        let newSelection = keptID ?? visible.first?.id
+        if newSelection != selectedID {
+            dropLoadingNotes()
+            selectedID = newSelection
+            loadNotesIfNeeded()
+        }
+        notifyChange()
     }
 
     // MARK: 選取與留言
@@ -175,19 +236,18 @@ final class GitLabBoard {
 
     private func loadNotesIfNeeded() {
         guard let item = selectedItem, notesCache[item.id] == nil,
-              let baseURL = environment.preferences.baseURL else { return }
+              environment.isEnabled(), let apiBaseURL = environment.apiBaseURL() else { return }
         notesCache[item.id] = .loading
         notesGeneration += 1
         let generation = notesGeneration
-        notesTask = Task { await loadNotes(for: item, baseURL: baseURL, generation: generation) }
+        notesTask = Task { await loadNotes(for: item, apiBaseURL: apiBaseURL, generation: generation) }
     }
 
-    private func loadNotes(for item: GitLabItem, baseURL: URL, generation: Int) async {
+    private func loadNotes(for item: GitLabItem, apiBaseURL: URL, generation: Int) async {
         let result: NotesState
         do throws(GitLabError) {
-            let token = try await environment.tokenReader.read()
-            let client = GitLabClient(baseURL: baseURL, token: token, transport: sharedTransport())
-            result = .loaded(try await client.recentNotes(for: item))
+            let provider = try await makeProvider(apiBaseURL: apiBaseURL)
+            result = .loaded(try await provider.recentNotes(for: item))
         } catch {
             guard generation == notesGeneration else { return }
             notesCache[item.id] = error == .cancelled ? nil : .failed(error)
@@ -212,19 +272,29 @@ final class GitLabBoard {
         notifyChange()
     }
 
-    /// 網址改變：整個回到初始狀態，已讀紀錄也屬於舊主機，一併清掉。
+    /// 來源關掉（GitHub 取消勾選）：丟掉清單、使用者與留言；已讀紀錄與篩選留著，重新勾選後照舊（spec 7、D3）。
+    func clearData() {
+        discardData()
+        notifyChange()
+    }
+
+    /// 網址改變：整個回到初始狀態，已讀紀錄也屬於舊主機，一併清掉；篩選跟著 Workspace，留著。
     func reset() {
+        discardData()
+        (transport as? URLSessionGitLabTransport)?.invalidate()
+        transport = nil
+        environment.seenStore.reset()
+        notifyChange()
+    }
+
+    private func discardData() {
         listGeneration += 1
         listTask?.cancel()
         dropLoadingNotes()
-        (transport as? URLSessionGitLabTransport)?.invalidate()
-        transport = nil
         state = .idle
         selectedID = nil
         me = nil
         notesCache.removeAll()
-        environment.seenStore.reset()
-        notifyChange()
     }
 
     // MARK: 內部
@@ -239,7 +309,29 @@ final class GitLabBoard {
 
     private func item(withID id: Int?) -> GitLabItem? {
         guard let id else { return nil }
-        return currentSnapshot?.items.first { $0.id == id }
+        return visibleItems.first { $0.id == id }
+    }
+
+    private func visibleItems(in snapshot: Snapshot?) -> [GitLabItem] {
+        guard let snapshot else { return [] }
+        switch visibility {
+        case .all:
+            return snapshot.items
+        case .project(let path):
+            return snapshot.items.filter { $0.projectPath.caseInsensitiveCompare(path) == .orderedSame }
+        case .hidden:
+            return []
+        }
+    }
+
+    /// 畫面上由上到下的順序（依類型分段、段內新到舊），「第一張」以這個順序為準。
+    private func displayOrder(of items: [GitLabItem]) -> [GitLabItem] {
+        GitLabSections.make(items).flatMap(\.items)
+    }
+
+    private func makeProvider(apiBaseURL: URL) async throws(GitLabError) -> any IssueProvider {
+        let token = try await environment.tokenReader.read()
+        return environment.makeProvider(apiBaseURL, token, sharedTransport())
     }
 
     /// `URLSessionGitLabTransport` 的 session 不會自己釋放，所以整個 board 只建一份。
