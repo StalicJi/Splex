@@ -37,10 +37,10 @@ enum GitLabMarkdown {
     }
 
     /// GitLab 的圖片可以在 `)` 後面接 `{width=900 height=474}`；解析器不認得，會原樣顯示，所以先拿掉。
-    /// 只處理 key=value 組成的清單，其他大括號維持原樣。
+    /// 只處理 key=value 組成的清單，其他大括號維持原樣。值不含 `=`、組間至少一個空白，避免沒有收尾的 `{` 造成回溯爆炸。
     private static func removingImageAttributes(from source: String) -> String {
         source.replacingOccurrences(
-            of: #"(!\[[^\]\n]*\]\([^)\n]*\))\{(?:\s*[A-Za-z_-]+=[^\s}]+)+\s*\}"#,
+            of: #"(!\[[^\]\n]*\]\([^)\n]*\))\{\s*[A-Za-z_-]+=[^\s}=]+(?:\s+[A-Za-z_-]+=[^\s}=]+)*\s*\}"#,
             with: "$1", options: .regularExpression)
     }
 

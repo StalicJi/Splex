@@ -29,6 +29,23 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertFalse(text.string.contains("{width="))
     }
 
+    func testUnclosedImageAttributeIsLinear() {
+        let source = "![a](u){" + String(repeating: "a=", count: 2000) + "b"
+        let start = Date()
+        let text = render(source)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+        XCTAssertTrue(text.string.contains("{" + String(repeating: "a=", count: 2000) + "b"))
+    }
+
+    func testOnlyImageAttributesAreStripped() {
+        let text = render("![甲](/a.png){width=1 height=2} ![乙](/b.png){width=3}\n\n[l](x){a=b}\n\n{k=v}").string
+        XCTAssertFalse(text.contains("width="))
+        XCTAssertTrue(text.contains("[圖片] 甲"))
+        XCTAssertTrue(text.contains("[圖片] 乙"))
+        XCTAssertTrue(text.contains("{a=b}"))
+        XCTAssertTrue(text.contains("{k=v}"))
+    }
+
     func testBlocksAreSeparatedByNewlines() {
         XCTAssertEqual(render("# 標題\n\n段落").string, "標題\n段落")
     }
