@@ -594,7 +594,7 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue(texts.contains("Keychain 裡找不到 gitlab-token。"))
         let hint = try XCTUnwrap(GitLabError.tokenNotFound.tokenHint)
         XCTAssertTrue(texts.contains(hint.command))
-        XCTAssertTrue(texts.contains(hint.note))
+        XCTAssertTrue(texts.contains(try XCTUnwrap(hint.note)))
         let command = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.view).first { $0.stringValue == hint.command })
         XCTAssertEqual(command.font, Typography.data)
         XCTAssertFalse(descendants(of: NSButton.self, in: controller.view).contains { $0.title == "打開隱私權與安全性設定" })

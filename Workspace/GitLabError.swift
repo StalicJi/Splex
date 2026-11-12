@@ -13,6 +13,10 @@ enum GitLabError: Error, Equatable, Sendable {
     case http(status: Int, path: String)
     case network(code: Int)
     case badFormat
+    case ghNotFound
+    case ghNotLoggedIn
+    case rateLimited(resetAt: Date?)
+    case ssoRequired
 
     /// 顯示給使用者的說明。刻意不含 token，HTTP 錯誤只帶狀態碼。
     var message: String {
@@ -31,21 +35,82 @@ enum GitLabError: Error, Equatable, Sendable {
         case .http(let status, _): return "GitLab 回應 HTTP \(status)。"
         case .network(let code): return "連線 GitLab 時發生錯誤（錯誤碼 \(code)）。"
         case .badFormat: return "GitLab 回應的格式看不懂。"
+        case .ghNotFound, .ghNotLoggedIn, .rateLimited, .ssoRequired:
+            return presentation(for: .gitHub).message
         }
     }
 
-    var offersPrivacySettings: Bool {
-        if case .unreachable = self { return true }
-        return false
+    var offersPrivacySettings: Bool { presentation(for: .gitLab).offersPrivacySettings }
+
+    var tokenHint: CommandHint? { presentation(for: .gitLab).hint }
+
+    /// 畫面一律依目前清單的來源取呈現；GitLab 的文字與改版前完全相同。
+    func presentation(for source: IssueSource) -> GitLabErrorPresentation {
+        switch source {
+        case .gitLab: return gitLabPresentation
+        case .gitHub: return gitHubPresentation
+        }
     }
 
-    var tokenHint: (command: String, note: String)? {
-        guard self == .tokenNotFound else { return nil }
-        return (
-            command: #"security add-generic-password -a "$USER" -s gitlab-token -w"#,
-            note: "最後的 -w 不帶值，執行後會提示輸入 token。"
-        )
+    private var gitLabPresentation: GitLabErrorPresentation {
+        switch self {
+        case .unreachable:
+            return GitLabErrorPresentation(message: message, hint: nil, offersPrivacySettings: true)
+        case .tokenNotFound:
+            let hint = CommandHint(
+                command: #"security add-generic-password -a "$USER" -s gitlab-token -w"#,
+                note: "最後的 -w 不帶值，執行後會提示輸入 token。")
+            return GitLabErrorPresentation(message: message, hint: hint, offersPrivacySettings: false)
+        default:
+            return GitLabErrorPresentation(message: message, hint: nil, offersPrivacySettings: false)
+        }
     }
+
+    private var gitHubPresentation: GitLabErrorPresentation {
+        func plain(_ text: String) -> GitLabErrorPresentation {
+            GitLabErrorPresentation(message: text, hint: nil, offersPrivacySettings: false)
+        }
+        func withCommand(_ text: String, _ command: String) -> GitLabErrorPresentation {
+            GitLabErrorPresentation(message: text, hint: CommandHint(command: command, note: nil), offersPrivacySettings: false)
+        }
+        switch self {
+        case .ghNotFound: return withCommand("找不到 gh。請先安裝 GitHub CLI：", "brew install gh")
+        case .ghNotLoggedIn: return withCommand("gh 尚未登入。請在終端機執行：", "gh auth login")
+        case .keychainUnavailable: return plain("無法從 gh 取得登入（鑰匙圈鎖定、逾時或無法執行）。")
+        case .unauthorized: return withCommand("GitHub token 無效或已過期（HTTP 401）。請在終端機執行：", "gh auth refresh")
+        case .rateLimited(let resetAt):
+            guard let resetAt else { return plain("GitHub API 次數用完，稍後再試。") }
+            return plain("GitHub API 次數用完，\(Self.clockFormatter.string(from: resetAt)) 後再試。")
+        case .ssoRequired: return withCommand("這個組織要求 SSO 授權。請在終端機執行：", "gh auth refresh")
+        case .forbidden: return plain("GitHub token 權限不足（HTTP 403）。")
+        case .unreachable: return plain("連不上 GitHub（api.github.com）。")
+        case .redirectedToOtherHost: return plain("GitHub 要求轉址到其他主機，已拒絕（不會把 token 送過去）。")
+        case .notConfigured: return plain("GitHub 尚未開啟。")
+        case .http, .network, .badFormat, .cancelled:
+            return plain(message.replacingOccurrences(of: "GitLab", with: "GitHub"))
+        case .tokenNotFound, .insecureHTTPBlocked:
+            return GitLabErrorPresentation(message: message, hint: nil, offersPrivacySettings: false)
+        }
+    }
+
+    private static var clockFormatter: DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }
+}
+
+struct CommandHint: Equatable {
+    let command: String
+    let note: String?
+}
+
+struct GitLabErrorPresentation: Equatable {
+    let message: String
+    let hint: CommandHint?
+    let offersPrivacySettings: Bool
 }
 
 extension GitLabError: CustomStringConvertible {

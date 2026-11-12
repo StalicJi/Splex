@@ -288,7 +288,9 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
                 let command = Self.centeredLabel(hint.command, color: .labelColor)
                 command.font = Typography.data
                 stack.addArrangedSubview(command)
-                stack.addArrangedSubview(Self.centeredLabel(hint.note, color: .secondaryLabelColor))
+                if let note = hint.note {
+                    stack.addArrangedSubview(Self.centeredLabel(note, color: .secondaryLabelColor))
+                }
             }
             let refresh = NSButton(title: "重新整理", target: nil, action: #selector(GitLabActions.refreshGitLab(_:)))
             refresh.bezelStyle = .rounded
