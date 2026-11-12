@@ -404,6 +404,33 @@ final class GitLabCoverTests: XCTestCase {
         window.attachedSheet.map(window.endSheet)
     }
 
+    func testReviewOnlyActionsAreDisabledUnderGitLab() throws {
+        let (controller, window) = try makeController(taskState: .reviewing, withComment: true)
+        let content = try contentController(of: window)
+        let reviewOnly: [Selector] = [
+            #selector(MainWindowController.pasteReviewFeedback(_:)), #selector(MainWindowController.toggleTaskBrief(_:)),
+            #selector(MainWindowController.toggleReview(_:)),
+        ]
+        for action in reviewOnly {
+            XCTAssertTrue(isEnabled(action, in: controller), "前提：沒開 GitLab 時啟用：\(action)")
+        }
+
+        controller.toggleGitLab(nil)
+        XCTAssertTrue(content.isShowingGitLab)
+        for action in reviewOnly {
+            XCTAssertFalse(isEnabled(action, in: controller), "GitLab 開著時停用：\(action)")
+        }
+
+        let session = try activeSession(of: taskWorkspaceID)
+        controller.pasteReviewFeedback(nil)
+        controller.toggleTaskBrief(nil)
+        controller.toggleReview(nil)
+
+        XCTAssertEqual(session.sentTexts, [], "沒有貼出任何意見")
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing, "任務沒有被繼續修改")
+        XCTAssertTrue(content.isShowingGitLab, "GitLab 仍開著")
+    }
+
     func testEnteringReviewClosesGitLab() throws {
         let (controller, window) = try makeController()
         let content = try contentController(of: window)

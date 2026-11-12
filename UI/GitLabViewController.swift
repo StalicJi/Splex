@@ -169,7 +169,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     override func viewWillAppear() {
         super.viewWillAppear()
-        // 重新打開檢視時重算相對時間。
+        // 加進視窗時重畫一次；重新打開清單的相對時間，靠打開時的重新整理觸發 render。
         render()
     }
 

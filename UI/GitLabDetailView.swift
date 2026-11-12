@@ -394,7 +394,8 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
         let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
         guard let url else { return false }
-        openURL(url)
+        // 內容來自不受信任的 Markdown；只開網頁連結，file://、smb://、自訂 scheme 一律吞掉。
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" { openURL(url) }
         return true
     }
 }

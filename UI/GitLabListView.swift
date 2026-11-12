@@ -54,6 +54,8 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.style = .inset
         table.dataSource = self
         table.delegate = self
+        table.target = self
+        table.action = #selector(rowClicked)
         table.onMove = { [weak self] delta in self?.moveSelection(by: delta) }
         table.onCopy = { [weak self] in self?.onCopyLink?() }
         table.onClose = { [weak self] in self?.onClose?() }
@@ -203,6 +205,17 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .item(let item, let isFresh, let timeText):
             return GitLabItemCell(item: item, isFresh: isFresh, timeText: timeText)
         }
+    }
+
+    /// 點已選取的列不會觸發選取變更；這裡補上，使用者點到自動選取的那張才算已讀。
+    @objc private func rowClicked() {
+        confirmClick(onRow: table.clickedRow)
+    }
+
+    func confirmClick(onRow row: Int) {
+        guard row >= 0, row == table.selectedRow, rows.indices.contains(row),
+              case .item(let item, _, _) = rows[row] else { return }
+        onSelect?(item.id)
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {

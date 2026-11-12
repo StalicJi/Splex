@@ -801,10 +801,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     @objc func toggleReview(_ sender: Any?) {
+        guard !content.isShowingGitLab else { return }
         performOnSelectedTask { $0.state == .reviewing ? .resume : .review }
     }
 
-    @objc func pasteReviewFeedback(_ sender: Any?) { performOnSelectedTask { _ in .pasteFeedback } }
+    @objc func pasteReviewFeedback(_ sender: Any?) {
+        guard !content.isShowingGitLab else { return }
+        performOnSelectedTask { _ in .pasteFeedback }
+    }
     /// 任務 Workspace 編輯該任務 repository 的 Project；已關聯 Project 的一般 Workspace 編輯那個 Project。
     /// 任務的 repository 路徑原樣傳入，`linkTaskWorkspaces` 以字串比對任務紀錄。
     private var checksRepositoryRoot: String? {
@@ -824,7 +828,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 簡報面板只在審閱畫面；收合狀態記在審閱畫面，同一次 App 執行期間有效。
     @objc func toggleTaskBrief(_ sender: Any?) {
-        guard selectedTask?.state == .reviewing else { return }
+        guard !content.isShowingGitLab, selectedTask?.state == .reviewing else { return }
         content.review.isBriefVisible.toggle()
     }
 
@@ -1329,6 +1333,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let workspace = manager.selectedWorkspace
         let tab = workspace?.selectedTab
         if content.isTerminalCovered, let action = menuItem.action, Self.terminalActions.contains(action) {
+            return false
+        }
+        // GitLab 清單蓋住審閱畫面時，只看得到清單；審閱專用的動作不能在看不見的情況下被選單觸發。
+        if content.isShowingGitLab, let action = menuItem.action,
+           [#selector(toggleReview(_:)), #selector(pasteReviewFeedback(_:)), #selector(toggleTaskBrief(_:))].contains(action) {
             return false
         }
         switch menuItem.action {

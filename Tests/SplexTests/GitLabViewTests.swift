@@ -264,6 +264,27 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue((row?.accessibilityLabel() ?? "").contains("有新動態"))
     }
 
+    func testClickingSelectedFreshRowMarksItSeen() async throws {
+        serveTwoTasksAndAnIssue()
+        makeController()
+        await refreshAndWait()
+        serveTwoTasksAndAnIssue(updatedOffset: 30)
+        await refreshAndWait()
+
+        let table = controller.listView.table
+        let first = try XCTUnwrap(board.state.snapshotItems.first { $0.id == 1 })
+        XCTAssertEqual(table.selectedRow, 1)
+        XCTAssertTrue(board.isFresh(first), "前提：自動選取的第一張還是新動態")
+        XCTAssertTrue(try XCTUnwrap(texts(ofRow: 1).first { $0.stringValue == "第一張" }).font == Typography.textEmphasized)
+        XCTAssertTrue(table.target === controller.listView)
+        XCTAssertNotNil(table.action, "點擊動作已接上")
+
+        controller.listView.confirmClick(onRow: 1)
+
+        XCTAssertFalse(board.isFresh(first), "點已選取的列算已讀")
+        XCTAssertEqual(try XCTUnwrap(texts(ofRow: 1).first { $0.stringValue == "第一張" }).font, Typography.text, "不再粗體")
+    }
+
     func testSelectionUsesSystemRow() async throws {
         serveTwoTasksAndAnIssue()
         makeController()
@@ -272,7 +293,8 @@ final class GitLabViewTests: XCTestCase {
         let table = controller.listView.table
         XCTAssertEqual(table.selectedRow, 1, "預設選第一張，段標題不選")
         let rowView = try XCTUnwrap(table.rowView(atRow: 1, makeIfNecessary: true))
-        XCTAssertFalse(rowView.isEmphasized)
+        rowView.isEmphasized = true
+        XCTAssertFalse(rowView.isEmphasized, "非 key 視窗時系統不給強調色；先設成 true 才測得出來")
         XCTAssertEqual(table.selectionHighlightStyle, .regular)
         XCTAssertNil(rowView.layer?.cornerRadius.nonZero, "不畫自訂卡片")
     }
@@ -383,6 +405,26 @@ final class GitLabViewTests: XCTestCase {
         let url = URL(string: "http://example.com/x")!
         XCTAssertTrue(try XCTUnwrap(textView.delegate?.textView?(textView, clickedOnLink: url, at: linkLocation)))
         XCTAssertEqual(opened, [url])
+    }
+
+    func testOnlyWebLinksAreOpened() throws {
+        let detail = GitLabDetailView(openURL: { [unowned self] in opened.append($0) })
+        detail.frame = NSRect(x: 0, y: 0, width: 400, height: 500)
+        detail.show(item: GitLabTestFixtures.item(description: "看[這裡](http://example.com/x)"), me: nil, notes: .loading,
+                    baseURL: URL(string: "http://gitlab.internal")!, now: Date())
+        detail.layoutSubtreeIfNeeded()
+        let textView = try XCTUnwrap(descendants(of: NSTextView.self, in: detail).first { $0.string.contains("這裡") })
+        let delegate = try XCTUnwrap(textView.delegate)
+
+        for blocked in ["file:///tmp/x", "smb://host/share", "vscode://file/x", "x-apple.systempreferences:com.apple.preference"] {
+            let url = try XCTUnwrap(URL(string: blocked))
+            XCTAssertTrue(try XCTUnwrap(delegate.textView?(textView, clickedOnLink: url, at: 0)), "吞掉：\(blocked)")
+        }
+        XCTAssertEqual(opened, [], "非網頁連結不開")
+
+        let secure = try XCTUnwrap(URL(string: "HTTPS://example.com/a"))
+        XCTAssertTrue(try XCTUnwrap(delegate.textView?(textView, clickedOnLink: secure, at: 0)))
+        XCTAssertEqual(opened, [secure], "https（不分大小寫）照開")
     }
 
     func testDetailScrollsToTopOnSelection() async throws {
