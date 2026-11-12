@@ -147,33 +147,51 @@ final class GitLabSettingsTests: XCTestCase {
     func testStaleCheckDoesNotOverwriteStatus() async throws {
         let reader = GitLabGatedTokenReader()
         let row = makeRow(reader: reader)
-        row.field.stringValue = "https://gitlab.example.com"
+        row.field.stringValue = "https://a.example.com"
         row.commit()
         let staleCheck = try XCTUnwrap(row.pendingCheck)
-        for _ in 0..<50 where !reader.isWaiting { try await Task.sleep(for: .milliseconds(20)) }
-        row.field.stringValue = ""
+        await fulfillment(of: [reader.firstCallStarted], timeout: 5)
+
+        // 第二個網址的檢查立刻回「找不到」；之後才放行第一次（過期）的「讀得到」。
+        row.field.stringValue = "https://b.example.com"
         row.commit()
-        reader.release()
+        await row.pendingCheck?.value
+        reader.releaseFirstCall()
         await staleCheck.value
-        XCTAssertEqual(row.statusLine.stringValue, "填入網址後，標題列會出現 GitLab 清單按鈕。")
+
+        XCTAssertFalse(row.statusLine.stringValue.contains("讀得到"))
+        XCTAssertEqual(row.statusLine.stringValue, "Keychain 的 gitlab-token：讀不到（找不到這筆）")
     }
 }
 
+/// 第一次呼叫停住直到 `releaseFirstCall()` 並回傳成功；之後的呼叫立刻回「找不到」。
 private final class GitLabGatedTokenReader: GitLabTokenReading, @unchecked Sendable {
+    let firstCallStarted = XCTestExpectation(description: "first token read started")
     private let lock = NSLock()
+    private var callCount = 0
     private var continuation: CheckedContinuation<Void, Never>?
-    private var waiting = false
 
-    var isWaiting: Bool { lock.lock(); defer { lock.unlock() }; return waiting }
+    private func registerCall() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        callCount += 1
+        return callCount == 1
+    }
 
-    func release() {
+    private func store(_ pending: CheckedContinuation<Void, Never>) {
+        lock.lock(); defer { lock.unlock() }
+        continuation = pending
+    }
+
+    func releaseFirstCall() {
         lock.lock(); let pending = continuation; continuation = nil; lock.unlock()
         pending?.resume()
     }
 
     func read() async throws(GitLabError) -> String {
+        guard registerCall() else { throw .tokenNotFound }
         await withCheckedContinuation { (pending: CheckedContinuation<Void, Never>) in
-            lock.lock(); continuation = pending; waiting = true; lock.unlock()
+            store(pending)
+            firstCallStarted.fulfill()
         }
         return "test-token-not-real"
     }
