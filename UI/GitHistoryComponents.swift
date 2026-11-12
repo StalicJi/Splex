@@ -31,6 +31,37 @@ final class LatestRequest {
     }
 }
 
+/// 全幅檢視（Git 歷史、GitLab）標題列右側的按鈕，兩邊共用才長得一樣：
+/// 都是無框的 `secondaryLabelColor` 圖示，滑鼠移上去的 tooltip 寫動作與快捷鍵。
+@MainActor
+enum ContentHeaderButtons {
+    static func refresh(target: AnyObject?, action: Selector) -> NSButton {
+        icon("arrow.clockwise", label: "重新整理", shortcut: "⌘R", target: target, action: action)
+    }
+
+    /// `label` 是關掉之後的去向或動作，例如「回到終端機」「關閉」。
+    static func close(label: String, target: AnyObject?, action: Selector) -> NSButton {
+        icon("xmark", label: label, shortcut: "Esc", target: target, action: action)
+    }
+
+    private static func icon(
+        _ symbolName: String, label: String, shortcut: String, target: AnyObject?, action: Selector
+    ) -> NSButton {
+        let button = NSButton(
+            image: NSImage(systemSymbolName: symbolName, accessibilityDescription: label)!,
+            target: target, action: action)
+        // 純圖示按鈕的 title 預設是「按鈕」；清掉，語音名稱另外設定。
+        button.title = ""
+        button.imagePosition = .imageOnly
+        button.bezelStyle = .texturedRounded
+        button.isBordered = false
+        button.contentTintColor = .secondaryLabelColor
+        button.toolTip = "\(label)（\(shortcut)）"
+        button.setAccessibilityLabel(label)
+        return button
+    }
+}
+
 @MainActor
 enum GitStyle {
     static let code = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)

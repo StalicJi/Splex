@@ -293,6 +293,23 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertFalse(controller.isGitHistoryVisible)
     }
 
+    /// 標題列右側和 GitLab 共用同一組圖示按鈕：只有圖示，tooltip 寫動作與快捷鍵。
+    func testHeaderButtonsAreIconsWithShortcutTooltips() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Plain", workingDirectory: "/work/plain", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        controller.toggleGitHistory(nil)
+
+        let buttons = descendants(of: NSButton.self, in: window.contentView).filter { !$0.isHiddenOrHasHiddenAncestor }
+        let close = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == "回到終端機" && $0.image != nil })
+        XCTAssertEqual(close.title, "")
+        XCTAssertEqual(close.toolTip, "回到終端機（Esc）")
+        let refresh = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == "重新整理" })
+        XCTAssertEqual(refresh.title, "")
+        XCTAssertEqual(refresh.toolTip, "重新整理（⌘R）")
+        XCTAssertEqual(refresh.keyEquivalent, "r", "Git 歷史的 ⌘R 由按鈕自己接")
+    }
+
     /// 回歸測試：Git 歷史裡被拉伸的元件若 hugging 優先權高於視窗維持大小的 500，
     /// 主視窗會被縮成 Git 畫面的最小尺寸（曾經縮到 537×240）。
     func testShowingGitHistoryKeepsWindowSize() throws {

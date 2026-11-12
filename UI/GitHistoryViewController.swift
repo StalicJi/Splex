@@ -31,10 +31,8 @@ final class GitHistoryViewController: NSViewController {
 
     private let branchPopup = NSPopUpButton()
     private let pathLabel = Typography.dataLabel()
-    private lazy var refreshButton = NSButton(
-        image: NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "重新整理")!,
-        target: self, action: #selector(refresh))
-    private lazy var closeButton = NSButton(title: "", target: self, action: #selector(close))
+    private lazy var refreshButton = ContentHeaderButtons.refresh(target: self, action: #selector(refresh))
+    private lazy var closeButton = ContentHeaderButtons.close(label: "回到終端機", target: self, action: #selector(close))
     private lazy var logToggleButton = NSButton(
         image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "收合日誌欄")!,
         target: self, action: #selector(toggleLogCollapsed))
@@ -399,22 +397,8 @@ final class GitHistoryViewController: NSViewController {
         branchPopup.setAccessibilityLabel("檢視的分支")
         pathLabel.lineBreakMode = .byTruncatingHead
         pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        refreshButton.bezelStyle = .texturedRounded
-        refreshButton.isBordered = false
         refreshButton.keyEquivalent = "r"
         refreshButton.keyEquivalentModifierMask = .command
-        refreshButton.toolTip = "重新整理（⌘R）"
-        refreshButton.contentTintColor = .secondaryLabelColor
-        let closeTitle = NSMutableAttributedString(string: "回到終端機  ", attributes: [
-            .font: Typography.text, .foregroundColor: NSColor.secondaryLabelColor,
-        ])
-        closeTitle.append(NSAttributedString(string: "esc", attributes: [
-            .font: Typography.data, .foregroundColor: NSColor.tertiaryLabelColor,
-        ]))
-        closeButton.attributedTitle = closeTitle
-        closeButton.isBordered = false
-        closeButton.toolTip = "回到終端機（Esc）"
-        closeButton.setAccessibilityLabel("回到終端機")
         logToggleButton.isBordered = false
         logToggleButton.contentTintColor = .secondaryLabelColor
         logToggleButton.keyEquivalent = "b"
