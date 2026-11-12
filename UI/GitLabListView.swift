@@ -1,7 +1,7 @@
 import AppKit
 
-/// GitLab 清單：依類型分段、段內依專案分組的兩行列表。段標題是灰底橫條；
-/// 專案列是組標題（資料夾圖示＋名稱＋張數），底下的單只寫 `#編號`。
+/// GitLab 清單：依類型分段的兩行列表。段標題是灰底橫條；
+/// 單只寫 `#編號`（清單只顯示一個專案）。
 /// 選取列沿用 Git 歷史清單的系統選取（無彩灰底），不畫卡片。
 @MainActor
 final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
@@ -12,11 +12,6 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// 段標題的灰底橫條高度；橫條上方再留 `sectionGap`，兩段之間才分得開。
     static let sectionBandHeight: CGFloat = 28
     static let sectionGap: CGFloat = Spacing.gutter
-    private static let projectRowHeight: CGFloat = 26
-    /// 專案列資料夾圖示的寬度。
-    static let projectIconWidth: CGFloat = 14
-    /// 單的內容比專案列多縮排的寬度：資料夾圖示加間距，`#編號` 對齊專案名稱。
-    static let itemIndent: CGFloat = projectIconWidth + Spacing.tight
     private static let itemVerticalPadding: CGFloat = 6
     private static let itemLineSpacing: CGFloat = 2
     private static let referenceLineHeight: CGFloat = 14
@@ -26,13 +21,11 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private enum Row: Equatable {
         case header(title: String, count: Int)
-        case project(name: String, count: Int, sectionTitle: String, projectID: Int)
         case item(GitLabItem, isFresh: Bool, timeText: String)
 
         var identity: String {
             switch self {
             case .header(let title, _): "header:\(title)"
-            case .project(_, _, let sectionTitle, let projectID): "project:\(sectionTitle):\(projectID)"
             case .item(let item, _, _): "item:\(item.id)"
             }
         }
@@ -72,7 +65,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.onMove = { [weak self] delta in self?.moveSelection(by: delta) }
         table.onCopy = { [weak self] in self?.onCopyLink?() }
         table.onClose = { [weak self] in self?.onClose?() }
-        table.setAccessibilityLabel("GitLab 清單")
+        table.setAccessibilityLabel("我的單")
 
         scrollView.documentView = table
         scrollView.hasVerticalScroller = true
@@ -151,17 +144,14 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private static func makeRows(sections: [GitLabSection], isFresh: (GitLabItem) -> Bool, now: Date) -> [Row] {
         sections.flatMap { section in
             let sectionTitle = section.kind.title.uppercased()
-            let groupRows = section.groups.flatMap { group in
-                [Row.project(name: group.name, count: group.items.count, sectionTitle: sectionTitle, projectID: group.projectID)]
-                    + group.items.map { item in
-                        Row.item(item, isFresh: isFresh(item), timeText: GitLabDisplayText.relativeTime(item.updatedAt, now: now))
-                    }
-            }
-            return [Row.header(title: sectionTitle, count: section.items.count)] + groupRows
+            return [Row.header(title: sectionTitle, count: section.items.count)]
+                + section.items.map { item in
+                    Row.item(item, isFresh: isFresh(item), timeText: GitLabDisplayText.relativeTime(item.updatedAt, now: now))
+                }
         }
     }
 
-    /// 這張單在表格裡的列號；段標題與專案列也佔列，所以不等於單在清單裡的順序。
+    /// 這張單在表格裡的列號；段標題也佔列，所以不等於單在清單裡的順序。
     func row(ofItemID id: Int?) -> Int? {
         rows.firstIndex { row in
             if case .item(let item, _, _) = row { return item.id == id }
@@ -200,11 +190,9 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .header:
             // 段落間距只用來隔開前一段；第一段上面已經有清單的上邊距。
             return row == 0 ? Self.sectionBandHeight : Self.sectionGap + Self.sectionBandHeight
-        case .project:
-            return Self.projectRowHeight
         case .item(let item, let isFresh, _):
             let font = isFresh ? Typography.textEmphasized : Typography.text
-            let width = max(scrollView.contentSize.width - Self.titleHorizontalReserve - Self.itemIndent, 1)
+            let width = max(scrollView.contentSize.width - Self.titleHorizontalReserve, 1)
             let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
             let measured = (item.title as NSString).boundingRect(
                 with: NSSize(width: width, height: .greatestFiniteMagnitude),
@@ -231,8 +219,6 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         switch rows[row] {
         case .header(let title, let count):
             return GitLabSectionHeaderCell(title: title, count: count)
-        case .project(let name, let count, _, _):
-            return GitLabProjectCell(name: name, count: count)
         case .item(let item, let isFresh, let timeText):
             return GitLabItemCell(item: item, isFresh: isFresh, timeText: timeText)
         }
@@ -308,47 +294,6 @@ private final class GitLabSectionRowView: NSTableRowView {
     }
 }
 
-/// 專案列（組標題）：資料夾圖示（同 Sidebar 群組列）、粗體專案名稱、右側張數；不能選取。
-@MainActor
-private final class GitLabProjectCell: NSTableCellView {
-    private static let iconSize: CGFloat = 11
-
-    init(name: String, count: Int) {
-        super.init(frame: .zero)
-        let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil)
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: Self.iconSize, weight: .regular)
-        icon.contentTintColor = .secondaryLabelColor
-        icon.widthAnchor.constraint(equalToConstant: GitLabListView.projectIconWidth).isActive = true
-        let label = NSTextField(labelWithString: name)
-        label.font = Typography.textEmphasized
-        label.textColor = .labelColor
-        label.lineBreakMode = .byTruncatingMiddle
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let countLabel = Typography.dataLabel(String(count))
-        countLabel.setContentHuggingPriority(.required, for: .horizontal)
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
-        let stack = NSStackView(views: [icon, label, spacer, countLabel])
-        stack.spacing = Spacing.tight
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Spacing.tight),
-        ])
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel("專案 \(name)，\(count) 張")
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("GitLabProjectCell 不支援從 Interface Builder 建立")
-    }
-}
-
 @MainActor
 private final class GitLabSectionHeaderCell: NSTableCellView {
     init(title: String, count: Int) {
@@ -365,7 +310,7 @@ private final class GitLabSectionHeaderCell: NSTableCellView {
         // 文字在列底部的灰底橫條裡垂直置中（橫條上方是段與段之間的空隙）。
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.small),
-            // 右邊距和專案列、單一樣，張數才和下面的數字對齊。
+            // 右邊距和單一樣，張數才和下面的數字對齊。
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
             stack.centerYAnchor.constraint(equalTo: bottomAnchor, constant: -GitLabListView.sectionBandHeight / 2),
         ])
@@ -381,7 +326,7 @@ private final class GitLabSectionHeaderCell: NSTableCellView {
 }
 
 /// 一張單：第一行是（有新動態時前面加灰點的）`#編號` 與相對時間，第二行是最多兩行的標題。
-/// 專案名稱在上面的專案列，所以這裡只寫編號、整列縮排對齊專案名稱；語音名稱仍念完整單號。
+/// 清單只顯示一個專案，所以這裡只寫編號；語音名稱仍念完整單號。
 @MainActor
 private final class GitLabItemCell: NSTableCellView {
     init(item: GitLabItem, isFresh: Bool, timeText: String) {
@@ -413,10 +358,10 @@ private final class GitLabItemCell: NSTableCellView {
             addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            topLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight + GitLabListView.itemIndent),
+            topLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight),
             topLine.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
             topLine.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight + GitLabListView.itemIndent),
+            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight),
             title.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
             title.topAnchor.constraint(equalTo: topLine.bottomAnchor, constant: 2),
             // 列高由清單量好；標題撐到列底，才畫得出兩行（單行高度的固有尺寸只夠畫一行）。

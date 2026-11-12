@@ -294,18 +294,15 @@ final class GitLabViewTests: XCTestCase {
         await refreshAndWait()
 
         let table = controller.listView.table
-        XCTAssertEqual(table.numberOfRows, 7, "兩個段標題＋兩個專案列＋三張單")
+        XCTAssertEqual(table.numberOfRows, 5, "兩個段標題＋三張單")
         XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["TASK", "2"])
-        XCTAssertEqual(texts(ofRow: 1).map(\.stringValue), ["web", "2"], "專案列：名稱與張數")
-        XCTAssertEqual(texts(ofRow: 4).map(\.stringValue), ["ISSUE", "1"])
-        XCTAssertEqual(texts(ofRow: 5).map(\.stringValue), ["api", "1"])
+        XCTAssertEqual(texts(ofRow: 3).map(\.stringValue), ["ISSUE", "1"])
         XCTAssertEqual(texts(ofRow: 0).last?.font, Typography.data, "張數用 Data 字型")
-        XCTAssertEqual(texts(ofRow: 1).first?.font, Typography.textEmphasized, "專案名稱粗體")
-        XCTAssertEqual(try itemRow(1), 2)
-        XCTAssertEqual(try itemRow(3), 6)
+        XCTAssertEqual(try itemRow(1), 1)
+        XCTAssertEqual(try itemRow(3), 4)
 
         let firstRow = texts(ofRow: try itemRow(1))
-        let reference = try XCTUnwrap(firstRow.first { $0.stringValue == "#1" }, "專案名稱在專案列，單只寫編號")
+        let reference = try XCTUnwrap(firstRow.first { $0.stringValue == "#1" }, "單只寫編號")
         XCTAssertEqual(reference.font, Typography.data)
         let itemCell = table.view(atColumn: 0, row: try itemRow(1), makeIfNecessary: true)
         XCTAssertTrue((itemCell?.accessibilityLabel() ?? "").contains("web#1"), "語音名稱仍念完整單號")
@@ -315,9 +312,12 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(title.toolTip, "第一張")
         XCTAssertEqual(title.font, Typography.text)
         XCTAssertTrue(firstRow.contains { $0.stringValue == "1 分" }, "右側相對時間")
+        let sectionTitle = try XCTUnwrap(texts(ofRow: 0).first)
+        let leftEdge = { (field: NSTextField) in field.convert(field.bounds, to: table).minX }
+        XCTAssertEqual(leftEdge(reference), leftEdge(sectionTitle) - Spacing.small + Spacing.tight, accuracy: 0.5, "單不縮排")
     }
 
-    func testSectionHeadersHaveBandAndProjectRowsAreNotSelectable() async throws {
+    func testSectionHeadersHaveBandAndAreNotSelectable() async throws {
         serveTwoTasksAndAnIssue()
         makeController()
         await refreshAndWait()
@@ -326,35 +326,32 @@ final class GitLabViewTests: XCTestCase {
         let delegate = try XCTUnwrap(table.delegate)
         XCTAssertFalse(table.floatsGroupRows, "段標題不吸頂：吸住時系統會加橫幅與底線，和其他段標題不一致")
         XCTAssertEqual(delegate.tableView?(table, isGroupRow: 0), true)
-        XCTAssertEqual(delegate.tableView?(table, isGroupRow: 4), true)
-        XCTAssertEqual(delegate.tableView?(table, isGroupRow: 1), false, "專案列不是 group row")
+        XCTAssertEqual(delegate.tableView?(table, isGroupRow: 3), true)
         XCTAssertEqual(delegate.tableView?(table, isGroupRow: try itemRow(1)), false)
-        XCTAssertEqual(delegate.tableView?(table, shouldSelectRow: 1), false, "專案列不能選")
         XCTAssertEqual(delegate.tableView?(table, shouldSelectRow: 0), false, "段標題不能選")
-        XCTAssertEqual(table.rect(ofRow: 4).height, GitLabListView.sectionGap + GitLabListView.sectionBandHeight,
+        XCTAssertEqual(table.rect(ofRow: 3).height, GitLabListView.sectionGap + GitLabListView.sectionBandHeight,
                        "段標題上方留空隙")
         XCTAssertEqual(table.rect(ofRow: 0).height, GitLabListView.sectionBandHeight, "第一段上面不留段落間距")
-        let headerRowView = try XCTUnwrap(table.rowView(atRow: 4, makeIfNecessary: true))
+        let headerRowView = try XCTUnwrap(table.rowView(atRow: 3, makeIfNecessary: true))
         XCTAssertNotEqual(String(describing: type(of: headerRowView)), "NSTableRowView", "段標題用自繪灰底橫條的列")
-
-        let projectIcon = try XCTUnwrap(descendants(of: NSImageView.self, in: table.view(atColumn: 0, row: 1, makeIfNecessary: true)).first)
-        XCTAssertEqual(projectIcon.contentTintColor, .secondaryLabelColor, "資料夾圖示不上色")
     }
 
-    /// 段標題的張數、專案列的張數、單的相對時間，右緣對齊同一條線。
+    /// 段標題的張數、單的相對時間，右緣對齊同一條線。
     func testRightColumnNumbersAlign() async throws {
         serveTwoTasksAndAnIssue()
         makeController()
         await refreshAndWait()
         let table = controller.listView.table
         let sectionCount = try XCTUnwrap(texts(ofRow: 0).last)
-        let projectCount = try XCTUnwrap(texts(ofRow: 1).last)
         let time = try XCTUnwrap(texts(ofRow: try itemRow(1)).first { $0.stringValue == "1 分" })
         XCTAssertEqual(sectionCount.stringValue, "2")
-        XCTAssertEqual(projectCount.stringValue, "2")
         let edge = { (field: NSTextField) in field.convert(field.bounds, to: table).maxX }
         XCTAssertEqual(edge(sectionCount), edge(time), accuracy: 0.5, "段標題張數和時間對齊")
-        XCTAssertEqual(edge(projectCount), edge(time), accuracy: 0.5, "專案張數和時間對齊")
+    }
+
+    func testListAccessibilityLabel() async throws {
+        makeController()
+        XCTAssertEqual(controller.listView.table.accessibilityLabel(), "我的單")
     }
 
     func testFreshRowIsBoldWithGrayDot() async throws {
@@ -404,7 +401,7 @@ final class GitLabViewTests: XCTestCase {
         await refreshAndWait()
 
         let table = controller.listView.table
-        XCTAssertEqual(table.selectedRow, try itemRow(1), "預設選第一張，段標題與專案列不選")
+        XCTAssertEqual(table.selectedRow, try itemRow(1), "預設選第一張，段標題不選")
         let rowView = try XCTUnwrap(table.rowView(atRow: try itemRow(1), makeIfNecessary: true))
         rowView.isEmphasized = true
         XCTAssertFalse(rowView.isEmphasized, "非 key 視窗時系統不給強調色；先設成 true 才測得出來")
@@ -726,7 +723,7 @@ final class GitLabViewTests: XCTestCase {
 
         try pressDown()
         XCTAssertEqual(board.selectedID, 3, "從 Task 段最後一張跳到 Issue 段第一張")
-        XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(3), "跳過段標題與專案列")
+        XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(3), "跳過段標題")
 
         try pressDown()
         XCTAssertEqual(board.selectedID, 3, "到底不動")
