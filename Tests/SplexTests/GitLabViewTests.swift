@@ -312,6 +312,29 @@ final class GitLabViewTests: XCTestCase {
 
     // MARK: 詳細內容
 
+    func testDueDateChipShowsFullTextAndIsWideEnough() async throws {
+        serve([issueJSON(id: 1, ref: "web#65", title: "有期限的單", due: "2026-11-10", assigned: true)])
+        transport.set("notes/1", .respond("[]"))
+        makeController()
+        await refreshAndWait()
+        layOut()
+
+        let chips = descendants(of: GitLabTagView.self, in: controller.detailView)
+        XCTAssertEqual(chips.count, 1)
+        let chip = try XCTUnwrap(chips.first)
+        let label = try XCTUnwrap(descendants(of: NSTextField.self, in: chip).first)
+        XCTAssertEqual(label.attributedStringValue.string, "期限 11/10")
+        let fonts: [NSAttributedString.Key: Any] = [.font: Typography.text]
+        let dataFonts: [NSAttributedString.Key: Any] = [.font: Typography.data]
+        let minimumWidth = ("期限 " as NSString).size(withAttributes: fonts).width
+            + ("11/10" as NSString).size(withAttributes: dataFonts).width
+        XCTAssertGreaterThanOrEqual(label.frame.width, ceil(minimumWidth), "日期被截斷")
+        XCTAssertGreaterThanOrEqual(chip.preferredSize.width, ceil(minimumWidth))
+        // 儲存格實際繪製整段文字需要的寬度；標籤比它窄，尾端就會被截掉。
+        let drawnWidth = try XCTUnwrap(label.cell?.cellSize.width)
+        XCTAssertGreaterThanOrEqual(label.frame.width, drawnWidth, "標籤寬度小於文字實際繪製寬度，日期會被截斷")
+    }
+
     func testDetailFieldsAndEmptyStates() async throws {
         let now = Date()
         serve([

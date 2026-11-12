@@ -23,6 +23,12 @@ final class GitLabMarkdownTests: XCTestCase {
         return text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
     }
 
+    func testImageSizeAttributesAreHidden() {
+        let text = render("![截圖.png](/uploads/abc/a.png){width=900 height=474}")
+        XCTAssertTrue(text.string.contains("[圖片] 截圖.png"))
+        XCTAssertFalse(text.string.contains("{width="))
+    }
+
     func testBlocksAreSeparatedByNewlines() {
         XCTAssertEqual(render("# 標題\n\n段落").string, "標題\n段落")
     }

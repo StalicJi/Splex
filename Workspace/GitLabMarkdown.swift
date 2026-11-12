@@ -10,7 +10,7 @@ enum GitLabMarkdown {
     private static let quoteIndent: CGFloat = 12
 
     static func render(_ markdown: String, projectURL: URL?, baseURL: URL) -> NSAttributedString {
-        let source = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+        let source = removingImageAttributes(from: markdown.replacingOccurrences(of: "\r\n", with: "\n"))
         var options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .full,
@@ -34,6 +34,14 @@ enum GitLabMarkdown {
             output.append(rendered(block, context: context, markedListItems: &markedListItems))
         }
         return output
+    }
+
+    /// GitLab 的圖片可以在 `)` 後面接 `{width=900 height=474}`；解析器不認得，會原樣顯示，所以先拿掉。
+    /// 只處理 key=value 組成的清單，其他大括號維持原樣。
+    private static func removingImageAttributes(from source: String) -> String {
+        source.replacingOccurrences(
+            of: #"(!\[[^\]\n]*\]\([^)\n]*\))\{(?:\s*[A-Za-z_-]+=[^\s}]+)+\s*\}"#,
+            with: "$1", options: .regularExpression)
     }
 
     static func resolve(_ reference: String, projectURL: URL?, baseURL: URL) -> URL? {

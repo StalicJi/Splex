@@ -467,9 +467,10 @@ final class GitLabTagView: NSView {
 
     /// 標籤自己排版（不用 Auto Layout），放進寬度還沒定的容器時才不會和 0 寬度衝突。
     var preferredSize: NSSize {
-        let content = label.intrinsicContentSize
-        return NSSize(width: ceil(content.width) + 2 * Self.horizontalInset,
-                      height: ceil(content.height) + 2 * Self.verticalInset)
+        // 混用兩種字型時 intrinsicContentSize 會算得比實際繪製窄，尾端的日期被截掉；以儲存格的尺寸為準。
+        let content = label.cell?.cellSize ?? label.intrinsicContentSize
+        return NSSize(width: ceil(max(content.width, label.intrinsicContentSize.width)) + 2 * Self.horizontalInset,
+                      height: ceil(max(content.height, label.intrinsicContentSize.height)) + 2 * Self.verticalInset)
     }
 
     init(text: NSAttributedString) {
