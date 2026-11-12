@@ -2,6 +2,7 @@ import XCTest
 @testable import Splex
 
 final class GitLabModelsTests: XCTestCase {
+    private let baseURL = URL(string: "http://h")!
     private func data(_ json: String) -> Data { Data(json.utf8) }
 
     private let fullItem = """
@@ -25,7 +26,7 @@ final class GitLabModelsTests: XCTestCase {
     """
 
     func testDecodesItemFields() throws {
-        let items = try GitLabDecoding.items(from: data("[\(fullItem)]"))
+        let items = try GitLabDecoding.items(from: data("[\(fullItem)]"), baseURL: baseURL)
         XCTAssertEqual(items.count, 1)
         let item = try XCTUnwrap(items.first)
         XCTAssertEqual(item.id, 1001)
@@ -43,6 +44,28 @@ final class GitLabModelsTests: XCTestCase {
         XCTAssertEqual(item.projectURL, URL(string: "http://gitlab.internal/group/sub/web"))
     }
 
+    func testProjectPathAndURL() throws {
+        let json = """
+        [{"id":1,"iid":68,"project_id":5,"web_url":"http://h/microgrid/PJ1/l1-ems/-/work_items/68",
+        "references":{"full":"microgrid/PJ1/l1-ems#68"},"updated_at":"2026-01-01T00:00:00Z",
+        "author":{"id":1,"username":"alice"}}]
+        """
+        let item = try XCTUnwrap(GitLabDecoding.items(from: data(json), baseURL: baseURL).first)
+        XCTAssertEqual(item.projectPath, "microgrid/PJ1/l1-ems")
+        XCTAssertEqual(item.projectURL, URL(string: "http://h/microgrid/PJ1/l1-ems"))
+        XCTAssertEqual(item.source, .gitLab)
+    }
+
+    func testProjectPathFallbackStripsBasePrefix() throws {
+        let json = """
+        [{"id":1,"iid":3,"project_id":5,"web_url":"http://h/gitlab/g/p/-/issues/3",
+        "updated_at":"2026-01-01T00:00:00Z","author":{"id":1,"username":"alice"}}]
+        """
+        let prefixed = URL(string: "http://h/gitlab")!
+        let item = try XCTUnwrap(GitLabDecoding.items(from: data(json), baseURL: prefixed).first)
+        XCTAssertEqual(item.projectPath, "g/p")
+    }
+
     func testSkipsItemsMissingRequiredFields() throws {
         func item(removing key: String) -> String {
             var object = try! JSONSerialization.jsonObject(with: Data(fullItem.utf8)) as! [String: Any]
@@ -51,14 +74,14 @@ final class GitLabModelsTests: XCTestCase {
         }
         let keys = ["id", "iid", "project_id", "author", "updated_at"]
         let json = "[" + (keys.map(item(removing:)) + [fullItem]).joined(separator: ",") + "]"
-        XCTAssertEqual(try GitLabDecoding.items(from: data(json)).count, 1)
+        XCTAssertEqual(try GitLabDecoding.items(from: data(json), baseURL: baseURL).count, 1)
     }
 
     func testMissingTitleAndWebURLBecomeEmpty() throws {
         let json = """
         [{"id":1,"iid":2,"project_id":3,"author":{"id":1,"username":"a"},"updated_at":"2026-11-10T08:30:00Z"}]
         """
-        let item = try XCTUnwrap(GitLabDecoding.items(from: data(json)).first)
+        let item = try XCTUnwrap(GitLabDecoding.items(from: data(json), baseURL: baseURL).first)
         XCTAssertEqual(item.title, "")
         XCTAssertEqual(item.webURL, "")
     }
@@ -67,7 +90,7 @@ final class GitLabModelsTests: XCTestCase {
         let json = """
         [{"id":1,"iid":7,"project_id":42,"author":{"id":1,"username":"a"},"updated_at":"2026-11-10T08:30:00Z"}]
         """
-        let item = try XCTUnwrap(GitLabDecoding.items(from: data(json)).first)
+        let item = try XCTUnwrap(GitLabDecoding.items(from: data(json), baseURL: baseURL).first)
         XCTAssertEqual(item.ref, "42#7")
     }
 
@@ -77,7 +100,7 @@ final class GitLabModelsTests: XCTestCase {
           "updated_at":"2026-11-10T08:30:00Z",
           "milestone":"v1","labels":[{"name":"x"}],"issue_type":3}]
         """
-        let item = try XCTUnwrap(GitLabDecoding.items(from: data(json)).first)
+        let item = try XCTUnwrap(GitLabDecoding.items(from: data(json), baseURL: baseURL).first)
         XCTAssertNil(item.milestone)
         XCTAssertEqual(item.labels, [])
         XCTAssertEqual(item.assignees, [])
@@ -85,7 +108,7 @@ final class GitLabModelsTests: XCTestCase {
     }
 
     func testTopLevelObjectIsBadFormat() {
-        XCTAssertThrowsError(try GitLabDecoding.items(from: data(#"{"message":"x"}"#))) { error in
+        XCTAssertThrowsError(try GitLabDecoding.items(from: data(#"{"message":"x"}"#), baseURL: baseURL)) { error in
             XCTAssertEqual(error as? GitLabError, .badFormat)
         }
     }

@@ -9,6 +9,8 @@ enum GitLabTestFixtures {
         id: Int = 1,
         iid: Int = 65,
         projectID: Int = 42,
+        source: IssueSource = .gitLab,
+        projectPath: String = "group/web",
         ref: String = "web#65",
         kind: GitLabItemKind = .task,
         title: String = "標題",
@@ -18,7 +20,8 @@ enum GitLabTestFixtures {
         updatedAt: Date = Date(timeIntervalSince1970: 1_000)
     ) -> GitLabItem {
         GitLabItem(
-            id: id, iid: iid, projectID: projectID, ref: ref, kind: kind, title: title,
+            id: id, source: source, iid: iid, projectID: projectID, projectPath: projectPath,
+            projectURL: URL(string: "http://gitlab.internal/group/web"), ref: ref, kind: kind, title: title,
             description: description,
             webURL: "http://gitlab.internal/group/web/-/work_items/\(iid)",
             author: author, assignees: assignees, labels: [], milestone: nil,
@@ -55,6 +58,18 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
     private var rules: [String: Rule] = [:]
     private var held: [(key: String, continuation: CheckedContinuation<GitLabResponse, any Error>)] = []
     private var counts: [String: Int] = [:]
+    private var headersByKey: [String: [String: String]] = [:]
+    private var urlsByKey: [String: URL] = [:]
+
+    func lastHeaders(_ key: String) -> [String: String]? {
+        lock.lock(); defer { lock.unlock() }
+        return headersByKey[key]
+    }
+
+    func lastURL(_ key: String) -> URL? {
+        lock.lock(); defer { lock.unlock() }
+        return urlsByKey[key]
+    }
 
     func set(_ key: String, _ rule: Rule) {
         lock.lock(); rules[key] = rule; lock.unlock()
@@ -97,9 +112,11 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
         GitLabResponse(status: status, headers: [:], body: Data(json.utf8))
     }
 
-    private func registerRequest(_ key: String) -> Rule? {
+    private func registerRequest(_ key: String, url: URL, headers: [String: String]) -> Rule? {
         lock.lock(); defer { lock.unlock() }
         counts[key, default: 0] += 1
+        headersByKey[key] = headers
+        urlsByKey[key] = url
         return rules[key]
     }
 
@@ -108,9 +125,9 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
         held.append((key, continuation))
     }
 
-    func get(_ url: URL, token: String) async throws -> GitLabResponse {
+    func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse {
         let key = Self.key(for: url)
-        let rule = registerRequest(key)
+        let rule = registerRequest(key, url: url, headers: headers)
         switch rule {
         case .respond(let json): return Self.response(json)
         case .status(let code): return Self.response("{}", status: code)

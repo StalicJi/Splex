@@ -50,8 +50,11 @@ enum GitLabItemKind: Hashable, Sendable {
 
 struct GitLabItem: Equatable, Sendable, Identifiable {
     let id: Int
+    let source: IssueSource
     let iid: Int
     let projectID: Int
+    let projectPath: String
+    let projectURL: URL?
     let ref: String
     let kind: GitLabItemKind
     let title: String
@@ -63,12 +66,6 @@ struct GitLabItem: Equatable, Sendable, Identifiable {
     let milestone: String?
     let dueDate: String?
     let updatedAt: Date
-
-    /// `webURL` 在 `/-/` 之前的部分，就是專案網址。
-    var projectURL: URL? {
-        guard let separator = webURL.range(of: "/-/") else { return nil }
-        return URL(string: String(webURL[..<separator.lowerBound]))
-    }
 }
 
 struct GitLabItemList: Equatable, Sendable {
@@ -92,8 +89,8 @@ struct GitLabNotes: Equatable, Sendable {
 /// 逐欄位寬鬆解析 GitLab 回應：選填欄位型別怪異時當作沒有，
 /// 必填欄位缺漏的單筆資料直接略過，不讓一筆壞資料拖垮整份清單。
 enum GitLabDecoding {
-    static func items(from data: Data) throws(GitLabError) -> [GitLabItem] {
-        try objects(from: data).compactMap(item(from:))
+    static func items(from data: Data, baseURL: URL) throws(GitLabError) -> [GitLabItem] {
+        try objects(from: data).compactMap { item(from: $0, baseURL: baseURL) }
     }
 
     static func notes(from data: Data) throws(GitLabError) -> [GitLabNote] {
@@ -114,7 +111,7 @@ enum GitLabDecoding {
         return array.compactMap { $0 as? [String: Any] }
     }
 
-    private static func item(from object: [String: Any]) -> GitLabItem? {
+    private static func item(from object: [String: Any], baseURL: URL) -> GitLabItem? {
         guard let id = object["id"] as? Int,
               let iid = object["iid"] as? Int,
               let projectID = object["project_id"] as? Int,
@@ -127,15 +124,21 @@ enum GitLabDecoding {
         let ref = fullReference.map { String($0.split(separator: "/").last ?? "") }
             .flatMap { $0.isEmpty ? nil : $0 } ?? "\(projectID)#\(iid)"
 
+        let webURL = object["web_url"] as? String ?? ""
+        let projectWebURL = webURL.range(of: "/-/").map { String(webURL[..<$0.lowerBound]) }
+
         return GitLabItem(
             id: id,
+            source: .gitLab,
             iid: iid,
             projectID: projectID,
+            projectPath: projectPath(fullReference: fullReference, projectWebURL: projectWebURL, baseURL: baseURL),
+            projectURL: projectWebURL.flatMap { URL(string: $0) },
             ref: ref,
             kind: GitLabItemKind(issueType: object["issue_type"] as? String),
             title: object["title"] as? String ?? "",
             description: object["description"] as? String,
-            webURL: object["web_url"] as? String ?? "",
+            webURL: webURL,
             author: author,
             assignees: (object["assignees"] as? [Any])?
                 .compactMap { ($0 as? [String: Any]).flatMap(user(from:)) } ?? [],
@@ -144,6 +147,17 @@ enum GitLabDecoding {
             dueDate: object["due_date"] as? String,
             updatedAt: updatedAt
         )
+    }
+
+    /// 優先用 `references.full` 最後一個 `#` 前面的部分；沒有時從專案網址去掉 GitLab 網址（含路徑前綴）。
+    private static func projectPath(fullReference: String?, projectWebURL: String?, baseURL: URL) -> String {
+        if let fullReference, let hash = fullReference.lastIndex(of: "#"), hash != fullReference.startIndex {
+            return String(fullReference[..<hash])
+        }
+        guard let projectWebURL else { return "" }
+        let basePrefix = baseURL.absoluteString.hasSuffix("/") ? String(baseURL.absoluteString.dropLast()) : baseURL.absoluteString
+        guard projectWebURL.hasPrefix(basePrefix) else { return "" }
+        return String(projectWebURL.dropFirst(basePrefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
     private static func note(from object: [String: Any]) -> GitLabNote? {

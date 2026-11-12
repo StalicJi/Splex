@@ -8,10 +8,10 @@ struct GitLabResponse: Sendable {
 }
 
 protocol GitLabTransport: Sendable {
-    func get(_ url: URL, token: String) async throws -> GitLabResponse
+    func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse
 }
 
-/// 以 ephemeral session 送出請求。token 只放在 `PRIVATE-TOKEN` header，
+/// 以 ephemeral session 送出請求。header 由各 client 決定（token 只放在 header），
 /// 轉址到不同主機時拒絕跟隨，避免 token 被送到別處。
 final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTaskDelegate {
     // 建構時一次指定（delegate 需要 self），之後不再改動。
@@ -29,9 +29,11 @@ final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTask
         session.invalidateAndCancel()
     }
 
-    func get(_ url: URL, token: String) async throws -> GitLabResponse {
+    func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse {
         var request = URLRequest(url: url)
-        request.setValue(token, forHTTPHeaderField: "PRIVATE-TOKEN")
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         // 轉址被拒絕時，URLSession 會把 3xx 回應原樣交回來。
@@ -66,7 +68,7 @@ final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTask
     }
 }
 
-struct GitLabClient {
+struct GitLabClient: IssueProvider {
     private static let notesShown = 5
 
     let baseURL: URL
@@ -93,8 +95,10 @@ struct GitLabClient {
                 URLQueryItem(name: "scope", value: scope),
                 URLQueryItem(name: "state", value: "opened"),
                 URLQueryItem(name: "per_page", value: "100"),
+                URLQueryItem(name: "order_by", value: "updated_at"),
+                URLQueryItem(name: "sort", value: "desc"),
             ])
-            for item in try GitLabDecoding.items(from: response.body) where seenIDs.insert(item.id).inserted {
+            for item in try GitLabDecoding.items(from: response.body, baseURL: baseURL) where seenIDs.insert(item.id).inserted {
                 items.append(item)
             }
             isTruncated = isTruncated || Self.hasNextPage(response)
@@ -146,7 +150,7 @@ struct GitLabClient {
 
         let response: GitLabResponse
         do {
-            response = try await transport.get(url, token: token)
+            response = try await transport.get(url, headers: ["PRIVATE-TOKEN": token])
         } catch {
             throw Self.mapError(error, host: baseURL.host ?? "")
         }

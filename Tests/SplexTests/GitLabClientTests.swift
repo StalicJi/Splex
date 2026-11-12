@@ -16,8 +16,8 @@ private final class FakeTransport: GitLabTransport, @unchecked Sendable {
         return recorded
     }
 
-    func get(_ url: URL, token: String) async throws -> GitLabResponse {
-        record(url, token)
+    func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse {
+        record(url, headers["PRIVATE-TOKEN"] ?? "")
         return try handler(url)
     }
 
@@ -76,8 +76,8 @@ final class GitLabClientTests: XCTestCase {
         let list = try await client.openItems()
         XCTAssertEqual(list.items.map(\.id), [1, 2, 3])
         XCTAssertEqual(transport.requests.map { $0.url.query }, [
-            "scope=assigned_to_me&state=opened&per_page=100",
-            "scope=created_by_me&state=opened&per_page=100",
+            "scope=assigned_to_me&state=opened&per_page=100&order_by=updated_at&sort=desc",
+            "scope=created_by_me&state=opened&per_page=100&order_by=updated_at&sort=desc",
         ])
     }
 
@@ -92,16 +92,36 @@ final class GitLabClientTests: XCTestCase {
         XCTAssertFalse(truncated)
     }
 
+    func testListRequestsSortByUpdatedAt() async throws {
+        let (client, transport) = client { _ in Fixture.ok("[]") }
+        _ = try await client.openItems()
+        XCTAssertEqual(transport.requests.count, 2)
+        for request in transport.requests {
+            let query = request.url.query ?? ""
+            XCTAssertTrue(query.contains("order_by=updated_at"), query)
+            XCTAssertTrue(query.contains("sort=desc"), query)
+        }
+    }
+
+    func testSendsOnlyPrivateTokenHeader() async throws {
+        let fake = GitLabFakeTransport()
+        fake.set("issues", .respond("[]"))
+        let client = GitLabClient(baseURL: base, token: token, transport: fake)
+        _ = try await client.openItems()
+        XCTAssertEqual(fake.lastHeaders("issues"), ["PRIVATE-TOKEN": "test-token-not-real"])
+        XCTAssertNotNil(fake.lastURL("issues"))
+    }
+
     func testPathPrefixIsKept() async throws {
         let (client, transport) = client(base: URL(string: "http://10.0.0.5/gitlab")!) { _ in Fixture.ok("[]") }
         _ = try await client.openItems()
         XCTAssertEqual(
             transport.requests.first?.url.absoluteString,
-            "http://10.0.0.5/gitlab/api/v4/issues?scope=assigned_to_me&state=opened&per_page=100")
+            "http://10.0.0.5/gitlab/api/v4/issues?scope=assigned_to_me&state=opened&per_page=100&order_by=updated_at&sort=desc")
     }
 
     private func sampleItem() throws -> GitLabItem {
-        try XCTUnwrap(GitLabDecoding.items(from: Data("[\(Fixture.issueJSON(id: 9, iid: 7))]".utf8)).first)
+        try XCTUnwrap(GitLabDecoding.items(from: Data("[\(Fixture.issueJSON(id: 9, iid: 7))]".utf8), baseURL: base).first)
     }
 
     func testRecentNotesFiltersSystemAndKeepsFiveOldestFirst() async throws {
