@@ -21,11 +21,11 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 任務（⇧⌘N）：填名稱與描述，自動建立 `task/` branch 與 worktree，開一個 Workspace 並以描述啟動 claude 或 codex（建立時選）；完成後在 Splex 內審閱 diff（含未 commit 的修改），squash 合併回基底 branch 或丟棄，worktree、branch 與 Workspace 一併清除；審閱時可以在 diff 上雙擊或右鍵留意見，按「貼到 {agent}」（claude 或 codex）把所有意見整理成一段貼進該任務 agent 的輸入框（不會自動送出，確認後自己按 Return）
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
 - 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；背景窗格的長指令（跑超過門檻，預設 10 秒，可在設定調整）結束時也會標示，成功 WAIT、失敗 FAIL，需要 shell integration；⌘⇧U 依新到舊跳到需要注意的終端機
-- GitLab 清單（⌃⌘G，需先設定網址）：蓋住內容區，列出指派給你或你開的 Task 與 Issue（只列還開著的單，每類最多 100 張），依類型分段；右側顯示描述與最近 5 則留言，可拷貝成 prompt（貼給 agent）、在瀏覽器開啟或拷貝連結；有新動態的單標灰色圓點。資料只在打開檢視與按重新整理（⌘R）時更新，沒有背景更新；Esc 或 ⌃⌘G 關閉
+- GitLab 清單（⌃⌘G，需先設定網址）：蓋住內容區，列出指派給你或你開的 Task 與 Issue（只列還開著的單，每個來源（指派給我、我開的）最多 100 張），依類型分段；右側顯示描述與最近 5 則留言，可拷貝成 prompt（貼給 agent）、在瀏覽器開啟或拷貝連結；有新動態的單標灰色圓點。資料只在打開檢視與按重新整理（⌘R）時更新，沒有背景更新；Esc 或 ⌃⌘G 關閉
 
 **設定 GitLab 清單**
 
-1. 在設定視窗的「GitLab」填入網址，例如 `https://gitlab.example.com`；離開輸入框或按 Return 儲存，標題列隨即出現 GitLab 清單按鈕。
+1. 用「設定…」（⌘,）打開設定視窗，在「GitLab」填入網址，例如 `https://gitlab.example.com`；離開輸入框或按 Return 儲存，標題列隨即出現 GitLab 清單按鈕。
 2. 把 Personal Access Token（權限 `read_api`）存進 Keychain，服務名稱 `gitlab-token`、帳號是登入的使用者名稱：
 
    ```sh

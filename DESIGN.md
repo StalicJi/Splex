@@ -292,7 +292,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **工具列**（28pt）：左邊「GitLab · 我的單」（Text Emphasized）接摘要，張數與時間用 Data 字型、說明文字用 Text，都是 `secondaryLabelColor`（例如「Task 9 · Issue 1 · 10:42 更新」，讀取中寫「讀取中…」）；右邊文字動作「重新整理（⌘R）」「關閉（Esc）」用 `controlAccentColor`，讀取中時「重新整理」停用。
 - **左右分欄**（`NSSplitView`，`autosaveName` 為 `SplexGitLabSplit`）：左欄清單預設 340pt、範圍 260～480pt，右欄詳細內容最小 320pt。
 - **清單列：** 依類型分段（Section Header 樣式，`TASK`、`ISSUE`，右側 Data 字型的張數；其他類型依名稱排在後面，0 張的段不顯示），段內依更新時間新到舊。每列兩行：第一行 Data 字型的 `專案#編號`，右側相對時間；第二行標題（Text，最多 2 行、結尾截斷，tooltip 是完整標題）。選取列沿用 Git 歷史清單的無彩灰底（`isEmphasized = false`），不畫卡片。
-- **新動態：** 有新動態的列標題改 Text Emphasized，單號前加 `secondaryLabelColor` 的 `circle.fill`（6pt 灰色圓點），語音名稱加「有新動態」。不使用彩色，也不使用 GitLab 標籤的顏色（One Plate Rule）。
+- **新動態：** 有新動態的列標題改 Text Emphasized，單號前加 `secondaryLabelColor` 的 `circle.fill`（6pt 灰色圓點），語音名稱加「有新動態」。不使用彩色，也不使用 GitLab 標籤的顏色（One Plate Rule）。這顆圓點是「新動態標記」，不是狀態，所以不經 `StatusBadge`；永遠是灰色、不得上色，這是「所有狀態顯示都使用 `StatusBadge`」規則的唯一例外。
 - **詳細內容**（右欄內捲動，換選取時捲回頂端）：單號與類型、標題（Text Emphasized，可換行、可選取）、一行 `secondaryLabelColor` 的開單人／指派／更新時間；標籤、里程碑、期限用 1pt `separatorColor` 細框小標（比照 `GitBadgeView`）；「描述」與「最近留言」兩段用 Subsection Title，不用卡片，留言段上方與留言之間 1pt `separatorColor` 分隔線；底部三顆 push button「拷貝成 prompt」「在瀏覽器開啟」「拷貝連結」，拷貝後文字暫時換成「已拷貝」1.5 秒。
 - **錯誤狀態：** 從沒成功過時，清單與詳細內容的位置換成置中的說明與動作按鈕，工具列摘要寫「讀取失敗」。之前成功過、這次失敗時保留舊清單與選取，工具列摘要換成 FAIL 符號（`xmark.circle.fill`，經 `StatusBadge` 取主題紅）加「更新失敗：…（顯示 10:42 的資料）」，tooltip 是完整說明。留言抓不到只影響「最近留言」段（一行說明加「重試」）。錯誤說明不含 token。
 - **設定視窗：** 「系統通知」下面一組「GitLab」：網址輸入框（寬約 300pt）與下方一行 `secondaryLabelColor` 狀態，旁邊文字動作「重新檢查」；token 只在網址改變後與按「重新檢查」時才讀，打開視窗時不讀 Keychain。
@@ -311,7 +311,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 **The Single Source of Check State Rule.** 任務的檢查狀態只有一個答案：`TaskCheckCoordinator.status(of:)`，任務列、Sidebar、合併 sheet、簡報面板都經 `TaskCheckSummary` 轉成符號、短句與 tooltip，不在某一層自己再判斷「檢查過了沒」。檢查狀態只用 SF Symbols 與彩色文字，不加色塊（One Plate Rule）；檢查失敗不新增提示，WAIT 期間由 Sidebar 尾端符號呈現（The Answered Rule 不變）。
 
-**The Cover Rule.** 終端機被 Git 歷史、審閱或 GitLab 檢視蓋住時（`isTerminalCovered`），終端機選單指令停用、不交出鍵盤焦點、不算「正在看」（提示照常進來）。跳轉（`reveal`）一律先離開審閱，Git 歷史與 GitLab 再交焦點，意見保留。GitLab 檢視另有幾條：
+**The Cover Rule.** 終端機被 Git 歷史、審閱或 GitLab 檢視蓋住時（`isTerminalCovered`），終端機選單指令停用、不交出鍵盤焦點、不算「正在看」（提示照常進來）。跳轉（reveal）一律先離開審閱、Git 歷史與 GitLab 再交焦點，意見保留。GitLab 檢視另有幾條：
 - 關閉 GitLab 時，焦點交給底下可見的審閱或 Git 歷史，沒有才交給作用中終端機。
 - 先關 GitLab 的動作：⌘N、Sidebar「+」按鈕與新任務在動作一開始就關；所有跳轉（⇧⌘U、需要注意清單、系統通知、Inspector 卡片、開啟 SSH）在交焦點給終端機前先關。
 - 任務狀態轉成審閱中（選取的 Workspace 的任務新進入審閱）才關 GitLab；切換到本來就在審閱中的 Workspace 不關。
@@ -328,7 +328,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ## Do's and Don'ts
 
 ### Do:
-- **Do** 所有狀態顯示都使用 `StatusBadge`，不要另做圓點或彩色標籤。
+- **Do** 所有狀態顯示都使用 `StatusBadge`，不要另做圓點或彩色標籤（唯一例外：GitLab 清單的灰色新動態標記，見「GitLab 檢視」）。
 - **Do** 狀態色從 `StatusBadge.palette`（主題 ANSI 色盤）解析，退回系統色。
 - **Do** 非色塊狀態字對 `windowBackgroundColor` 維持 ≥4.5:1。
 - **Do** 讓 RUN、IDLE 保持安靜：Tab 列不為它們顯示旗標。
