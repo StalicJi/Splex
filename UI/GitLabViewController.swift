@@ -12,15 +12,18 @@ import AppKit
 
 /// 版面數值（spec 4.3）。
 enum GitLabLayout {
-    static let toolbarHeight: CGFloat = 28
+    /// 和 Git 歷史的標題列同高。
+    static let toolbarHeight: CGFloat = 36
     static let listDefaultWidth: CGFloat = 340
     static let listMinimumWidth: CGFloat = 260
     static let listMaximumWidth: CGFloat = 480
     static let detailMinimumWidth: CGFloat = 320
+    /// 詳細內容的閱讀寬度上限；右欄更寬時內容靠左、右邊留白。
+    static let detailContentMaximumWidth: CGFloat = 760
     static let splitAutosaveName = "SplexGitLabSplit"
 }
 
-/// 「GitLab · 我的單」檢視：上方 28pt 工具列，下方清單與詳細內容左右分欄；
+/// GitLab「我的單」檢視：上方 36pt 工具列（樣式同 Git 歷史），下方清單與詳細內容左右分欄；
 /// 第一次讀取、沒有單、讀取失敗時，分欄的位置換成置中的說明。
 @MainActor
 final class GitLabViewController: NSViewController, NSSplitViewDelegate {
@@ -55,13 +58,15 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     let listView = GitLabListView()
     private(set) lazy var detailView = GitLabDetailView(openURL: openURL)
     private let messageView = NSView()
-    private let titleLabel = NSTextField(labelWithString: "GitLab · 我的單")
+    private let titleLabel = Typography.sectionHeader("GITLAB")
     private let summaryLabel = NSTextField(labelWithString: "")
     private let failBadge = StatusBadge(style: .glyph)
-    private let refreshButton = GitLabTextButton(
-        title: "重新整理（⌘R）", action: #selector(GitLabActions.refreshGitLab(_:)))
-    private let closeButton = GitLabTextButton(
-        title: "關閉（Esc）", action: #selector(GitLabActions.toggleGitLab(_:)))
+    // target 為 nil：沿 responder chain 送到 `GitLabActions`；⌘R 由選單處理，按鈕不設快捷鍵。
+    private let refreshButton = ContentHeaderButtons.refresh(
+        target: nil, action: #selector(GitLabActions.refreshGitLab(_:)))
+    // 關掉後回到的可能是終端機、審閱或 Git 歷史，所以 tooltip 寫「關閉」而不是「回到終端機」。
+    private let closeButton = ContentHeaderButtons.close(
+        label: "關閉", target: nil, action: #selector(GitLabActions.toggleGitLab(_:)))
     private var shownMessage: Message?
 
     init(board: GitLabBoard, pasteboard: NSPasteboard = .general,
@@ -90,7 +95,6 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 
     private func buildToolbar() {
-        titleLabel.font = Typography.textEmphasized
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -102,10 +106,10 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         let stack = NSStackView(views: [titleLabel, failBadge, summaryLabel, spacer, refreshButton, closeButton])
-        stack.spacing = Spacing.small
+        // 間距照 Git 歷史的標題列：按鈕之間 12pt，標題與摘要之間 8pt。
+        stack.spacing = Spacing.gutter
         stack.setCustomSpacing(Spacing.small, after: titleLabel)
         stack.setCustomSpacing(Spacing.tight, after: failBadge)
-        stack.setCustomSpacing(Spacing.section, after: refreshButton)
         stack.translatesAutoresizingMaskIntoConstraints = false
         toolbarView.addSubview(stack)
         NSLayoutConstraint.activate([

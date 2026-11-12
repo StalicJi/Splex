@@ -1,6 +1,6 @@
 import AppKit
 
-/// 文字動作按鈕（工具列的「重新整理」「關閉」、留言的「重試」）：無外框、`controlAccentColor` 文字。
+/// 文字動作按鈕（留言的「重試」「在瀏覽器看全部留言」）：無外框、`controlAccentColor` 文字。
 @MainActor
 final class GitLabTextButton: NSButton {
     override var isEnabled: Bool {
@@ -34,7 +34,8 @@ final class GitLabTextButton: NSButton {
     }
 }
 
-/// 詳細內容：由上到下是單號與類型、標題、byline、小標、描述、最近留言與三顆按鈕，整個在右欄內捲動。
+/// 詳細內容：由上到下是單號與類型、標題、byline、小標、三顆按鈕、描述、最近留言，整個在右欄內捲動。
+/// 內容寬度上限 `GitLabLayout.detailContentMaximumWidth`、靠左；標題與內文用閱讀字級（`ReadingType`）。
 /// 換選取時重建上半部並捲回頂端；只有留言狀態或相對時間變動時，只重建留言段，不動捲動位置。
 @MainActor
 final class GitLabDetailView: NSView, NSTextViewDelegate {
@@ -61,6 +62,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
                                       action: #selector(GitLabActions.openGitLabItemInBrowser(_:)))
     private let linkButton = NSButton(title: GitLabDetailView.linkTitle, target: nil,
                                       action: #selector(GitLabActions.copyGitLabLink(_:)))
+    private let actionRow = NSStackView()
     private var revertWorkItems: [CopyKind: DispatchWorkItem] = [:]
 
     private var shownItem: GitLabItem?
@@ -118,9 +120,15 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         itemStack.spacing = Spacing.small
         notesStack.spacing = Spacing.small
         documentView.addSubview(contentStack)
+        // 右欄比上限窄時撐滿（扣掉左右邊距）；比上限寬時停在上限、靠左，長文一行才不會太長。
+        let fillWidth = contentStack.widthAnchor.constraint(
+            equalTo: documentView.widthAnchor, constant: -2 * Spacing.gutter)
+        fillWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             contentStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: Spacing.gutter),
-            contentStack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -Spacing.gutter),
+            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: documentView.trailingAnchor, constant: -Spacing.gutter),
+            contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: GitLabLayout.detailContentMaximumWidth),
+            fillWidth,
             contentStack.topAnchor.constraint(equalTo: documentView.topAnchor, constant: Spacing.gutter),
             contentStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -Spacing.section),
         ])
@@ -135,9 +143,9 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         }
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
-        let row = NSStackView(views: [promptButton, openButton, linkButton, spacer])
-        row.spacing = Spacing.small
-        setViews([itemStack, notesStack, row], in: contentStack)
+        actionRow.setViews([promptButton, openButton, linkButton, spacer], in: .leading)
+        actionRow.spacing = Spacing.small
+        setViews([itemStack, notesStack], in: contentStack)
     }
 
     // MARK: - 顯示
@@ -220,7 +228,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         views.append(heading)
 
         let title = NSTextField(wrappingLabelWithString: item.title)
-        title.font = Typography.textEmphasized
+        title.font = ReadingType.title
         title.isSelectable = true
         views.append(title)
 
@@ -233,9 +241,15 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         let tags = Self.makeTags(for: item)
         if !tags.isEmpty { views.append(GitLabFlowView(tags: tags)) }
 
+        // 動作按鈕緊接在單的資訊之後，打開就看得到，不必捲過描述與留言。
+        views.append(actionRow)
+        let separator = Self.makeSeparator()
+        views.append(separator)
         views.append(Typography.subsectionTitle("描述"))
         views.append(descriptionView(for: item, baseURL: baseURL))
         setViews(views, in: itemStack)
+        // 分隔線上下的距離和留言段一致：上方 16pt、下方 8pt。
+        itemStack.setCustomSpacing(Spacing.section, after: actionRow)
     }
 
     private func descriptionView(for item: GitLabItem, baseURL: URL?) -> NSView {
@@ -351,17 +365,35 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         textView.delegate = self
         let attributed = baseURL.map { GitLabMarkdown.render(markdown, projectURL: item.projectURL, baseURL: $0) }
             ?? NSAttributedString(string: markdown, attributes: [.font: Typography.text])
-        textView.textStorage?.setAttributedString(Self.linkStyled(attributed))
+        textView.textStorage?.setAttributedString(Self.readingStyled(attributed))
         return textView
     }
 
-    /// `GitLabMarkdown` 讓連結用一般文字色；在檢視層把連結改回連結色，才看得出能點。
-    private static func linkStyled(_ text: NSAttributedString) -> NSAttributedString {
+    /// `GitLabMarkdown` 用外框字級排版；在檢視層換成閱讀字級：
+    /// 字級放大（保留粗體、斜體與等寬）、加大行距（保留清單縮排），連結改回連結色才看得出能點。
+    private static func readingStyled(_ text: NSAttributedString) -> NSAttributedString {
         let styled = NSMutableAttributedString(attributedString: text)
-        styled.enumerateAttribute(.link, in: NSRange(location: 0, length: styled.length)) { value, range, _ in
+        let whole = NSRange(location: 0, length: styled.length)
+        styled.enumerateAttribute(.font, in: whole) { value, range, _ in
+            styled.addAttribute(.font, value: readingFont(from: value as? NSFont), range: range)
+        }
+        styled.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
+            let base = (value as? NSParagraphStyle) ?? .default
+            guard let style = base.mutableCopy() as? NSMutableParagraphStyle else { return }
+            style.lineHeightMultiple = ReadingType.lineHeightMultiple
+            styled.addAttribute(.paragraphStyle, value: style, range: range)
+        }
+        styled.enumerateAttribute(.link, in: whole) { value, range, _ in
             if value != nil { styled.addAttribute(.foregroundColor, value: NSColor.linkColor, range: range) }
         }
         return styled
+    }
+
+    private static func readingFont(from font: NSFont?) -> NSFont {
+        guard let font else { return .systemFont(ofSize: ReadingType.bodySize) }
+        let isMonospaced = font.fontDescriptor.symbolicTraits.contains(.monoSpace)
+        let size = isMonospaced ? ReadingType.monoSize : ReadingType.bodySize
+        return NSFont(descriptor: font.fontDescriptor, size: size) ?? font
     }
 
     private static func secondaryLabel(_ text: String) -> NSTextField {

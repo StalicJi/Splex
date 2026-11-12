@@ -175,7 +175,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Token**（SF Mono 600，11pt）：狀態字 WAIT／RUN／EXIT／FAIL。
 
 ### Named Rules
-**The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。
+**The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。唯一例外是閱讀區（`ReadingType`）：GitLab 詳細內容的單標題 15pt semibold、描述與留言內文 13pt（等寬 12pt，行距 1.35 倍），因為那裡是讀長文的地方，不是外框；同一區的單號、byline、小標、按鈕仍是 12pt。
 
 **The Mono Is Data Rule.** 等寬字只用在狀態字與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro。SSH 列的名稱是連線目標，算資料，所以用等寬字。
 
@@ -289,11 +289,11 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### GitLab 檢視（`GitLabViewController`）
 - **位置與層級：** 掛在內容區 column 層，連任務列一起蓋住，整個視窗共用一個開關（不是每個 Workspace 各自開），切換 Workspace 時保持開著，Sidebar 照常可用。開著時底下的終端機外框、Git 歷史、審閱一律隱藏，各自的狀態不動，關掉就依原狀態顯示。背景是 `windowBackgroundColor`，不用卡片包住（內容區不用圓角卡片）。
-- **工具列**（28pt）：左邊「GitLab · 我的單」（Text Emphasized）接摘要，張數與時間用 Data 字型、說明文字用 Text，都是 `secondaryLabelColor`（例如「Task 9 · Issue 1 · 10:42 更新」，讀取中寫「讀取中…」）；右邊文字動作「重新整理（⌘R）」「關閉（Esc）」用 `controlAccentColor`，讀取中時「重新整理」停用。
+- **工具列**（36pt，和 Git 歷史的標題列同高、同樣式）：左邊 Section Header「GITLAB」接摘要，張數與時間用 Data 字型、說明文字用 Text，都是 `secondaryLabelColor`（例如「Task 9 · Issue 1 · 10:42 更新」，讀取中寫「讀取中…」）；右邊是和 Git 歷史共用的 `ContentHeaderButtons`：兩顆無框的 `secondaryLabelColor` 圖示，`arrow.clockwise`（tooltip「重新整理（⌘R）」，讀取中停用）與 `xmark`（tooltip「關閉（Esc）」）；Git 歷史的 `xmark` tooltip 是「回到終端機（Esc）」。GitLab 寫「關閉」，因為關掉後回到的可能是審閱或 Git 歷史。
 - **左右分欄**（`NSSplitView`，`autosaveName` 為 `SplexGitLabSplit`）：左欄清單預設 340pt、範圍 260～480pt，右欄詳細內容最小 320pt。
-- **清單列：** 依類型分段（Section Header 樣式，`TASK`、`ISSUE`，右側 Data 字型的張數；其他類型依名稱排在後面，0 張的段不顯示），段內依更新時間新到舊。每列兩行：第一行 Data 字型的 `專案#編號`，右側相對時間；第二行標題（Text，最多 2 行、結尾截斷，tooltip 是完整標題）。選取列沿用 Git 歷史清單的無彩灰底（`isEmphasized = false`），不畫卡片。
+- **清單列：** 依類型分段（Section Header 樣式，`TASK`、`ISSUE`，右側 Data 字型的張數；其他類型依名稱排在後面，0 張的段不顯示）。段標題是 group row：28pt 的灰底橫條（`InspectorGroup.fill`，6pt 圓角，不用彩色），和選取列同寬，第二段起橫條上方留 12pt 段落間距；不吸在上緣（吸住時系統會加橫幅與底線，和其他段標題不一致）。張數和專案列的張數、單的相對時間右緣對齊。段內依專案分組，最近有更新的專案在前、組內依更新時間新到舊；專案列（26pt，不能選）是 `folder.fill`（11pt、`secondaryLabelColor`，同 Sidebar 群組列）＋ Text Emphasized 的專案名稱（單號 `#` 前面的部分）＋右側 Data 字型的張數。單的每列兩行，內容比專案列多縮排 18pt（對齊專案名稱）：第一行 Data 字型的 `#編號`，右側相對時間；第二行標題（Text，最多 2 行、結尾截斷，tooltip 是完整標題）；語音名稱仍念完整的 `專案#編號`。方向鍵跳過段標題與專案列。選取列沿用 Git 歷史清單的無彩灰底（`isEmphasized = false`），不畫卡片。
 - **新動態：** 有新動態的列標題改 Text Emphasized，單號前加 `secondaryLabelColor` 的 `circle.fill`（6pt 灰色圓點），語音名稱加「有新動態」。不使用彩色，也不使用 GitLab 標籤的顏色（One Plate Rule）。這顆圓點是「新動態標記」，不是狀態，所以不經 `StatusBadge`；永遠是灰色、不得上色，這是「所有狀態顯示都使用 `StatusBadge`」規則的唯一例外。
-- **詳細內容**（右欄內捲動，換選取時捲回頂端）：單號與類型、標題（Text Emphasized，可換行、可選取）、一行 `secondaryLabelColor` 的開單人／指派／更新時間；標籤、里程碑、期限用 1pt `separatorColor` 細框小標（比照 `GitBadgeView`）；「描述」與「最近留言」兩段用 Subsection Title，不用卡片，留言段上方與留言之間 1pt `separatorColor` 分隔線；底部三顆 push button「拷貝成 prompt」「在瀏覽器開啟」「拷貝連結」，拷貝後文字暫時換成「已拷貝」1.5 秒。
+- **詳細內容**（右欄內捲動，換選取時捲回頂端；內容寬度上限 760pt、靠左，右欄更寬時右邊留白）：由上到下是單號與類型、標題（閱讀區 15pt semibold，可換行、可選取）、一行 `secondaryLabelColor` 的開單人／指派／更新時間；標籤、里程碑、期限用 1pt `separatorColor` 細框小標（比照 `GitBadgeView`）；接著是三顆 push button「拷貝成 prompt」「在瀏覽器開啟」「拷貝連結」（打開就看得到，不必捲過描述與留言），拷貝後文字暫時換成「已拷貝」1.5 秒；再來是「描述」與「最近留言」兩段，用 Subsection Title，不用卡片，兩段上方與留言之間 1pt `separatorColor` 分隔線（上方 16pt、下方 8pt）。描述與留言內文用閱讀字級（13pt，行距 1.35 倍，等寬 12pt）。
 - **錯誤狀態：** 從沒成功過時，清單與詳細內容的位置換成置中的說明與動作按鈕，工具列摘要寫「讀取失敗」。之前成功過、這次失敗時保留舊清單與選取，工具列摘要換成 FAIL 符號（`xmark.circle.fill`，經 `StatusBadge` 取主題紅）加「更新失敗：…（顯示 10:42 的資料）」，tooltip 是完整說明。留言抓不到只影響「最近留言」段（一行說明加「重試」）。錯誤說明不含 token。
 - **設定視窗：** 「系統通知」下面一組「GitLab」：網址輸入框（寬約 300pt）與下方一行 `secondaryLabelColor` 狀態，旁邊文字動作「重新檢查」；token 只在網址改變後與按「重新檢查」時才讀，打開視窗時不讀 Keychain。
 

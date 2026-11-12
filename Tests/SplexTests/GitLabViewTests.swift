@@ -140,8 +140,16 @@ final class GitLabViewTests: XCTestCase {
         return fields + views
     }
 
+    /// 依文字或語音名稱找按鈕；標題列的圖示與「關閉  esc」要用語音名稱找。
     private func findButton(_ title: String, in root: NSView?) -> NSButton? {
-        descendants(of: NSButton.self, in: root).first { $0.title == title && !$0.isHiddenOrHasHiddenAncestor }
+        descendants(of: NSButton.self, in: root).first {
+            ($0.title == title || $0.accessibilityLabel() == title) && !$0.isHiddenOrHasHiddenAncestor
+        }
+    }
+
+    /// 視窗座標（原點在左下）：數值越大越上面。
+    private func frameInWindow(_ view: NSView) -> NSRect {
+        view.convert(view.bounds, to: nil)
     }
 
     private func button(_ title: String, in root: NSView?, line: UInt = #line) throws -> NSButton {
@@ -161,6 +169,11 @@ final class GitLabViewTests: XCTestCase {
 
     private func pressUp() throws {
         controller.listView.table.keyDown(with: try keyEvent(126, characters: String(UnicodeScalar(NSUpArrowFunctionKey)!)))
+    }
+
+    /// 單所在的列號（段標題與專案列也佔列）。
+    private func itemRow(_ id: Int, line: UInt = #line) throws -> Int {
+        try XCTUnwrap(controller.listView.row(ofItemID: id), "清單裡沒有 \(id)", line: line)
     }
 
     private func texts(ofRow row: Int) -> [NSTextField] {
@@ -184,7 +197,7 @@ final class GitLabViewTests: XCTestCase {
         makeController()
         await refreshAndWait()
 
-        XCTAssertEqual(controller.toolbarView.frame.height, 28)
+        XCTAssertEqual(controller.toolbarView.frame.height, 36, "和 Git 歷史的標題列同高")
         let split = controller.splitView
         XCTAssertEqual(split.autosaveName, "SplexGitLabSplit")
         XCTAssertEqual(controller.listView.frame.width, 340, accuracy: 0.5, "清單欄預設寬 340")
@@ -202,12 +215,13 @@ final class GitLabViewTests: XCTestCase {
         transport.set("issues", .hold)
         makeController()
         let toolbarTexts = { self.visibleTexts(in: self.controller.toolbarView) }
-        XCTAssertTrue(toolbarTexts().contains("GitLab · 我的單"))
+        XCTAssertTrue(toolbarTexts().contains("GITLAB"), "和「GIT 歷史」同樣是 Section Header")
+        XCTAssertFalse(toolbarTexts().contains("GitLab · 我的單"))
 
         board.refresh()
         layOut()
         XCTAssertTrue(toolbarTexts().contains("讀取中…"))
-        XCTAssertFalse(try button("重新整理（⌘R）", in: controller.toolbarView).isEnabled, "讀取中「重新整理」停用")
+        XCTAssertFalse(try button("重新整理", in: controller.toolbarView).isEnabled, "讀取中「重新整理」停用")
         await waitUntil { self.transport.heldCount("issues") > 0 }
 
         transport.release("issues", json: json([
@@ -216,8 +230,60 @@ final class GitLabViewTests: XCTestCase {
         await waitUntil { !self.board.isLoading }
         layOut()
         XCTAssertTrue(toolbarTexts().contains("Task 2 · Issue 1 · 10:42 更新"))
-        XCTAssertTrue(try button("重新整理（⌘R）", in: controller.toolbarView).isEnabled)
-        _ = try button("關閉（Esc）", in: controller.toolbarView)
+        let refresh = try button("重新整理", in: controller.toolbarView)
+        XCTAssertTrue(refresh.isEnabled)
+        XCTAssertNotNil(refresh.image, "重新整理是圖示按鈕")
+        XCTAssertEqual(refresh.title, "")
+        XCTAssertFalse(refresh.isBordered)
+        XCTAssertEqual(refresh.toolTip, "重新整理（⌘R）")
+        XCTAssertEqual(refresh.contentTintColor, .secondaryLabelColor)
+        let close = try button("關閉", in: controller.toolbarView)
+        XCTAssertNotNil(close.image, "關閉也是圖示按鈕（和 Git 歷史同一個元件）")
+        XCTAssertEqual(close.title, "")
+        XCTAssertFalse(close.isBordered)
+        XCTAssertEqual(close.toolTip, "關閉（Esc）", "滑鼠移上去看得到快捷鍵")
+        XCTAssertEqual(close.contentTintColor, .secondaryLabelColor)
+    }
+
+    /// 閱讀區：標題 15pt、內文 13pt（行距 1.35）、等寬 12pt；動作按鈕在描述上方；內容寬度上限 760pt。
+    func testDetailReadingLayout() async throws {
+        serve([issueJSON(id: 1, title: "很長的標題", description: "第一段有 `code` 與 **粗體**\n\n- 項目")])
+        transport.set("notes/1", .respond("[]"))
+        makeController(width: 1600)
+        await refreshAndWait()
+        layOut()
+
+        let detail = controller.detailView
+        let title = try XCTUnwrap(descendants(of: NSTextField.self, in: detail).first { $0.stringValue == "很長的標題" })
+        XCTAssertEqual(title.font?.pointSize, 15)
+        XCTAssertEqual(title.font, NSFont.systemFont(ofSize: 15, weight: .semibold))
+
+        let body = try XCTUnwrap(descendants(of: NSTextView.self, in: detail).first { $0.string.contains("第一段") })
+        let storage = try XCTUnwrap(body.textStorage)
+        let text = storage.string as NSString
+        let plainFont = try XCTUnwrap(storage.attribute(.font, at: text.range(of: "第一段").location, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(plainFont.pointSize, 13)
+        let codeFont = try XCTUnwrap(storage.attribute(.font, at: text.range(of: "code").location, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(codeFont.pointSize, 12)
+        XCTAssertTrue(codeFont.fontDescriptor.symbolicTraits.contains(.monoSpace), "行內程式碼仍是等寬字")
+        let boldFont = try XCTUnwrap(storage.attribute(.font, at: text.range(of: "粗體").location, effectiveRange: nil) as? NSFont)
+        XCTAssertEqual(boldFont.pointSize, 13)
+        XCTAssertTrue(boldFont.fontDescriptor.symbolicTraits.contains(.bold), "放大後保留粗體")
+        for word in ["第一段", "項目"] {
+            let style = storage.attribute(.paragraphStyle, at: text.range(of: word).location, effectiveRange: nil) as? NSParagraphStyle
+            XCTAssertEqual(style?.lineHeightMultiple, 1.35, "\(word) 的行距")
+        }
+        let listStyle = storage.attribute(.paragraphStyle, at: text.range(of: "項目").location, effectiveRange: nil) as? NSParagraphStyle
+        XCTAssertGreaterThan(listStyle?.headIndent ?? 0, 0, "加行距時保留清單縮排")
+
+        let prompt = try button("拷貝成 prompt", in: detail)
+        let descriptionTitle = try XCTUnwrap(descendants(of: NSTextField.self, in: detail).first { $0.stringValue == "描述" })
+        XCTAssertGreaterThan(frameInWindow(prompt).minY, frameInWindow(descriptionTitle).maxY, "動作按鈕在描述上方")
+        XCTAssertGreaterThan(frameInWindow(title).minY, frameInWindow(prompt).maxY, "動作按鈕在標題下方")
+
+        XCTAssertGreaterThan(detail.frame.width, 760 + 24, "右欄要比上限寬，才驗得到上限")
+        XCTAssertLessThanOrEqual(body.frame.width, 760.5, "內容寬度上限 760pt")
+        XCTAssertEqual(frameInWindow(body).minX - frameInWindow(detail).minX, 12, accuracy: 0.5, "靠左，左邊距 12pt")
     }
 
     // MARK: 清單
@@ -228,20 +294,67 @@ final class GitLabViewTests: XCTestCase {
         await refreshAndWait()
 
         let table = controller.listView.table
-        XCTAssertEqual(table.numberOfRows, 5, "兩個段標題＋三張單")
+        XCTAssertEqual(table.numberOfRows, 7, "兩個段標題＋兩個專案列＋三張單")
         XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["TASK", "2"])
-        XCTAssertEqual(texts(ofRow: 3).map(\.stringValue), ["ISSUE", "1"])
+        XCTAssertEqual(texts(ofRow: 1).map(\.stringValue), ["web", "2"], "專案列：名稱與張數")
+        XCTAssertEqual(texts(ofRow: 4).map(\.stringValue), ["ISSUE", "1"])
+        XCTAssertEqual(texts(ofRow: 5).map(\.stringValue), ["api", "1"])
         XCTAssertEqual(texts(ofRow: 0).last?.font, Typography.data, "張數用 Data 字型")
+        XCTAssertEqual(texts(ofRow: 1).first?.font, Typography.textEmphasized, "專案名稱粗體")
+        XCTAssertEqual(try itemRow(1), 2)
+        XCTAssertEqual(try itemRow(3), 6)
 
-        let firstRow = texts(ofRow: 1)
-        let reference = try XCTUnwrap(firstRow.first { $0.stringValue == "web#1" })
+        let firstRow = texts(ofRow: try itemRow(1))
+        let reference = try XCTUnwrap(firstRow.first { $0.stringValue == "#1" }, "專案名稱在專案列，單只寫編號")
         XCTAssertEqual(reference.font, Typography.data)
+        let itemCell = table.view(atColumn: 0, row: try itemRow(1), makeIfNecessary: true)
+        XCTAssertTrue((itemCell?.accessibilityLabel() ?? "").contains("web#1"), "語音名稱仍念完整單號")
         let title = try XCTUnwrap(firstRow.first { $0.stringValue == "第一張" })
         XCTAssertEqual(title.maximumNumberOfLines, 2)
         XCTAssertEqual(title.cell?.truncatesLastVisibleLine, true, "超過兩行時結尾截斷")
         XCTAssertEqual(title.toolTip, "第一張")
         XCTAssertEqual(title.font, Typography.text)
         XCTAssertTrue(firstRow.contains { $0.stringValue == "1 分" }, "右側相對時間")
+    }
+
+    func testSectionHeadersHaveBandAndProjectRowsAreNotSelectable() async throws {
+        serveTwoTasksAndAnIssue()
+        makeController()
+        await refreshAndWait()
+
+        let table = controller.listView.table
+        let delegate = try XCTUnwrap(table.delegate)
+        XCTAssertFalse(table.floatsGroupRows, "段標題不吸頂：吸住時系統會加橫幅與底線，和其他段標題不一致")
+        XCTAssertEqual(delegate.tableView?(table, isGroupRow: 0), true)
+        XCTAssertEqual(delegate.tableView?(table, isGroupRow: 4), true)
+        XCTAssertEqual(delegate.tableView?(table, isGroupRow: 1), false, "專案列不是 group row")
+        XCTAssertEqual(delegate.tableView?(table, isGroupRow: try itemRow(1)), false)
+        XCTAssertEqual(delegate.tableView?(table, shouldSelectRow: 1), false, "專案列不能選")
+        XCTAssertEqual(delegate.tableView?(table, shouldSelectRow: 0), false, "段標題不能選")
+        XCTAssertEqual(table.rect(ofRow: 4).height, GitLabListView.sectionGap + GitLabListView.sectionBandHeight,
+                       "段標題上方留空隙")
+        XCTAssertEqual(table.rect(ofRow: 0).height, GitLabListView.sectionBandHeight, "第一段上面不留段落間距")
+        let headerRowView = try XCTUnwrap(table.rowView(atRow: 4, makeIfNecessary: true))
+        XCTAssertNotEqual(String(describing: type(of: headerRowView)), "NSTableRowView", "段標題用自繪灰底橫條的列")
+
+        let projectIcon = try XCTUnwrap(descendants(of: NSImageView.self, in: table.view(atColumn: 0, row: 1, makeIfNecessary: true)).first)
+        XCTAssertEqual(projectIcon.contentTintColor, .secondaryLabelColor, "資料夾圖示不上色")
+    }
+
+    /// 段標題的張數、專案列的張數、單的相對時間，右緣對齊同一條線。
+    func testRightColumnNumbersAlign() async throws {
+        serveTwoTasksAndAnIssue()
+        makeController()
+        await refreshAndWait()
+        let table = controller.listView.table
+        let sectionCount = try XCTUnwrap(texts(ofRow: 0).last)
+        let projectCount = try XCTUnwrap(texts(ofRow: 1).last)
+        let time = try XCTUnwrap(texts(ofRow: try itemRow(1)).first { $0.stringValue == "1 分" })
+        XCTAssertEqual(sectionCount.stringValue, "2")
+        XCTAssertEqual(projectCount.stringValue, "2")
+        let edge = { (field: NSTextField) in field.convert(field.bounds, to: table).maxX }
+        XCTAssertEqual(edge(sectionCount), edge(time), accuracy: 0.5, "段標題張數和時間對齊")
+        XCTAssertEqual(edge(projectCount), edge(time), accuracy: 0.5, "專案張數和時間對齊")
     }
 
     func testFreshRowIsBoldWithGrayDot() async throws {
@@ -254,8 +367,8 @@ final class GitLabViewTests: XCTestCase {
         serveTwoTasksAndAnIssue(updatedOffset: 30)
         await refreshAndWait()
 
-        let row = controller.listView.table.view(atColumn: 0, row: 1, makeIfNecessary: true)
-        let title = try XCTUnwrap(texts(ofRow: 1).first { $0.stringValue == "第一張" })
+        let row = controller.listView.table.view(atColumn: 0, row: try itemRow(1), makeIfNecessary: true)
+        let title = try XCTUnwrap(texts(ofRow: try itemRow(1)).first { $0.stringValue == "第一張" })
         XCTAssertEqual(title.font, Typography.textEmphasized)
         let dot = try XCTUnwrap(descendants(of: NSImageView.self, in: row).first { $0.identifier == GitLabListView.freshDotIdentifier })
         XCTAssertEqual(dot.contentTintColor, .secondaryLabelColor)
@@ -273,16 +386,16 @@ final class GitLabViewTests: XCTestCase {
 
         let table = controller.listView.table
         let first = try XCTUnwrap(board.state.snapshotItems.first { $0.id == 1 })
-        XCTAssertEqual(table.selectedRow, 1)
+        XCTAssertEqual(table.selectedRow, try itemRow(1))
         XCTAssertTrue(board.isFresh(first), "前提：自動選取的第一張還是新動態")
-        XCTAssertTrue(try XCTUnwrap(texts(ofRow: 1).first { $0.stringValue == "第一張" }).font == Typography.textEmphasized)
+        XCTAssertTrue(try XCTUnwrap(texts(ofRow: try itemRow(1)).first { $0.stringValue == "第一張" }).font == Typography.textEmphasized)
         XCTAssertTrue(table.target === controller.listView)
         XCTAssertNotNil(table.action, "點擊動作已接上")
 
-        controller.listView.confirmClick(onRow: 1)
+        controller.listView.confirmClick(onRow: try itemRow(1))
 
         XCTAssertFalse(board.isFresh(first), "點已選取的列算已讀")
-        XCTAssertEqual(try XCTUnwrap(texts(ofRow: 1).first { $0.stringValue == "第一張" }).font, Typography.text, "不再粗體")
+        XCTAssertEqual(try XCTUnwrap(texts(ofRow: try itemRow(1)).first { $0.stringValue == "第一張" }).font, Typography.text, "不再粗體")
     }
 
     func testSelectionUsesSystemRow() async throws {
@@ -291,8 +404,8 @@ final class GitLabViewTests: XCTestCase {
         await refreshAndWait()
 
         let table = controller.listView.table
-        XCTAssertEqual(table.selectedRow, 1, "預設選第一張，段標題不選")
-        let rowView = try XCTUnwrap(table.rowView(atRow: 1, makeIfNecessary: true))
+        XCTAssertEqual(table.selectedRow, try itemRow(1), "預設選第一張，段標題與專案列不選")
+        let rowView = try XCTUnwrap(table.rowView(atRow: try itemRow(1), makeIfNecessary: true))
         rowView.isEmphasized = true
         XCTAssertFalse(rowView.isEmphasized, "非 key 視窗時系統不給強調色；先設成 true 才測得出來")
         XCTAssertEqual(table.selectionHighlightStyle, .regular)
@@ -302,10 +415,10 @@ final class GitLabViewTests: XCTestCase {
     func testListFooterNoteWhenTruncated() {
         let list = GitLabListView()
         let item = GitLabTestFixtures.item()
-        list.apply(sections: [GitLabSection(kind: .task, items: [item])], isTruncated: true,
+        list.apply(sections: GitLabSections.make([item]), isTruncated: true,
                    selectedID: nil, isFresh: { _ in false }, now: Date())
         XCTAssertTrue(visibleTexts(in: list).contains("只顯示最近更新的 100 張，其餘請到網頁查看。"))
-        list.apply(sections: [GitLabSection(kind: .task, items: [item])], isTruncated: false,
+        list.apply(sections: GitLabSections.make([item]), isTruncated: false,
                    selectedID: nil, isFresh: { _ in false }, now: Date())
         XCTAssertFalse(visibleTexts(in: list).contains("只顯示最近更新的 100 張，其餘請到網頁查看。"))
     }
@@ -508,13 +621,14 @@ final class GitLabViewTests: XCTestCase {
         serveTwoTasksAndAnIssue()
         makeController()
         await refreshAndWait()
-        XCTAssertEqual(controller.listView.table.numberOfRows, 5)
+        let rowCount = controller.listView.table.numberOfRows
+        XCTAssertGreaterThan(rowCount, 0)
 
         transport.set("issues", .fail(URLError(.cannotConnectToHost)))
         await refreshAndWait()
 
-        XCTAssertEqual(controller.listView.table.numberOfRows, 5, "保留清單")
-        XCTAssertEqual(controller.listView.table.selectedRow, 1, "保留選取")
+        XCTAssertEqual(controller.listView.table.numberOfRows, rowCount, "保留清單")
+        XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(1), "保留選取")
         let summary = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.toolbarView)
             .first { $0.stringValue.hasPrefix("更新失敗：") })
         XCTAssertEqual(summary.stringValue, "更新失敗：連不上 GitLab（顯示 10:42 的資料）")
@@ -605,13 +719,14 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(board.selectedID, 2)
         let second = try XCTUnwrap(board.state.snapshotItems.first { $0.id == 2 })
         XCTAssertFalse(board.isFresh(second), "方向鍵選取算使用者已讀")
-        let dots = { self.descendants(of: NSImageView.self, in: self.controller.listView.table.view(atColumn: 0, row: 2, makeIfNecessary: true))
+        let secondRow = try itemRow(2)
+        let dots = { self.descendants(of: NSImageView.self, in: self.controller.listView.table.view(atColumn: 0, row: secondRow, makeIfNecessary: true))
             .filter { $0.identifier == GitLabListView.freshDotIdentifier && !$0.isHiddenOrHasHiddenAncestor } }
         XCTAssertTrue(dots().isEmpty, "新動態圓點消失")
 
         try pressDown()
         XCTAssertEqual(board.selectedID, 3, "從 Task 段最後一張跳到 Issue 段第一張")
-        XCTAssertEqual(controller.listView.table.selectedRow, 4)
+        XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(3), "跳過段標題與專案列")
 
         try pressDown()
         XCTAssertEqual(board.selectedID, 3, "到底不動")
@@ -626,7 +741,7 @@ final class GitLabViewTests: XCTestCase {
         let recorder = RecordingActions()
         controller.nextResponder = recorder
 
-        let titles = ["重新整理（⌘R）", "關閉（Esc）", "拷貝成 prompt", "在瀏覽器開啟", "拷貝連結"]
+        let titles = ["重新整理", "關閉", "拷貝成 prompt", "在瀏覽器開啟", "拷貝連結"]
         for title in titles {
             let target = try button(title, in: controller.view)
             let action = try XCTUnwrap(target.action, title)

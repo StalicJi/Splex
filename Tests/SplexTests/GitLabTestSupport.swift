@@ -8,6 +8,7 @@ enum GitLabTestFixtures {
     static func item(
         id: Int = 1,
         iid: Int = 65,
+        projectID: Int = 42,
         ref: String = "web#65",
         kind: GitLabItemKind = .task,
         title: String = "標題",
@@ -17,7 +18,7 @@ enum GitLabTestFixtures {
         updatedAt: Date = Date(timeIntervalSince1970: 1_000)
     ) -> GitLabItem {
         GitLabItem(
-            id: id, iid: iid, projectID: 42, ref: ref, kind: kind, title: title,
+            id: id, iid: iid, projectID: projectID, ref: ref, kind: kind, title: title,
             description: description,
             webURL: "http://gitlab.internal/group/web/-/work_items/\(iid)",
             author: author, assignees: assignees, labels: [], milestone: nil,
