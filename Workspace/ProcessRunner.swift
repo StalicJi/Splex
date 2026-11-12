@@ -12,7 +12,14 @@ enum ProcessRunnerError: Error, Equatable {
 }
 
 protocol ProcessRunning: Sendable {
-    func run(_ executable: URL, _ arguments: [String], timeout: Duration) async throws -> ProcessResult
+    /// `environment` 為 nil 時繼承 App 的環境；有值時整組取代。
+    func run(_ executable: URL, _ arguments: [String], environment: [String: String]?, timeout: Duration) async throws -> ProcessResult
+}
+
+extension ProcessRunning {
+    func run(_ executable: URL, _ arguments: [String], timeout: Duration) async throws -> ProcessResult {
+        try await run(executable, arguments, environment: nil, timeout: timeout)
+    }
 }
 
 /// 執行外部程式並收集輸出。
@@ -20,7 +27,7 @@ protocol ProcessRunning: Sendable {
 /// 非 0 結束碼照常回傳，由呼叫端判斷；逾時會結束子程序並丟 `.timedOut`；
 /// 所在 Task 被取消時結束子程序並丟 `CancellationError`，不會留下殘留程序。
 struct ProcessRunner: ProcessRunning {
-    func run(_ executable: URL, _ arguments: [String], timeout: Duration) async throws -> ProcessResult {
+    func run(_ executable: URL, _ arguments: [String], environment: [String: String]?, timeout: Duration) async throws -> ProcessResult {
         let handle = ProcessHandle()
         let timer = Task {
             try await Task.sleep(for: timeout)
@@ -31,7 +38,7 @@ struct ProcessRunner: ProcessRunning {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(with: Result {
-                        try Self.runBlocking(executable, arguments, handle: handle)
+                        try Self.runBlocking(executable, arguments, environment: environment, handle: handle)
                     })
                 }
             }
@@ -40,10 +47,11 @@ struct ProcessRunner: ProcessRunning {
         }
     }
 
-    private static func runBlocking(_ executable: URL, _ arguments: [String], handle: ProcessHandle) throws -> ProcessResult {
+    private static func runBlocking(_ executable: URL, _ arguments: [String], environment: [String: String]?, handle: ProcessHandle) throws -> ProcessResult {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
+        if let environment { process.environment = environment }
         let standardOutput = Pipe()
         let standardError = Pipe()
         process.standardOutput = standardOutput

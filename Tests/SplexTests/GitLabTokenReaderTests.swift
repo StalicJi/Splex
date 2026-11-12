@@ -7,7 +7,7 @@ private final class FakeRunner: ProcessRunning, @unchecked Sendable {
 
     init(_ outcome: Result<ProcessResult, any Error>) { self.outcome = outcome }
 
-    func run(_ executable: URL, _ arguments: [String], timeout: Duration) async throws -> ProcessResult {
+    func run(_ executable: URL, _ arguments: [String], environment: [String: String]?, timeout: Duration) async throws -> ProcessResult {
         calls.append((executable, arguments, timeout))
         return try outcome.get()
     }

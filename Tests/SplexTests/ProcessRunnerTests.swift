@@ -55,4 +55,20 @@ final class ProcessRunnerTests: XCTestCase {
             XCTFail("錯誤種類不對：\(error)")
         }
     }
+
+    func testEnvironmentIsReplacedWhenGiven() async throws {
+        let result = try await runner.run(
+            URL(fileURLWithPath: "/usr/bin/env"), [],
+            environment: ["HOME": "/tmp/h", "PATH": "/usr/bin:/bin"], timeout: .seconds(5))
+
+        let lines = result.standardOutput.split(separator: "\n").map(String.init).sorted()
+        XCTAssertEqual(lines, ["HOME=/tmp/h", "PATH=/usr/bin:/bin"])
+    }
+
+    func testNilEnvironmentInherits() async throws {
+        let result = try await runner.run(
+            URL(fileURLWithPath: "/usr/bin/env"), [], environment: nil, timeout: .seconds(5))
+
+        XCTAssertTrue(result.standardOutput.contains("PATH="))
+    }
 }
