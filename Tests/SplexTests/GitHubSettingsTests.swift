@@ -9,6 +9,7 @@ final class GitHubFakeTokenReader: GitLabTokenReading, @unchecked Sendable {
     private var result: Result<String, GitLabError> = .success("test-token-not-real")
     private var gate: CheckedContinuation<Void, Never>?
     private var holds = false
+    private var released = false
 
     var callCount: Int { lock.lock(); defer { lock.unlock() }; return calls }
 
@@ -16,13 +17,17 @@ final class GitHubFakeTokenReader: GitLabTokenReading, @unchecked Sendable {
         lock.lock(); result = newResult; lock.unlock()
     }
 
-    func holdNextRead() { lock.lock(); holds = true; lock.unlock() }
+    func holdNextRead() {
+        lock.lock(); holds = true; released = false; lock.unlock()
+    }
 
+    /// 在同一把鎖下標記放行並取出已停住的 continuation；read 還沒停住時，它之後會看到 released 而直接繼續。
     func release() {
         lock.lock()
+        released = true
+        holds = false
         let pending = gate
         gate = nil
-        holds = false
         lock.unlock()
         pending?.resume()
     }
@@ -33,8 +38,16 @@ final class GitHubFakeTokenReader: GitLabTokenReading, @unchecked Sendable {
         return holds
     }
 
-    private func store(_ continuation: CheckedContinuation<Void, Never>) {
-        lock.lock(); gate = continuation; lock.unlock()
+    /// 「已放行就立即繼續，否則存起來等 release」在同一個鎖區段內完成，避免和 release 交錯而永遠不被 resume。
+    private func parkUntilReleased(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        if released {
+            lock.unlock()
+            continuation.resume()
+        } else {
+            gate = continuation
+            lock.unlock()
+        }
     }
 
     private func currentResult() -> Result<String, GitLabError> {
@@ -44,7 +57,7 @@ final class GitHubFakeTokenReader: GitLabTokenReading, @unchecked Sendable {
 
     func read() async throws(GitLabError) -> String {
         if recordCall() {
-            await withCheckedContinuation { store($0) }
+            await withCheckedContinuation { parkUntilReleased($0) }
         }
         return try currentResult().get()
     }
