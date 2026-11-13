@@ -57,6 +57,7 @@ final class GitLabCallCounter: @unchecked Sendable {
 final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
     enum Rule {
         case respond(String)
+        case respondWithHeaders(String, [String: String])
         case status(Int)
         case fail(any Error)
         case hold
@@ -138,6 +139,8 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
         let rule = registerRequest(key, url: url, headers: headers)
         switch rule {
         case .respond(let json): return Self.response(json)
+        case .respondWithHeaders(let json, let headers):
+            return GitLabResponse(status: 200, headers: headers, body: Data(json.utf8))
         case .status(let code): return Self.response("{}", status: code)
         case .fail(let error): throw error
         case .hold:
@@ -172,5 +175,64 @@ enum GitLabJSON {
         [{"id":1,"body":"\(body)","system":false,"created_at":"2026-01-01T00:00:00Z",
         "author":{"id":1,"username":"alice"}}]
         """
+    }
+}
+
+/// 範圍判斷用的假探測器：依目錄回應 origin，可設延遲；不執行 git 或 ssh。
+final class ScopeFakeProbe: IssueLocationProbing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var origins: [String: OriginLookup] = [:]
+    private var delays: [String: Duration] = [:]
+    private var started: [String: Int] = [:]
+    private var finished: [String: Int] = [:]
+
+    func set(_ directory: String, _ lookup: OriginLookup, delay: Duration? = nil) {
+        lock.withLock {
+            origins[directory] = lookup
+            delays[directory] = delay
+        }
+    }
+
+    func startedCount(_ directory: String) -> Int { lock.withLock { started[directory, default: 0] } }
+
+    func finishedCount(_ directory: String) -> Int { lock.withLock { finished[directory, default: 0] } }
+
+    func origin(of directory: String) async -> OriginLookup {
+        let (lookup, delay) = lock.withLock { () -> (OriginLookup, Duration?) in
+            started[directory, default: 0] += 1
+            return (origins[directory] ?? .notRepository, delays[directory])
+        }
+        if let delay { try? await Task.sleep(for: delay) }
+        lock.withLock { finished[directory, default: 0] += 1 }
+        return lookup
+    }
+
+    func sshHostname(for host: String) async -> String? { nil }
+}
+
+enum GitHubTestJSON {
+    static let user = #"{"id":9,"login":"me","name":"我"}"#
+}
+
+extension GitLabEnvironment {
+    /// 測試用 GitHub 來源：勾選與否由 `isEnabled` 決定，token 是假字串，不執行 gh、不連網路。
+    static func fakeGitHub(
+        isEnabled: @escaping () -> Bool = { true },
+        tokenReader: any GitLabTokenReading = GitLabFakeTokenReader(counter: GitLabCallCounter()),
+        transport: GitLabFakeTransport,
+        defaults: UserDefaults,
+        now: @escaping () -> Date = { Date() }
+    ) -> GitLabEnvironment {
+        GitLabEnvironment(
+            source: .gitHub,
+            isEnabled: isEnabled,
+            apiBaseURL: { GitHubClient.apiBaseURL },
+            webBaseURL: { GitHubClient.webBaseURL },
+            tokenReader: tokenReader,
+            makeTransport: { transport },
+            makeProvider: { _, token, transport in GitHubClient(token: token, transport: transport) },
+            seenStore: GitLabSeenStore(defaults: defaults, keys: .gitHub),
+            refetchesUserEachRefresh: true,
+            now: now)
     }
 }

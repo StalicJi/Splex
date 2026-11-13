@@ -23,15 +23,17 @@ enum GitLabLayout {
     static let splitAutosaveName = "SplexGitLabSplit"
 }
 
-/// GitLab「我的單」檢視：上方 36pt 工具列（樣式同 Git 歷史），下方清單與詳細內容左右分欄；
-/// 第一次讀取、沒有單、讀取失敗時，分欄的位置換成置中的說明。
+/// 「我的單」檢視：上方 36pt 工具列（樣式同 Git 歷史），下方清單與詳細內容左右分欄。
+/// 依作用中終端機位置的範圍（spec 5.4）只顯示一個專案的單；對不到專案、第一次讀取、沒有單、讀取失敗時，
+/// 分欄的位置換成置中的說明。主視窗的選單只問這裡（`currentBoard`、`selectedItem`），不直接問 board。
 @MainActor
 final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private static let privacySettingsURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!
     private static let messageMaximumWidth: CGFloat = 420
 
-    /// 畫面上送出選單動作的按鈕（走 responder chain）。「打開隱私權與安全性設定」與留言的「重試」只在畫面內處理。
+    /// 畫面上送出選單動作的按鈕（走 responder chain）。「打開隱私權與安全性設定」、留言的「重試」
+    /// 與範圍說明的「打開設定」「重試」只在畫面內處理。
     static let buttonActions: [Selector] = [
         #selector(GitLabActions.refreshGitLab(_:)),
         #selector(GitLabActions.toggleGitLab(_:)),
@@ -43,15 +45,43 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 不同的置中說明；相同就不重建。
     private enum Message: Equatable {
         case loading
-        case empty
-        case failure(GitLabError)
+        case empty(isTruncated: Bool)
+        case failure(GitLabError, IssueSource)
+        /// 範圍說明；`.unsupportedHost` 的文字還看設定的 GitLab host，所以一起比較。
+        case scope(IssueScope, gitLabHost: String?)
+    }
+
+    private enum ScopeAction {
+        case openSettings
+        case retry
+    }
+
+    /// 說明文字的一段；`isData` 的段落（`host/路徑`、原文、stderr）用 Data 字型。
+    private struct MessageSegment {
+        let text: String
+        var isData = false
     }
 
     var onClose: (() -> Void)?
 
-    private let board: GitLabBoard
+    private let gitLabBoard: GitLabBoard
+    private let gitHubBoard: GitLabBoard
+    private let resolver: IssueScopeResolver
+    private let settings: () -> IssueScopeSettings
     private let pasteboard: NSPasteboard
     private let openURL: (URL) -> Void
+    private let openSettings: () -> Void
+    private let pendingDelay: Duration
+
+    /// 目前套用的範圍；還沒判斷過是 `.resolving`。
+    private(set) var scope: IssueScope = .resolving
+    /// 位置改變後、判斷結果回來前（spec 5.4 待定期間）：畫面沿用目前範圍，但單的動作停用。
+    private(set) var isScopePending = false
+    private var location = IssueLocation(directory: nil, isSSHPane: false)
+    private var isOpen = false
+    /// 每次重新判斷就加一；結果回來時編號已變（位置又換了、清單關了）就不套用，舊結果仍會寫進 resolver 的快取。
+    private var scopeGeneration = 0
+    private var pendingTimer: Task<Void, Never>?
 
     let toolbarView = NSView()
     let splitView = NSSplitView()
@@ -69,11 +99,20 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         label: "關閉", target: nil, action: #selector(GitLabActions.toggleGitLab(_:)))
     private var shownMessage: Message?
 
-    init(board: GitLabBoard, pasteboard: NSPasteboard = .general,
-         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
-        self.board = board
+    init(
+        gitLabBoard: GitLabBoard, gitHubBoard: GitLabBoard, resolver: IssueScopeResolver,
+        settings: @escaping () -> IssueScopeSettings, pasteboard: NSPasteboard = .general,
+        openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
+        openSettings: @escaping () -> Void = {}, pendingDelay: Duration = .milliseconds(300)
+    ) {
+        self.gitLabBoard = gitLabBoard
+        self.gitHubBoard = gitHubBoard
+        self.resolver = resolver
+        self.settings = settings
         self.pasteboard = pasteboard
         self.openURL = openURL
+        self.openSettings = openSettings
+        self.pendingDelay = pendingDelay
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -90,7 +129,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         buildToolbar()
         buildBody(in: root)
         wireCallbacks()
-        board.onChange = { [weak self] in self?.render() }
+        gitLabBoard.onChange = { [weak self] in self?.render() }
+        gitHubBoard.onChange = { [weak self] in self?.render() }
         render()
     }
 
@@ -165,10 +205,10 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 
     private func wireCallbacks() {
-        listView.onSelect = { [weak self] id in self?.board.select(id, byUser: true) }
+        listView.onSelect = { [weak self] id in self?.currentBoard?.select(id, byUser: true) }
         listView.onCopyLink = { [weak self] in self?.copySelectedLink() }
         listView.onClose = { [weak self] in self?.onClose?() }
-        detailView.onRetryNotes = { [weak self] in self?.board.retryNotes() }
+        detailView.onRetryNotes = { [weak self] in self?.currentBoard?.retryNotes() }
     }
 
     override func viewWillAppear() {
@@ -181,28 +221,74 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         onClose?()
     }
 
+    // MARK: - 對外狀態
+
+    var isAnySourceEnabled: Bool { gitLabBoard.isEnabled || gitHubBoard.isEnabled }
+
+    /// 範圍是專案時是該來源的 board，否則 nil。
+    var currentBoard: GitLabBoard? {
+        guard case .project(let source, _) = scope else { return nil }
+        return board(for: source)
+    }
+
+    /// 待定期間畫面上的單不一定屬於目前位置，所以沒有選取（⌘↩、⌥⌘C、拷貝連結跟著停用）。
+    var selectedItem: GitLabItem? { isScopePending ? nil : currentBoard?.selectedItem }
+
+    var canRefresh: Bool { isOpen && !(currentBoard?.isLoading ?? false) }
+
     // MARK: - 對外動作
+
+    /// 打開清單：判斷目前位置的範圍，範圍是專案時重新整理該來源（只限目前來源）。
+    func open() {
+        isOpen = true
+        resolveScope(refreshesSource: true)
+    }
+
+    func close() {
+        isOpen = false
+        cancelScopeResolution()
+        gitLabBoard.cancelAll()
+        gitHubBoard.cancelAll()
+        render()
+    }
+
+    /// ↻ 與「重試」：清掉目前目錄的 remote 快取重新判斷，範圍是專案時重新整理該來源。
+    func refresh() {
+        guard isOpen else { return }
+        resolver.clearCache(for: location)
+        resolveScope(refreshesSource: true)
+    }
+
+    /// 相同的位置不做事；清單關著時只記下位置，不執行任何程式，打開時才判斷（spec 5.5）。
+    func setLocation(_ location: IssueLocation) {
+        guard location != self.location else { return }
+        self.location = location
+        guard isOpen else { return }
+        resolveScope(refreshesSource: false)
+    }
+
+    /// GitLab 網址或 GitHub 勾選改變後重算範圍：先用快取的 remote（不重跑 git），沒有快取才完整判斷。
+    func settingsDidChange() {
+        guard isOpen else { return }
+        resolveScope(refreshesSource: false)
+    }
 
     func focusList() {
         view.window?.makeFirstResponder(listView.table)
     }
 
-    func refresh() {
-        board.refresh()
-    }
-
     func openSelectedInBrowser() {
-        guard let url = board.selectedItem.flatMap({ URL(string: $0.webURL) }) else { return }
+        guard let url = selectedItem.flatMap({ URL(string: $0.webURL) }) else { return }
         openURL(url)
     }
 
     func copySelectedLink() {
-        guard let item = board.selectedItem else { return }
+        guard let item = selectedItem else { return }
         copy(item.webURL, kind: .link)
     }
 
     func copySelectedPrompt() {
-        guard let item = board.selectedItem else { return }
+        guard let item = selectedItem else { return }
         copy(GitLabPrompt.text(for: item), kind: .prompt)
     }
 
@@ -216,34 +302,130 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         openURL(Self.privacySettingsURL)
     }
 
-    // MARK: - 依 board 狀態更新畫面
+    @objc private func openSettingsFromMessage(_ sender: Any?) {
+        openSettings()
+    }
 
-    private func render() {
-        refreshButton.isEnabled = !board.isLoading
-        switch board.state {
-        case .idle, .loading(previous: nil):
-            showMessage(.loading)
-            setSummary("讀取中…")
-        case .loading(previous: let snapshot?):
-            showContent(of: snapshot)
-            setSummary("讀取中…")
-        case .loaded(let snapshot):
-            if snapshot.items.isEmpty {
-                showMessage(.empty)
-            } else {
-                showContent(of: snapshot)
-            }
-            setSummary(GitLabDisplayText.summary(of: board.visibleSections, fetchedAt: snapshot.fetchedAt))
-        case .failed(let error, previous: nil):
-            showMessage(.failure(error))
-            setSummary("讀取失敗")
-        case .failed(let error, previous: let snapshot?):
-            showContent(of: snapshot)
-            setFailureSummary(error, fetchedAt: snapshot.fetchedAt)
+    @objc private func retryFromMessage(_ sender: Any?) {
+        refresh()
+    }
+
+    // MARK: - 範圍
+
+    /// 快取夠用就直接套用；不夠就等判斷結果：`pendingDelay` 內先沿用目前畫面（動作停用），
+    /// 超過才改顯示「讀取中…」，避免切 Workspace 時畫面閃一下（spec 5.4 D7）。
+    private func resolveScope(refreshesSource: Bool) {
+        cancelScopeResolution()
+        let generation = scopeGeneration
+        let location = location
+        let settings = settings()
+        if let cached = resolver.cachedScope(for: location, settings: settings) {
+            apply(cached, refreshesSource: refreshesSource)
+            return
+        }
+        isScopePending = true
+        render()
+        pendingTimer = Task { [weak self, pendingDelay] in
+            try? await Task.sleep(for: pendingDelay)
+            guard !Task.isCancelled, let self, generation == self.scopeGeneration else { return }
+            self.scope = .resolving
+            self.render()
+        }
+        Task { [weak self, resolver] in
+            let resolved = await resolver.scope(for: location, settings: settings)
+            guard let self, generation == self.scopeGeneration else { return }
+            self.cancelPendingTimer()
+            self.isScopePending = false
+            self.apply(resolved, refreshesSource: refreshesSource)
         }
     }
 
-    private func showContent(of snapshot: GitLabBoard.Snapshot) {
+    private func cancelScopeResolution() {
+        scopeGeneration += 1
+        cancelPendingTimer()
+        isScopePending = false
+    }
+
+    private func cancelPendingTimer() {
+        pendingTimer?.cancel()
+        pendingTimer = nil
+    }
+
+    /// 專案範圍：該來源只看那個專案，還沒抓過（或打開清單、↻）就抓；另一個來源一張都不看。
+    /// 其他範圍兩個來源都不看，畫面顯示說明。
+    private func apply(_ newScope: IssueScope, refreshesSource: Bool) {
+        scope = newScope
+        if case .project(let source, let path) = newScope {
+            let target = board(for: source)
+            board(for: source == .gitLab ? .gitHub : .gitLab).setVisibility(.hidden)
+            target.setVisibility(.project(path))
+            if refreshesSource || target.state == .idle { target.refresh() }
+        } else {
+            gitLabBoard.setVisibility(.hidden)
+            gitHubBoard.setVisibility(.hidden)
+        }
+        render()
+    }
+
+    private func board(for source: IssueSource) -> GitLabBoard {
+        source == .gitLab ? gitLabBoard : gitHubBoard
+    }
+
+    // MARK: - 依範圍與 board 狀態更新畫面
+
+    private func render() {
+        guard isViewLoaded else { return }
+        detailView.setActionsEnabled(!isScopePending)
+        refreshButton.isEnabled = !(currentBoard?.isLoading ?? false)
+        guard case .project(let source, let path) = scope, let board = currentBoard else {
+            setTitle("我的單")
+            if scope == .resolving {
+                showMessage(.loading)
+                setSummary("讀取中…")
+            } else {
+                showMessage(.scope(scope, gitLabHost: settings().gitLabBaseURL?.host))
+                setSummary("")
+            }
+            return
+        }
+        setTitle(source == .gitHub ? "GITHUB" : "GITLAB")
+        let projectName = Self.lastPathComponent(board.visibleItems.first?.projectPath ?? path)
+        switch board.state {
+        case .idle, .loading(previous: nil):
+            showMessage(.loading)
+            setSummary("讀取中…", projectName: projectName)
+        case .loading(previous: let snapshot?):
+            showItems(of: snapshot, in: board)
+            setSummary("讀取中…", projectName: projectName)
+        case .loaded(let snapshot):
+            showItems(of: snapshot, in: board)
+            setSummary(GitLabDisplayText.summary(
+                projectName: projectName, sections: board.visibleSections, fetchedAt: snapshot.fetchedAt))
+        case .failed(let error, previous: nil):
+            showMessage(.failure(error, source))
+            setSummary("讀取失敗")
+        case .failed(let error, previous: let snapshot?):
+            showItems(of: snapshot, in: board)
+            setFailureSummary(error.presentation(for: source).message, projectName: projectName,
+                              fetchedAt: snapshot.fetchedAt)
+        }
+    }
+
+    /// 專案名稱用 API 的大小寫（第一張單的路徑）；沒有單時用 origin 的路徑。
+    private static func lastPathComponent(_ path: String) -> String {
+        path.split(separator: "/").last.map(String.init) ?? path
+    }
+
+    /// 來源有單但這個專案沒有時，顯示說明而不是空清單。
+    private func showItems(of snapshot: GitLabBoard.Snapshot, in board: GitLabBoard) {
+        if board.visibleItems.isEmpty {
+            showMessage(.empty(isTruncated: snapshot.isTruncated))
+        } else {
+            showContent(of: snapshot, in: board)
+        }
+    }
+
+    private func showContent(of snapshot: GitLabBoard.Snapshot, in board: GitLabBoard) {
         splitView.isHidden = false
         messageView.isHidden = true
         shownMessage = nil
@@ -280,35 +462,115 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         switch message {
         case .loading:
             stack.addArrangedSubview(Self.centeredLabel("讀取中…", color: .secondaryLabelColor))
-        case .empty:
-            stack.addArrangedSubview(Self.centeredLabel("沒有指派給你或你開的單。", color: .secondaryLabelColor))
-        case .failure(let error):
-            stack.addArrangedSubview(Self.centeredLabel(error.message, color: .labelColor))
-            if let hint = error.tokenHint {
-                let command = Self.centeredLabel(hint.command, color: .labelColor)
-                command.font = Typography.data
-                stack.addArrangedSubview(command)
-                if let note = hint.note {
-                    stack.addArrangedSubview(Self.centeredLabel(note, color: .secondaryLabelColor))
-                }
+        case .empty(let isTruncated):
+            stack.addArrangedSubview(Self.centeredLabel("這個專案沒有指派給你或你開的單。", color: .secondaryLabelColor))
+            if isTruncated {
+                stack.addArrangedSubview(Self.centeredLabel(
+                    "只抓了最近更新的 100 筆，這個專案的單可能沒有全部列出。", color: .secondaryLabelColor))
             }
-            let refresh = NSButton(title: "重新整理", target: nil, action: #selector(GitLabActions.refreshGitLab(_:)))
-            refresh.bezelStyle = .rounded
-            refresh.font = Typography.text
-            var actions: [NSView] = [refresh]
-            if error.offersPrivacySettings {
-                let privacy = NSButton(title: "打開隱私權與安全性設定", target: self, action: #selector(openPrivacySettings(_:)))
-                privacy.bezelStyle = .rounded
-                privacy.font = Typography.text
-                actions.append(privacy)
-                actions.append(Self.centeredLabel("› 區域網路", color: .secondaryLabelColor))
+        case .failure(let error, let source):
+            addFailure(error.presentation(for: source), to: stack)
+        case .scope(let scope, let gitLabHost):
+            let explanation = Self.scopeExplanation(scope, gitLabHost: gitLabHost)
+            let label = Self.centeredLabel(segments: explanation.segments, color: .secondaryLabelColor)
+            stack.addArrangedSubview(label)
+            if let action = explanation.action {
+                let button = action == .openSettings
+                    ? NSButton(title: "打開設定", target: self, action: #selector(openSettingsFromMessage(_:)))
+                    : NSButton(title: "重試", target: self, action: #selector(retryFromMessage(_:)))
+                button.bezelStyle = .rounded
+                button.font = Typography.text
+                stack.setCustomSpacing(Spacing.section, after: label)
+                stack.addArrangedSubview(button)
             }
-            let row = NSStackView(views: actions)
-            row.spacing = Spacing.small
-            stack.setCustomSpacing(Spacing.section, after: stack.arrangedSubviews.last ?? refresh)
-            stack.addArrangedSubview(row)
         }
         return stack
+    }
+
+    private func addFailure(_ presentation: GitLabErrorPresentation, to stack: NSStackView) {
+        stack.addArrangedSubview(Self.centeredLabel(presentation.message, color: .labelColor))
+        if let hint = presentation.hint {
+            let command = Self.centeredLabel(hint.command, color: .labelColor)
+            command.font = Typography.data
+            stack.addArrangedSubview(command)
+            if let note = hint.note {
+                stack.addArrangedSubview(Self.centeredLabel(note, color: .secondaryLabelColor))
+            }
+        }
+        let refresh = NSButton(title: "重新整理", target: nil, action: #selector(GitLabActions.refreshGitLab(_:)))
+        refresh.bezelStyle = .rounded
+        refresh.font = Typography.text
+        var actions: [NSView] = [refresh]
+        if presentation.offersPrivacySettings {
+            let privacy = NSButton(title: "打開隱私權與安全性設定", target: self, action: #selector(openPrivacySettings(_:)))
+            privacy.bezelStyle = .rounded
+            privacy.font = Typography.text
+            actions.append(privacy)
+            actions.append(Self.centeredLabel("› 區域網路", color: .secondaryLabelColor))
+        }
+        let row = NSStackView(views: actions)
+        row.spacing = Spacing.small
+        stack.setCustomSpacing(Spacing.section, after: stack.arrangedSubviews.last ?? refresh)
+        stack.addArrangedSubview(row)
+    }
+
+    /// spec 4.6 的範圍說明與按鈕。
+    private static func scopeExplanation(
+        _ scope: IssueScope, gitLabHost: String?
+    ) -> (segments: [MessageSegment], action: ScopeAction?) {
+        switch scope {
+        case .noWorkspace:
+            return ([MessageSegment(text: "還沒有任何 Workspace。")], nil)
+        case .sshPane:
+            return ([MessageSegment(text: "SSH 窗格裡的專案不支援，請切到本機的終端機。")], nil)
+        case .notRepository:
+            return ([MessageSegment(text: "這個 Workspace 不是 git repository。")], nil)
+        case .noOrigin:
+            return ([MessageSegment(text: "這個 repository 沒有 origin remote。")], nil)
+        case .gitUnavailable:
+            return ([MessageSegment(text: "找不到可用的 git（需要 Xcode Command Line Tools）。")], nil)
+        case .unsupportedHost(let host, let path):
+            var segments = [
+                MessageSegment(text: "origin 在 "), MessageSegment(text: "\(host)/\(path)", isData: true),
+                MessageSegment(text: "，不是 GitHub，"),
+            ]
+            if let gitLabHost {
+                segments += [
+                    MessageSegment(text: "也不是設定的 GitLab（"), MessageSegment(text: gitLabHost, isData: true),
+                    MessageSegment(text: "）。"),
+                ]
+            } else {
+                segments.append(MessageSegment(text: "也還沒設定 GitLab 網址。"))
+            }
+            return (segments, .openSettings)
+        case .gitHubDisabled:
+            return ([MessageSegment(text: "這是 GitHub 專案，GitHub 尚未開啟。")], .openSettings)
+        case .unparsableOrigin(let origin):
+            return ([
+                MessageSegment(text: "看不懂 origin 的網址："), MessageSegment(text: origin, isData: true),
+                MessageSegment(text: "。"),
+            ], nil)
+        case .failed(let reason):
+            // 逾時是我們寫的說明，不是 git 的 stderr。
+            return ([
+                MessageSegment(text: "讀取 git remote 失敗："), MessageSegment(text: reason, isData: reason != "逾時"),
+            ], .retry)
+        case .resolving, .project:
+            return ([], nil)
+        }
+    }
+
+    private static func centeredLabel(segments: [MessageSegment], color: NSColor) -> NSTextField {
+        let label = centeredLabel("", color: color)
+        let text = NSMutableAttributedString()
+        for segment in segments {
+            text.append(NSAttributedString(string: segment.text, attributes: [
+                .font: segment.isData ? Typography.data : Typography.text, .foregroundColor: color,
+            ]))
+        }
+        label.attributedStringValue = text
+        label.alignment = .center
+        return label
     }
 
     private static func centeredLabel(_ text: String, color: NSColor) -> NSTextField {
@@ -321,49 +583,34 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         return label
     }
 
-    // MARK: - 工具列摘要
+    // MARK: - 工具列
 
-    private func setSummary(_ text: String) {
-        failBadge.isHidden = true
-        summaryLabel.toolTip = nil
-        summaryLabel.attributedStringValue = Self.summaryText(text)
+    private func setTitle(_ title: String) {
+        titleLabel.attributedStringValue = Typography.sectionHeaderText(title)
     }
 
-    private func setFailureSummary(_ error: GitLabError, fetchedAt: Date) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        let reason = Self.shortReason(of: error)
+    private func setSummary(_ text: String, projectName: String? = nil) {
+        setSummary(GitLabDisplayText.summary(projectName: projectName, detail: text))
+    }
+
+    private func setSummary(_ text: NSAttributedString) {
+        failBadge.isHidden = true
+        summaryLabel.toolTip = nil
+        summaryLabel.attributedStringValue = text
+    }
+
+    private func setFailureSummary(_ message: String, projectName: String, fetchedAt: Date) {
         failBadge.status = .failed
         failBadge.isHidden = false
-        summaryLabel.toolTip = error.message
-        summaryLabel.attributedStringValue = Self.summaryText("更新失敗：\(reason)（顯示 \(formatter.string(from: fetchedAt)) 的資料）")
+        summaryLabel.toolTip = message
+        let detail = "更新失敗：\(Self.shortReason(of: message))（顯示 \(GitLabDisplayText.clockTime(fetchedAt)) 的資料）"
+        summaryLabel.attributedStringValue = GitLabDisplayText.summary(projectName: projectName, detail: detail)
     }
 
     /// 完整說明太長，工具列只放第一句，並拿掉括號裡的補充（主機名稱、HTTP 狀態碼）；完整說明放在 tooltip。
-    private static func shortReason(of error: GitLabError) -> String {
-        let firstSentence = error.message.components(separatedBy: "。").first ?? error.message
+    private static func shortReason(of message: String) -> String {
+        let firstSentence = message.components(separatedBy: "。").first ?? message
         return firstSentence.components(separatedBy: "（").first ?? firstSentence
-    }
-
-    /// 張數與時間（數字、冒號、斜線）用 Data 字型，說明文字用 Text；整段都是次要色。
-    private static func summaryText(_ text: String) -> NSAttributedString {
-        let result = NSMutableAttributedString(string: text, attributes: [
-            .font: Typography.text, .foregroundColor: NSColor.secondaryLabelColor,
-        ])
-        let dataCharacters = CharacterSet(charactersIn: "0123456789:/")
-        var runStart: String.Index?
-        func closeRun(at end: String.Index) {
-            guard let start = runStart else { return }
-            result.addAttribute(.font, value: Typography.data, range: NSRange(start..<end, in: text))
-            runStart = nil
-        }
-        for index in text.indices {
-            let isData = text[index].unicodeScalars.allSatisfy { dataCharacters.contains($0) }
-            if isData, runStart == nil { runStart = index }
-            if !isData { closeRun(at: index) }
-        }
-        closeRun(at: text.endIndex)
-        return result
     }
 
     // MARK: - NSSplitViewDelegate

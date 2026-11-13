@@ -18,13 +18,25 @@ private final class RecordingActions: NSResponder, GitLabActions {
     func copyGitLabPrompt(_ sender: Any?) { received.append(#selector(GitLabActions.copyGitLabPrompt(_:))) }
 }
 
-/// GitLab 清單與詳細內容：離屏視窗＋假環境（假 token、假傳輸層、獨立的 UserDefaults 與剪貼簿），不連網路。
+/// 清單與詳細內容：離屏視窗＋假環境（假 token、假傳輸層、假範圍探測器、獨立的 UserDefaults 與剪貼簿），
+/// 不連網路、不執行 git 或 gh。
 @MainActor
 final class GitLabViewTests: XCTestCase {
+    private static let webLocation = IssueLocation(directory: "/repo/web", isSSHPane: false)
+    private static let l1Location = IssueLocation(directory: "/repo/l1", isSSHPane: false)
+    private static let demoLocation = IssueLocation(directory: "/repo/demo", isSSHPane: false)
+
     private var suiteName = ""
     private var defaults: UserDefaults!
+    private var preferences: GitLabPreferences!
     private var transport: GitLabFakeTransport!
     private var board: GitLabBoard!
+    private var gitHubTransport: GitLabFakeTransport!
+    private var gitHubBoard: GitLabBoard!
+    private var gitHubEnabled = true
+    private var probe: ScopeFakeProbe!
+    private var resolver: IssueScopeResolver!
+    private var openSettingsCount = 0
     private var pasteboard: NSPasteboard!
     private var opened: [URL] = []
     private var controller: GitLabViewController!
@@ -39,15 +51,26 @@ final class GitLabViewTests: XCTestCase {
         defaults = UserDefaults(suiteName: suiteName)
         transport = GitLabFakeTransport()
         transport.set("user", .respond(GitLabJSON.user))
+        gitHubTransport = GitLabFakeTransport()
+        gitHubTransport.set("user", .respond(GitHubTestJSON.user))
+        gitHubEnabled = true
+        probe = ScopeFakeProbe()
+        probe.set("/repo/web", .url("http://gitlab.internal/group/web.git"))
+        probe.set("/repo/l1", .url("http://gitlab.internal/group/l1-ems.git"))
+        probe.set("/repo/demo", .url("https://github.com/octo/demo.git"))
+        resolver = IssueScopeResolver(probe: probe)
         pasteboard = NSPasteboard(name: .init("SplexTests-\(UUID())"))
         opened = []
         closeCount = 0
+        openSettingsCount = 0
         UserDefaults.standard.removeObject(forKey: splitFramesKey)
         makeBoard(tokenReader: GitLabFakeTokenReader(counter: GitLabCallCounter()))
+        makeGitHubBoard(tokenReader: GitLabFakeTokenReader(counter: GitLabCallCounter()))
     }
 
     override func tearDown() async throws {
         board?.cancelAll()
+        gitHubBoard?.cancelAll()
         window?.orderOut(nil)
         controller = nil
         window = nil
@@ -59,7 +82,7 @@ final class GitLabViewTests: XCTestCase {
     // MARK: 測試用工具
 
     private func makeBoard(tokenReader: any GitLabTokenReading) {
-        let preferences = GitLabPreferences(defaults: defaults)
+        preferences = GitLabPreferences(defaults: defaults)
         preferences.save(URL(string: "http://gitlab.internal"))
         let fake = transport!
         let fetchedAt = fetchedAt
@@ -71,8 +94,23 @@ final class GitLabViewTests: XCTestCase {
             now: { fetchedAt }))
     }
 
-    private func makeController(width: CGFloat = 900) {
-        controller = GitLabViewController(board: board, pasteboard: pasteboard, openURL: { [unowned self] in opened.append($0) })
+    private func makeGitHubBoard(tokenReader: any GitLabTokenReading) {
+        let fetchedAt = fetchedAt
+        gitHubBoard = GitLabBoard(environment: .fakeGitHub(
+            isEnabled: { [unowned self] in gitHubEnabled },
+            tokenReader: tokenReader, transport: gitHubTransport, defaults: defaults, now: { fetchedAt }))
+    }
+
+    /// 建立畫面；有 `location` 時打開清單並等範圍判斷完成（預設是 GitLab 的 `group/web`）。
+    private func makeController(width: CGFloat = 900, location: IssueLocation? = webLocation) async {
+        controller = GitLabViewController(
+            gitLabBoard: board, gitHubBoard: gitHubBoard, resolver: resolver,
+            settings: { [unowned self] in
+                IssueScopeSettings(gitLabBaseURL: preferences.baseURL, isGitHubEnabled: gitHubEnabled)
+            },
+            pasteboard: pasteboard, openURL: { [unowned self] in opened.append($0) },
+            openSettings: { [unowned self] in openSettingsCount += 1 },
+            pendingDelay: .milliseconds(50))
         controller.onClose = { [unowned self] in closeCount += 1 }
         controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 600)
         window = NSWindow(contentRect: controller.view.frame, styleMask: [.titled], backing: .buffered, defer: true)
@@ -80,6 +118,39 @@ final class GitLabViewTests: XCTestCase {
         window.contentViewController = controller
         window.setContentSize(NSSize(width: width, height: 600))
         layOut()
+        guard let location else { return }
+        controller.setLocation(location)
+        controller.open()
+        await waitUntil { !self.controller.isScopePending }
+        layOut()
+    }
+
+    /// 換位置並等範圍判斷完成。
+    private func show(_ location: IssueLocation) async {
+        controller.setLocation(location)
+        await waitUntil { !self.controller.isScopePending }
+        layOut()
+    }
+
+    private func toolbarTexts() -> [String] {
+        visibleTexts(in: controller.toolbarView).filter { !$0.isEmpty }
+    }
+
+    /// 詳細內容的三顆動作按鈕（不論是否隱藏）。
+    private func actionButtons(line: UInt = #line) -> [NSButton] {
+        let buttons = descendants(of: NSButton.self, in: controller.detailView)
+            .filter { ["拷貝成 prompt", "在瀏覽器開啟", "拷貝連結"].contains($0.title) }
+        XCTAssertEqual(buttons.count, 3, line: line)
+        return buttons
+    }
+
+    private func gitHubIssues(_ objects: [String]) {
+        gitHubTransport.set("issues", .respond(GitHubJSON.list(objects)))
+    }
+
+    private func isFailed(_ board: GitLabBoard) -> Bool {
+        if case .failed = board.state { return true }
+        return false
     }
 
     private func layOut() {
@@ -186,7 +257,7 @@ final class GitLabViewTests: XCTestCase {
         serve([
             issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(-60 + updatedOffset)),
             issueJSON(id: 2, ref: "web#2", title: "第二張", updated: now.addingTimeInterval(-120 + updatedOffset)),
-            issueJSON(id: 3, ref: "api#3", kind: "issue", title: "第三張", updated: now.addingTimeInterval(-180 + updatedOffset)),
+            issueJSON(id: 3, ref: "web#3", kind: "issue", title: "第三張", updated: now.addingTimeInterval(-180 + updatedOffset)),
         ])
     }
 
@@ -194,7 +265,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testLayoutMatchesSpec() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
 
         XCTAssertEqual(controller.toolbarView.frame.height, 36, "和 Git 歷史的標題列同高")
@@ -212,15 +283,14 @@ final class GitLabViewTests: XCTestCase {
 
     func testToolbarTitleAndSummary() async throws {
         transport.set("issues", .hold)
-        transport.set("issues", .hold)
-        makeController()
+        await makeController()
         let toolbarTexts = { self.visibleTexts(in: self.controller.toolbarView) }
         XCTAssertTrue(toolbarTexts().contains("GITLAB"), "和「GIT 歷史」同樣是 Section Header")
         XCTAssertFalse(toolbarTexts().contains("GitLab · 我的單"))
 
-        board.refresh()
         layOut()
-        XCTAssertTrue(toolbarTexts().contains("讀取中…"))
+        XCTAssertTrue(board.isLoading, "打開清單就重新整理目前來源")
+        XCTAssertTrue(toolbarTexts().contains("web · 讀取中…"))
         XCTAssertFalse(try button("重新整理", in: controller.toolbarView).isEnabled, "讀取中「重新整理」停用")
         await waitUntil { self.transport.heldCount("issues") > 0 }
 
@@ -229,7 +299,7 @@ final class GitLabViewTests: XCTestCase {
         ]))
         await waitUntil { !self.board.isLoading }
         layOut()
-        XCTAssertTrue(toolbarTexts().contains("Task 2 · Issue 1 · 10:42 更新"))
+        XCTAssertTrue(toolbarTexts().contains("web · Task 2 · Issue 1 · 10:42 更新"))
         let refresh = try button("重新整理", in: controller.toolbarView)
         XCTAssertTrue(refresh.isEnabled)
         XCTAssertNotNil(refresh.image, "重新整理是圖示按鈕")
@@ -249,7 +319,7 @@ final class GitLabViewTests: XCTestCase {
     func testDetailReadingLayout() async throws {
         serve([issueJSON(id: 1, title: "很長的標題", description: "第一段有 `code` 與 **粗體**\n\n- 項目")])
         transport.set("notes/1", .respond("[]"))
-        makeController(width: 1600)
+        await makeController(width: 1600)
         await refreshAndWait()
         layOut()
 
@@ -290,7 +360,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testSectionsAndRows() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
 
         let table = controller.listView.table
@@ -319,7 +389,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testSectionHeadersHaveBandAndAreNotSelectable() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
 
         let table = controller.listView.table
@@ -339,7 +409,7 @@ final class GitLabViewTests: XCTestCase {
     /// 段標題的張數、單的相對時間，右緣對齊同一條線。
     func testRightColumnNumbersAlign() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         let table = controller.listView.table
         let sectionCount = try XCTUnwrap(texts(ofRow: 0).last)
@@ -350,13 +420,13 @@ final class GitLabViewTests: XCTestCase {
     }
 
     func testListAccessibilityLabel() async throws {
-        makeController()
+        await makeController()
         XCTAssertEqual(controller.listView.table.accessibilityLabel(), "我的單")
     }
 
     func testFreshRowIsBoldWithGrayDot() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         XCTAssertTrue(descendants(of: NSImageView.self, in: controller.listView.table).filter { $0.identifier == GitLabListView.freshDotIdentifier }.isEmpty,
                       "第一次抓取建立基準，沒有新動態")
@@ -376,7 +446,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testClickingSelectedFreshRowMarksItSeen() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         serveTwoTasksAndAnIssue(updatedOffset: 30)
         await refreshAndWait()
@@ -397,7 +467,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testSelectionUsesSystemRow() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
 
         let table = controller.listView.table
@@ -425,7 +495,7 @@ final class GitLabViewTests: XCTestCase {
     func testDueDateChipShowsFullTextAndIsWideEnough() async throws {
         serve([issueJSON(id: 1, ref: "web#65", title: "有期限的單", due: "2026-11-10", assigned: true)])
         transport.set("notes/1", .respond("[]"))
-        makeController()
+        await makeController()
         await refreshAndWait()
         layOut()
 
@@ -454,7 +524,7 @@ final class GitLabViewTests: XCTestCase {
         ])
         transport.set("notes/1", .respond("[]"))
         transport.set("notes/2", .respond("[]"))
-        makeController()
+        await makeController()
         await refreshAndWait()
         await waitUntil { self.board.notesState(for: 1) != nil && self.board.notesState(for: 1) != .loading }
         layOut()
@@ -567,7 +637,7 @@ final class GitLabViewTests: XCTestCase {
             issueJSON(id: 1, title: "長的", description: longDescription, updated: now.addingTimeInterval(-60)),
             issueJSON(id: 2, ref: "web#2", title: "短的", updated: now.addingTimeInterval(-120)),
         ])
-        makeController()
+        await makeController()
         await refreshAndWait()
 
         let clip = controller.detailView.scrollView.contentView
@@ -586,13 +656,13 @@ final class GitLabViewTests: XCTestCase {
 
     func testErrorStates() async throws {
         makeBoard(tokenReader: FailingTokenReader(error: .tokenNotFound))
-        makeController()
+        await makeController()
         await refreshAndWait()
 
         let texts = visibleTexts(in: controller.view)
         XCTAssertTrue(texts.contains("讀取失敗"), "從沒成功過：摘要寫讀取失敗")
         XCTAssertTrue(texts.contains("Keychain 裡找不到 gitlab-token。"))
-        let hint = try XCTUnwrap(GitLabError.tokenNotFound.tokenHint)
+        let hint = try XCTUnwrap(GitLabError.tokenNotFound.presentation(for: .gitLab).hint)
         XCTAssertTrue(texts.contains(hint.command))
         XCTAssertTrue(texts.contains(try XCTUnwrap(hint.note)))
         let command = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.view).first { $0.stringValue == hint.command })
@@ -605,7 +675,7 @@ final class GitLabViewTests: XCTestCase {
     /// 連不上：多一顆打開隱私權設定的按鈕，並指出路徑。
     func testUnreachableOffersPrivacySettings() async throws {
         transport.set("issues", .fail(URLError(.cannotConnectToHost)))
-        makeController()
+        await makeController()
         await refreshAndWait()
         let texts = visibleTexts(in: controller.view)
         XCTAssertTrue(texts.contains(GitLabError.unreachable(host: "gitlab.internal").message))
@@ -616,7 +686,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testFailureAfterSuccessKeepsListAndShowsFailMark() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         let rowCount = controller.listView.table.numberOfRows
         XCTAssertGreaterThan(rowCount, 0)
@@ -627,8 +697,8 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(controller.listView.table.numberOfRows, rowCount, "保留清單")
         XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(1), "保留選取")
         let summary = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.toolbarView)
-            .first { $0.stringValue.hasPrefix("更新失敗：") })
-        XCTAssertEqual(summary.stringValue, "更新失敗：連不上 GitLab（顯示 10:42 的資料）")
+            .first { $0.stringValue.contains("更新失敗：") })
+        XCTAssertEqual(summary.stringValue, "web · 更新失敗：連不上 GitLab（顯示 10:42 的資料）", "前面仍有專案名稱")
         XCTAssertEqual(summary.toolTip, GitLabError.unreachable(host: "gitlab.internal").message)
         let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: controller.toolbarView).first { !$0.isHiddenOrHasHiddenAncestor })
         XCTAssertEqual(badge.style, .glyph)
@@ -637,17 +707,18 @@ final class GitLabViewTests: XCTestCase {
 
     func testEmptyListMessage() async throws {
         serve([])
-        makeController()
+        await makeController()
         await refreshAndWait()
-        XCTAssertTrue(visibleTexts(in: controller.view).contains("沒有指派給你或你開的單。"))
+        XCTAssertTrue(visibleTexts(in: controller.view).contains("這個專案沒有指派給你或你開的單。"))
     }
 
     func testFirstLoadShowsCenteredLoadingText() async throws {
         transport.set("issues", .hold)
-        makeController()
-        board.refresh()
+        await makeController()
         layOut()
-        XCTAssertGreaterThanOrEqual(visibleTexts(in: controller.view).filter { $0 == "讀取中…" }.count, 2, "摘要與中央各一個")
+        let texts = visibleTexts(in: controller.view)
+        XCTAssertTrue(texts.contains("讀取中…"), "中央")
+        XCTAssertTrue(texts.contains("web · 讀取中…"), "摘要寫專案名稱")
         await waitUntil { self.transport.heldCount("issues") > 0 }
     }
 
@@ -655,7 +726,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testCopyActions() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         controller.detailView.copiedFeedbackDuration = 0.05
         XCTAssertEqual(GitLabDetailView.defaultCopiedFeedbackDuration, 1.5)
@@ -677,7 +748,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testOpenInBrowserUsesInjectedOpener() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         let item = try XCTUnwrap(board.selectedItem)
         controller.openSelectedInBrowser()
@@ -686,7 +757,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testListCopyCommandCopiesLink() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         let item = try XCTUnwrap(board.selectedItem)
 
@@ -697,7 +768,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testEscapeInListCallsOnClose() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         controller.listView.table.keyDown(with: try keyEvent(53, characters: "\u{1b}"))
         XCTAssertEqual(closeCount, 1)
@@ -705,7 +776,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testArrowKeysSelectByUser() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         serveTwoTasksAndAnIssue(updatedOffset: 30)
         await refreshAndWait()
@@ -733,7 +804,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testButtonsSendGitLabActions() async throws {
         serveTwoTasksAndAnIssue()
-        makeController()
+        await makeController()
         await refreshAndWait()
         let recorder = RecordingActions()
         controller.nextResponder = recorder
@@ -754,6 +825,277 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue(responder === recorder, "假 responder 在 view controller 後面")
         _ = responder?.perform(promptButton.action!, with: promptButton)
         XCTAssertEqual(recorder.received, [#selector(GitLabActions.copyGitLabPrompt(_:))])
+    }
+
+    // MARK: 範圍
+
+    func testGitHubScopeShowsOnlyThatProject() async throws {
+        gitHubIssues([
+            GitHubJSON.issue(id: 101, number: 1, repo: "octo/demo"),
+            GitHubJSON.issue(id: 102, number: 2, repo: "octo/demo"),
+            GitHubJSON.issue(id: 103, number: 3, repo: "octo/other"),
+        ])
+        await makeController(location: Self.demoLocation)
+        await waitUntil { self.gitHubBoard.state.snapshotItems.count == 3 && !self.gitHubBoard.isLoading }
+        layOut()
+
+        XCTAssertEqual(controller.scope, .project(.gitHub, path: "octo/demo"))
+        XCTAssertTrue(controller.currentBoard === gitHubBoard)
+        XCTAssertEqual(board.visibility, .hidden, "另一個來源一張都不看")
+        XCTAssertEqual(controller.listView.table.numberOfRows, 3, "ISSUE 段＋2 張")
+        XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["ISSUE", "2"])
+        XCTAssertTrue(toolbarTexts().contains("GITHUB"))
+        XCTAssertTrue(toolbarTexts().contains("demo · Issue 2 · 10:42 更新"))
+    }
+
+    func testGitLabScopeTitleSkipsZeroTypes() async throws {
+        serve((1...7).map { issueJSON(id: $0, ref: "l1-ems#\($0)") })
+        await makeController(location: Self.l1Location)
+        await waitUntil { !self.board.isLoading && self.board.state != .idle }
+        layOut()
+
+        let summary = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.toolbarView)
+            .first { $0.stringValue == "l1-ems · Task 7 · 10:42 更新" }, "沒有 Issue 就不寫 Issue")
+        let text = summary.attributedStringValue
+        for offset in 0..<"l1-ems".count {
+            XCTAssertEqual(text.attribute(.font, at: offset, effectiveRange: nil) as? NSFont, Typography.text,
+                           "專案名稱整段是 Text 字型（第 \(offset) 字）")
+        }
+        let count = (text.string as NSString).range(of: "7")
+        XCTAssertEqual(text.attribute(.font, at: count.location, effectiveRange: nil) as? NSFont, Typography.data)
+    }
+
+    func testSwitchingProjectSelectsFirst() async throws {
+        let now = Date()
+        func serveBoth(offset: TimeInterval) {
+            serve([
+                issueJSON(id: 1, ref: "web#1", updated: now.addingTimeInterval(-60 + offset)),
+                issueJSON(id: 2, ref: "web#2", updated: now.addingTimeInterval(-120 + offset)),
+                issueJSON(id: 11, ref: "l1-ems#11", updated: now.addingTimeInterval(-90 + offset)),
+                issueJSON(id: 12, ref: "l1-ems#12", updated: now.addingTimeInterval(-30 + offset)),
+            ])
+        }
+        serveBoth(offset: 0)
+        await makeController()
+        await refreshAndWait()
+        serveBoth(offset: 30)
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 1)
+        let newest = try XCTUnwrap(board.state.snapshotItems.first { $0.id == 12 })
+        XCTAssertTrue(board.isFresh(newest), "前提：B 的單有新動態")
+
+        await show(Self.l1Location)
+
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/l1-ems"))
+        XCTAssertEqual(controller.selectedItem?.id, 12, "選 B 的第一張")
+        XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(12))
+        XCTAssertTrue(board.isFresh(newest), "自動選取不算已讀")
+    }
+
+    func testScopeMessages() async throws {
+        probe.set("/nr", .notRepository)
+        probe.set("/no", .noOrigin)
+        probe.set("/gu", .gitUnavailable)
+        probe.set("/bb", .url("https://bitbucket.org/team/app.git"))
+        probe.set("/local", .url("/srv/git/app.git"))
+        probe.set("/fail", .failed("fatal: detected dubious ownership"))
+        await makeController(location: nil)
+        controller.open()
+        await waitUntil { !self.controller.isScopePending }
+
+        let location = { (directory: String) in IssueLocation(directory: directory, isSSHPane: false) }
+        let cases: [(IssueLocation, IssueScope, String, String?)] = [
+            (IssueLocation(directory: nil, isSSHPane: false), .noWorkspace, "還沒有任何 Workspace。", nil),
+            (IssueLocation(directory: "/repo/web", isSSHPane: true), .sshPane,
+             "SSH 窗格裡的專案不支援，請切到本機的終端機。", nil),
+            (location("/nr"), .notRepository, "這個 Workspace 不是 git repository。", nil),
+            (location("/no"), .noOrigin, "這個 repository 沒有 origin remote。", nil),
+            (location("/gu"), .gitUnavailable, "找不到可用的 git（需要 Xcode Command Line Tools）。", nil),
+            (location("/bb"), .unsupportedHost(host: "bitbucket.org", path: "team/app"),
+             "origin 在 bitbucket.org/team/app，不是 GitHub，也不是設定的 GitLab（gitlab.internal）。", "打開設定"),
+            (location("/local"), .unparsableOrigin("/srv/git/app.git"), "看不懂 origin 的網址：/srv/git/app.git。", nil),
+            (location("/fail"), .failed(reason: "fatal: detected dubious ownership"),
+             "讀取 git remote 失敗：fatal: detected dubious ownership", "重試"),
+        ]
+        for (location, scope, message, buttonTitle) in cases {
+            await show(location)
+            XCTAssertEqual(controller.scope, scope)
+            XCTAssertTrue(visibleTexts(in: controller.view).contains(message), "\(scope) 的說明")
+            XCTAssertEqual(toolbarTexts(), ["我的單"], "\(scope)：標題是「我的單」、摘要空白")
+            XCTAssertTrue(controller.splitView.isHidden)
+            XCTAssertNil(controller.currentBoard)
+            for title in ["打開設定", "重試"] {
+                XCTAssertEqual(findButton(title, in: controller.view) != nil, title == buttonTitle, "\(scope) 的「\(title)」")
+            }
+        }
+
+        // 「重試」等同 ↻：清掉快取重新判斷。
+        try button("重試", in: controller.view).performClick(nil)
+        await waitUntil { self.probe.startedCount("/fail") == 2 }
+
+        await show(location("/bb"))
+        let hostLabel = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.view)
+            .first { $0.stringValue.hasPrefix("origin 在") && !$0.isHiddenOrHasHiddenAncestor })
+        let hostText = hostLabel.attributedStringValue
+        let hostRange = (hostText.string as NSString).range(of: "bitbucket.org/team/app")
+        XCTAssertEqual(hostText.attribute(.font, at: hostRange.location, effectiveRange: nil) as? NSFont, Typography.data,
+                       "host/路徑用 Data 字型")
+        try button("打開設定", in: controller.view).performClick(nil)
+        XCTAssertEqual(openSettingsCount, 1)
+
+        preferences.save(nil)
+        controller.settingsDidChange()
+        await waitUntil { !self.controller.isScopePending }
+        layOut()
+        XCTAssertTrue(visibleTexts(in: controller.view).contains(
+            "origin 在 bitbucket.org/team/app，不是 GitHub，也還沒設定 GitLab 網址。"))
+
+        gitHubEnabled = false
+        await show(Self.demoLocation)
+        XCTAssertEqual(controller.scope, .gitHubDisabled(path: "octo/demo"))
+        XCTAssertTrue(visibleTexts(in: controller.view).contains("這是 GitHub 專案，GitHub 尚未開啟。"))
+        XCTAssertEqual(toolbarTexts(), ["我的單"])
+        try button("打開設定", in: controller.view).performClick(nil)
+        XCTAssertEqual(openSettingsCount, 2)
+    }
+
+    func testEmptyProjectAndTruncationNote() async throws {
+        let truncationNote = "只抓了最近更新的 100 筆，這個專案的單可能沒有全部列出。"
+        serve([issueJSON(id: 1, ref: "web#1")])
+        await makeController(location: Self.l1Location)
+        await waitUntil { !self.board.isLoading && self.board.state != .idle }
+        layOut()
+        var texts = visibleTexts(in: controller.view)
+        XCTAssertTrue(texts.contains("這個專案沒有指派給你或你開的單。"), "來源有單，但這個專案沒有")
+        XCTAssertFalse(texts.contains(truncationNote))
+        XCTAssertTrue(controller.splitView.isHidden)
+        XCTAssertTrue(toolbarTexts().contains("l1-ems · 10:42 更新"), "沒有單時專案名稱取 origin 路徑")
+
+        transport.set("issues", .respondWithHeaders(json([issueJSON(id: 1, ref: "web#1")]), ["x-next-page": "2"]))
+        await refreshAndWait()
+        texts = visibleTexts(in: controller.view)
+        XCTAssertTrue(texts.contains("這個專案沒有指派給你或你開的單。"))
+        XCTAssertTrue(texts.contains(truncationNote))
+    }
+
+    func testStaleScopeResultIsNotApplied() async throws {
+        let slowLocation = IssueLocation(directory: "/slow", isSSHPane: false)
+        probe.set("/slow", .url("https://github.com/octo/demo.git"), delay: .milliseconds(200))
+        serve([issueJSON(id: 11, ref: "l1-ems#11")])
+        await makeController()
+
+        controller.setLocation(slowLocation)
+        controller.setLocation(Self.l1Location)
+        await waitUntil { self.controller.scope == .project(.gitLab, path: "group/l1-ems") }
+        let settings = IssueScopeSettings(gitLabBaseURL: preferences.baseURL, isGitHubEnabled: true)
+        await waitUntil { self.resolver.cachedScope(for: slowLocation, settings: settings) != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        layOut()
+
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/l1-ems"), "A 晚到不改畫面")
+        XCTAssertFalse(controller.isScopePending)
+        XCTAssertEqual(gitHubBoard.visibility, .hidden)
+        XCTAssertEqual(gitHubTransport.requestCount("issues"), 0, "沒有替舊位置抓 GitHub")
+        XCTAssertTrue(toolbarTexts().contains("GITLAB"))
+    }
+
+    func testPendingScopeDisablesActions() async throws {
+        let slowLocation = IssueLocation(directory: "/slow-l1", isSSHPane: false)
+        probe.set("/slow-l1", .url("http://gitlab.internal/group/l1-ems.git"), delay: .milliseconds(200))
+        serve([issueJSON(id: 1, ref: "web#1"), issueJSON(id: 11, ref: "l1-ems#11")])
+        await makeController()
+        await waitUntil { !self.board.isLoading && self.board.selectedItem != nil }
+        layOut()
+        XCTAssertTrue(actionButtons().allSatisfy(\.isEnabled), "前提：按鈕可按")
+
+        controller.setLocation(slowLocation)
+        layOut()
+        XCTAssertTrue(controller.isScopePending)
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/web"), "待定時間內仍顯示 A")
+        XCTAssertFalse(controller.splitView.isHidden)
+        XCTAssertNotNil(controller.listView.row(ofItemID: 1))
+        XCTAssertNil(controller.selectedItem)
+        XCTAssertTrue(actionButtons().allSatisfy { !$0.isEnabled }, "待定期間三顆按鈕停用")
+
+        await waitUntil { self.controller.scope == .resolving }
+        layOut()
+        XCTAssertTrue(visibleTexts(in: controller.view).contains("讀取中…"))
+        XCTAssertEqual(toolbarTexts(), ["我的單", "讀取中…"])
+        XCTAssertNil(controller.selectedItem)
+        XCTAssertTrue(actionButtons().allSatisfy { !$0.isEnabled })
+
+        await waitUntil { !self.controller.isScopePending }
+        layOut()
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/l1-ems"))
+        XCTAssertEqual(controller.selectedItem?.id, 11)
+        XCTAssertTrue(actionButtons().allSatisfy(\.isEnabled), "結果回來後恢復")
+    }
+
+    func testOpenRefreshesOnlyCurrentSource() async throws {
+        gitHubIssues([GitHubJSON.issue(id: 101, number: 1)])
+        serveTwoTasksAndAnIssue()
+        await makeController(location: Self.demoLocation)
+        await waitUntil { !self.gitHubBoard.isLoading && self.gitHubBoard.state != .idle }
+        let gitHubRequests = gitHubTransport.requestCount("issues")
+        XCTAssertGreaterThan(gitHubRequests, 0)
+        XCTAssertEqual(transport.requestCount("issues"), 0, "GitLab 不抓")
+
+        controller.close()
+        controller.open()
+        await waitUntil { self.gitHubTransport.requestCount("issues") > gitHubRequests }
+        await waitUntil { !self.gitHubBoard.isLoading }
+        XCTAssertEqual(transport.requestCount("issues"), 0, "重新打開也只抓目前來源")
+    }
+
+    func testCloseCancelsBothBoards() async throws {
+        transport.set("issues", .hold)
+        gitHubTransport.set("issues", .hold)
+        await makeController()
+        gitHubBoard.refresh()
+        XCTAssertTrue(board.isLoading)
+        XCTAssertTrue(gitHubBoard.isLoading)
+
+        controller.close()
+
+        XCTAssertFalse(board.isLoading)
+        XCTAssertFalse(gitHubBoard.isLoading)
+        transport.release("issues", json: "[]")
+        gitHubTransport.release("issues", json: "[]")
+    }
+
+    func testGitHubUnreachableHasNoPrivacyButton() async throws {
+        gitHubTransport.set("issues", .fail(URLError(.cannotConnectToHost)))
+        await makeController(location: Self.demoLocation)
+        await waitUntil { self.isFailed(self.gitHubBoard) }
+        layOut()
+        let texts = visibleTexts(in: controller.view)
+        XCTAssertTrue(texts.contains("連不上 GitHub（api.github.com）。"))
+        XCTAssertFalse(texts.contains("› 區域網路"))
+        XCTAssertNil(findButton("打開隱私權與安全性設定", in: controller.view))
+        XCTAssertTrue(toolbarTexts().contains("GITHUB"))
+    }
+
+    func testGhNotLoggedInShowsCommand() async throws {
+        makeGitHubBoard(tokenReader: FailingTokenReader(error: .ghNotLoggedIn))
+        await makeController(location: Self.demoLocation)
+        await waitUntil { self.isFailed(self.gitHubBoard) }
+        layOut()
+        let texts = visibleTexts(in: controller.view)
+        XCTAssertTrue(texts.contains("gh 尚未登入。請在終端機執行："))
+        let command = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.view)
+            .first { $0.stringValue == "gh auth login" && !$0.isHiddenOrHasHiddenAncestor }, "指令列可見")
+        XCTAssertEqual(command.font, Typography.data)
+        XCTAssertNil(findButton("打開隱私權與安全性設定", in: controller.view))
+    }
+
+    func testGitHubMarkdownUsesGitHubBase() async throws {
+        gitHubIssues([GitHubJSON.issue(id: 101, number: 1, body: "[x](/octo/demo/blob/main/a.md)")])
+        await makeController(location: Self.demoLocation)
+        await waitUntil { self.gitHubBoard.selectedItem != nil }
+        layOut()
+        let textView = try XCTUnwrap(descendants(of: NSTextView.self, in: controller.detailView).first { $0.string == "x" })
+        let link = textView.textStorage?.attribute(.link, at: 0, effectiveRange: nil) as? URL
+        XCTAssertEqual(link, URL(string: "https://github.com/octo/demo/blob/main/a.md"))
     }
 }
 

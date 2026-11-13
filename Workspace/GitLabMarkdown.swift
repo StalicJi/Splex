@@ -9,21 +9,24 @@ enum GitLabMarkdown {
     private static let listIndent: CGFloat = 16
     private static let quoteIndent: CGFloat = 12
 
-    static func render(_ markdown: String, projectURL: URL?, baseURL: URL) -> NSAttributedString {
-        let source = removingImageAttributes(from: markdown.replacingOccurrences(of: "\r\n", with: "\n"))
+    static func render(
+        _ markdown: String, projectURL: URL?, baseURL: URL, source: IssueSource = .gitLab
+    ) -> NSAttributedString {
+        let text = removingImageAttributes(from: markdown.replacingOccurrences(of: "\r\n", with: "\n"))
         var options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible
         )
         options.appliesSourcePositionAttributes = true
-        guard let parsed = try? AttributedString(markdown: source, options: options) else {
-            return NSAttributedString(string: source, attributes: [.font: Typography.text])
+        guard let parsed = try? AttributedString(markdown: text, options: options) else {
+            return NSAttributedString(string: text, attributes: [.font: Typography.text])
         }
         let context = RenderContext(
-            sourceLines: source.components(separatedBy: "\n"),
+            sourceLines: text.components(separatedBy: "\n"),
             projectURL: projectURL,
-            baseURL: baseURL
+            baseURL: baseURL,
+            source: source
         )
         let output = NSMutableAttributedString()
         var markedListItems = Set<Int>()
@@ -44,10 +47,12 @@ enum GitLabMarkdown {
             with: "$1", options: .regularExpression)
     }
 
-    static func resolve(_ reference: String, projectURL: URL?, baseURL: URL) -> URL? {
+    /// 根相對連結以網頁根網址為基準，其他相對連結以專案網址為基準。
+    /// `/uploads/` 是 GitLab 專案附件的寫法（掛在專案底下），GitHub 沒有這條規則。
+    static func resolve(_ reference: String, projectURL: URL?, baseURL: URL, source: IssueSource = .gitLab) -> URL? {
         guard !reference.isEmpty else { return nil }
         if let absolute = url(from: reference), absolute.scheme != nil { return absolute }
-        let isUpload = reference.hasPrefix("/uploads/")
+        let isUpload = source == .gitLab && reference.hasPrefix("/uploads/")
         let isRootRelative = reference.hasPrefix("/")
         let anchor = (isRootRelative && !isUpload) ? baseURL : (projectURL ?? baseURL)
         var prefix = anchor.absoluteString
@@ -70,6 +75,7 @@ enum GitLabMarkdown {
         let sourceLines: [String]
         let projectURL: URL?
         let baseURL: URL
+        let source: IssueSource
     }
 
     private struct InlineRun {
@@ -189,7 +195,7 @@ enum GitLabMarkdown {
                 NSColor.quaternaryLabelColor.alphaComponent / 2
             )
         }
-        if let link = run.link, let url = resolve(link, projectURL: context.projectURL, baseURL: context.baseURL) {
+        if let link = run.link, let url = resolve(link, projectURL: context.projectURL, baseURL: context.baseURL, source: context.source) {
             attributes[.link] = url
         }
         return NSAttributedString(string: isBreak ? "\n" : run.text, attributes: attributes)
@@ -212,7 +218,7 @@ enum GitLabMarkdown {
         color: NSColor,
         context: RenderContext
     ) -> NSAttributedString {
-        let url = resolve(reference, projectURL: context.projectURL, baseURL: context.baseURL)
+        let url = resolve(reference, projectURL: context.projectURL, baseURL: context.baseURL, source: context.source)
         let trimmedAlt = altText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasAlt = !trimmedAlt.isEmpty && trimmedAlt != "\u{FFFC}"
         let name = hasAlt ? trimmedAlt : (url?.lastPathComponent ?? reference)

@@ -76,6 +76,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `git`、`makeCheckRunner`：任務檢查讀 worktree 指紋與執行檢查的方式，測試時換成假的。
     /// `logRoot`：檢查 log 的根目錄；測試傳暫存資料夾，任務變動時才不會刪到使用者 Debug 版的 log。
     /// `gitLab`：GitLab 清單的狀態；省略時讀使用者的設定與 Keychain，測試傳入假環境。
+    /// `gitHub`：GitHub 清單的狀態；省略時讀使用者的勾選並用 gh 取得登入，測試傳入假環境。
+    /// `scopeResolver`：「我的單」的範圍判斷；省略時用 git 與 `ssh -G`，測試傳入假探測器。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
@@ -86,10 +88,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         git: TaskGit = TaskGitCLI(),
         makeCheckRunner: @escaping () -> TaskCheckRunning = { TaskCheckRunner() },
         logRoot: URL = MainWindowController.checkLogRoot,
-        gitLab: GitLabBoard? = nil
+        gitLab: GitLabBoard? = nil,
+        gitHub: GitLabBoard? = nil,
+        scopeResolver: IssueScopeResolver? = nil
     ) {
         self.manager = manager
         gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
+        let gitHubBoard = gitHub ?? GitLabBoard(environment: .liveGitHub)
         handledGitLabURL = gitLabBoard.webBaseURL
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
         self.reviewComments = reviewComments
@@ -105,7 +110,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(
             manager: manager, terminalBackground: terminalTheme.background, makeGitRepository: makeGitRepository,
-            reviewComments: reviewComments, gitLab: gitLabBoard)
+            reviewComments: reviewComments, gitLab: gitLabBoard, gitHub: gitHubBoard,
+            scopeResolver: scopeResolver ?? IssueScopeResolver(probe: IssueLocationProbe()))
         inspector = InspectorViewController(manager: manager, agentActivity: { [agentMonitor] in agentMonitor.activity(for: $0) })
 
         let splitViewController = NSSplitViewController()

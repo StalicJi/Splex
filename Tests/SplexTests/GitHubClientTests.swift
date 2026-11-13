@@ -36,10 +36,11 @@ private func query(_ url: URL, _ name: String) -> String? {
 
 enum GitHubJSON {
     static func issue(
-        id: Int, number: Int = 12, repo: String = "octo/demo", pullRequest: Bool = false, user: String = "alice"
+        id: Int, number: Int = 12, repo: String = "octo/demo", pullRequest: Bool = false, user: String = "alice",
+        body: String = "內文"
     ) -> String {
         """
-        {"id":\(id),"number":\(number),"title":"t\(id)","body":"內文","state":"open",
+        {"id":\(id),"number":\(number),"title":"t\(id)","body":"\(body)","state":"open",
         "html_url":"https://github.com/\(repo)/issues/\(number)",
         "updated_at":"2026-01-02T03:04:05Z",
         "repository":{"id":77,"full_name":"\(repo)"},

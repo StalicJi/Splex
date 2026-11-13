@@ -182,6 +182,11 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
+    /// 範圍判斷中（spec 5.4 的待定期間）三顆動作按鈕停用，畫面上的單不一定是動作會作用的單。
+    func setActionsEnabled(_ isEnabled: Bool) {
+        for button in [promptButton, openButton, linkButton] { button.isEnabled = isEnabled }
+    }
+
     func showCopied(_ kind: CopyKind) {
         let button = self.button(for: kind)
         button.title = Self.copiedTitle
@@ -363,7 +368,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private func makeMarkdownView(_ markdown: String, item: GitLabItem, baseURL: URL?) -> NSView {
         let textView = GitLabTextView()
         textView.delegate = self
-        let attributed = baseURL.map { GitLabMarkdown.render(markdown, projectURL: item.projectURL, baseURL: $0) }
+        let attributed = baseURL.map { GitLabMarkdown.render(markdown, projectURL: item.projectURL, baseURL: $0, source: item.source) }
             ?? NSAttributedString(string: markdown, attributes: [.font: Typography.text])
         textView.textStorage?.setAttributedString(Self.readingStyled(attributed))
         return textView

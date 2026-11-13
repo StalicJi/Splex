@@ -91,9 +91,19 @@ final class WorkspaceContentViewController: NSViewController {
     private var reportedTerminalCovered = false
 
     private let gitLabBoard: GitLabBoard
-    /// GitLab 清單檢視；在瀏覽器開啟時經過 `openGitLabURL`。
+    private let gitHubBoard: GitLabBoard
+    private let scopeResolver: IssueScopeResolver
+    /// 「我的單」檢視；在瀏覽器開啟時經過 `openGitLabURL`。範圍判斷用的設定直接問兩個 board 的環境
+    /// （GitLab 的網頁網址就是設定的 GitLab 網址），測試注入假環境時不會讀到使用者的設定。
     private(set) lazy var gitLab = GitLabViewController(
-        board: gitLabBoard, openURL: { [weak self] url in self?.openGitLabURL(url) })
+        gitLabBoard: gitLabBoard, gitHubBoard: gitHubBoard, resolver: scopeResolver,
+        settings: { [gitLabBoard, gitHubBoard] in
+            IssueScopeSettings(
+                gitLabBaseURL: gitLabBoard.isEnabled ? gitLabBoard.webBaseURL : nil,
+                isGitHubEnabled: gitHubBoard.isEnabled)
+        },
+        openURL: { [weak self] url in self?.openGitLabURL(url) },
+        openSettings: { NSApp.sendAction(#selector(MainWindowController.showSettings(_:)), to: nil, from: nil) })
     /// 在瀏覽器開啟 GitLab 單據；測試換成記錄用，不真的開瀏覽器。
     var openGitLabURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// GitLab 清單是否開著；整個視窗共用，切換 Workspace 不影響。
@@ -106,10 +116,12 @@ final class WorkspaceContentViewController: NSViewController {
     init(
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
-        reviewComments: ReviewCommentBook, gitLab: GitLabBoard
+        reviewComments: ReviewCommentBook, gitLab: GitLabBoard, gitHub: GitLabBoard, scopeResolver: IssueScopeResolver
     ) {
         self.manager = manager
         gitLabBoard = gitLab
+        gitHubBoard = gitHub
+        self.scopeResolver = scopeResolver
         gitHistory = GitHistoryViewController(makeRepository: makeGitRepository)
         review = TaskReviewViewController(comments: reviewComments)
         self.reviewComments = reviewComments
@@ -443,10 +455,10 @@ final class WorkspaceContentViewController: NSViewController {
         reload()
         reportCoverageChange()
         if visible {
-            gitLabBoard.refresh()
+            gitLab.open()
             gitLab.focusList()
         } else {
-            gitLabBoard.cancelAll()
+            gitLab.close()
             focusUncoveredContent()
         }
         onGitLabVisibilityChange?()

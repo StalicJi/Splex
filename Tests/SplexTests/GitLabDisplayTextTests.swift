@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Splex
 
@@ -69,14 +70,23 @@ final class GitLabDisplayTextTests: XCTestCase {
         XCTAssertNil(GitLabDisplayText.dueDate(""))
     }
 
+    @MainActor
     func testSummary() {
         let sections = GitLabSections.make(
             (1...9).map { Fixtures.item(id: $0, kind: .task) } + [Fixtures.item(id: 20, kind: .issue)]
         )
         let fetchedAt = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 12, hour: 10, minute: 42))!
-        XCTAssertEqual(
-            GitLabDisplayText.summary(of: sections, fetchedAt: fetchedAt),
-            "Task 9 · Issue 1 · 10:42 更新"
-        )
+        let summary = GitLabDisplayText.summary(projectName: "l1-ems", sections: sections, fetchedAt: fetchedAt)
+        XCTAssertEqual(summary.string, "l1-ems · Task 9 · Issue 1 · 10:42 更新")
+        for offset in 0..<"l1-ems".count {
+            XCTAssertEqual(summary.attribute(.font, at: offset, effectiveRange: nil) as? NSFont, Typography.text,
+                           "專案名稱整段 Text 字型（第 \(offset) 字）")
+        }
+        let time = (summary.string as NSString).range(of: "10:42")
+        XCTAssertEqual(summary.attribute(.font, at: time.location, effectiveRange: nil) as? NSFont, Typography.data)
+        XCTAssertEqual(summary.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .secondaryLabelColor)
+
+        XCTAssertEqual(GitLabDisplayText.summary(projectName: "l1-ems", sections: [], fetchedAt: fetchedAt).string,
+                       "l1-ems · 10:42 更新", "全部 0 張時只寫專案名稱與時間")
     }
 }

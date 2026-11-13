@@ -17,6 +17,8 @@ final class GitLabCoverTests: XCTestCase {
     private var preferences: GitLabPreferences!
     private var transport: GitLabFakeTransport!
     private var board: GitLabBoard!
+    private var gitHubBoard: GitLabBoard!
+    private var scopeResolver: IssueScopeResolver!
     private var manager: WorkspaceManager!
     private var tasks: TaskManager!
     private var controller: MainWindowController?
@@ -42,6 +44,14 @@ final class GitLabCoverTests: XCTestCase {
             makeTransport: { fake },
             seenStore: GitLabSeenStore(defaults: defaults),
             now: { Date() }))
+        // GitHub 沒勾選；範圍用假探測器判斷，兩個 Workspace 的 origin 都是 GitLab 的 g/p，不執行 git。
+        gitHubBoard = GitLabBoard(environment: .fakeGitHub(
+            isEnabled: { false }, transport: GitLabFakeTransport(), defaults: defaults))
+        let probe = ScopeFakeProbe()
+        for directory in ["/work/app", "/work/app.worktrees/fix-login"] {
+            probe.set(directory, .url("http://gitlab.internal/g/p.git"))
+        }
+        scopeResolver = IssueScopeResolver(probe: probe)
         opened = []
         UserDefaults.standard.removeObject(forKey: Self.splitFramesKey)
         git.review = TaskReview(
@@ -53,6 +63,7 @@ final class GitLabCoverTests: XCTestCase {
 
     override func tearDown() async throws {
         board?.cancelAll()
+        gitHubBoard?.cancelAll()
         if let window = controller?.window {
             window.attachedSheet.map(window.endSheet)
             window.orderOut(nil)
@@ -87,11 +98,14 @@ final class GitLabCoverTests: XCTestCase {
         if withComment { try saveComment() }
         let controller = MainWindowController(
             manager: manager, tasks: tasks, makeGitRepository: { _ in NotARepository() }, reviewComments: book,
-            git: git, logRoot: TestCheckLogs.root, gitLab: board)
+            git: git, logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         window.setFrameAutosaveName("")
-        try contentController(of: window).openGitLabURL = { [unowned self] in opened.append($0) }
+        let content = try contentController(of: window)
+        content.openGitLabURL = { [unowned self] in opened.append($0) }
+        // 主視窗還沒把作用中終端機的位置交給清單（下一個 task 接線），先手動給選取中 Workspace 的目錄。
+        content.gitLab.setLocation(IssueLocation(directory: "/work/app.worktrees/fix-login", isSSHPane: false))
         return (controller, window)
     }
 
@@ -238,7 +252,8 @@ final class GitLabCoverTests: XCTestCase {
         manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { _ in true })
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root, gitLab: board)
+        let controller = MainWindowController(
+            manager: manager, logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver)
         self.controller = controller
         let content = try contentController(of: try XCTUnwrap(controller.window))
 
@@ -599,7 +614,7 @@ final class GitLabCoverTests: XCTestCase {
 
         transport.set("issues", .hold)
         controller.toggleGitLab(nil)
-        XCTAssertTrue(board.isLoading)
+        waitUntil("範圍判斷完成後開始讀取") { self.board.isLoading }
         XCTAssertFalse(isEnabled(#selector(MainWindowController.refreshGitLab(_:)), in: controller), "讀取中停用")
         for action in itemActions {
             XCTAssertFalse(isEnabled(action, in: controller), "沒有選取時停用：\(action)")
