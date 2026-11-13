@@ -48,6 +48,7 @@ final class GitLabBoardTests: XCTestCase {
             now: { Date(timeIntervalSince1970: 5_000) })
         configure(&environment)
         board = GitLabBoard(environment: environment)
+        board.setVisibility(.all)
         board.onChange = { [unowned self] in changeCount += 1 }
     }
 

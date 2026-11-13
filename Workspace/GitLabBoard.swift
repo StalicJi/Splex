@@ -58,7 +58,7 @@ final class GitLabBoard {
         let fetchedAt: Date
     }
 
-    /// `.all` 只給既有測試與接線前的預設；畫面只會設 `.project` 或 `.hidden`。
+    /// 預設是 `.hidden`；`.all` 只給測試用，正式畫面只會設 `.project` 或 `.hidden`。
     enum Visibility: Equatable {
         case all
         /// 只看這個專案路徑的單，不分大小寫比對。
@@ -91,7 +91,7 @@ final class GitLabBoard {
     private(set) var state: ListState = .idle
     private(set) var selectedID: Int?
     private(set) var me: GitLabUser?
-    private(set) var visibility: Visibility = .all
+    private(set) var visibility: Visibility = .hidden
     var onChange: (() -> Void)?
 
     init(environment: GitLabEnvironment) {
