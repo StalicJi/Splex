@@ -26,4 +26,17 @@ final class GitLabPromptTests: XCTestCase {
         XCTAssertEqual(GitLabPrompt.text(for: Fixtures.item(description: nil)), expected)
         XCTAssertEqual(GitLabPrompt.text(for: Fixtures.item(description: " \n  ")), expected)
     }
+
+    func testGitHubPromptNamesGitHub() {
+        let item = Fixtures.item(source: .gitHub, ref: "demo#12", title: "標題", description: "內容")
+        let expected = """
+        請處理這張 GitHub 單：
+        demo#12（Task）標題
+        http://gitlab.internal/group/web/-/work_items/65
+
+        描述：
+        內容
+        """
+        XCTAssertEqual(GitLabPrompt.text(for: item), expected)
+    }
 }

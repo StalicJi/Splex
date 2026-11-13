@@ -590,6 +590,18 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(retried, 1)
     }
 
+    func testGitHubNotesFailureUsesGitHubPresentation() throws {
+        let detail = GitLabDetailView(openURL: { _ in })
+        detail.frame = NSRect(x: 0, y: 0, width: 400, height: 500)
+        let item = GitLabTestFixtures.item(source: .gitHub, description: "描述")
+        let base = URL(string: "https://github.com")!
+
+        detail.show(item: item, me: nil, notes: .failed(.unreachable(host: "api.github.com")), baseURL: base, now: Date())
+        let texts = visibleTexts(in: detail)
+        XCTAssertTrue(texts.contains("連不上 GitHub（api.github.com）。"))
+        XCTAssertFalse(texts.contains { $0.contains("VPN") || $0.contains("區域網路") || $0.contains("GitLab") })
+    }
+
     func testLinksLookLikeLinksAndOpenThroughInjectedOpener() throws {
         let detail = GitLabDetailView(openURL: { [unowned self] in opened.append($0) })
         detail.frame = NSRect(x: 0, y: 0, width: 400, height: 500)

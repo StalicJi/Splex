@@ -1,6 +1,15 @@
 import Foundation
 
-enum IssueSource: Equatable, Sendable { case gitLab, gitHub }
+enum IssueSource: Equatable, Sendable {
+    case gitLab, gitHub
+
+    var displayName: String {
+        switch self {
+        case .gitLab: return "GitLab"
+        case .gitHub: return "GitHub"
+        }
+    }
+}
 
 /// 作用中終端機的位置：目錄（沒有選取 Workspace 時為 nil）與該窗格是否正在 SSH。
 struct IssueLocation: Equatable, Sendable {

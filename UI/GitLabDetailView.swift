@@ -306,7 +306,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         case .loading:
             bodyViews = [Self.secondaryLabel("讀取留言中…")]
         case .failed(let error):
-            let message = NSTextField(wrappingLabelWithString: error.message)
+            let message = NSTextField(wrappingLabelWithString: error.presentation(for: item.source).message)
             message.font = Typography.text
             message.textColor = .secondaryLabelColor
             message.isSelectable = true
