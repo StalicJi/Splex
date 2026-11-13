@@ -118,4 +118,50 @@ final class GitLabSeenStoreTests: XCTestCase {
         XCTAssertFalse(store.isFresh(item))
         XCTAssertTrue(store.isFresh(Fixtures.item(id: 2)))
     }
+
+    func testUnreadCommentsBaselineAndMarkSeen() {
+        store.reconcile(with: list([Fixtures.item(id: 1, commentCount: 3)]))
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 1, commentCount: 3)), 0)
+
+        let grown = Fixtures.item(id: 1, commentCount: 5)
+        XCTAssertEqual(store.unreadCommentCount(grown), 2)
+
+        store.markSeen(grown)
+        XCTAssertEqual(store.unreadCommentCount(grown), 0)
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 1, commentCount: 2)), 0, "留言減少不會是負數")
+    }
+
+    func testNewItemCommentsAreUnread() {
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 2, commentCount: 4)), 0, "沒有基準時不算未讀")
+        store.reconcile(with: list([Fixtures.item(id: 1)]))
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 2, commentCount: 4)), 4)
+    }
+
+    func testMigrationRecordsCommentsWithoutUnread() {
+        // 舊版使用者：已有基準與已讀時間，但沒有留言紀錄
+        defaults.set(true, forKey: "SplexGitLabSeenBaseline")
+        defaults.set(["1": 100.0], forKey: "SplexGitLabSeen")
+        XCTAssertNil(defaults.object(forKey: "SplexGitLabSeenComments"))
+        let items = [Fixtures.item(id: 1, updatedAt: at(100), commentCount: 7), Fixtures.item(id: 2, commentCount: 2)]
+
+        store.reconcile(with: list(items))
+
+        XCTAssertEqual(items.map { store.unreadCommentCount($0) }, [0, 0])
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 1, updatedAt: at(100), commentCount: 8)), 1)
+    }
+
+    func testResetClearsComments() {
+        store.reconcile(with: list([Fixtures.item(id: 1, commentCount: 3)]))
+        store.reset()
+        XCTAssertNil(defaults.object(forKey: "SplexGitLabSeenComments"))
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 1, commentCount: 9)), 0)
+
+        let gitHub = GitLabSeenStore(defaults: defaults, keys: .gitHub)
+        gitHub.reconcile(with: list([Fixtures.item(id: 1, commentCount: 3)]), ownerID: 1)
+        XCTAssertNotNil(defaults.object(forKey: "SplexGitHubSeenComments"))
+        gitHub.reconcile(with: list([Fixtures.item(id: 1, commentCount: 3)]), ownerID: 2)
+        XCTAssertEqual(gitHub.unreadCommentCount(Fixtures.item(id: 1, commentCount: 5)), 2, "換帳號後以新清單重建")
+        gitHub.reset()
+        XCTAssertNil(defaults.object(forKey: "SplexGitHubSeenComments"))
+    }
 }

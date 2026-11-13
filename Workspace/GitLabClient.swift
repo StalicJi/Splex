@@ -74,11 +74,16 @@ struct GitLabClient: IssueProvider {
     let baseURL: URL
     let token: String
     let transport: any GitLabTransport
+    private let now: @Sendable () -> Date
 
-    init(baseURL: URL, token: String, transport: any GitLabTransport) {
+    init(
+        baseURL: URL, token: String, transport: any GitLabTransport,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.baseURL = baseURL
         self.token = token
         self.transport = transport
+        self.now = now
     }
 
     func currentUser() async throws(GitLabError) -> GitLabUser {
@@ -90,18 +95,20 @@ struct GitLabClient: IssueProvider {
         var seenIDs = Set<Int>()
         var items: [GitLabItem] = []
         var isTruncated = false
+        let closedSince = now().addingTimeInterval(-IssueListWindow.recentlyClosed)
         for scope in ["assigned_to_me", "created_by_me"] {
-            let response = try await fetch(path: "issues", query: [
-                URLQueryItem(name: "scope", value: scope),
-                URLQueryItem(name: "state", value: "opened"),
-                URLQueryItem(name: "per_page", value: "100"),
-                URLQueryItem(name: "order_by", value: "updated_at"),
-                URLQueryItem(name: "sort", value: "desc"),
-            ])
-            for item in try GitLabDecoding.items(from: response.body, baseURL: baseURL) where seenIDs.insert(item.id).inserted {
-                items.append(item)
+            let queries = [
+                Self.listQuery(scope: scope, state: "opened", updatedAfter: nil),
+                Self.listQuery(scope: scope, state: "closed", updatedAfter: closedSince),
+            ]
+            for query in queries {
+                let response = try await fetch(path: "issues", query: query)
+                for item in try GitLabDecoding.items(from: response.body, baseURL: baseURL)
+                where IssueListWindow.isKept(item, since: closedSince) && seenIDs.insert(item.id).inserted {
+                    items.append(item)
+                }
+                isTruncated = isTruncated || Self.hasNextPage(response)
             }
-            isTruncated = isTruncated || Self.hasNextPage(response)
         }
         return GitLabItemList(items: items, isTruncated: isTruncated)
     }
@@ -118,6 +125,21 @@ struct GitLabClient: IssueProvider {
         return GitLabNotes(
             notes: newest,
             hasMore: humanNotes.count > Self.notesShown || Self.hasNextPage(response))
+    }
+
+    private static func listQuery(scope: String, state: String, updatedAfter: Date?) -> [URLQueryItem] {
+        var query = [
+            URLQueryItem(name: "scope", value: scope),
+            URLQueryItem(name: "state", value: state),
+        ]
+        if let updatedAfter {
+            query.append(URLQueryItem(name: "updated_after", value: IssueListWindow.timestamp(updatedAfter)))
+        }
+        return query + [
+            URLQueryItem(name: "per_page", value: "100"),
+            URLQueryItem(name: "order_by", value: "updated_at"),
+            URLQueryItem(name: "sort", value: "desc"),
+        ]
     }
 
     static func mapError(_ error: any Error, host: String) -> GitLabError {

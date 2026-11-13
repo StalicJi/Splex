@@ -37,4 +37,26 @@ final class GitLabSectionsTests: XCTestCase {
         let odd = Fixtures.item(ref: "no-hash")
         XCTAssertEqual(GitLabSections.shortReference(of: odd), "no-hash")
     }
+
+    func testOpenBeforeClosed() {
+        let at = { (seconds: Double) in Date(timeIntervalSince1970: seconds) }
+        let items = [
+            Fixtures.item(id: 1, updatedAt: at(500), isClosed: true, closedAt: at(500)),
+            Fixtures.item(id: 2, updatedAt: at(100)),
+            Fixtures.item(id: 3, updatedAt: at(300)),
+            Fixtures.item(id: 4, updatedAt: at(400), isClosed: true, closedAt: at(400)),
+        ]
+        XCTAssertEqual(GitLabSections.make(items).first?.items.map(\.id), [3, 2, 1, 4])
+    }
+
+    func testOpenCount() {
+        let items = [
+            Fixtures.item(id: 1),
+            Fixtures.item(id: 2, isClosed: true, closedAt: Date(timeIntervalSince1970: 1)),
+            Fixtures.item(id: 3, isClosed: true, closedAt: Date(timeIntervalSince1970: 1)),
+        ]
+        let section = GitLabSections.make(items).first
+        XCTAssertEqual(section?.items.count, 3)
+        XCTAssertEqual(section?.openCount, 1)
+    }
 }

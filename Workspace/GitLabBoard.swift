@@ -117,6 +117,8 @@ final class GitLabBoard {
 
     func isFresh(_ item: GitLabItem) -> Bool { environment.seenStore.isFresh(item) }
 
+    func unreadCommentCount(_ item: GitLabItem) -> Int { environment.seenStore.unreadCommentCount(item) }
+
     func notesState(for id: Int) -> NotesState? { notesCache[id] }
 
     // MARK: 清單
@@ -187,7 +189,7 @@ final class GitLabBoard {
            let next = section.items[(index + 1)...].first(where: { newIDs.contains($0.id) }) {
             return next.id
         }
-        return newItems.first?.id
+        return firstPreferringOpen(newItems)?.id
     }
 
     // MARK: 篩選
@@ -198,7 +200,7 @@ final class GitLabBoard {
         self.visibility = visibility
         let visible = displayOrder(of: visibleItems)
         let keptID = selectedID.flatMap { id in visible.contains { $0.id == id } ? id : nil }
-        let newSelection = keptID ?? visible.first?.id
+        let newSelection = keptID ?? firstPreferringOpen(visible)?.id
         if newSelection != selectedID {
             dropLoadingNotes()
             selectedID = newSelection
@@ -327,6 +329,11 @@ final class GitLabBoard {
     /// 畫面上由上到下的順序（依類型分段、段內新到舊），「第一張」以這個順序為準。
     private func displayOrder(of items: [GitLabItem]) -> [GitLabItem] {
         GitLabSections.make(items).flatMap(\.items)
+    }
+
+    /// 預設選取：第一張開著的單；沒有開著的才選第一張已關閉的。
+    private func firstPreferringOpen(_ orderedItems: [GitLabItem]) -> GitLabItem? {
+        orderedItems.first { !$0.isClosed } ?? orderedItems.first
     }
 
     private func makeProvider(apiBaseURL: URL) async throws(GitLabError) -> any IssueProvider {

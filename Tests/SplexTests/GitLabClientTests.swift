@@ -75,10 +75,53 @@ final class GitLabClientTests: XCTestCase {
         }
         let list = try await client.openItems()
         XCTAssertEqual(list.items.map(\.id), [1, 2, 3])
-        XCTAssertEqual(transport.requests.map { $0.url.query }, [
+        let openQueries = transport.requests.map { $0.url.query }.filter { $0?.contains("state=opened") == true }
+        XCTAssertEqual(openQueries, [
             "scope=assigned_to_me&state=opened&per_page=100&order_by=updated_at&sort=desc",
             "scope=created_by_me&state=opened&per_page=100&order_by=updated_at&sort=desc",
         ])
+    }
+
+    func testFetchesRecentlyClosedItems() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-13T00:00:00Z"))
+        @Sendable func closed(id: Int, closedAt: String?, comments: Int = 0) -> String {
+            let closedField = closedAt.map { #""closed_at":"\#($0)","# } ?? ""
+            return """
+            {"id":\(id),"iid":\(id),"project_id":42,"title":"t","state":"closed",\(closedField)"user_notes_count":\(comments),
+            "web_url":"http://gitlab.internal/g/p/-/issues/\(id)","updated_at":"2026-01-01T00:00:00Z",
+            "author":{"id":1,"username":"alice"},"assignees":[],"labels":[]}
+            """
+        }
+        let transport = FakeTransport { url in
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let state = query.first { $0.name == "state" }?.value
+            guard state == "closed" else { return Fixture.ok("[\(Fixture.issueJSON(id: 1))]") }
+            return Fixture.ok("[\(closed(id: 2, closedAt: "2026-11-01T08:00:00Z", comments: 4)),"
+                + "\(closed(id: 3, closedAt: "2026-10-01T08:00:00Z")),\(closed(id: 4, closedAt: nil))]")
+        }
+        let client = GitLabClient(baseURL: base, token: token, transport: transport, now: { now })
+
+        let list = try await client.openItems()
+
+        let queries = transport.requests.map { request in
+            Dictionary(
+                uniqueKeysWithValues: (URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                    .map { ($0.name, $0.value ?? "") })
+        }
+        XCTAssertEqual(queries.map { $0["scope"] }, ["assigned_to_me", "assigned_to_me", "created_by_me", "created_by_me"])
+        XCTAssertEqual(queries.map { $0["state"] }, ["opened", "closed", "opened", "closed"])
+        for closedQuery in queries.filter({ $0["state"] == "closed" }) {
+            XCTAssertEqual(closedQuery["updated_after"], "2026-10-14T00:00:00Z")
+            XCTAssertEqual(closedQuery["order_by"], "updated_at")
+            XCTAssertEqual(closedQuery["sort"], "desc")
+            XCTAssertEqual(closedQuery["per_page"], "100")
+        }
+        XCTAssertEqual(list.items.map(\.id), [1, 2], "超過 30 天與沒有 closed_at 的已關閉單被丟掉，依 id 去重")
+        XCTAssertEqual(list.items.map(\.isClosed), [false, true])
+        XCTAssertEqual(list.items[1].closedAt, ISO8601DateFormatter().date(from: "2026-11-01T08:00:00Z"))
+        XCTAssertEqual(list.items[1].commentCount, 4)
+        XCTAssertNil(list.items[0].closedAt)
+        XCTAssertEqual(list.items[0].commentCount, 0, "缺 user_notes_count 當 0")
     }
 
     func testTruncationNeedsIntegerNextPage() async throws {
@@ -95,7 +138,7 @@ final class GitLabClientTests: XCTestCase {
     func testListRequestsSortByUpdatedAt() async throws {
         let (client, transport) = client { _ in Fixture.ok("[]") }
         _ = try await client.openItems()
-        XCTAssertEqual(transport.requests.count, 2)
+        XCTAssertEqual(transport.requests.count, 4)
         for request in transport.requests {
             let query = request.url.query ?? ""
             XCTAssertTrue(query.contains("order_by=updated_at"), query)

@@ -6,3 +6,20 @@ protocol IssueProvider: Sendable {
     func openItems() async throws(GitLabError) -> GitLabItemList
     func recentNotes(for item: GitLabItem) async throws(GitLabError) -> GitLabNotes
 }
+
+/// 清單的時間窗：開著的單全留，已關閉的單只留最近 30 天內關閉的。
+enum IssueListWindow {
+    static let recentlyClosed: TimeInterval = 30 * 24 * 60 * 60
+
+    /// 伺服器端的 `updated_after`／`since` 只能篩更新時間，所以關閉時間要在本機再判斷一次；
+    /// 沒有 closedAt 的已關閉單無從判斷，直接丟掉。
+    static func isKept(_ item: GitLabItem, since: Date) -> Bool {
+        guard item.isClosed else { return true }
+        guard let closedAt = item.closedAt else { return false }
+        return closedAt >= since
+    }
+
+    static func timestamp(_ date: Date) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+}

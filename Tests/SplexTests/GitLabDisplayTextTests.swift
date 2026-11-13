@@ -89,4 +89,18 @@ final class GitLabDisplayTextTests: XCTestCase {
         XCTAssertEqual(GitLabDisplayText.summary(projectName: "api-v2", sections: [], fetchedAt: fetchedAt).string,
                        "api-v2 · 10:42 更新", "全部 0 張時只寫專案名稱與時間")
     }
+
+    @MainActor
+    func testSummaryCountsOpenOnly() {
+        let closedAt = Date(timeIntervalSince1970: 1)
+        let sections = GitLabSections.make([
+            Fixtures.item(id: 1, kind: .task),
+            Fixtures.item(id: 2, kind: .task, isClosed: true, closedAt: closedAt),
+            Fixtures.item(id: 3, kind: .issue, isClosed: true, closedAt: closedAt),
+        ])
+        let fetchedAt = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 12, hour: 10, minute: 42))!
+        XCTAssertEqual(
+            GitLabDisplayText.summary(projectName: "api-v2", sections: sections, fetchedAt: fetchedAt).string,
+            "api-v2 · Task 1 · 10:42 更新", "只算開著的單，0 張開著的類型不顯示")
+    }
 }

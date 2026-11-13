@@ -66,6 +66,9 @@ struct GitLabItem: Equatable, Sendable, Identifiable {
     let milestone: String?
     let dueDate: String?
     let updatedAt: Date
+    let isClosed: Bool
+    let closedAt: Date?
+    let commentCount: Int
 }
 
 struct GitLabItemList: Equatable, Sendable {
@@ -145,7 +148,10 @@ enum GitLabDecoding {
             labels: (object["labels"] as? [Any])?.compactMap { $0 as? String } ?? [],
             milestone: (object["milestone"] as? [String: Any])?["title"] as? String,
             dueDate: object["due_date"] as? String,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            isClosed: object["state"] as? String == "closed",
+            closedAt: (object["closed_at"] as? String).flatMap(date(from:)),
+            commentCount: object["user_notes_count"] as? Int ?? 0
         )
     }
 

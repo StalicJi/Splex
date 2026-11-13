@@ -56,10 +56,10 @@ enum GitLabDisplayText {
         return formatter.string(from: date)
     }
 
-    /// 標題列摘要「api-v2 · Task 7 · 10:42 更新」：張數只算篩選後的單，0 張的類型不寫。
+    /// 標題列摘要「api-v2 · Task 7 · 10:42 更新」：張數只算篩選後還開著的單，0 張開著的類型不寫。
     @MainActor
     static func summary(projectName: String, sections: [GitLabSection], fetchedAt: Date) -> NSAttributedString {
-        let counts = sections.map { "\($0.kind.title) \($0.items.count)" }
+        let counts = sections.filter { $0.openCount > 0 }.map { "\($0.kind.title) \($0.openCount)" }
         let detail = (counts + ["\(clockTime(fetchedAt)) 更新"]).joined(separator: " · ")
         return summary(projectName: projectName, detail: detail)
     }

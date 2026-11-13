@@ -8,10 +8,12 @@ struct GitHubClient: IssueProvider {
 
     let token: String
     let transport: any GitLabTransport
+    private let now: @Sendable () -> Date
 
-    init(token: String, transport: any GitLabTransport) {
+    init(token: String, transport: any GitLabTransport, now: @escaping @Sendable () -> Date = { Date() }) {
         self.token = token
         self.transport = transport
+        self.now = now
     }
 
     func currentUser() async throws(GitLabError) -> GitLabUser {
@@ -23,18 +25,20 @@ struct GitHubClient: IssueProvider {
         var seenIDs = Set<Int>()
         var items: [GitLabItem] = []
         var isTruncated = false
+        let closedSince = now().addingTimeInterval(-IssueListWindow.recentlyClosed)
         for filter in ["assigned", "created"] {
-            let response = try await fetch(path: "/issues", query: [
-                URLQueryItem(name: "filter", value: filter),
-                URLQueryItem(name: "state", value: "open"),
-                URLQueryItem(name: "sort", value: "updated"),
-                URLQueryItem(name: "direction", value: "desc"),
-                URLQueryItem(name: "per_page", value: "100"),
-            ])
-            for item in try GitHubDecoding.items(from: response.body) where seenIDs.insert(item.id).inserted {
-                items.append(item)
+            let queries = [
+                Self.listQuery(filter: filter, state: "open", since: nil),
+                Self.listQuery(filter: filter, state: "closed", since: closedSince),
+            ]
+            for query in queries {
+                let response = try await fetch(path: "/issues", query: query)
+                for item in try GitHubDecoding.items(from: response.body)
+                where IssueListWindow.isKept(item, since: closedSince) && seenIDs.insert(item.id).inserted {
+                    items.append(item)
+                }
+                isTruncated = isTruncated || GitHubDecoding.linkRelations(response.headers["link"])["next"] != nil
             }
-            isTruncated = isTruncated || GitHubDecoding.linkRelations(response.headers["link"])["next"] != nil
         }
         return GitLabItemList(items: items, isTruncated: isTruncated)
     }
@@ -68,6 +72,20 @@ struct GitHubClient: IssueProvider {
               url.host?.lowercased() == apiHost,
               url.port == nil || url.port == 443
         else { throw .redirectedToOtherHost }
+    }
+
+    private static func listQuery(filter: String, state: String, since: Date?) -> [URLQueryItem] {
+        var query = [
+            URLQueryItem(name: "filter", value: filter),
+            URLQueryItem(name: "state", value: state),
+        ]
+        if let since { query.append(URLQueryItem(name: "since", value: IssueListWindow.timestamp(since))) }
+        query += [
+            URLQueryItem(name: "sort", value: "updated"),
+            URLQueryItem(name: "direction", value: "desc"),
+            URLQueryItem(name: "per_page", value: "100"),
+        ]
+        return query
     }
 
     private static func commentQuery(page: Int?) -> [URLQueryItem] {
@@ -206,7 +224,10 @@ enum GitHubDecoding {
             labels: (object["labels"] as? [Any])?.compactMap(labelName(from:)) ?? [],
             milestone: (object["milestone"] as? [String: Any])?["title"] as? String,
             dueDate: nil,
-            updatedAt: updatedAt)
+            updatedAt: updatedAt,
+            isClosed: object["state"] as? String == "closed",
+            closedAt: (object["closed_at"] as? String).flatMap(date(from:)),
+            commentCount: object["comments"] as? Int ?? 0)
     }
 
     /// `repository.full_name` 優先；沒有時從 `repository_url`（`.../repos/owner/name`）取。

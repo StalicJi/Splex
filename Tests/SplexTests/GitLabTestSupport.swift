@@ -17,7 +17,10 @@ enum GitLabTestFixtures {
         description: String? = nil,
         author: GitLabUser = alice,
         assignees: [GitLabUser] = [],
-        updatedAt: Date = Date(timeIntervalSince1970: 1_000)
+        updatedAt: Date = Date(timeIntervalSince1970: 1_000),
+        isClosed: Bool = false,
+        closedAt: Date? = nil,
+        commentCount: Int = 0
     ) -> GitLabItem {
         GitLabItem(
             id: id, source: source, iid: iid, projectID: projectID, projectPath: projectPath,
@@ -25,7 +28,8 @@ enum GitLabTestFixtures {
             description: description,
             webURL: "http://gitlab.internal/group/web/-/work_items/\(iid)",
             author: author, assignees: assignees, labels: [], milestone: nil,
-            dueDate: nil, updatedAt: updatedAt
+            dueDate: nil, updatedAt: updatedAt,
+            isClosed: isClosed, closedAt: closedAt, commentCount: commentCount
         )
     }
 }
@@ -159,9 +163,13 @@ enum GitLabJSON {
         #"{"id":\#(id),"username":"u\#(id)","name":"使用者\#(id)"}"#
     }
 
-    static func issue(id: Int, kind: String = "task", updated: Int = 1, project: String = "g/p") -> String {
-        """
-        {"id":\(id),"iid":\(id),"project_id":42,"title":"t\(id)","issue_type":"\(kind)",
+    static func issue(
+        id: Int, kind: String = "task", updated: Int = 1, project: String = "g/p",
+        closedAt: String? = nil, comments: Int = 0
+    ) -> String {
+        let closedFields = closedAt.map { #""state":"closed","closed_at":"\#($0)","# } ?? #""state":"opened","#
+        return """
+        {"id":\(id),"iid":\(id),"project_id":42,"title":"t\(id)","issue_type":"\(kind)",\(closedFields)"user_notes_count":\(comments),
         "web_url":"http://gitlab.internal/\(project)/-/issues/\(id)",
         "updated_at":"2026-01-\(String(format: "%02d", updated))T00:00:00Z",
         "author":{"id":1,"username":"alice"},"assignees":[],"labels":[]}

@@ -1,17 +1,21 @@
 import Foundation
 
-/// 記住每張單看到哪個 `updatedAt`，用來標示「有新動態」。
+/// 記住每張單看到哪個 `updatedAt` 與當時的留言數，用來標示「有新動態」與「未讀留言數」。
 /// 每個來源用自己的一組 key，GitLab 與 GitHub 的紀錄互不影響。
 final class GitLabSeenStore {
     struct Keys {
         let seen: String
         let baseline: String
+        /// 單 id → 看過時的留言數。
+        let comments: String
         /// 記下紀錄屬於哪個帳號 id；nil 表示這個來源不比對帳號。
         let owner: String?
 
-        static let gitLab = Keys(seen: "SplexGitLabSeen", baseline: "SplexGitLabSeenBaseline", owner: nil)
+        static let gitLab = Keys(
+            seen: "SplexGitLabSeen", baseline: "SplexGitLabSeenBaseline", comments: "SplexGitLabSeenComments", owner: nil)
         static let gitHub = Keys(
-            seen: "SplexGitHubSeen", baseline: "SplexGitHubSeenBaseline", owner: "SplexGitHubSeenOwner")
+            seen: "SplexGitHubSeen", baseline: "SplexGitHubSeenBaseline", comments: "SplexGitHubSeenComments",
+            owner: "SplexGitHubSeenOwner")
     }
 
     private let defaults: UserDefaults
@@ -27,6 +31,11 @@ final class GitLabSeenStore {
         set { defaults.set(newValue, forKey: keys.seen) }
     }
 
+    private var seenCommentCounts: [String: Int] {
+        get { defaults.dictionary(forKey: keys.comments) as? [String: Int] ?? [:] }
+        set { defaults.set(newValue, forKey: keys.comments) }
+    }
+
     private var hasBaseline: Bool {
         defaults.bool(forKey: keys.baseline)
     }
@@ -40,6 +49,14 @@ final class GitLabSeenStore {
 
     func markSeen(_ item: GitLabItem) {
         seenTimes[String(item.id)] = item.updatedAt.timeIntervalSince1970
+        seenCommentCounts[String(item.id)] = item.commentCount
+    }
+
+    /// 沒有基準時一律 0（第一次抓取全部當已讀）；有基準但這張單沒有紀錄代表它是新出現的，留言全算未讀。
+    func unreadCommentCount(_ item: GitLabItem) -> Int {
+        guard hasBaseline else { return 0 }
+        guard let seenCount = seenCommentCounts[String(item.id)] else { return item.commentCount }
+        return max(0, item.commentCount - seenCount)
     }
 
     /// 清單被截斷時不刪紀錄：沒抓到不代表單不見了，刪了會讓它之後被誤判成新動態。
@@ -53,17 +70,28 @@ final class GitLabSeenStore {
             seenTimes = Dictionary(
                 uniqueKeysWithValues: list.items.map { (String($0.id), $0.updatedAt.timeIntervalSince1970) }
             )
+            seenCommentCounts = Self.commentCounts(of: list.items)
             defaults.set(true, forKey: keys.baseline)
             return
+        }
+        // 舊版沒有留言紀錄：以目前的留言數當基準，免得升級後每張既有的單都跳出全部留言為未讀。
+        if defaults.object(forKey: keys.comments) == nil {
+            seenCommentCounts = Self.commentCounts(of: list.items)
         }
         guard !list.isTruncated else { return }
         let currentIDs = Set(list.items.map { String($0.id) })
         seenTimes = seenTimes.filter { currentIDs.contains($0.key) }
+        seenCommentCounts = seenCommentCounts.filter { currentIDs.contains($0.key) }
+    }
+
+    private static func commentCounts(of items: [GitLabItem]) -> [String: Int] {
+        Dictionary(uniqueKeysWithValues: items.map { (String($0.id), $0.commentCount) })
     }
 
     func reset() {
         defaults.removeObject(forKey: keys.seen)
         defaults.removeObject(forKey: keys.baseline)
+        defaults.removeObject(forKey: keys.comments)
         if let ownerKey = keys.owner { defaults.removeObject(forKey: ownerKey) }
     }
 }

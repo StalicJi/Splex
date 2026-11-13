@@ -86,9 +86,9 @@ final class GitHubClientTests: XCTestCase {
         let list = try await client(transport).openItems()
 
         XCTAssertEqual(list.items.map(\.id), [1, 3])
-        XCTAssertEqual(transport.urls.count, 2)
-        XCTAssertEqual(transport.urls.compactMap { query($0, "filter") }, ["assigned", "created"])
-        for url in transport.urls {
+        XCTAssertEqual(transport.urls.count, 4)
+        XCTAssertEqual(transport.urls.compactMap { query($0, "filter") }, ["assigned", "assigned", "created", "created"])
+        for url in transport.urls where query(url, "state") == "open" {
             XCTAssertEqual(url.host, "api.github.com")
             XCTAssertEqual(url.path, "/issues")
             XCTAssertEqual(query(url, "state"), "open")
@@ -96,6 +96,45 @@ final class GitHubClientTests: XCTestCase {
             XCTAssertEqual(query(url, "direction"), "desc")
             XCTAssertEqual(query(url, "per_page"), "100")
         }
+    }
+
+    func testFetchesRecentlyClosedIssues() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-13T00:00:00Z"))
+        @Sendable func closed(id: Int, closedAt: String?, comments: Int = 0, pullRequest: Bool = false) -> String {
+            let closedField = closedAt.map { #""closed_at":"\#($0)","# } ?? ""
+            return """
+            {"id":\(id),"number":\(id),"title":"t","state":"closed",\(closedField)"comments":\(comments),
+            "html_url":"https://github.com/octo/demo/issues/\(id)","updated_at":"2026-11-02T00:00:00Z",
+            "repository":{"id":77,"full_name":"octo/demo"},"user":{"id":1,"login":"alice"}\(
+                pullRequest ? #","pull_request":{"url":"x"}"# : "")}
+            """
+        }
+        let transport = GitHubFakeTransport { url in
+            guard query(url, "state") == "closed" else { return response(GitHubJSON.list([GitHubJSON.issue(id: 1)])) }
+            return response(GitHubJSON.list([
+                closed(id: 2, closedAt: "2026-11-01T08:00:00Z", comments: 3),
+                closed(id: 3, closedAt: "2026-10-01T08:00:00Z"),
+                closed(id: 4, closedAt: nil),
+                closed(id: 5, closedAt: "2026-11-01T08:00:00Z", pullRequest: true),
+            ]))
+        }
+
+        let list = try await GitHubClient(token: token, transport: transport, now: { now }).openItems()
+
+        XCTAssertEqual(transport.urls.compactMap { query($0, "filter") }, ["assigned", "assigned", "created", "created"])
+        XCTAssertEqual(transport.urls.compactMap { query($0, "state") }, ["open", "closed", "open", "closed"])
+        for url in transport.urls where query(url, "state") == "closed" {
+            XCTAssertEqual(url.path, "/issues")
+            XCTAssertEqual(query(url, "since"), "2026-10-14T00:00:00Z")
+            XCTAssertEqual(query(url, "sort"), "updated")
+            XCTAssertEqual(query(url, "direction"), "desc")
+            XCTAssertEqual(query(url, "per_page"), "100")
+        }
+        XCTAssertEqual(list.items.map(\.id), [1, 2], "超過 30 天、沒有 closed_at 與 PR 都被丟掉，依 id 去重")
+        XCTAssertEqual(list.items.map(\.isClosed), [false, true])
+        XCTAssertEqual(list.items[1].closedAt, ISO8601DateFormatter().date(from: "2026-11-01T08:00:00Z"))
+        XCTAssertEqual(list.items[1].commentCount, 3)
+        XCTAssertEqual(list.items[0].commentCount, 0, "缺 comments 當 0")
     }
 
     func testHeaders() async throws {

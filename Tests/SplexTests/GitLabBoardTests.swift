@@ -156,6 +156,36 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertEqual(board.selectedID, 1)
     }
 
+    func testDefaultSelectionPrefersOpen() async {
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, updated: 9, closedAt: "2026-11-01T00:00:00Z"),
+            JSON.issue(id: 2, updated: 5),
+        ])))
+        transport.set("notes/1", .respond("[]"))
+        transport.set("notes/2", .respond("[]"))
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 2, "第一張開著的單優先，即使已關閉的更新")
+
+        board.clearData()
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9, closedAt: "2026-11-01T00:00:00Z")])))
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 1, "沒有開著的單才選已關閉的第一張")
+    }
+
+    func testSelectingByUserClearsUnreadComments() async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 2), JSON.issue(id: 2, updated: 2, comments: 1)])))
+        transport.set("notes/1", .respond("[]"))
+        transport.set("notes/2", .respond("[]"))
+        await refreshAndWait()
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 5), JSON.issue(id: 2, updated: 2, comments: 4)])))
+        await refreshAndWait()
+        let items = loadedSnapshot()?.items ?? []
+        XCTAssertEqual(items.map { board.unreadCommentCount($0) }, [3, 3])
+
+        board.select(2, byUser: true)
+        XCTAssertEqual(items.map { board.unreadCommentCount($0) }, [3, 0])
+    }
+
     func testOnlyUserSelectionMarksSeen() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1), JSON.issue(id: 2, updated: 2)])))
         transport.set("notes/1", .respond("[]"))
