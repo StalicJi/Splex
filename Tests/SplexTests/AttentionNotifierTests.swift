@@ -135,7 +135,9 @@ final class AttentionNotifierTests: XCTestCase {
 
     func testSettingsShowsPermissionWarningOnlyWhenNotAllowed() throws {
         authorization.isAuthorized = false
-        let settings = SettingsWindowController(authorization: authorization)
+        let gitHub = makeGitHubSettingsDoubles()
+        let settings = SettingsWindowController(
+            authorization: authorization, gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         settings.showWindow(nil)
         defer { settings.close() }
         let button = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView)
@@ -153,7 +155,9 @@ final class AttentionNotifierTests: XCTestCase {
     }
 
     func testSettingsCheckboxTogglesNotifications() throws {
-        let settings = SettingsWindowController(authorization: authorization)
+        let gitHub = makeGitHubSettingsDoubles()
+        let settings = SettingsWindowController(
+            authorization: authorization, gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         settings.showWindow(nil)
         defer { settings.close() }
         let checkbox = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView)

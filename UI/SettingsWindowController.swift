@@ -26,16 +26,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var permissionWarningRow: NSGridRow?
     private var activationObserver: NSObjectProtocol?
     private let gitLabRow: GitLabSettingsRow
+    private let gitHubRow: GitHubSettingsRow
 
     init(
         authorization: NotificationAuthorizing = UserNotificationAuthorization(),
         usageReader: @escaping (AgentUsageProvider) -> AgentUsage? = { AgentUsageReader.standard.read($0) },
         gitLabPreferences: GitLabPreferences = GitLabPreferences(),
-        gitLabTokenReader: any GitLabTokenReading = GitLabTokenReader()
+        gitLabTokenReader: any GitLabTokenReading = GitLabTokenReader(),
+        gitHubPreferences: GitHubPreferences = GitHubPreferences(),
+        gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader()
     ) {
         self.authorization = authorization
         self.usageReader = usageReader
         gitLabRow = GitLabSettingsRow(preferences: gitLabPreferences, tokenReader: gitLabTokenReader)
+        gitHubRow = GitHubSettingsRow(preferences: gitHubPreferences, tokenReader: gitHubTokenReader)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 120),
             styleMask: [.titled, .closable], backing: .buffered, defer: true)
@@ -95,6 +99,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         gitLabStatus.spacing = Spacing.tight
         gitLabRow.statusLine.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
+        let gitHubStatus = NSStackView(views: [gitHubRow.statusLine, gitHubRow.recheckButton])
+        gitHubStatus.orientation = .vertical
+        gitHubStatus.alignment = .leading
+        gitHubStatus.spacing = Spacing.tight
+        gitHubRow.statusLine.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
+        let gitHubLabel = NSTextField(labelWithString: "GitHub：")
+        gitHubLabel.font = Typography.text
+
         let grid = NSGridView(views: [
             [label, appearanceControl], [NSGridCell.emptyContentView, note],
             [usageLabel, usageBoxes], [NSGridCell.emptyContentView, usageNote],
@@ -103,6 +115,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             [notificationLabel, notificationCheckbox], [NSGridCell.emptyContentView, notificationNote],
             [NSGridCell.emptyContentView, permissionWarning],
             [gitLabRow.label, gitLabRow.field], [NSGridCell.emptyContentView, gitLabStatus],
+            [gitHubLabel, gitHubRow.checkbox], [NSGridCell.emptyContentView, gitHubStatus],
         ])
         // 依 view 找列：之後再插入新的一組也不會讓列號位移。
         usageEmptyNoteRow = grid.cell(for: usageEmptyNote)?.row
@@ -113,7 +126,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = Spacing.small
         // 外觀、用量、長指令、通知四組之間多留一點距離。
-        for groupLabel in [usageLabel, finishLabel, notificationLabel, gitLabRow.label] {
+        for groupLabel in [usageLabel, finishLabel, notificationLabel, gitLabRow.label, gitHubLabel] {
             grid.cell(for: groupLabel)?.row?.topPadding = Spacing.gutter
         }
         grid.columnSpacing = Spacing.small
@@ -156,6 +169,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         reloadUsageEmptyNote()
         reloadPermissionWarning()
         gitLabRow.reload()
+        gitHubRow.reload()
         super.showWindow(sender)
         // 視窗顯示時 AppKit 會重排按鍵循環，顯示後再指定，勾選框的下一個才是秒數欄位。
         finishCheckbox.nextKeyView = thresholdField

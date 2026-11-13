@@ -40,7 +40,10 @@ final class CommandFinishSettingsTests: XCTestCase {
     private func makeSettings(
         usageReader: @escaping (AgentUsageProvider) -> AgentUsage? = { _ in nil }
     ) -> SettingsWindowController {
-        let controller = SettingsWindowController(authorization: DeniedAuthorization(), usageReader: usageReader)
+        let gitHub = makeGitHubSettingsDoubles()
+        let controller = SettingsWindowController(
+            authorization: DeniedAuthorization(), usageReader: usageReader,
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         controller.showWindow(nil)
         settings = controller
         return controller

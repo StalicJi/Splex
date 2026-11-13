@@ -64,7 +64,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
     private var reviewingTaskIDs: Set<TaskID> = []
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
-    private lazy var settingsWindowController = SettingsWindowController()
+    private let gitHubPreferences: GitHubPreferences
+    private let gitHubTokenReader: any GitLabTokenReading
+    private lazy var settingsWindowController = SettingsWindowController(
+        gitHubPreferences: gitHubPreferences, gitHubTokenReader: gitHubTokenReader)
     private lazy var statusLegendWindowController = StatusLegendWindowController()
     private var workspaceNumberShortcut: NumberKeyShortcut?
     private var tabNumberShortcut: NumberKeyShortcut?
@@ -79,6 +82,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `logRoot`：檢查 log 的根目錄；測試傳暫存資料夾，任務變動時才不會刪到使用者 Debug 版的 log。
     /// `gitLab`：GitLab 清單的狀態；省略時讀使用者的設定與 Keychain，測試傳入假環境。
     /// `gitHub`：GitHub 清單的狀態；省略時讀使用者的勾選並用 gh 取得登入，測試傳入假環境。
+    /// `gitHubPreferences`、`gitHubTokenReader`：設定視窗的 GitHub 組；測試傳入隔離的設定與假 token reader。
     /// `scopeResolver`：「我的單」的範圍判斷；省略時用 git 與 `ssh -G`，測試傳入假探測器。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
@@ -92,9 +96,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         logRoot: URL = MainWindowController.checkLogRoot,
         gitLab: GitLabBoard? = nil,
         gitHub: GitLabBoard? = nil,
-        scopeResolver: IssueScopeResolver? = nil
+        scopeResolver: IssueScopeResolver? = nil,
+        gitHubPreferences: GitHubPreferences = GitHubPreferences(),
+        gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader()
     ) {
         self.manager = manager
+        self.gitHubPreferences = gitHubPreferences
+        self.gitHubTokenReader = gitHubTokenReader
         gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
         gitHubBoard = gitHub ?? GitLabBoard(environment: .liveGitHub)
         handledGitLabURL = gitLabBoard.webBaseURL

@@ -120,7 +120,7 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
             return
         }
         guard let baseURL else {
-            statusLine.stringValue = "填入網址後，標題列會出現 GitLab 清單按鈕。"
+            statusLine.stringValue = "填入網址後，標題列會出現「我的單」按鈕。"
             return
         }
         var lines: [String] = []

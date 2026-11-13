@@ -152,7 +152,9 @@ final class AgentUsageTests: XCTestCase {
     }
 
     func testSettingsCheckboxesToggleProviders() throws {
-        let settings = SettingsWindowController()
+        let gitHub = makeGitHubSettingsDoubles()
+        let settings = SettingsWindowController(
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         settings.showWindow(nil)
         defer { settings.close() }
         let codex = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView).first { $0.title == "Codex" })
@@ -166,9 +168,10 @@ final class AgentUsageTests: XCTestCase {
     func testSettingsExplainsProviderWithoutData() throws {
         let claudeUsage = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: Date())
         var claudeHasData = false
+        let gitHub = makeGitHubSettingsDoubles()
         let settings = SettingsWindowController(usageReader: { provider in
             provider == .claude && claudeHasData ? claudeUsage : nil
-        })
+        }, gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         defer { settings.close() }
         let claudeText = "目前讀不到 Claude Code 用量：需要 statusline 寫出 ~/.claude/splex-usage.json"
         let codexText = "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"

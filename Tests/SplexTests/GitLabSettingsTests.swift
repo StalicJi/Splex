@@ -38,9 +38,11 @@ final class GitLabSettingsTests: XCTestCase {
     }
 
     private func makeSettings() -> SettingsWindowController {
+        let gitHub = makeGitHubSettingsDoubles()
         let controller = SettingsWindowController(
             authorization: GitLabDeniedAuthorization(), usageReader: { _ in nil },
-            gitLabPreferences: preferences, gitLabTokenReader: GitLabFakeTokenReader(counter: counter))
+            gitLabPreferences: preferences, gitLabTokenReader: GitLabFakeTokenReader(counter: counter),
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         controller.showWindow(nil)
         settings = controller
         return controller
@@ -69,7 +71,7 @@ final class GitLabSettingsTests: XCTestCase {
 
     func testStatusLines() async throws {
         let row = makeRow()
-        XCTAssertEqual(row.statusLine.stringValue, "填入網址後，標題列會出現 GitLab 清單按鈕。")
+        XCTAssertEqual(row.statusLine.stringValue, "填入網址後，標題列會出現「我的單」按鈕。")
         XCTAssertTrue(row.recheckButton.isHidden)
 
         row.field.stringValue = "ftp://x"

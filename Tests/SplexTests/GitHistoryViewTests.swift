@@ -35,9 +35,11 @@ final class GitHistoryViewTests: XCTestCase {
 
     private func makeController(_ manager: WorkspaceManager) throws -> (MainWindowController, NSWindow) {
         let issueList = makeIssueListDoubles()
+        let gitHubSettings = makeGitHubSettingsDoubles()
         let controller = MainWindowController(manager: manager, makeGitRepository: { FakeGitRepository(directory: $0) },
             logRoot: TestCheckLogs.root,
-            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
+            gitHubPreferences: gitHubSettings.preferences, gitHubTokenReader: gitHubSettings.tokenReader)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window))
     }
@@ -186,8 +188,10 @@ final class GitHistoryViewTests: XCTestCase {
             directoryExists: { _ in true })
         _ = try manager.createWorkspace(name: "Repo", workingDirectory: repo.path, linkToProject: false)
         let issueList = makeIssueListDoubles()
+        let gitHubSettings = makeGitHubSettingsDoubles()
         let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
-            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
+            gitHubPreferences: gitHubSettings.preferences, gitHubTokenReader: gitHubSettings.tokenReader)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         window.setFrameAutosaveName("")

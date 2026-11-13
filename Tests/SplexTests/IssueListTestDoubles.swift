@@ -32,6 +32,24 @@ extension XCTestCase {
     }
 }
 
+/// 設定視窗的 GitHub 組用的依賴：獨立的 UserDefaults 與假 gh token reader，
+/// 不讀 Debug 版的 `SplexGitHubEnabled`、不執行 gh。
+@MainActor
+struct GitHubSettingsDoubles {
+    let preferences: GitHubPreferences
+    let tokenReader: GitHubFakeTokenReader
+}
+
+extension XCTestCase {
+    @MainActor
+    func makeGitHubSettingsDoubles() -> GitHubSettingsDoubles {
+        let suiteName = "SplexTests-\(UUID())"
+        let defaults: UserDefaults! = UserDefaults(suiteName: suiteName)
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suiteName) }
+        return GitHubSettingsDoubles(preferences: GitHubPreferences(defaults: defaults), tokenReader: GitHubFakeTokenReader())
+    }
+}
+
 /// 防線：測試裡每個建立主視窗或內容區的呼叫都要注入「我的單」的三個依賴（GitLab、GitHub board 與範圍判斷）。
 /// 正式版的預設值會執行 gh、git、ssh，單元測試不能走到；直接掃測試原始碼，新增的測試漏掉時這裡會失敗。
 final class IssueListTestIsolationTests: XCTestCase {
@@ -56,6 +74,28 @@ final class IssueListTestIsolationTests: XCTestCase {
         XCTAssertEqual(missing.sorted(), [], "沒有注入假的「我的單」依賴")
     }
 
+    func testEverySettingsWindowInTestsInjectsGitHubDoubles() throws {
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let files = try FileManager.default.contentsOfDirectory(at: testsDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        var missing: [String] = []
+        for file in files where file.lastPathComponent != "IssueListTestDoubles.swift" {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let constructions = Self.arguments(of: "SettingsWindowController", in: source)
+            for arguments in constructions where !arguments.contains("gitHubPreferences:") {
+                missing.append("\(file.lastPathComponent)：\(arguments.prefix(80))")
+            }
+            // 經由主視窗打開設定視窗時，主視窗要收到隔離的 GitHub 設定。
+            if source.contains(".showSettings(nil") {
+                let windows = Self.arguments(of: "MainWindowController", in: source)
+                if windows.contains(where: { !$0.contains("gitHubPreferences:") }) {
+                    missing.append("\(file.lastPathComponent)：打開設定視窗的主視窗沒有注入 gitHubPreferences")
+                }
+            }
+        }
+        XCTAssertEqual(missing.sorted(), [], "設定視窗沒有注入隔離的 GitHub 設定")
+    }
+
     func testScannerFindsNestedArguments() {
         // 範例用代號再換成類別名稱，這個檔案本身被掃描時才不會把範例算成建構點。
         let source = """
@@ -75,7 +115,11 @@ final class IssueListTestIsolationTests: XCTestCase {
 
     /// 每個主視窗或內容區建構呼叫的括號內文字（括號成對計算，閉包裡的呼叫不會提早結束）。
     private static func constructorArguments(in source: String) -> [String] {
-        let pattern = #"\b(?:MainWindowController|WorkspaceContentViewController)\("#
+        arguments(of: "(?:MainWindowController|WorkspaceContentViewController)", in: source)
+    }
+
+    private static func arguments(of typeNamePattern: String, in source: String) -> [String] {
+        let pattern = #"\b"# + typeNamePattern + #"\("#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
         let text = source as NSString
         return regex.matches(in: source, range: NSRange(location: 0, length: text.length)).compactMap { match in
