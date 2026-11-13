@@ -541,6 +541,45 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(texts(ofRow: openRow).first { $0.stringValue == "開著" }).textColor, .labelColor)
     }
 
+    /// Closed 膠囊只該有文字寬度加左右各 6pt 內距，不能被拉到幾乎整列寬。
+    func testClosedBadgeHugsItsTextInRowAndDetail() async throws {
+        let now = Date()
+        serve([issueJSON(id: 2, ref: "web#2", title: "已關", updated: now.addingTimeInterval(-30),
+                         closedAt: now.addingTimeInterval(-86_400), comments: 0)])
+        await makeController()
+        await refreshAndWait()
+        let row = try itemRow(2)
+        let cell = try XCTUnwrap(controller.listView.table.view(atColumn: 0, row: row, makeIfNecessary: true))
+        cell.layoutSubtreeIfNeeded()
+
+        let badge = try XCTUnwrap(badgeViews(GitLabClosedBadge.self, ofRow: row).first)
+        let label = try XCTUnwrap(descendants(of: NSTextField.self, in: badge).first)
+        let textWidth = label.intrinsicContentSize.width
+        XCTAssertLessThanOrEqual(badge.frame.width, textWidth + 12 + 1, "列裡的 Closed 膠囊被拉寬")
+        let time = try XCTUnwrap(texts(ofRow: row).filter {
+            !["#2", "Closed", "已關"].contains($0.stringValue)
+        }.max { $0.convert($0.bounds, to: cell).minX < $1.convert($1.bounds, to: cell).minX })
+        let gap = time.convert(time.bounds, to: cell).minX - badge.convert(badge.bounds, to: cell).maxX
+        XCTAssertGreaterThan(gap, 20, "膠囊右邊和時間之間要有空隙")
+
+        controller.detailView.layoutSubtreeIfNeeded()
+        let detailBadge = try XCTUnwrap(descendants(of: GitLabClosedBadge.self, in: controller.detailView).first)
+        let detailLabel = try XCTUnwrap(descendants(of: NSTextField.self, in: detailBadge).first)
+        XCTAssertLessThanOrEqual(detailBadge.frame.width, detailLabel.intrinsicContentSize.width + 12 + 1,
+                                 "詳細內容的 Closed 膠囊被拉寬")
+    }
+
+    func testUnreadBadgeKeepsCircleWidthInRowAndDetail() async throws {
+        await makeController()
+        await serveUnreadComments(2)
+        let row = try itemRow(1)
+        let cell = try XCTUnwrap(controller.listView.table.view(atColumn: 0, row: row, makeIfNecessary: true))
+        cell.layoutSubtreeIfNeeded()
+        let badge = try XCTUnwrap(badgeViews(GitLabUnreadBadge.self, ofRow: row).first)
+        XCTAssertLessThanOrEqual(badge.frame.width, 24, "紅圈不能被拉寬")
+        XCTAssertGreaterThanOrEqual(badge.frame.width, GitLabPillView.height)
+    }
+
     func testUnreadCommentsShowRedBadgeInsteadOfDot() async throws {
         await makeController()
         await serveUnreadComments(3)

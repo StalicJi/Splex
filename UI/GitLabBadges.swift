@@ -6,9 +6,13 @@ class GitLabPillView: NSView {
     static let height: CGFloat = 16
 
     let label: NSTextField
+    private let minimumWidth: CGFloat
+    private let horizontalPadding: CGFloat
 
     init(text: String, font: NSFont, textColor: NSColor, fill: NSColor, minimumWidth: CGFloat, horizontalPadding: CGFloat) {
         label = NSTextField(labelWithString: text)
+        self.minimumWidth = minimumWidth
+        self.horizontalPadding = horizontalPadding
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = fill.cgColor
@@ -29,6 +33,11 @@ class GitLabPillView: NSView {
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         setAccessibilityElement(false)
+    }
+
+    /// 沒有固有寬度時，NSStackView 會把膠囊拉到塞滿空間；寬度就是文字加左右內距（不小於最小寬）。
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: max(minimumWidth, label.intrinsicContentSize.width + 2 * horizontalPadding), height: Self.height)
     }
 
     @available(*, unavailable)
