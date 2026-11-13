@@ -15,17 +15,17 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - Workspace 可關聯 Project（同一目錄共用），標頭顯示目錄、Git branch、執行中數量
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
 - Workspace 設定自動保存；重新開啟 App 時還原版面，經使用者同意才重新啟動終端機
-- 畫面以終端機為主角：標題列（Sidebar 上方的 App 圖示與名稱、Tab 列、Sidebar／GitLab 清單／Git 歷史／通知／Inspector 切換）、左側 Workspace Sidebar（含 Quick Access）、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
+- 畫面以終端機為主角：標題列（Sidebar 上方的 App 圖示與名稱、Tab 列、Sidebar／我的單／Git 歷史／通知／Inspector 切換）、左側 Workspace Sidebar（含 Quick Access）、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
 - Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
 - Quick Access：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
 - 任務（⇧⌘N）：填名稱與描述，自動建立 `task/` branch 與 worktree，開一個 Workspace 並以描述啟動 claude 或 codex（建立時選）；完成後在 Splex 內審閱 diff（含未 commit 的修改），squash 合併回基底 branch 或丟棄，worktree、branch 與 Workspace 一併清除；審閱時可以在 diff 上雙擊或右鍵留意見，按「貼到 {agent}」（claude 或 codex）把所有意見整理成一段貼進該任務 agent 的輸入框（不會自動送出，確認後自己按 Return）
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
 - 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；背景窗格的長指令（跑超過門檻，預設 10 秒，可在設定調整）結束時也會標示，成功 WAIT、失敗 FAIL，需要 shell integration；⌘⇧U 依新到舊跳到需要注意的終端機
-- GitLab 清單（⌃⌘G，需先設定網址）：蓋住內容區，列出指派給你或你開的 Task 與 Issue（只列還開著的單，每個來源（指派給我、我開的）最多 100 張），依類型分段；右側顯示描述與最近 5 則留言，可拷貝成 prompt（貼給 agent）、在瀏覽器開啟或拷貝連結；有新動態的單標灰色圓點。資料只在打開檢視與按重新整理（⌘R）時更新，沒有背景更新；Esc 或 ⌃⌘G 關閉
+- 我的單（⌃⌘G，需先設定 GitLab 網址或勾選 GitHub）：蓋住內容區，只列目前 Workspace 專案的單（依 git origin 篩選，來源是 GitHub 或設定的 GitLab），指派給你或你開的 Task 與 Issue（只列還開著的單，每個來源（指派給我、我開的）最多 100 張，GitHub 的 100 筆含 PR），依類型分段；origin 對不到或不支援時（例如 SSH 窗格）顯示說明；右側顯示描述與最近 5 則留言，可拷貝成 prompt（貼給 agent）、在瀏覽器開啟或拷貝連結；有新動態的單標灰色圓點。資料只在打開檢視與按重新整理（⌘R）時更新，沒有背景更新；Esc 或 ⌃⌘G 關閉
 
-**設定 GitLab 清單**
+**設定 GitLab 來源**
 
-1. 用「設定…」（⌘,）打開設定視窗，在「GitLab」填入網址，例如 `https://gitlab.example.com`；離開輸入框或按 Return 儲存，標題列隨即出現 GitLab 清單按鈕。
+1. 用「設定…」（⌘,）打開設定視窗，在「GitLab」填入網址，例如 `https://gitlab.example.com`；離開輸入框或按 Return 儲存，標題列隨即出現「我的單」按鈕。
 2. 把 Personal Access Token（權限 `read_api`）存進 Keychain，服務名稱 `gitlab-token`、帳號是登入的使用者名稱：
 
    ```sh
@@ -34,6 +34,10 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
    最後的 `-w` 不帶值，執行後會提示輸入 token。Splex 只在抓資料時讀取，不會顯示或記錄 token；設定視窗的「重新檢查」只確認讀不讀得到。
 3. 明文 `http://` 只支援區域網路的 IP 位址、`.local` 與不帶點的主機名稱，其他請用 https。第一次連區域網路時 macOS 會詢問是否允許 Splex 使用區域網路。
+
+**設定 GitHub 來源**
+
+需要先安裝 `gh`（`brew install gh`，支援 Homebrew 與 MacPorts 路徑）並執行 `gh auth login`。在設定視窗的「GitHub」勾選「使用 GitHub（沿用 gh 的登入）」，之後 GitHub 專案的 Workspace 會顯示指派給你或你開的 issue。Splex 只在勾選與按「重新檢查」時執行 `gh auth token`，不支援 GitHub Enterprise。
 
 **終端機**
 
@@ -118,7 +122,7 @@ Bash(splex task wait:*)
 | 顯示或隱藏 Sidebar / Inspector | ⌘B / ⌃⌘I |
 | Focus Mode（只顯示終端機） | ⌥⌘F |
 | 搜尋 / 往上找 / 往下找 / 用選取文字搜尋 | ⌘F / ⌘G / ⌘⇧G / ⌘E |
-| Git 歷史 / GitLab 清單 | ⌥⌘G / ⌃⌘G |
+| Git 歷史 / 我的單 | ⌥⌘G / ⌃⌘G |
 | 從 Project / Worktree 開啟 Workspace | ⇧⌘O / ⌥⌘O |
 | 新任務 | ⇧⌘N |
 | 把鍵盤焦點移到 Workspace 清單 | ⇧⌘L（方向鍵切換，Return 回到終端機） |
