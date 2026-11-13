@@ -211,7 +211,7 @@
 
 ```
 請處理這張 GitLab 單：
-web#65（Task）準備站場模擬器與設定檔
+web#65（Task）準備模擬器 A與設定檔
 http://gitlab.internal/group/web/-/work_items/65
 
 描述：

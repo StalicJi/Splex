@@ -365,7 +365,7 @@
   - DESIGN.md：標題列按鈕清單加入 GitLab；Components 加「GitLab 檢視」（工具列、清單列、新動態灰色圓點、詳細內容段落、錯誤狀態）；The Cover Rule 改成「跳轉（reveal）一律先離開審閱、Git 歷史與 GitLab 再交焦點」並列入 GitLab 檢視；Failure Red 的用途加上「GitLab 更新失敗」；選單「顯示方式 › GitLab」。
   - README、PRODUCT.md：功能說明與設定方式（設定視窗的網址、Keychain 的 `gitlab-token` 與建立指令）。不寫公司的 IP、專案或同事名字。
   - `Docs/KNOWN_ISSUES.md`：spec 11 的九條已知限制。
-- [ ] **Step 2: 檢查** `grep -n '192\.168\.105\|microgrid\|Walker' DESIGN.md README.md PRODUCT.md Docs/KNOWN_ISSUES.md` 沒有結果。
+- [ ] **Step 2: 檢查** `grep -n '192\.168\.105\|Walker' DESIGN.md README.md PRODUCT.md Docs/KNOWN_ISSUES.md` 沒有結果。
 - [ ] **Step 3: Commit**（`Docs(Project): Describe the GitLab list`）
 
 ### Task 11: 全套測試與實機驗收（主線執行，不派子代理）
