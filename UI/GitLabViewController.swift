@@ -77,7 +77,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private(set) var scope: IssueScope = .resolving
     /// 位置改變後、判斷結果回來前（spec 5.4 待定期間）：畫面沿用目前範圍，但單的動作停用。
     private(set) var isScopePending = false
-    private var location = IssueLocation(directory: nil, isSSHPane: false)
+    /// 主視窗最後交來的作用中終端機位置。
+    private(set) var location = IssueLocation(directory: nil, isSSHPane: false)
     private var isOpen = false
     /// 每次重新判斷就加一；結果回來時編號已變（位置又換了、清單關了）就不套用，舊結果仍會寫進 resolver 的快取。
     private var scopeGeneration = 0

@@ -2,12 +2,17 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// GitLab 清單蓋在內容區上（spec 4.1、4.2）：工具列按鈕、選單、蓋住範圍、焦點、與審閱和 Git 歷史的互動。
-/// 主視窗用假 git、假終端機引擎與假 GitLab 環境（獨立的 UserDefaults、假 token、假傳輸層），不連網路。
+/// 「我的單」蓋在內容區上（spec 4.1、4.2）：工具列按鈕、選單、蓋住範圍、焦點、與審閱和 Git 歷史的互動，
+/// 以及主視窗把作用中終端機的位置交給清單、設定變更的處理（spec 5.5、7）。
+/// 主視窗用假 git、假終端機引擎、假 GitLab 與 GitHub 環境（獨立的 UserDefaults、假 token、假傳輸層）
+/// 與假範圍探測器，不連網路、不執行 git 或 gh。
 @MainActor
 final class GitLabCoverTests: XCTestCase {
     private static let splitFramesKey = "NSSplitView Subview Frames SplexGitLabSplit"
     private static let gitLabURL = URL(string: "http://gitlab.internal")!
+    private static let taskDirectory = "/work/app.worktrees/fix-login"
+    private static let gitHubOrigin = OriginLookup.url("https://github.com/octo/demo.git")
+    private static let gitHubProject = IssueScope.project(.gitHub, path: "octo/demo")
 
     private var engine = FakeTerminalEngine()
     private let git = FakeTaskGit()
@@ -17,7 +22,10 @@ final class GitLabCoverTests: XCTestCase {
     private var preferences: GitLabPreferences!
     private var transport: GitLabFakeTransport!
     private var board: GitLabBoard!
+    private var gitHubPreferences: GitHubPreferences!
+    private var gitHubTransport: GitLabFakeTransport!
     private var gitHubBoard: GitLabBoard!
+    private var probe: ScopeFakeProbe!
     private var scopeResolver: IssueScopeResolver!
     private var manager: WorkspaceManager!
     private var tasks: TaskManager!
@@ -44,11 +52,18 @@ final class GitLabCoverTests: XCTestCase {
             makeTransport: { fake },
             seenStore: GitLabSeenStore(defaults: defaults),
             now: { Date() }))
-        // GitHub 沒勾選；範圍用假探測器判斷，兩個 Workspace 的 origin 都是 GitLab 的 g/p，不執行 git。
+        // GitHub 預設沒勾選，勾選與否讀同一份獨立的 UserDefaults；範圍用假探測器判斷，
+        // 兩個 Workspace 的 origin 預設都是 GitLab 的 g/p，不執行 git。
+        gitHubPreferences = GitHubPreferences(defaults: defaults)
+        gitHubTransport = GitLabFakeTransport()
+        gitHubTransport.set("user", .respond(GitHubTestJSON.user))
+        gitHubTransport.set("issues", .respond(GitHubJSON.list([GitHubJSON.issue(id: 501, number: 7)])))
+        gitHubTransport.set("/repos/octo/demo/issues/7/comments", .respond("[]"))
+        let gitHubSettings = gitHubPreferences!
         gitHubBoard = GitLabBoard(environment: .fakeGitHub(
-            isEnabled: { false }, transport: GitLabFakeTransport(), defaults: defaults))
-        let probe = ScopeFakeProbe()
-        for directory in ["/work/app", "/work/app.worktrees/fix-login"] {
+            isEnabled: { gitHubSettings.isEnabled }, transport: gitHubTransport, defaults: defaults))
+        probe = ScopeFakeProbe()
+        for directory in ["/work/app", Self.taskDirectory] {
             probe.set(directory, .url("http://gitlab.internal/g/p.git"))
         }
         scopeResolver = IssueScopeResolver(probe: probe)
@@ -104,8 +119,6 @@ final class GitLabCoverTests: XCTestCase {
         window.setFrameAutosaveName("")
         let content = try contentController(of: window)
         content.openGitLabURL = { [unowned self] in opened.append($0) }
-        // 主視窗還沒把作用中終端機的位置交給清單（下一個 task 接線），先手動給選取中 Workspace 的目錄。
-        content.gitLab.setLocation(IssueLocation(directory: "/work/app.worktrees/fix-login", isSSHPane: false))
         return (controller, window)
     }
 
@@ -206,12 +219,12 @@ final class GitLabCoverTests: XCTestCase {
         let gitIndex = try XCTUnwrap(identifiers.firstIndex(of: MainWindowController.gitHistoryToolbarItem))
         XCTAssertEqual(identifiers[gitIndex - 1], MainWindowController.gitLabToolbarItem, "在 Git 歷史左邊")
         let item = try XCTUnwrap(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))
-        XCTAssertEqual(item.label, "GitLab 清單")
-        XCTAssertEqual(item.toolTip, "GitLab 清單（⌃⌘G）")
+        XCTAssertEqual(item.label, "我的單")
+        XCTAssertEqual(item.toolTip, "我的單（⌃⌘G）")
         XCTAssertEqual(item.action, #selector(MainWindowController.toggleGitLab(_:)))
         XCTAssertFalse(item.isBordered)
         XCTAssertFalse(item.autovalidates)
-        XCTAssertEqual(item.image?.accessibilityDescription, "GitLab 清單")
+        XCTAssertEqual(item.image?.accessibilityDescription, "我的單")
 
         preferences.save(nil)
 
@@ -261,6 +274,8 @@ final class GitLabCoverTests: XCTestCase {
 
         XCTAssertTrue(content.isShowingGitLab, "沒有任何 Workspace 也能打開")
         XCTAssertTrue(content.isTerminalCovered)
+        XCTAssertEqual(content.gitLab.location, IssueLocation(directory: nil, isSSHPane: false))
+        XCTAssertEqual(content.gitLab.scope, .noWorkspace)
     }
 
     func testUnderlyingViewsHiddenWhileShowing() throws {
@@ -554,7 +569,7 @@ final class GitLabCoverTests: XCTestCase {
         controller.toggleGitLab(nil)
 
         let gitLabItem = try XCTUnwrap(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))
-        XCTAssertEqual(gitLabItem.image?.accessibilityDescription, "GitLab 清單（開啟中）")
+        XCTAssertEqual(gitLabItem.image?.accessibilityDescription, "我的單（開啟中）")
         XCTAssertEqual(gitItem.image?.accessibilityDescription, "Git 歷史", "被蓋住時 Git 歷史按鈕不呈開啟狀態")
         XCTAssertTrue(controller.validateMenuItem(toggleGitLab))
         XCTAssertEqual(toggleGitLab.state, .on)
@@ -563,7 +578,7 @@ final class GitLabCoverTests: XCTestCase {
 
         controller.toggleGitLab(nil)
 
-        XCTAssertEqual(gitLabItem.image?.accessibilityDescription, "GitLab 清單")
+        XCTAssertEqual(gitLabItem.image?.accessibilityDescription, "我的單")
         XCTAssertEqual(gitItem.image?.accessibilityDescription, "Git 歷史（開啟中）")
         _ = controller.validateMenuItem(toggleGitLab)
         XCTAssertEqual(toggleGitLab.state, .off)
@@ -578,7 +593,8 @@ final class GitLabCoverTests: XCTestCase {
         waitUntil("清單讀取完成") { !self.board.isLoading && self.board.selectedItem != nil }
         let issueRequests = transport.requestCount("issues")
 
-        preferences.save(URL(string: "http://gitlab.other")!)
+        // 同一台主機換成 https：範圍仍是 g/p，reset 後用快取的 remote 重算範圍，board 還沒抓過就抓。
+        preferences.save(URL(string: "https://gitlab.internal")!)
 
         XCTAssertTrue(content.isShowingGitLab, "改成另一個網址仍開著")
         XCTAssertTrue(board.isLoading, "reset 後立刻重新整理")
@@ -626,6 +642,173 @@ final class GitLabCoverTests: XCTestCase {
         for action in itemActions {
             XCTAssertTrue(isEnabled(action, in: controller), "有選取時啟用：\(action)")
         }
+    }
+
+    // MARK: - 位置與設定變更（spec 5.5、7）
+
+    private func messageText(in content: WorkspaceContentViewController) -> String {
+        descendants(of: NSTextField.self, in: content.gitLab.view)
+            .filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue).joined(separator: "\n")
+    }
+
+    /// 模擬作用中終端機 cd 到別的目錄（OSC 7）。
+    private func changeDirectory(of workspaceID: WorkspaceID, to path: String) throws {
+        let session = try activeSession(of: workspaceID)
+        manager.terminalSession(session, didChangeWorkingDirectory: path)
+    }
+
+    private func waitForGitHubProject(in content: WorkspaceContentViewController) {
+        waitUntil("GitHub 清單讀取完成") {
+            content.gitLab.scope == Self.gitHubProject && !self.gitHubBoard.isLoading
+                && self.gitHubBoard.selectedItem != nil
+        }
+    }
+
+    func testOnlyGitHubEnabledShowsButtonAndOpens() throws {
+        preferences.save(nil)
+        gitHubPreferences.setEnabled(true)
+        probe.set(Self.taskDirectory, Self.gitHubOrigin)
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+
+        XCTAssertNotNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window), "只勾 GitHub 也有按鈕")
+        XCTAssertTrue(isEnabled(#selector(MainWindowController.toggleGitLab(_:)), in: controller), "⌃⌘G 可按")
+
+        controller.toggleGitLab(nil)
+
+        XCTAssertTrue(content.isShowingGitLab)
+        waitForGitHubProject(in: content)
+        XCTAssertTrue(isEnabled(#selector(MainWindowController.refreshGitLab(_:)), in: controller), "⌘R 可按")
+        XCTAssertEqual(transport.requestCount("issues"), 0, "GitLab 沒有網址，不會去讀")
+    }
+
+    func testClearingGitLabKeepsListOpenWhenGitHubEnabled() throws {
+        gitHubPreferences.setEnabled(true)
+        probe.set(Self.taskDirectory, Self.gitHubOrigin)
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+        waitForGitHubProject(in: content)
+
+        preferences.save(nil)
+
+        XCTAssertTrue(content.isShowingGitLab, "GitHub 還勾著，清單不關")
+        XCTAssertEqual(content.gitLab.scope, Self.gitHubProject, "範圍不變")
+        XCTAssertNotNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window), "按鈕還在")
+
+        manager.selectWorkspace(appWorkspaceID)
+
+        waitUntil("切到 GitLab 專案的位置") {
+            content.gitLab.scope == .unsupportedHost(host: "gitlab.internal", path: "g/p")
+        }
+        let text = messageText(in: content)
+        XCTAssertTrue(text.contains("也還沒設定 GitLab 網址。"), text)
+        XCTAssertFalse(text.contains("也不是設定的 GitLab"), "沒有設定的 GitLab 可以比對：\(text)")
+    }
+
+    func testBothSourcesOffClosesList() throws {
+        gitHubPreferences.setEnabled(true)
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+        XCTAssertTrue(content.isShowingGitLab)
+
+        preferences.save(nil)
+        XCTAssertTrue(content.isShowingGitLab, "前提：只關 GitLab 還開著")
+
+        gitHubPreferences.setEnabled(false)
+
+        XCTAssertFalse(content.isShowingGitLab, "兩個來源都關掉就關閉清單")
+        XCTAssertNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window), "按鈕消失")
+        XCTAssertFalse(isEnabled(#selector(MainWindowController.toggleGitLab(_:)), in: controller))
+    }
+
+    func testUncheckingGitHubClearsDataButKeepsSeen() throws {
+        gitHubPreferences.setEnabled(true)
+        probe.set(Self.taskDirectory, Self.gitHubOrigin)
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+        waitForGitHubProject(in: content)
+        let seen = defaults.dictionary(forKey: "SplexGitHubSeen") as? [String: Double]
+        XCTAssertEqual(seen?.keys.sorted(), ["501"], "前提：第一次讀取建立了已讀基準")
+
+        gitHubPreferences.setEnabled(false)
+
+        XCTAssertEqual(gitHubBoard.state, .idle, "清單資料清掉")
+        XCTAssertNil(gitHubBoard.selectedItem)
+        XCTAssertEqual(defaults.dictionary(forKey: "SplexGitHubSeen") as? [String: Double], seen, "已讀紀錄留著")
+        XCTAssertTrue(content.isShowingGitLab, "GitLab 還有網址，清單不關")
+        XCTAssertEqual(content.gitLab.scope, .gitHubDisabled(path: "octo/demo"))
+        XCTAssertTrue(messageText(in: content).contains("GitHub 尚未開啟"), messageText(in: content))
+    }
+
+    func testReloadPassesLocation() throws {
+        let (_, window) = try makeController()
+        let content = try contentController(of: window)
+        XCTAssertEqual(content.gitLab.location, IssueLocation(directory: Self.taskDirectory, isSSHPane: false),
+                       "建立主視窗就交出選取中 Workspace 的位置")
+
+        manager.selectWorkspace(appWorkspaceID)
+        XCTAssertEqual(content.gitLab.location, IssueLocation(directory: "/work/app", isSSHPane: false), "切換 Workspace")
+
+        manager.newTab(in: appWorkspaceID)
+        let firstTab = try XCTUnwrap(manager.workspace(appWorkspaceID)?.tabs.first?.id)
+        try changeDirectory(of: appWorkspaceID, to: "/work/app/docs")
+        XCTAssertEqual(content.gitLab.location, IssueLocation(directory: "/work/app/docs", isSSHPane: false),
+                       "新 Tab 的終端機 cd 之後跟著換")
+
+        manager.selectTab(firstTab, in: appWorkspaceID)
+        XCTAssertEqual(content.gitLab.location, IssueLocation(directory: "/work/app", isSSHPane: false), "切 Tab")
+
+        try activeSession(of: appWorkspaceID).sshCommand = SSHCommand(arguments: ["a@one"])
+        content.reload()
+        XCTAssertEqual(content.gitLab.location, IssueLocation(directory: "/work/app", isSSHPane: true),
+                       "作用中窗格正在 SSH")
+
+        XCTAssertFalse(content.isShowingGitLab)
+        XCTAssertEqual(probe.startedCount("/work/app") + probe.startedCount(Self.taskDirectory)
+                       + probe.startedCount("/work/app/docs"), 0, "清單關著時只記下位置，不判斷範圍")
+    }
+
+    func testActionsFollowVisibleSelection() throws {
+        let itemActions: [Selector] = [
+            #selector(MainWindowController.openGitLabItemInBrowser(_:)), #selector(MainWindowController.copyGitLabLink(_:)),
+            #selector(MainWindowController.copyGitLabPrompt(_:)),
+        ]
+        let refresh = #selector(MainWindowController.refreshGitLab(_:))
+        gitHubPreferences.setEnabled(true)
+        probe.set(Self.taskDirectory, Self.gitHubOrigin)
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+        waitForGitHubProject(in: content)
+        for action in itemActions {
+            XCTAssertTrue(isEnabled(action, in: controller), "GitHub 的單選取中：\(action)")
+        }
+
+        // GitLab 專案讀取中：⌘R 停用。
+        transport.set("issues", .hold)
+        manager.selectWorkspace(appWorkspaceID)
+        waitUntil("GitLab 專案開始讀取") { content.gitLab.scope == .project(.gitLab, path: "g/p") && self.board.isLoading }
+        XCTAssertFalse(isEnabled(refresh, in: controller), "目前來源讀取中")
+
+        // 回到 GitHub 專案：GitLab 還在讀，但看的是 GitHub，⌘R 可按。
+        manager.selectWorkspace(taskWorkspaceID)
+        waitUntil("回到 GitHub 專案") { content.gitLab.scope == Self.gitHubProject && !content.gitLab.isScopePending }
+        XCTAssertTrue(board.isLoading, "前提：GitLab 仍在讀取")
+        XCTAssertTrue(isEnabled(refresh, in: controller), "⌘R 只看目前範圍的來源")
+        transport.release("issues", json: GitLabJSON.list([GitLabJSON.issue(id: 1)]))
+        waitUntil("GitLab 讀取結束") { !self.board.isLoading }
+
+        // cd 到不是 repo 的目錄：畫面上沒有單，單的動作停用。
+        try changeDirectory(of: taskWorkspaceID, to: "/work/plain")
+
+        waitUntil("範圍變成不是 repo") { content.gitLab.scope == .notRepository }
+        for action in itemActions {
+            XCTAssertFalse(isEnabled(action, in: controller), "範圍不是專案：\(action)")
+        }
+        XCTAssertNil(content.gitLab.selectedItem)
     }
 }
 

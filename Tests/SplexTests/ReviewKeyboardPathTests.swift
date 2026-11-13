@@ -63,8 +63,10 @@ final class ReviewKeyboardPathTests: XCTestCase {
         task.lastCheck = lastCheck
         if lastCheck != nil { workspaces.saveTestCheck(forRepository: "/work/app") }
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(manager: workspaces, tasks: tasks, reviewComments: book,
-            logRoot: TestCheckLogs.root)
+            logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window), task)
     }

@@ -25,7 +25,9 @@ final class MainWindowLayoutTests: XCTestCase {
     }
 
     private func makeController(_ manager: WorkspaceManager) throws -> (MainWindowController, NSWindow) {
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window))
     }
@@ -1325,9 +1327,11 @@ final class MainWindowLayoutTests: XCTestCase {
         let git = FakeTaskGit()
         let tasks = TaskManager(workspaces: manager, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let runner = FakeTaskCheckRunner()
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
             manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
-            git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root)
+            git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         defer { controller.taskChecks.stopAll() }
 
@@ -1370,7 +1374,9 @@ final class MainWindowLayoutTests: XCTestCase {
         try Data("輸出".utf8).write(to: logFile)
         let tasks = TaskManager(workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
 
-        let controller = MainWindowController(manager: manager, tasks: tasks, logRoot: logRoot)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: manager, tasks: tasks, logRoot: logRoot,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
 
         XCTAssertEqual(controller.taskChecks.logURL(for: task.id, step: 0)?.standardizedFileURL, logFile.standardizedFileURL)
@@ -1402,9 +1408,11 @@ final class MainWindowLayoutTests: XCTestCase {
         let tasks = TaskManager(workspaces: manager, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let runner = FakeTaskCheckRunner()
         runner.finishesOnCancel = false
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
             manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
-            git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root)
+            git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         defer { controller.taskChecks.stopAll() }
 
@@ -1453,8 +1461,10 @@ final class MainWindowLayoutTests: XCTestCase {
         book.save(ReviewComment(
             change: GitFileChange(status: .modified, path: "f0.txt", oldPath: nil), anchor: anchor, body: "處理錯誤"),
             for: task.id)
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(manager: manager, tasks: tasks, reviewComments: book,
-            logRoot: TestCheckLogs.root)
+            logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
 

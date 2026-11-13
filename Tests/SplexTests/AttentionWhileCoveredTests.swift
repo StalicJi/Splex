@@ -108,8 +108,10 @@ final class AttentionWhileCoveredTests: XCTestCase {
             worktreePath: "/work/a", workspaceID: id, state: .working, createdAt: Date())
         let tasks = TaskManager(
             workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, tasks: tasks, makeGitRepository: { _ in NotARepository() }, logRoot: TestCheckLogs.root)
+            manager: manager, tasks: tasks, makeGitRepository: { _ in NotARepository() }, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         let session = try XCTUnwrap(manager.liveSession(active) as? FakeTerminalSession)
@@ -129,8 +131,10 @@ final class AttentionWhileCoveredTests: XCTestCase {
     func testBellWhileGitHistoryOpenIsRaisedAndClearedOnClose() throws {
         let manager = makeManager()
         let (_, active) = try makeSelectedWorkspace(in: manager)
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(manager: manager, makeGitRepository: { _ in NotARepository() },
-            logRoot: TestCheckLogs.root)
+            logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let content = try contentController(of: try XCTUnwrap(controller.window))
         content.setGitHistoryVisible(true)

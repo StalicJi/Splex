@@ -2,7 +2,7 @@ import AppKit
 
 /// Splex 主視窗：左側 Workspace Sidebar、中央 Workspace 內容、右側 Inspector（預設收起）。
 ///
-/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是 GitLab 清單（有設定網址時）、Git 歷史、
+/// 標題列：左側是 Sidebar 切換，內容欄起點是 App 圖示與名稱，右側是「我的單」（有啟用的來源時）、Git 歷史、
 /// 需要注意清單與 Inspector 切換；
 /// 分割指令在選單列與窗格標題列。
 /// Focus Mode 收起 Sidebar、Inspector 與內容區的標頭和狀態列，只留終端機；結束時還原原本的狀態。
@@ -53,12 +53,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var gitHistoryItem: NSToolbarItem?
     /// 通知的工具列項目；有需要注意的終端機時 icon 換成強調色，按下去是需要注意清單。
     private var notificationsItem: NSToolbarItem?
-    /// GitLab 清單的狀態；選單啟用條件直接問它（它的 `onChange` 屬於 GitLab 檢視）。
+    /// 兩個來源的狀態；只在設定變更時重設或清掉資料，選單啟用條件問 `content.gitLab`（spec 5.5）。
     private let gitLabBoard: GitLabBoard
-    /// GitLab 清單的工具列項目；只有設定了網址才在工具列上，開啟中時 icon 換成強調色。
+    private let gitHubBoard: GitLabBoard
+    /// 「我的單」的工具列項目；有啟用的來源才在工具列上，開啟中時 icon 換成強調色。
     private var gitLabItem: NSToolbarItem?
-    /// 上次處理過的 GitLab 網址；通知是全域的，網址真的變了才重設清單。
+    /// 上次處理過的 GitLab 網址與 GitHub 勾選；通知是全域的，值真的變了才處理。
     private var handledGitLabURL: URL?
+    private var handledGitHubEnabled: Bool
     /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
     private var reviewingTaskIDs: Set<TaskID> = []
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
@@ -94,8 +96,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     ) {
         self.manager = manager
         gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
-        let gitHubBoard = gitHub ?? GitLabBoard(environment: .liveGitHub)
+        gitHubBoard = gitHub ?? GitLabBoard(environment: .liveGitHub)
         handledGitLabURL = gitLabBoard.webBaseURL
+        handledGitHubEnabled = gitHubBoard.isEnabled
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
         self.reviewComments = reviewComments
         agentMonitor = AgentMonitor(
@@ -170,8 +173,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         content.onGitLabVisibilityChange = { [weak self] in self?.updateGitLabButton() }
         updateGitLabItemPresence()
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(gitLabPreferencesDidChange(_:)), name: GitLabPreferences.didChange, object: nil)
+        for name in [GitLabPreferences.didChange, GitHubPreferences.didChange] {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(issueSourcesDidChange(_:)), name: name, object: nil)
+        }
         attentionMenu.onSelect = { [weak self] in self?.reveal($0) }
         inspector.onRevealSession = { [weak self] in self?.reveal($0) }
         manager.onChange = { [weak self] change in self?.handle(change) }
@@ -491,11 +496,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         item.isEnabled = manager.selectedWorkspace != nil
     }
 
-    // MARK: - GitLab
+    // MARK: - 我的單
 
-    /// ⌃⌘G：整個視窗共用的開關；沒有設定網址時不打開（關閉一律可以）。
+    /// ⌃⌘G：整個視窗共用的開關；兩個來源都沒啟用時不打開（關閉一律可以）。
     @objc func toggleGitLab(_ sender: Any?) {
-        guard content.isShowingGitLab || gitLabBoard.isEnabled else { return }
+        guard content.isShowingGitLab || content.gitLab.isAnySourceEnabled else { return }
         content.toggleGitLab()
     }
 
@@ -519,36 +524,42 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.gitLab.copySelectedPrompt()
     }
 
-    /// 網址改變（含清空）：清單整個重設；開著時清空就關閉，換成另一個就立刻重新整理（spec 7）。
-    /// 通知是全域的（object 為 nil），網址沒變就不動，避免別處（例如測試的另一份設定）重設這裡的清單與已讀紀錄。
-    @objc private func gitLabPreferencesDidChange(_ notification: Notification) {
+    /// GitLab 網址或 GitHub 勾選改變（spec 7）：網址變了 GitLab 整個重設（含已讀紀錄）；GitHub 取消勾選只清掉
+    /// 清單資料，已讀紀錄留著（D3）。之後兩個來源都關掉就關清單，否則清單開著時用快取的 remote 重算範圍。
+    /// 通知是全域的（object 為 nil），值沒變就不動，避免別處（例如測試的另一份設定）重設這裡的清單與已讀紀錄。
+    @objc private func issueSourcesDidChange(_ notification: Notification) {
         let url = gitLabBoard.webBaseURL
-        guard url != handledGitLabURL else { return }
+        let isGitHubEnabled = gitHubBoard.isEnabled
+        let isGitLabChanged = url != handledGitLabURL
+        let isGitHubChanged = isGitHubEnabled != handledGitHubEnabled
+        guard isGitLabChanged || isGitHubChanged else { return }
         handledGitLabURL = url
-        gitLabBoard.reset()
+        handledGitHubEnabled = isGitHubEnabled
+        if isGitLabChanged { gitLabBoard.reset() }
+        if isGitHubChanged, !isGitHubEnabled { gitHubBoard.clearData() }
         updateGitLabItemPresence()
         guard content.isShowingGitLab else { return }
-        if url == nil {
-            content.setGitLabVisible(false)
+        if content.gitLab.isAnySourceEnabled {
+            content.gitLab.settingsDidChange()
         } else {
-            gitLabBoard.refresh()
+            content.setGitLabVisible(false)
         }
     }
 
     private func updateGitLabButton() {
         let isOn = content.isShowingGitLab
         gitLabItem?.image = Self.toolbarImage(
-            symbol: "list.bullet.rectangle", description: isOn ? "GitLab 清單（開啟中）" : "GitLab 清單",
+            symbol: "list.bullet.rectangle", description: isOn ? "我的單（開啟中）" : "我的單",
             isHighlighted: isOn)
         updateGitHistoryButton()
     }
 
-    /// 有設定網址才放上工具列，位置在 Git 歷史左邊。部署目標低於 macOS 15，沒有 `NSToolbarItem.isHidden`，
-    /// 所以和 `updateBrandVisibility` 一樣用移除與插入。
+    /// GitLab 有網址或 GitHub 有勾選才放上工具列，位置在 Git 歷史左邊。部署目標低於 macOS 15，
+    /// 沒有 `NSToolbarItem.isHidden`，所以和 `updateBrandVisibility` 一樣用移除與插入。
     private func updateGitLabItemPresence() {
         guard let toolbar = window?.toolbar else { return }
         let gitLabIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.gitLabToolbarItem }
-        if !gitLabBoard.isEnabled {
+        if !content.gitLab.isAnySourceEnabled {
             gitLabIndex.map(toolbar.removeItem(at:))
         } else if gitLabIndex == nil,
                   let gitHistoryIndex = toolbar.items.firstIndex(where: { $0.itemIdentifier == Self.gitHistoryToolbarItem }) {
@@ -648,11 +659,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return item
         case Self.gitLabToolbarItem:
             let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "GitLab 清單"
-            item.toolTip = "GitLab 清單（⌃⌘G）"
+            item.label = "我的單"
+            item.toolTip = "我的單（⌃⌘G）"
             item.action = #selector(toggleGitLab(_:))
             item.isBordered = false
-            // 只有設定了網址才在工具列上，在的時候一律可按。
+            // 只有啟用了來源才在工具列上，在的時候一律可按。
             item.autovalidates = false
             gitLabItem = item
             updateGitLabButton()
@@ -1341,7 +1352,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if content.isTerminalCovered, let action = menuItem.action, Self.terminalActions.contains(action) {
             return false
         }
-        // GitLab 清單蓋住審閱畫面時，只看得到清單；審閱專用的動作不能在看不見的情況下被選單觸發。
+        // 「我的單」蓋住審閱畫面時，只看得到清單；審閱專用的動作不能在看不見的情況下被選單觸發。
         if content.isShowingGitLab, let action = menuItem.action,
            [#selector(toggleReview(_:)), #selector(pasteReviewFeedback(_:)), #selector(toggleTaskBrief(_:))].contains(action) {
             return false
@@ -1401,13 +1412,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleGitHistory(_:)):
             menuItem.state = content.isShowingGitHistory && !content.isShowingGitLab ? .on : .off
             return workspace != nil
+        // 「我的單」的項目只問清單：看的是目前範圍的來源，不是固定的 GitLab（spec 5.5）。
         case #selector(toggleGitLab(_:)):
             menuItem.state = content.isShowingGitLab ? .on : .off
-            return gitLabBoard.isEnabled
+            return content.isShowingGitLab || content.gitLab.isAnySourceEnabled
         case #selector(refreshGitLab(_:)):
-            return gitLabBoard.isEnabled && content.isShowingGitLab && !gitLabBoard.isLoading
+            return content.gitLab.canRefresh
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
-            return gitLabBoard.isEnabled && content.isShowingGitLab && gitLabBoard.selectedItem != nil
+            return content.isShowingGitLab && content.gitLab.selectedItem != nil
         case #selector(toggleFocusMode(_:)):
             menuItem.state = isFocusModeOn ? .on : .off
             return true

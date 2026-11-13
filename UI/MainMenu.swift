@@ -215,12 +215,12 @@ enum MainMenu {
         return menu
     }
 
-    /// GitLab 清單的動作（spec 4.1）；啟用條件見 `MainWindowController.validateMenuItem`。
-    /// 停用的項目仍會攔下同一個快捷鍵，所以 GitLab 關著時 ⌘R、⌘↩、⌥⌘C 也不會送進終端機。
+    /// 「我的單」的動作（spec 4.1）；啟用條件見 `MainWindowController.validateMenuItem`。
+    /// 停用的項目仍會攔下同一個快捷鍵，所以清單關著時 ⌘R、⌘↩、⌥⌘C 也不會送進終端機。
     @MainActor
     private static func makeGitLabMenu() -> NSMenu {
-        let menu = NSMenu(title: "GitLab")
-        menu.addItem(item("顯示或隱藏 GitLab 清單", #selector(MainWindowController.toggleGitLab(_:)), "g",
+        let menu = NSMenu(title: "我的單")
+        menu.addItem(item("顯示或隱藏我的單", #selector(MainWindowController.toggleGitLab(_:)), "g",
                           [.command, .control]))
         menu.addItem(item("重新整理", #selector(MainWindowController.refreshGitLab(_:)), "r"))
         menu.addItem(item("在瀏覽器開啟", #selector(MainWindowController.openGitLabItemInBrowser(_:)), "\r"))

@@ -9,7 +9,7 @@ import AppKit
 /// Git 歷史檢視（每個 Workspace 各自記住是否開啟，只存在記憶體）蓋在終端機與狀態列上面，標題列的 Tab 同時隱藏；
 /// 終端機區域本身不隱藏也不改變大小，裡面執行中的程式不會收到 resize。
 ///
-/// GitLab 清單是整個視窗共用的開關，蓋住任務列與底下的一切（spec 4.2）；開著時底下的 Git 歷史、審閱狀態都不動。
+/// 「我的單」是整個視窗共用的開關，蓋住任務列與底下的一切（spec 4.2）；開著時底下的 Git 歷史、審閱狀態都不動。
 @MainActor
 final class WorkspaceContentViewController: NSViewController {
     private let manager: WorkspaceManager
@@ -304,6 +304,7 @@ final class WorkspaceContentViewController: NSViewController {
     // MARK: - 重繪
 
     func reload() {
+        reportIssueLocation()
         reloadGitHistory()
         guard let workspace = manager.selectedWorkspace else {
             showEmptyState(message: "還沒有任何 Workspace。", buttonTitle: "新增 Workspace…")
@@ -716,6 +717,20 @@ final class WorkspaceContentViewController: NSViewController {
         super.viewDidDisappear()
         codingAgentRefreshTimer?.invalidate()
         codingAgentRefreshTimer = nil
+    }
+
+    /// 「我的單」跟著作用中終端機的位置（spec 5.5）；相同的位置清單會略過，關著時只記下不判斷。
+    /// ssh 窗格（連上了，或剛送出 ssh 還沒連上）的本機目錄不代表遠端的專案。
+    private func reportIssueLocation() {
+        guard let workspace = manager.selectedWorkspace else {
+            gitLab.setLocation(IssueLocation(directory: nil, isSSHPane: false))
+            return
+        }
+        let tab = workspace.selectedTab
+        let sessionID = tab.flatMap { $0.paneSessions[$0.activePaneID] }
+        let isSSHPane = sessionID.map { manager.liveSession($0)?.sshCommand != nil || manager.launchedSSH[$0] != nil }
+        gitLab.setLocation(IssueLocation(
+            directory: activeDirectory(in: workspace, tab: tab), isSSHPane: isSSHPane ?? false))
     }
 
     private func activeDirectory(in workspace: WorkspaceModel, tab: TerminalTabModel?) -> String {

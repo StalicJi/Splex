@@ -230,9 +230,11 @@ final class ReviewCommentsKeptTests: XCTestCase {
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: Self.worktreePath, workspaceID: workspaceID, state: .reviewing, createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
             manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
-            reviewComments: book, logRoot: TestCheckLogs.root)
+            reviewComments: book, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         return (try XCTUnwrap(controller.window), task, session)
     }

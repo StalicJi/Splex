@@ -37,7 +37,9 @@ final class TaskReviewViewTests: XCTestCase {
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: state, createdAt: Date())
         task.lastCheck = lastCheck
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, git: git, logRoot: TestCheckLogs.root)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, git: git, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         self.workspaces = workspaces
         return (controller, try XCTUnwrap(controller.window), task)
@@ -68,9 +70,11 @@ final class TaskReviewViewTests: XCTestCase {
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: state, createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
             manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
-            logRoot: TestCheckLogs.root)
+            logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window), task, claude)
     }

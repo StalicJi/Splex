@@ -49,16 +49,16 @@ final class MainMenuShortcutTests: XCTestCase {
         XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .option])
     }
 
-    /// spec 4.1：「顯示方式」在「Git 歷史」下面的「GitLab」子選單。
+    /// spec 4.1：「顯示方式」在「Git 歷史」下面的「我的單」子選單；改名後快捷鍵不變。
     func testGitLabSubmenu() throws {
         let viewMenu = try submenu("顯示方式", in: MainMenu.make())
         let gitHistoryIndex = try XCTUnwrap(viewMenu.items.firstIndex { $0.title == "Git 歷史" })
         let gitLabItem = viewMenu.items[gitHistoryIndex + 1]
-        XCTAssertEqual(gitLabItem.title, "GitLab")
+        XCTAssertEqual(gitLabItem.title, "我的單")
         let entries = shortcuts(of: try XCTUnwrap(gitLabItem.submenu))
 
         let expected: [Shortcut] = [
-            ("顯示或隱藏 GitLab 清單", "g", [.command, .control], #selector(MainWindowController.toggleGitLab(_:))),
+            ("顯示或隱藏我的單", "g", [.command, .control], #selector(MainWindowController.toggleGitLab(_:))),
             ("重新整理", "r", [.command], #selector(MainWindowController.refreshGitLab(_:))),
             ("在瀏覽器開啟", "\r", [.command], #selector(MainWindowController.openGitLabItemInBrowser(_:))),
             ("拷貝連結", "", [.command], #selector(MainWindowController.copyGitLabLink(_:))),
@@ -104,7 +104,9 @@ final class MainMenuShortcutTests: XCTestCase {
             name: "甲", workingDirectory: "/a/l1-ems", linkToProject: false, projectID: project.id)
         _ = try manager.createWorkspace(
             name: "乙", workingDirectory: "/a/l1-ems", linkToProject: false, projectID: project.id)
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         defer { controller.window?.orderOut(nil) }
 
         manager.selectWorkspace(alone)

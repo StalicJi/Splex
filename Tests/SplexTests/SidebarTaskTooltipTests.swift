@@ -38,7 +38,9 @@ final class SidebarTaskTooltipTests: XCTestCase {
         tasks = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(tasks: records), save: { _ in },
             directoryExists: { [git] in $0 == Self.repositoryRoot || git.worktrees.contains($0) })
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         return try XCTUnwrap(controller.window)
     }

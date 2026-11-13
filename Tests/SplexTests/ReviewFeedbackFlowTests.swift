@@ -71,11 +71,13 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         task.lastCheck = lastCheck
         let start = codexStart
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
             manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
             codexReader: CodexActivityReader(home: codexFixture.home),
             inspectProcess: { AgentProcess(pid: $0, startedAt: start, workingDirectory: "/work/app.worktrees/fix-login") },
-            reviewComments: book, logRoot: TestCheckLogs.root)
+            reviewComments: book, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         controller.feedbackPasteboard = pasteboard
         self.controller = controller
         return (try XCTUnwrap(controller.window), task, session)

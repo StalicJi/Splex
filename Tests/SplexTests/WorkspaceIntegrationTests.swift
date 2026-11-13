@@ -24,7 +24,9 @@ final class WorkspaceIntegrationTests: XCTestCase {
     // 情境 1~6：兩個 Workspace 各自有終端機，切回 A 後原本的程序仍在執行；改名不影響。
     func testSwitchingWorkspacesKeepsShellRunningAndOnlyShowsSelectedWorkspace() throws {
         let manager = makeManager(autosaver: nil)
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         windowControllers.append(controller)
 
         let a = try manager.createWorkspace(name: "A", workingDirectory: NSHomeDirectory(), linkToProject: false)
@@ -51,7 +53,9 @@ final class WorkspaceIntegrationTests: XCTestCase {
 
     func testSplitShowsBothPanesAndClosingPaneRemovesItsView() throws {
         let manager = makeManager(autosaver: nil)
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         windowControllers.append(controller)
         let id = try manager.createWorkspace(name: "S", workingDirectory: NSHomeDirectory(), linkToProject: false)
         let first = try liveSession(in: id, manager: manager)
@@ -71,7 +75,9 @@ final class WorkspaceIntegrationTests: XCTestCase {
 
     func testUnfocusedPaneIsDimmedAndZoomShowsOnlyActivePane() throws {
         let manager = makeManager(autosaver: nil)
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         windowControllers.append(controller)
         let id = try manager.createWorkspace(name: "Z", workingDirectory: NSHomeDirectory(), linkToProject: false)
         let first = try liveSession(in: id, manager: manager)

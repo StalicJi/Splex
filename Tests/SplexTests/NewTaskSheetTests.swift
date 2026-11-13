@@ -38,7 +38,9 @@ final class NewTaskSheetTests: XCTestCase {
         }
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in },
                             directoryExists: exists)
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         controller.newTask(nil)

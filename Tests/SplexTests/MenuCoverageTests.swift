@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// 畫面上每個動作（任務列、窗格標題列、工具列、GitLab 檢視）都要在主選單找到對應項目，讓鍵盤也能做到。
+/// 畫面上每個動作（任務列、窗格標題列、工具列、「我的單」檢視）都要在主選單找到對應項目，讓鍵盤也能做到。
 @MainActor
 final class MenuCoverageTests: XCTestCase {
     private var controller: MainWindowController?
@@ -56,7 +56,10 @@ final class MenuCoverageTests: XCTestCase {
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
             autosaver: nil, directoryExists: { _ in true })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
-        let controller = MainWindowController(manager: workspaces, logRoot: TestCheckLogs.root)
+        // 勾選 GitHub，工具列才有「我的單」按鈕，一起檢查。
+        let issueList = makeIssueListDoubles(isGitHubEnabled: true)
+        let controller = MainWindowController(manager: workspaces, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
 
@@ -68,12 +71,14 @@ final class MenuCoverageTests: XCTestCase {
             Self.menuAction(for: action).map { onScreen["窗格標題列 \(action)"] = $0 }
         }
         for action in GitLabViewController.buttonActions {
-            onScreen["GitLab 檢視 \(action)"] = action
+            onScreen["我的單檢視 \(action)"] = action
         }
         for item in window.toolbar?.items ?? [] {
             item.action.map { onScreen["工具列 \(item.itemIdentifier.rawValue)"] = $0 }
         }
         XCTAssertFalse((window.toolbar?.items ?? []).compactMap(\.action).isEmpty, "工具列應該有帶 action 的項目")
+        XCTAssertNotNil(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.gitLabToolbarItem },
+                        "前提：工具列有「我的單」按鈕")
 
         let menuActions = Self.allActions(in: MainMenu.make())
         let missing = onScreen.filter { !menuActions.contains($0.value) }.map(\.key).sorted()
