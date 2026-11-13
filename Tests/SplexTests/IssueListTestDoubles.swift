@@ -10,6 +10,8 @@ struct IssueListTestDoubles {
     let gitLab: GitLabBoard
     let gitHub: GitLabBoard
     let scopeResolver: IssueScopeResolver
+    /// 兩個 board 共用的隔離 UserDefaults；清單自己的偏好（已關閉收合）也可以注入這一組。
+    let defaults: UserDefaults
 }
 
 extension XCTestCase {
@@ -28,7 +30,8 @@ extension XCTestCase {
         let gitHub = GitLabBoard(environment: .fakeGitHub(
             isEnabled: { isGitHubEnabled }, transport: GitLabFakeTransport(), defaults: defaults))
         return IssueListTestDoubles(
-            gitLab: gitLab, gitHub: gitHub, scopeResolver: IssueScopeResolver(probe: ScopeFakeProbe()))
+            gitLab: gitLab, gitHub: gitHub, scopeResolver: IssueScopeResolver(probe: ScopeFakeProbe()),
+            defaults: defaults)
     }
 }
 

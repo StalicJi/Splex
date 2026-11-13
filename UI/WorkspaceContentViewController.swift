@@ -93,6 +93,7 @@ final class WorkspaceContentViewController: NSViewController {
     private let gitLabBoard: GitLabBoard
     private let gitHubBoard: GitLabBoard
     private let scopeResolver: IssueScopeResolver
+    private let issueListDefaults: UserDefaults
     /// 「我的單」檢視；在瀏覽器開啟時經過 `openGitLabURL`。範圍判斷用的設定直接問兩個 board 的環境
     /// （GitLab 的網頁網址就是設定的 GitLab 網址），測試注入假環境時不會讀到使用者的設定。
     private(set) lazy var gitLab = GitLabViewController(
@@ -103,7 +104,8 @@ final class WorkspaceContentViewController: NSViewController {
                 isGitHubEnabled: gitHubBoard.isEnabled)
         },
         openURL: { [weak self] url in self?.openGitLabURL(url) },
-        openSettings: { NSApp.sendAction(#selector(MainWindowController.showSettings(_:)), to: nil, from: nil) })
+        openSettings: { NSApp.sendAction(#selector(MainWindowController.showSettings(_:)), to: nil, from: nil) },
+        defaults: issueListDefaults)
     /// 在瀏覽器開啟 GitLab 單據；測試換成記錄用，不真的開瀏覽器。
     var openGitLabURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// GitLab 清單是否開著；整個視窗共用，切換 Workspace 不影響。
@@ -116,12 +118,14 @@ final class WorkspaceContentViewController: NSViewController {
     init(
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
-        reviewComments: ReviewCommentBook, gitLab: GitLabBoard, gitHub: GitLabBoard, scopeResolver: IssueScopeResolver
+        reviewComments: ReviewCommentBook, gitLab: GitLabBoard, gitHub: GitLabBoard, scopeResolver: IssueScopeResolver,
+        issueListDefaults: UserDefaults = .standard
     ) {
         self.manager = manager
         gitLabBoard = gitLab
         gitHubBoard = gitHub
         self.scopeResolver = scopeResolver
+        self.issueListDefaults = issueListDefaults
         gitHistory = GitHistoryViewController(makeRepository: makeGitRepository)
         review = TaskReviewViewController(comments: reviewComments)
         self.reviewComments = reviewComments

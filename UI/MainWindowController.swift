@@ -87,6 +87,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `gitHubPreferences`、`gitHubTokenReader`：設定視窗的 GitHub 組；測試傳入隔離的設定與假 token reader。
     /// `issueRefresher`：「我的單」的背景更新；省略時用 5 分鐘間隔與 5 秒首次延遲（只更新兩個 board）。
     /// `scopeResolver`：「我的單」的範圍判斷；省略時用 git 與 `ssh -G`，測試傳入假探測器。
+    /// `issueListDefaults`：「我的單」清單自己的偏好（已關閉收合）；測試傳入隔離的 UserDefaults。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
@@ -102,6 +103,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         scopeResolver: IssueScopeResolver? = nil,
         gitHubPreferences: GitHubPreferences = GitHubPreferences(),
         gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader(),
+        issueListDefaults: UserDefaults = .standard,
         issueRefresher: IssueAutoRefresher? = nil
     ) {
         self.manager = manager
@@ -127,7 +129,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content = WorkspaceContentViewController(
             manager: manager, terminalBackground: terminalTheme.background, makeGitRepository: makeGitRepository,
             reviewComments: reviewComments, gitLab: gitLabBoard, gitHub: gitHubBoard,
-            scopeResolver: scopeResolver ?? IssueScopeResolver(probe: IssueLocationProbe()))
+            scopeResolver: scopeResolver ?? IssueScopeResolver(probe: IssueLocationProbe()),
+            issueListDefaults: issueListDefaults)
         inspector = InspectorViewController(manager: manager, agentActivity: { [agentMonitor] in agentMonitor.activity(for: $0) })
 
         let splitViewController = NSSplitViewController()
@@ -546,6 +549,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func markAllIssuesSeen(_ sender: Any?) {
         gitLabBoard.markAllSeen()
         gitHubBoard.markAllSeen()
+    }
+
+    /// 「顯示已關閉的單」：和清單裡點「已關閉 N」子標題是同一個開關。
+    @objc func toggleClosedIssues(_ sender: Any?) {
+        guard content.isShowingGitLab else { return }
+        content.gitLab.toggleClosedCollapsed()
+    }
+
+    /// 清單開著時接下 ⌘F（編輯 › 尋找…），焦點移到清單的搜尋框。主視窗在 responder chain 的最後，
+    /// 清單關著、焦點在終端機時由終端機先接，這裡也停用，終端機搜尋的行為不變。
+    @objc func startSearch(_ sender: Any?) {
+        guard content.isShowingGitLab else { return }
+        content.gitLab.focusSearchField()
     }
 
     /// GitLab 網址或 GitHub 勾選改變（spec 7）：網址變了 GitLab 整個重設（含已讀紀錄）；GitHub 取消勾選只清掉
@@ -1448,6 +1464,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return content.gitLab.canRefresh
         case #selector(markAllIssuesSeen(_:)):
             return gitLabBoard.unreadTotal + gitHubBoard.unreadTotal > 0
+        case #selector(toggleClosedIssues(_:)):
+            menuItem.state = content.gitLab.isClosedCollapsed ? .off : .on
+            return content.isShowingGitLab
+        case #selector(startSearch(_:)):
+            return content.isShowingGitLab
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
             return content.isShowingGitLab && content.gitLab.selectedItem != nil
         case #selector(toggleFocusMode(_:)):

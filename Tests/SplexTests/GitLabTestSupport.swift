@@ -20,14 +20,15 @@ enum GitLabTestFixtures {
         updatedAt: Date = Date(timeIntervalSince1970: 1_000),
         isClosed: Bool = false,
         closedAt: Date? = nil,
-        commentCount: Int = 0
+        commentCount: Int = 0,
+        labels: [String] = []
     ) -> GitLabItem {
         GitLabItem(
             id: id, source: source, iid: iid, projectID: projectID, projectPath: projectPath,
             projectURL: URL(string: "http://gitlab.internal/group/web"), ref: ref, kind: kind, title: title,
             description: description,
             webURL: "http://gitlab.internal/group/web/-/work_items/\(iid)",
-            author: author, assignees: assignees, labels: [], milestone: nil,
+            author: author, assignees: assignees, labels: labels, milestone: nil,
             dueDate: nil, updatedAt: updatedAt,
             isClosed: isClosed, closedAt: closedAt, commentCount: commentCount
         )

@@ -110,7 +110,7 @@ final class GitLabViewTests: XCTestCase {
             },
             pasteboard: pasteboard, openURL: { [unowned self] in opened.append($0) },
             openSettings: { [unowned self] in openSettingsCount += 1 },
-            pendingDelay: .milliseconds(50))
+            pendingDelay: .milliseconds(50), defaults: defaults)
         controller.onClose = { [unowned self] in closeCount += 1 }
         controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 600)
         window = NSWindow(contentRect: controller.view.frame, styleMask: [.titled], backing: .buffered, defer: true)
@@ -488,10 +488,10 @@ final class GitLabViewTests: XCTestCase {
     func testListFooterNoteWhenTruncated() {
         let list = GitLabListView()
         let item = GitLabTestFixtures.item()
-        list.apply(sections: GitLabSections.make([item]), isTruncated: true,
+        list.apply(sections: GitLabSections.make([item]), collapsesClosed: true, isTruncated: true,
                    selectedID: nil, isFresh: { _ in false }, now: Date())
         XCTAssertTrue(visibleTexts(in: list).contains("只顯示最近更新的 100 張，其餘請到網頁查看。"))
-        list.apply(sections: GitLabSections.make([item]), isTruncated: false,
+        list.apply(sections: GitLabSections.make([item]), collapsesClosed: true, isTruncated: false,
                    selectedID: nil, isFresh: { _ in false }, now: Date())
         XCTAssertFalse(visibleTexts(in: list).contains("只顯示最近更新的 100 張，其餘請到網頁查看。"))
     }
@@ -509,6 +509,8 @@ final class GitLabViewTests: XCTestCase {
 
     /// 建立基準後再讓指定的單多出留言，造成未讀。
     private func serveUnreadComments(_ count: Int) async {
+        // 先等打開清單時那次讀取結束；否則下面的 refresh 會被略過，第一次成功的抓取變成有留言的那次，基準就把留言當成已讀。
+        await waitUntil { !self.board.isLoading }
         let now = Date()
         serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(-60), comments: 0)])
         await refreshAndWait()
@@ -518,6 +520,7 @@ final class GitLabViewTests: XCTestCase {
     }
 
     func testClosedRowShowsBadgeAndGrayTitle() async throws {
+        expandClosedGroup()
         let now = Date()
         serve([
             issueJSON(id: 1, ref: "web#1", title: "開著", updated: now.addingTimeInterval(-60)),
@@ -543,6 +546,7 @@ final class GitLabViewTests: XCTestCase {
 
     /// Closed 膠囊只該有文字寬度加左右各 6pt 內距，不能被拉到幾乎整列寬。
     func testClosedBadgeHugsItsTextInRowAndDetail() async throws {
+        expandClosedGroup()
         let now = Date()
         serve([issueJSON(id: 2, ref: "web#2", title: "已關", updated: now.addingTimeInterval(-30),
                          closedAt: now.addingTimeInterval(-86_400), comments: 0)])
@@ -613,6 +617,7 @@ final class GitLabViewTests: XCTestCase {
     }
 
     func testBadgeOrderIsReferenceThenUnreadThenClosed() async throws {
+        expandClosedGroup()
         let now = Date()
         serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(-60),
                          closedAt: now.addingTimeInterval(-3_600), comments: 0)])
@@ -639,13 +644,15 @@ final class GitLabViewTests: XCTestCase {
             issueJSON(id: 2, ref: "web#2", title: "已關", updated: now.addingTimeInterval(-30),
                       closedAt: now.addingTimeInterval(-86_400)),
         ])
+        expandClosedGroup()
         await makeController()
         await refreshAndWait()
         XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["TASK", "1"], "段標題張數只算開著的")
-        XCTAssertEqual(controller.listView.table.numberOfRows, 3, "已關閉的單仍在清單裡")
+        XCTAssertEqual(controller.listView.table.numberOfRows, 4, "展開時已關閉的單在「已關閉」子標題下")
     }
 
     func testDetailShowsClosedBadge() async throws {
+        expandClosedGroup()
         let now = Date()
         serve([
             issueJSON(id: 1, ref: "web#1", title: "已關", updated: now.addingTimeInterval(-30),
@@ -1289,6 +1296,236 @@ final class GitLabViewTests: XCTestCase {
         let textView = try XCTUnwrap(descendants(of: NSTextView.self, in: controller.detailView).first { $0.string == "x" })
         let link = textView.textStorage?.attribute(.link, at: 0, effectiveRange: nil) as? URL
         XCTAssertEqual(link, URL(string: "https://github.com/octo/demo/blob/main/a.md"))
+    }
+
+    // MARK: 已關閉收合與搜尋
+
+    private static let closedCollapsedKey = "SplexIssueClosedCollapsed"
+
+    private func expandClosedGroup() {
+        defaults.set(false, forKey: Self.closedCollapsedKey)
+    }
+
+    /// TASK：開著 #1「登入頁」、#2「報表匯出」，已關閉 #3「舊的登入錯誤」、#4「舊的報表」；
+    /// ISSUE：開著 #5「部署腳本」，已關閉 #68「API 逾時」（標籤 Backend）。
+    private func serveOpenAndClosed(updatedOffset: TimeInterval = 0) {
+        let now = Date()
+        let closedAt = now.addingTimeInterval(-86_400)
+        let updated = { (seconds: TimeInterval) in now.addingTimeInterval(seconds + updatedOffset) }
+        serve([
+            issueJSON(id: 1, ref: "web#1", title: "登入頁", updated: updated(-60)),
+            issueJSON(id: 2, ref: "web#2", title: "報表匯出", updated: updated(-120)),
+            issueJSON(id: 3, ref: "web#3", title: "舊的登入錯誤", updated: updated(-30), closedAt: closedAt),
+            issueJSON(id: 4, ref: "web#4", title: "舊的報表", updated: updated(-40), closedAt: closedAt),
+            issueJSON(id: 5, ref: "web#5", kind: "issue", title: "部署腳本", updated: updated(-180)),
+            issueJSON(id: 68, ref: "web#68", kind: "issue", title: "API 逾時", updated: updated(-50),
+                      labels: ["Backend"], closedAt: closedAt),
+        ])
+    }
+
+    /// 「已關閉 N」子標題所在的列。
+    private func closedHeaderRows() -> [Int] {
+        (0..<controller.listView.table.numberOfRows).filter { texts(ofRow: $0).first?.stringValue == "已關閉" }
+    }
+
+    private func search(_ text: String) {
+        let field = controller.listView.searchField
+        field.stringValue = text
+        XCTAssertTrue(field.sendAction(field.action, to: field.target), "搜尋框的動作已接上")
+        layOut()
+    }
+
+    private func searchFieldCommand(_ selector: Selector) -> Bool {
+        let field = controller.listView.searchField
+        return controller.listView.control(field, textView: NSTextView(), doCommandBy: selector)
+    }
+
+    func testClosedGroupCollapsedByDefault() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+
+        let table = controller.listView.table
+        XCTAssertTrue(controller.isClosedCollapsed, "沒有存過時預設收合")
+        XCTAssertEqual(table.numberOfRows, 7, "TASK＋2 張＋已關閉、ISSUE＋1 張＋已關閉")
+        XCTAssertEqual(closedHeaderRows(), [3, 6])
+        XCTAssertEqual(texts(ofRow: 3).map(\.stringValue), ["已關閉", "2"])
+        XCTAssertEqual(texts(ofRow: 6).map(\.stringValue), ["已關閉", "1"])
+        XCTAssertEqual(texts(ofRow: 3).last?.font, Typography.data, "張數用 Data 字型")
+        XCTAssertNil(controller.listView.row(ofItemID: 3), "收合時已關閉的單不在列表裡")
+        XCTAssertNil(controller.listView.row(ofItemID: 68))
+        XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["TASK", "2"], "段標題仍只算開著的")
+
+        let delegate = try XCTUnwrap(table.delegate)
+        XCTAssertEqual(delegate.tableView?(table, shouldSelectRow: 3), false, "子標題不能選")
+        XCTAssertEqual(delegate.tableView?(table, isGroupRow: 3), false, "子標題不是段標題")
+        XCTAssertEqual(table.rect(ofRow: 3).height, 26, accuracy: 0.5)
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 3, makeIfNecessary: true))
+        let chevron = try XCTUnwrap(descendants(of: NSImageView.self, in: cell).first, "左側有 chevron")
+        XCTAssertEqual(chevron.contentTintColor, .secondaryLabelColor)
+        XCTAssertEqual(chevron.image?.accessibilityDescription, "已收合")
+        XCTAssertTrue((cell.accessibilityLabel() ?? "").contains("已關閉 2 張"))
+    }
+
+    func testClickingClosedHeaderExpands() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+
+        controller.listView.handleClick(onRow: 3)
+        layOut()
+
+        let table = controller.listView.table
+        XCTAssertFalse(controller.isClosedCollapsed)
+        XCTAssertEqual(defaults.object(forKey: Self.closedCollapsedKey) as? Bool, false, "展開狀態存進 UserDefaults")
+        XCTAssertEqual(table.numberOfRows, 10)
+        XCTAssertEqual(try itemRow(3), 4, "已關閉的單接在子標題下面")
+        XCTAssertEqual(try itemRow(68), 9)
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 3, makeIfNecessary: true))
+        XCTAssertEqual(descendants(of: NSImageView.self, in: cell).first?.image?.accessibilityDescription, "已展開")
+
+        controller.listView.handleClick(onRow: 3)
+        layOut()
+        XCTAssertTrue(controller.isClosedCollapsed)
+        XCTAssertEqual(defaults.object(forKey: Self.closedCollapsedKey) as? Bool, true)
+        XCTAssertEqual(table.numberOfRows, 7)
+    }
+
+    func testCollapsingMovesSelectionToOpen() async throws {
+        expandClosedGroup()
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        serveOpenAndClosed(updatedOffset: 30)
+        await refreshAndWait()
+        board.select(3, byUser: true)
+        XCTAssertEqual(board.selectedID, 3, "前提：選了已關閉的單")
+        let first = try XCTUnwrap(board.state.snapshotItems.first { $0.id == 1 })
+        XCTAssertTrue(board.isFresh(first), "前提：第一張開著的單有新動態")
+
+        controller.listView.handleClick(onRow: try XCTUnwrap(closedHeaderRows().first))
+        layOut()
+
+        XCTAssertEqual(board.selectedID, 1, "改選第一張開著的單")
+        XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(1))
+        XCTAssertTrue(board.isFresh(first), "自動改選不算已讀")
+    }
+
+    func testArrowKeysSkipClosedHeader() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 1)
+
+        try pressDown()
+        XCTAssertEqual(board.selectedID, 2)
+        try pressDown()
+        XCTAssertEqual(board.selectedID, 5, "收合時跳過「已關閉」子標題與下一段的段標題")
+        try pressUp()
+        XCTAssertEqual(board.selectedID, 2)
+
+        controller.listView.handleClick(onRow: 3)
+        layOut()
+        try pressDown()
+        XCTAssertEqual(board.selectedID, 3, "展開時跳過子標題，選到第一張已關閉的單")
+        XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(3))
+        try pressUp()
+        XCTAssertEqual(board.selectedID, 2)
+    }
+
+    func testSearchFiltersAndExpandsClosed() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        let field = controller.listView.searchField
+        XCTAssertEqual(field.placeholderString, "搜尋標題、編號或標籤")
+        XCTAssertGreaterThan(frameInWindow(field).minY, frameInWindow(controller.listView.scrollView).maxY - 1,
+                             "搜尋框在段標題之上")
+        XCTAssertTrue(controller.isClosedCollapsed, "前提：收合")
+
+        search("登入")
+        let table = controller.listView.table
+        XCTAssertEqual(table.numberOfRows, 4, "TASK＋#1＋已關閉＋#3")
+        XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["TASK", "1"], "段標題張數是篩選後的數字")
+        XCTAssertEqual(texts(ofRow: 2).map(\.stringValue), ["已關閉", "1"])
+        XCTAssertEqual(try itemRow(3), 3, "收合狀態下搜尋到的已關閉單也看得到")
+        XCTAssertTrue(controller.isClosedCollapsed, "搜尋不改存的狀態")
+        XCTAssertEqual(defaults.object(forKey: Self.closedCollapsedKey) as? Bool, nil)
+        XCTAssertEqual(board.selectedID, 1, "原選取還在就保留")
+
+        search("#68")
+        XCTAssertEqual(table.numberOfRows, 3, "ISSUE＋已關閉＋#68")
+        XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["ISSUE", "0"])
+        XCTAssertEqual(board.selectedID, 68, "原選取被篩掉、沒有開著的單時選第一張已關閉")
+        search("68")
+        XCTAssertEqual(controller.listView.row(ofItemID: 68), 2, "不帶 # 的數字也找得到")
+        search("backend")
+        XCTAssertEqual(controller.listView.row(ofItemID: 68), 2, "標籤不分大小寫")
+        search("舊的 報表")
+        XCTAssertNotNil(controller.listView.row(ofItemID: 4))
+        XCTAssertNil(controller.listView.row(ofItemID: 3), "多個關鍵字要全部符合")
+        search("部署")
+        XCTAssertEqual(board.selectedID, 5, "改選篩選後第一張開著的單")
+
+        search("")
+        XCTAssertEqual(table.numberOfRows, 7, "清空後恢復收合")
+        XCTAssertNil(controller.listView.row(ofItemID: 3))
+    }
+
+    func testSearchNoResultsMessage() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+
+        search("不存在")
+
+        XCTAssertEqual(controller.listView.table.numberOfRows, 0)
+        XCTAssertTrue(visibleTexts(in: controller.listView).contains("沒有符合「不存在」的單。"))
+        XCTAssertFalse(controller.listView.searchField.isHiddenOrHasHiddenAncestor, "搜尋框還在")
+        XCTAssertNil(board.selectedID)
+        XCTAssertTrue(visibleTexts(in: controller.detailView).isEmpty, "詳細內容保留空白")
+
+        search("登入")
+        XCTAssertFalse(visibleTexts(in: controller.listView).contains { $0.hasPrefix("沒有符合") })
+        XCTAssertEqual(board.selectedID, 1)
+    }
+
+    func testSearchClearsOnScopeChange() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        search("登入")
+
+        await show(Self.apiLocation)
+
+        XCTAssertEqual(controller.listView.searchField.stringValue, "", "換範圍時清空搜尋文字")
+    }
+
+    func testEscapeClearsSearchFirst() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        search("登入")
+
+        XCTAssertTrue(searchFieldCommand(#selector(NSResponder.cancelOperation(_:))))
+        layOut()
+        XCTAssertEqual(controller.listView.searchField.stringValue, "", "有文字先清空")
+        XCTAssertEqual(controller.listView.table.numberOfRows, 7, "清單跟著恢復")
+        XCTAssertEqual(closeCount, 0)
+
+        XCTAssertTrue(searchFieldCommand(#selector(NSResponder.cancelOperation(_:))))
+        XCTAssertEqual(closeCount, 1, "沒文字才關閉清單")
+    }
+
+    func testDownArrowInSearchFieldFocusesList() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        controller.focusSearchField()
+        XCTAssertNotNil(controller.listView.searchField.currentEditor(), "⌘F 的動作：焦點在搜尋框")
+
+        XCTAssertTrue(searchFieldCommand(#selector(NSResponder.moveDown(_:))))
+        XCTAssertTrue(window.firstResponder === controller.listView.table)
     }
 }
 

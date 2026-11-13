@@ -1,13 +1,18 @@
 import AppKit
 
-/// GitLab 清單：依類型分段的兩行列表。段標題是灰底橫條；
-/// 單只寫 `#編號`（清單只顯示一個專案）。
+/// GitLab 清單：最上方是搜尋框，下面是依類型分段的兩行列表。段標題是灰底橫條；
+/// 每段的已關閉單收在「已關閉 N」子標題下，可展開／收合。單只寫 `#編號`（清單只顯示一個專案）。
 /// 選取列沿用 Git 歷史清單的系統選取（無彩灰底），不畫卡片。
+/// 篩選與收合狀態由 `GitLabViewController` 決定，這裡只負責畫出來並回報使用者的操作。
 @MainActor
-final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     static let freshDotIdentifier = NSUserInterfaceItemIdentifier("GitLabFreshDot")
     static let truncatedNote = "只顯示最近更新的 100 張，其餘請到網頁查看。"
+    static let searchPlaceholder = "搜尋標題、編號或標籤"
     static let freshDotSize: CGFloat = 6
+    static let closedHeaderHeight: CGFloat = 26
+    /// `.inset` 樣式的列框是整欄寬，系統選取底色左右各內縮 10pt；段標題橫條與搜尋框照同樣的寬度對齊。
+    static let rowHorizontalInset: CGFloat = 10
 
     /// 段標題的灰底橫條高度；橫條上方再留 `sectionGap`，兩段之間才分得開。
     static let sectionBandHeight: CGFloat = 28
@@ -23,24 +28,35 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private enum Row: Equatable {
         case header(title: String, count: Int)
+        /// 段內已關閉單的子標題；`sectionTitle` 讓兩段的子標題各有自己的 identity。
+        case closedHeader(sectionTitle: String, count: Int, isCollapsed: Bool)
         case item(GitLabItem, isFresh: Bool, unreadCommentCount: Int, timeText: String)
 
         var identity: String {
             switch self {
             case .header(let title, _): "header:\(title)"
+            case .closedHeader(let sectionTitle, _, _): "closed:\(sectionTitle)"
             case .item(let item, _, _, _): "item:\(item.id)"
             }
         }
     }
 
+    let searchField = NSSearchField()
     let table = GitLabTableView()
     let scrollView = NSScrollView()
+    private let noResultsLabel = NSTextField(wrappingLabelWithString: "")
     private let footer = NSTextField(labelWithString: GitLabListView.truncatedNote)
     private let footerBox = NSView()
 
     var onSelect: ((Int) -> Void)?
     var onCopyLink: (() -> Void)?
     var onClose: (() -> Void)?
+    /// 點了「已關閉 N」子標題。
+    var onToggleClosed: (() -> Void)?
+    /// 搜尋文字改變（打字、按清除鈕、Esc 清空）。
+    var onSearchChange: (() -> Void)?
+
+    var searchText: String { searchField.stringValue }
 
     private var rows: [Row] = []
     private var isApplying = false
@@ -74,6 +90,28 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scrollView.drawsBackground = false
         scrollView.autohidesScrollers = true
 
+        searchField.placeholderString = Self.searchPlaceholder
+        searchField.sendsSearchStringImmediately = true
+        searchField.controlSize = .small
+        searchField.font = Typography.text
+        searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchChanged)
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        let searchBox = NSView()
+        searchBox.addSubview(searchField)
+        NSLayoutConstraint.activate([
+            searchField.leadingAnchor.constraint(equalTo: searchBox.leadingAnchor, constant: Self.rowHorizontalInset),
+            searchField.trailingAnchor.constraint(equalTo: searchBox.trailingAnchor, constant: -Self.rowHorizontalInset),
+            searchField.topAnchor.constraint(equalTo: searchBox.topAnchor, constant: Spacing.small),
+            searchField.bottomAnchor.constraint(equalTo: searchBox.bottomAnchor, constant: -Spacing.tight),
+        ])
+
+        noResultsLabel.font = Typography.text
+        noResultsLabel.textColor = .secondaryLabelColor
+        noResultsLabel.isHidden = true
+        noResultsLabel.translatesAutoresizingMaskIntoConstraints = false
+
         footer.font = Typography.text
         footer.textColor = .secondaryLabelColor
         footer.lineBreakMode = .byTruncatingTail
@@ -88,7 +126,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             footer.bottomAnchor.constraint(equalTo: footerBox.bottomAnchor, constant: -Spacing.small),
         ])
 
-        let stack = NSStackView(views: [scrollView, footerBox])
+        let stack = NSStackView(views: [searchBox, scrollView, footerBox])
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = 0
@@ -100,6 +138,13 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        // 篩選後沒有單時，說明放在清單的位置（表格是空的，疊在它上面）。
+        addSubview(noResultsLabel)
+        NSLayoutConstraint.activate([
+            noResultsLabel.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: Spacing.gutter),
+            noResultsLabel.trailingAnchor.constraint(lessThanOrEqualTo: scrollView.trailingAnchor, constant: -Spacing.gutter),
+            noResultsLabel.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: Spacing.gutter),
         ])
     }
 
@@ -119,15 +164,22 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     // MARK: - 套用資料
 
-    /// 只更新變動的列；段落結構改變（單增減、段增減）才整個重載。選取由 board 決定，這裡不回報成使用者選取。
-    func apply(sections: [GitLabSection], isTruncated: Bool, selectedID: Int?, isFresh: (GitLabItem) -> Bool,
-               unreadCommentCount: (GitLabItem) -> Int = { _ in 0 }, now: Date) {
+    /// 只更新變動的列；段落結構改變（單增減、段增減、展開收合）才整個重載。選取由 board 決定，這裡不回報成使用者選取。
+    /// `sections` 是篩選後的段；空的表示搜尋沒有符合的單，清單位置改顯示說明。
+    func apply(sections: [GitLabSection], collapsesClosed: Bool, isTruncated: Bool, selectedID: Int?,
+               isFresh: (GitLabItem) -> Bool, unreadCommentCount: (GitLabItem) -> Int = { _ in 0 }, now: Date) {
         isApplying = true
         defer { isApplying = false }
         footerBox.isHidden = !isTruncated
         footer.isHidden = !isTruncated
+        noResultsLabel.isHidden = !sections.isEmpty
+        if sections.isEmpty {
+            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            noResultsLabel.stringValue = "沒有符合「\(query)」的單。"
+        }
 
-        let newRows = Self.makeRows(sections: sections, isFresh: isFresh, unreadCommentCount: unreadCommentCount, now: now)
+        let newRows = Self.makeRows(sections: sections, collapsesClosed: collapsesClosed, isFresh: isFresh,
+                                    unreadCommentCount: unreadCommentCount, now: now)
         if newRows != rows {
             let oldRows = rows
             rows = newRows
@@ -144,15 +196,24 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         selectRow(for: selectedID)
     }
 
+    /// 段標題 → 開著的單 → 「已關閉 N」子標題（該段有已關閉的單才有）→ 展開時才列出已關閉的單。
     private static func makeRows(
-        sections: [GitLabSection], isFresh: (GitLabItem) -> Bool, unreadCommentCount: (GitLabItem) -> Int, now: Date
+        sections: [GitLabSection], collapsesClosed: Bool, isFresh: (GitLabItem) -> Bool,
+        unreadCommentCount: (GitLabItem) -> Int, now: Date
     ) -> [Row] {
         sections.flatMap { section in
             let sectionTitle = section.kind.title.uppercased()
-            return [Row.header(title: sectionTitle, count: section.openCount)]
-                + section.items.map { item in
-                    Row.item(item, isFresh: isFresh(item), unreadCommentCount: unreadCommentCount(item), timeText: GitLabDisplayText.relativeTime(item.updatedAt, now: now))
-                }
+            let itemRow = { (item: GitLabItem) in
+                Row.item(item, isFresh: isFresh(item), unreadCommentCount: unreadCommentCount(item),
+                         timeText: GitLabDisplayText.relativeTime(item.updatedAt, now: now))
+            }
+            var rows = [Row.header(title: sectionTitle, count: section.openCount)]
+            rows += section.items.filter { !$0.isClosed }.map(itemRow)
+            if section.closedCount > 0 {
+                rows.append(.closedHeader(sectionTitle: sectionTitle, count: section.closedCount, isCollapsed: collapsesClosed))
+                if !collapsesClosed { rows += section.items.filter(\.isClosed).map(itemRow) }
+            }
+            return rows
         }
     }
 
@@ -174,7 +235,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
-    /// 往 `delta` 的方向找下一張單（跳過段標題），讓方向鍵跨段連續。
+    /// 往 `delta` 的方向找下一張單（跳過段標題與已關閉子標題），讓方向鍵跨段連續。
     private func moveSelection(by delta: Int) {
         var candidate = table.selectedRow < 0 ? (delta > 0 ? -1 : rows.count) : table.selectedRow
         while true {
@@ -186,6 +247,42 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.scrollRowToVisible(candidate)
     }
 
+    // MARK: - 搜尋框
+
+    func focusSearchField() {
+        guard !searchField.isHiddenOrHasHiddenAncestor, window?.makeFirstResponder(searchField) == true else { return }
+        searchField.currentEditor()?.selectAll(nil)
+    }
+
+    /// 程式清空（換範圍）不回報；呼叫端自己會重畫。
+    func clearSearch() {
+        searchField.stringValue = ""
+    }
+
+    @objc private func searchChanged() {
+        onSearchChange?()
+    }
+
+    /// Esc：有文字先清空，沒文字才照舊關閉清單；↓：焦點移到清單。
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === searchField else { return false }
+        switch commandSelector {
+        case #selector(NSResponder.cancelOperation(_:)):
+            if searchText.isEmpty {
+                onClose?()
+            } else {
+                clearSearch()
+                onSearchChange?()
+            }
+            return true
+        case #selector(NSResponder.moveDown(_:)):
+            window?.makeFirstResponder(table)
+            return true
+        default:
+            return false
+        }
+    }
+
     // MARK: - NSTableViewDataSource / NSTableViewDelegate
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -195,6 +292,8 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .header:
             // 段落間距只用來隔開前一段；第一段上面已經有清單的上邊距。
             return row == 0 ? Self.sectionBandHeight : Self.sectionGap + Self.sectionBandHeight
+        case .closedHeader:
+            return Self.closedHeaderHeight
         case .item(let item, let isFresh, let unreadCommentCount, _):
             let font = isFresh ? Typography.textEmphasized : Typography.text
             let width = max(scrollView.contentSize.width - Self.titleHorizontalReserve, 1)
@@ -226,16 +325,29 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         switch rows[row] {
         case .header(let title, let count):
             return GitLabSectionHeaderCell(title: title, count: count)
+        case .closedHeader(_, let count, let isCollapsed):
+            let cell = GitLabClosedHeaderCell(count: count, isCollapsed: isCollapsed)
+            cell.onPress = { [weak self] in self?.onToggleClosed?() }
+            return cell
         case .item(let item, let isFresh, let unreadCommentCount, let timeText):
             return GitLabItemCell(item: item, isFresh: isFresh, unreadCommentCount: unreadCommentCount, timeText: timeText)
         }
     }
 
-    /// 點已選取的列不會觸發選取變更；這裡補上，使用者點到自動選取的那張才算已讀。
     @objc private func rowClicked() {
-        confirmClick(onRow: table.clickedRow)
+        handleClick(onRow: table.clickedRow)
     }
 
+    /// 點「已關閉 N」子標題切換展開／收合；點單則照 `confirmClick(onRow:)`。
+    func handleClick(onRow row: Int) {
+        if rows.indices.contains(row), case .closedHeader = rows[row] {
+            onToggleClosed?()
+        } else {
+            confirmClick(onRow: row)
+        }
+    }
+
+    /// 點已選取的列不會觸發選取變更；這裡補上，使用者點到自動選取的那張才算已讀。
     func confirmClick(onRow row: Int) {
         guard row >= 0, row == table.selectedRow, rows.indices.contains(row),
               case .item(let item, _, _, _) = rows[row] else { return }
@@ -288,8 +400,8 @@ private final class GitLabTableRowView: NSTableRowView {
 @MainActor
 private final class GitLabSectionRowView: NSTableRowView {
     private static let cornerRadius: CGFloat = 6
-    /// `.inset` 樣式的列框是整欄寬，系統選取底色左右各內縮 10pt；橫條照同樣的寬度，左右才和選取列對齊。
-    private static let horizontalInset: CGFloat = 10
+    /// 橫條照選取列的寬度，左右才對齊。
+    private static let horizontalInset = GitLabListView.rowHorizontalInset
 
     override func drawBackground(in dirtyRect: NSRect) {
         let bandHeight = GitLabListView.sectionBandHeight
@@ -329,6 +441,58 @@ private final class GitLabSectionHeaderCell: NSTableCellView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("GitLabSectionHeaderCell 不支援從 Interface Builder 建立")
+    }
+}
+
+/// 段內已關閉單的子標題：chevron（收合 `chevron.right`、展開 `chevron.down`）＋「已關閉」＋ Data 字型的張數。
+/// 不能選取，點一下展開／收合（`GitLabListView.handleClick(onRow:)`）。
+@MainActor
+private final class GitLabClosedHeaderCell: NSTableCellView {
+    private static let chevronPointSize: CGFloat = 9
+    private static let chevronWidth: CGFloat = 10
+
+    /// 輔助使用的「按下」（VoiceOver）；滑鼠點擊走表格的 action。
+    var onPress: (() -> Void)?
+
+    init(count: Int, isCollapsed: Bool) {
+        super.init(frame: .zero)
+        let stateText = isCollapsed ? "已收合" : "已展開"
+        let chevron = NSImageView()
+        chevron.image = NSImage(systemSymbolName: isCollapsed ? "chevron.right" : "chevron.down",
+                                accessibilityDescription: stateText)
+        chevron.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: Self.chevronPointSize, weight: .semibold)
+        chevron.contentTintColor = .secondaryLabelColor
+        chevron.setAccessibilityElement(false)
+        chevron.imageAlignment = .alignCenter
+        // 兩個方向的 chevron 寬度不同；固定寬度，展開收合時「已關閉」才不會左右跳。
+        chevron.widthAnchor.constraint(equalToConstant: Self.chevronWidth).isActive = true
+        let label = NSTextField(labelWithString: "已關閉")
+        label.font = Typography.text
+        label.textColor = .secondaryLabelColor
+        let countLabel = Typography.dataLabel(String(count))
+        let stack = NSStackView(views: [chevron, label, countLabel])
+        stack.spacing = Spacing.tight
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            // 和單的 `#編號` 同一條左緣。
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Spacing.tight),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel("已關閉 \(count) 張，\(stateText)")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitLabClosedHeaderCell 不支援從 Interface Builder 建立")
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return onPress != nil
     }
 }
 

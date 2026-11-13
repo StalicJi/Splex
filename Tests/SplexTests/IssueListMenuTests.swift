@@ -1,0 +1,71 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+/// 「顯示方式 › 我的單 › 顯示已關閉的單」與清單開著時的 ⌘F：選單驗證走主視窗，狀態存在隔離的 UserDefaults。
+@MainActor
+final class IssueListMenuTests: XCTestCase {
+    private var controller: MainWindowController?
+
+    override func tearDown() async throws {
+        controller?.window?.orderOut(nil)
+        controller = nil
+        try await super.tearDown()
+    }
+
+    private func makeController() -> (MainWindowController, IssueListTestDoubles) {
+        let workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
+            autosaver: nil, directoryExists: { _ in true })
+        let doubles = makeIssueListDoubles(isGitHubEnabled: true)
+        let controller = MainWindowController(
+            manager: workspaces, logRoot: TestCheckLogs.root,
+            gitLab: doubles.gitLab, gitHub: doubles.gitHub, scopeResolver: doubles.scopeResolver,
+            issueListDefaults: doubles.defaults, issueRefresher: IssueAutoRefresher(boards: []))
+        self.controller = controller
+        return (controller, doubles)
+    }
+
+    private func contentController(of controller: MainWindowController) throws -> WorkspaceContentViewController {
+        let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
+        return try XCTUnwrap(split.splitViewItems.lazy.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
+    }
+
+    func testShowClosedIssuesMenuItem() throws {
+        let viewMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "顯示方式" }?.submenu)
+        let issueMenu = try XCTUnwrap(viewMenu.items.first { $0.title == "我的單" }?.submenu)
+        let menuItem = try XCTUnwrap(issueMenu.items.first { $0.title == "顯示已關閉的單" })
+        XCTAssertEqual(menuItem.action, #selector(MainWindowController.toggleClosedIssues(_:)))
+        XCTAssertEqual(menuItem.keyEquivalent, "", "無快捷鍵")
+
+        let (controller, doubles) = makeController()
+        XCTAssertFalse(controller.validateMenuItem(menuItem), "清單關著時不能按")
+
+        let content = try contentController(of: controller)
+        controller.toggleGitLab(nil)
+        XCTAssertTrue(content.isShowingGitLab, "前提：清單開著")
+        XCTAssertTrue(controller.validateMenuItem(menuItem))
+        XCTAssertEqual(menuItem.state, .off, "預設收合：沒勾選")
+
+        controller.toggleClosedIssues(nil)
+        XCTAssertFalse(content.gitLab.isClosedCollapsed)
+        XCTAssertEqual(doubles.defaults.object(forKey: "SplexIssueClosedCollapsed") as? Bool, false)
+        XCTAssertTrue(controller.validateMenuItem(menuItem))
+        XCTAssertEqual(menuItem.state, .on, "勾選狀態＝展開")
+
+        controller.toggleClosedIssues(nil)
+        XCTAssertTrue(content.gitLab.isClosedCollapsed, "和子標題列切換的是同一個狀態")
+    }
+
+    func testCommandFIsHandledByListOnlyWhenOpen() throws {
+        let editMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "編輯" }?.submenu)
+        let findMenu = try XCTUnwrap(editMenu.items.first { $0.title == "尋找" }?.submenu)
+        let findItem = try XCTUnwrap(findMenu.items.first { $0.keyEquivalent == "f" })
+
+        let (controller, _) = makeController()
+        XCTAssertFalse(controller.validateMenuItem(findItem), "清單關著時主視窗不接 ⌘F，照舊交給終端機")
+
+        controller.toggleGitLab(nil)
+        XCTAssertTrue(controller.validateMenuItem(findItem), "清單開著時 ⌘F 由清單處理")
+    }
+}

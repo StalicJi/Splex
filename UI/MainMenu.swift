@@ -113,7 +113,8 @@ enum MainMenu {
     @MainActor
     private static func makeEditMenu() -> NSMenu {
         // action 送往 first responder（終端機 View），由它轉成 libghostty 的 binding action；
-        // 「尋找」項目由終端機的容器 View 處理，沒有搜尋可導覽時項目會停用。
+        // 「尋找」項目由終端機的容器 View 處理，沒有搜尋可導覽時項目會停用；
+        // 「我的單」開著時「尋找…」（⌘F）改由主視窗接，焦點移到清單的搜尋框。
         let menu = NSMenu(title: "編輯")
         menu.addItem(withTitle: "拷貝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         menu.addItem(withTitle: "貼上", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
@@ -228,6 +229,8 @@ enum MainMenu {
         menu.addItem(item("拷貝成 prompt", #selector(MainWindowController.copyGitLabPrompt(_:)), "c",
                           [.command, .option]))
         menu.addItem(item("全部標為已讀", #selector(MainWindowController.markAllIssuesSeen(_:)), ""))
+        // 勾選＝已關閉的單展開；和清單裡的「已關閉 N」子標題同一個開關。
+        menu.addItem(item("顯示已關閉的單", #selector(MainWindowController.toggleClosedIssues(_:)), ""))
         return menu
     }
 

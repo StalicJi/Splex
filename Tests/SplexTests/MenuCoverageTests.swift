@@ -73,6 +73,8 @@ final class MenuCoverageTests: XCTestCase {
         for action in GitLabViewController.buttonActions {
             onScreen["我的單檢視 \(action)"] = action
         }
+        // 點「已關閉 N」子標題展開／收合，和選單是同一個開關。
+        onScreen["我的單檢視 已關閉子標題"] = #selector(MainWindowController.toggleClosedIssues(_:))
         for item in window.toolbar?.items ?? [] {
             item.action.map { onScreen["工具列 \(item.itemIdentifier.rawValue)"] = $0 }
         }

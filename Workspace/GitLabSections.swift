@@ -5,6 +5,7 @@ struct GitLabSection: Equatable, Sendable {
     let items: [GitLabItem]
 
     var openCount: Int { items.filter { !$0.isClosed }.count }
+    var closedCount: Int { items.count - openCount }
 }
 
 enum GitLabSections {

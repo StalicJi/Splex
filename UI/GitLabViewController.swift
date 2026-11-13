@@ -31,6 +31,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private static let privacySettingsURL = URL(
         string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!
     private static let messageMaximumWidth: CGFloat = 420
+    /// 已關閉的單是否收合；全域一個開關，兩個類型段與兩個來源共用，沒存過時預設收合。
+    static let closedCollapsedKey = "SplexIssueClosedCollapsed"
 
     /// 畫面上送出選單動作的按鈕（走 responder chain）。「打開隱私權與安全性設定」、留言的「重試」
     /// 與範圍說明的「打開設定」「重試」只在畫面內處理。
@@ -72,6 +74,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private let openURL: (URL) -> Void
     private let openSettings: () -> Void
     private let pendingDelay: Duration
+    private let defaults: UserDefaults
 
     /// 目前套用的範圍；還沒判斷過是 `.resolving`。
     private(set) var scope: IssueScope = .resolving
@@ -104,7 +107,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         gitLabBoard: GitLabBoard, gitHubBoard: GitLabBoard, resolver: IssueScopeResolver,
         settings: @escaping () -> IssueScopeSettings, pasteboard: NSPasteboard = .general,
         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
-        openSettings: @escaping () -> Void = {}, pendingDelay: Duration = .milliseconds(300)
+        openSettings: @escaping () -> Void = {}, pendingDelay: Duration = .milliseconds(300),
+        defaults: UserDefaults = .standard
     ) {
         self.gitLabBoard = gitLabBoard
         self.gitHubBoard = gitHubBoard
@@ -114,6 +118,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         self.openURL = openURL
         self.openSettings = openSettings
         self.pendingDelay = pendingDelay
+        self.defaults = defaults
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -209,6 +214,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         listView.onSelect = { [weak self] id in self?.currentBoard?.select(id, byUser: true) }
         listView.onCopyLink = { [weak self] in self?.copySelectedLink() }
         listView.onClose = { [weak self] in self?.onClose?() }
+        listView.onToggleClosed = { [weak self] in self?.toggleClosedCollapsed() }
+        listView.onSearchChange = { [weak self] in self?.render() }
         detailView.onRetryNotes = { [weak self] in self?.currentBoard?.retryNotes() }
     }
 
@@ -236,6 +243,10 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     var selectedItem: GitLabItem? { isScopePending ? nil : currentBoard?.selectedItem }
 
     var canRefresh: Bool { isOpen && !(currentBoard?.isLoading ?? false) }
+
+    var isClosedCollapsed: Bool {
+        defaults.object(forKey: Self.closedCollapsedKey) as? Bool ?? true
+    }
 
     // MARK: - 對外動作
 
@@ -276,6 +287,17 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     func focusList() {
         view.window?.makeFirstResponder(listView.table)
+    }
+
+    /// ⌘F：清單開著時把焦點移到搜尋框（清單位置顯示說明時沒有搜尋框，不做事）。
+    func focusSearchField() {
+        listView.focusSearchField()
+    }
+
+    /// 子標題列與選單「顯示已關閉的單」共用；收合時若選的是已關閉的單，`render` 會改選開著的單。
+    func toggleClosedCollapsed() {
+        defaults.set(!isClosedCollapsed, forKey: Self.closedCollapsedKey)
+        render()
     }
 
     func openSelectedInBrowser() {
@@ -355,6 +377,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 專案範圍：該來源只看那個專案，還沒抓過（或打開清單、↻）就抓；另一個來源一張都不看。
     /// 其他範圍兩個來源都不看，畫面顯示說明。
     private func apply(_ newScope: IssueScope, refreshesSource: Bool) {
+        // 搜尋文字只對原本那個專案有意義，換範圍就清掉。
+        if newScope != scope { listView.clearSearch() }
         scope = newScope
         if case .project(let source, let path) = newScope {
             let target = board(for: source)
@@ -426,17 +450,35 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
+    /// 清單顯示搜尋篩選後的單；有搜尋文字時已關閉的單一律展開（不改存的收合狀態），符合的已關閉單才看得到。
     private func showContent(of snapshot: GitLabBoard.Snapshot, in board: GitLabBoard) {
+        let query = listView.searchText
+        let sections = IssueSearch.sections(of: board.visibleItems, matching: query)
+        let collapsesClosed = isClosedCollapsed && !IssueSearch.isActive(query)
+        let selection = Self.shownSelection(board.selectedID, in: sections, collapsesClosed: collapsesClosed)
+        if selection != board.selectedID {
+            // select 會同步通知 board 的 onChange 再畫一次，那一次的選取已經在清單上，這裡不用接著畫。
+            board.select(selection, byUser: false)
+            return
+        }
         splitView.isHidden = false
         messageView.isHidden = true
         shownMessage = nil
         let now = Date()
-        listView.apply(sections: board.visibleSections, isTruncated: snapshot.isTruncated,
+        listView.apply(sections: sections, collapsesClosed: collapsesClosed, isTruncated: snapshot.isTruncated,
                        selectedID: board.selectedID, isFresh: { [board] in board.isFresh($0) },
                        unreadCommentCount: { [board] in board.unreadCommentCount($0) }, now: now)
         let item = board.selectedItem
         detailView.show(item: item, me: board.me, notes: item.flatMap { board.notesState(for: $0.id) },
                         baseURL: board.webBaseURL, now: now)
+    }
+
+    /// 選取只能是清單上看得到的單：被搜尋篩掉、或收在收合的「已關閉」裡時，改選第一張看得到的開著的單，
+    /// 沒有開著的才選第一張已關閉的；一張都看不到時不選。
+    private static func shownSelection(_ selectedID: Int?, in sections: [GitLabSection], collapsesClosed: Bool) -> Int? {
+        let shown = sections.flatMap(\.items).filter { !(collapsesClosed && $0.isClosed) }
+        if let selectedID, shown.contains(where: { $0.id == selectedID }) { return selectedID }
+        return (shown.first { !$0.isClosed } ?? shown.first)?.id
     }
 
     private func showMessage(_ message: Message) {
