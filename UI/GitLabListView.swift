@@ -15,18 +15,20 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private static let itemVerticalPadding: CGFloat = 6
     private static let itemLineSpacing: CGFloat = 2
     private static let referenceLineHeight: CGFloat = 14
+    /// 第一行有膠囊（高 16pt）時，這行比純文字高。
+    private static let badgeLineHeight: CGFloat = 16
     private static let titleLineLimit = 2
     /// 列的水平留白加上 inset 樣式的列邊界；估算標題行數時從欄寬扣掉，寧可多算一行也不要截掉。
     private static let titleHorizontalReserve: CGFloat = 40
 
     private enum Row: Equatable {
         case header(title: String, count: Int)
-        case item(GitLabItem, isFresh: Bool, timeText: String)
+        case item(GitLabItem, isFresh: Bool, unreadCommentCount: Int, timeText: String)
 
         var identity: String {
             switch self {
             case .header(let title, _): "header:\(title)"
-            case .item(let item, _, _): "item:\(item.id)"
+            case .item(let item, _, _, _): "item:\(item.id)"
             }
         }
     }
@@ -118,13 +120,14 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     // MARK: - 套用資料
 
     /// 只更新變動的列；段落結構改變（單增減、段增減）才整個重載。選取由 board 決定，這裡不回報成使用者選取。
-    func apply(sections: [GitLabSection], isTruncated: Bool, selectedID: Int?, isFresh: (GitLabItem) -> Bool, now: Date) {
+    func apply(sections: [GitLabSection], isTruncated: Bool, selectedID: Int?, isFresh: (GitLabItem) -> Bool,
+               unreadCommentCount: (GitLabItem) -> Int = { _ in 0 }, now: Date) {
         isApplying = true
         defer { isApplying = false }
         footerBox.isHidden = !isTruncated
         footer.isHidden = !isTruncated
 
-        let newRows = Self.makeRows(sections: sections, isFresh: isFresh, now: now)
+        let newRows = Self.makeRows(sections: sections, isFresh: isFresh, unreadCommentCount: unreadCommentCount, now: now)
         if newRows != rows {
             let oldRows = rows
             rows = newRows
@@ -141,12 +144,14 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         selectRow(for: selectedID)
     }
 
-    private static func makeRows(sections: [GitLabSection], isFresh: (GitLabItem) -> Bool, now: Date) -> [Row] {
+    private static func makeRows(
+        sections: [GitLabSection], isFresh: (GitLabItem) -> Bool, unreadCommentCount: (GitLabItem) -> Int, now: Date
+    ) -> [Row] {
         sections.flatMap { section in
             let sectionTitle = section.kind.title.uppercased()
-            return [Row.header(title: sectionTitle, count: section.items.count)]
+            return [Row.header(title: sectionTitle, count: section.openCount)]
                 + section.items.map { item in
-                    Row.item(item, isFresh: isFresh(item), timeText: GitLabDisplayText.relativeTime(item.updatedAt, now: now))
+                    Row.item(item, isFresh: isFresh(item), unreadCommentCount: unreadCommentCount(item), timeText: GitLabDisplayText.relativeTime(item.updatedAt, now: now))
                 }
         }
     }
@@ -154,7 +159,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// 這張單在表格裡的列號；段標題也佔列，所以不等於單在清單裡的順序。
     func row(ofItemID id: Int?) -> Int? {
         rows.firstIndex { row in
-            if case .item(let item, _, _) = row { return item.id == id }
+            if case .item(let item, _, _, _) = row { return item.id == id }
             return false
         }
     }
@@ -190,7 +195,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         case .header:
             // 段落間距只用來隔開前一段；第一段上面已經有清單的上邊距。
             return row == 0 ? Self.sectionBandHeight : Self.sectionGap + Self.sectionBandHeight
-        case .item(let item, let isFresh, _):
+        case .item(let item, let isFresh, let unreadCommentCount, _):
             let font = isFresh ? Typography.textEmphasized : Typography.text
             let width = max(scrollView.contentSize.width - Self.titleHorizontalReserve, 1)
             let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
@@ -198,7 +203,9 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 with: NSSize(width: width, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin], attributes: [.font: font]).height
             let lines = min(max(Int((measured / lineHeight).rounded(.up)), 1), Self.titleLineLimit)
-            return Self.itemVerticalPadding * 2 + Self.referenceLineHeight + Self.itemLineSpacing + CGFloat(lines) * lineHeight
+            let hasBadge = item.isClosed || unreadCommentCount > 0
+            let firstLineHeight = hasBadge ? Self.badgeLineHeight : Self.referenceLineHeight
+            return Self.itemVerticalPadding * 2 + firstLineHeight + Self.itemLineSpacing + CGFloat(lines) * lineHeight
         }
     }
 
@@ -219,8 +226,8 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         switch rows[row] {
         case .header(let title, let count):
             return GitLabSectionHeaderCell(title: title, count: count)
-        case .item(let item, let isFresh, let timeText):
-            return GitLabItemCell(item: item, isFresh: isFresh, timeText: timeText)
+        case .item(let item, let isFresh, let unreadCommentCount, let timeText):
+            return GitLabItemCell(item: item, isFresh: isFresh, unreadCommentCount: unreadCommentCount, timeText: timeText)
         }
     }
 
@@ -231,13 +238,13 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     func confirmClick(onRow row: Int) {
         guard row >= 0, row == table.selectedRow, rows.indices.contains(row),
-              case .item(let item, _, _) = rows[row] else { return }
+              case .item(let item, _, _, _) = rows[row] else { return }
         onSelect?(item.id)
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !isApplying, rows.indices.contains(table.selectedRow),
-              case .item(let item, _, _) = rows[table.selectedRow] else { return }
+              case .item(let item, _, _, _) = rows[table.selectedRow] else { return }
         onSelect?(item.id)
     }
 }
@@ -325,26 +332,33 @@ private final class GitLabSectionHeaderCell: NSTableCellView {
     }
 }
 
-/// 一張單：第一行是（有新動態時前面加灰點的）`#編號` 與相對時間，第二行是最多兩行的標題。
+/// 一張單：第一行是 `#編號`（前面有新動態時加灰點）、有未讀留言時的紅圈、已關閉時的 Closed 膠囊，右側相對時間，第二行是最多兩行的標題。
 /// 清單只顯示一個專案，所以這裡只寫編號；語音名稱仍念完整單號。
 @MainActor
 private final class GitLabItemCell: NSTableCellView {
-    init(item: GitLabItem, isFresh: Bool, timeText: String) {
+    init(item: GitLabItem, isFresh: Bool, unreadCommentCount: Int, timeText: String) {
         super.init(frame: .zero)
         let reference = Typography.dataLabel(GitLabSections.shortReference(of: item), color: .labelColor)
         let time = Typography.dataLabel(timeText)
         time.setContentHuggingPriority(.required, for: .horizontal)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
-        var topViews: [NSView] = [reference, spacer, time]
-        if isFresh { topViews.insert(Self.makeFreshDot(), at: 0) }
+        var topViews: [NSView] = [reference]
+        // 未讀留言的紅圈取代灰點；只有其他更新時維持灰點。
+        if unreadCommentCount > 0 {
+            topViews.append(GitLabUnreadBadge(count: unreadCommentCount))
+        } else if isFresh {
+            topViews.insert(Self.makeFreshDot(), at: 0)
+        }
+        if item.isClosed { topViews.append(GitLabClosedBadge()) }
+        topViews += [spacer, time]
         let topLine = NSStackView(views: topViews)
         topLine.spacing = Spacing.tight
 
         let title = NSTextField(wrappingLabelWithString: item.title)
         title.isSelectable = false
         title.font = isFresh ? Typography.textEmphasized : Typography.text
-        title.textColor = .labelColor
+        title.textColor = item.isClosed ? .secondaryLabelColor : .labelColor
         title.maximumNumberOfLines = 2
         // 多行又要結尾截斷：換行模式維持換行，改用「截斷最後一行」；直接設 byTruncatingTail 會變成單行。
         title.lineBreakMode = .byWordWrapping
@@ -373,6 +387,8 @@ private final class GitLabItemCell: NSTableCellView {
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         var parts = [item.kind.title, item.ref, item.title, "更新 \(timeText)"]
+        if item.isClosed { parts.append("已關閉") }
+        if unreadCommentCount > 0 { parts.append("\(unreadCommentCount) 則未讀留言") }
         if isFresh { parts.append("有新動態") }
         setAccessibilityLabel(parts.joined(separator: "，"))
     }

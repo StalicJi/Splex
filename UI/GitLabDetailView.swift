@@ -228,8 +228,11 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         kind.textColor = .secondaryLabelColor
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
-        let heading = NSStackView(views: [reference, kind, spacer])
+        var headingViews: [NSView] = [reference, kind]
+        if item.isClosed { headingViews.append(GitLabClosedBadge()) }
+        let heading = NSStackView(views: headingViews + [spacer])
         heading.spacing = 0
+        if item.isClosed { heading.setCustomSpacing(Spacing.small, after: kind) }
         views.append(heading)
 
         let title = NSTextField(wrappingLabelWithString: item.title)

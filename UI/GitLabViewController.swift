@@ -432,7 +432,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         shownMessage = nil
         let now = Date()
         listView.apply(sections: board.visibleSections, isTruncated: snapshot.isTruncated,
-                       selectedID: board.selectedID, isFresh: { [board] in board.isFresh($0) }, now: now)
+                       selectedID: board.selectedID, isFresh: { [board] in board.isFresh($0) },
+                       unreadCommentCount: { [board] in board.unreadCommentCount($0) }, now: now)
         let item = board.selectedItem
         detailView.show(item: item, me: board.me, notes: item.flatMap { board.notesState(for: $0.id) },
                         baseURL: board.webBaseURL, now: now)

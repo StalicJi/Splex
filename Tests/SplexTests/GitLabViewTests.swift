@@ -160,7 +160,8 @@ final class GitLabViewTests: XCTestCase {
     private func issueJSON(
         id: Int, ref: String = "web#65", kind: String = "task", title: String = "標題",
         description: String? = nil, updated: Date = Date().addingTimeInterval(-300),
-        labels: [String] = [], milestone: String? = nil, due: String? = nil, assigned: Bool = false
+        labels: [String] = [], milestone: String? = nil, due: String? = nil, assigned: Bool = false,
+        closedAt: Date? = nil, comments: Int = 0
     ) -> [String: Any] {
         var object: [String: Any] = [
             "id": id, "iid": id, "project_id": 42, "title": title, "issue_type": kind,
@@ -172,6 +173,11 @@ final class GitLabViewTests: XCTestCase {
             "references": ["full": "group/\(ref)"],
         ]
         if let description { object["description"] = description }
+        object["user_notes_count"] = comments
+        if let closedAt {
+            object["state"] = "closed"
+            object["closed_at"] = ISO8601DateFormatter().string(from: closedAt)
+        }
         if let milestone { object["milestone"] = ["title": milestone] }
         if let due { object["due_date"] = due }
         return object
@@ -488,6 +494,142 @@ final class GitLabViewTests: XCTestCase {
         list.apply(sections: GitLabSections.make([item]), isTruncated: false,
                    selectedID: nil, isFresh: { _ in false }, now: Date())
         XCTAssertFalse(visibleTexts(in: list).contains("只顯示最近更新的 100 張，其餘請到網頁查看。"))
+    }
+
+    // MARK: 已關閉與未讀留言
+
+    private func badgeViews<View: NSView>(_ type: View.Type, ofRow row: Int) -> [View] {
+        descendants(of: type, in: controller.listView.table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            .filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    private func freshDots(ofRow row: Int) -> [NSImageView] {
+        badgeViews(NSImageView.self, ofRow: row).filter { $0.identifier == GitLabListView.freshDotIdentifier }
+    }
+
+    /// 建立基準後再讓指定的單多出留言，造成未讀。
+    private func serveUnreadComments(_ count: Int) async {
+        let now = Date()
+        serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(-60), comments: 0)])
+        await refreshAndWait()
+        // 真實的 GitLab 有新留言時 updated_at 也會跟著更新，所以同時是新動態。
+        serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now, comments: count)])
+        await refreshAndWait()
+    }
+
+    func testClosedRowShowsBadgeAndGrayTitle() async throws {
+        let now = Date()
+        serve([
+            issueJSON(id: 1, ref: "web#1", title: "開著", updated: now.addingTimeInterval(-60)),
+            issueJSON(id: 2, ref: "web#2", title: "已關", updated: now.addingTimeInterval(-30),
+                      closedAt: now.addingTimeInterval(-86_400)),
+        ])
+        await makeController()
+        await refreshAndWait()
+
+        let closedRow = try itemRow(2)
+        let badge = try XCTUnwrap(badgeViews(GitLabClosedBadge.self, ofRow: closedRow).first, "已關閉的單有 Closed 膠囊")
+        XCTAssertEqual(descendants(of: NSTextField.self, in: badge).first?.stringValue, "Closed")
+        XCTAssertEqual(badge.frame.height, 16, accuracy: 0.5)
+        let title = try XCTUnwrap(texts(ofRow: closedRow).first { $0.stringValue == "已關" })
+        XCTAssertEqual(title.textColor, .secondaryLabelColor, "已關閉的標題改灰")
+        let cell = controller.listView.table.view(atColumn: 0, row: closedRow, makeIfNecessary: true)
+        XCTAssertTrue((cell?.accessibilityLabel() ?? "").contains("已關閉"))
+
+        let openRow = try itemRow(1)
+        XCTAssertTrue(badgeViews(GitLabClosedBadge.self, ofRow: openRow).isEmpty)
+        XCTAssertEqual(try XCTUnwrap(texts(ofRow: openRow).first { $0.stringValue == "開著" }).textColor, .labelColor)
+    }
+
+    func testUnreadCommentsShowRedBadgeInsteadOfDot() async throws {
+        await makeController()
+        await serveUnreadComments(3)
+
+        let row = try itemRow(1)
+        let badge = try XCTUnwrap(badgeViews(GitLabUnreadBadge.self, ofRow: row).first, "有未讀留言顯示紅圈")
+        XCTAssertEqual(descendants(of: NSTextField.self, in: badge).first?.stringValue, "3")
+        XCTAssertTrue(freshDots(ofRow: row).isEmpty, "紅圈取代灰點")
+        XCTAssertEqual(badge.frame.height, 16, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(badge.frame.width, 16)
+        let title = try XCTUnwrap(texts(ofRow: row).first { $0.stringValue == "第一張" })
+        XCTAssertEqual(title.font, Typography.textEmphasized, "標題維持粗體")
+        let cell = controller.listView.table.view(atColumn: 0, row: row, makeIfNecessary: true)
+        XCTAssertTrue((cell?.accessibilityLabel() ?? "").contains("3 則未讀留言"))
+
+        // 只有其他更新、沒有未讀留言：維持灰點
+        let now = Date()
+        serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(30), comments: 3)])
+        board.select(1, byUser: true)
+        serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(60), comments: 3)])
+        await refreshAndWait()
+        XCTAssertTrue(badgeViews(GitLabUnreadBadge.self, ofRow: try itemRow(1)).isEmpty)
+        XCTAssertEqual(freshDots(ofRow: try itemRow(1)).count, 1, "未讀 0 但有新動態維持灰點")
+    }
+
+    func testUnreadOver99() async throws {
+        await makeController()
+        await serveUnreadComments(150)
+        let badge = try XCTUnwrap(badgeViews(GitLabUnreadBadge.self, ofRow: try itemRow(1)).first)
+        XCTAssertEqual(descendants(of: NSTextField.self, in: badge).first?.stringValue, "99+")
+    }
+
+    func testBadgeOrderIsReferenceThenUnreadThenClosed() async throws {
+        let now = Date()
+        serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(-60),
+                         closedAt: now.addingTimeInterval(-3_600), comments: 0)])
+        await makeController()
+        await refreshAndWait()
+        serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(-60),
+                         closedAt: now.addingTimeInterval(-3_600), comments: 2)])
+        await refreshAndWait()
+
+        let row = try itemRow(1)
+        let cell = try XCTUnwrap(controller.listView.table.view(atColumn: 0, row: row, makeIfNecessary: true))
+        let reference = try XCTUnwrap(texts(ofRow: row).first { $0.stringValue == "#1" })
+        let unread = try XCTUnwrap(badgeViews(GitLabUnreadBadge.self, ofRow: row).first)
+        let closed = try XCTUnwrap(badgeViews(GitLabClosedBadge.self, ofRow: row).first)
+        let minX = { (view: NSView) in view.convert(view.bounds, to: cell).minX }
+        XCTAssertLessThan(minX(reference), minX(unread))
+        XCTAssertLessThan(minX(unread), minX(closed))
+    }
+
+    func testSectionCountUsesOpenOnly() async throws {
+        let now = Date()
+        serve([
+            issueJSON(id: 1, ref: "web#1", title: "開著", updated: now.addingTimeInterval(-60)),
+            issueJSON(id: 2, ref: "web#2", title: "已關", updated: now.addingTimeInterval(-30),
+                      closedAt: now.addingTimeInterval(-86_400)),
+        ])
+        await makeController()
+        await refreshAndWait()
+        XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["TASK", "1"], "段標題張數只算開著的")
+        XCTAssertEqual(controller.listView.table.numberOfRows, 3, "已關閉的單仍在清單裡")
+    }
+
+    func testDetailShowsClosedBadge() async throws {
+        let now = Date()
+        serve([
+            issueJSON(id: 1, ref: "web#1", title: "已關", updated: now.addingTimeInterval(-30),
+                      closedAt: now.addingTimeInterval(-86_400)),
+        ])
+        await makeController()
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 1)
+        XCTAssertEqual(descendants(of: GitLabClosedBadge.self, in: controller.detailView).count, 1)
+
+        serve([issueJSON(id: 1, ref: "web#1", title: "又開了", updated: now)])
+        await refreshAndWait()
+        XCTAssertTrue(descendants(of: GitLabClosedBadge.self, in: controller.detailView).isEmpty)
+    }
+
+    func testSelectingClearsRedBadge() async throws {
+        await makeController()
+        await serveUnreadComments(3)
+        XCTAssertEqual(badgeViews(GitLabUnreadBadge.self, ofRow: try itemRow(1)).count, 1, "前提：有紅圈")
+
+        controller.listView.confirmClick(onRow: try itemRow(1))
+
+        XCTAssertTrue(badgeViews(GitLabUnreadBadge.self, ofRow: try itemRow(1)).isEmpty, "使用者選取後紅圈消失")
     }
 
     // MARK: 詳細內容
