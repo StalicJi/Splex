@@ -569,7 +569,7 @@ final class GitLabViewTests: XCTestCase {
                                  "詳細內容的 Closed 膠囊被拉寬")
     }
 
-    func testUnreadBadgeKeepsCircleWidthInRowAndDetail() async throws {
+    func testUnreadBadgeKeepsCircleWidthInRow() async throws {
         await makeController()
         await serveUnreadComments(2)
         let row = try itemRow(1)

@@ -104,7 +104,7 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertTrue(text.string.contains("[圖片] 截圖"), text.string)
         let range = (text.string as NSString).range(of: "截圖")
         XCTAssertEqual(text.attribute(.link, at: range.location, effectiveRange: nil) as? URL,
-                       URL(string: "http://h/gitlab/grp/proj/uploads/abc/a.png"))
+                       URL(string: "http://h/gitlab/grp/proj/-/uploads/abc/a.png"))
         XCTAssertTrue(render("![](/uploads/abc/a.png)").string.contains("[圖片] a.png"))
     }
 
@@ -113,17 +113,17 @@ final class GitLabMarkdownTests: XCTestCase {
             GitLabMarkdown.resolve(reference, projectURL: projectURL, baseURL: baseURL)
         }
         XCTAssertEqual(resolve("https://x.test/a"), URL(string: "https://x.test/a"))
-        XCTAssertEqual(resolve("/uploads/def/a.pdf"), URL(string: "http://h/gitlab/grp/proj/uploads/def/a.pdf"))
+        XCTAssertEqual(resolve("/uploads/def/a.pdf"), URL(string: "http://h/gitlab/grp/proj/-/uploads/def/a.pdf"))
         XCTAssertEqual(resolve("/grp/other/-/issues/1"), URL(string: "http://h/gitlab/grp/other/-/issues/1"))
         XCTAssertEqual(resolve("docs/x.md"), URL(string: "http://h/gitlab/grp/proj/docs/x.md"))
     }
 
     func testUploadsRuleOnlyForGitLab() {
         XCTAssertEqual(GitLabMarkdown.resolve("/uploads/abc/f.png", projectURL: projectURL, baseURL: baseURL, source: .gitLab),
-                       URL(string: "http://h/gitlab/grp/proj/uploads/abc/f.png"))
+                       URL(string: "http://h/gitlab/grp/proj/-/uploads/abc/f.png"))
         let gitLab = GitLabMarkdown.render("[f](/uploads/abc/f.png)", projectURL: projectURL, baseURL: baseURL, source: .gitLab)
         XCTAssertEqual(gitLab.attribute(.link, at: 0, effectiveRange: nil) as? URL,
-                       URL(string: "http://h/gitlab/grp/proj/uploads/abc/f.png"))
+                       URL(string: "http://h/gitlab/grp/proj/-/uploads/abc/f.png"))
         let gitHub = GitLabMarkdown.render(
             "[f](/uploads/abc/f.png)", projectURL: URL(string: "https://github.com/octo/demo"),
             baseURL: URL(string: "https://github.com")!, source: .gitHub)
@@ -131,10 +131,17 @@ final class GitLabMarkdownTests: XCTestCase {
                        URL(string: "https://github.com/uploads/abc/f.png"), "GitHub 沒有 /uploads/ 規則，照根相對連結解析")
     }
 
+    func testUploadsWithSubgroupAndPathPrefixBase() {
+        let base = URL(string: "https://h.test/prefix")!
+        let project = URL(string: "https://h.test/prefix/grp/sub/proj")!
+        XCTAssertEqual(GitLabMarkdown.resolve("/uploads/abc/f.png", projectURL: project, baseURL: base, source: .gitLab),
+                       URL(string: "https://h.test/prefix/grp/sub/proj/-/uploads/abc/f.png"))
+    }
+
     func testLinksUseResolvedURL() {
         let text = render("[附件](/uploads/def/a.pdf)")
         XCTAssertEqual(text.attribute(.link, at: 0, effectiveRange: nil) as? URL,
-                       URL(string: "http://h/gitlab/grp/proj/uploads/def/a.pdf"))
+                       URL(string: "http://h/gitlab/grp/proj/-/uploads/def/a.pdf"))
     }
 
     func testListContinuationLinesAlignWithItemText() {

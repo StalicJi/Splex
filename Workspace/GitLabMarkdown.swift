@@ -49,6 +49,7 @@ enum GitLabMarkdown {
 
     /// 根相對連結以網頁根網址為基準，其他相對連結以專案網址為基準。
     /// `/uploads/` 是 GitLab 專案附件的寫法（掛在專案底下），GitHub 沒有這條規則。
+    /// GitLab 19 已移除舊路由 `<專案>/uploads/...`（404），改走 `<專案>/-/uploads/...`。
     static func resolve(_ reference: String, projectURL: URL?, baseURL: URL, source: IssueSource = .gitLab) -> URL? {
         guard !reference.isEmpty else { return nil }
         if let absolute = url(from: reference), absolute.scheme != nil { return absolute }
@@ -57,6 +58,7 @@ enum GitLabMarkdown {
         let anchor = (isRootRelative && !isUpload) ? baseURL : (projectURL ?? baseURL)
         var prefix = anchor.absoluteString
         while prefix.hasSuffix("/") { prefix.removeLast() }
+        if isUpload { return url(from: prefix + "/-" + reference) }
         return url(from: isRootRelative ? prefix + reference : prefix + "/" + reference)
     }
 
