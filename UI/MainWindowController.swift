@@ -551,10 +551,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitHubBoard.markAllSeen()
     }
 
-    /// 「顯示已關閉的單」：和清單裡點「已關閉 N」子標題是同一個開關。
+    /// 「顯示已關閉的單」：所有有已關閉單的段一起切換（任何一段收合就全部展開，否則全部收合）。
     @objc func toggleClosedIssues(_ sender: Any?) {
         guard content.isShowingGitLab else { return }
-        content.gitLab.toggleClosedCollapsed()
+        content.gitLab.toggleAllClosedCollapsed()
     }
 
     /// 清單開著時接下 ⌘F（編輯 › 尋找…），焦點移到清單的搜尋框。主視窗在 responder chain 的最後，
@@ -1465,7 +1465,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(markAllIssuesSeen(_:)):
             return gitLabBoard.unreadTotal + gitHubBoard.unreadTotal > 0
         case #selector(toggleClosedIssues(_:)):
-            menuItem.state = content.gitLab.isClosedCollapsed ? .off : .on
+            menuItem.state = content.gitLab.areAllClosedExpanded ? .on : .off
             // 搜尋中已關閉的單一律展開，切換看不出效果。
             return content.isShowingGitLab && !content.gitLab.isSearching
         case #selector(startSearch(_:)):

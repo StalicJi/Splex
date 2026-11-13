@@ -488,10 +488,10 @@ final class GitLabViewTests: XCTestCase {
     func testListFooterNoteWhenTruncated() {
         let list = GitLabListView()
         let item = GitLabTestFixtures.item()
-        list.apply(sections: GitLabSections.make([item]), collapsesClosed: true, isTruncated: true,
+        list.apply(sections: GitLabSections.make([item]), collapsesClosed: { _ in true }, isTruncated: true,
                    selectedID: nil, isFresh: { _ in false }, now: Date())
         XCTAssertTrue(visibleTexts(in: list).contains("只顯示最近更新的 100 張，其餘請到網頁查看。"))
-        list.apply(sections: GitLabSections.make([item]), collapsesClosed: true, isTruncated: false,
+        list.apply(sections: GitLabSections.make([item]), collapsesClosed: { _ in true }, isTruncated: false,
                    selectedID: nil, isFresh: { _ in false }, now: Date())
         XCTAssertFalse(visibleTexts(in: list).contains("只顯示最近更新的 100 張，其餘請到網頁查看。"))
     }
@@ -1300,10 +1300,16 @@ final class GitLabViewTests: XCTestCase {
 
     // MARK: 已關閉收合與搜尋
 
-    private static let closedCollapsedKey = "SplexIssueClosedCollapsed"
+    private static let legacyClosedCollapsedKey = "SplexIssueClosedCollapsed"
+    private static let closedCollapsedByKindKey = "SplexIssueClosedCollapsedByKind"
 
+    /// 用舊的全域值把所有段展開（遷移規則：沒有該段紀錄時用舊值）。
     private func expandClosedGroup() {
-        defaults.set(false, forKey: Self.closedCollapsedKey)
+        defaults.set(false, forKey: Self.legacyClosedCollapsedKey)
+    }
+
+    private func storedClosedCollapsed() -> [String: Bool]? {
+        defaults.dictionary(forKey: Self.closedCollapsedByKindKey) as? [String: Bool]
     }
 
     /// TASK：開著 #1「登入頁」、#2「報表匯出」，已關閉 #3「舊的登入錯誤」、#4「舊的報表」；
@@ -1346,7 +1352,8 @@ final class GitLabViewTests: XCTestCase {
         await refreshAndWait()
 
         let table = controller.listView.table
-        XCTAssertTrue(controller.isClosedCollapsed, "沒有存過時預設收合")
+        XCTAssertTrue(controller.isClosedCollapsed(for: .task), "沒有存過時預設收合")
+        XCTAssertTrue(controller.isClosedCollapsed(for: .issue))
         XCTAssertEqual(table.numberOfRows, 7, "TASK＋2 張＋已關閉、ISSUE＋1 張＋已關閉")
         XCTAssertEqual(closedHeaderRows(), [3, 6])
         XCTAssertEqual(texts(ofRow: 3).map(\.stringValue), ["已關閉", "2"])
@@ -1376,19 +1383,97 @@ final class GitLabViewTests: XCTestCase {
         layOut()
 
         let table = controller.listView.table
-        XCTAssertFalse(controller.isClosedCollapsed)
-        XCTAssertEqual(defaults.object(forKey: Self.closedCollapsedKey) as? Bool, false, "展開狀態存進 UserDefaults")
-        XCTAssertEqual(table.numberOfRows, 10)
+        XCTAssertFalse(controller.isClosedCollapsed(for: .task))
+        XCTAssertTrue(controller.isClosedCollapsed(for: .issue), "只展開被點的那一段")
+        XCTAssertEqual(storedClosedCollapsed(), ["Task": false], "展開狀態依類型存進 UserDefaults")
+        XCTAssertEqual(table.numberOfRows, 9)
         XCTAssertEqual(try itemRow(3), 4, "已關閉的單接在子標題下面")
-        XCTAssertEqual(try itemRow(68), 9)
+        XCTAssertNil(controller.listView.row(ofItemID: 68))
         let cell = try XCTUnwrap(table.view(atColumn: 0, row: 3, makeIfNecessary: true))
         XCTAssertEqual(descendants(of: NSImageView.self, in: cell).first?.image?.accessibilityDescription, "已展開")
 
         controller.listView.handleClick(onRow: 3)
         layOut()
-        XCTAssertTrue(controller.isClosedCollapsed)
-        XCTAssertEqual(defaults.object(forKey: Self.closedCollapsedKey) as? Bool, true)
+        XCTAssertTrue(controller.isClosedCollapsed(for: .task))
+        XCTAssertEqual(storedClosedCollapsed(), ["Task": true])
         XCTAssertEqual(table.numberOfRows, 7)
+    }
+
+    func testCollapsingTaskClosedKeepsIssueClosedExpanded() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        controller.listView.handleClick(onRow: 3)
+        layOut()
+        controller.listView.handleClick(onRow: try XCTUnwrap(closedHeaderRows().last))
+        layOut()
+        XCTAssertEqual(controller.listView.table.numberOfRows, 10, "前提：兩段都展開")
+        XCTAssertEqual(storedClosedCollapsed(), ["Task": false, "Issue": false])
+
+        controller.listView.handleClick(onRow: 3)
+        layOut()
+
+        XCTAssertTrue(controller.isClosedCollapsed(for: .task))
+        XCTAssertFalse(controller.isClosedCollapsed(for: .issue), "收合 TASK 不影響 ISSUE")
+        XCTAssertEqual(storedClosedCollapsed(), ["Task": true, "Issue": false], "各自狀態持久化")
+        XCTAssertNil(controller.listView.row(ofItemID: 3))
+        XCTAssertNotNil(controller.listView.row(ofItemID: 68))
+    }
+
+    func testLegacyCollapsedValueSeedsEachSection() async throws {
+        expandClosedGroup()
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        XCTAssertFalse(controller.isClosedCollapsed(for: .task))
+        XCTAssertFalse(controller.isClosedCollapsed(for: .issue))
+        XCTAssertEqual(controller.listView.table.numberOfRows, 11 - 1, "兩段都依舊值展開")
+
+        controller.listView.handleClick(onRow: 3)
+        layOut()
+        XCTAssertTrue(controller.isClosedCollapsed(for: .task), "有紀錄的段用自己的值")
+        XCTAssertFalse(controller.isClosedCollapsed(for: .issue), "沒紀錄的段仍用舊值")
+        XCTAssertEqual(defaults.object(forKey: Self.legacyClosedCollapsedKey) as? Bool, false, "不刪舊 key")
+    }
+
+    /// 選單「顯示已關閉的單」走的就是 toggleAllClosedCollapsed／areAllClosedExpanded（勾選條件）。
+    func testMenuTogglesAllSections() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        XCTAssertFalse(controller.areAllClosedExpanded, "全部收合：不打勾")
+        controller.listView.handleClick(onRow: 3)
+        layOut()
+        XCTAssertFalse(controller.areAllClosedExpanded, "只有一段展開：不打勾")
+
+        controller.toggleAllClosedCollapsed()
+        layOut()
+        XCTAssertTrue(controller.areAllClosedExpanded, "有一段收合時按選單：全部展開")
+        XCTAssertEqual(controller.listView.table.numberOfRows, 10)
+        XCTAssertEqual(storedClosedCollapsed(), ["Task": false, "Issue": false])
+
+        controller.toggleAllClosedCollapsed()
+        layOut()
+        XCTAssertFalse(controller.areAllClosedExpanded)
+        XCTAssertEqual(controller.listView.table.numberOfRows, 7, "全部展開時按選單：全部收合")
+        XCTAssertEqual(storedClosedCollapsed(), ["Task": true, "Issue": true])
+    }
+
+    func testCollapsingOneSectionMovesSelectionOnlyFromThatSection() async throws {
+        expandClosedGroup()
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        board.select(68, byUser: true)
+        XCTAssertEqual(board.selectedID, 68)
+
+        controller.listView.handleClick(onRow: try XCTUnwrap(closedHeaderRows().first))
+        layOut()
+        XCTAssertEqual(board.selectedID, 68, "收合 TASK 不動 ISSUE 已關閉單的選取")
+
+        controller.listView.handleClick(onRow: try XCTUnwrap(closedHeaderRows().last))
+        layOut()
+        XCTAssertEqual(board.selectedID, 1, "收合自己那一段才改選第一張開著的單")
     }
 
     func testCollapsingMovesSelectionToOpen() async throws {
@@ -1441,7 +1526,7 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(field.placeholderString, "搜尋標題、編號或標籤")
         XCTAssertGreaterThan(frameInWindow(field).minY, frameInWindow(controller.listView.scrollView).maxY - 1,
                              "搜尋框在段標題之上")
-        XCTAssertTrue(controller.isClosedCollapsed, "前提：收合")
+        XCTAssertTrue(controller.isClosedCollapsed(for: .task), "前提：收合")
 
         search("登入")
         let table = controller.listView.table
@@ -1449,8 +1534,8 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["TASK", "1"], "段標題張數是篩選後的數字")
         XCTAssertEqual(texts(ofRow: 2).map(\.stringValue), ["已關閉", "1"])
         XCTAssertEqual(try itemRow(3), 3, "收合狀態下搜尋到的已關閉單也看得到")
-        XCTAssertTrue(controller.isClosedCollapsed, "搜尋不改存的狀態")
-        XCTAssertEqual(defaults.object(forKey: Self.closedCollapsedKey) as? Bool, nil)
+        XCTAssertTrue(controller.isClosedCollapsed(for: .task), "搜尋不改存的狀態")
+        XCTAssertNil(storedClosedCollapsed())
         XCTAssertEqual(board.selectedID, 1, "原選取還在就保留")
 
         search("#68")
@@ -1481,11 +1566,12 @@ final class GitLabViewTests: XCTestCase {
         let header = try XCTUnwrap(closedHeaderRows().first)
 
         controller.listView.handleClick(onRow: header)
-        controller.toggleClosedCollapsed()
+        controller.toggleClosedCollapsed(for: .task)
+        controller.toggleAllClosedCollapsed()
         layOut()
 
-        XCTAssertTrue(controller.isClosedCollapsed, "搜尋中不翻轉存的狀態")
-        XCTAssertNil(defaults.object(forKey: Self.closedCollapsedKey), "沒有寫進 UserDefaults")
+        XCTAssertTrue(controller.isClosedCollapsed(for: .task), "搜尋中不翻轉存的狀態")
+        XCTAssertNil(storedClosedCollapsed(), "沒有寫進 UserDefaults")
         XCTAssertTrue(controller.isSearching)
         search("")
         XCTAssertEqual(controller.listView.table.numberOfRows, 7, "清空後仍是收合")

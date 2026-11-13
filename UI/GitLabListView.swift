@@ -28,14 +28,14 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     private enum Row: Equatable {
         case header(title: String, count: Int)
-        /// 段內已關閉單的子標題；`sectionTitle` 讓兩段的子標題各有自己的 identity。
-        case closedHeader(sectionTitle: String, count: Int, isCollapsed: Bool)
+        /// 段內已關閉單的子標題；`kind` 讓兩段的子標題各有自己的 identity，也讓點擊知道要切換哪一段。
+        case closedHeader(kind: GitLabItemKind, count: Int, isCollapsed: Bool)
         case item(GitLabItem, isFresh: Bool, unreadCommentCount: Int, timeText: String)
 
         var identity: String {
             switch self {
             case .header(let title, _): "header:\(title)"
-            case .closedHeader(let sectionTitle, _, _): "closed:\(sectionTitle)"
+            case .closedHeader(let kind, _, _): "closed:\(kind.title.uppercased())"
             case .item(let item, _, _, _): "item:\(item.id)"
             }
         }
@@ -51,8 +51,8 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     var onSelect: ((Int) -> Void)?
     var onCopyLink: (() -> Void)?
     var onClose: (() -> Void)?
-    /// 點了「已關閉 N」子標題。
-    var onToggleClosed: (() -> Void)?
+    /// 點了某一段的「已關閉 N」子標題。
+    var onToggleClosed: ((GitLabItemKind) -> Void)?
     /// 搜尋文字改變（打字、按清除鈕、Esc 清空）。
     var onSearchChange: (() -> Void)?
 
@@ -166,7 +166,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     /// 只更新變動的列；段落結構改變（單增減、段增減、展開收合）才整個重載。選取由 board 決定，這裡不回報成使用者選取。
     /// `sections` 是篩選後的段；空的表示搜尋沒有符合的單，清單位置改顯示說明。
-    func apply(sections: [GitLabSection], collapsesClosed: Bool, isTruncated: Bool, selectedID: Int?,
+    func apply(sections: [GitLabSection], collapsesClosed: (GitLabItemKind) -> Bool, isTruncated: Bool, selectedID: Int?,
                isFresh: (GitLabItem) -> Bool, unreadCommentCount: (GitLabItem) -> Int = { _ in 0 }, now: Date) {
         isApplying = true
         defer { isApplying = false }
@@ -198,7 +198,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     /// 段標題 → 開著的單 → 「已關閉 N」子標題（該段有已關閉的單才有）→ 展開時才列出已關閉的單。
     private static func makeRows(
-        sections: [GitLabSection], collapsesClosed: Bool, isFresh: (GitLabItem) -> Bool,
+        sections: [GitLabSection], collapsesClosed: (GitLabItemKind) -> Bool, isFresh: (GitLabItem) -> Bool,
         unreadCommentCount: (GitLabItem) -> Int, now: Date
     ) -> [Row] {
         sections.flatMap { section in
@@ -210,8 +210,9 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             var rows = [Row.header(title: sectionTitle, count: section.openCount)]
             rows += section.items.filter { !$0.isClosed }.map(itemRow)
             if section.closedCount > 0 {
-                rows.append(.closedHeader(sectionTitle: sectionTitle, count: section.closedCount, isCollapsed: collapsesClosed))
-                if !collapsesClosed { rows += section.items.filter(\.isClosed).map(itemRow) }
+                let isCollapsed = collapsesClosed(section.kind)
+                rows.append(.closedHeader(kind: section.kind, count: section.closedCount, isCollapsed: isCollapsed))
+                if !isCollapsed { rows += section.items.filter(\.isClosed).map(itemRow) }
             }
             return rows
         }
@@ -325,9 +326,9 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         switch rows[row] {
         case .header(let title, let count):
             return GitLabSectionHeaderCell(title: title, count: count)
-        case .closedHeader(_, let count, let isCollapsed):
+        case .closedHeader(let kind, let count, let isCollapsed):
             let cell = GitLabClosedHeaderCell(count: count, isCollapsed: isCollapsed)
-            cell.onPress = { [weak self] in self?.onToggleClosed?() }
+            cell.onPress = { [weak self] in self?.onToggleClosed?(kind) }
             return cell
         case .item(let item, let isFresh, let unreadCommentCount, let timeText):
             return GitLabItemCell(item: item, isFresh: isFresh, unreadCommentCount: unreadCommentCount, timeText: timeText)
@@ -340,8 +341,8 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     /// 點「已關閉 N」子標題切換展開／收合；點單則照 `confirmClick(onRow:)`。
     func handleClick(onRow row: Int) {
-        if rows.indices.contains(row), case .closedHeader = rows[row] {
-            onToggleClosed?()
+        if rows.indices.contains(row), case .closedHeader(let kind, _, _) = rows[row] {
+            onToggleClosed?(kind)
         } else {
             confirmClick(onRow: row)
         }

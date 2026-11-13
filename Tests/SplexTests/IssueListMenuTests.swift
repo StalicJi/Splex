@@ -48,13 +48,9 @@ final class IssueListMenuTests: XCTestCase {
         XCTAssertEqual(menuItem.state, .off, "預設收合：沒勾選")
 
         controller.toggleClosedIssues(nil)
-        XCTAssertFalse(content.gitLab.isClosedCollapsed)
-        XCTAssertEqual(doubles.defaults.object(forKey: "SplexIssueClosedCollapsed") as? Bool, false)
-        XCTAssertTrue(controller.validateMenuItem(menuItem))
-        XCTAssertEqual(menuItem.state, .on, "勾選狀態＝展開")
-
         controller.toggleClosedIssues(nil)
-        XCTAssertTrue(content.gitLab.isClosedCollapsed, "和子標題列切換的是同一個狀態")
+        XCTAssertEqual(menuItem.state, .off, "沒有已關閉的單時沒有東西可展開，不打勾")
+        XCTAssertNil(doubles.defaults.object(forKey: "SplexIssueClosedCollapsedByKind"), "沒有段可切換就不寫")
     }
 
     func testShowClosedIssuesDisabledWhileSearching() throws {
@@ -68,8 +64,8 @@ final class IssueListMenuTests: XCTestCase {
 
         XCTAssertFalse(controller.validateMenuItem(menuItem), "搜尋中已關閉一律展開，選單停用")
         controller.toggleClosedIssues(nil)
-        XCTAssertTrue(content.gitLab.isClosedCollapsed, "搜尋中不翻轉存的狀態")
-        XCTAssertNil(doubles.defaults.object(forKey: "SplexIssueClosedCollapsed"))
+        XCTAssertTrue(content.gitLab.isClosedCollapsed(for: .task), "搜尋中不翻轉存的狀態")
+        XCTAssertNil(doubles.defaults.object(forKey: "SplexIssueClosedCollapsedByKind"))
 
         field.stringValue = "  "
         XCTAssertTrue(field.sendAction(field.action, to: field.target))
