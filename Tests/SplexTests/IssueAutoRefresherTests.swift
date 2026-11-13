@@ -76,12 +76,16 @@ final class IssueAutoRefresherTests: XCTestCase {
 
     func testStopPreventsFurtherRefreshes() async {
         let board = makeBoard(isEnabled: true, transport: enabledTransport)
-        let sleeper = FakeSleeper(freeSleeps: 2)
+        let sleeper = FakeSleeper(freeSleeps: 1)
         let refresher = IssueAutoRefresher(boards: [board], sleep: sleeper.sleep)
         refresher.start()
+        await settle()
+        XCTAssertEqual(enabledTransport.requestCount("user"), 1, "前提：初次延遲後跑過一輪")
+        let sleepsBeforeStop = sleeper.recorded.count
         refresher.stop()
         await settle()
-        XCTAssertEqual(enabledTransport.requestCount("user"), 0)
+        XCTAssertEqual(enabledTransport.requestCount("user"), 1, "stop 後不再 refresh")
+        XCTAssertEqual(sleeper.recorded.count, sleepsBeforeStop, "stop 後迴圈結束，不再排下一次睡眠")
     }
 
     func testWaitsInitialDelayThenInterval() async {
@@ -98,12 +102,12 @@ final class IssueAutoRefresherTests: XCTestCase {
 
     func testStartTwiceDoesNotDoubleUp() async {
         let board = makeBoard(isEnabled: true, transport: enabledTransport)
-        let sleeper = FakeSleeper(freeSleeps: 1)
+        let sleeper = FakeSleeper(freeSleeps: 0)
         let refresher = IssueAutoRefresher(boards: [board], sleep: sleeper.sleep)
         refresher.start()
         refresher.start()
         await settle()
         refresher.stop()
-        XCTAssertEqual(enabledTransport.requestCount("user"), 1)
+        XCTAssertEqual(sleeper.recorded.filter { $0 == .seconds(5) }.count, 1, "兩次 start 只能有一個迴圈在睡初次延遲")
     }
 }

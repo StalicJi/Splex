@@ -542,6 +542,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.gitLab.copySelectedPrompt()
     }
 
+    /// 兩個來源的未讀一起清掉；清單關著也能用。
+    @objc func markAllIssuesSeen(_ sender: Any?) {
+        gitLabBoard.markAllSeen()
+        gitHubBoard.markAllSeen()
+    }
+
     /// GitLab 網址或 GitHub 勾選改變（spec 7）：網址變了 GitLab 整個重設（含已讀紀錄）；GitHub 取消勾選只清掉
     /// 清單資料，已讀紀錄留著（D3）。之後兩個來源都關掉就關清單，否則清單開著時用快取的 remote 重算範圍。
     /// 通知是全域的（object 為 nil），值沒變就不動，避免別處（例如測試的另一份設定）重設這裡的清單與已讀紀錄。
@@ -767,7 +773,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 關閉主視窗等同結束 App；是否需要確認由 AppDelegate 統一處理。
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        issueRefresher.stop()
         NSApp.terminate(nil)
         return false
     }
@@ -1441,6 +1446,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return content.isShowingGitLab || content.gitLab.isAnySourceEnabled
         case #selector(refreshGitLab(_:)):
             return content.gitLab.canRefresh
+        case #selector(markAllIssuesSeen(_:)):
+            return gitLabBoard.unreadTotal + gitHubBoard.unreadTotal > 0
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
             return content.isShowingGitLab && content.gitLab.selectedItem != nil
         case #selector(toggleFocusMode(_:)):
