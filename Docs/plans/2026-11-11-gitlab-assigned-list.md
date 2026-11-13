@@ -66,7 +66,7 @@
 - [ ] **Step 6: 寫 `GitLabLiveCheckTests.testPlainHTTPRequestIsNotBlockedByATS`**：沒有環境變數 `SPLEX_LIVE_GITLAB_URL` 時 `throw XCTSkip`；有的話用 `URLSession.shared` 不帶 token GET `{base}/api/v4/version`，斷言沒有 `URLError(.appTransportSecurityRequiresSecureConnection)`，任何 HTTP 狀態碼（預期 401）都算通過；錯誤時把 `URLError.code` 印進失敗訊息。子代理跑一次確認是 skipped。
 - [ ] **Step 7（主線執行，不派子代理）: 實測**：用 `TEST_RUNNER_SPLEX_LIVE_GITLAB_URL=<使用者設定的網址> <測試指令> -only-testing:SplexTests/GitLabLiveCheckTests` 跑一次。
   - 通過 → 記下結果，繼續。
-  - 被 ATS 擋（-1022）→ 照 D4（使用者已核准）在 `Resources/Info.plist` 的 `NSExceptionDomains` 加 `192.168.0.0/16`、`10.0.0.0/8`、`172.16.0.0/12`，各自 `NSExceptionAllowsInsecureHTTPLoads = YES`、`NSIncludesSubdomains = NO`，重跑；仍然被擋就停下來回報使用者。
+  - 被 ATS 擋（-1022）→ 照 D4（使用者已核准）在 `Resources/Info.plist` 的 `NSExceptionDomains` 加公司 GitLab 的內網 IP 網段，各自 `NSExceptionAllowsInsecureHTTPLoads = YES`、`NSIncludesSubdomains = NO`，重跑；仍然被擋就停下來回報使用者。
   - 其他錯誤碼（例如連不上）→ 記下錯誤碼，回報使用者是否在公司網路，不自行改設定。
   - 同時記下有沒有跳出區域網路權限詢問。結果寫進 SDD ledger。
 - [ ] **Step 8: Commit**（`Feat(Workspace): Add a process runner and allow LAN plain HTTP`；只加上述檔案）
@@ -365,7 +365,7 @@
   - DESIGN.md：標題列按鈕清單加入 GitLab；Components 加「GitLab 檢視」（工具列、清單列、新動態灰色圓點、詳細內容段落、錯誤狀態）；The Cover Rule 改成「跳轉（reveal）一律先離開審閱、Git 歷史與 GitLab 再交焦點」並列入 GitLab 檢視；Failure Red 的用途加上「GitLab 更新失敗」；選單「顯示方式 › GitLab」。
   - README、PRODUCT.md：功能說明與設定方式（設定視窗的網址、Keychain 的 `gitlab-token` 與建立指令）。不寫公司的 IP、專案或同事名字。
   - `Docs/KNOWN_ISSUES.md`：spec 11 的九條已知限制。
-- [ ] **Step 2: 檢查** `grep -n '192\.168\.105\|Walker' DESIGN.md README.md PRODUCT.md Docs/KNOWN_ISSUES.md` 沒有結果。
+- [ ] **Step 2: 檢查** DESIGN.md、README.md、PRODUCT.md、Docs/KNOWN_ISSUES.md 沒有公司內網 IP、公司專案路徑或同事名字。
 - [ ] **Step 3: Commit**（`Docs(Project): Describe the GitLab list`）
 
 ### Task 11: 全套測試與實機驗收（主線執行，不派子代理）
