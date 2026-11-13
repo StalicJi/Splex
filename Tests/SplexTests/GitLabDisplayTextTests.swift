@@ -76,9 +76,9 @@ final class GitLabDisplayTextTests: XCTestCase {
             (1...9).map { Fixtures.item(id: $0, kind: .task) } + [Fixtures.item(id: 20, kind: .issue)]
         )
         let fetchedAt = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 12, hour: 10, minute: 42))!
-        let summary = GitLabDisplayText.summary(projectName: "l1-ems", sections: sections, fetchedAt: fetchedAt)
-        XCTAssertEqual(summary.string, "l1-ems · Task 9 · Issue 1 · 10:42 更新")
-        for offset in 0..<"l1-ems".count {
+        let summary = GitLabDisplayText.summary(projectName: "api-v2", sections: sections, fetchedAt: fetchedAt)
+        XCTAssertEqual(summary.string, "api-v2 · Task 9 · Issue 1 · 10:42 更新")
+        for offset in 0..<"api-v2".count {
             XCTAssertEqual(summary.attribute(.font, at: offset, effectiveRange: nil) as? NSFont, Typography.text,
                            "專案名稱整段 Text 字型（第 \(offset) 字）")
         }
@@ -86,7 +86,7 @@ final class GitLabDisplayTextTests: XCTestCase {
         XCTAssertEqual(summary.attribute(.font, at: time.location, effectiveRange: nil) as? NSFont, Typography.data)
         XCTAssertEqual(summary.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .secondaryLabelColor)
 
-        XCTAssertEqual(GitLabDisplayText.summary(projectName: "l1-ems", sections: [], fetchedAt: fetchedAt).string,
-                       "l1-ems · 10:42 更新", "全部 0 張時只寫專案名稱與時間")
+        XCTAssertEqual(GitLabDisplayText.summary(projectName: "api-v2", sections: [], fetchedAt: fetchedAt).string,
+                       "api-v2 · 10:42 更新", "全部 0 張時只寫專案名稱與時間")
     }
 }

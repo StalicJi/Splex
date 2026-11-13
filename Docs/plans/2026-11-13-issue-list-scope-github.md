@@ -29,7 +29,7 @@
 2. **git 輸出的 remote 帶換行、帳密或大寫**（`https://User:pw@GitHub.com/StalicJi/Splex.git\n`）：正規化成 `github.com` + `StalicJi/Splex`，帳密不進任何欄位。→ Task 1 `testHTTPSWithCredentialsAndNewline`。
 3. **重新整理後原選取的單被關掉**：新選取只在同一個專案裡找，不會跳到別的專案的單，詳細內容也不會抓那張的留言。→ Task 5 `testRefreshNeverSelectsOtherProject`。
 4. **GitHub `/issues` 回應少了 `repository` 物件、`labels` 混字串與物件、`user` 是 null**：那一筆照樣出現，專案路徑取自 `repository_url`，作者寫「已刪除的使用者」。→ Task 7 `testLenientFields`。
-5. **使用者清空 GitLab 網址，但 GitHub 還勾著、正在看 splex**：清單不關，範圍不變；切到 l1-ems 時改顯示「不是 GitHub，也還沒設定 GitLab 網址」。→ Task 9 `testClearingGitLabKeepsListOpenWhenGitHubEnabled`。
+5. **使用者清空 GitLab 網址，但 GitHub 還勾著、正在看 splex**：清單不關，範圍不變；切到 api-v2 時改顯示「不是 GitHub，也還沒設定 GitLab 網址」。→ Task 9 `testClearingGitLabKeepsListOpenWhenGitHubEnabled`。
 
 ---
 
@@ -125,7 +125,7 @@
 - [ ] **Step 1: 寫失敗的測試**
   - `GitLabClientTests.testListRequestsSortByUpdatedAt`：兩個清單請求的 query 含 `order_by=updated_at` 與 `sort=desc`。
   - `GitLabClientTests.testSendsOnlyPrivateTokenHeader`：`lastHeaders("issues") == ["PRIVATE-TOKEN": "test-token-not-real"]`。
-  - `GitLabModelsTests.testProjectPathAndURL`：`references.full = "microgrid/PJ1/l1-ems#68"`、`web_url = "http://h/microgrid/PJ1/l1-ems/-/work_items/68"` → `projectPath == "microgrid/PJ1/l1-ems"`、`projectURL == http://h/microgrid/PJ1/l1-ems`、`source == .gitLab`。
+  - `GitLabModelsTests.testProjectPathAndURL`：`references.full = "group/sub/api-v2#68"`、`web_url = "http://h/group/sub/api-v2/-/work_items/68"` → `projectPath == "group/sub/api-v2"`、`projectURL == http://h/group/sub/api-v2`、`source == .gitLab`。
   - `GitLabModelsTests.testProjectPathFallbackStripsBasePrefix`：沒有 `references`、base `http://h/gitlab`、`web_url = "http://h/gitlab/g/p/-/issues/3"` → `projectPath == "g/p"`。
 - [ ] **Step 2: 跑 `GitLabClientTests`、`GitLabModelsTests` 確認失敗。**
 - [ ] **Step 3: 實作**；把所有建立 `GitLabItem` 的地方補齊新欄位（含 fixture）。
@@ -272,7 +272,7 @@
 
 - [ ] **Step 1: 寫失敗的測試**（`GitLabViewTests` 改用新的 init，假 resolver probe 可設延遲與結果；兩個 board 用假 transport；`pendingDelay` 測試時傳 `.milliseconds(50)`）
   - `testGitHubScopeShowsOnlyThatProject`：GitHub board 有 `octo/demo` 2 張、`octo/other` 1 張；範圍 `.project(.gitHub, "octo/demo")` → 清單 3 列（ISSUE 段＋2 張），標題 `GITHUB`、摘要 `demo · Issue 2 · 10:42 更新`。
-  - `testGitLabScopeTitleSkipsZeroTypes`：只有 Task → 摘要 `l1-ems · Task 7 · 10:42 更新`（不含 Issue）；專案名稱 `l1-ems` 整段是 `Typography.text`。
+  - `testGitLabScopeTitleSkipsZeroTypes`：只有 Task → 摘要 `api-v2 · Task 7 · 10:42 更新`（不含 Issue）；專案名稱 `api-v2` 整段是 `Typography.text`。
   - `testSwitchingProjectSelectsFirst`：從 A 切到 B → 選取 B 的第一張，`board.isFresh` 不變（不算已讀）。
   - `testScopeMessages`：`.noWorkspace`、`.sshPane`、`.notRepository`、`.noOrigin`、`.gitUnavailable`、`.unsupportedHost`（有 GitLab／沒有 GitLab 兩種文字）、`.gitHubDisabled`、`.unparsableOrigin`、`.failed(reason:)` 各自的置中文字照 spec 4.6；`.unsupportedHost`、`.gitHubDisabled` 有「打開設定」按鈕（按下呼叫 `openSettings`）；`.failed` 有「重試」；標題是「我的單」、摘要空白。
   - `testEmptyProjectAndTruncationNote`：範圍是專案但沒有單 →「這個專案沒有指派給你或你開的單。」；snapshot 截斷時另有「只抓了最近更新的 100 筆，這個專案的單可能沒有全部列出。」
@@ -352,5 +352,5 @@
 
 - [ ] **Step 1: 全套測試**：`-only-testing:SplexTests`，預期 0 失敗（`MainWindowLayoutTests` 的版面測試若失敗，先確認螢幕沒睡再重跑）。
 - [ ] **Step 2: GitHub 實測**：`TEST_RUNNER_SPLEX_LIVE_GITHUB=1` 跑 `GitHubLiveCheckTests`。
-- [ ] **Step 3: 實機代驗**（暫時測試 `Tests/SplexTests/ZZ*Temp.swift`，用正式 board、resolver 與 transport，截圖存 scratchpad，用完以完整路徑刪除、不 commit）：spec 10 的實機代驗清單（splex 的張數和 `gh issue list --repo StalicJi/Splex --state open --limit 200` 的 `--assignee @me`、`--author @me` 去重後一致；l1-ems、站場模擬器、設備模擬器各自只顯示自己的單；非 git 目錄、SSH 窗格的說明；cd 換 repo；深淺色截圖）。
+- [ ] **Step 3: 實機代驗**（暫時測試 `Tests/SplexTests/ZZ*Temp.swift`，用正式 board、resolver 與 transport，截圖存 scratchpad，用完以完整路徑刪除、不 commit）：spec 10 的實機代驗清單（splex 的張數和 `gh issue list --repo StalicJi/Splex --state open --limit 200` 的 `--assignee @me`、`--author @me` 去重後一致；api-v2、模擬器 A、模擬器 B 各自只顯示自己的單；非 git 目錄、SSH 窗格的說明；cd 換 repo；深淺色截圖）。
 - [ ] **Step 4: 回報使用者**：測試數字、代驗結果與截圖、需要真人驗收的 4 項（spec 10）；push 等使用者決定。

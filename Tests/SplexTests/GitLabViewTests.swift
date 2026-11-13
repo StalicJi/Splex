@@ -23,7 +23,7 @@ private final class RecordingActions: NSResponder, GitLabActions {
 @MainActor
 final class GitLabViewTests: XCTestCase {
     private static let webLocation = IssueLocation(directory: "/repo/web", isSSHPane: false)
-    private static let l1Location = IssueLocation(directory: "/repo/l1", isSSHPane: false)
+    private static let apiLocation = IssueLocation(directory: "/repo/api-v2", isSSHPane: false)
     private static let demoLocation = IssueLocation(directory: "/repo/demo", isSSHPane: false)
 
     private var suiteName = ""
@@ -56,7 +56,7 @@ final class GitLabViewTests: XCTestCase {
         gitHubEnabled = true
         probe = ScopeFakeProbe()
         probe.set("/repo/web", .url("http://gitlab.internal/group/web.git"))
-        probe.set("/repo/l1", .url("http://gitlab.internal/group/l1-ems.git"))
+        probe.set("/repo/api-v2", .url("http://gitlab.internal/group/api-v2.git"))
         probe.set("/repo/demo", .url("https://github.com/octo/demo.git"))
         resolver = IssueScopeResolver(probe: probe)
         pasteboard = NSPasteboard(name: .init("SplexTests-\(UUID())"))
@@ -861,15 +861,15 @@ final class GitLabViewTests: XCTestCase {
     }
 
     func testGitLabScopeTitleSkipsZeroTypes() async throws {
-        serve((1...7).map { issueJSON(id: $0, ref: "l1-ems#\($0)") })
-        await makeController(location: Self.l1Location)
+        serve((1...7).map { issueJSON(id: $0, ref: "api-v2#\($0)") })
+        await makeController(location: Self.apiLocation)
         await waitUntil { !self.board.isLoading && self.board.state != .idle }
         layOut()
 
         let summary = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.toolbarView)
-            .first { $0.stringValue == "l1-ems · Task 7 · 10:42 更新" }, "沒有 Issue 就不寫 Issue")
+            .first { $0.stringValue == "api-v2 · Task 7 · 10:42 更新" }, "沒有 Issue 就不寫 Issue")
         let text = summary.attributedStringValue
-        for offset in 0..<"l1-ems".count {
+        for offset in 0..<"api-v2".count {
             XCTAssertEqual(text.attribute(.font, at: offset, effectiveRange: nil) as? NSFont, Typography.text,
                            "專案名稱整段是 Text 字型（第 \(offset) 字）")
         }
@@ -883,8 +883,8 @@ final class GitLabViewTests: XCTestCase {
             serve([
                 issueJSON(id: 1, ref: "web#1", updated: now.addingTimeInterval(-60 + offset)),
                 issueJSON(id: 2, ref: "web#2", updated: now.addingTimeInterval(-120 + offset)),
-                issueJSON(id: 11, ref: "l1-ems#11", updated: now.addingTimeInterval(-90 + offset)),
-                issueJSON(id: 12, ref: "l1-ems#12", updated: now.addingTimeInterval(-30 + offset)),
+                issueJSON(id: 11, ref: "api-v2#11", updated: now.addingTimeInterval(-90 + offset)),
+                issueJSON(id: 12, ref: "api-v2#12", updated: now.addingTimeInterval(-30 + offset)),
             ])
         }
         serveBoth(offset: 0)
@@ -896,9 +896,9 @@ final class GitLabViewTests: XCTestCase {
         let newest = try XCTUnwrap(board.state.snapshotItems.first { $0.id == 12 })
         XCTAssertTrue(board.isFresh(newest), "前提：B 的單有新動態")
 
-        await show(Self.l1Location)
+        await show(Self.apiLocation)
 
-        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/l1-ems"))
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/api-v2"))
         XCTAssertEqual(controller.selectedItem?.id, 12, "選 B 的第一張")
         XCTAssertEqual(controller.listView.table.selectedRow, try itemRow(12))
         XCTAssertTrue(board.isFresh(newest), "自動選取不算已讀")
@@ -974,14 +974,14 @@ final class GitLabViewTests: XCTestCase {
     func testEmptyProjectAndTruncationNote() async throws {
         let truncationNote = "只抓了最近更新的 100 筆，這個專案的單可能沒有全部列出。"
         serve([issueJSON(id: 1, ref: "web#1")])
-        await makeController(location: Self.l1Location)
+        await makeController(location: Self.apiLocation)
         await waitUntil { !self.board.isLoading && self.board.state != .idle }
         layOut()
         var texts = visibleTexts(in: controller.view)
         XCTAssertTrue(texts.contains("這個專案沒有指派給你或你開的單。"), "來源有單，但這個專案沒有")
         XCTAssertFalse(texts.contains(truncationNote))
         XCTAssertTrue(controller.splitView.isHidden)
-        XCTAssertTrue(toolbarTexts().contains("l1-ems · 10:42 更新"), "沒有單時專案名稱取 origin 路徑")
+        XCTAssertTrue(toolbarTexts().contains("api-v2 · 10:42 更新"), "沒有單時專案名稱取 origin 路徑")
 
         transport.set("issues", .respondWithHeaders(json([issueJSON(id: 1, ref: "web#1")]), ["x-next-page": "2"]))
         await refreshAndWait()
@@ -993,18 +993,18 @@ final class GitLabViewTests: XCTestCase {
     func testStaleScopeResultIsNotApplied() async throws {
         let slowLocation = IssueLocation(directory: "/slow", isSSHPane: false)
         probe.set("/slow", .url("https://github.com/octo/demo.git"), delay: .milliseconds(200))
-        serve([issueJSON(id: 11, ref: "l1-ems#11")])
+        serve([issueJSON(id: 11, ref: "api-v2#11")])
         await makeController()
 
         controller.setLocation(slowLocation)
-        controller.setLocation(Self.l1Location)
-        await waitUntil { self.controller.scope == .project(.gitLab, path: "group/l1-ems") }
+        controller.setLocation(Self.apiLocation)
+        await waitUntil { self.controller.scope == .project(.gitLab, path: "group/api-v2") }
         let settings = IssueScopeSettings(gitLabBaseURL: preferences.baseURL, isGitHubEnabled: true)
         await waitUntil { self.resolver.cachedScope(for: slowLocation, settings: settings) != nil }
         try await Task.sleep(for: .milliseconds(50))
         layOut()
 
-        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/l1-ems"), "A 晚到不改畫面")
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/api-v2"), "A 晚到不改畫面")
         XCTAssertFalse(controller.isScopePending)
         XCTAssertEqual(gitHubBoard.visibility, .hidden)
         XCTAssertEqual(gitHubTransport.requestCount("issues"), 0, "沒有替舊位置抓 GitHub")
@@ -1012,9 +1012,9 @@ final class GitLabViewTests: XCTestCase {
     }
 
     func testPendingScopeDisablesActions() async throws {
-        let slowLocation = IssueLocation(directory: "/slow-l1", isSSHPane: false)
-        probe.set("/slow-l1", .url("http://gitlab.internal/group/l1-ems.git"), delay: .milliseconds(200))
-        serve([issueJSON(id: 1, ref: "web#1"), issueJSON(id: 11, ref: "l1-ems#11")])
+        let slowLocation = IssueLocation(directory: "/slow-api-v2", isSSHPane: false)
+        probe.set("/slow-api-v2", .url("http://gitlab.internal/group/api-v2.git"), delay: .milliseconds(200))
+        serve([issueJSON(id: 1, ref: "web#1"), issueJSON(id: 11, ref: "api-v2#11")])
         await makeController()
         await waitUntil { !self.board.isLoading && self.board.selectedItem != nil }
         layOut()
@@ -1038,7 +1038,7 @@ final class GitLabViewTests: XCTestCase {
 
         await waitUntil { !self.controller.isScopePending }
         layOut()
-        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/l1-ems"))
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/api-v2"))
         XCTAssertEqual(controller.selectedItem?.id, 11)
         XCTAssertTrue(actionButtons().allSatisfy(\.isEnabled), "結果回來後恢復")
     }

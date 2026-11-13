@@ -5,10 +5,10 @@ final class GitLabPromptTests: XCTestCase {
     private typealias Fixtures = GitLabTestFixtures
 
     func testPromptFormat() {
-        let item = Fixtures.item(title: "準備站場模擬器與設定檔", description: "- [ ] 步驟一")
+        let item = Fixtures.item(title: "準備模擬器 A與設定檔", description: "- [ ] 步驟一")
         let expected = """
         請處理這張 GitLab 單：
-        web#65（Task）準備站場模擬器與設定檔
+        web#65（Task）準備模擬器 A與設定檔
         http://gitlab.internal/group/web/-/work_items/65
 
         描述：

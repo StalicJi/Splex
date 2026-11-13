@@ -19,7 +19,7 @@ enum GitLabSections {
         }
     }
 
-    /// `l1-ems#68` → `#68`：清單只顯示一個專案，列上只寫編號。
+    /// `api-v2#68` → `#68`：清單只顯示一個專案，列上只寫編號。
     static func shortReference(of item: GitLabItem) -> String {
         guard let separator = item.ref.lastIndex(of: "#") else { return item.ref }
         return String(item.ref[separator...])

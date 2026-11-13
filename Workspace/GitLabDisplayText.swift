@@ -56,7 +56,7 @@ enum GitLabDisplayText {
         return formatter.string(from: date)
     }
 
-    /// 標題列摘要「l1-ems · Task 7 · 10:42 更新」：張數只算篩選後的單，0 張的類型不寫。
+    /// 標題列摘要「api-v2 · Task 7 · 10:42 更新」：張數只算篩選後的單，0 張的類型不寫。
     @MainActor
     static func summary(projectName: String, sections: [GitLabSection], fetchedAt: Date) -> NSAttributedString {
         let counts = sections.map { "\($0.kind.title) \($0.items.count)" }
@@ -64,7 +64,7 @@ enum GitLabDisplayText {
         return summary(projectName: projectName, detail: detail)
     }
 
-    /// 「專案名稱 · 說明」，整段次要色。專案名稱整段用 Text 字型（`l1-ems` 的 1 不是資料）；
+    /// 「專案名稱 · 說明」，整段次要色。專案名稱整段用 Text 字型（`api-v2` 的 1 不是資料）；
     /// 說明裡的張數與時間（數字、冒號、斜線）用 Data 字型，其餘用 Text。
     @MainActor
     static func summary(projectName: String?, detail: String) -> NSAttributedString {

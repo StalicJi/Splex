@@ -32,7 +32,7 @@ final class GitLabSectionsTests: XCTestCase {
     }
 
     func testShortReference() {
-        let item = Fixtures.item(ref: "l1-ems#68")
+        let item = Fixtures.item(ref: "api-v2#68")
         XCTAssertEqual(GitLabSections.shortReference(of: item), "#68")
         let odd = Fixtures.item(ref: "no-hash")
         XCTAssertEqual(GitLabSections.shortReference(of: odd), "no-hash")

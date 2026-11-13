@@ -46,13 +46,13 @@ final class GitLabModelsTests: XCTestCase {
 
     func testProjectPathAndURL() throws {
         let json = """
-        [{"id":1,"iid":68,"project_id":5,"web_url":"http://h/microgrid/PJ1/l1-ems/-/work_items/68",
-        "references":{"full":"microgrid/PJ1/l1-ems#68"},"updated_at":"2026-01-01T00:00:00Z",
+        [{"id":1,"iid":68,"project_id":5,"web_url":"http://h/group/sub/api-v2/-/work_items/68",
+        "references":{"full":"group/sub/api-v2#68"},"updated_at":"2026-01-01T00:00:00Z",
         "author":{"id":1,"username":"alice"}}]
         """
         let item = try XCTUnwrap(GitLabDecoding.items(from: data(json), baseURL: baseURL).first)
-        XCTAssertEqual(item.projectPath, "microgrid/PJ1/l1-ems")
-        XCTAssertEqual(item.projectURL, URL(string: "http://h/microgrid/PJ1/l1-ems"))
+        XCTAssertEqual(item.projectPath, "group/sub/api-v2")
+        XCTAssertEqual(item.projectURL, URL(string: "http://h/group/sub/api-v2"))
         XCTAssertEqual(item.source, .gitLab)
     }
 

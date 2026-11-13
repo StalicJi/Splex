@@ -8,7 +8,7 @@ GitLab 清單目前列出所有專案指派給我或我開的單，使用者要�
 
 成功的樣子：
 
-- 在 Sidebar 選 l1-ems 的任一個 Workspace（含 worktree），清單只剩 l1-ems 的單；標題列寫「GITLAB  l1-ems · Task 7 · 00:41 更新」。
+- 在 Sidebar 選 api-v2 的任一個 Workspace（含 worktree），清單只剩 api-v2 的單；標題列寫「GITLAB  api-v2 · Task 7 · 00:41 更新」。
 - 選 splex 的 Workspace，清單顯示 StalicJi/Splex 指派給我或我開的 open issue；標題列寫「GITHUB  Splex · Issue 2 · 00:41 更新」。
 - 選一個不是 git 的目錄，清單位置寫清楚原因，而不是空白或顯示別的專案的單。
 - 切換 Workspace 時清單立刻換，不等網路（資料已經抓過的話）；畫面上看到的單，就是選單動作（⌘↩、⌥⌘C、拷貝連結）作用的單。
@@ -42,7 +42,7 @@ GitLab 清單目前列出所有專案指派給我或我開的單，使用者要�
 | S2 | GitHub 只列 Issue，不列 PR | 和 GitLab「我的單」定義一致、範圍最小 |
 | S3 | GitHub token 用 `gh auth token`，不另存 Keychain | 使用者已登入 gh，不用多一份 token |
 | S4 | 設定視窗加「使用 GitHub」勾選；勾了才執行 `gh` | 不讓每次啟動都跑外部程式；可以關掉 |
-| S5 | 標題列寫「來源＋專案」：`GITHUB  Splex`、`GITLAB  l1-ems`；對不到寫「我的單」 | 使用者選擇；專案名稱改由標題列顯示 |
+| S5 | 標題列寫「來源＋專案」：`GITHUB  Splex`、`GITLAB  api-v2`；對不到寫「我的單」 | 使用者選擇；專案名稱改由標題列顯示 |
 | S6 | 各來源抓「我的單」全部，在本機依專案篩選（做法 1） | 切換 Workspace 立刻有結果、請求數不變；代價是每個來源 100 張上限是全域的 |
 | S7 | 拿掉專案列 | 篩選後畫面只有一個專案，專案列沒有資訊量 |
 | S8 | 既有 `GitLab*` 型別不改名；新的中性型別用 `Issue*`，GitHub 專屬用 `GitHub*` | 避免一次大規模改名 |
@@ -64,13 +64,13 @@ GitLab 清單目前列出所有專案指派給我或我開的單，使用者要�
 | 範圍 | Section Header | 摘要（`secondaryLabelColor`） |
 |---|---|---|
 | GitHub 專案 | `GITHUB` | `Splex · Issue 2 · 00:41 更新` |
-| GitLab 專案 | `GITLAB` | `l1-ems · Task 7 · 00:41 更新` |
+| GitLab 專案 | `GITLAB` | `api-v2 · Task 7 · 00:41 更新` |
 | 對不到（任何原因） | `我的單`（中文不大寫） | 空白 |
 | 範圍判斷中超過 300ms（第 5.4 節） | `我的單` | `讀取中…` |
 | 專案資料讀取中 | 依來源 | `Splex · 讀取中…` |
 
 - 專案名稱：篩選後有單時，取第一張單 `projectPath` 的最後一段（API 的大小寫，例如 `Splex`）；沒有單時取 origin 路徑的最後一段。專案名稱整段用 Text 字型，不套用「數字、冒號、斜線用 Data 字型」的逐字規則；後面的張數與時間照舊用 Data 字型。
-- 張數只算篩選後的單；0 張的類型不寫。全部 0 張時摘要寫 `l1-ems · 00:41 更新`。
+- 張數只算篩選後的單；0 張的類型不寫。全部 0 張時摘要寫 `api-v2 · 00:41 更新`。
 - 更新失敗的寫法照 GitLab 清單 spec：FAIL 符號加「更新失敗：…（顯示 10:42 的資料）」，前面仍有專案名稱。
 - 右側 ↻ 與 ✕ 不變。↻（⌘R）一律可按（讀取中除外）：清掉目前目錄的 remote 快取並重判範圍，範圍是專案時重新整理該來源；範圍是說明狀態時等同「重試」。
 
@@ -171,7 +171,7 @@ enum IssueSource: Equatable, Sendable { case gitLab, gitHub }
 - `refresh()`、`loadNotesIfNeeded()` 的前提改成 `isEnabled()`。
 - 畫面的 Markdown 與連結一律用 `board.webBaseURL`，不再讀 GitLab 設定。
 - `GitLabItem.source` 給 prompt、byline 等需要來源名稱的地方用。
-- `GitLabItem.projectPath`：GitLab 取 `references.full` 的 `#` 前面（`microgrid/PJ2603017/l1-ems`）；沒有 `references.full` 時從 `web_url` 的 `/-/` 前面取，再去掉 base 網址（含路徑前綴）。GitHub 取 `repository_url` 的 `/repos/` 之後（`StalicJi/Splex`）。
+- `GitLabItem.projectPath`：GitLab 取 `references.full` 的 `#` 前面（`group/sub/api-v2`）；沒有 `references.full` 時從 `web_url` 的 `/-/` 前面取，再去掉 base 網址（含路徑前綴）。GitHub 取 `repository_url` 的 `/repos/` 之後（`StalicJi/Splex`）。
 - `GitLabItem.ref`：GitLab 照舊；GitHub 是「repo 名稱#編號」（`Splex#12`）。
 
 ### 5.3 篩選與選取（住在 board）
@@ -387,7 +387,7 @@ API 根網址 `https://api.github.com`；網頁根網址 `https://github.com`。
 
 既有測試的連鎖修改：`GitLabTestFixtures.item` 加 `source`、`projectPath`（預設 `group/web`，和 fixture 的 webURL 一致）；`GitLabTokenReaderTests` 的假執行器跟著協定加 `environment`；GitLab 的假 transport 改成收 headers。
 
-實機代驗（只有主線做，子代理不得執行 gh）：splex Workspace 顯示 GitHub issue，張數與 `gh issue list --repo StalicJi/Splex --state open --limit 200 --assignee @me` 和 `--author @me` 去重後一致；l1-ems、站場模擬器、設備模擬器的 Workspace 各自只顯示自己的單；非 git 目錄、SSH 窗格顯示說明；cd 到別的 repo 時清單跟著換；深淺色截圖。
+實機代驗（只有主線做，子代理不得執行 gh）：splex Workspace 顯示 GitHub issue，張數與 `gh issue list --repo StalicJi/Splex --state open --limit 200 --assignee @me` 和 `--author @me` 去重後一致；api-v2、模擬器 A、模擬器 B 的 Workspace 各自只顯示自己的單；非 git 目錄、SSH 窗格顯示說明；cd 到別的 repo 時清單跟著換；深淺色截圖。
 
 使用者驗收：設定勾選與取消 GitHub 時按鈕出現與消失；Sidebar 連續切換 Workspace 時清單跟著換、不閃爍；斷網切到 GitHub 專案顯示「連不上 GitHub」；只開 GitHub、清空 GitLab 網址時清單仍可用。
 
