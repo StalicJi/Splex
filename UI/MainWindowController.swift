@@ -1466,7 +1466,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return gitLabBoard.unreadTotal + gitHubBoard.unreadTotal > 0
         case #selector(toggleClosedIssues(_:)):
             menuItem.state = content.gitLab.isClosedCollapsed ? .off : .on
-            return content.isShowingGitLab
+            // 搜尋中已關閉的單一律展開，切換看不出效果。
+            return content.isShowingGitLab && !content.gitLab.isSearching
         case #selector(startSearch(_:)):
             return content.isShowingGitLab
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):

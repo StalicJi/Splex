@@ -1472,6 +1472,25 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertNil(controller.listView.row(ofItemID: 3))
     }
 
+    /// 搜尋中子標題被強制展開，點它看不出效果，所以不改存的收合狀態。
+    func testClosedHeaderClickIgnoredWhileSearching() async throws {
+        serveOpenAndClosed()
+        await makeController()
+        await refreshAndWait()
+        search("登入")
+        let header = try XCTUnwrap(closedHeaderRows().first)
+
+        controller.listView.handleClick(onRow: header)
+        controller.toggleClosedCollapsed()
+        layOut()
+
+        XCTAssertTrue(controller.isClosedCollapsed, "搜尋中不翻轉存的狀態")
+        XCTAssertNil(defaults.object(forKey: Self.closedCollapsedKey), "沒有寫進 UserDefaults")
+        XCTAssertTrue(controller.isSearching)
+        search("")
+        XCTAssertEqual(controller.listView.table.numberOfRows, 7, "清空後仍是收合")
+    }
+
     func testSearchNoResultsMessage() async throws {
         serveOpenAndClosed()
         await makeController()

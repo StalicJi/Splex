@@ -248,6 +248,9 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         defaults.object(forKey: Self.closedCollapsedKey) as? Bool ?? true
     }
 
+    /// 有搜尋文字時已關閉的單一律展開。
+    var isSearching: Bool { IssueSearch.isActive(listView.searchText) }
+
     // MARK: - 對外動作
 
     /// 打開清單：判斷目前位置的範圍，範圍是專案時重新整理該來源（只限目前來源）。
@@ -295,7 +298,9 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 
     /// 子標題列與選單「顯示已關閉的單」共用；收合時若選的是已關閉的單，`render` 會改選開著的單。
+    /// 搜尋中已關閉的單被強制展開，切換看不出效果，所以不改存的狀態。
     func toggleClosedCollapsed() {
+        guard !isSearching else { return }
         defaults.set(!isClosedCollapsed, forKey: Self.closedCollapsedKey)
         render()
     }

@@ -57,6 +57,25 @@ final class IssueListMenuTests: XCTestCase {
         XCTAssertTrue(content.gitLab.isClosedCollapsed, "和子標題列切換的是同一個狀態")
     }
 
+    func testShowClosedIssuesDisabledWhileSearching() throws {
+        let menuItem = NSMenuItem(title: "", action: #selector(MainWindowController.toggleClosedIssues(_:)), keyEquivalent: "")
+        let (controller, doubles) = makeController()
+        let content = try contentController(of: controller)
+        controller.toggleGitLab(nil)
+        let field = content.gitLab.listView.searchField
+        field.stringValue = "登入"
+        XCTAssertTrue(field.sendAction(field.action, to: field.target))
+
+        XCTAssertFalse(controller.validateMenuItem(menuItem), "搜尋中已關閉一律展開，選單停用")
+        controller.toggleClosedIssues(nil)
+        XCTAssertTrue(content.gitLab.isClosedCollapsed, "搜尋中不翻轉存的狀態")
+        XCTAssertNil(doubles.defaults.object(forKey: "SplexIssueClosedCollapsed"))
+
+        field.stringValue = "  "
+        XCTAssertTrue(field.sendAction(field.action, to: field.target))
+        XCTAssertTrue(controller.validateMenuItem(menuItem), "只有空白不算搜尋")
+    }
+
     func testCommandFIsHandledByListOnlyWhenOpen() throws {
         let editMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "編輯" }?.submenu)
         let findMenu = try XCTUnwrap(editMenu.items.first { $0.title == "尋找" }?.submenu)
