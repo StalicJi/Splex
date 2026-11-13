@@ -47,6 +47,11 @@ final class GitLabSeenStore {
         return item.updatedAt.timeIntervalSince1970 > seenTime
     }
 
+    /// 有基準、但已讀紀錄裡沒有這張單：它是基準之後才出現的新單。
+    func isNew(_ item: GitLabItem) -> Bool {
+        hasBaseline && seenTimes[String(item.id)] == nil
+    }
+
     func markSeen(_ item: GitLabItem) {
         seenTimes[String(item.id)] = item.updatedAt.timeIntervalSince1970
         seenCommentCounts[String(item.id)] = item.commentCount

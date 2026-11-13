@@ -62,7 +62,7 @@
 - 我的單（GitLab）：「拷貝成 prompt」的描述是原文，裡面的 `/uploads/…` 相對連結 agent 打不開。
 - 我的單（GitLab）：只列還開著的單，每個 scope 最多 100 張；張數在單數超過 100 張、或資料欄位缺漏時可能和 `gitlab-sync` 不同。
 - 我的單（GitLab）：只支援一台 GitLab；不支援 Merge Request。
-- 我的單（GitLab）：沒有背景更新，檢視開著時的資料停在上次重新整理的時間。
+- 我的單：背景每 5 分鐘更新（失敗不提示、維持上次的資料）；更新之間檢視開著時的資料停在上次抓取的時間。
 - 我的單（GitLab）：選單的 `⌘R`、`⌘↩`、`⌥⌘C` 在 GitLab 關著時也會攔下按鍵（停用的選單項目仍會攔下快捷鍵），Ghostty 自訂 keybind 用到這三組時收不到。
 - 我的單（GitLab）：明文 http 只支援區域網路的 IP 位址、`.local` 與不帶點的主機名稱（App Transport Security 設定 `NSAllowsLocalNetworking`），其他網址請用 https。
 - 我的單（GitLab）：拒絕 macOS 的區域網路權限，也會擋住 Splex 終端機裡的程式（例如 ssh）連區域網路。

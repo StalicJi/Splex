@@ -188,6 +188,55 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertEqual(items.map { board.unreadCommentCount($0) }, [3, 0])
     }
 
+    func testUnreadTotalCountsNewItemsAndComments() async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 1), JSON.issue(id: 2, updated: 2, comments: 0)])))
+        transport.set("notes/1", .respond("[]"))
+        transport.set("notes/2", .respond("[]"))
+        await refreshAndWait()
+        XCTAssertEqual(board.unreadTotal, 0, "第一次抓取全部當已讀")
+        // 單 2 多 2 則留言、單 3 是新單
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, comments: 1), JSON.issue(id: 2, updated: 2, comments: 2), JSON.issue(id: 3, updated: 3)])))
+        transport.set("notes/3", .respond("[]"))
+        await refreshAndWait()
+        XCTAssertEqual(board.unreadTotal, 3)
+        board.select(2, byUser: true)
+        XCTAssertEqual(board.unreadTotal, 1)
+        board.select(3, byUser: true)
+        XCTAssertEqual(board.unreadTotal, 0)
+    }
+
+    func testUnreadTotalIgnoresVisibility() async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, project: "g/p")])))
+        transport.set("notes/1", .respond("[]"))
+        await refreshAndWait()
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, project: "g/p", comments: 2), JSON.issue(id: 2, project: "g/q")])))
+        await refreshAndWait()
+        board.setVisibility(.hidden)
+        XCTAssertEqual(board.unreadTotal, 3)
+        board.setVisibility(.project("g/p"))
+        XCTAssertEqual(board.unreadTotal, 3)
+    }
+
+    func testUnreadDidChangeIsPosted() async {
+        var received: [ObjectIdentifier] = []
+        let token = NotificationCenter.default.addObserver(
+            forName: GitLabBoard.unreadDidChange, object: nil, queue: nil
+        ) { notification in
+            guard let sender = notification.object.map({ ObjectIdentifier($0 as AnyObject) }) else { return }
+            MainActor.assumeIsolated { received.append(sender) }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
+        transport.set("notes/1", .respond("[]"))
+        await refreshAndWait()
+        XCTAssertTrue(received.isEmpty, "unreadTotal 沒變不發")
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1), JSON.issue(id: 2, updated: 2)])))
+        await refreshAndWait()
+        XCTAssertEqual(received.count, 1)
+        XCTAssertEqual(received.first, ObjectIdentifier(board))
+    }
+
     func testOnlyUserSelectionMarksSeen() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1), JSON.issue(id: 2, updated: 2)])))
         transport.set("notes/1", .respond("[]"))

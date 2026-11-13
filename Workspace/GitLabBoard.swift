@@ -93,6 +93,9 @@ final class GitLabBoard {
     private(set) var me: GitLabUser?
     private(set) var visibility: Visibility = .hidden
     var onChange: (() -> Void)?
+    /// 未讀總數改變時發出（object 是這個 board）；`onChange` 只給清單畫面用，工具列改聽這個通知。
+    static let unreadDidChange = Notification.Name("SplexIssueUnreadDidChange")
+    private var lastPostedUnreadTotal = 0
 
     init(environment: GitLabEnvironment) {
         self.environment = environment
@@ -118,6 +121,14 @@ final class GitLabBoard {
     func isFresh(_ item: GitLabItem) -> Bool { environment.seenStore.isFresh(item) }
 
     func unreadCommentCount(_ item: GitLabItem) -> Int { environment.seenStore.unreadCommentCount(item) }
+
+    /// 整份 snapshot 的未讀總數（新單張數＋未讀留言數），不受 Workspace 篩選影響。
+    var unreadTotal: Int {
+        let store = environment.seenStore
+        return (currentSnapshot?.items ?? []).reduce(0) { total, item in
+            total + (store.isNew(item) ? 1 : 0) + store.unreadCommentCount(item)
+        }
+    }
 
     func notesState(for id: Int) -> NotesState? { notesCache[id] }
 
@@ -349,5 +360,11 @@ final class GitLabBoard {
         return created
     }
 
-    private func notifyChange() { onChange?() }
+    private func notifyChange() {
+        onChange?()
+        let total = unreadTotal
+        guard total != lastPostedUnreadTotal else { return }
+        lastPostedUnreadTotal = total
+        NotificationCenter.default.post(name: Self.unreadDidChange, object: self)
+    }
 }

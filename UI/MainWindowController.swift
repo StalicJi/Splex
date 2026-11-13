@@ -57,10 +57,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let gitLabBoard: GitLabBoard
     private let gitHubBoard: GitLabBoard
     /// 「我的單」的工具列項目；有啟用的來源才在工具列上，開啟中時 icon 換成強調色。
-    private var gitLabItem: NSToolbarItem?
+    private(set) var gitLabItem: NSToolbarItem?
     /// 上次處理過的 GitLab 網址與 GitHub 勾選；通知是全域的，值真的變了才處理。
     private var handledGitLabURL: URL?
     private var handledGitHubEnabled: Bool
+    /// 每 5 分鐘在背景更新兩個來源，清單關著也更新，按鈕的未讀總數才會動。
+    private let issueRefresher: IssueAutoRefresher
     /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
     private var reviewingTaskIDs: Set<TaskID> = []
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
@@ -83,6 +85,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `gitLab`：GitLab 清單的狀態；省略時讀使用者的設定與 Keychain，測試傳入假環境。
     /// `gitHub`：GitHub 清單的狀態；省略時讀使用者的勾選並用 gh 取得登入，測試傳入假環境。
     /// `gitHubPreferences`、`gitHubTokenReader`：設定視窗的 GitHub 組；測試傳入隔離的設定與假 token reader。
+    /// `issueRefresher`：「我的單」的背景更新；省略時用 5 分鐘間隔與 5 秒首次延遲（只更新兩個 board）。
     /// `scopeResolver`：「我的單」的範圍判斷；省略時用 git 與 `ssh -G`，測試傳入假探測器。
     init(
         manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
@@ -98,7 +101,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitHub: GitLabBoard? = nil,
         scopeResolver: IssueScopeResolver? = nil,
         gitHubPreferences: GitHubPreferences = GitHubPreferences(),
-        gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader()
+        gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader(),
+        issueRefresher: IssueAutoRefresher? = nil
     ) {
         self.manager = manager
         self.gitHubPreferences = gitHubPreferences
@@ -107,6 +111,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitHubBoard = gitHub ?? GitLabBoard(environment: .liveGitHub)
         handledGitLabURL = gitLabBoard.webBaseURL
         handledGitHubEnabled = gitHubBoard.isEnabled
+        self.issueRefresher = issueRefresher ?? IssueAutoRefresher(boards: [gitLabBoard, gitHubBoard])
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
         self.reviewComments = reviewComments
         agentMonitor = AgentMonitor(
@@ -181,6 +186,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         content.onGitLabVisibilityChange = { [weak self] in self?.updateGitLabButton() }
         updateGitLabItemPresence()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(issueUnreadDidChange(_:)), name: GitLabBoard.unreadDidChange, object: gitLabBoard)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(issueUnreadDidChange(_:)), name: GitLabBoard.unreadDidChange, object: gitHubBoard)
+        self.issueRefresher.start()
         for name in [GitLabPreferences.didChange, GitHubPreferences.didChange] {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(issueSourcesDidChange(_:)), name: name, object: nil)
@@ -322,7 +332,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     static let toolbarIconConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
 
     /// 工具列 icon；需要強調時（Git 歷史開啟中、有需要注意的終端機）換成強調色，因為工具列項目沒有背景可以表示狀態。
-    private static func toolbarImage(symbol: String, description: String, isHighlighted: Bool = false) -> NSImage? {
+    static func toolbarImage(symbol: String, description: String, isHighlighted: Bool = false) -> NSImage? {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
             .withSymbolConfiguration(toolbarIconConfiguration)
         guard isHighlighted,
@@ -554,11 +564,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    @objc private func issueUnreadDidChange(_ notification: Notification) {
+        updateGitLabButton()
+    }
+
     private func updateGitLabButton() {
         let isOn = content.isShowingGitLab
-        gitLabItem?.image = Self.toolbarImage(
-            symbol: "list.bullet.rectangle", description: isOn ? "我的單（開啟中）" : "我的單",
-            isHighlighted: isOn)
+        let unreadTotal = gitLabBoard.unreadTotal + gitHubBoard.unreadTotal
+        gitLabItem?.image = IssueListToolbarIcon.image(isOn: isOn, unreadTotal: unreadTotal)
+        gitLabItem?.toolTip = unreadTotal > 0 ? "我的單（⌃⌘G），\(unreadTotal) 則未讀" : "我的單（⌃⌘G）"
         updateGitHistoryButton()
     }
 
@@ -753,6 +767,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 關閉主視窗等同結束 App；是否需要確認由 AppDelegate 統一處理。
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        issueRefresher.stop()
         NSApp.terminate(nil)
         return false
     }

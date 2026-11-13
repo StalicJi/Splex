@@ -47,6 +47,17 @@ final class GitLabSeenStoreTests: XCTestCase {
         XCTAssertTrue(store.isFresh(Fixtures.item(id: 2)))
     }
 
+    func testIsNew() {
+        let known = Fixtures.item(id: 1)
+        let appeared = Fixtures.item(id: 2)
+        XCTAssertFalse(store.isNew(appeared), "沒有基準時不算新單")
+        store.reconcile(with: list([known]))
+        XCTAssertFalse(store.isNew(known))
+        XCTAssertTrue(store.isNew(appeared))
+        store.markSeen(appeared)
+        XCTAssertFalse(store.isNew(appeared))
+    }
+
     func testMarkSeenClearsFresh() {
         store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]))
         let updated = Fixtures.item(id: 1, updatedAt: at(200))
