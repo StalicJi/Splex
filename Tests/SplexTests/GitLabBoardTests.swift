@@ -157,8 +157,10 @@ final class GitLabBoardTests: XCTestCase {
     }
 
     func testDefaultSelectionPrefersOpen() async {
+        // board 的 client 用真實時間，closedAt 必須相對現在，才不會被 30 天過濾掉。
+        let recentlyClosedAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3 * 86_400))
         transport.set("issues", .respond(JSON.list([
-            JSON.issue(id: 1, updated: 9, closedAt: "2026-11-01T00:00:00Z"),
+            JSON.issue(id: 1, updated: 9, closedAt: recentlyClosedAt),
             JSON.issue(id: 2, updated: 5),
         ])))
         transport.set("notes/1", .respond("[]"))
@@ -167,7 +169,7 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertEqual(board.selectedID, 2, "第一張開著的單優先，即使已關閉的更新")
 
         board.clearData()
-        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9, closedAt: "2026-11-01T00:00:00Z")])))
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9, closedAt: recentlyClosedAt)])))
         await refreshAndWait()
         XCTAssertEqual(board.selectedID, 1, "沒有開著的單才選已關閉的第一張")
     }

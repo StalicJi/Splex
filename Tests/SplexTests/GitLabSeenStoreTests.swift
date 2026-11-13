@@ -164,4 +164,11 @@ final class GitLabSeenStoreTests: XCTestCase {
         gitHub.reset()
         XCTAssertNil(defaults.object(forKey: "SplexGitHubSeenComments"))
     }
+
+    func testItemReturningLaterCountsOnlyNewComments() {
+        store.reconcile(with: list([Fixtures.item(id: 1, commentCount: 2), Fixtures.item(id: 2)]))
+        store.reconcile(with: list([Fixtures.item(id: 2)]))
+        let returned = Fixtures.item(id: 1, commentCount: 3)
+        XCTAssertEqual(store.unreadCommentCount(returned), 1)
+    }
 }

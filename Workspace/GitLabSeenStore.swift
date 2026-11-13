@@ -59,6 +59,7 @@ final class GitLabSeenStore {
         return max(0, item.commentCount - seenCount)
     }
 
+    /// 留言紀錄不剔除：單離開清單（關閉超過 30 天、取消指派）後回來，讀過的留言不該全變未讀。
     /// 清單被截斷時不刪紀錄：沒抓到不代表單不見了，刪了會讓它之後被誤判成新動態。
     /// 有 owner key 時，帳號換了（`gh auth switch`）舊帳號的紀錄就不適用，清掉後用這次的清單重建基準。
     func reconcile(with list: GitLabItemList, ownerID: Int? = nil) {
@@ -81,7 +82,6 @@ final class GitLabSeenStore {
         guard !list.isTruncated else { return }
         let currentIDs = Set(list.items.map { String($0.id) })
         seenTimes = seenTimes.filter { currentIDs.contains($0.key) }
-        seenCommentCounts = seenCommentCounts.filter { currentIDs.contains($0.key) }
     }
 
     private static func commentCounts(of items: [GitLabItem]) -> [String: Int] {
