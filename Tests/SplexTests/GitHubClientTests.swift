@@ -1,0 +1,275 @@
+import XCTest
+@testable import Splex
+
+/// 依網址回應、並記下所有請求的假傳輸層（GitHub 的留言要依 page 回不同內容）。
+final class GitHubFakeTransport: GitLabTransport, @unchecked Sendable {
+    typealias Handler = @Sendable (URL) throws -> GitLabResponse
+
+    private let lock = NSLock()
+    private var recordedURLs: [URL] = []
+    private var recordedHeaders: [[String: String]] = []
+    private let handler: Handler
+
+    init(handler: @escaping Handler) {
+        self.handler = handler
+    }
+
+    var urls: [URL] { lock.withLock { recordedURLs } }
+    var headers: [[String: String]] { lock.withLock { recordedHeaders } }
+
+    func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse {
+        lock.withLock {
+            recordedURLs.append(url)
+            recordedHeaders.append(headers)
+        }
+        return try handler(url)
+    }
+}
+
+private func response(_ json: String, status: Int = 200, headers: [String: String] = [:]) -> GitLabResponse {
+    GitLabResponse(status: status, headers: headers, body: Data(json.utf8))
+}
+
+private func query(_ url: URL, _ name: String) -> String? {
+    URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == name }?.value
+}
+
+enum GitHubJSON {
+    static func issue(
+        id: Int, number: Int = 12, repo: String = "octo/demo", pullRequest: Bool = false, user: String = "alice"
+    ) -> String {
+        """
+        {"id":\(id),"number":\(number),"title":"t\(id)","body":"內文","state":"open",
+        "html_url":"https://github.com/\(repo)/issues/\(number)",
+        "updated_at":"2026-01-02T03:04:05Z",
+        "repository":{"id":77,"full_name":"\(repo)"},
+        "user":{"id":1,"login":"\(user)","name":"小明"},
+        "assignees":[{"id":2,"login":"bob"}],
+        "labels":[{"name":"bug"}],
+        "milestone":{"title":"M1"}\(pullRequest ? #","pull_request":{"url":"x"}"# : "")}
+        """
+    }
+
+    static func comment(id: Int, user: String? = "alice", body: String = "留言") -> String {
+        let author = user.map { #"{"id":1,"login":"\#($0)","type":"User"}"# } ?? "null"
+        return #"{"id":\#(id),"body":"\#(body)\#(id)","created_at":"2026-01-01T00:00:00Z","user":\#(author)}"#
+    }
+
+    static func bot(id: Int) -> String {
+        #"{"id":\#(id),"body":"bot","created_at":"2026-01-01T00:00:00Z","user":{"id":9,"login":"ci[bot]","type":"Bot"}}"#
+    }
+
+    static func list(_ items: [String]) -> String { "[" + items.joined(separator: ",") + "]" }
+}
+
+final class GitHubClientTests: XCTestCase {
+    private let token = "test-token-not-real"
+
+    private func client(_ transport: GitHubFakeTransport) -> GitHubClient {
+        GitHubClient(token: token, transport: transport)
+    }
+
+    private func issuesTransport(
+        assigned: String, created: String, headers: [String: String] = [:]
+    ) -> GitHubFakeTransport {
+        GitHubFakeTransport { url in
+            response(query(url, "filter") == "assigned" ? assigned : created, headers: headers)
+        }
+    }
+
+    func testListMergesFiltersAndDropsPullRequests() async throws {
+        let transport = issuesTransport(
+            assigned: GitHubJSON.list([GitHubJSON.issue(id: 1), GitHubJSON.issue(id: 2, pullRequest: true)]),
+            created: GitHubJSON.list([GitHubJSON.issue(id: 1), GitHubJSON.issue(id: 3)]))
+
+        let list = try await client(transport).openItems()
+
+        XCTAssertEqual(list.items.map(\.id), [1, 3])
+        XCTAssertEqual(transport.urls.count, 2)
+        XCTAssertEqual(transport.urls.compactMap { query($0, "filter") }, ["assigned", "created"])
+        for url in transport.urls {
+            XCTAssertEqual(url.host, "api.github.com")
+            XCTAssertEqual(url.path, "/issues")
+            XCTAssertEqual(query(url, "state"), "open")
+            XCTAssertEqual(query(url, "sort"), "updated")
+            XCTAssertEqual(query(url, "direction"), "desc")
+            XCTAssertEqual(query(url, "per_page"), "100")
+        }
+    }
+
+    func testHeaders() async throws {
+        let transport = issuesTransport(assigned: "[]", created: "[]")
+        _ = try await client(transport).openItems()
+
+        let headers = try XCTUnwrap(transport.headers.first)
+        XCTAssertEqual(headers["Authorization"], "Bearer test-token-not-real")
+        XCTAssertEqual(headers["Accept"], "application/vnd.github+json")
+        XCTAssertEqual(headers["X-GitHub-Api-Version"], "2022-11-28")
+        XCTAssertNil(headers["PRIVATE-TOKEN"])
+    }
+
+    func testTruncatedByNextLink() async throws {
+        let link = #"<https://api.github.com/issues?page=2>; rel="next", <https://api.github.com/issues?page=3>; rel="last""#
+        let truncated = try await client(issuesTransport(assigned: "[]", created: "[]", headers: ["link": link])).openItems()
+        XCTAssertTrue(truncated.isTruncated)
+
+        let complete = try await client(issuesTransport(assigned: "[]", created: "[]")).openItems()
+        XCTAssertFalse(complete.isTruncated)
+    }
+
+    func testFieldMapping() async throws {
+        let list = try await client(issuesTransport(
+            assigned: GitHubJSON.list([GitHubJSON.issue(id: 1)]), created: "[]")).openItems()
+
+        let item = try XCTUnwrap(list.items.first)
+        XCTAssertEqual(item.iid, 12)
+        XCTAssertEqual(item.ref, "demo#12")
+        XCTAssertEqual(item.projectPath, "octo/demo")
+        XCTAssertEqual(item.projectURL, URL(string: "https://github.com/octo/demo"))
+        XCTAssertEqual(item.projectID, 77)
+        XCTAssertEqual(item.source, .gitHub)
+        XCTAssertEqual(item.kind, .issue)
+        XCTAssertNil(item.dueDate)
+        XCTAssertEqual(item.webURL, "https://github.com/octo/demo/issues/12")
+        XCTAssertEqual(item.author, GitLabUser(id: 1, username: "alice", name: "小明"))
+        XCTAssertEqual(item.assignees.map(\.username), ["bob"])
+        XCTAssertEqual(item.milestone, "M1")
+        XCTAssertEqual(item.description, "內文")
+    }
+
+    func testLenientFields() throws {
+        let json = """
+        [{"id":5,"number":7,"updated_at":"2026-01-02T03:04:05Z",
+          "html_url":"https://github.com/octo/demo/issues/7",
+          "repository_url":"https://api.github.com/repos/octo/demo",
+          "labels":["bug",{"name":"ui"}],"user":null,"body":null},
+         {"id":6,"updated_at":"2026-01-02T03:04:05Z","html_url":"https://github.com/octo/demo/issues/8",
+          "repository_url":"https://api.github.com/repos/octo/demo"}]
+        """
+        let items = try GitHubDecoding.items(from: Data(json.utf8))
+
+        XCTAssertEqual(items.count, 1)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.projectPath, "octo/demo")
+        XCTAssertEqual(item.labels, ["bug", "ui"])
+        XCTAssertEqual(item.author, GitLabUser(id: 0, username: "", name: "已刪除的使用者"))
+        XCTAssertNil(item.description)
+        XCTAssertEqual(item.title, "")
+        XCTAssertEqual(item.projectID, 0)
+    }
+
+    func testUserMapping() throws {
+        let user = try GitHubDecoding.user(from: Data(#"{"id":4,"login":"alice","name":"小明"}"#.utf8))
+        XCTAssertEqual(user, GitLabUser(id: 4, username: "alice", name: "小明"))
+    }
+
+    func testLinkRelations() {
+        let header = #"<https://api.github.com/x?per_page=100&page=2>; rel="next", <https://api.github.com/x?page=3&per_page=100>; rel="last""#
+        XCTAssertEqual(GitHubDecoding.linkRelations(header), ["next": 2, "last": 3])
+        XCTAssertEqual(GitHubDecoding.linkRelations(nil), [:])
+    }
+
+    private func commentsItem() -> GitLabItem {
+        GitLabTestFixtures.item(
+            iid: 12, source: .gitHub, projectPath: "octo/demo", ref: "demo#12")
+    }
+
+    func testCommentsUseLastPageAndBackfill() async throws {
+        let lastLink = #"<https://evil.example/repos/octo/demo/issues/12/comments?page=3>; rel="last""#
+        let transport = GitHubFakeTransport { url in
+            switch query(url, "page") {
+            case "3": return response(GitHubJSON.list([
+                GitHubJSON.comment(id: 9), GitHubJSON.bot(id: 10), GitHubJSON.comment(id: 11)]))
+            case "2": return response(GitHubJSON.list((5...8).map { GitHubJSON.comment(id: $0) }))
+            default: return response(GitHubJSON.list([GitHubJSON.comment(id: 1)]), headers: ["link": lastLink])
+            }
+        }
+
+        let notes = try await client(transport).recentNotes(for: commentsItem())
+
+        XCTAssertEqual(notes.notes.map(\.id), [6, 7, 8, 9, 11])
+        XCTAssertTrue(notes.hasMore)
+        XCTAssertEqual(transport.urls.count, 3)
+        for url in transport.urls {
+            XCTAssertEqual(url.host, "api.github.com")
+            XCTAssertEqual(url.path, "/repos/octo/demo/issues/12/comments")
+            XCTAssertEqual(query(url, "per_page"), "100")
+        }
+        XCTAssertEqual(transport.urls.compactMap { query($0, "page") }, ["3", "2"])
+    }
+
+    func testCommentsWithNullUser() async throws {
+        let transport = GitHubFakeTransport { _ in
+            response(GitHubJSON.list([GitHubJSON.comment(id: 1, user: nil)]))
+        }
+
+        let notes = try await client(transport).recentNotes(for: commentsItem())
+
+        XCTAssertEqual(notes.notes.count, 1)
+        XCTAssertEqual(notes.notes.first?.author.displayName, "已刪除的使用者")
+        XCTAssertFalse(notes.hasMore)
+    }
+
+    /// 兩層防護：留言分頁網址一律自己組（`Link` 指向別的 host 也不跟）；
+    /// 送出前的檢查函式也直接測。
+    func testRefusesNonGitHubHost() async throws {
+        let evilLink = #"<https://evil.example/repos/octo/demo/issues/12/comments?page=2>; rel="last""#
+        let transport = GitHubFakeTransport { _ in
+            response(GitHubJSON.list([GitHubJSON.comment(id: 1)]), headers: ["link": evilLink])
+        }
+        _ = try await client(transport).recentNotes(for: commentsItem())
+        XCTAssertTrue(transport.urls.allSatisfy { $0.host == "api.github.com" })
+
+        for text in ["https://evil.example/user", "http://api.github.com/user", "https://api.github.com.evil.example/user"] {
+            XCTAssertThrowsError(try GitHubClient.validate(URL(string: text)!)) {
+                XCTAssertEqual($0 as? GitLabError, .redirectedToOtherHost)
+            }
+        }
+        XCTAssertNoThrow(try GitHubClient.validate(URL(string: "https://api.github.com/user")!))
+    }
+
+    func testErrorMapping() async {
+        let now = Date(timeIntervalSince1970: 1_000)
+        func map(_ status: Int, _ headers: [String: String] = [:]) -> GitLabError? {
+            GitHubDecoding.error(status: status, headers: headers, now: now)
+        }
+        XCTAssertEqual(map(401), .unauthorized)
+        XCTAssertEqual(
+            map(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": "5000"]),
+            .rateLimited(resetAt: Date(timeIntervalSince1970: 5_000)))
+        XCTAssertEqual(map(403, ["retry-after": "60"]), .rateLimited(resetAt: now.addingTimeInterval(60)))
+        XCTAssertEqual(map(429), .rateLimited(resetAt: nil))
+        XCTAssertEqual(map(403, ["x-github-sso": "required; url=https://github.com/x"]), .ssoRequired)
+        XCTAssertEqual(map(403), .forbidden)
+        XCTAssertNil(map(500))
+        XCTAssertNil(map(200))
+
+        let transport = GitHubFakeTransport { _ in throw URLError(.cannotConnectToHost) }
+        do {
+            _ = try await client(transport).currentUser()
+            XCTFail("應該丟錯")
+        } catch {
+            XCTAssertEqual(error, .unreachable(host: "api.github.com"))
+        }
+    }
+
+    func testErrorsDoNotLeakToken() {
+        let errors: [GitLabError] = [
+            .unauthorized, .forbidden, .ssoRequired, .rateLimited(resetAt: nil),
+            .rateLimited(resetAt: Date(timeIntervalSince1970: 5_000)),
+            .unreachable(host: "api.github.com"), .redirectedToOtherHost,
+            .http(status: 500, path: "/user"), .badFormat, .network(code: 1),
+        ]
+        for error in errors {
+            XCTAssertFalse(error.presentation(for: .gitHub).message.contains(token), "\(error)")
+        }
+    }
+
+    func testLiveEnvironmentIsGitHub() {
+        let environment = GitLabEnvironment.liveGitHub
+        XCTAssertEqual(environment.source, .gitHub)
+        XCTAssertEqual(environment.apiBaseURL(), GitHubClient.apiBaseURL)
+        XCTAssertEqual(environment.webBaseURL(), GitHubClient.webBaseURL)
+        XCTAssertTrue(environment.refetchesUserEachRefresh)
+    }
+}
