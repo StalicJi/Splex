@@ -130,6 +130,15 @@ final class GitLabBoard {
         }
     }
 
+    /// 把整份 snapshot 的單（含留言數）全標成已讀，不看 Workspace 篩選。
+    /// 沒有對應 Workspace 的專案在清單裡選不到，只能用這個清掉它們的未讀。
+    func markAllSeen() {
+        for item in currentSnapshot?.items ?? [] {
+            environment.seenStore.markSeen(item)
+        }
+        notifyChange()
+    }
+
     func notesState(for id: Int) -> NotesState? { notesCache[id] }
 
     // MARK: 清單

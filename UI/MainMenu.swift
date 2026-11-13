@@ -227,6 +227,7 @@ enum MainMenu {
         menu.addItem(item("拷貝連結", #selector(MainWindowController.copyGitLabLink(_:)), ""))
         menu.addItem(item("拷貝成 prompt", #selector(MainWindowController.copyGitLabPrompt(_:)), "c",
                           [.command, .option]))
+        menu.addItem(item("全部標為已讀", #selector(MainWindowController.markAllIssuesSeen(_:)), ""))
         return menu
     }
 

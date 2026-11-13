@@ -237,6 +237,48 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertEqual(received.first, ObjectIdentifier(board))
     }
 
+    func testMarkAllSeenClearsUnreadIncludingComments() async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1), JSON.issue(id: 2, project: "g/q")])))
+        transport.set("notes/1", .respond("[]"))
+        transport.set("notes/2", .respond("[]"))
+        await refreshAndWait()
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, comments: 2), JSON.issue(id: 2, project: "g/q"), JSON.issue(id: 3, project: "g/r", comments: 1)])))
+        transport.set("notes/3", .respond("[]"))
+        await refreshAndWait()
+        board.setVisibility(.project("g/p"))
+        XCTAssertEqual(board.unreadTotal, 4, "前提：未讀包含目前篩選以外的專案（2 則留言＋新單 1 張與它的 1 則留言）")
+
+        board.markAllSeen()
+
+        XCTAssertEqual(board.unreadTotal, 0)
+        let items = loadedSnapshot()?.items ?? []
+        XCTAssertTrue(items.allSatisfy { !board.isFresh($0) && board.unreadCommentCount($0) == 0 })
+    }
+
+    func testMarkAllSeenPostsUnreadDidChangeOnce() async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
+        transport.set("notes/1", .respond("[]"))
+        await refreshAndWait()
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 2)])))
+        await refreshAndWait()
+        var postCount = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: GitLabBoard.unreadDidChange, object: board, queue: nil
+        ) { _ in MainActor.assumeIsolated { postCount += 1 } }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        board.markAllSeen()
+        XCTAssertEqual(postCount, 1)
+        board.markAllSeen()
+        XCTAssertEqual(postCount, 1, "已經全部已讀就不再發")
+    }
+
+    func testMarkAllSeenWithoutDataDoesNothing() {
+        board.markAllSeen()
+        XCTAssertEqual(board.unreadTotal, 0)
+    }
+
     func testOnlyUserSelectionMarksSeen() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1), JSON.issue(id: 2, updated: 2)])))
         transport.set("notes/1", .respond("[]"))

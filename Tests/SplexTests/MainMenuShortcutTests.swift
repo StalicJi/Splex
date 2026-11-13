@@ -63,6 +63,7 @@ final class MainMenuShortcutTests: XCTestCase {
             ("在瀏覽器開啟", "\r", [.command], #selector(MainWindowController.openGitLabItemInBrowser(_:))),
             ("拷貝連結", "", [.command], #selector(MainWindowController.copyGitLabLink(_:))),
             ("拷貝成 prompt", "c", [.command, .option], #selector(MainWindowController.copyGitLabPrompt(_:))),
+            ("全部標為已讀", "", [.command], #selector(MainWindowController.markAllIssuesSeen(_:))),
         ]
         XCTAssertEqual(entries.count, expected.count)
         for (actual, wanted) in zip(entries, expected) {
