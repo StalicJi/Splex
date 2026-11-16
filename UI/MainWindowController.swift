@@ -1007,7 +1007,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             switch task.state {
             case .reviewing: return true
             case .working: return !isBusy
-            case .missing, .cleanupFailed: return false
+            case .missing, .cleanupFailed, .awaitingMerge: return false
             }
         case #selector(pasteReviewFeedback(_:)):
             return task.state == .reviewing && !isBusy && pendingFeedbackCount(for: task.id) > 0
@@ -1019,7 +1019,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(forgetSelectedTask(_:)):
             switch task.state {
             case .cleanupFailed, .missing: return !isBusy
-            case .working, .reviewing: return false
+            case .working, .reviewing, .awaitingMerge: return false
             }
         case #selector(discardSelectedTask(_:)):
             // 任務列的 ⋯ 選單一律有「丟棄任務…」，選單列跟著一致。

@@ -464,6 +464,45 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(saved.last?.tasks.map(\.state), manager.tasks.map(\.state))
     }
 
+    func testAwaitingMergeRoundTrips() throws {
+        var task = Self.task(state: .awaitingMerge, path: "/w/submitted")
+        task.submittedCommit = String(repeating: "b", count: 40)
+
+        let decoded = try JSONDecoder().decode(TaskModel.self, from: JSONEncoder().encode(task))
+
+        XCTAssertEqual(decoded.state, .awaitingMerge)
+        XCTAssertEqual(decoded.submittedCommit, String(repeating: "b", count: 40))
+    }
+
+    func testOldRecordHasNoSubmittedCommit() throws {
+        let data = try JSONEncoder().encode(Self.task(state: .working, path: "/w/old"))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json.removeValue(forKey: "submittedCommit")
+
+        let decoded = try JSONDecoder().decode(TaskModel.self, from: JSONSerialization.data(withJSONObject: json))
+
+        XCTAssertNil(decoded.submittedCommit)
+    }
+
+    /// 等待 merge 的任務比照進行中：worktree 或 Workspace 還在就維持原狀，不見了才標成遺失。
+    func testReconcileMarksMissingAwaitingMergeTask() async throws {
+        let intact = Self.task(state: .awaitingMerge, path: "/w/intact")
+        let folderGone = Self.task(state: .awaitingMerge, path: "/w/gone")
+        directories.insert("/w/intact")
+        git.existingBranches.formUnion([intact.branch, folderGone.branch])
+        var workspaceDocument = WorkspaceDocument()
+        for task in [intact, folderGone] {
+            workspaceDocument.workspaces.append(WorkspaceModel(
+                id: task.workspaceID, name: task.name, projectID: nil, workingDirectory: task.worktreePath,
+                createdAt: Date(), updatedAt: Date()))
+        }
+        let manager = makeManager(document: TaskDocument(tasks: [intact, folderGone]), workspaceDocument: workspaceDocument)
+
+        await manager.reconcileOnLaunch()
+
+        XCTAssertEqual(manager.tasks.map(\.state), [.awaitingMerge, .missing])
+    }
+
     func testReviewChangesUseTaskWorktreeAndBaseBranch() async throws {
         let (manager, id) = try await makeReviewingTask()
 

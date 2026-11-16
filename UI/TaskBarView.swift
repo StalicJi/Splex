@@ -17,6 +17,7 @@ extension TaskState {
         switch self {
         case .working: "進行中"
         case .reviewing: "審閱中"
+        case .awaitingMerge: "等待 merge"
         case .missing: "worktree 遺失"
         case .cleanupFailed: "清理未完成"
         }
@@ -40,6 +41,7 @@ extension TaskState {
     /// 狀態的白話說明（tooltip 用）；進行中與審閱中不需要說明。
     var explanation: String? {
         switch self {
+        case .awaitingMerge: "已送出 MR，等待在 GitLab 合併；合併後由主管清理。"
         case .missing: "找不到這個任務的 Workspace、worktree 資料夾或 branch，只能丟棄或只移除紀錄"
         case .cleanupFailed: "合併或丟棄後，刪除 worktree 或 branch 失敗；可以重試清理"
         case .working, .reviewing: nil
@@ -211,7 +213,8 @@ final class TaskBarView: NSView {
             return canTellApproval ? "\(agent) 在做，等它做完再貼意見" : "\(agent) 在做或等授權，等它停下來再貼意見"
         case (.reviewing, .waiting): return "\(agent) 在等你授權 · ⌥⌘R 回到終端機（意見保留）"
         // 審閱中沒有 agent 或讀不到狀態時，spec 沒有對應句子，不顯示。
-        case (.reviewing, .none), (.reviewing, .unknown), (.cleanupFailed, _), (.missing, _): return nil
+        case (.reviewing, .none), (.reviewing, .unknown), (.cleanupFailed, _), (.missing, _), (.awaitingMerge, _):
+            return nil
         }
     }
 
@@ -229,7 +232,7 @@ final class TaskBarView: NSView {
         case .working: primaryAction = .review
         case .reviewing: primaryAction = .resume
         case .cleanupFailed: primaryAction = .retryCleanup
-        case .missing: primaryAction = nil
+        case .missing, .awaitingMerge: primaryAction = nil
         }
         primaryButton.title = switch primaryAction {
         case .review: "審閱變更"
@@ -285,7 +288,7 @@ final class TaskBarView: NSView {
     private func updateMoreMenu(for state: TaskState) {
         let includesForget = switch state {
         case .cleanupFailed, .missing: true
-        case .working, .reviewing: false
+        case .working, .reviewing, .awaitingMerge: false
         }
         guard includesForget != moreMenuIncludesForget else { return }
         moreMenuIncludesForget = includesForget

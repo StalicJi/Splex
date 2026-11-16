@@ -323,16 +323,19 @@ final class TaskManager {
         update(id) { if $0.state == .reviewing { $0.state = .working } }
     }
 
-    /// App 啟動時呼叫一次：Workspace、worktree 資料夾或任務 branch 不見的標成遺失；審閱中的回到進行中。
+    /// App 啟動時呼叫一次：Workspace、worktree 資料夾或任務 branch 不見的標成遺失；審閱中的回到進行中；等待 merge 的維持原狀。
     /// 清理未完成的任務不檢查，它的 Workspace 本來就可能已刪除。
     func reconcileOnLaunch() async {
         var changed = false
-        for index in tasks.indices where tasks[index].state == .working || tasks[index].state == .reviewing {
+        for index in tasks.indices where tasks[index].state == .working || tasks[index].state == .reviewing
+            || tasks[index].state == .awaitingMerge {
             let task = tasks[index]
             let branchExists = (try? await git.branchExists(task.branch, repository: task.repositoryRoot)) ?? false
             let isIntact = workspaces.workspace(task.workspaceID) != nil && directoryExists(task.worktreePath)
                 && branchExists
-            let state: TaskState = isIntact ? .working : .missing
+            // 等待 merge 的任務完整時維持原狀（不退回進行中），遺失才標 missing。
+            let intactState: TaskState = tasks[index].state == .awaitingMerge ? .awaitingMerge : .working
+            let state: TaskState = isIntact ? intactState : .missing
             if tasks[index].state != state {
                 tasks[index].state = state
                 changed = true
@@ -462,7 +465,7 @@ final class TaskManager {
         case .cleanupFailed, .missing:
             tasks.removeAll { $0.id == id }
             commit()
-        case .working, .reviewing:
+        case .working, .reviewing, .awaitingMerge:
             return
         }
     }

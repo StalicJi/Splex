@@ -99,6 +99,15 @@ final class TaskMenuTests: XCTestCase {
         }
     }
 
+    func testReviewMenuDisabledWhileAwaitingMerge() throws {
+        let (_, window, _) = try makeController(taskState: .awaitingMerge)
+        defer { closeWindow(window) }
+        XCTAssertFalse(validate(#selector(MainWindowController.toggleReview(_:))).isEnabled)
+        XCTAssertFalse(validate(#selector(MainWindowController.mergeSelectedTask(_:))).isEnabled)
+        XCTAssertFalse(validate(#selector(MainWindowController.forgetSelectedTask(_:))).isEnabled)
+        XCTAssertTrue(validate(#selector(MainWindowController.discardSelectedTask(_:))).isEnabled)
+    }
+
     func testRetryCleanupOnlyWhenCleanupFailed() throws {
         let (_, failedWindow, _) = try makeController(
             taskState: .cleanupFailed(step: .removeWorktree, message: "locked"))

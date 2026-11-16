@@ -126,6 +126,17 @@ final class TaskBarTests: XCTestCase {
         }
     }
 
+    func testAwaitingMergeHidesMergeAndKeepsDiscard() throws {
+        let bar = TaskBarView()
+        bar.update(makeTask(in: .awaitingMerge), context: TaskBarContext(unpastedComments: 0, agentStatus: .idle))
+
+        XCTAssertTrue(texts(in: bar).contains("等待 merge"), "\(texts(in: bar))")
+        XCTAssertTrue(visibleButtons(in: bar).filter { $0.title != "" }.isEmpty, "沒有主要按鈕也沒有合併按鈕")
+        XCTAssertNil(TaskBarView.nextStep(for: makeTask(in: .awaitingMerge), status: .idle))
+        let more = try XCTUnwrap(visibleButtons(in: bar).first { $0.accessibilityLabel() == "更多" })
+        XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄任務…"])
+    }
+
     func testCodexNextSteps() {
         let cases: [(TaskState, AgentPaneStatus, String?)] = [
             (.working, .busy, "codex 在做或等授權，等它停下來再審閱"),

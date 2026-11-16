@@ -270,6 +270,7 @@ final class ControlCommandHandler {
         switch state {
         case .working: "working"
         case .reviewing: "reviewing"
+        case .awaitingMerge: "awaitingMerge"
         case .missing: "missing"
         case .cleanupFailed: "cleanupFailed"
         }
