@@ -115,8 +115,8 @@ final class FakeTerminalSession: TerminalSession {
     }
 
     /// 模擬使用者在終端機裡按鍵或貼上。
-    func simulateUserInput() {
-        delegate?.terminalSessionDidReceiveUserInput(self)
+    func simulateUserInput(_ kind: TerminalUserInput = .text) {
+        delegate?.terminalSessionDidReceiveUserInput(self, kind: kind)
     }
 
     /// 模擬 Shell 自行結束（使用者輸入 exit）。

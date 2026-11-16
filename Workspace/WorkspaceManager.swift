@@ -101,6 +101,8 @@ final class WorkspaceManager {
     static let launchedSSHTimeout: TimeInterval = 10
     /// 從發出 `ssh` 或回到本機 Shell 之後還沒按過鍵的窗格，點 SSH 項目時才能在同一個區塊換 Session 重連。
     private var reconnectableSessions: Set<SessionID> = []
+    /// 使用者在窗格輸入列打了字、還沒送出（Return／Ctrl-C 會清掉）；主管 agent 「執行一輪」據此避開草稿。
+    private var sessionsWithUnsentInput: Set<SessionID> = []
     /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
     private var lastVisitedAt: [SessionID: Date] = [:]
     private let now: () -> Date
@@ -1384,6 +1386,7 @@ final class WorkspaceManager {
         let launchedCount = launchedSSH.count
         launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
         reconnectableSessions = reconnectableSessions.filter(sessions.isLive)
+        sessionsWithUnsentInput = sessionsWithUnsentInput.filter(sessions.isLive)
         commandTracker.retain { sessions.isLive($0) }
         return removedNotices || agentWaitingBySession.count != waitingCount || launchedSSH.count != launchedCount
     }
@@ -1601,10 +1604,20 @@ extension WorkspaceManager: TerminalSessionDelegate {
         }
     }
 
+    /// 這個窗格是否有使用者還沒送出的輸入。
+    func hasUnsentInput(_ sessionID: SessionID) -> Bool {
+        sessionsWithUnsentInput.contains(sessionID)
+    }
+
     /// 使用者在終端機裡輸入就是回應了它，連回答完成也清掉（The Answered Rule）。
     /// 按過鍵的 Shell 也不能再被重用；這和有沒有提示無關，所以要在判斷提示之前處理。
-    func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {
+    func terminalSessionDidReceiveUserInput(_ session: TerminalSession, kind: TerminalUserInput) {
         guard let (_, sessionID) = location(of: session) else { return }
+        switch kind {
+        case .text: sessionsWithUnsentInput.insert(sessionID)
+        case .submit, .interrupt: sessionsWithUnsentInput.remove(sessionID)
+        case .other: break
+        }
         reconnectableSessions.remove(sessionID)
         guard pendingAttention.remove(sessionID) else { return }
         onChange?(.attention)

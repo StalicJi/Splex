@@ -46,9 +46,9 @@ final class GhosttyTerminalSession: TerminalSession {
         surfaceView.onApplicationDidBecomeActive = { [weak self] in
             self?.search.refreshFromPasteboard()
         }
-        surfaceView.onUserInput = { [weak self] in
+        surfaceView.onUserInput = { [weak self] kind in
             guard let self else { return }
-            self.delegate?.terminalSessionDidReceiveUserInput(self)
+            self.delegate?.terminalSessionDidReceiveUserInput(self, kind: kind)
         }
     }
 
