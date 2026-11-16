@@ -156,6 +156,14 @@ final class ControlCommandLineTests: XCTestCase {
         assertUsageError(["task", "new", "--name", "a", "--name", "b", "--prompt", "x"])
     }
 
+    func testParsesUsageRecordClaude() {
+        XCTAssertEqual(parse(["usage", "record-claude"]), .recordClaudeUsage)
+        guard case .usageError(let message, _) = parse(["usage", "x"]) else { return XCTFail("應為參數錯誤") }
+        XCTAssertTrue(message.contains("usage x"), message)
+        XCTAssertTrue(ControlCommandLine.helpText.contains("splex usage record-claude"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("給 Claude Code statusline 用"))
+    }
+
     func testAgentOptionSelectsCodex() {
         XCTAssertEqual(
             parse(["task", "new", "--name", "n", "--prompt", "p", "--agent", "codex"]),

@@ -238,4 +238,17 @@ final class SplexCLIEndToEndTests: XCTestCase {
         XCTAssertEqual(run.exitCode, 0)
         XCTAssertEqual(run.stdout, ControlCommandLine.helpText + "\n")
     }
+
+    func testUsageRecordClaudeRunsWithoutService() throws {
+        let snapshot = root + "/splex-usage.json"
+        let input = #"{"rate_limits":{"five_hour":{"used_percentage":6,"resets_at":1800010000}}}"#
+
+        let run = try runCLI(
+            ["usage", "record-claude"],
+            environment: ["PATH": "/usr/bin:/bin", "SPLEX_CLAUDE_USAGE_FILE": snapshot], standardInput: input)
+
+        XCTAssertEqual(run.exitCode, 0, run.stderr)
+        XCTAssertEqual(run.stdout, "")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: snapshot))
+    }
 }

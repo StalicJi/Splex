@@ -11,6 +11,8 @@ enum ParseOutcome: Sendable, Equatable {
     case request(ControlCommand, json: Bool)
     case help(String)
     case version(String)
+    /// `splex usage record-claude`：從 stdin 讀 statusline JSON 記錄 Claude 用量，不需要 Splex 服務。
+    case recordClaudeUsage
     /// `json` 是 argv 裡有沒有 `--json` 旗標（當成選項值的 `--json` 不算），讓 main 決定錯誤用哪種格式輸出。
     case usageError(String, json: Bool)
 }
@@ -49,6 +51,7 @@ enum ControlCommandLine {
         }
         do {
             if let message = parsed.firstError { throw UsageError(message: message) }
+            if let outcome = try usageOutcome(from: parsed) { return outcome }
             let command = try makeCommand(from: parsed, cwd: cwd, readPrompt: readPrompt)
             return .request(command, json: parsed.json)
         } catch let error as UsageError {
@@ -108,6 +111,16 @@ enum ControlCommandLine {
     private static func helpTopic(for words: [String]) -> String {
         guard words.count >= 2, words[0] == "task" else { return helpText }
         return commandHelp("task \(words[1])") ?? helpText
+    }
+
+    /// `usage` 是本機指令，不送請求給 Splex；不是 `usage` 開頭就回 nil 交給一般流程。
+    private static func usageOutcome(from parsed: ParsedArguments) throws -> ParseOutcome? {
+        guard parsed.words.first == "usage" else { return nil }
+        guard parsed.words.count == 2, parsed.words[1] == "record-claude", parsed.options.isEmpty else {
+            let subcommand = parsed.words.dropFirst().joined(separator: " ")
+            throw UsageError(message: "不認得的子指令：usage \(subcommand)。用法見 splex --help")
+        }
+        return .recordClaudeUsage
     }
 
     private static func makeCommand(
@@ -406,6 +419,8 @@ enum ControlCommandLine {
         \(exitCodeSection)
 
         \(allowlistSection)
+
+        \(usageSection)
         """
 
     static func commandHelp(_ name: String) -> String? {
@@ -436,6 +451,7 @@ enum ControlCommandLine {
           splex task list
           splex task status <ID>
           splex task wait <ID>… [--timeout <秒>]
+          splex usage record-claude
         """
 
     private static let newSection = """
@@ -503,6 +519,12 @@ enum ControlCommandLine {
           2  參數錯誤（CLI 自己檢查，沒有送出請求）
           3  連不到 Splex，或 Splex 忙碌中
           4  wait 逾時
+        """
+
+    private static let usageSection = """
+        記錄 Claude 用量：splex usage record-claude
+          給 Claude Code statusline 用：從 stdin 讀 statusline 的 JSON，把 rate_limits 合併進 ~/.claude/splex-usage.json。
+          不需要 Splex 服務，不輸出任何文字，結束碼一律 0；通常由 Splex 產生的 statusline 腳本呼叫，不必手動執行。
         """
 
     private static let allowlistSection = """
