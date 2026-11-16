@@ -62,11 +62,11 @@ final class MergeRequestCheckTests: XCTestCase {
     private let root = "/work/repo"
 
     private func checker(
-        origin: OriginLookup, baseURL: URL?? = nil, transport: GitLabFakeTransport = GitLabFakeTransport()
+        origin: OriginLookup, transport: GitLabFakeTransport = GitLabFakeTransport()
     ) -> GitLabMergeChecker {
         let probe = ScopeFakeProbe()
         probe.set(root, origin)
-        let configured = baseURL ?? self.baseURL
+        let configured = baseURL
         return GitLabMergeChecker(
             resolver: IssueScopeResolver(probe: probe),
             tokenReader: GitLabFakeTokenReader(counter: GitLabCallCounter()),
@@ -92,15 +92,23 @@ final class MergeRequestCheckTests: XCTestCase {
         XCTAssertEqual(result, .merged)
     }
 
-    func testMissingBaseURLIsUnavailable() async {
-        let checker = checker(origin: .url("https://gitlab.internal/group/web.git"), baseURL: .some(nil))
+    func testMissingBaseURLIsUnavailableWithoutAnyLookup() async {
+        let transport = GitLabFakeTransport()
+        let probe = ScopeFakeProbe()
+        probe.set(root, .url("https://gitlab.internal/group/web.git"))
+        let checker = GitLabMergeChecker(
+            resolver: IssueScopeResolver(probe: probe),
+            tokenReader: GitLabFakeTokenReader(counter: GitLabCallCounter()),
+            transport: transport,
+            baseURL: { nil })
         do {
             _ = try await checker.check(branch: "b", commit: "c", repositoryRoot: root)
             XCTFail("應該丟錯")
         } catch {
-            // 沒有設定 GitLab 網址時範圍就不是 GitLab 專案。
-            XCTAssertEqual(error as? MergeCheckError, .notGitLabProject)
+            guard case .unavailable = error as? MergeCheckError else { return XCTFail("錯誤種類不對：\(error)") }
         }
+        XCTAssertEqual(probe.startedCount(root), 0, "沒有網址就不必判斷範圍")
+        XCTAssertEqual(transport.requestCount("/api/v4/projects/group/web/merge_requests"), 0)
     }
 
     func testTransportFailureIsUnavailable() async {

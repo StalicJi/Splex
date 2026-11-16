@@ -50,11 +50,14 @@ struct GitLabMergeChecker: MergeRequestChecking {
     }
 
     func check(branch: String, commit: String, repositoryRoot: String) async throws -> MergeRequestOutcome {
-        let gitLabURL = baseURL()
+        // 沒設定網址是設定問題，不能和「這個 repo 不是 GitLab 專案」混在一起。
+        guard let gitLabURL = baseURL() else {
+            throw MergeCheckError.unavailable("尚未在 Splex 設定 GitLab 網址")
+        }
         let scope = await resolver.scope(
             for: IssueLocation(directory: repositoryRoot, isSSHPane: false),
             settings: IssueScopeSettings(gitLabBaseURL: gitLabURL, isGitHubEnabled: false))
-        guard case .project(.gitLab, let projectPath) = scope, let gitLabURL else {
+        guard case .project(.gitLab, let projectPath) = scope else {
             throw MergeCheckError.notGitLabProject
         }
         do {
