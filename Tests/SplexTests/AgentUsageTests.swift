@@ -8,6 +8,8 @@ final class AgentUsageTests: XCTestCase {
     private var root: URL!
     private var savedProviders: Any?
     private let providersKey = "SplexUsageProviders"
+    private var savedPromptDismissed: Any?
+    private let promptDismissedKey = "SplexClaudeUsagePromptDismissed"
 
     override func setUp() async throws {
         try await super.setUp()
@@ -16,11 +18,14 @@ final class AgentUsageTests: XCTestCase {
         // 設定與 Debug App 共用 UserDefaults，測試結束後還原使用者的選擇。
         savedProviders = UserDefaults.standard.object(forKey: providersKey)
         UserDefaults.standard.removeObject(forKey: providersKey)
+        savedPromptDismissed = UserDefaults.standard.object(forKey: promptDismissedKey)
+        UserDefaults.standard.removeObject(forKey: promptDismissedKey)
     }
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: root)
         UserDefaults.standard.set(savedProviders, forKey: providersKey)
+        UserDefaults.standard.set(savedPromptDismissed, forKey: promptDismissedKey)
         try await super.tearDown()
     }
 
@@ -70,6 +75,67 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(AgentUsageStatusView.color(forPercent: 10), .labelColor)
     }
 
+    // MARK: - 不退回舊數字
+
+    private func window(_ percent: Double, resetsAt seconds: TimeInterval?) -> AgentUsageWindow {
+        AgentUsageWindow(usedPercent: percent, resetsAt: seconds.map(Date.init(timeIntervalSince1970:)))
+    }
+
+    private func usage(_ fiveHour: AgentUsageWindow?, _ weekly: AgentUsageWindow?, updatedAt seconds: TimeInterval) -> AgentUsage {
+        AgentUsage(provider: .claude, fiveHour: fiveHour, weekly: weekly, updatedAt: Date(timeIntervalSince1970: seconds))
+    }
+
+    func testFresherWindowComparesResetTimeThenPercent() {
+        let current = window(30, resetsAt: 10_000)
+        XCTAssertEqual(AgentUsageWindow.fresher(window(45, resetsAt: 10_000), than: current)?.usedPercent, 45, "同一個區間用量上升")
+        XCTAssertEqual(AgentUsageWindow.fresher(window(20, resetsAt: 10_000), than: current)?.usedPercent, 30, "同一個區間百分比變低是舊數字")
+        XCTAssertEqual(AgentUsageWindow.fresher(window(20, resetsAt: 10_000 + 120), than: current)?.usedPercent, 30,
+                       "重設時間差不到 10 分鐘仍算同一個區間")
+        XCTAssertEqual(AgentUsageWindow.fresher(window(70, resetsAt: 10_000 - 18_000), than: current)?.usedPercent, 30,
+                       "上一個區間的數字再高也不採用")
+        XCTAssertEqual(AgentUsageWindow.fresher(window(2, resetsAt: 10_000 + 18_000), than: current)?.usedPercent, 2,
+                       "新的區間剛開始，百分比低也要採用")
+        XCTAssertEqual(AgentUsageWindow.fresher(nil, than: current), current, "讀到的沒有這個區間時保留")
+        XCTAssertEqual(AgentUsageWindow.fresher(current, than: nil), current)
+        XCTAssertEqual(AgentUsageWindow.fresher(window(5, resetsAt: nil), than: current)?.usedPercent, 5, "沒有重設時間無從比較，用新讀到的")
+    }
+
+    /// 截圖的情況：畫面上是新 session 的「5h 6%  7d 28%」，舊 session 寫進來「5h 沒資料、7d 19%」。
+    func testUsageKeepsDisplayedNumbersWhenReadingOlderSession() {
+        let displayed = usage(window(6, resetsAt: 20_000), window(28, resetsAt: 600_000), updatedAt: 1_000)
+        let older = usage(nil, window(19, resetsAt: 600_000), updatedAt: 1_030)
+        XCTAssertEqual(older.keepingFresher(than: displayed), displayed, "數字與更新時間都不變，太久沒更新時照樣變淡")
+
+        let newer = usage(window(9, resetsAt: 20_000), window(19, resetsAt: 600_000), updatedAt: 1_060)
+        let merged = newer.keepingFresher(than: displayed)
+        XCTAssertEqual(merged.fiveHour?.usedPercent, 9, "採用較新的區間")
+        XCTAssertEqual(merged.weekly?.usedPercent, 28, "舊的區間仍擋下")
+        XCTAssertEqual(merged.updatedAt, Date(timeIntervalSince1970: 1_060), "有採用就更新時間")
+
+        XCTAssertEqual(older.keepingFresher(than: nil), older, "畫面上還沒有數字時直接顯示")
+    }
+
+    /// 定時讀取讀到舊 session 寫的快照時，狀態列維持原本的數字；同一區間用量上升時照常更新。
+    func testStatusViewIgnoresOlderSnapshot() throws {
+        let reader = try makeReader()
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: try makeConnection())
+        refresh(view)
+        XCTAssertEqual(view.usages.first?.fiveHour?.usedPercent, 23.5)
+
+        try #"{"updated_at":1792231000,"rate_limits":{"seven_day":{"used_percentage":12,"resets_at":1792800000}}}"#
+            .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
+        refresh(view)
+        let segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
+        XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["5h 24%  7d 41%"], "不退回舊數字")
+        XCTAssertEqual(view.usages.first?.updatedAt, Date(timeIntervalSince1970: 1_792_230_970), "更新時間也不被舊數字刷新")
+
+        try claudeSnapshot.replacingOccurrences(of: "41.2", with: "47")
+            .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
+        refresh(view)
+        XCTAssertEqual(view.usages.first?.weekly?.usedPercent, 47, "新數字照常更新")
+    }
+
     // MARK: - 讀檔
 
     /// 最新的 Codex 紀錄沒有用量事件（剛開的 session）時，往前找上一份有的。
@@ -83,7 +149,7 @@ final class AgentUsageTests: XCTestCase {
     // MARK: - 狀態列與設定
 
     func testStatusViewShowsEnabledProvidersOnly() throws {
-        let view = AgentUsageStatusView(reader: try makeReader(), now: { Date(timeIntervalSince1970: 1_792_230_000) })
+        let view = AgentUsageStatusView(reader: try makeReader(), now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: try makeConnection())
         refresh(view)
         XCTAssertEqual(view.usages.map(\.provider), [.claude, .codex], "預設全部顯示")
         XCTAssertFalse(view.isHidden)
@@ -111,7 +177,7 @@ final class AgentUsageTests: XCTestCase {
         AgentUsagePreferences.setEnabled(false, for: .codex)
 
         var now = Date(timeIntervalSince1970: 1_792_230_970 + 60)
-        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { now })
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { now }, connection: try makeConnection())
         refresh(view)
         var segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
         XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["5h —  7d 41%"], "缺的區間佔位")
@@ -132,7 +198,7 @@ final class AgentUsageTests: XCTestCase {
     /// 定時讀取之間數字可能落後，最右邊的 ↻ 按鈕按下就立刻重讀；整段隱藏時按鈕跟著隱藏。
     func testRefreshButtonRereadsUsageImmediately() throws {
         let reader = try makeReader()
-        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) })
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: try makeConnection())
         refresh(view)
         let button = try XCTUnwrap(view.arrangedSubviews.last as? NSButton, "↻ 放在最右邊")
         XCTAssertEqual(button.toolTip, "重新整理用量")
@@ -154,6 +220,7 @@ final class AgentUsageTests: XCTestCase {
     func testSettingsCheckboxesToggleProviders() throws {
         let gitHub = makeGitHubSettingsDoubles()
         let settings = SettingsWindowController(
+            claudeConnection: try makeConnection(),
             gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         settings.showWindow(nil)
         defer { settings.close() }
@@ -166,34 +233,283 @@ final class AgentUsageTests: XCTestCase {
     }
 
     func testSettingsExplainsProviderWithoutData() throws {
-        let claudeUsage = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: Date())
-        var claudeHasData = false
         let gitHub = makeGitHubSettingsDoubles()
-        let settings = SettingsWindowController(usageReader: { provider in
-            provider == .claude && claudeHasData ? claudeUsage : nil
-        }, gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        let settings = SettingsWindowController(
+            usageReader: { _ in nil }, claudeConnection: try makeConnection(),
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         defer { settings.close() }
-        let claudeText = "目前讀不到 Claude Code 用量：需要 statusline 寫出 ~/.claude/splex-usage.json"
         let codexText = "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"
 
         settings.showWindow(nil)
         var texts = visibleLabelTexts(in: settings.window?.contentView)
-        XCTAssertTrue(texts.contains { $0.contains(claudeText) })
-        XCTAssertTrue(texts.contains { $0.contains(codexText) })
-
-        claudeHasData = true
-        settings.showWindow(nil)
-        texts = visibleLabelTexts(in: settings.window?.contentView)
-        XCTAssertFalse(texts.contains { $0.contains(claudeText) }, "有資料就不說讀不到")
+        XCTAssertTrue(texts.contains { $0.contains("還沒接上 Claude Code") })
+        XCTAssertFalse(texts.contains { $0.contains("需要 statusline 寫出") })
         XCTAssertTrue(texts.contains { $0.contains(codexText) })
 
         let codex = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView).first { $0.title == "Codex" })
         codex.performClick(nil)
         texts = visibleLabelTexts(in: settings.window?.contentView)
         XCTAssertFalse(texts.contains { $0.contains(codexText) }, "取消勾選後不再說明")
+
+        let claude = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView).first { $0.title == "Claude Code" })
+        claude.performClick(nil)
+        texts = visibleLabelTexts(in: settings.window?.contentView)
+        XCTAssertFalse(texts.contains { $0.contains("還沒接上 Claude Code") }, "取消勾選 Claude Code 就不顯示那一行")
+        XCTAssertNil(connectionButton(in: settings), "也不顯示按鈕")
+    }
+
+    func testSettingsShowsConnectionStates() throws {
+        let claudeFolder = home.appending(path: ".claude")
+        let claudeUsage = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: Date())
+        var hasData = false
+        let gitHub = makeGitHubSettingsDoubles()
+        let connection = ClaudeUsageConnection(home: home, cliPath: "/nonexistent/splex")
+        let settings = SettingsWindowController(
+            usageReader: { $0 == .claude && hasData ? claudeUsage : nil }, claudeConnection: connection,
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        defer { settings.close() }
+
+        func check(_ text: String, button: String?, _ message: String) {
+            settings.showWindow(nil)
+            let texts = visibleLabelTexts(in: settings.window?.contentView)
+            XCTAssertTrue(texts.contains { $0.contains(text) }, "\(message)：缺少「\(text)」")
+            XCTAssertEqual(connectionButton(in: settings)?.title, button, message)
+        }
+
+        check("沒有偵測到 Claude Code", button: nil, "沒有 ~/.claude")
+
+        try FileManager.default.createDirectory(at: claudeFolder, withIntermediateDirectories: true)
+        let outcome = ClaudeUsageConnectionPrompt.run(connection: connection, present: { _ in .alertFirstButtonReturn })
+        XCTAssertEqual(outcome, .connected)
+        hasData = false
+        check(ClaudeUsageConnectionPrompt.connectedWaitingNotice, button: "中斷連接", "已接上、還沒資料")
+        hasData = true
+        check("已接上", button: "中斷連接", "已接上、有資料")
+
+        try #"{"statusLine":{"type":"command","command":"echo mine"}}"#
+            .write(to: claudeFolder.appending(path: "settings.json"), atomically: true, encoding: .utf8)
+        check("statusline 已被改掉，用量不會再更新", button: "重新接上", "被改掉")
+
+        try FileManager.default.removeItem(at: claudeFolder.appending(path: "splex-statusline-original.json"))
+        check("目前由你自己的 statusline 提供", button: "接上 Claude Code", "自己的 statusline")
+    }
+
+    func testSettingsConnectAndDisconnect() throws {
+        let connection = try makeConnection()
+        let gitHub = makeGitHubSettingsDoubles()
+        var promptCount = 0
+        let settings = SettingsWindowController(
+            usageReader: { _ in nil }, claudeConnection: connection,
+            claudePrompt: { connection in
+                promptCount += 1
+                return ClaudeUsageConnectionPrompt.run(connection: connection, present: { _ in .alertFirstButtonReturn })
+            },
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        defer { settings.close() }
+        settings.showWindow(nil)
+        XCTAssertEqual(connectionButton(in: settings)?.title, "接上 Claude Code")
+
+        connectionButton(in: settings)?.performClick(nil)
+        XCTAssertEqual(promptCount, 1)
+        XCTAssertTrue(visibleLabelTexts(in: settings.window?.contentView).contains { $0.contains(ClaudeUsageConnectionPrompt.connectedWaitingNotice) })
+        XCTAssertEqual(connectionButton(in: settings)?.title, "中斷連接")
+
+        connectionButton(in: settings)?.performClick(nil)
+        XCTAssertEqual(promptCount, 1, "中斷連接不經過確認視窗")
+        XCTAssertEqual(connectionButton(in: settings)?.title, "接上 Claude Code")
+        let settingsData = try Data(contentsOf: home.appending(path: ".claude/settings.json"))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: settingsData) as? [String: Any])
+        XCTAssertNil(object["statusLine"])
+    }
+
+    /// 狀態列聽 `AgentUsagePreferences.didChange` 重新整理；設定頁按完接上／中斷連接後要馬上更新。
+    func testSettingsConnectionButtonsNotifyStatusBar() throws {
+        let connection = try makeConnection()
+        let gitHub = makeGitHubSettingsDoubles()
+        let settings = SettingsWindowController(
+            usageReader: { _ in nil }, claudeConnection: connection,
+            claudePrompt: { ClaudeUsageConnectionPrompt.run(connection: $0, present: { _ in .alertFirstButtonReturn }) },
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        defer { settings.close() }
+        settings.showWindow(nil)
+
+        let connected = expectation(forNotification: AgentUsagePreferences.didChange, object: nil)
+        connectionButton(in: settings)?.performClick(nil)
+        wait(for: [connected], timeout: 1)
+        XCTAssertEqual(connectionButton(in: settings)?.title, "中斷連接")
+
+        let disconnected = expectation(forNotification: AgentUsagePreferences.didChange, object: nil)
+        connectionButton(in: settings)?.performClick(nil)
+        wait(for: [disconnected], timeout: 1)
+        XCTAssertEqual(connectionButton(in: settings)?.title, "接上 Claude Code")
+    }
+
+    func testSettingsDisconnectFailureShowsErrorAlert() throws {
+        let connection = try makeConnection()
+        let gitHub = makeGitHubSettingsDoubles()
+        var alerts: [NSAlert] = []
+        let settings = SettingsWindowController(
+            usageReader: { _ in nil }, claudeConnection: connection,
+            claudePrompt: { ClaudeUsageConnectionPrompt.run(connection: $0, present: { _ in .alertFirstButtonReturn }) },
+            claudeErrorPresenter: { alerts.append($0) },
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        defer { settings.close() }
+        settings.showWindow(nil)
+        connectionButton(in: settings)?.performClick(nil)
+        try "壞掉".write(to: home.appending(path: ".claude/settings.json"), atomically: true, encoding: .utf8)
+        connectionButton(in: settings)?.performClick(nil)
+        XCTAssertEqual(alerts.count, 1)
+        XCTAssertEqual(alerts.first?.informativeText, ClaudeUsageConnectionError.unreadableSettings.message)
+    }
+
+    // MARK: - 啟用用量（狀態列提示與確認視窗）
+
+    func testStatusViewOffersConnectWhenNotConnected() throws {
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let view = makeView(connection: try makeConnection())
+        refresh(view)
+        XCTAssertEqual(view.claudeState, .notConnected)
+        XCTAssertFalse(view.isHidden)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: view).first { $0.title == "啟用用量" })
+        XCTAssertEqual(button.toolTip, "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量")
+        XCTAssertFalse(button.isBordered)
+        XCTAssertEqual(button.accessibilityLabel(), "啟用用量")
+    }
+
+    func testDeclineHidesConnectOffer() throws {
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let view = makeView(connection: try makeConnection(), prompt: { _ in .declined })
+        refresh(view)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: view).first { $0.title == "啟用用量" })
+        button.performClick(nil)
+        XCTAssertTrue(AgentUsagePreferences.isClaudePromptDismissed)
+        waitUntil("按下「不要」後提示消失") { view.isHidden }
+        XCTAssertFalse(descendants(of: NSButton.self, in: view).contains { $0.title == "啟用用量" })
+    }
+
+    func testAcceptConnectsAndShowsPlaceholder() throws {
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let connection = try makeConnection()
+        let view = makeView(connection: connection, prompt: {
+            ClaudeUsageConnectionPrompt.run(connection: $0, present: { _ in .alertFirstButtonReturn })
+        })
+        refresh(view)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: view).first { $0.title == "啟用用量" })
+        button.performClick(nil)
+
+        XCTAssertEqual(connection.currentStatusLineCommand(), ClaudeUsageConnection.statusLineCommand)
+        waitUntil("接上後顯示佔位") { view.claudeState == .connected(hasData: false) }
+        let segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
+        XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["5h —  7d —"])
+        XCTAssertTrue(segment.toolTip?.contains("已接上") == true, segment.toolTip ?? "")
+        XCTAssertTrue(segment.toolTip?.contains(ClaudeUsageConnectionPrompt.restartNotice) == true)
+        XCTAssertFalse(descendants(of: NSButton.self, in: view).contains { $0.title == "啟用用量" })
+    }
+
+    func testOverriddenStatusLineAddsHint() throws {
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let connection = try makeConnection()
+        try connection.connect()
+        let settings = home.appending(path: ".claude/settings.json")
+        try #"{"statusLine":{"type":"command","command":"echo mine"}}"#.write(to: settings, atomically: true, encoding: .utf8)
+        let view = AgentUsageStatusView(
+            reader: try makeReader(), refreshInterval: 3600,
+            now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: connection)
+        refresh(view)
+        XCTAssertEqual(view.claudeState, .overridden)
+        let segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
+        XCTAssertTrue(segment.toolTip?.contains("statusline 已被改掉，到設定頁重新接上") == true, segment.toolTip ?? "")
+        XCTAssertTrue(segment.toolTip?.contains("Claude：5 小時") == true, "原本的 tooltip 仍在")
+    }
+
+    func testConfirmAlertText() {
+        let alert = ClaudeUsageConnectionPrompt.makeConfirmAlert(for: .modifySettings(hasOriginalStatusLine: true, backsUpSettings: true))
+        XCTAssertEqual(alert.messageText, "讓 Splex 接上 Claude Code 的狀態列？")
+        let text = alert.informativeText
+        XCTAssertTrue(text.contains("Splex 會修改 ~/.claude/settings.json 的 statusLine，讓 Claude Code 把 5 小時與每週用量交給 Splex。"))
+        XCTAssertTrue(text.contains("你原本的狀態列會照常顯示。"))
+        XCTAssertTrue(text.contains("改之前會備份成 settings.json.splex-backup，之後可以在 Splex 設定裡中斷連接，還原原本的設定。"))
+        XCTAssertTrue(text.contains("已經開著的 claude 要重開才會生效。"))
+        XCTAssertEqual(alert.buttons.map(\.title), ["啟用", "不要"])
+
+        let without = ClaudeUsageConnectionPrompt.makeConfirmAlert(for: .modifySettings(hasOriginalStatusLine: false, backsUpSettings: true))
+        XCTAssertFalse(without.informativeText.contains("你原本的狀態列會照常顯示"))
+
+        let noSettings = ClaudeUsageConnectionPrompt.makeConfirmAlert(for: .modifySettings(hasOriginalStatusLine: false, backsUpSettings: false))
+        XCTAssertFalse(noSettings.informativeText.contains("備份"), "沒有 settings.json 就沒有東西可備份")
+        XCTAssertTrue(noSettings.informativeText.contains("之後可以在 Splex 設定裡中斷連接，還原原本的設定。"))
+        XCTAssertTrue(noSettings.informativeText.contains("已經開著的 claude 要重開才會生效。"))
+    }
+
+    /// settings.json 已經指向 Splex、只是轉接腳本不見時，接上只補腳本，確認視窗不能說會改 settings.json。
+    func testRestoreScriptAlertDoesNotClaimToModifySettings() {
+        let alert = ClaudeUsageConnectionPrompt.makeConfirmAlert(for: .restoreScript)
+        XCTAssertEqual(alert.messageText, "讓 Splex 補回 Claude Code 的轉接腳本？")
+        let text = alert.informativeText
+        XCTAssertFalse(text.contains("Splex 會修改 ~/.claude/settings.json"), text)
+        XCTAssertFalse(text.contains("備份"), text)
+        XCTAssertTrue(text.contains("不會修改 settings.json"), text)
+        XCTAssertTrue(text.contains("~/.claude/splex-statusline.sh"), text)
+        XCTAssertEqual(alert.buttons.map(\.title), ["補回", "不要"])
+    }
+
+    func testRunRestoresMissingScriptWithRestoreAlert() throws {
+        let connection = try makeConnection()
+        let settingsURL = home.appending(path: ".claude/settings.json")
+        let settings = Data(#"{"statusLine":{"command":"sh \"$HOME/.claude/splex-statusline.sh\"","type":"command"}}"#.utf8)
+        try settings.write(to: settingsURL)
+        var texts: [String] = []
+
+        let outcome = ClaudeUsageConnectionPrompt.run(connection: connection) { alert in
+            texts.append(alert.informativeText)
+            return .alertFirstButtonReturn
+        }
+
+        XCTAssertEqual(outcome, .connected)
+        XCTAssertEqual(texts.count, 1, "補回成功不跳錯誤視窗")
+        XCTAssertTrue(texts.first?.contains("不會修改 settings.json") ?? false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: ".claude/splex-statusline.sh").path))
+        XCTAssertEqual(try Data(contentsOf: settingsURL), settings)
+    }
+
+    func testRunMentionsBackupOnlyWithSettingsFile() throws {
+        let connection = try makeConnection()
+        var texts: [String] = []
+        let decline: (NSAlert) -> NSApplication.ModalResponse = { alert in
+            texts.append(alert.informativeText)
+            return .alertSecondButtonReturn
+        }
+
+        XCTAssertEqual(ClaudeUsageConnectionPrompt.run(connection: connection, present: decline), .declined)
+        try "{}".write(to: home.appending(path: ".claude/settings.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(ClaudeUsageConnectionPrompt.run(connection: connection, present: decline), .declined)
+
+        XCTAssertEqual(texts.count, 2)
+        XCTAssertFalse(texts.first?.contains("備份") ?? true)
+        XCTAssertTrue(texts.last?.contains("settings.json.splex-backup") ?? false)
+    }
+
+    func testRunShowsErrorWhenSettingsInvalid() throws {
+        let connection = try makeConnection()
+        try "not json".write(to: home.appending(path: ".claude/settings.json"), atomically: true, encoding: .utf8)
+        var alerts: [NSAlert] = []
+        let outcome = ClaudeUsageConnectionPrompt.run(connection: connection, present: { alert in
+            alerts.append(alert)
+            return .alertFirstButtonReturn
+        })
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(alerts.count, 2)
+        XCTAssertEqual(alerts.last?.informativeText, ClaudeUsageConnectionError.unreadableSettings.message)
     }
 
     // MARK: - 輔助
+
+    private static let connectionButtonTitles = ["接上 Claude Code", "中斷連接", "重新接上"]
+
+    private func connectionButton(in settings: SettingsWindowController) -> NSButton? {
+        descendants(of: NSButton.self, in: settings.window?.contentView)
+            .first { Self.connectionButtonTitles.contains($0.title) && !$0.isHiddenOrHasHiddenAncestor }
+    }
 
     private func visibleLabelTexts(in root: NSView?) -> [String] {
         descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
@@ -212,6 +528,26 @@ final class AgentUsageTests: XCTestCase {
         try codexLine(timestamp: "2026-10-15T02:00:00.000Z", primary: 34, secondary: 56).write(to: older, atomically: true, encoding: .utf8)
         try #"{"timestamp":"2026-10-16T01:00:00.000Z","type":"session_meta","payload":{}}"#.write(to: newer, atomically: true, encoding: .utf8)
         return AgentUsageReader(claudeSnapshot: claude, codexSessions: sessions)
+    }
+
+    private var home: URL { root.appending(path: "home") }
+
+    /// 暫存假 HOME 的 `~/.claude`：有資料夾、沒有 Splex 的接上紀錄，有快照時就是 `.ownStatusLine`。
+    private func makeConnection() throws -> ClaudeUsageConnection {
+        try FileManager.default.createDirectory(at: home.appending(path: ".claude"), withIntermediateDirectories: true)
+        return ClaudeUsageConnection(home: home, cliPath: "/nonexistent/splex")
+    }
+
+    /// 沒有任何快照與 Codex 紀錄的讀取器，用來走「還沒接上」。
+    private func makeView(
+        connection: ClaudeUsageConnection,
+        prompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = { _ in .declined }
+    ) -> AgentUsageStatusView {
+        let reader = AgentUsageReader(
+            claudeSnapshot: root.appending(path: "none/splex-usage.json"), codexSessions: root.appending(path: "none/sessions"))
+        return AgentUsageStatusView(
+            reader: reader, refreshInterval: 3600,
+            now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: connection, prompt: prompt)
     }
 
     private func refresh(_ view: AgentUsageStatusView) {

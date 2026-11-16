@@ -12,6 +12,9 @@ enum SplexCommand {
             return (text + "\n", "", 0)
         case .usageError(let message, let json):
             return ControlCommandLine.renderLocalError(.usageError, message: message, json: json)
+        case .recordClaudeUsage:
+            recordClaudeUsage(environment: environment)
+            return ("", "", 0)
         case .request(let command, let json):
             guard let socketPath = environment["SPLEX_SOCKET"], !socketPath.isEmpty,
                   let token = environment["SPLEX_SESSION_TOKEN"], !token.isEmpty else {
@@ -25,6 +28,14 @@ enum SplexCommand {
                 return ControlCommandLine.renderLocalError(.connectionFailed, message: failure.message, json: json)
             }
         }
+    }
+
+    /// statusline 的 stdout 會顯示在 claude 畫面上，所以不論成敗都不輸出；超過上限的輸入不記錄。
+    private static func recordClaudeUsage(environment: [String: String]) {
+        guard let input = try? readLimited(FileHandle.standardInput),
+              input.count <= ControlProtocol.maxPromptBytes else { return }
+        ClaudeUsageRecorder.record(
+            statusLineInput: input, snapshotURL: ClaudeUsageRecorder.snapshotURL(environment: environment), now: Date())
     }
 
     private static func readPrompt(_ source: PromptSource) throws -> Data {

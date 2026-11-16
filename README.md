@@ -23,6 +23,19 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；背景窗格的長指令（跑超過門檻，預設 10 秒，可在設定調整）結束時也會標示，成功 WAIT、失敗 FAIL，需要 shell integration；⌘⇧U 依新到舊跳到需要注意的終端機
 - 我的單（⌃⌘G，需先設定 GitLab 網址或勾選 GitHub）：蓋住內容區，只列目前 Workspace 專案的單（依 git origin 篩選，來源是 GitHub 或設定的 GitLab），指派給你或你開的 Task 與 Issue（只列還開著的單，每個來源（指派給我、我開的）最多 100 張，GitHub 的 100 筆含 PR），依類型分段；origin 對不到或不支援時（例如 SSH 窗格）顯示說明；右側顯示描述與最近 5 則留言，可拷貝成 prompt（貼給 agent）、在瀏覽器開啟或拷貝連結；有新動態的單標灰色圓點。資料在打開檢視與按重新整理（⌘R）時更新，背景每 5 分鐘也會更新，標題列按鈕右上角的紅圈顯示全部專案的未讀總數（新單加未讀留言）；Esc 或 ⌃⌘G 關閉
 
+**Claude 用量**
+
+底部狀態列可顯示 Claude Code 的 5 小時與每週用量（Pro／Max 訂閱才有）。
+
+- 接上：在狀態列按「啟用用量」，或到設定（⌘,）按「接上 Claude Code」，確認後 Splex 會把 `~/.claude/settings.json` 的 `statusLine` 換成轉接腳本；原本有 statusline 的話照常顯示。已經開著的 claude 要重開才會生效。
+- Splex 會動到四個檔案：`~/.claude/settings.json`（只改 `statusLine`，改之前備份成 `~/.claude/settings.json.splex-backup`）、`~/.claude/splex-statusline.sh`（轉接腳本）、`~/.claude/splex-statusline-original.json`（原本的 statusLine 設定）、`~/.claude/splex-usage.json`（用量快照）。
+- 中斷連接：到設定按「中斷連接」，`statusLine` 還原成原本的設定，並刪除 Splex 寫的三個檔案（備份檔保留）。
+- 限制：
+  - 專案層級或 managed settings 的 `statusLine` 會蓋過使用者層級，那些專案裡的數字不會更新。
+  - 用 API key 的 Claude Code 沒有用量數字。
+  - 有 claude 在跑才會更新，全部關掉後數字停在最後一次並變淡。
+  - 多個 claude 視窗同時寫入時可能漏掉一次較新的數字，下一次更新會補回。
+
 **設定 GitLab 來源**
 
 1. 用「設定…」（⌘,）打開設定視窗，在「GitLab」填入網址，例如 `https://gitlab.example.com`；離開輸入框或按 Return 儲存，標題列隨即出現「我的單」按鈕。

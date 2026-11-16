@@ -3,8 +3,9 @@ import Foundation
 /// AI CLI 的方案用量（5 小時與每週限制），顯示在底部狀態列。
 ///
 /// 只讀本機檔案，不連網、不需要憑證：
-/// - Claude Code：使用者的 statusline 腳本把 Claude Code 傳入的 `rate_limits` 寫成 `~/.claude/splex-usage.json`
-///   （`{"updated_at": 秒, "rate_limits": {"five_hour": {...}, "seven_day": {...}}}`，欄位見 Claude Code 的 statusline 文件）。
+/// - Claude Code：由 Splex 接上的 statusline 轉接腳本經 `splex usage record-claude` 寫成 `~/.claude/splex-usage.json`，
+///   或由使用者自己的 statusline 腳本寫入（把 Claude Code 傳入的 `rate_limits` 存成
+///   `{"updated_at": 秒, "rate_limits": {"five_hour": {...}, "seven_day": {...}}}`，欄位見 Claude Code 的 statusline 文件）。
 /// - Codex：Codex CLI 每次回應都在 `~/.codex/sessions/年/月/日/rollout-*.jsonl` 寫一筆含 `rate_limits` 的事件
 ///   （`primary` 是 300 分鐘、`secondary` 是 10080 分鐘）。這是 Codex 的內部紀錄格式，沒有公開文件，改版時可能要跟著調整。
 enum AgentUsageProvider: String, CaseIterable, Sendable {
@@ -18,38 +19,32 @@ enum AgentUsageProvider: String, CaseIterable, Sendable {
     }
 }
 
-/// 一個限制區間的用量。
-struct AgentUsageWindow: Equatable, Sendable {
-    /// 0～100。
-    let usedPercent: Double
-    let resetsAt: Date?
-
-    /// 過了重設時間、但還沒有新的數字時，實際用量已經歸零。
-    func isReset(at now: Date) -> Bool {
-        resetsAt.map { $0 <= now } ?? false
-    }
-}
-
 struct AgentUsage: Equatable, Sendable {
     let provider: AgentUsageProvider
     let fiveHour: AgentUsageWindow?
     let weekly: AgentUsageWindow?
     /// 數字最後一次更新的時間（快照或紀錄寫入的時間）。
     let updatedAt: Date
+
+    /// 跟畫面上的數字合併，避免顯示退回比較舊的數字：同時開著好幾個 session 時，
+    /// 很久沒對話的那個仍會把自己手上的舊數字寫進快照檔（見 statusline 腳本）。5 小時與每週各自用 `AgentUsageWindow.fresher` 比；
+    /// 讀到的數字至少有一個區間被採用才算有更新，否則沿用畫面上的更新時間，太久沒更新時照樣變淡。
+    func keepingFresher(than displayed: AgentUsage?) -> AgentUsage {
+        guard let displayed, displayed.provider == provider else { return self }
+        let merged = windows.keepingFresher(than: displayed.windows)
+        return AgentUsage(provider: provider, fiveHour: merged.fiveHour, weekly: merged.weekly, updatedAt: merged.updatedAt)
+    }
+
+    private var windows: AgentUsageWindows {
+        AgentUsageWindows(fiveHour: fiveHour, weekly: weekly, updatedAt: updatedAt)
+    }
 }
 
 enum AgentUsageParser {
     /// Claude Code 快照檔：statusline 傳入的 `rate_limits` 原封不動加上寫入時間。
     static func claude(from data: Data, fileDate: Date) -> AgentUsage? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let limits = object["rate_limits"] as? [String: Any]
-        else { return nil }
-        let usage = AgentUsage(
-            provider: .claude,
-            fiveHour: window(limits["five_hour"], percentKey: "used_percentage"),
-            weekly: window(limits["seven_day"], percentKey: "used_percentage"),
-            updatedAt: (object["updated_at"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? fileDate)
-        return usage.fiveHour == nil && usage.weekly == nil ? nil : usage
+        guard let windows = ClaudeUsageSnapshot.decode(data, fileDate: fileDate) else { return nil }
+        return AgentUsage(provider: .claude, fiveHour: windows.fiveHour, weekly: windows.weekly, updatedAt: windows.updatedAt)
     }
 
     /// Codex rollout 紀錄：從檔尾往前找最後一筆有 `rate_limits` 的事件。`primary`／`secondary` 依

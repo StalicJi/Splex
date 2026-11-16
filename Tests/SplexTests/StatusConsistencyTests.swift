@@ -176,9 +176,12 @@ final class StatusConsistencyTests: XCTestCase {
         session.codingAgent = nil
         workspaces.selectWorkspace(scene.a)
 
-        waitUntil("狀態列讀到 branch") { visibleTexts(in: scene.window).contains("feat-x") }
+        // Sidebar 的 Workspace 列也會顯示 branch，而且通常比狀態列先讀到；等兩處都出現再計數，
+        // 否則 Sidebar 先到時 branchCountBefore 只有 1，換成 SSH 後的期待值就少算狀態列那一個。
+        waitUntil("Sidebar 與狀態列都讀到 branch") {
+            visibleTexts(in: scene.window).filter { $0 == "feat-x" }.count >= 2
+        }
         XCTAssertFalse(visibleTexts(in: scene.window).contains("SSH u@host"))
-        // Sidebar 的 Workspace 列也會顯示 branch，所以用出現次數判斷狀態列那一個。
         let branchCountBefore = visibleTexts(in: scene.window).filter { $0 == "feat-x" }.count
 
         session.sshCommand = SSHCommand(arguments: ["u@host"])

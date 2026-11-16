@@ -8,9 +8,11 @@ final class CommandFinishSettingsTests: XCTestCase {
     private let enabledKey = "SplexCommandFinishNotices"
     private let secondsKey = "SplexCommandFinishMinimumSeconds"
     private let notificationKey = "SplexSystemNotifications"
+    private let usageProvidersKey = "SplexUsageProviders"
     private var savedEnabled: Any?
     private var savedSeconds: Any?
     private var savedNotification: Any?
+    private var savedUsageProviders: Any?
     private var settings: SettingsWindowController?
 
     override func setUp() async throws {
@@ -19,9 +21,11 @@ final class CommandFinishSettingsTests: XCTestCase {
         savedEnabled = UserDefaults.standard.object(forKey: enabledKey)
         savedSeconds = UserDefaults.standard.object(forKey: secondsKey)
         savedNotification = UserDefaults.standard.object(forKey: notificationKey)
+        savedUsageProviders = UserDefaults.standard.object(forKey: usageProvidersKey)
         UserDefaults.standard.removeObject(forKey: enabledKey)
         UserDefaults.standard.removeObject(forKey: secondsKey)
         UserDefaults.standard.removeObject(forKey: notificationKey)
+        UserDefaults.standard.removeObject(forKey: usageProvidersKey)
     }
 
     override func tearDown() async throws {
@@ -30,6 +34,7 @@ final class CommandFinishSettingsTests: XCTestCase {
         restore(savedEnabled, key: enabledKey)
         restore(savedSeconds, key: secondsKey)
         restore(savedNotification, key: notificationKey)
+        restore(savedUsageProviders, key: usageProvidersKey)
         try await super.tearDown()
     }
 
@@ -41,8 +46,12 @@ final class CommandFinishSettingsTests: XCTestCase {
         usageReader: @escaping (AgentUsageProvider) -> AgentUsage? = { _ in nil }
     ) -> SettingsWindowController {
         let gitHub = makeGitHubSettingsDoubles()
+        // 不存在的假 HOME：不讀使用者真正的 ~/.claude。
+        let claudeConnection = ClaudeUsageConnection(
+            home: FileManager.default.temporaryDirectory.appending(path: "CommandFinishSettings-\(UUID().uuidString)"),
+            cliPath: "/nonexistent/splex")
         let controller = SettingsWindowController(
-            authorization: DeniedAuthorization(), usageReader: usageReader,
+            authorization: DeniedAuthorization(), usageReader: usageReader, claudeConnection: claudeConnection,
             gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         controller.showWindow(nil)
         settings = controller
@@ -143,7 +152,7 @@ final class CommandFinishSettingsTests: XCTestCase {
         let controller = makeSettings()
         let root = controller.window?.contentView
         let warning = try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.stringValue == "macOS 尚未允許 Splex 發出通知" })
-        let usageNote = try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.stringValue.hasPrefix("目前讀不到 Claude Code 用量") })
+        let usageNote = try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.stringValue.hasPrefix("目前讀不到 Codex 用量") })
         XCTAssertFalse(warning.isHiddenOrHasHiddenAncestor)
         XCTAssertFalse(usageNote.isHiddenOrHasHiddenAncestor)
         let notification = try XCTUnwrap(descendants(of: NSButton.self, in: root).first { $0.title == "App 不在前景時發出通知" })

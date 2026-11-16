@@ -27,6 +27,14 @@ enum AgentUsagePreferences {
         }
     }
 
+    private static let promptDismissedKey = "SplexClaudeUsagePromptDismissed"
+
+    /// 使用者在狀態列按過「不要」：只影響狀態列的「啟用用量」提示。
+    static var isClaudePromptDismissed: Bool {
+        get { UserDefaults.standard.bool(forKey: promptDismissedKey) }
+        set { UserDefaults.standard.set(newValue, forKey: promptDismissedKey) }
+    }
+
     static func setEnabled(_ enabled: Bool, for provider: AgentUsageProvider) {
         var providers = enabledProviders.filter { $0 != provider }
         if enabled { providers.append(provider) }
@@ -39,7 +47,8 @@ enum AgentUsagePreferences {
 ///
 /// 每 `refreshInterval` 秒在背景讀一次本機檔案（見 `AgentUsageReader`）。百分比 50% 以下用一般文字色，
 /// 50%～79% 橘色、80% 以上紅色；過了重設時間但還沒有新數字時顯示 0%。滑鼠移上去看重設時間與最後更新時間。
-/// 沒有資料或沒有勾選任何一家時整段隱藏。最右邊的 ↻ 按鈕立刻重讀，不必等下一次定時讀取。
+/// Claude 還沒接上 statusline 時放「啟用用量」按鈕，接上但還沒資料時放「5h —  7d —」佔位（spec 第 4 節）。
+/// 沒有任何區段或沒有勾選任何一家時整段隱藏。最右邊的 ↻ 按鈕立刻重讀，不必等下一次定時讀取。
 @MainActor
 final class AgentUsageStatusView: NSStackView {
     private let reader: AgentUsageReader
@@ -47,7 +56,11 @@ final class AgentUsageStatusView: NSStackView {
     private let now: () -> Date
     private var timer: Timer?
     private var readTask: Task<Void, Never>?
+    private let connection: ClaudeUsageConnection
+    private let prompt: (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome
+    private var enabledProviders: [AgentUsageProvider] = []
     private(set) var usages: [AgentUsage] = []
+    private(set) var claudeState: ClaudeUsageConnection.State?
     private lazy var refreshButton: NSButton = {
         let image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "重新整理用量")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .regular))
@@ -65,10 +78,16 @@ final class AgentUsageStatusView: NSStackView {
     /// 顯示或隱藏改變時通知，讓狀態列一起隱藏前面的分隔線。
     var onVisibilityChange: (() -> Void)?
 
-    init(reader: AgentUsageReader = .standard, refreshInterval: TimeInterval = 30, now: @escaping () -> Date = Date.init) {
+    init(
+        reader: AgentUsageReader = .standard, refreshInterval: TimeInterval = 30, now: @escaping () -> Date = Date.init,
+        connection: ClaudeUsageConnection = .standard,
+        prompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = { ClaudeUsageConnectionPrompt.run(connection: $0) }
+    ) {
         self.reader = reader
         self.refreshInterval = refreshInterval
         self.now = now
+        self.connection = connection
+        self.prompt = prompt
         super.init(frame: .zero)
         spacing = Spacing.small
         setHuggingPriority(.required, for: .horizontal)
@@ -96,14 +115,24 @@ final class AgentUsageStatusView: NSStackView {
     }
 
     /// 重新讀取勾選的各家用量；讀檔在背景執行，完成後回到主執行緒更新畫面。
+    /// 讀到比畫面上還舊的數字時保留畫面上的（見 `AgentUsage.keepingFresher(than:)`）。
     func refresh(completion: (() -> Void)? = nil) {
         let providers = AgentUsagePreferences.enabledProviders
         let reader = reader
+        let connection = connection
         readTask?.cancel()
         readTask = Task { [weak self] in
-            let usages = await Task.detached(priority: .utility) { providers.compactMap(reader.read) }.value
+            // 判斷接上狀態要讀 settings.json，跟讀用量檔一起在背景做。
+            let (usages, state) = await Task.detached(priority: .utility) {
+                let usages = providers.compactMap(reader.read)
+                let hasClaudeUsage = usages.contains { $0.provider == .claude }
+                return (usages, connection.state(hasUsageData: hasClaudeUsage))
+            }.value
             guard let self, !Task.isCancelled else { return }
-            self.usages = usages
+            self.enabledProviders = providers
+            self.claudeState = state
+            let displayed = Dictionary(self.usages.map { ($0.provider, $0) }, uniquingKeysWith: { first, _ in first })
+            self.usages = usages.map { $0.keepingFresher(than: displayed[$0.provider]) }
             self.render()
             completion?()
         }
@@ -119,27 +148,66 @@ final class AgentUsageStatusView: NSStackView {
         refresh()
     }
 
+    /// 按下後交給 `prompt`；按「不要」就記下來，之後狀態列不再提示。
+    @objc private func connectPressed() {
+        if prompt(connection) == .declined { AgentUsagePreferences.isClaudePromptDismissed = true }
+        refresh()
+    }
+
     // MARK: - 畫面
 
     private func render() {
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         let current = now()
-        for (index, usage) in usages.enumerated() {
+        let segments = enabledProviders.compactMap { segment(for: $0, now: current) }
+        for (index, segment) in segments.enumerated() {
             if index > 0 { addArrangedSubview(GitInlineSeparator()) }
-            addArrangedSubview(segment(for: usage, now: current))
+            addArrangedSubview(segment)
         }
         refreshButton.isEnabled = true
         if let lastSegment = arrangedSubviews.last {
             setCustomSpacing(Spacing.gutter, after: lastSegment)
             addArrangedSubview(refreshButton)
         }
-        isHidden = usages.isEmpty
+        isHidden = segments.isEmpty
         onVisibilityChange?()
     }
 
-    /// 標誌與 pane header 共用同一份官方圖（`CodingAgent.icon`），名稱放在 tooltip 與 VoiceOver。
-    private func segment(for usage: AgentUsage, now: Date) -> NSView {
-        let agent = usage.provider.codingAgent
+    /// 有用量就顯示數字；Claude 沒有用量時依接上狀態放「啟用用量」或佔位，其餘情況不顯示。
+    private func segment(for provider: AgentUsageProvider, now: Date) -> NSView? {
+        if let usage = usages.first(where: { $0.provider == provider }) {
+            let overriddenHint = provider == .claude && claudeState == .overridden ? "statusline 已被改掉，到設定頁重新接上" : nil
+            return segment(for: usage, now: now, hint: overriddenHint)
+        }
+        guard provider == .claude else { return nil }
+        switch claudeState {
+        case .notConnected where !AgentUsagePreferences.isClaudePromptDismissed:
+            return connectOfferSegment()
+        case .connected(hasData: false):
+            let placeholder = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: now)
+            return segment(for: placeholder, now: now, tooltip: ClaudeUsageConnectionPrompt.connectedWaitingNotice)
+        default:
+            return nil
+        }
+    }
+
+    private func connectOfferSegment() -> NSView {
+        let tooltip = "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量"
+        let button = NSButton(title: "啟用用量", target: self, action: #selector(connectPressed))
+        button.isBordered = false
+        button.attributedTitle = NSAttributedString(string: "啟用用量", attributes: [
+            .font: Typography.data, .foregroundColor: NSColor.tertiaryLabelColor,
+        ])
+        button.contentTintColor = .tertiaryLabelColor
+        button.toolTip = tooltip
+        button.setAccessibilityLabel("啟用用量")
+        let segment = NSStackView(views: [iconView(for: .claude), button])
+        segment.spacing = Spacing.tight + 1
+        return segment
+    }
+
+    private func iconView(for provider: AgentUsageProvider) -> NSImageView {
+        let agent = provider.codingAgent
         let icon = NSImageView(image: agent.icon ?? NSImage())
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.contentTintColor = agent.iconTint
@@ -147,7 +215,13 @@ final class AgentUsageStatusView: NSStackView {
         icon.widthAnchor.constraint(equalToConstant: Self.iconSize).isActive = true
         icon.heightAnchor.constraint(equalToConstant: Self.iconSize).isActive = true
         icon.setAccessibilityElement(false)
+        return icon
+    }
 
+    /// 標誌與 pane header 共用同一份官方圖（`CodingAgent.icon`），名稱放在 tooltip 與 VoiceOver。
+    /// `tooltip` 取代預設說明；`hint` 接在預設說明後面。
+    private func segment(for usage: AgentUsage, now: Date, tooltip: String? = nil, hint: String? = nil) -> NSView {
+        let icon = iconView(for: usage.provider)
         let text = NSMutableAttributedString()
         for (index, (label, window)) in [("5h", usage.fiveHour), ("7d", usage.weekly)].enumerated() {
             if index > 0 {
@@ -172,7 +246,7 @@ final class AgentUsageStatusView: NSStackView {
         label.setAccessibilityElement(false)
         let segment = NSStackView(views: [icon, label])
         segment.spacing = Spacing.tight + 1
-        let description = Self.description(of: usage, now: now)
+        let description = tooltip ?? [Self.description(of: usage, now: now), hint].compactMap { $0 }.joined(separator: "。")
         segment.alphaValue = Self.isStale(usage, now: now) ? Self.staleAlpha : 1
         segment.toolTip = description
         segment.setAccessibilityElement(true)
@@ -182,7 +256,7 @@ final class AgentUsageStatusView: NSStackView {
     }
 
     private static let iconSize: CGFloat = 12
-    /// 超過這段時間沒更新就變淡：statusline 每 10 秒寫一次，只有沒有 claude 在跑時才會這麼久沒更新。
+    /// 超過這段時間沒更新就變淡：statusline 在 claude 回應時更新，只有沒有 claude 在跑時才會這麼久沒更新。
     static let staleInterval: TimeInterval = 10 * 60
     private static let staleAlpha: CGFloat = 0.45
 
