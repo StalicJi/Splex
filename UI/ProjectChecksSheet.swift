@@ -1,6 +1,6 @@
 import AppKit
 
-/// 「{repository} 的檢查」sheet：編輯 Project 的檢查清單、自動執行與逾時。
+/// 「{repository} 的檢查」sheet：編輯 Project 的檢查清單、自動執行與逾時，以及建立任務 worktree 後的初始化指令。
 ///
 /// repository 還沒有 Project 時，按儲存才建立（並把已開著的任務 Workspace 補關聯上去）；取消不會留下空的 Project。
 /// 不使用 NSAlert：驗證失敗要留在 sheet 內標出該列並保留輸入。
@@ -27,6 +27,8 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
     private let timeoutField = NSTextField(string: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let removeButton = NSButton(title: "－", target: nil, action: nil)
+    private let setupCommandView = NSTextView()
+    private let setupTimeoutField = NSTextField(string: "")
 
     static func present(
         repositoryRoot: String, on window: NSWindow, workspaces: WorkspaceManager, tasks: TaskManager,
@@ -104,6 +106,8 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
         let timeoutRow = NSStackView(views: [timeoutLabel, timeoutField, minutesLabel])
         timeoutRow.spacing = 4
 
+        let setupSection = makeSetupSection(setup: workspaces.project(forRepository: repositoryRoot)?.worktreeSetup)
+
         let hint = NSTextField(wrappingLabelWithString: "依序執行，遇到失敗就停。任務 worktree 沒有被忽略的依賴時，把安裝或連結寫成第一項。")
         hint.font = Typography.text
         hint.textColor = .secondaryLabelColor
@@ -122,7 +126,7 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
         saveButton.font = Typography.text
         let buttons = NSStackView(views: [NSView(), cancelButton, saveButton])
 
-        let stack = NSStackView(views: [title, scrollView, tableButtons, autoRunCheckbox, timeoutRow, hint, errorLabel, buttons])
+        let stack = NSStackView(views: [title, scrollView, tableButtons, autoRunCheckbox, timeoutRow, hint, setupSection, errorLabel, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -131,6 +135,52 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
         scrollView.trailingAnchor.constraint(
             lessThanOrEqualTo: stack.trailingAnchor, constant: -stack.edgeInsets.right).isActive = true
         return stack
+    }
+
+    /// 「建立 worktree 後先執行」：多行指令（約 3 行高）、逾時分鐘與可用的環境變數提示。
+    private func makeSetupSection(setup: WorktreeSetup?) -> NSView {
+        let heading = NSTextField(labelWithString: "建立 worktree 後先執行")
+        heading.font = Typography.textEmphasized
+
+        setupCommandView.string = setup?.command ?? ""
+        setupCommandView.font = Typography.data
+        setupCommandView.isRichText = false
+        setupCommandView.isAutomaticQuoteSubstitutionEnabled = false
+        setupCommandView.isAutomaticDashSubstitutionEnabled = false
+        setupCommandView.isAutomaticTextReplacementEnabled = false
+        setupCommandView.isAutomaticSpellingCorrectionEnabled = false
+        setupCommandView.isHorizontallyResizable = false
+        setupCommandView.autoresizingMask = [.width]
+        setupCommandView.textContainerInset = NSSize(width: 2, height: 4)
+        setupCommandView.setAccessibilityLabel("初始化指令")
+        let scrollView = NSScrollView()
+        scrollView.documentView = setupCommandView
+        scrollView.hasVerticalScroller = true
+        scrollView.borderType = .bezelBorder
+        scrollView.widthAnchor.constraint(equalToConstant: 520).isActive = true
+        scrollView.heightAnchor.constraint(equalToConstant: 60).isActive = true
+
+        setupTimeoutField.stringValue = String(setup?.timeoutMinutes ?? WorktreeSetup(command: "").timeoutMinutes)
+        setupTimeoutField.font = Typography.data
+        setupTimeoutField.alignment = .right
+        setupTimeoutField.setAccessibilityLabel("初始化逾時")
+        setupTimeoutField.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        let timeoutLabel = NSTextField(labelWithString: "逾時：")
+        let minutesLabel = NSTextField(labelWithString: "分鐘")
+        for label in [timeoutLabel, minutesLabel] { label.font = Typography.text }
+        let timeoutRow = NSStackView(views: [timeoutLabel, setupTimeoutField, minutesLabel])
+        timeoutRow.spacing = 4
+
+        let hint = NSTextField(wrappingLabelWithString: "可用 $SPLEX_TASK_PORT（起始 port，可用到 +9）。留空表示不需要初始化。")
+        hint.font = Typography.text
+        hint.textColor = .secondaryLabelColor
+        hint.preferredMaxLayoutWidth = 520
+
+        let section = NSStackView(views: [heading, scrollView, timeoutRow, hint])
+        section.orientation = .vertical
+        section.alignment = .leading
+        section.spacing = 6
+        return section
     }
 
     private func configureTable() {
@@ -290,16 +340,44 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
         let timeout = Int(timeoutField.stringValue.trimmingCharacters(in: .whitespaces)) ?? 0
         let settings = ProjectCheckSettings(
             checks: checks, runsAutomatically: autoRunCheckbox.state == .on, timeoutMinutes: timeout)
+        let cleanedSettings: ProjectCheckSettings
         switch settings.validated() {
         case .failure(let problem):
             show(problem)
+            return
         case .success(let cleaned):
-            let isNewProject = workspaces.project(forRepository: repositoryRoot) == nil
-            let projectID = workspaces.saveCheckSettings(cleaned, forRepository: repositoryRoot)
-            if isNewProject { tasks.linkTaskWorkspaces(ofRepository: repositoryRoot, toProject: projectID) }
-            onSave?()
-            close()
+            cleanedSettings = cleaned
         }
+        // 兩份設定都通過才一起寫入；初始化失敗時檢查也不存。
+        let setup: WorktreeSetup?
+        switch validatedSetup() {
+        case .failure:
+            let range = WorktreeSetup.timeoutRange
+            showError("初始化逾時必須是 \(range.lowerBound)～\(range.upperBound) 分鐘。")
+            return
+        case .success(let cleaned):
+            setup = cleaned
+        }
+        let isNewProject = workspaces.project(forRepository: repositoryRoot) == nil
+        _ = workspaces.saveCheckSettings(cleanedSettings, forRepository: repositoryRoot)
+        let projectID = workspaces.saveWorktreeSetup(setup, forRepository: repositoryRoot)
+        if isNewProject { tasks.linkTaskWorkspaces(ofRepository: repositoryRoot, toProject: projectID) }
+        onSave?()
+        close()
+    }
+
+    /// 空白指令代表「不需要初始化」：不檢查逾時，成功值為 `nil`（清除既有設定）。
+    private func validatedSetup() -> Result<WorktreeSetup?, WorktreeSetup.Problem> {
+        let command = setupCommandView.string
+        guard !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .success(nil) }
+        let timeout = Int(setupTimeoutField.stringValue.trimmingCharacters(in: .whitespaces)) ?? 0
+        return WorktreeSetup(command: command, timeoutMinutes: timeout).validated().map { $0 }
+    }
+
+    private func showError(_ message: String) {
+        errorLabel.stringValue = message
+        errorLabel.isHidden = false
+        resizeToFit()
     }
 
     private func show(_ problem: ProjectCheckSettings.Problem) {
@@ -314,8 +392,7 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
             let range = ProjectCheckSettings.timeoutRange
             errorLabel.stringValue = "逾時必須是 \(range.lowerBound)～\(range.upperBound) 的整數。"
         }
-        errorLabel.isHidden = false
-        resizeToFit()
+        showError(errorLabel.stringValue)
     }
 
     @objc private func cancel() {

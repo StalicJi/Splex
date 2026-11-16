@@ -218,6 +218,72 @@ final class ProjectChecksSheetTests: XCTestCase {
         XCTAssertEqual(workspaces.project(forRepository: "/work/app")?.checkSettings?.timeoutMinutes, 30)
     }
 
+    // MARK: - 初始化指令
+
+    private func setupCommandView(in sheet: NSWindow) throws -> NSTextView {
+        try XCTUnwrap(descendants(of: NSTextView.self, in: sheet.contentView).first { $0.accessibilityLabel() == "初始化指令" })
+    }
+
+    private func setupTimeoutField(in sheet: NSWindow) throws -> NSTextField {
+        try XCTUnwrap(descendants(of: NSTextField.self, in: sheet.contentView).first { $0.accessibilityLabel() == "初始化逾時" })
+    }
+
+    func testShowsExistingSetupCommand() throws {
+        workspaces.saveWorktreeSetup(WorktreeSetup(command: "npm ci", timeoutMinutes: 12), forRepository: "/work/app")
+        let sheet = try presentSheet()
+
+        XCTAssertEqual(try setupCommandView(in: sheet).string, "npm ci")
+        XCTAssertEqual(try setupTimeoutField(in: sheet).stringValue, "12")
+        XCTAssertTrue(texts(in: sheet).contains { $0.contains("$SPLEX_TASK_PORT") && $0.contains("+9") })
+    }
+
+    func testEmptySetupShowsDefaultTimeout() throws {
+        let sheet = try presentSheet()
+        XCTAssertEqual(try setupCommandView(in: sheet).string, "")
+        XCTAssertEqual(try setupTimeoutField(in: sheet).stringValue, "5")
+    }
+
+    func testSavingBlankSetupClearsIt() throws {
+        workspaces.saveWorktreeSetup(WorktreeSetup(command: "npm ci"), forRepository: "/work/app")
+        let sheet = try presentSheet()
+        try setupCommandView(in: sheet).string = "  \n "
+        try setupTimeoutField(in: sheet).stringValue = "999"
+        try button("儲存", in: sheet).performClick(nil)
+
+        XCTAssertNil(window.attachedSheet, "空白指令不驗證逾時，直接清除")
+        XCTAssertNil(workspaces.project(forRepository: "/work/app")?.worktreeSetup)
+    }
+
+    func testSavingSetupStoresCommandAndTimeout() throws {
+        let sheet = try presentSheet()
+        try addRow(name: "建置", command: "make", in: sheet)
+        try setupCommandView(in: sheet).string = "  npm ci\nln -s ../.env .env \n"
+        try setupTimeoutField(in: sheet).stringValue = "8"
+        try button("儲存", in: sheet).performClick(nil)
+
+        XCTAssertNil(window.attachedSheet)
+        let project = try XCTUnwrap(workspaces.project(forRepository: "/work/app"))
+        XCTAssertEqual(project.worktreeSetup, WorktreeSetup(command: "npm ci\nln -s ../.env .env", timeoutMinutes: 8))
+        XCTAssertEqual(project.checkSettings?.checks.map(\.command), ["make"], "檢查一起存")
+        XCTAssertEqual(saveCount, 1)
+    }
+
+    func testInvalidSetupTimeoutShowsErrorAndDoesNotSave() throws {
+        let sheet = try presentSheet()
+        try addRow(name: "建置", command: "make", in: sheet)
+        try setupCommandView(in: sheet).string = "npm ci"
+        let timeout = try setupTimeoutField(in: sheet)
+
+        for invalid in ["0", "31", "abc", ""] {
+            timeout.stringValue = invalid
+            try button("儲存", in: sheet).performClick(nil)
+            XCTAssertNotNil(window.attachedSheet, "初始化逾時 \(invalid) 不能存")
+            XCTAssertTrue(texts(in: sheet).contains { $0.contains("初始化逾時") && $0.contains("1～30") })
+        }
+        XCTAssertNil(workspaces.project(forRepository: "/work/app"), "檢查與初始化都不能存")
+        XCTAssertEqual(saveCount, 0)
+    }
+
     func testAccessibilityLabelsAndFonts() throws {
         let sheet = try presentSheet()
         let add = try button("＋", in: sheet)
