@@ -230,6 +230,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         review.pendingFeedbackCount = { [weak self] in self?.pendingFeedbackCount(for: $0) ?? 0 }
         review.onEditChecks = { [weak self] in self?.editTaskChecks(nil) }
         sidebar.tasks = self.tasks
+        sidebar.hasSupervisor = { [weak self] in self?.supervisors.binding(forRepository: $0) != nil }
+        sidebar.onEditSupervisor = { [weak self] in self?.presentSupervisorSheet(forRepository: $0) }
+        sidebar.onRemoveSupervisor = { [weak self] in self?.confirmSupervisorRemoval(forRepository: $0) }
         content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.unpastedComments = { [reviewComments] in reviewComments.comments(for: $0).count }
@@ -1013,6 +1016,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         ProjectChecksSheet.present(repositoryRoot: root, on: window, workspaces: manager, tasks: tasks)
     }
 
+    @objc func editSupervisor(_ sender: Any?) {
+        guard let root = checksRepositoryRoot else { return }
+        presentSupervisorSheet(forRepository: root)
+    }
+
+    @objc func removeSupervisor(_ sender: Any?) {
+        guard let root = checksRepositoryRoot else { return }
+        confirmSupervisorRemoval(forRepository: root)
+    }
+
+    /// 選單與 Sidebar 群組右鍵共用：以 repository 路徑開主管設定表單。
+    func presentSupervisorSheet(forRepository root: String) {
+        guard let window else { return }
+        SupervisorSheet.present(
+            repositoryRoot: root, on: window, supervisors: supervisors, workspaces: manager, tasks: tasks)
+    }
+
+    func confirmSupervisorRemoval(forRepository root: String) {
+        guard let window else { return }
+        SupervisorSheet.confirmRemoval(repositoryRoot: root, on: window, supervisors: supervisors)
+    }
+
     @objc func toggleTaskCheck(_ sender: Any?) {
         guard let task = selectedTask else { return }
         taskChecks.toggleRun(task.id)
@@ -1543,6 +1568,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return isTaskMenuItemEnabled(menuItem.action, for: task)
         case #selector(editTaskChecks(_:)):
             return checksRepositoryRoot != nil
+        case #selector(editSupervisor(_:)):
+            guard let root = checksRepositoryRoot else { return false }
+            menuItem.title = supervisors.binding(forRepository: root) == nil ? "設定主管…" : "編輯主管…"
+            return true
+        case #selector(removeSupervisor(_:)):
+            let hasSupervisor = checksRepositoryRoot.flatMap { supervisors.binding(forRepository: $0) } != nil
+            menuItem.isHidden = !hasSupervisor
+            return hasSupervisor
         case #selector(toggleTaskCheck(_:)):
             let task = selectedTask
             menuItem.title = task.map { taskChecks.isRunningOrQueued($0.id) } == true ? "停止檢查" : "執行檢查"

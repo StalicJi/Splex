@@ -102,6 +102,9 @@ enum MainMenu {
         // 標題依狀態在「執行檢查」與「停止檢查」之間切換（`validateMenuItem`）。
         menu.addItem(item("執行檢查", #selector(MainWindowController.toggleTaskCheck(_:)), "k", [.command, .option]))
         menu.addItem(item("編輯檢查…", #selector(MainWindowController.editTaskChecks(_:)), ""))
+        // 標題依有沒有主管在「設定主管…」與「編輯主管…」之間切換；沒有主管時「移除主管…」隱藏（`validateMenuItem`）。
+        menu.addItem(item("設定主管…", #selector(MainWindowController.editSupervisor(_:)), ""))
+        menu.addItem(item("移除主管…", #selector(MainWindowController.removeSupervisor(_:)), ""))
         menu.addItem(item("合併…", #selector(MainWindowController.mergeSelectedTask(_:)), "m", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("重試清理", #selector(MainWindowController.retrySelectedTaskCleanup(_:)), ""))

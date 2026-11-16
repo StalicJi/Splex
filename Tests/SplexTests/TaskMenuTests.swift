@@ -244,4 +244,32 @@ final class TaskMenuTests: XCTestCase {
         let taskMenu = try XCTUnwrap(MainMenu.make().items.compactMap(\.submenu).first { $0.title == "任務" })
         XCTAssertTrue(taskMenu.items.contains { $0.action == editChecks && $0.title == "編輯檢查…" })
     }
+
+    // MARK: - 主管
+
+    func testSupervisorMenuTitleDependsOnBinding() throws {
+        let (controller, _, _) = try makeController()
+        let edit = #selector(MainWindowController.editSupervisor(_:))
+        let remove = #selector(MainWindowController.removeSupervisor(_:))
+        workspaces.selectWorkspace(appWorkspaceID)
+        XCTAssertFalse(validate(edit).isEnabled, "沒有關聯 Project 的 Workspace 停用")
+
+        let projectID = workspaces.saveCheckSettings(ProjectCheckSettings(), forRepository: "/work/app")
+        workspaces.linkWorkspace(appWorkspaceID, toProject: projectID)
+        XCTAssertTrue(validate(edit).isEnabled)
+        XCTAssertEqual(validate(edit).title, "設定主管…")
+        let hidden = NSMenuItem(title: "移除主管…", action: remove, keyEquivalent: "")
+        XCTAssertFalse(controller.validateMenuItem(hidden), "沒有主管時不能移除")
+        XCTAssertTrue(hidden.isHidden)
+
+        workspaces.saveSupervisorBinding(SupervisorBinding(directory: "/tmp/sup"), forRepository: "/work/app")
+        XCTAssertEqual(validate(edit).title, "編輯主管…")
+        let shown = NSMenuItem(title: "移除主管…", action: remove, keyEquivalent: "")
+        XCTAssertTrue(controller.validateMenuItem(shown))
+        XCTAssertFalse(shown.isHidden)
+
+        let taskMenu = try XCTUnwrap(MainMenu.make().items.compactMap(\.submenu).first { $0.title == "任務" })
+        XCTAssertTrue(taskMenu.items.contains { $0.action == edit })
+        XCTAssertTrue(taskMenu.items.contains { $0.action == remove })
+    }
 }
