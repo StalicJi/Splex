@@ -22,6 +22,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let usageReader: (AgentUsageProvider) -> AgentUsage?
     private let usageEmptyNote = NSTextField(wrappingLabelWithString: "")
     private var usageEmptyNoteRow: NSGridRow?
+    private let claudeConnection: ClaudeUsageConnection
+    private let claudePrompt: (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome
+    private let claudeErrorPresenter: (NSAlert) -> Void
+    private let claudeConnectionNote = NSTextField(wrappingLabelWithString: "")
+    private let claudeConnectionButton = NSButton(title: "", target: nil, action: nil)
+    private let claudeConnectionStack = NSStackView()
+    private var claudeConnectionRow: NSGridRow?
     private let permissionWarning = NSStackView()
     private var permissionWarningRow: NSGridRow?
     private var activationObserver: NSObjectProtocol?
@@ -31,6 +38,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     init(
         authorization: NotificationAuthorizing = UserNotificationAuthorization(),
         usageReader: @escaping (AgentUsageProvider) -> AgentUsage? = { AgentUsageReader.standard.read($0) },
+        claudeConnection: ClaudeUsageConnection = .standard,
+        claudePrompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = {
+            ClaudeUsageConnectionPrompt.run(connection: $0)
+        },
+        claudeErrorPresenter: @escaping (NSAlert) -> Void = { _ = $0.runModal() },
         gitLabPreferences: GitLabPreferences = GitLabPreferences(),
         gitLabTokenReader: any GitLabTokenReading = GitLabTokenReader(),
         gitHubPreferences: GitHubPreferences = GitHubPreferences(),
@@ -38,6 +50,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     ) {
         self.authorization = authorization
         self.usageReader = usageReader
+        self.claudeConnection = claudeConnection
+        self.claudePrompt = claudePrompt
+        self.claudeErrorPresenter = claudeErrorPresenter
         gitLabRow = GitLabSettingsRow(preferences: gitLabPreferences, tokenReader: gitLabTokenReader)
         gitHubRow = GitHubSettingsRow(preferences: gitHubPreferences, tokenReader: gitHubTokenReader)
         let window = NSWindow(
@@ -64,11 +79,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         usageBoxes.alignment = .leading
         usageBoxes.spacing = Spacing.tight
         let usageNote = NSTextField(wrappingLabelWithString:
-            "顯示 5 小時與每週用量。Claude Code 需要 statusline 腳本寫出 ~/.claude/splex-usage.json；Codex 讀 ~/.codex/sessions 的紀錄。")
+            "顯示 5 小時與每週用量。Claude Code 用量由 Splex 接上的 statusline 提供；Codex 讀 ~/.codex/sessions 的紀錄。")
         usageNote.font = Typography.text
         usageNote.textColor = .secondaryLabelColor
         usageNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
-
+        configureClaudeConnectionRow()
 
         usageEmptyNote.font = Typography.text
         usageEmptyNote.textColor = .secondaryLabelColor
@@ -110,6 +125,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let grid = NSGridView(views: [
             [label, appearanceControl], [NSGridCell.emptyContentView, note],
             [usageLabel, usageBoxes], [NSGridCell.emptyContentView, usageNote],
+            [NSGridCell.emptyContentView, claudeConnectionStack],
             [NSGridCell.emptyContentView, usageEmptyNote],
             [finishLabel, finishControls], [NSGridCell.emptyContentView, finishNote],
             [notificationLabel, notificationCheckbox], [NSGridCell.emptyContentView, notificationNote],
@@ -120,6 +136,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         // 依 view 找列：之後再插入新的一組也不會讓列號位移。
         usageEmptyNoteRow = grid.cell(for: usageEmptyNote)?.row
         usageEmptyNoteRow?.isHidden = true
+        claudeConnectionRow = grid.cell(for: claudeConnectionStack)?.row
+        claudeConnectionRow?.isHidden = true
         permissionWarningRow = grid.cell(for: permissionWarning)?.row
         permissionWarningRow?.isHidden = true
         grid.column(at: 0).xPlacement = .trailing
@@ -300,16 +318,63 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     /// 勾選了卻讀不到資料時狀態列會直接不顯示，這裡逐家說明原因，避免使用者不知道為什麼沒東西。
+    /// Claude Code 的說明與按鈕改由 `reloadClaudeConnection` 處理。
     private func reloadUsageEmptyNote() {
-        let lines = usageCheckboxes.compactMap { provider, checkbox -> String? in
-            guard checkbox.state == .on, usageReader(provider) == nil else { return nil }
-            switch provider {
-            case .claude: return "目前讀不到 Claude Code 用量：需要 statusline 寫出 ~/.claude/splex-usage.json"
-            case .codex: return "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"
-            }
+        reloadClaudeConnection()
+        let codexSelected = usageCheckboxes.contains { $0.0 == .codex && $0.1.state == .on }
+        let showCodexNote = codexSelected && usageReader(.codex) == nil
+        usageEmptyNote.stringValue = "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"
+        usageEmptyNoteRow?.isHidden = !showCodexNote
+    }
+
+    private func configureClaudeConnectionRow() {
+        claudeConnectionNote.font = Typography.text
+        claudeConnectionNote.textColor = .secondaryLabelColor
+        claudeConnectionNote.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        claudeConnectionButton.bezelStyle = .rounded
+        claudeConnectionButton.controlSize = .small
+        claudeConnectionButton.target = self
+        claudeConnectionButton.action = #selector(claudeConnectionPressed)
+        claudeConnectionStack.setViews([claudeConnectionNote, claudeConnectionButton], in: .leading)
+        claudeConnectionStack.orientation = .horizontal
+        claudeConnectionStack.alignment = .firstBaseline
+        claudeConnectionStack.spacing = Spacing.small
+    }
+
+    /// 依接上狀態（spec 第 4 節）換說明與按鈕；沒勾選 Claude Code 時整列隱藏。
+    private func reloadClaudeConnection() {
+        let claudeSelected = usageCheckboxes.contains { $0.0 == .claude && $0.1.state == .on }
+        claudeConnectionRow?.isHidden = !claudeSelected
+        guard claudeSelected else { return }
+        let state = claudeConnection.state(hasUsageData: usageReader(.claude) != nil)
+        let (note, buttonTitle): (String, String?) = switch state {
+        case .claudeMissing: ("沒有偵測到 Claude Code", nil)
+        case .notConnected: ("還沒接上 Claude Code，按右邊的按鈕讓 Splex 設定 statusline", "接上 Claude Code")
+        case .connected(hasData: false): (ClaudeUsageConnectionPrompt.connectedWaitingNotice, "中斷連接")
+        case .connected(hasData: true): ("已接上", "中斷連接")
+        case .overridden: ("statusline 已被改掉，用量不會再更新", "重新接上")
+        case .ownStatusLine: ("目前由你自己的 statusline 提供", "接上 Claude Code")
         }
-        usageEmptyNote.stringValue = lines.joined(separator: "\n")
-        usageEmptyNoteRow?.isHidden = lines.isEmpty
+        claudeConnectionNote.stringValue = note
+        claudeConnectionButton.title = buttonTitle ?? ""
+        claudeConnectionButton.isHidden = buttonTitle == nil
+    }
+
+    @objc private func claudeConnectionPressed() {
+        if claudeConnectionButton.title == "中斷連接" {
+            do {
+                try claudeConnection.disconnect()
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "無法中斷 Claude Code 的連接"
+                alert.informativeText = error.message
+                alert.addButton(withTitle: "好")
+                claudeErrorPresenter(alert)
+            }
+        } else {
+            _ = claudePrompt(claudeConnection)
+        }
+        reloadClaudeConnection()
     }
 
     @objc private func appearanceChanged() {

@@ -185,8 +185,7 @@ final class AgentUsageStatusView: NSStackView {
             return connectOfferSegment()
         case .connected(hasData: false):
             let placeholder = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: now)
-            let notice = "已接上，claude 下一次回應後就會出現用量。只有 Pro／Max 訂閱有用量。\(ClaudeUsageConnectionPrompt.restartNotice)"
-            return segment(for: placeholder, now: now, tooltip: notice)
+            return segment(for: placeholder, now: now, tooltip: ClaudeUsageConnectionPrompt.connectedWaitingNotice)
         default:
             return nil
         }

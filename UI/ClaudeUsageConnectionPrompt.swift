@@ -9,6 +9,9 @@ enum ClaudeUsageConnectionPrompt {
     static let needsRestart = true
     static let restartNotice = "已經開著的 claude 要重開才會生效。"
 
+    /// 已接上但還沒有用量時的說明；狀態列 tooltip 與設定頁共用。
+    static let connectedWaitingNotice = "已接上，claude 下一次回應後就會出現用量。只有 Pro／Max 訂閱有用量。\(restartNotice)"
+
     static func makeConfirmAlert(hasOriginalStatusLine: Bool) -> NSAlert {
         var sentences = ["Splex 會修改 ~/.claude/settings.json 的 statusLine，讓 Claude Code 把 5 小時與每週用量交給 Splex。"]
         if hasOriginalStatusLine { sentences.append("你原本的狀態列會照常顯示。") }

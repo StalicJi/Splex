@@ -220,6 +220,7 @@ final class AgentUsageTests: XCTestCase {
     func testSettingsCheckboxesToggleProviders() throws {
         let gitHub = makeGitHubSettingsDoubles()
         let settings = SettingsWindowController(
+            claudeConnection: try makeConnection(),
             gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         settings.showWindow(nil)
         defer { settings.close() }
@@ -232,31 +233,111 @@ final class AgentUsageTests: XCTestCase {
     }
 
     func testSettingsExplainsProviderWithoutData() throws {
-        let claudeUsage = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: Date())
-        var claudeHasData = false
         let gitHub = makeGitHubSettingsDoubles()
-        let settings = SettingsWindowController(usageReader: { provider in
-            provider == .claude && claudeHasData ? claudeUsage : nil
-        }, gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        let settings = SettingsWindowController(
+            usageReader: { _ in nil }, claudeConnection: try makeConnection(),
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         defer { settings.close() }
-        let claudeText = "目前讀不到 Claude Code 用量：需要 statusline 寫出 ~/.claude/splex-usage.json"
         let codexText = "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"
 
         settings.showWindow(nil)
         var texts = visibleLabelTexts(in: settings.window?.contentView)
-        XCTAssertTrue(texts.contains { $0.contains(claudeText) })
-        XCTAssertTrue(texts.contains { $0.contains(codexText) })
-
-        claudeHasData = true
-        settings.showWindow(nil)
-        texts = visibleLabelTexts(in: settings.window?.contentView)
-        XCTAssertFalse(texts.contains { $0.contains(claudeText) }, "有資料就不說讀不到")
+        XCTAssertTrue(texts.contains { $0.contains("還沒接上 Claude Code") })
+        XCTAssertFalse(texts.contains { $0.contains("需要 statusline 寫出") })
         XCTAssertTrue(texts.contains { $0.contains(codexText) })
 
         let codex = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView).first { $0.title == "Codex" })
         codex.performClick(nil)
         texts = visibleLabelTexts(in: settings.window?.contentView)
         XCTAssertFalse(texts.contains { $0.contains(codexText) }, "取消勾選後不再說明")
+
+        let claude = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView).first { $0.title == "Claude Code" })
+        claude.performClick(nil)
+        texts = visibleLabelTexts(in: settings.window?.contentView)
+        XCTAssertFalse(texts.contains { $0.contains("還沒接上 Claude Code") }, "取消勾選 Claude Code 就不顯示那一行")
+        XCTAssertNil(connectionButton(in: settings), "也不顯示按鈕")
+    }
+
+    func testSettingsShowsConnectionStates() throws {
+        let claudeFolder = home.appending(path: ".claude")
+        let claudeUsage = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: Date())
+        var hasData = false
+        let gitHub = makeGitHubSettingsDoubles()
+        let connection = ClaudeUsageConnection(home: home, cliPath: "/nonexistent/splex")
+        let settings = SettingsWindowController(
+            usageReader: { $0 == .claude && hasData ? claudeUsage : nil }, claudeConnection: connection,
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        defer { settings.close() }
+
+        func check(_ text: String, button: String?, _ message: String) {
+            settings.showWindow(nil)
+            let texts = visibleLabelTexts(in: settings.window?.contentView)
+            XCTAssertTrue(texts.contains { $0.contains(text) }, "\(message)：缺少「\(text)」")
+            XCTAssertEqual(connectionButton(in: settings)?.title, button, message)
+        }
+
+        check("沒有偵測到 Claude Code", button: nil, "沒有 ~/.claude")
+
+        try FileManager.default.createDirectory(at: claudeFolder, withIntermediateDirectories: true)
+        let outcome = ClaudeUsageConnectionPrompt.run(connection: connection, present: { _ in .alertFirstButtonReturn })
+        XCTAssertEqual(outcome, .connected)
+        hasData = false
+        check(ClaudeUsageConnectionPrompt.connectedWaitingNotice, button: "中斷連接", "已接上、還沒資料")
+        hasData = true
+        check("已接上", button: "中斷連接", "已接上、有資料")
+
+        try #"{"statusLine":{"type":"command","command":"echo mine"}}"#
+            .write(to: claudeFolder.appending(path: "settings.json"), atomically: true, encoding: .utf8)
+        check("statusline 已被改掉，用量不會再更新", button: "重新接上", "被改掉")
+
+        try FileManager.default.removeItem(at: claudeFolder.appending(path: "splex-statusline-original.json"))
+        check("目前由你自己的 statusline 提供", button: "接上 Claude Code", "自己的 statusline")
+    }
+
+    func testSettingsConnectAndDisconnect() throws {
+        let connection = try makeConnection()
+        let gitHub = makeGitHubSettingsDoubles()
+        var promptCount = 0
+        let settings = SettingsWindowController(
+            usageReader: { _ in nil }, claudeConnection: connection,
+            claudePrompt: { connection in
+                promptCount += 1
+                return ClaudeUsageConnectionPrompt.run(connection: connection, present: { _ in .alertFirstButtonReturn })
+            },
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        defer { settings.close() }
+        settings.showWindow(nil)
+        XCTAssertEqual(connectionButton(in: settings)?.title, "接上 Claude Code")
+
+        connectionButton(in: settings)?.performClick(nil)
+        XCTAssertEqual(promptCount, 1)
+        XCTAssertTrue(visibleLabelTexts(in: settings.window?.contentView).contains { $0.contains(ClaudeUsageConnectionPrompt.connectedWaitingNotice) })
+        XCTAssertEqual(connectionButton(in: settings)?.title, "中斷連接")
+
+        connectionButton(in: settings)?.performClick(nil)
+        XCTAssertEqual(promptCount, 1, "中斷連接不經過確認視窗")
+        XCTAssertEqual(connectionButton(in: settings)?.title, "接上 Claude Code")
+        let settingsData = try Data(contentsOf: home.appending(path: ".claude/settings.json"))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: settingsData) as? [String: Any])
+        XCTAssertNil(object["statusLine"])
+    }
+
+    func testSettingsDisconnectFailureShowsErrorAlert() throws {
+        let connection = try makeConnection()
+        let gitHub = makeGitHubSettingsDoubles()
+        var alerts: [NSAlert] = []
+        let settings = SettingsWindowController(
+            usageReader: { _ in nil }, claudeConnection: connection,
+            claudePrompt: { ClaudeUsageConnectionPrompt.run(connection: $0, present: { _ in .alertFirstButtonReturn }) },
+            claudeErrorPresenter: { alerts.append($0) },
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        defer { settings.close() }
+        settings.showWindow(nil)
+        connectionButton(in: settings)?.performClick(nil)
+        try "壞掉".write(to: home.appending(path: ".claude/settings.json"), atomically: true, encoding: .utf8)
+        connectionButton(in: settings)?.performClick(nil)
+        XCTAssertEqual(alerts.count, 1)
+        XCTAssertEqual(alerts.first?.informativeText, ClaudeUsageConnectionError.unreadableSettings.message)
     }
 
     // MARK: - 啟用用量（狀態列提示與確認視窗）
@@ -347,6 +428,13 @@ final class AgentUsageTests: XCTestCase {
     }
 
     // MARK: - 輔助
+
+    private static let connectionButtonTitles = ["接上 Claude Code", "中斷連接", "重新接上"]
+
+    private func connectionButton(in settings: SettingsWindowController) -> NSButton? {
+        descendants(of: NSButton.self, in: settings.window?.contentView)
+            .first { Self.connectionButtonTitles.contains($0.title) && !$0.isHiddenOrHasHiddenAncestor }
+    }
 
     private func visibleLabelTexts(in root: NSView?) -> [String] {
         descendants(of: NSTextField.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
