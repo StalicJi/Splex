@@ -88,6 +88,9 @@ final class WorkspaceManager {
     /// 回傳 true 的 Workspace 不套用「回答完成」提示（主管每幾分鐘跑一輪，不該一直閃 WAIT 與跳通知）。
     /// 其他提示（等授權、子代理失敗）不受影響。
     var suppressesAnsweredAlert: (WorkspaceID) -> Bool = { _ in false }
+    /// App 重開接回 AI 對話時，讓任務模組換成該 Workspace 要用的啟動設定（主管任務的工作 agent 要沿用 settings 與 port）；
+    /// 回 nil 照一般方式接回。由 `TaskManager` 建構時接上。
+    var resumeLaunchOverride: (WorkspaceID, AgentConversation) -> SessionLaunch? = { _, _ in nil }
     /// 終端機前景 AI CLI 目前的對話；不是 AI CLI 或對不上時回傳 nil。
     private let locateConversation: @MainActor (TerminalSession) -> AgentConversation?
     private var pendingAttention = AttentionQueue()
@@ -1018,7 +1021,7 @@ final class WorkspaceManager {
             workspace.sessions[newSessionID]?.agentConversation = conversation
             workspace.sessions[newSessionID]?.sshConnectionID = sshConnectionID
         }
-        let firstLaunch = launch ?? conversation?.resumeLaunch
+        let firstLaunch = launch ?? conversation.map { resumeLaunchOverride(workspaceID, $0) ?? $0.resumeLaunch }
         // 重開後是全新的本機 Shell，還沒按過鍵，點 SSH 項目時可以在同一個區塊連線。
         // 會跑指令的不是閒置的 Shell（接回的 AI 對話、窗格自己的指令、defaultCommand）；SSH 連線由 `markLaunched` 接手。
         let startsPlainShell = firstLaunch == nil

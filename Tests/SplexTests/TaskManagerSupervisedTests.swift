@@ -13,7 +13,7 @@ final class TaskManagerSupervisedTests: XCTestCase {
     private var workspaces: WorkspaceManager!
     private var engine = FakeTerminalEngine()
 
-    private func makeManager(tasks: [TaskModel], maxWorking: Int = 2, workerSettingsPath: String? = nil) -> TaskManager {
+    private func makeManager(tasks: [TaskModel], maxWorking: Int? = 2, workerSettingsPath: String? = nil) -> TaskManager {
         engine = FakeTerminalEngine()
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
@@ -128,6 +128,58 @@ final class TaskManagerSupervisedTests: XCTestCase {
         }
     }
 
+    // MARK: - App 重開接回工作 agent
+
+    /// 重開 App 接回工作 agent 的 claude 對話：主管任務沿用建立時的 worker settings（`--settings` 拆兩段）與 port；
+    /// 手動任務照一般方式接回，不帶這兩個變數。
+    func testRelaunchResumesSupervisedClaudeWithWorkerSettingsAndPort() async throws {
+        let conversation = AgentConversation(agent: .claude, id: "conversation-1")
+        let settingsPath = "/s/app/worker-settings.json"
+        let policy = SupervisedTaskPolicy(maxWorking: 2, workerSettingsPath: settingsPath)
+        func makeWorkspaces(_ document: WorkspaceDocument, engine: FakeTerminalEngine) -> WorkspaceManager {
+            WorkspaceManager(
+                document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+                directoryExists: { _ in true }, locateConversation: { $0.codingAgent == .claude ? conversation : nil })
+        }
+        let firstEngine = FakeTerminalEngine()
+        let firstWorkspaces = makeWorkspaces(WorkspaceDocument(), engine: firstEngine)
+        let first = TaskManager(
+            workspaces: firstWorkspaces, git: git, document: TaskDocument(), save: { _ in },
+            directoryExists: { [unowned self] in $0 == repositoryRoot || git.worktrees.contains($0) },
+            setupRunner: FakeWorktreeSetupRunner())
+        first.supervisorPolicy = { [ownerA] in $0 == ownerA ? policy : nil }
+        let supervisedID = try await first.create(draft, origin: origin(ownerA))
+        var manualDraft = draft
+        manualDraft.name = "Manual One"
+        let manualID = try await first.create(manualDraft)
+        firstEngine.createdSessions.forEach { $0.codingAgent = .claude }
+        firstWorkspaces.prepareForTermination()
+
+        // 重開：新引擎、新的 WorkspaceManager 與 TaskManager（建構時接上接回規則）。
+        let engine = FakeTerminalEngine()
+        let restored = makeWorkspaces(firstWorkspaces.document, engine: engine)
+        let reopened = TaskManager(workspaces: restored, git: git, document: first.document, save: { _ in })
+        reopened.supervisorPolicy = { [ownerA] in $0 == ownerA ? policy : nil }
+        restored.restoreSessionsFromLastRun()
+
+        func resumedSession(of id: TaskID) throws -> TerminalSessionConfiguration {
+            let task = try XCTUnwrap(reopened.task(id))
+            return try XCTUnwrap(engine.createdSessions.first { $0.configuration.workingDirectory == task.worktreePath })
+                .configuration
+        }
+        let supervised = try resumedSession(of: supervisedID)
+        XCTAssertEqual(supervised.environment[TaskManager.settingsEnvironmentKey], settingsPath)
+        XCTAssertEqual(supervised.environment[TaskManager.portEnvironmentKey], try XCTUnwrap(reopened.task(supervisedID)?.port).description)
+        XCTAssertEqual(supervised.environment[AgentConversation.resumeEnvironmentKey], "conversation-1")
+        XCTAssertEqual(supervised.command, conversation.resumeLaunch(settingsVariable: TaskManager.settingsEnvironmentKey).command)
+        XCTAssertTrue(try XCTUnwrap(supervised.command).contains(#"${SPLEX_TASK_SETTINGS:+--settings} ${SPLEX_TASK_SETTINGS:+"$SPLEX_TASK_SETTINGS"}"#))
+
+        let manual = try resumedSession(of: manualID)
+        XCTAssertNil(manual.environment[TaskManager.settingsEnvironmentKey])
+        XCTAssertNil(manual.environment[TaskManager.portEnvironmentKey])
+        XCTAssertEqual(manual.command, conversation.resumeLaunch.command, "手動任務照一般方式接回")
+    }
+
     // MARK: - 名額
 
     func testSupervisorLimitCountsOnlyWorkingTasks() async throws {
@@ -137,7 +189,7 @@ final class TaskManagerSupervisedTests: XCTestCase {
         ]
         let manager = makeManager(tasks: tasks)
         // 只有 1 個 working，未達上限 2，建立不會被名額擋下（可能因其他原因失敗，但不是 limitReached）。
-        do { _ = try await manager.create(draft, origin: origin(ownerA)) } catch TaskManagerError.limitReached {
+        do { _ = try await manager.create(draft, origin: origin(ownerA)) } catch TaskManagerError.supervisorLimitReached {
             XCTFail("awaitingMerge 與 reviewing 不該計入名額")
         } catch {}
     }
@@ -148,10 +200,10 @@ final class TaskManagerSupervisedTests: XCTestCase {
             makeTask("b2", owner: ownerB),
         ] + (0..<5).map { makeTask("cli\($0)", owner: WorkspaceID()) }
         let manager = makeManager(tasks: tasks)
-        await assertError({ if case .limitReached(let counted) = $0 { return counted.count == 2 } else { return false } }) {
+        await assertError({ $0 == .supervisorLimitReached(maxWorking: 2, working: 2, reserved: 0) }) {
             _ = try await manager.create(draft, origin: origin(ownerA))
         }
-        await assertError({ if case .limitReached = $0 { return true } else { return false } }) {
+        await assertError({ $0 == .supervisorLimitReached(maxWorking: 2, working: 2, reserved: 0) }) {
             _ = try await manager.create(draft, origin: origin(ownerB))
         }
     }
@@ -163,6 +215,28 @@ final class TaskManagerSupervisedTests: XCTestCase {
         do { _ = try await manager.create(draft, origin: stranger) } catch TaskManagerError.limitReached {
             XCTFail("有 policy 的任務不該計入 CLI 上限")
         } catch {}
+    }
+
+    /// 主管設定讀不到（`maxWorking` 為 nil）時，不能退回 CLI 上限照樣開任務，也不能重開等待 merge 的任務。
+    func testCreateIsRejectedWhenSupervisorConfigIsUnreadable() async throws {
+        let manager = makeManager(tasks: [], maxWorking: nil)
+        await assertError({ $0 == .wrongState(TaskManager.supervisorConfigUnreadableMessage) }) {
+            _ = try await manager.create(draft, origin: origin(ownerA))
+        }
+        XCTAssertTrue(manager.tasks.isEmpty)
+        XCTAssertFalse(git.calls.contains { $0.hasPrefix("addWorktree") })
+        XCTAssertTrue(TaskManager.supervisorConfigUnreadableMessage.contains("主管設定讀不到，請在 Splex 按「重新產生」"))
+    }
+
+    func testReopenIsRejectedWhenSupervisorConfigIsUnreadable() async throws {
+        let waiting = makeTask("wait", state: .awaitingMerge, owner: ownerA)
+        let manager = makeManager(tasks: [waiting], maxWorking: nil)
+        var delivered = false
+        await assertError({ $0 == .wrongState(TaskManager.supervisorConfigUnreadableMessage) }) {
+            _ = try await manager.sendFeedback(waiting.id) { delivered = true; return .pasted }
+        }
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(manager.task(waiting.id)?.state, .awaitingMerge)
     }
 
     // MARK: - submit
@@ -234,7 +308,7 @@ final class TaskManagerSupervisedTests: XCTestCase {
         let waiting = makeTask("wait", state: .awaitingMerge, owner: ownerA)
         let manager = makeManager(tasks: [waiting, makeTask("w1", owner: ownerA), makeTask("w2", owner: ownerA)])
         var delivered = false
-        await assertError({ if case .limitReached(let counted) = $0 { return counted.count == 2 } else { return false } }) {
+        await assertError({ $0 == .supervisorLimitReached(maxWorking: 2, working: 2, reserved: 0) }) {
             _ = try await manager.sendFeedback(waiting.id) { delivered = true; return .pasted }
         }
         XCTAssertFalse(delivered)
@@ -361,7 +435,7 @@ final class TaskManagerSupervisedTests: XCTestCase {
         let gate = FakeTaskGit.Gate()
         let firstReopen = Task { try await manager.sendFeedback(first.id) { await gate.wait(); return .pasted } }
         await waitUntilHeld(gate)
-        await assertError({ if case .limitReached = $0 { return true } else { return false } }) {
+        await assertError({ $0 == .supervisorLimitReached(maxWorking: 2, working: 1, reserved: 1) }) {
             _ = try await manager.sendFeedback(second.id) { .pasted }
         }
         gate.release()
@@ -375,7 +449,7 @@ final class TaskManagerSupervisedTests: XCTestCase {
         let gate = git.holdAddWorktree()
         let creating = Task { try await manager.create(draft, origin: origin(ownerA)) }
         await waitUntilHeld(gate)
-        await assertError({ if case .limitReached = $0 { return true } else { return false } }) {
+        await assertError({ $0 == .supervisorLimitReached(maxWorking: 2, working: 1, reserved: 1) }) {
             _ = try await manager.sendFeedback(manager.tasks.first { $0.state == .awaitingMerge }!.id) { .pasted }
         }
         gate.release()

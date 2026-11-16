@@ -208,6 +208,37 @@ final class ReviewFeedbackDeliveryTests: XCTestCase {
         XCTAssertEqual(claude.sentReturnKeys, 0)
     }
 
+    /// 使用者在窗格裡打了字還沒送出：送出 Return 會把草稿連同訊息一起送出，所以不貼也不送（敲門與 `task send` 都走這裡）。
+    func testSubmitIsBusyWhenPaneHasUnsentInput() async {
+        let tab = workspace.selectedTab!
+        let claude = session(of: tab.activePaneID, in: tab)
+        markIdle(claude, in: tab, pane: tab.activePaneID)
+        claude.simulateUserInput(.text)
+
+        let outcome = await delivery.paste("指令", intoTask: task, allowUnknownStatus: false, submit: true)
+
+        XCTAssertEqual(outcome, .busy)
+        XCTAssertTrue(claude.sentTexts.isEmpty)
+        XCTAssertEqual(claude.sentReturnKeys, 0)
+
+        claude.simulateUserInput(.submit)
+        let afterSubmit = await delivery.paste("指令", intoTask: task, allowUnknownStatus: false, submit: true)
+        XCTAssertEqual(afterSubmit, .pasted, "草稿送出後就能投遞")
+    }
+
+    /// 審閱意見只貼不送，使用者自己會看到並決定，不因草稿而擋下（行為不變）。
+    func testPasteWithoutSubmitIgnoresUnsentInput() async {
+        let tab = workspace.selectedTab!
+        let claude = session(of: tab.activePaneID, in: tab)
+        markIdle(claude, in: tab, pane: tab.activePaneID)
+        claude.simulateUserInput(.text)
+
+        let outcome = await delivery.paste("意見", intoTask: task, allowUnknownStatus: false)
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(claude.sentTexts, ["意見"])
+    }
+
     func testPasteIntoWorkspaceFindsAgentPane() async {
         let tab = workspace.selectedTab!
         let claude = session(of: tab.activePaneID, in: tab)

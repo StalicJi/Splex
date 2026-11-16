@@ -119,6 +119,38 @@ final class AgentConversationLocatorTests: XCTestCase {
         XCTAssertTrue(picker.environment.isEmpty)
     }
 
+    /// 主管任務的工作 agent 接回時沿用 `--settings`：zsh 不對 `${…:+…}` 的結果做 word splitting，
+    /// 所以要在 zsh 與 bash 實際展開，確認拆成兩個參數、路徑含空白與單引號仍是一個參數，變數沒設時兩段都消失。
+    func testResumeWithSettingsVariableSplitsArgumentsInZshAndBash() async throws {
+        let launch = AgentConversation(agent: .claude, id: "id 1").resumeLaunch(settingsVariable: "SPLEX_TASK_SETTINGS")
+        let command = try XCTUnwrap(launch.command)
+        XCTAssertTrue(command.contains(
+            #"claude ${SPLEX_TASK_SETTINGS:+--settings} ${SPLEX_TASK_SETTINGS:+"$SPLEX_TASK_SETTINGS"} --resume "$SPLEX_RESUME_CONVERSATION""#))
+        let start = try XCTUnwrap(command.range(of: "-lic '"))
+        let end = try XCTUnwrap(command.range(of: "; unset "))
+        let probe = String(command[start.upperBound..<end.lowerBound])
+            .replacingOccurrences(of: "claude ", with: #"printf '<%s>\n' "#)
+        let settingsPath = "/tmp/my repo/it's/w.json"
+
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            let withSettings = try await ProcessRunner().run(
+                URL(fileURLWithPath: shell), ["-c", probe],
+                environment: launch.environment.merging(["SPLEX_TASK_SETTINGS": settingsPath]) { $1 }, timeout: .seconds(10))
+            XCTAssertEqual(withSettings.standardOutput, "<--settings>\n<\(settingsPath)>\n<--resume>\n<id 1>\n", shell)
+            let withoutSettings = try await ProcessRunner().run(
+                URL(fileURLWithPath: shell), ["-c", probe], environment: launch.environment, timeout: .seconds(10))
+            XCTAssertEqual(withoutSettings.standardOutput, "<--resume>\n<id 1>\n", shell)
+        }
+    }
+
+    func testResumeWithoutSettingsVariableIsUnchanged() {
+        let conversation = AgentConversation(agent: .claude, id: "x")
+        XCTAssertEqual(conversation.resumeLaunch(settingsVariable: nil), conversation.resumeLaunch)
+        XCTAssertFalse(conversation.resumeLaunch.command!.contains("--settings"))
+        let codex = AgentConversation(agent: .codex, id: "x")
+        XCTAssertEqual(codex.resumeLaunch(settingsVariable: "SPLEX_TASK_SETTINGS"), codex.resumeLaunch, "只有 claude 有 --settings")
+    }
+
     /// 用跟 Ghostty 在 macOS 一樣的方式（`bash --noprofile --norc -c "exec -l <指令>"`）實際跑一次，
     /// 把 claude 換成印出參數的假指令，確認引號與環境變數正確展開。
     func testResumeCommandRunsInShell() throws {

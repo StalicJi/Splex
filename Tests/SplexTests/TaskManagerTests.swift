@@ -464,6 +464,30 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(saved.last?.tasks.map(\.state), manager.tasks.map(\.state))
     }
 
+    /// 查 branch 的 await 期間任務被丟棄：不能用舊的位置寫到別的任務，也不能因位置超出範圍而當掉。
+    func testReconcileSkipsTaskRemovedDuringAwait() async throws {
+        let gone = Self.task(state: .working, path: "/w/gone")
+        let kept = Self.task(state: .working, path: "/w/kept")
+        directories.insert("/w/kept")
+        git.existingBranches.formUnion([gone.branch, kept.branch])
+        var workspaceDocument = WorkspaceDocument()
+        workspaceDocument.workspaces.append(WorkspaceModel(
+            id: kept.workspaceID, name: kept.name, projectID: nil, workingDirectory: kept.worktreePath,
+            createdAt: Date(), updatedAt: Date()))
+        let manager = makeManager(document: TaskDocument(tasks: [gone, kept]), workspaceDocument: workspaceDocument)
+        let gate = git.holdBranchExists()
+
+        let reconciling = Task { await manager.reconcileOnLaunch() }
+        for _ in 0..<10_000 where !gate.isWaiting { await Task.yield() }
+        XCTAssertTrue(gate.isWaiting, "預期查 branch 停在閘門前")
+        await manager.discard(gone.id)
+        gate.release()
+        await reconciling.value
+
+        XCTAssertEqual(manager.tasks.map(\.id), [kept.id], "丟棄的任務不會被寫回")
+        XCTAssertEqual(manager.tasks.first?.state, .working, "完整的任務不能被標成遺失")
+    }
+
     func testAwaitingMergeRoundTrips() throws {
         var task = Self.task(state: .awaitingMerge, path: "/w/submitted")
         task.submittedCommit = String(repeating: "b", count: 40)

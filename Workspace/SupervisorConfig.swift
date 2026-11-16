@@ -17,14 +17,14 @@ struct SupervisorLabels: Codable, Equatable, Sendable {
 }
 
 extension SupervisorLabels {
-    /// 缺哪個 label 就用預設名稱，不讓整份 `supervisor.json` 讀不進來。
+    /// 缺哪個 label 或型別不對就用預設名稱，不讓整份 `supervisor.json` 讀不進來。
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = SupervisorLabels()
-        needsInfo = try container.decodeIfPresent(String.self, forKey: .needsInfo) ?? defaults.needsInfo
-        queued = try container.decodeIfPresent(String.self, forKey: .queued) ?? defaults.queued
-        review = try container.decodeIfPresent(String.self, forKey: .review) ?? defaults.review
-        blocked = try container.decodeIfPresent(String.self, forKey: .blocked) ?? defaults.blocked
+        needsInfo = container.lenientValue(forKey: .needsInfo) ?? defaults.needsInfo
+        queued = container.lenientValue(forKey: .queued) ?? defaults.queued
+        review = container.lenientValue(forKey: .review) ?? defaults.review
+        blocked = container.lenientValue(forKey: .blocked) ?? defaults.blocked
     }
 }
 
@@ -96,22 +96,38 @@ struct SupervisorConfig: Codable, Equatable, Sendable {
 }
 
 extension SupervisorConfig {
-    /// 有預設值的欄位缺了就用預設值：日後新增欄位時，舊的 `supervisor.json` 仍讀得進來。
+    /// 逐欄容錯：使用者會從「開啟資料夾」手改這份檔案，缺欄位或型別不對都用預設值，
+    /// 單一欄位壞掉不能讓整份讀不進來（讀不進來時主管停擺，只能「重新產生」蓋掉手改內容）。
+    /// 三個數值夾回合法範圍：Splex 依 `maxConcurrent` 把關並行上限，手改成 100 不能照放行。
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = SupervisorConfig(gitLabProject: "", allowedAuthors: [], supervisorAllow: [], workerAllow: [])
-        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
-        gitLabProject = try container.decode(String.self, forKey: .gitLabProject)
-        gitLabBaseURL = try container.decodeIfPresent(String.self, forKey: .gitLabBaseURL) ?? defaults.gitLabBaseURL
-        repositoryRoot = try container.decodeIfPresent(String.self, forKey: .repositoryRoot) ?? defaults.repositoryRoot
-        allowedAuthors = try container.decode([String].self, forKey: .allowedAuthors)
-        labelFilter = try container.decodeIfPresent(String.self, forKey: .labelFilter) ?? defaults.labelFilter
-        pollMinutes = try container.decodeIfPresent(Int.self, forKey: .pollMinutes) ?? defaults.pollMinutes
-        maxConcurrent = try container.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? defaults.maxConcurrent
-        labels = try container.decodeIfPresent(SupervisorLabels.self, forKey: .labels) ?? defaults.labels
-        checkRetries = try container.decodeIfPresent(Int.self, forKey: .checkRetries) ?? defaults.checkRetries
-        supervisorAllow = try container.decode([String].self, forKey: .supervisorAllow)
-        workerAllow = try container.decode([String].self, forKey: .workerAllow)
+        let defaults = SupervisorConfig(
+            gitLabProject: "", allowedAuthors: [], supervisorAllow: SupervisorDefaults.supervisorAllow,
+            workerAllow: SupervisorDefaults.workerAllow(checkCommands: []))
+        schemaVersion = container.lenientValue(forKey: .schemaVersion) ?? defaults.schemaVersion
+        gitLabProject = container.lenientValue(forKey: .gitLabProject) ?? defaults.gitLabProject
+        gitLabBaseURL = container.lenientValue(forKey: .gitLabBaseURL) ?? defaults.gitLabBaseURL
+        repositoryRoot = container.lenientValue(forKey: .repositoryRoot) ?? defaults.repositoryRoot
+        allowedAuthors = container.lenientValue(forKey: .allowedAuthors) ?? defaults.allowedAuthors
+        labelFilter = container.lenientValue(forKey: .labelFilter) ?? defaults.labelFilter
+        pollMinutes = Self.clamped(container.lenientValue(forKey: .pollMinutes) ?? defaults.pollMinutes, to: Self.pollRange)
+        maxConcurrent = Self.clamped(
+            container.lenientValue(forKey: .maxConcurrent) ?? defaults.maxConcurrent, to: Self.concurrencyRange)
+        labels = container.lenientValue(forKey: .labels) ?? defaults.labels
+        checkRetries = Self.clamped(container.lenientValue(forKey: .checkRetries) ?? defaults.checkRetries, to: Self.retriesRange)
+        supervisorAllow = container.lenientValue(forKey: .supervisorAllow) ?? defaults.supervisorAllow
+        workerAllow = container.lenientValue(forKey: .workerAllow) ?? defaults.workerAllow
+    }
+
+    private static func clamped(_ value: Int, to range: ClosedRange<Int>) -> Int {
+        min(max(value, range.lowerBound), range.upperBound)
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// 缺欄位或型別不對都回 nil，由呼叫端補預設值。
+    func lenientValue<Value: Decodable>(forKey key: Key) -> Value? {
+        (try? decodeIfPresent(Value.self, forKey: key)) ?? nil
     }
 }
 

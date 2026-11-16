@@ -1009,15 +1009,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func mergeRequestURL(of task: TaskModel) -> URL? {
         guard task.state == .awaitingMerge, let origin = task.origin,
               let supervisor = supervisors.supervisor(forWorkspace: origin.workspaceID) else { return nil }
-        return supervisor.config.mergeRequestsURL(sourceBranch: task.branch)
+        return supervisor.config?.mergeRequestsURL(sourceBranch: task.branch)
     }
 
+    /// 只要有主管就有狀態；設定讀不到時也要顯示，使用者才按得到「重新產生」。
     func supervisorBarStatus(forWorkspace id: WorkspaceID) -> SupervisorBarStatus? {
         guard let supervisor = supervisors.supervisor(forWorkspace: id) else { return nil }
         return SupervisorBarStatus(
             isPaused: supervisor.binding.isPaused, nextRunAt: supervisorTicker.nextRunAt(id),
             lastSkip: supervisorTicker.lastSkip(id),
             folderMissing: !SupervisorFolder(url: URL(fileURLWithPath: supervisor.binding.directory)).isPresent,
+            configUnreadable: supervisor.config == nil,
             isRunning: supervisorPaneState(of: id).agent != .none)
     }
 

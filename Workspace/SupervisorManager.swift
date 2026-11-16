@@ -132,18 +132,21 @@ final class SupervisorManager {
         workspaces.projects.compactMap { $0.supervisor?.workspaceID }
     }
 
-    func supervisor(forWorkspace id: WorkspaceID) -> (root: String, binding: SupervisorBinding, config: SupervisorConfig)? {
+    /// 只要有綁定就回傳主管；`config` 為 nil 表示設定讀不到（資料夾不見或 `supervisor.json` 讀不懂，記憶體裡也沒有），
+    /// 主管列據此顯示「重新產生」，任務規則據此拒絕新增與重開。
+    func supervisor(forWorkspace id: WorkspaceID) -> (root: String, binding: SupervisorBinding, config: SupervisorConfig?)? {
         guard let project = workspaces.projects.first(where: { $0.supervisor?.workspaceID == id }),
-              let binding = project.supervisor, let draft = cachedDraft(of: project)
+              let binding = project.supervisor
         else { return nil }
-        return (project.rootDirectory, binding, draft.config)
+        return (project.rootDirectory, binding, cachedDraft(of: project)?.config)
     }
 
+    /// 設定讀不到時 `maxWorking` 為 nil（見 `SupervisedTaskPolicy`），不回 nil：回 nil 會讓任務改算 CLI 上限。
     func policy(forWorkspace id: WorkspaceID) -> SupervisedTaskPolicy? {
         guard let supervisor = supervisor(forWorkspace: id) else { return nil }
         return SupervisedTaskPolicy(
-            maxWorking: supervisor.config.maxConcurrent,
-            workerSettingsPath: SupervisorFolder(url: URL(fileURLWithPath: supervisor.binding.directory)).workerSettingsPath)
+            maxWorking: supervisor.config?.maxConcurrent,
+            workerSettingsPath: Self.folder(of: supervisor.binding).workerSettingsPath)
     }
 
     /// 已有主管就讀它目前的設定（以資料夾為準，使用者可能從「開啟資料夾」手改過）；

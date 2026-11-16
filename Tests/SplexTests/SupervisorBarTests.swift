@@ -7,10 +7,11 @@ import XCTest
 final class SupervisorBarTests: XCTestCase {
     private func status(
         isPaused: Bool = false, nextRunAt: Date? = nil, lastSkip: KnockSkipReason? = nil,
-        folderMissing: Bool = false, isRunning: Bool = true
+        folderMissing: Bool = false, configUnreadable: Bool = false, isRunning: Bool = true
     ) -> SupervisorBarStatus {
         SupervisorBarStatus(
-            isPaused: isPaused, nextRunAt: nextRunAt, lastSkip: lastSkip, folderMissing: folderMissing, isRunning: isRunning)
+            isPaused: isPaused, nextRunAt: nextRunAt, lastSkip: lastSkip, folderMissing: folderMissing,
+            configUnreadable: configUnreadable, isRunning: isRunning)
     }
 
     private func makeBar(_ status: SupervisorBarStatus) -> SupervisorBarView {
@@ -59,7 +60,23 @@ final class SupervisorBarTests: XCTestCase {
         XCTAssertNil(button("重新啟動", in: bar))
     }
 
+    /// 資料夾還在、但 supervisor.json 讀不懂：同樣提供「重新產生」。
+    func testConfigUnreadableShowsRegenerate() {
+        let bar = makeBar(status(configUnreadable: true, isRunning: false))
+        XCTAssertTrue(texts(in: bar).contains("設定檔讀不懂"), "\(texts(in: bar))")
+        XCTAssertNil(button("重新啟動", in: bar))
+        var actions: [SupervisorBarAction] = []
+        bar.onAction = { actions.append($0) }
+        button("重新產生", in: bar)?.performClick(nil)
+        XCTAssertEqual(actions, [.regenerate])
+        XCTAssertEqual(status(configUnreadable: true).sidebarText, "主管 · 設定檔讀不懂")
+    }
+
     func testStatusTextPriority() {
+        XCTAssertEqual(
+            status(isPaused: true, lastSkip: .unsentInput, folderMissing: true, configUnreadable: true, isRunning: false).text,
+            "資料夾不見了")
+        XCTAssertEqual(status(isPaused: true, configUnreadable: true, isRunning: false).text, "設定檔讀不懂")
         XCTAssertEqual(status(isPaused: true, lastSkip: .unsentInput, folderMissing: true, isRunning: false).text, "資料夾不見了")
         XCTAssertEqual(status(isPaused: true, lastSkip: .unsentInput, isRunning: false).text, "主管沒在執行")
         XCTAssertEqual(status(isPaused: true, lastSkip: .unsentInput).text, "已暫停")
@@ -224,6 +241,46 @@ final class SupervisorBarControllerTests: XCTestCase {
         other.handleTaskAction(.openMergeRequest, for: task.id)
         XCTAssertEqual(opened.map(\.absoluteString), [
             "https://gitlab.example.com/group/app/-/merge_requests?scope=all&state=all&source_branch=task%2\u{46}fix-login"])
+    }
+
+    /// 模擬重開 App：同一份 Workspace 文件、新的 controller（新的 SupervisorManager，沒有記憶體快取）。
+    private func relaunchedController() -> MainWindowController {
+        let issueList = makeIssueListDoubles()
+        let relaunched = MainWindowController(
+            manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
+            supervisorGitLab: StubSupervisorGitLab(), supervisorFolderRoot: folderRoot)
+        relaunched.openURL = { [unowned self] in opened.append($0) }
+        return relaunched
+    }
+
+    /// 重開後資料夾被刪：主管列仍在、顯示「資料夾不見了」，「重新產生」能把資料夾寫回。
+    func testRelaunchWithMissingFolderKeepsBarAndRegenerates() async throws {
+        let directory = try XCTUnwrap(controller.supervisors.supervisor(forWorkspace: supervisorID)?.binding.directory)
+        let relaunched = relaunchedController()
+        defer { relaunched.window?.orderOut(nil) }
+        try FileManager.default.removeItem(atPath: directory)
+
+        let status = try XCTUnwrap(relaunched.supervisorBarStatus(forWorkspace: supervisorID))
+        XCTAssertEqual(status.text, "資料夾不見了")
+
+        relaunched.handleSupervisorAction(.regenerate, forWorkspace: supervisorID)
+        let folder = SupervisorFolder(url: URL(fileURLWithPath: directory))
+        for _ in 0..<200 where (try? folder.readConfig()) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(try? folder.readConfig(), "重新產生要寫回 supervisor.json")
+        XCTAssertNotEqual(relaunched.supervisorBarStatus(forWorkspace: supervisorID)?.text, "資料夾不見了")
+    }
+
+    func testRelaunchWithUnreadableConfigShowsStatusInBarAndSidebar() throws {
+        let directory = try XCTUnwrap(controller.supervisors.supervisor(forWorkspace: supervisorID)?.binding.directory)
+        try Data("不是 JSON".utf8).write(to: URL(fileURLWithPath: directory).appendingPathComponent("supervisor.json"))
+        let relaunched = relaunchedController()
+        defer { relaunched.window?.orderOut(nil) }
+
+        let status = try XCTUnwrap(relaunched.supervisorBarStatus(forWorkspace: supervisorID))
+        XCTAssertEqual(status.text, "設定檔讀不懂")
+        XCTAssertEqual(status.sidebarText, "主管 · 設定檔讀不懂")
+        XCTAssertNil(relaunched.mergeRequestURL(of: makeTask(state: .awaitingMerge, origin: supervisorID)), "沒有設定就組不出網址")
     }
 
     func testOpenFolderActionOpensSupervisorFolder() throws {

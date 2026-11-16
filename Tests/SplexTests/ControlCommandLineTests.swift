@@ -512,6 +512,14 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(output.exitCode, 0)
     }
 
+    func testRenderClosedWithWarningAddsWarningLine() {
+        let result = ControlCloseResult(id: "ID-1", branch: "task/fix", warning: "MR 已合併，但 Splex 清理未完成")
+        let output = ControlCommandLine.render(.closed(result), json: false)
+
+        XCTAssertEqual(output.stdout, "closed\tID-1\nbranch\ttask/fix\nwarning\tMR 已合併，但 Splex 清理未完成\n")
+        XCTAssertEqual(output.exitCode, 0)
+    }
+
     func testRenderClosedJSONIsOneLine() {
         let output = ControlCommandLine.render(.closed(ControlCloseResult(id: "ID-1", branch: "task/fix")), json: true)
 
@@ -600,6 +608,19 @@ final class ControlCommandLineTests: XCTestCase {
         ] {
             XCTAssertTrue(help.contains(phrase), "說明缺少：\(phrase)")
         }
+    }
+
+    /// 主管會讀 help：審閱說明要和 submit／close 一致，允許清單要明說 submit／send／close 保留確認，close 要說明 warning 行。
+    func testHelpExplainsSupervisorCommandsAndCloseWarning() {
+        let help = ControlCommandLine.helpText
+        XCTAssertTrue(help.contains("本機審閱與合併由使用者在 Splex 操作；CLI 只能送出（push）與在 GitLab 合併後關閉"))
+        XCTAssertFalse(help.contains("CLI 做不到"), "舊說法和 submit／close 矛盾")
+        XCTAssertTrue(help.contains("splex task submit／send／close 會 push、對 agent 輸入文字，請保留確認，不要加入允許清單"))
+        XCTAssertEqual(
+            ControlCommandLine.commandHelp("task submit")?.contains("請保留確認，不要加入允許清單"), true, "單一指令的說明也帶允許清單段落")
+        let close = ControlCommandLine.commandHelp("task close") ?? ""
+        XCTAssertTrue(close.contains("warning<TAB>"), close)
+        XCTAssertTrue(help.contains("清理未完成時多一行 warning"))
     }
 
     func testCommandHelpExistsForEverySubcommand() {

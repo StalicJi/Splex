@@ -276,6 +276,22 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertEqual(result["branch"] as? String, "task/fix")
     }
 
+    /// 清理沒做完時多一個 warning；沒有時不輸出這個鍵，型別不對時當成沒有。
+    func testClosedResultWarningIsOptional() throws {
+        let warned = ControlResponse.closed(ControlCloseResult(id: "ID-1", branch: "task/fix", warning: "清理未完成"))
+        try roundTrip(warned)
+        let warnedResult = try XCTUnwrap(try jsonObject(warned)["result"] as? [String: Any])
+        XCTAssertEqual(warnedResult["warning"] as? String, "清理未完成")
+
+        let plainResponse = ControlResponse.closed(ControlCloseResult(id: "ID-1", branch: "task/fix"))
+        let plain = try XCTUnwrap(try jsonObject(plainResponse)["result"] as? [String: Any])
+        XCTAssertNil(plain["warning"], "沒有 warning 時不輸出")
+
+        let json = #"{"ok":true,"result":{"closed":true,"id":"ID-1","branch":"b","warning":3}}"#
+        let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded, .closed(ControlCloseResult(id: "ID-1", branch: "b")))
+    }
+
     func testVersion2SummaryStillDecodes() throws {
         let json = #"{"ok":true,"result":{"id":"I","name":"n","agentType":"claude","branch":"b","worktreePath":"/w","state":"working","agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00Z"}}"#
         guard case .task(let decoded) = try JSONDecoder().decode(ControlResponse.self, from: Data(json.utf8)) else {

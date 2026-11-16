@@ -15,6 +15,7 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     private var _heldAddWorktree: Gate?
     private var _heldWorktreeFingerprint: Gate?
     private var _heldPush: Gate?
+    private var _heldBranchExists: Gate?
     private var _headTree = "fingerprint-0"
     private var _fingerprints: [String] = ["fingerprint-0"]
     private var _fingerprintCallCount = 0
@@ -91,6 +92,13 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         return gate
     }
 
+    /// 讓下一次 `branchExists` 停住，直到 `Gate.release()`（測試查 branch 期間任務被改動）。
+    func holdBranchExists() -> Gate {
+        let gate = Gate()
+        lock.withLock { _heldBranchExists = gate }
+        return gate
+    }
+
     /// `holdAddWorktree`／`holdWorktreeFingerprint` 的閘門；先 release 再被等待時直接通過。
     final class Gate: @unchecked Sendable {
         private let lock = NSLock()
@@ -153,6 +161,11 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
 
     func branchExists(_ branch: String, repository: String) async throws -> Bool {
         try record("branchExists", branch)
+        let held: Gate? = lock.withLock {
+            defer { _heldBranchExists = nil }
+            return _heldBranchExists
+        }
+        await held?.wait()
         return existingBranches.contains(branch)
     }
 

@@ -369,7 +369,8 @@ enum ControlCommandLine {
                 : ""
             return (table(result.tasks) + goneLines, stderr, exitCode)
         case .closed(let result):
-            return ("closed\t\(escapeField(result.id))\nbranch\t\(escapeField(result.branch))\n", "", exitCode)
+            let warning = result.warning.map { "warning\t\(escapeField($0))\n" } ?? ""
+            return ("closed\t\(escapeField(result.id))\nbranch\t\(escapeField(result.branch))\n\(warning)", "", exitCode)
         case .failure(_, let message):
             return ("", "splex: \(message)\n", exitCode)
         }
@@ -514,7 +515,7 @@ enum ControlCommandLine {
             """
     }
 
-    private static let reviewNotice = "審閱與合併（以及丟棄任務）由使用者在 Splex 畫面上操作，CLI 做不到。"
+    private static let reviewNotice = "本機審閱與合併由使用者在 Splex 操作；CLI 只能送出（push）與在 GitLab 合併後關閉。"
 
     private static let usageLines = """
           splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex] [--base <branch>] [--repo <路徑>]
@@ -606,6 +607,7 @@ enum ControlCommandLine {
         關閉已合併的任務：splex task close <ID>
           確認任務 branch 已在 GitLab 合併後，清理 worktree 與 Workspace。
           成功時輸出兩行：closed<TAB><ID> 與 branch<TAB><branch>。
+          MR 已合併但 Splex 清理未完成時多一行 warning<TAB><說明>，請轉告使用者到 Splex 重試清理。
           \(supervisorOnlyNotice)
         \(errorCodeLines)
         """
@@ -621,7 +623,7 @@ enum ControlCommandLine {
 
     private static let outputSection = #"""
         輸出：
-          預設是固定欄位文字：list 與 wait 為 tab 分隔、第一列是欄名；new、status、submit、send 一行一個 key<TAB>value；close 輸出 closed 與 branch 兩行。
+          預設是固定欄位文字：list 與 wait 為 tab 分隔、第一列是欄名；new、status、submit、send 一行一個 key<TAB>value；close 輸出 closed 與 branch 兩行（清理未完成時多一行 warning）。
           欄位裡的 \、tab、換行、CR 與其他控制字元會寫成 \\、\t、\n、\r、\u{XX} 這種字面字串，不做寬度對齊。
           需要程式化處理時請加 --json：stdout 是一行 JSON（失敗時也是），stderr 不另外輸出。
           文字模式的錯誤寫到 stderr，第一行以「splex: 」開頭。
@@ -649,6 +651,7 @@ enum ControlCommandLine {
             Bash(splex task status:*)
             Bash(splex task wait:*)
           task new 請保留詢問，因為新任務會把描述交給一個新的 agent（claude 或 codex）執行。
+          splex task submit／send／close 會 push、對 agent 輸入文字，請保留確認，不要加入允許清單。
         不要印出或寫下 SPLEX_SESSION_TOKEN（這個終端機連到 Splex 的憑證）。
         """
 }

@@ -90,11 +90,11 @@ final class SupervisorTicker {
         return decision
     }
 
-    /// 下次預定敲門的時間；不是主管 Workspace 為 nil。
+    /// 下次預定敲門的時間；不是主管 Workspace、或主管設定讀不到時為 nil。
     func nextRunAt(_ workspaceID: WorkspaceID) -> Date? {
-        guard let supervisor = supervisors.supervisor(forWorkspace: workspaceID) else { return nil }
+        guard let config = supervisors.supervisor(forWorkspace: workspaceID)?.config else { return nil }
         guard let last = lastKnockAt[workspaceID] else { return startedAt.addingTimeInterval(Self.firstKnockDelay) }
-        return last.addingTimeInterval(TimeInterval(supervisor.config.pollMinutes * 60))
+        return last.addingTimeInterval(TimeInterval(config.pollMinutes * 60))
     }
 
     /// 最近一次沒敲門的原因；上次有敲門或還沒判斷過為 nil。
@@ -103,14 +103,16 @@ final class SupervisorTicker {
     }
 
     private func evaluate(_ workspaceID: WorkspaceID, isManual: Bool) async -> KnockDecision {
-        guard let supervisor = supervisors.supervisor(forWorkspace: workspaceID),
-              let dueAt = nextRunAt(workspaceID) else { return .skip(.notRunning) }
+        guard let supervisor = supervisors.supervisor(forWorkspace: workspaceID) else { return .skip(.notRunning) }
         let state = paneState(workspaceID)
+        // 設定讀不到時主管這輪也讀不到 supervisor.json，和資料夾不見一樣不敲門，等使用者「重新產生」。
+        let folderUsable = supervisor.config != nil
+            && SupervisorFolder(url: URL(fileURLWithPath: supervisor.binding.directory)).isPresent
         let input = KnockInput(
-            isPaused: supervisor.binding.isPaused,
-            folderExists: SupervisorFolder(url: URL(fileURLWithPath: supervisor.binding.directory)).isPresent,
+            isPaused: supervisor.binding.isPaused, folderExists: folderUsable,
             agent: state.agent, hasUnsentInput: state.hasUnsentInput,
-            isUserWatching: isUserWatching(workspaceID), isDue: dueAt <= now(), isManual: isManual)
+            isUserWatching: isUserWatching(workspaceID), isDue: nextRunAt(workspaceID).map { $0 <= now() } ?? false,
+            isManual: isManual)
         let decision = SupervisorKnock.decide(input)
         guard decision == .knock else {
             lastSkips[workspaceID] = decision.skipReason
@@ -128,7 +130,8 @@ final class SupervisorTicker {
             return .knock
         }
         // 判斷到貼上之間狀態變了（例如剛好開始忙），記成對應原因，下一輪再試。
-        let skip = Self.skipReason(of: outcome)
+        // 窗格有未送出的輸入時貼上也回 busy（手動執行不先看草稿），要照實記成草稿，主管列才不會說成主管在忙。
+        let skip = outcome == .busy && paneState(workspaceID).hasUnsentInput ? .unsentInput : Self.skipReason(of: outcome)
         lastSkips[workspaceID] = skip
         return .skip(skip)
     }

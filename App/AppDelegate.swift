@@ -30,7 +30,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controlService = control
         let (manager, loadProblem) = makeWorkspaceManager(sessionEnvironment: control.sessionEnvironment)
         workspaceManager = manager
-        manager.restoreSessionsFromLastRun()
         if manager.workspaces.isEmpty {
             createDefaultWorkspace(in: manager)
         }
@@ -46,6 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
             controller?.applyTerminalTheme(theme)
         }
+        // 接回上次的終端機要等 TaskManager 與主管（建在 controller 裡）都接好：
+        // 主管任務的工作 agent 接回時要沿用 worker settings 與 port（`WorkspaceManager.resumeLaunchOverride`）。
+        manager.restoreSessionsFromLastRun()
         controller.showWindow(nil)
         windowController = controller
         control.start(workspaces: manager, tasks: tasks, window: controller)

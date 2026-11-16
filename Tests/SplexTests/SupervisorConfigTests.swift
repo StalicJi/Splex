@@ -165,6 +165,44 @@ final class SupervisorConfigTests: XCTestCase {
         XCTAssertEqual(config, SupervisorConfig(gitLabProject: "g/a", allowedAuthors: ["alice"], supervisorAllow: ["Read"], workerAllow: ["Edit"]))
     }
 
+    /// 使用者手改壞一個欄位時，其他欄位照讀；壞掉的欄位用預設值。
+    func testWrongTypedFieldFallsBackWithoutLosingOthers() throws {
+        let json = #"""
+            {"gitLabProject":"g/a","allowedAuthors":"alice","pollMinutes":"often","maxConcurrent":3,
+             "labels":{"queued":3,"review":"rv"},"labelFilter":"bot","supervisorAllow":["Read"],"workerAllow":["Edit"]}
+            """#
+        let config = try JSONDecoder().decode(SupervisorConfig.self, from: Data(json.utf8))
+        XCTAssertEqual(config.gitLabProject, "g/a")
+        XCTAssertEqual(config.allowedAuthors, [])
+        XCTAssertEqual(config.pollMinutes, 5)
+        XCTAssertEqual(config.maxConcurrent, 3)
+        XCTAssertEqual(config.labelFilter, "bot")
+        XCTAssertEqual(config.labels, SupervisorLabels(needsInfo: "needs-info", queued: "queued", review: "rv", blocked: "blocked"))
+        XCTAssertEqual(config.supervisorAllow, ["Read"])
+        XCTAssertEqual(config.workerAllow, ["Edit"])
+    }
+
+    func testMissingFieldsUseDefaults() throws {
+        let config = try JSONDecoder().decode(SupervisorConfig.self, from: Data("{}".utf8))
+        XCTAssertEqual(config.gitLabProject, "")
+        XCTAssertEqual(config.allowedAuthors, [])
+        XCTAssertEqual(config.labels, SupervisorLabels())
+        XCTAssertEqual(config.supervisorAllow, SupervisorDefaults.supervisorAllow)
+        XCTAssertEqual(config.workerAllow, SupervisorDefaults.workerAllow(checkCommands: []))
+    }
+
+    /// 手改成範圍外的數字時夾回合法範圍，Splex 才不會照 100 個並行上限放行。
+    func testHandEditedNumbersAreClampedWhenRead() throws {
+        func decode(poll: Int, concurrent: Int, retries: Int) throws -> SupervisorConfig {
+            let json = #"{"pollMinutes":\#(poll),"maxConcurrent":\#(concurrent),"checkRetries":\#(retries)}"#
+            return try JSONDecoder().decode(SupervisorConfig.self, from: Data(json.utf8))
+        }
+        let high = try decode(poll: 999, concurrent: 100, retries: 9)
+        XCTAssertEqual([high.pollMinutes, high.maxConcurrent, high.checkRetries], [60, 5, 5])
+        let low = try decode(poll: 0, concurrent: -2, retries: -1)
+        XCTAssertEqual([low.pollMinutes, low.maxConcurrent, low.checkRetries], [1, 1, 0])
+    }
+
     // MARK: - 規則
 
     func testRulesMentionsEveryRequiredSection() {
@@ -208,8 +246,28 @@ final class SupervisorConfigTests: XCTestCase {
         XCTAssertTrue(delivery.contains("找不到帶目前 `reply-to:blocked-<需求id>-<blockedCount>` 標記的留言"))
         XCTAssertTrue(delivery.contains("並補加 `labels.blocked`"))
         let resend = try XCTUnwrap(delivery.range(of: "補 blocked 通知"))
-        let submitOnly = try XCTUnwrap(delivery.range(of: "需求已是 `blocked` 時只再看一件事"))
+        let submitOnly = try XCTUnwrap(delivery.range(of: "需求已是 `blocked` 時只再看兩件事"))
         XCTAssertLessThan(resend.lowerBound, submitOnly.lowerBound)
+    }
+
+    /// blocked 需求的任務其實已送出（上一輪 submit 成功後中斷）：接著開 MR，不能再 submit（會 wrong_state 一直重試）。
+    func testBlockedRequirementAwaitingMergeContinuesFromOpeningMergeRequest() throws {
+        let delivery = try section("## 驗收與送出", in: SupervisorDefaults.rules)
+        let blockedStep = try XCTUnwrap(delivery.range(of: "需求已是 `blocked` 時只再看兩件事"))
+        let rest = delivery[blockedStep.upperBound...]
+        let stepEnd = try XCTUnwrap(rest.range(of: "需求是 `working` 時")).lowerBound
+        let step = rest[..<stepEnd]
+        XCTAssertTrue(step.contains("`state` 是 `awaitingMerge`"), String(step))
+        XCTAssertTrue(step.contains("從「送出」第 3 步接著做"), String(step))
+        XCTAssertTrue(step.contains("不要再 submit"), String(step))
+    }
+
+    /// close 成功但 Splex 清理未完成時回 warning，主管要轉告使用者。
+    func testClosingRowMentionsWarning() throws {
+        let closing = try section("## 收尾", in: SupervisorDefaults.rules)
+        let success = try XCTUnwrap(closing.split(separator: "\n").first { $0.hasPrefix("| 成功 |") })
+        XCTAssertTrue(success.contains("`result.warning`"), String(success))
+        XCTAssertTrue(success.contains("在輸出提醒使用者"), String(success))
     }
 
     /// 從某個二級標題取到下一個二級標題之前的內容。

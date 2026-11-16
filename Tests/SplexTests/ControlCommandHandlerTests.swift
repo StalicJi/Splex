@@ -476,6 +476,39 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertEqual(entry.openerWorkspaceName, "別人")
     }
 
+    /// 別的 Workspace 送 send：不碰 agent（deliver 沒被呼叫），稽核仍有記錄。
+    func testSendFromOtherWorkspaceIsUnauthorizedAndAudited() async throws {
+        let task = try await workingTask()
+        let otherToken = try tokenOfOtherWorkspace()
+
+        let response = await handler.handle(request(.taskSend(id: task.id.description, message: "偷改"), token: otherToken))
+
+        assertFailure(response, .unauthorized, containing: "只有開這個任務的主管 Workspace 能操作")
+        XCTAssertTrue(delivered.isEmpty)
+        let entry = try XCTUnwrap(audit.entries.last)
+        XCTAssertEqual(entry.command, "task.send")
+        XCTAssertEqual(entry.prompt, "偷改")
+        XCTAssertEqual(entry.outcome, "unauthorized")
+        XCTAssertEqual(entry.openerWorkspaceName, "別人")
+    }
+
+    /// 別的 Workspace 送 close：不查 GitLab、不清理，稽核仍有記錄。
+    func testCloseFromOtherWorkspaceIsUnauthorizedAndAudited() async throws {
+        let task = try await submittedTask()
+        mergeChecker.outcome = .merged
+        let otherToken = try tokenOfOtherWorkspace()
+
+        let response = await handler.handle(request(.taskClose(id: task.id.description), token: otherToken))
+
+        assertFailure(response, .unauthorized, containing: "只有開這個任務的主管 Workspace 能操作")
+        XCTAssertTrue(mergeChecker.requests.isEmpty, "未授權時不查 GitLab")
+        XCTAssertEqual(tasks.task(task.id)?.state, .awaitingMerge)
+        let entry = try XCTUnwrap(audit.entries.last)
+        XCTAssertEqual(entry.command, "task.close")
+        XCTAssertEqual(entry.outcome, "unauthorized")
+        XCTAssertEqual(entry.openerWorkspaceName, "別人")
+    }
+
     func testManualTaskCannotBeSubmitted() async throws {
         let id = try await tasks.create(
             TaskManager.Draft(repositoryRoot: Self.repositoryRoot, baseBranch: "main", name: "manual", prompt: "p"))
@@ -531,9 +564,21 @@ final class ControlCommandHandlerTests: XCTestCase {
 
         let response = await handler.handle(request(.taskSend(id: first.id.description, message: "再改")))
 
-        assertFailure(response, .limitReached)
+        assertFailure(response, .limitReached, containing: "主管並行上限 1 已滿（工作中 1、建立／重開中 0）")
         XCTAssertEqual(tasks.task(first.id)?.state, .awaitingMerge)
         XCTAssertTrue(delivered.isEmpty)
+    }
+
+    /// 主管有綁定但設定讀不到：不能退回 CLI 上限照開，回 wrong_state 請使用者重新產生。
+    func testTaskNewIsRejectedWhenSupervisorConfigIsUnreadable() async throws {
+        let owner = requesterWorkspace!
+        tasks.supervisorPolicy = { $0 == owner ? SupervisedTaskPolicy(maxWorking: nil, workerSettingsPath: nil) : nil }
+
+        let response = await handler.handle(newTask())
+
+        assertFailure(response, .wrongState, containing: "主管設定讀不到，請在 Splex 按「重新產生」")
+        XCTAssertTrue(tasks.tasks.isEmpty)
+        XCTAssertEqual(audit.entries.last?.outcome.hasPrefix("rejected wrong_state"), true)
     }
 
     func testCloseReturnsClosedResult() async throws {
@@ -549,6 +594,23 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertEqual(entry.outcome, "ok")
     }
 
+    /// MR 已合併但清理失敗：close 仍算成功（不能叫主管重試合併檢查），但要帶 warning 讓主管提醒使用者重試清理。
+    func testCloseWithFailedCleanupReturnsWarning() async throws {
+        let task = try await submittedTask()
+        mergeChecker.outcome = .merged
+        git.fail("removeWorktree", with: GitError.commandFailed(stderr: "fatal: 被鎖住"))
+
+        let response = await handler.handle(request(.taskClose(id: task.id.description)))
+
+        XCTAssertEqual(response, .closed(ControlCloseResult(
+            id: task.id.description, branch: task.branch,
+            warning: "MR 已合併，但 Splex 清理未完成（移除 worktree），請在 Splex 重試清理")))
+        guard case .cleanupFailed(.removeWorktree, _) = tasks.task(task.id)?.state else {
+            return XCTFail("任務應停在清理未完成：\(String(describing: tasks.task(task.id)?.state))")
+        }
+        XCTAssertEqual(audit.entries.last?.outcome, "ok")
+    }
+
     func testCloseNotMergedExplainsWhy() async throws {
         let task = try await submittedTask()
         let cases: [(MergeRequestOutcome, String)] = [
@@ -561,6 +623,18 @@ final class ControlCommandHandlerTests: XCTestCase {
         }
         XCTAssertNotNil(tasks.task(task.id), "沒合併時不清理")
         XCTAssertEqual(audit.entries.last?.outcome, "not_merged")
+    }
+
+    /// GitLab 用 fast-forward／rebase 合併時會改寫 commit，close 永遠對不上；訊息要告訴使用者怎麼收尾。
+    func testMergedOtherCommitMentionsFastForwardMerge() async throws {
+        let task = try await submittedTask()
+        mergeChecker.outcome = .mergedOtherCommit
+        assertFailure(
+            await handler.handle(request(.taskClose(id: task.id.description))), .notMerged,
+            containing: "若專案設定為 fast-forward／rebase 合併，GitLab 會改寫 commit，請在 Splex 手動丟棄任務")
+        mergeChecker.outcome = .open
+        let open = await handler.handle(request(.taskClose(id: task.id.description)))
+        if case .failure(_, let message) = open { XCTAssertFalse(message.contains("fast-forward"), message) }
     }
 
     func testCloseMapsGitLabFailureAndWrongState() async throws {

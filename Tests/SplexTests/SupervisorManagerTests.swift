@@ -233,7 +233,50 @@ final class SupervisorManagerTests: XCTestCase {
         let supervisor = try XCTUnwrap(manager.supervisor(forWorkspace: workspaceID))
         XCTAssertEqual(supervisor.root, repositoryRoot)
         XCTAssertEqual(supervisor.binding.workspaceID, workspaceID)
-        XCTAssertEqual(supervisor.config.gitLabProject, "group/app")
+        XCTAssertEqual(supervisor.config?.gitLabProject, "group/app")
+    }
+
+    /// 重開 App 後資料夾不見了：主管仍要查得到（主管列才能顯示「重新產生」），設定為 nil，
+    /// policy 不能退回「不是主管」（否則任務改算 CLI 上限），而是標成設定讀不到。
+    func testSupervisorStaysKnownWhenFolderMissingAfterRelaunch() async throws {
+        let manager = makeManager()
+        let workspaceID = try await createDefault(manager)
+        let reopened = SupervisorManager(
+            workspaces: workspaces, tasks: tasks, gitLab: FakeSupervisorGitLabLookup(), folderRoot: folderRoot)
+        try FileManager.default.removeItem(at: folderRoot.appendingPathComponent("app"))
+
+        let supervisor = try XCTUnwrap(reopened.supervisor(forWorkspace: workspaceID))
+        XCTAssertEqual(supervisor.root, repositoryRoot)
+        XCTAssertNil(supervisor.config)
+        let settingsPath = folderRoot.appendingPathComponent("app/worker-settings.json").path
+        XCTAssertEqual(
+            reopened.policy(forWorkspace: workspaceID), SupervisedTaskPolicy(maxWorking: nil, workerSettingsPath: settingsPath))
+    }
+
+    func testUnreadableConfigFileKeepsSupervisorWithoutConfig() async throws {
+        let manager = makeManager()
+        let workspaceID = try await createDefault(manager)
+        let reopened = SupervisorManager(
+            workspaces: workspaces, tasks: tasks, gitLab: FakeSupervisorGitLabLookup(), folderRoot: folderRoot)
+        try Data("{壞掉".utf8).write(to: folderRoot.appendingPathComponent("app/supervisor.json"))
+
+        XCTAssertNotNil(reopened.supervisor(forWorkspace: workspaceID))
+        XCTAssertNil(reopened.supervisor(forWorkspace: workspaceID)?.config)
+        XCTAssertNil(reopened.policy(forWorkspace: workspaceID)?.maxWorking)
+    }
+
+    /// 使用者在資料夾手改 maxConcurrent 為 100：讀回時夾成 5。
+    func testHandEditedLimitIsClampedAfterRelaunch() async throws {
+        let manager = makeManager()
+        let workspaceID = try await createDefault(manager)
+        let file = folderRoot.appendingPathComponent("app/supervisor.json")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        object["maxConcurrent"] = 100
+        try JSONSerialization.data(withJSONObject: object).write(to: file)
+
+        let reopened = SupervisorManager(
+            workspaces: workspaces, tasks: tasks, gitLab: FakeSupervisorGitLabLookup(), folderRoot: folderRoot)
+        XCTAssertEqual(reopened.policy(forWorkspace: workspaceID)?.maxWorking, 5)
     }
 
     func testPolicyIsLoadedFromFolderAfterRelaunch() async throws {

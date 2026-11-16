@@ -323,6 +323,18 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
 struct ControlCloseResult: Codable, Sendable, Equatable {
     var id: String
     var branch: String
+    /// MR 已合併、但 Splex 的清理沒做完（任務停在清理未完成）時給主管轉告使用者的說明；沒有時不輸出。
+    var warning: String? = nil
+}
+
+extension ControlCloseResult {
+    /// warning 是後加的可選欄位：缺了或型別不對都當成沒有，不讓整個回應解不開。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        branch = try container.decode(String.self, forKey: .branch)
+        warning = (try? container.decodeIfPresent(String.self, forKey: .warning)) ?? nil
+    }
 }
 
 struct ControlWaitResult: Codable, Sendable, Equatable {
@@ -383,6 +395,7 @@ enum ControlResponse: Codable, Sendable, Equatable {
         var closed = true
         var id: String
         var branch: String
+        var warning: String?
     }
 
     init(from decoder: Decoder) throws {
@@ -420,7 +433,7 @@ enum ControlResponse: Codable, Sendable, Equatable {
             try container.encode(result, forKey: .result)
         case .closed(let result):
             try container.encode(true, forKey: .ok)
-            try container.encode(ClosedPayload(id: result.id, branch: result.branch), forKey: .result)
+            try container.encode(ClosedPayload(id: result.id, branch: result.branch, warning: result.warning), forKey: .result)
         case .failure(let code, let message):
             try container.encode(false, forKey: .ok)
             var error = container.nestedContainer(keyedBy: ErrorKeys.self, forKey: .error)

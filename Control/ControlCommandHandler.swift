@@ -378,7 +378,20 @@ final class ControlCommandHandler {
             return .task(currentSummary(of: tasks.task(task.id) ?? task))
         case .close:
             try await tasks.close(task.id)
-            return .closed(ControlCloseResult(id: task.id.description, branch: task.branch))
+            // MR 已合併，close 算成功；清理沒做完時任務還在、停在清理未完成，要提醒使用者到 Splex 重試。
+            var result = ControlCloseResult(id: task.id.description, branch: task.branch)
+            if case .cleanupFailed(let step, _) = tasks.task(task.id)?.state {
+                result.warning = "MR 已合併，但 Splex 清理未完成（\(Self.title(of: step))），請在 Splex 重試清理"
+            }
+            return .closed(result)
+        }
+    }
+
+    private static func title(of step: CleanupStep) -> String {
+        switch step {
+        case .deleteWorkspace: "關閉 Workspace"
+        case .removeWorktree: "移除 worktree"
+        case .deleteBranch: "刪除任務 branch"
         }
     }
 
@@ -390,7 +403,7 @@ final class ControlCommandHandler {
         case .noAgent:
             Rejection(code: .wrongState, message: "這個任務沒有執行中的 agent，沒有傳送。")
         case .busy:
-            Rejection(code: .busy, message: "agent 正在忙，沒有傳送；請等它回答完再試。")
+            Rejection(code: .busy, message: "agent 正在忙，或窗格裡有使用者還沒送出的輸入，沒有傳送；請稍後再試。")
         case .waiting(let reason):
             Rejection(code: .busy, message: "agent 正在等你處理（\(reason)），沒有傳送。")
         case .statusUnknown:
@@ -446,7 +459,8 @@ final class ControlCommandHandler {
         case .merged: "已合併"
         case .open: "MR 還沒合併"
         case .closedUnmerged: "MR 已關閉但沒有合併"
-        case .mergedOtherCommit: "MR 已 merge，但不是目前送出的那一版"
+        case .mergedOtherCommit:
+            "MR 已 merge，但不是目前送出的那一版；若專案設定為 fast-forward／rebase 合併，GitLab 會改寫 commit，請在 Splex 手動丟棄任務"
         case .notFound: "找不到這個 branch 的 MR"
         }
     }
@@ -460,6 +474,9 @@ final class ControlCommandHandler {
             return Rejection(
                 code: .limitReached,
                 message: (["已有 \(counted.count) 個由 CLI 開啟的任務："] + lines).joined(separator: "\n"))
+        case TaskManagerError.supervisorLimitReached(let maxWorking, let working, let reserved):
+            return Rejection(
+                code: .limitReached, message: "主管並行上限 \(maxWorking) 已滿（工作中 \(working)、建立／重開中 \(reserved)）")
         case TaskManagerError.invalidDraft(let problem):
             return Rejection(code: .invalidDraft, message: problem)
         case TaskManagerError.busy:

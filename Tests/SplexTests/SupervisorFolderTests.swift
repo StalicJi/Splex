@@ -73,6 +73,28 @@ final class SupervisorFolderTests: XCTestCase {
         XCTAssertFalse(worker.contains("additionalDirectories"))
     }
 
+    private func denyList(_ json: String) throws -> [String]? {
+        let object = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+        return (object?["permissions"] as? [String: Any])?["deny"] as? [String]
+    }
+
+    /// deny 是固定的安全底線（表單看不到、改不了）：主管不能合併／核准 MR、改 repo／release／變數／登入、push；
+    /// 工作 agent 不能 push、不能用 glab。允許清單怎麼改都蓋不過 deny。
+    func testSettingsJsonHasFixedDenyLists() throws {
+        let folder = SupervisorFolder(url: root.appendingPathComponent("repo"))
+        var config = makeConfig()
+        config.supervisorAllow = ["Bash(glab:*)", "Bash(git push:*)"]
+        config.workerAllow = ["Bash(glab:*)"]
+        try folder.write(config: config, rules: "")
+        XCTAssertEqual(try denyList(read(folder, ".claude/settings.json")), [
+            "Bash(glab mr merge:*)", "Bash(glab mr approve:*)", "Bash(glab repo:*)", "Bash(glab release:*)",
+            "Bash(glab variable:*)", "Bash(glab auth:*)", "Bash(git push:*)",
+        ])
+        XCTAssertEqual(try denyList(read(folder, "worker-settings.json")), ["Bash(git push:*)", "Bash(glab:*)"])
+        XCTAssertEqual(SupervisorDefaults.supervisorDeny, try denyList(read(folder, ".claude/settings.json")))
+        XCTAssertEqual(SupervisorDefaults.workerDeny, try denyList(read(folder, "worker-settings.json")))
+    }
+
     func testSettingsJsonIncludesRepositoryAsAdditionalDirectory() throws {
         let folder = SupervisorFolder(url: root.appendingPathComponent("repo"))
         try folder.write(config: makeConfig(repositoryRoot: "/work/app"), rules: "")

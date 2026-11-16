@@ -11,6 +11,8 @@ enum TaskManagerError: Error, Equatable {
     case mergeNotReverted(String)
     /// claude 從 CLI 開的任務已達 `TaskManager.cliTaskLimit` 個，附上目前計入的任務。
     case limitReached([TaskModel])
+    /// 主管名下進行中的任務加上建立／重開中的預留已達主管的並行上限。
+    case supervisorLimitReached(maxWorking: Int, working: Int, reserved: Int)
     /// worktree 初始化失敗、逾時或無法啟動，附上原因與指令輸出尾端；已回滾 worktree 與 branch。
     case setupFailed(String)
     /// 任務目前的狀態不能做這個操作，附上說明。
@@ -26,7 +28,9 @@ enum TaskManagerError: Error, Equatable {
 /// repo 主管名下任務的並行規則。
 struct SupervisedTaskPolicy: Equatable {
     /// 同一個主管同時「進行中」（`.working`）的任務上限。
-    let maxWorking: Int
+    /// nil 表示有主管、但它的設定讀不到（資料夾不見或 `supervisor.json` 壞掉）：此時不知道上限，
+    /// 新增與重開任務一律拒絕，不能退回 CLI 上限照樣放行。
+    let maxWorking: Int?
     let workerSettingsPath: String?
 }
 
@@ -91,6 +95,7 @@ final class TaskManager {
     static let settingsEnvironmentKey = "SPLEX_TASK_SETTINGS"
     /// claude 從 CLI 開的任務（`origin != nil`）最多同時存在幾個；遺失與清理未完成的也算，手動建立的不算。
     static let cliTaskLimit = 5
+    static let supervisorConfigUnreadableMessage = "主管設定讀不到，請在 Splex 按「重新產生」。"
 
     struct Draft: Equatable {
         var repositoryRoot: String
@@ -142,6 +147,7 @@ final class TaskManager {
         self.setupRunner = setupRunner
         self.mergeChecker = mergeChecker
         interruptRunningChecks()
+        workspaces.resumeLaunchOverride = { [weak self] in self?.resumeLaunch(for: $1, inWorkspace: $0) }
     }
 
     /// App 結束或當掉時檢查還在跑；重新啟動後沒有程序了，記為中斷。
@@ -330,6 +336,18 @@ final class TaskManager {
         return task.id
     }
 
+    /// App 重開接回主管任務工作 agent 的 claude 對話時，沿用建立時的 settings 與 port（spec：工作 agent 一律套用
+    /// worker-settings）；settings 路徑取目前主管的 policy。不是主管任務或不是 claude 時回 nil，照一般方式接回。
+    private func resumeLaunch(for conversation: AgentConversation, inWorkspace id: WorkspaceID) -> SessionLaunch? {
+        guard conversation.agent == .claude, let task = task(forWorkspace: id), let owner = task.origin?.workspaceID,
+              let policy = supervisorPolicy(owner)
+        else { return nil }
+        var launch = conversation.resumeLaunch(settingsVariable: Self.settingsEnvironmentKey)
+        launch.environment[Self.settingsEnvironmentKey] = policy.workerSettingsPath
+        launch.environment[Self.portEnvironmentKey] = task.port.map(String.init)
+        return launch
+    }
+
     /// 新建立 Project（儲存檢查設定）後，把同一個 repository 的既有任務 Workspace 補關聯上去。
     func linkTaskWorkspaces(ofRepository root: String, toProject projectID: ProjectID) {
         for task in tasks where task.repositoryRoot == root {
@@ -372,11 +390,13 @@ final class TaskManager {
     /// App 啟動時呼叫一次：Workspace、worktree 資料夾或任務 branch 不見的標成遺失；審閱中的回到進行中；等待 merge 的維持原狀。
     /// 清理未完成的任務不檢查，它的 Workspace 本來就可能已刪除。
     func reconcileOnLaunch() async {
+        let checkedStates: [TaskState] = [.working, .reviewing, .awaitingMerge]
         var changed = false
-        for index in tasks.indices where tasks[index].state == .working || tasks[index].state == .reviewing
-            || tasks[index].state == .awaitingMerge {
-            let task = tasks[index]
+        for task in tasks where checkedStates.contains(task.state) {
             let branchExists = (try? await git.branchExists(task.branch, repository: task.repositoryRoot)) ?? false
+            // 查 branch 期間任務可能已被丟棄或改了狀態：依 id 重新找，找不到或已不需檢查就略過，不能沿用舊的位置。
+            guard let index = tasks.firstIndex(where: { $0.id == task.id }), checkedStates.contains(tasks[index].state)
+            else { continue }
             let isIntact = workspaces.workspace(task.workspaceID) != nil && directoryExists(task.worktreePath)
                 && branchExists
             // 等待 merge 的任務完整時維持原狀（不退回進行中），遺失才標 missing。
@@ -488,8 +508,14 @@ final class TaskManager {
     /// 只數 `.working`：送出後等 merge 的任務不佔 worker 名額，主管才能繼續派新任務；
     /// 重開（`sendFeedback`）時再檢查一次，避免重開後超過上限。
     private func reserveWorkingSlot(for owner: WorkspaceID, policy: SupervisedTaskPolicy) throws {
-        let working = tasks.filter { $0.origin?.workspaceID == owner && $0.state == .working }
-        if working.count + reservedSlots[owner, default: 0] >= policy.maxWorking { throw TaskManagerError.limitReached(working) }
+        guard let maxWorking = policy.maxWorking else {
+            throw TaskManagerError.wrongState(Self.supervisorConfigUnreadableMessage)
+        }
+        let working = tasks.filter { $0.origin?.workspaceID == owner && $0.state == .working }.count
+        let reserved = reservedSlots[owner, default: 0]
+        if working + reserved >= maxWorking {
+            throw TaskManagerError.supervisorLimitReached(maxWorking: maxWorking, working: working, reserved: reserved)
+        }
         reservedSlots[owner, default: 0] += 1
     }
 

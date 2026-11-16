@@ -11,11 +11,14 @@ struct SupervisorBarStatus: Equatable {
     var nextRunAt: Date?
     var lastSkip: KnockSkipReason?
     var folderMissing: Bool
+    /// 資料夾還在，但 `supervisor.json`（或 `RULES.md`）讀不懂。
+    var configUnreadable = false
     var isRunning: Bool
 
-    /// 依序取第一個成立的：資料夾不見 → 沒在執行 → 已暫停 → 上一輪沒送出的原因 → 下一輪時間。
+    /// 依序取第一個成立的：資料夾不見 → 設定檔讀不懂 → 沒在執行 → 已暫停 → 上一輪沒送出的原因 → 下一輪時間。
     var text: String {
         if folderMissing { return "資料夾不見了" }
+        if configUnreadable { return "設定檔讀不懂" }
         if !isRunning { return "主管沒在執行" }
         if isPaused { return "已暫停" }
         if let lastSkip, let skipText = Self.skipText(for: lastSkip) { return skipText }
@@ -50,7 +53,7 @@ struct SupervisorBarStatus: Equatable {
 
 /// 主管 Workspace 內容區最上方的一列：暫停／繼續、立即執行、編輯主管、開啟資料夾，與目前狀態。
 ///
-/// 外觀沿用任務列（高度、字型、按鈕樣式）；資料夾不見或主管沒在執行時，多一顆修復用的按鈕。
+/// 外觀沿用任務列（高度、字型、按鈕樣式）；資料夾不見、設定讀不懂或主管沒在執行時，多一顆修復用的按鈕。
 @MainActor
 final class SupervisorBarView: NSView {
     static let height: CGFloat = TaskBarView.height
@@ -125,8 +128,8 @@ final class SupervisorBarView: NSView {
         statusLabel.stringValue = status.text
         isPaused = status.isPaused
         pauseButton.title = status.isPaused ? "繼續" : "暫停"
-        // 資料夾不見時優先修資料夾；它會一併讓重新啟動失敗，所以不同時顯示兩顆。
-        if status.folderMissing {
+        // 資料夾不見或設定讀不懂時優先修資料夾；它會一併讓重新啟動失敗，所以不同時顯示兩顆。
+        if status.folderMissing || status.configUnreadable {
             repairAction = .regenerate
             repairButton.title = "重新產生"
         } else if !status.isRunning {

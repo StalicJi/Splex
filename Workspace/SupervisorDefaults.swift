@@ -13,6 +13,25 @@ enum SupervisorDefaults {
         "Write(state.json)",
     ]
 
+    /// 主管 `.claude/settings.json` 固定的禁止清單（不在表單、不能編輯；deny 優先於 allow）。
+    /// `Bash(glab:*)` 很寬，這裡擋掉合併／核准 MR、改 repo／release／CI 變數、登入設定與 push：合併由使用者決定，
+    /// push 只由 `splex task submit` 做。`glab api` 仍能寫 GitLab，見 spec 已知限制。
+    static let supervisorDeny = [
+        "Bash(glab mr merge:*)",
+        "Bash(glab mr approve:*)",
+        "Bash(glab repo:*)",
+        "Bash(glab release:*)",
+        "Bash(glab variable:*)",
+        "Bash(glab auth:*)",
+        "Bash(git push:*)",
+    ]
+
+    /// 工作 agent `worker-settings.json` 固定的禁止清單：不 push、不碰 GitLab，這些都由主管與 Splex 做。
+    static let workerDeny = [
+        "Bash(git push:*)",
+        "Bash(glab:*)",
+    ]
+
     /// 工作 agent 一定有的權限。刻意不含 `git push`：push 只由 `splex task submit` 做。
     private static let workerBaseAllow = [
         "Read",
@@ -229,7 +248,9 @@ enum SupervisorDefaults {
     **再巡視**：對每個 `working`、`blocked` 需求依序：
     1. 有 `taskId` 就執行 `splex task status <taskId> --json`；回 `not_found`（不論需求是 `working` 或 `blocked`）→「任務不見了」，不再往下看。
     2. 需求是 `blocked`（有沒有 `taskId` 都要）→ 補 blocked 通知：抓來源的留言（照「收新東西」第 2 步），找不到帶目前 `reply-to:blocked-<需求id>-<blockedCount>` 標記的留言，就用 `needs/outbox/reply-blocked-<需求id>-<blockedCount>.md` 補留言，並補加 `labels.blocked`（上一輪可能寫回 blocked 後、留言前就中斷）。沒有 `taskId` 的到此為止。
-    3. 需求已是 `blocked` 時只再看一件事：`agent` 是 `idle`、`check.outcome` 是 `passed` 且 `check.stale` 是 false → 送出；其他一律跳過，不要重複標 blocked。
+    3. 需求已是 `blocked` 時只再看兩件事，其他一律跳過，不要重複標 blocked：
+       - `state` 是 `awaitingMerge`：上一輪送出後中斷，從「送出」第 3 步接著做（開 MR、改 `labels.review`、回留言；`branch`、`submittedCommit` 取自 `result`），不要再 submit。
+       - `agent` 是 `idle`、`check.outcome` 是 `passed` 且 `check.stale` 是 false → 送出。
     需求是 `working` 時，由上往下取第一個符合的列：
 
     | `result` 的條件 | 動作 |
@@ -274,7 +295,7 @@ enum SupervisorDefaults {
 
     | 結果 | 動作 |
     |---|---|
-    | 成功 | 需求單 `status: done`；來源 issue 拿掉 `labels.review`；`mergeRequests` 保留 |
+    | 成功 | 需求單 `status: done`；來源 issue 拿掉 `labels.review`；`mergeRequests` 保留。`result.warning` 有值時（MR 已合併、但 Splex 清理未完成）在輸出提醒使用者到 Splex 重試清理 |
     | `not_merged` | 還沒 merge，或 merge 的不是送出的那一版：略過，下一輪再試 |
     | `wrong_state` | 用 `splex task status <taskId> --json` 看實際 `state`：是 `working` 就把需求單改回 `working`（之後照巡視處理），否則略過 |
     | `busy`、`gitlab_failed` | 略過，下一輪再試 |

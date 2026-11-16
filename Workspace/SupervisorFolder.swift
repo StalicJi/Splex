@@ -36,10 +36,10 @@ struct SupervisorFolder: Equatable {
         try writeText(rules, to: "RULES.md")
         try writeData(Self.encode(config), to: "supervisor.json")
         try writeData(Self.encode(SettingsFile(permissions: .init(
-            allow: config.supervisorAllow,
+            allow: config.supervisorAllow, deny: SupervisorDefaults.supervisorDeny,
             additionalDirectories: config.repositoryRoot.isEmpty ? nil : [config.repositoryRoot]))),
             to: ".claude/settings.json")
-        try writeData(Self.encode(SettingsFile(permissions: .init(allow: config.workerAllow))),
+        try writeData(Self.encode(SettingsFile(permissions: .init(allow: config.workerAllow, deny: SupervisorDefaults.workerDeny))),
                       to: "worker-settings.json")
 
         if !fileManager.fileExists(atPath: url.appendingPathComponent("state.json").path) {
@@ -66,6 +66,8 @@ struct SupervisorFolder: Equatable {
     private struct SettingsFile: Encodable {
         struct Permissions: Encodable {
             var allow: [String]
+            /// 固定的安全底線（`SupervisorDefaults`），不出現在表單。
+            var deny: [String]
             var additionalDirectories: [String]?
         }
         var permissions: Permissions
