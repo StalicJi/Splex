@@ -233,7 +233,7 @@ Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（
 | 選單項目 | 暫停／繼續、立即執行、開啟資料夾、開啟 MR 都加到任務選單（Ruling 18） | `DESIGN.md`「每個動作都要有選單項目」規則；「重新啟動」「重新產生」只在故障時出現，比照窗格標題列按鈕不加選單（Ruling 19） |
 | 名額預留 | 並行上限 ＝ working 數＋進行中預留數；`create` 與對 `awaitingMerge` 任務的 `send` 在通過檢查時預留、結束釋放（Ruling 8） | 兩個請求交錯時會超過上限 |
 | `submit` 指紋 | `commitAll` 後比對 `HEAD^{tree}` 與檢查指紋，不符就不 push、回 `checksNotPassed`（Ruling 7） | 算指紋到 commit 之間的修改會被推出去；本機 commit 保留，下次檢查跑在它上面 |
-| `close` | 必須是 merged 的 MR 且 `sha` 等於 `submittedCommit`；MR 查詢錯誤一律回 `gitlab_failed`；缺 base URL 回 `notGitLabProject`（Ruling 7、11） | 舊 MR 已 merged 不能放行後續未合併變更；正式環境以 `GitLabMergeChecker` 接線（Ruling 11 補計畫缺口） |
+| `close` | 必須是 merged 的 MR 且 `sha` 等於 `submittedCommit`；MR 查詢錯誤一律回 `gitlab_failed`：缺 base URL 時訊息為「尚未在 Splex 設定 GitLab 網址」（`MergeCheckError.unavailable`），origin 不是設定的 GitLab 時為「這個 repo 不是設定的 GitLab 專案」（`notGitLabProject`），兩者錯誤碼相同（Ruling 7、11） | 舊 MR 已 merged 不能放行後續未合併變更；正式環境以 `GitLabMergeChecker` 接線（Ruling 11 補計畫缺口） |
 | 呼叫者授權 | 以 Workspace 判斷（任務 `origin`），不綁窗格 | 主管重開窗格後仍能管理；無 `origin` 一律拒絕 |
 | 協定錯誤碼 | 新增 `wrong_state`、`setup_failed` 等；`splex task close` 文字輸出為 `closed\t<id>`、`branch\t<branch>` 兩行（Ruling 9） | 配合新指令 |
 | 測試 | `testPushSetsUpstreamToTaskBranch` 允許 push 到測試自建的本機暫存 bare repo（Ruling 1） | 全域限制意在不碰網路與共用 remote |
@@ -288,7 +288,7 @@ Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（
 | 14 | 別的 Workspace 不能 close | 在別的 Workspace 的 claude 執行 `splex task close <主管任務 ID>` | 回 `unauthorized`、任務未被動到 | |
 | 15 | 注音選字 Return | 注音選字後按 Return 確認，再按 Return 送出 | 選字 Return 不清旗標；一般 Return 才清 | |
 | 16 | 組字中其他按鍵 | 組字中按 Esc、Backspace；聽寫、輸入法選單 `insertText`；Cmd+V、拖放；Ctrl-C（注音輸入法下） | 旗標行為合理（保守：寧可少敲）、Cmd+V 不重複計算 | |
-| 17 | Shift／Option+Return | 在主管窗格輸入文字後按 Shift+Return（換行） | 旗標仍在、不被敲門（最終審查建議必修，若不通過就是缺陷） | |
+| 17 | Shift／Option+Return | 在主管窗格輸入文字後按 Shift+Return（換行） | 草稿保留、不會被敲門送出。來源：Task 15 審查列為延後項，controller 已定為最終審查修正波必修（Ruling 21）；修正後帶修飾鍵的 Return 不會清掉未送出輸入 | |
 | 18 | 使用者正在看判斷 | 在主管窗格為作用中窗格、別的 App 在前景、切到別的 Workspace 三種情況觀察敲門 | 只有主管窗格在作用中視窗的選取 Workspace 時才略過；其餘照常 | |
 | 19 | 敲門文字完整送達 | 觀察真實 Ghostty 下貼上後送出 | claude 收到完整文字再送出，沒有只送出一半或漏 Return | |
 | 20 | 檢查表單版面 | 開「編輯檢查…」 | 新增的初始化區塊約多 130pt，指令欄會換行、超過 3 行可捲動，不被切掉 | |
