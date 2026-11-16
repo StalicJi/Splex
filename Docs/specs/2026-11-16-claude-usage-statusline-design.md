@@ -159,8 +159,11 @@ CLI 只編譯 `Shared/`。把下列內容從 `Workspace/AgentUsage.swift` 搬到
 ## 9. 實作時要先查證
 
 - 已經開著的 claude 在 `settings.json` 改了之後，是馬上改用新的 `statusLine`，還是要重開。結果決定確認視窗與狀態 3 的 tooltip 要不要加「已開著的 claude 要重開才會生效」。
+  - 結果（2026-11-16，Claude Code 2.1.325）：未能查證。實作時的自動化不允許修改使用者真正的 `settings.json`，先保守加上這句提示；實機驗收（計畫 Task 8）時確認，若會即時生效再拿掉。
 - Claude Code 等 statusline 輸出的時間限制：確認背景執行的 CLI 不會讓狀態列被判定逾時。
+  - 結果：CLI 的 stdout／stderr 都導到 `/dev/null`，背景程序不佔用 statusline 的輸出管線，腳本不等它結束。
 - statusline 程序結束後，Claude Code 會不會連同背景的 CLI 一起結束（例如結束整個 process group）。會的話改成前景執行 CLI（Swift 執行檔啟動約幾十毫秒），並量測對狀態列更新的影響。
+  - 結果（旁證）：使用者現有的 statusline 腳本用同樣方式（`>/dev/null 2>&1 &`）在背景執行 context-guard，它寫的狀態檔持續更新，背景程序沒有被結束。維持背景執行；實機驗收時以快照檔是否更新再確認一次。
 
 ## 10. 文件與文案
 
