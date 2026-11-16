@@ -1,0 +1,270 @@
+import XCTest
+@testable import Splex
+
+/// 驗證 repo 主管任務的名額、送出、重開與關閉規則。
+@MainActor
+final class TaskManagerSupervisedTests: XCTestCase {
+    private let repositoryRoot = "/w/splex"
+    private let ownerA = WorkspaceID()
+    private let ownerB = WorkspaceID()
+    private var git = FakeTaskGit()
+    private var checker = FakeMergeRequestChecker()
+    private var saved: [TaskDocument] = []
+    private var workspaces: WorkspaceManager!
+
+    private func makeManager(tasks: [TaskModel], maxWorking: Int = 2) -> TaskManager {
+        workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil,
+            directoryExists: { _ in true })
+        let manager = TaskManager(
+            workspaces: workspaces, git: git, document: TaskDocument(tasks: tasks), save: { [unowned self] in saved.append($0) },
+            directoryExists: { _ in true }, setupRunner: FakeWorktreeSetupRunner(), mergeChecker: checker)
+        let policy = SupervisedTaskPolicy(maxWorking: maxWorking, workerSettingsPath: nil)
+        let owners = [ownerA, ownerB]
+        manager.supervisorPolicy = { owners.contains($0) ? policy : nil }
+        return manager
+    }
+
+    private func origin(_ owner: WorkspaceID) -> TaskOrigin {
+        TaskOrigin(workspaceID: owner, paneID: PaneID(), workspaceName: "主管")
+    }
+
+    private func makeTask(
+        _ slug: String, state: TaskState = .working, owner: WorkspaceID? = nil, passedAt fingerprint: String? = nil,
+        submittedCommit: String? = nil
+    ) -> TaskModel {
+        var task = TaskModel(
+            id: TaskID(), name: slug, prompt: "做事", repositoryRoot: repositoryRoot, baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/\(slug)", worktreePath: "/w/splex-\(slug)",
+            workspaceID: WorkspaceID(), state: state, createdAt: Date(timeIntervalSince1970: 1_760_000_000))
+        task.origin = owner.map(origin)
+        task.submittedCommit = submittedCommit
+        if let fingerprint {
+            task.lastCheck = TaskCheckRun(
+                startFingerprint: fingerprint, endFingerprint: fingerprint, startedAt: Date(), finishedAt: Date(),
+                steps: [], outcome: .passed)
+        }
+        return task
+    }
+
+    private var draft: TaskManager.Draft {
+        TaskManager.Draft(repositoryRoot: repositoryRoot, baseBranch: "main", name: "New One", prompt: "p")
+    }
+
+    private func assertError(
+        _ expected: (TaskManagerError) -> Bool, file: StaticString = #filePath, line: UInt = #line,
+        _ body: () async throws -> Void
+    ) async {
+        do {
+            try await body()
+            XCTFail("應該丟錯", file: file, line: line)
+        } catch let error as TaskManagerError {
+            XCTAssertTrue(expected(error), "錯誤不符：\(error)", file: file, line: line)
+        } catch {
+            XCTFail("錯誤型別不符：\(error)", file: file, line: line)
+        }
+    }
+
+    // MARK: - 名額
+
+    func testSupervisorLimitCountsOnlyWorkingTasks() async throws {
+        let tasks = [
+            makeTask("a1", owner: ownerA), makeTask("a2", state: .awaitingMerge, owner: ownerA),
+            makeTask("a3", state: .reviewing, owner: ownerA),
+        ]
+        let manager = makeManager(tasks: tasks)
+        // 只有 1 個 working，未達上限 2，建立不會被名額擋下（可能因其他原因失敗，但不是 limitReached）。
+        do { _ = try await manager.create(draft, origin: origin(ownerA)) } catch TaskManagerError.limitReached {
+            XCTFail("awaitingMerge 與 reviewing 不該計入名額")
+        } catch {}
+    }
+
+    func testSupervisorLimitsAreCountedPerOwnerWorkspace() async throws {
+        let tasks = [
+            makeTask("a1", owner: ownerA), makeTask("a2", owner: ownerA), makeTask("b1", owner: ownerB),
+            makeTask("b2", owner: ownerB),
+        ] + (0..<5).map { makeTask("cli\($0)", owner: WorkspaceID()) }
+        let manager = makeManager(tasks: tasks)
+        await assertError({ if case .limitReached(let counted) = $0 { return counted.count == 2 } else { return false } }) {
+            _ = try await manager.create(draft, origin: origin(ownerA))
+        }
+        await assertError({ if case .limitReached = $0 { return true } else { return false } }) {
+            _ = try await manager.create(draft, origin: origin(ownerB))
+        }
+    }
+
+    func testSupervisedTasksDoNotCountTowardCliLimit() async throws {
+        let supervised = (0..<5).map { makeTask("s\($0)", state: .awaitingMerge, owner: ownerA) }
+        let manager = makeManager(tasks: supervised)
+        let stranger = origin(WorkspaceID())
+        do { _ = try await manager.create(draft, origin: stranger) } catch TaskManagerError.limitReached {
+            XCTFail("有 policy 的任務不該計入 CLI 上限")
+        } catch {}
+    }
+
+    // MARK: - submit
+
+    func testSubmitRequiresPassedCheck() async throws {
+        let noCheck = makeTask("none")
+        var failed = makeTask("failed", passedAt: "fingerprint-0")
+        failed.lastCheck?.outcome = .failed(step: 0)
+        let manager = makeManager(tasks: [noCheck, failed])
+        for id in [noCheck.id, failed.id] {
+            await assertError({ if case .checksNotPassed = $0 { return true } else { return false } }) {
+                _ = try await manager.submit(id)
+            }
+        }
+        XCTAssertTrue(git.calls.filter { $0.hasPrefix("push") || $0.hasPrefix("commitAll") }.isEmpty)
+    }
+
+    func testSubmitRejectsStaleFingerprint() async throws {
+        let task = makeTask("stale", passedAt: "old-fingerprint")
+        let manager = makeManager(tasks: [task])
+        await assertError({ if case .checksNotPassed = $0 { return true } else { return false } }) {
+            _ = try await manager.submit(task.id)
+        }
+        XCTAssertFalse(git.calls.contains { $0.hasPrefix("push") })
+    }
+
+    func testSubmitCommitsRecordsHeadAndPushes() async throws {
+        let task = makeTask("ok", passedAt: "fingerprint-0")
+        let manager = makeManager(tasks: [task])
+        let head = String(repeating: "b", count: 40)
+        git.commits["HEAD"] = head
+        let submitted = try await manager.submit(task.id)
+        XCTAssertEqual(submitted.state, .awaitingMerge)
+        XCTAssertEqual(submitted.submittedCommit, head)
+        XCTAssertEqual(manager.task(task.id)?.state, .awaitingMerge)
+        let calls = git.calls
+        let commitIndex = try XCTUnwrap(calls.firstIndex { $0.hasPrefix("commitAll") })
+        let pushIndex = try XCTUnwrap(calls.firstIndex(of: "push task/ok"))
+        XCTAssertLessThan(commitIndex, pushIndex)
+        XCTAssertEqual(saved.last?.tasks.first?.submittedCommit, head)
+    }
+
+    func testSubmitKeepsWorkingWhenPushFails() async throws {
+        let task = makeTask("pushfail", passedAt: "fingerprint-0", submittedCommit: "old")
+        let manager = makeManager(tasks: [task])
+        git.fail("push", with: GitError.commandFailed(stderr: "rejected"))
+        do {
+            _ = try await manager.submit(task.id)
+            XCTFail("應該丟錯")
+        } catch {
+            XCTAssertEqual(error as? GitError, GitError.commandFailed(stderr: "rejected"))
+        }
+        XCTAssertEqual(manager.task(task.id)?.state, .working)
+        XCTAssertEqual(manager.task(task.id)?.submittedCommit, "old")
+        XCTAssertFalse(manager.isBusy(task.id))
+    }
+
+    // MARK: - sendFeedback
+
+    func testSendFeedbackReopensWhenPasted() async throws {
+        let task = makeTask("reopen", state: .awaitingMerge, owner: ownerA)
+        let manager = makeManager(tasks: [task])
+        let outcome = try await manager.sendFeedback(task.id) { .pasted }
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(manager.task(task.id)?.state, .working)
+    }
+
+    func testSendFeedbackRejectsWhenLimitFullWithoutDelivering() async throws {
+        let waiting = makeTask("wait", state: .awaitingMerge, owner: ownerA)
+        let manager = makeManager(tasks: [waiting, makeTask("w1", owner: ownerA), makeTask("w2", owner: ownerA)])
+        var delivered = false
+        await assertError({ if case .limitReached(let counted) = $0 { return counted.count == 2 } else { return false } }) {
+            _ = try await manager.sendFeedback(waiting.id) { delivered = true; return .pasted }
+        }
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(manager.task(waiting.id)?.state, .awaitingMerge)
+    }
+
+    func testSendFeedbackKeepsAwaitingMergeWhenBusy() async throws {
+        let task = makeTask("busy", state: .awaitingMerge, owner: ownerA)
+        let manager = makeManager(tasks: [task])
+        let outcome = try await manager.sendFeedback(task.id) { .busy }
+        XCTAssertEqual(outcome, .busy)
+        XCTAssertEqual(manager.task(task.id)?.state, .awaitingMerge)
+    }
+
+    func testSendFeedbackOnWorkingTaskJustDelivers() async throws {
+        let task = makeTask("working", owner: ownerA)
+        let manager = makeManager(tasks: [task])
+        let outcome = try await manager.sendFeedback(task.id) { .pasted }
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(manager.task(task.id)?.state, .working)
+    }
+
+    // MARK: - close
+
+    func testCloseCleansUpOnlyWhenMerged() async throws {
+        let task = makeTask("done", state: .awaitingMerge, owner: ownerA, submittedCommit: "abc")
+        let manager = makeManager(tasks: [task])
+        checker.outcome = .open
+        await assertError({ if case .notMerged(.open) = $0 { return true } else { return false } }) {
+            try await manager.close(task.id)
+        }
+        XCTAssertNotNil(manager.task(task.id))
+        checker.outcome = .merged
+        try await manager.close(task.id)
+        XCTAssertNil(manager.task(task.id))
+        XCTAssertTrue(git.calls.contains { $0.hasPrefix("removeWorktree") })
+        XCTAssertEqual(checker.requests.last?.commit, "abc")
+    }
+
+    func testCloseRejectsOldMergedRequest() async throws {
+        let task = makeTask("old", state: .awaitingMerge, owner: ownerA, submittedCommit: "abc")
+        let manager = makeManager(tasks: [task])
+        checker.outcome = .mergedOtherCommit
+        await assertError({ if case .notMerged(.mergedOtherCommit) = $0 { return true } else { return false } }) {
+            try await manager.close(task.id)
+        }
+        XCTAssertFalse(git.calls.contains { $0.hasPrefix("removeWorktree") })
+    }
+
+    func testCloseRejectsWorkingTask() async throws {
+        let task = makeTask("work", owner: ownerA)
+        let manager = makeManager(tasks: [task])
+        await assertError({ if case .wrongState = $0 { return true } else { return false } }) {
+            try await manager.close(task.id)
+        }
+    }
+
+    func testCloseMapsCheckerErrorsToGitLabUnavailable() async throws {
+        let task = makeTask("net", state: .awaitingMerge, owner: ownerA, submittedCommit: "abc")
+        let manager = makeManager(tasks: [task])
+        checker.error = MergeCheckError.unavailable("連不上")
+        await assertError({ $0 == .gitLabUnavailable("連不上") }) { try await manager.close(task.id) }
+        checker.error = MergeCheckError.notGitLabProject
+        await assertError({ if case .gitLabUnavailable = $0 { return true } else { return false } }) {
+            try await manager.close(task.id)
+        }
+        XCTAssertFalse(manager.isBusy(task.id))
+    }
+}
+
+/// 測試用：回傳設定好的結果或錯誤，並記下查詢。
+final class FakeMergeRequestChecker: MergeRequestChecking, @unchecked Sendable {
+    struct Request: Equatable { let branch: String; let commit: String }
+    private let lock = NSLock()
+    private var _outcome: MergeRequestOutcome = .merged
+    private var _error: Error?
+    private var _requests: [Request] = []
+
+    var outcome: MergeRequestOutcome {
+        get { lock.withLock { _outcome } }
+        set { lock.withLock { _outcome = newValue; _error = nil } }
+    }
+    var error: Error? {
+        get { lock.withLock { _error } }
+        set { lock.withLock { _error = newValue } }
+    }
+    var requests: [Request] { lock.withLock { _requests } }
+
+    func check(branch: String, commit: String, repositoryRoot: String) async throws -> MergeRequestOutcome {
+        try lock.withLock {
+            _requests.append(Request(branch: branch, commit: commit))
+            if let _error { throw _error }
+            return _outcome
+        }
+    }
+}

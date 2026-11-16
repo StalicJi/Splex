@@ -13,6 +13,21 @@ enum TaskManagerError: Error, Equatable {
     case limitReached([TaskModel])
     /// worktree 初始化失敗、逾時或無法啟動，附上原因與指令輸出尾端；已回滾 worktree 與 branch。
     case setupFailed(String)
+    /// 任務目前的狀態不能做這個操作，附上說明。
+    case wrongState(String)
+    /// 送出前的檢查沒通過，附上原因（沒有檢查結果、檢查未通過、程式碼在檢查後改過）。
+    case checksNotPassed(String)
+    /// GitLab 上的 merge request 還不能讓任務清理，附上查到的狀態。
+    case notMerged(MergeRequestOutcome)
+    /// 查不到 GitLab 上的狀態，附上原因。
+    case gitLabUnavailable(String)
+}
+
+/// repo 主管名下任務的並行規則。
+struct SupervisedTaskPolicy: Equatable {
+    /// 同一個主管同時「進行中」（`.working`）的任務上限。
+    let maxWorking: Int
+    let workerSettingsPath: String?
 }
 
 /// 建任務表單的即時預覽：送出後會產生的 branch 與 worktree 路徑，以及不能送出的原因。
@@ -89,6 +104,8 @@ final class TaskManager {
     var onWillReleaseWorktree: ((TaskID) async -> Void)?
     /// 合併進行中的任務（squash 已放進暫存區、還沒 commit 或取消）；期間拒絕丟棄、清理與再次合併。不寫進紀錄。
     private var busyTaskIDs: Set<TaskID> = []
+    /// 依任務來源 Workspace 查主管的並行規則；沒有規則表示不是主管任務（由第 3 期接上）。
+    var supervisorPolicy: (WorkspaceID) -> SupervisedTaskPolicy? = { _ in nil }
 
     private let workspaces: WorkspaceManager
     private let git: TaskGit
@@ -97,6 +114,7 @@ final class TaskManager {
     private let now: () -> Date
     private let flushWrites: () -> Void
     private let setupRunner: WorktreeSetupRunning
+    private let mergeChecker: MergeRequestChecking?
     /// 最後一個排進來的建立請求；下一個建立先等它結束（不論成敗）。
     private var creationTail: Task<Void, Never>?
 
@@ -104,7 +122,8 @@ final class TaskManager {
         workspaces: WorkspaceManager, git: TaskGit, document: TaskDocument, save: @escaping (TaskDocument) -> Void,
         directoryExists: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
         now: @escaping () -> Date = Date.init, flush: @escaping () -> Void = {},
-        setupRunner: WorktreeSetupRunning = WorktreeSetupRunner()
+        setupRunner: WorktreeSetupRunning = WorktreeSetupRunner(),
+        mergeChecker: MergeRequestChecking? = nil
     ) {
         self.workspaces = workspaces
         self.git = git
@@ -114,6 +133,7 @@ final class TaskManager {
         self.now = now
         self.flushWrites = flush
         self.setupRunner = setupRunner
+        self.mergeChecker = mergeChecker
         interruptRunningChecks()
     }
 
@@ -221,9 +241,17 @@ final class TaskManager {
     }
 
     private func performCreate(_ draft: Draft, origin: TaskOrigin?) async throws -> TaskID {
-        if origin != nil {
-            let openedFromCLI = tasks.filter { $0.origin != nil }
-            if openedFromCLI.count >= Self.cliTaskLimit { throw TaskManagerError.limitReached(openedFromCLI) }
+        if let origin {
+            if let policy = supervisorPolicy(origin.workspaceID) {
+                try requireWorkingSlot(for: origin.workspaceID, policy: policy)
+            } else {
+                // 主管任務有自己的上限，不佔 claude 從 CLI 開任務的名額。
+                let openedFromCLI = tasks.filter { task in
+                    guard let owner = task.origin?.workspaceID else { return false }
+                    return supervisorPolicy(owner) == nil
+                }
+                if openedFromCLI.count >= Self.cliTaskLimit { throw TaskManagerError.limitReached(openedFromCLI) }
+            }
         }
         // 以所有現存任務紀錄（不論狀態）占用的 port 為準，避免和還沒清理的任務撞 port。
         guard let port = TaskPort.next(excluding: Set(tasks.compactMap(\.port))) else {
@@ -437,6 +465,94 @@ final class TaskManager {
         await runCleanUp(id, from: .deleteWorkspace)
     }
 
+    // MARK: - 主管任務：送出、重開與關閉
+
+    /// 只數 `.working`：送出後等 merge 的任務不佔 worker 名額，主管才能繼續派新任務；
+    /// 重開（`sendFeedback`）時再檢查一次，避免重開後超過上限。
+    private func requireWorkingSlot(for owner: WorkspaceID, policy: SupervisedTaskPolicy) throws {
+        let working = tasks.filter { $0.origin?.workspaceID == owner && $0.state == .working }
+        if working.count >= policy.maxWorking { throw TaskManagerError.limitReached(working) }
+    }
+
+    /// 檢查通過且程式碼沒再改過，才 commit 並 push 任務 branch；push 成功才進入等待 merge。
+    /// push 失敗時任務維持進行中，`submittedCommit` 不變，可以直接重試。
+    func submit(_ id: TaskID) async throws -> TaskModel {
+        guard let task = task(id) else { throw TaskManagerError.notFound }
+        guard !isBusy(id) else { throw TaskManagerError.busy }
+        guard task.state == .working else { throw TaskManagerError.wrongState("只有進行中的任務可以送出。") }
+        busyTaskIDs.insert(id)
+        defer { busyTaskIDs.remove(id) }
+        guard let check = task.lastCheck else {
+            throw TaskManagerError.checksNotPassed("這個任務沒有檢查結果（Project 沒設定檢查或尚未執行）。")
+        }
+        guard check.outcome == .passed else { throw TaskManagerError.checksNotPassed("檢查未通過。") }
+        let fingerprint = try await git.worktreeFingerprint(worktree: task.worktreePath)
+        guard check.endFingerprint == fingerprint else {
+            throw TaskManagerError.checksNotPassed("程式碼在檢查後改過，請重新執行檢查。")
+        }
+        // 沒有東西可 commit（false）時照樣往下：worktree 裡的 commit 可能早就做好了。
+        _ = try await git.commitAll(worktree: task.worktreePath, message: "Task: \(task.name)")
+        let head = try await git.commit(of: "HEAD", repository: task.worktreePath)
+        try await git.push(branch: task.branch, worktree: task.worktreePath)
+        update(id) {
+            $0.submittedCommit = head
+            $0.state = .awaitingMerge
+        }
+        guard let submitted = self.task(id) else { throw TaskManagerError.notFound }
+        return submitted
+    }
+
+    /// 把審閱意見交給 `deliver` 貼進 agent。等待 merge 的任務要先確認還有名額，
+    /// 而且只有真的貼上了才改回進行中；沒貼成功就維持原狀。
+    func sendFeedback(
+        _ id: TaskID, deliver: @MainActor () async -> ReviewFeedbackDelivery.Outcome
+    ) async throws -> ReviewFeedbackDelivery.Outcome {
+        guard let task = task(id) else { throw TaskManagerError.notFound }
+        switch task.state {
+        case .working:
+            return await deliver()
+        case .awaitingMerge:
+            if let owner = task.origin?.workspaceID, let policy = supervisorPolicy(owner) {
+                try requireWorkingSlot(for: owner, policy: policy)
+            }
+            let outcome = await deliver()
+            if outcome == .pasted { update(id) { $0.state = .working } }
+            return outcome
+        default:
+            throw TaskManagerError.wrongState("只有進行中或等待 merge 的任務可以傳送意見。")
+        }
+    }
+
+    /// 只有 GitLab 上已 merge 的 commit 正好是送出的那一個，才清理 worktree 與 branch；
+    /// 同名 branch 可能在 merge 後又有新工作，不能只看有沒有 merge 過。
+    func close(_ id: TaskID) async throws {
+        guard let task = task(id) else { throw TaskManagerError.notFound }
+        guard !isBusy(id) else { throw TaskManagerError.busy }
+        guard task.state == .awaitingMerge, let commit = task.submittedCommit else {
+            throw TaskManagerError.wrongState("只有已送出、等待 merge 的任務可以關閉。")
+        }
+        guard let mergeChecker else { throw TaskManagerError.gitLabUnavailable("沒有設定 GitLab 查詢") }
+        busyTaskIDs.insert(id)
+        let outcome: MergeRequestOutcome
+        do {
+            outcome = try await mergeChecker.check(branch: task.branch, commit: commit, repositoryRoot: task.repositoryRoot)
+        } catch {
+            busyTaskIDs.remove(id)
+            throw TaskManagerError.gitLabUnavailable(Self.gitLabMessage(for: error))
+        }
+        busyTaskIDs.remove(id)
+        guard outcome == .merged else { throw TaskManagerError.notMerged(outcome) }
+        await runCleanUp(id, from: .deleteWorkspace)
+    }
+
+    private static func gitLabMessage(for error: Error) -> String {
+        switch error {
+        case MergeCheckError.notGitLabProject: "這個 repo 不是設定的 GitLab 專案"
+        case MergeCheckError.unavailable(let reason): reason
+        default: describe(error)
+        }
+    }
+
     // MARK: - 丟棄與清理
 
     func discardSummary(_ id: TaskID) async throws -> DiscardSummary {
@@ -467,6 +583,16 @@ final class TaskManager {
             commit()
         case .working, .reviewing, .awaitingMerge:
             return
+        }
+    }
+
+    private static func describe(_ outcome: MergeRequestOutcome) -> String {
+        switch outcome {
+        case .merged: "已 merge"
+        case .open: "還沒 merge"
+        case .closedUnmerged: "已關閉但沒有 merge"
+        case .mergedOtherCommit: "已 merge 的不是送出的那個 commit"
+        case .notFound: "找不到 merge request"
         }
     }
 
@@ -533,6 +659,10 @@ final class TaskManager {
         case TaskManagerError.notFound: "找不到這個任務。"
         case TaskManagerError.setupFailed(let detail): "worktree 初始化失敗，已還原。\n\(detail)"
         case TaskManagerError.busy: "這個任務正在處理中，請稍候。"
+        case TaskManagerError.wrongState(let detail): detail
+        case TaskManagerError.checksNotPassed(let detail): detail
+        case TaskManagerError.notMerged(let outcome): "GitLab 上的 merge request 還不能清理：\(describe(outcome))。"
+        case TaskManagerError.gitLabUnavailable(let detail): "查不到 GitLab 上的狀態：\(detail)"
         case TaskManagerError.mergeNotReverted(let detail):
             "主工作目錄仍留著 squash 的暫存內容，請手動執行 git reset --merge 或自行處理。\n\(detail)"
         default: error.localizedDescription
