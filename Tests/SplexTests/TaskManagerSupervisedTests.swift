@@ -102,7 +102,30 @@ final class TaskManagerSupervisedTests: XCTestCase {
     func testClaudeLaunchCommandText() {
         XCTAssertEqual(
             TaskManager.launchCommand(for: .claude),
-            #""${SHELL:-/bin/zsh}" -lic 'claude ${SPLEX_TASK_SETTINGS:+--settings "$SPLEX_TASK_SETTINGS"} -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#)
+            #""${SHELL:-/bin/zsh}" -lic 'claude ${SPLEX_TASK_SETTINGS:+--settings} ${SPLEX_TASK_SETTINGS:+"$SPLEX_TASK_SETTINGS"} -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#)
+    }
+
+    /// zsh 不對 `${var:+a b}` 展開結果做 word splitting，所以要用真的 shell 驗證參數確實被拆開。
+    func testClaudeLaunchArgumentsSplitInZshAndBash() async throws {
+        let command = TaskManager.launchCommand(for: .claude)
+        let start = try XCTUnwrap(command.range(of: "-lic '"))
+        let end = try XCTUnwrap(command.range(of: "; exec "))
+        let inner = String(command[start.upperBound..<end.lowerBound])
+        let script = try XCTUnwrap(inner.range(of: "claude")).lowerBound
+        let probe = inner.replacingCharacters(in: script..<inner.index(script, offsetBy: 6), with: #"printf '<%s>\n'"#)
+        let settingsPath = "/tmp/my repo/it's/w.json"
+
+        for shell in ["/bin/zsh", "/bin/bash"] {
+            let withSettings = try await ProcessRunner().run(
+                URL(fileURLWithPath: shell), ["-c", probe],
+                environment: ["SPLEX_TASK_SETTINGS": settingsPath, "SPLEX_TASK_PROMPT": "hi there"], timeout: .seconds(10))
+            XCTAssertEqual(
+                withSettings.standardOutput, "<--settings>\n<\(settingsPath)>\n<-->\n<hi there>\n", shell)
+            let withoutSettings = try await ProcessRunner().run(
+                URL(fileURLWithPath: shell), ["-c", probe],
+                environment: ["SPLEX_TASK_PROMPT": "hi there"], timeout: .seconds(10))
+            XCTAssertEqual(withoutSettings.standardOutput, "<-->\n<hi there>\n", shell)
+        }
     }
 
     // MARK: - 名額

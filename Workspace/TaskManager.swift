@@ -71,6 +71,8 @@ struct TaskFormDefaults: Equatable {
 final class TaskManager {
     /// 任務第一個終端機的啟動指令。從 Finder 開啟的 App 的 PATH 找不到 claude／codex，所以先進入使用者的登入互動 shell；
     /// 任務描述只經環境變數 `SPLEX_TASK_PROMPT` 傳遞，不必處理跳脫。agent 結束後留在 worktree 的 shell。
+    /// `--settings` 與它的值要分成兩個 `${…:+…}`：zsh 不對展開結果做 word splitting，
+    /// 寫在同一個裡面會變成單一參數 `--settings <路徑>`；兩段都在變數未設時消失。
     /// `--` 讓以 `-` 開頭的描述（例如 Markdown 清單）不被當成 agent 的選項。
     ///
     /// 開頭不能寫 `exec`：Ghostty 在 macOS 會把指令包成 `bash -c "exec -l <指令>"`，
@@ -79,7 +81,7 @@ final class TaskManager {
     /// 各 agent 是否接受 `--` 加位置參數的 prompt 要逐一實測，所以每個 agent 各寫一條完整字串，不用樣板代入。
     static func launchCommand(for agent: TaskAgent) -> String {
         switch agent {
-        case .claude: #""${SHELL:-/bin/zsh}" -lic 'claude ${SPLEX_TASK_SETTINGS:+--settings "$SPLEX_TASK_SETTINGS"} -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+        case .claude: #""${SHELL:-/bin/zsh}" -lic 'claude ${SPLEX_TASK_SETTINGS:+--settings} ${SPLEX_TASK_SETTINGS:+"$SPLEX_TASK_SETTINGS"} -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
         case .codex: #""${SHELL:-/bin/zsh}" -lic 'codex -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
         }
     }
