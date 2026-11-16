@@ -22,6 +22,7 @@ final class SupervisorSheetTests: XCTestCase {
     private var workspaces: WorkspaceManager!
     private var tasks: TaskManager!
     private var supervisors: SupervisorManager!
+    private var engine = FakeTerminalEngine()
 
     override func setUp() async throws {
         folderRoot = FileManager.default.temporaryDirectory.appendingPathComponent("SupervisorSheetTests-\(UUID())")
@@ -45,16 +46,17 @@ final class SupervisorSheetTests: XCTestCase {
         let project = ProjectModel(id: ProjectID(), name: "app", rootDirectory: repositoryRoot, checkSettings: settings)
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(projects: [project]),
-            sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
+            sessions: TerminalSessionManager(engine: engine),
             autosaver: nil, directoryExists: { _ in true })
         tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
         supervisors = SupervisorManager(workspaces: workspaces, tasks: tasks, gitLab: lookup, folderRoot: folderRoot)
     }
 
     /// 開 sheet 並等草稿載入完成（表單出現或訊息出現）。
-    private func presentSheet() async throws -> NSWindow {
+    private func presentSheet(restart: ((String) throws -> Void)? = nil) async throws -> NSWindow {
         SupervisorSheet.present(
-            repositoryRoot: repositoryRoot, on: window, supervisors: supervisors, workspaces: workspaces, tasks: tasks)
+            repositoryRoot: repositoryRoot, on: window, supervisors: supervisors, workspaces: workspaces, tasks: tasks,
+            restart: restart)
         let sheet = try XCTUnwrap(window.attachedSheet, "以 sheet 顯示")
         for _ in 0..<300 {
             if !texts(in: sheet).contains("載入中…") { break }
@@ -195,6 +197,47 @@ final class SupervisorSheetTests: XCTestCase {
         XCTAssertNil(window.attachedSheet)
         let saved = try await supervisors.makeDraft(forRepository: repositoryRoot)
         XCTAssertEqual(saved.config.allowedAuthors, ["alice", "bob"])
+    }
+
+    func testSaveAndRestartRelaunchesSupervisor() async throws {
+        makeManagers()
+        let draft = try await supervisors.makeDraft(forRepository: repositoryRoot)
+        try supervisors.create(draft, forRepository: repositoryRoot)
+        let sessionsBefore = engine.createdSessions.count
+        let sheet = try await presentSheet()
+
+        let allow = try textView("主管允許清單", in: sheet)
+        type(allow.string + "\nBash(ls:*)", into: allow)
+        try button("儲存並重新啟動主管", in: sheet).performClick(nil)
+
+        XCTAssertEqual(engine.createdSessions.count, sessionsBefore + 1, "主管窗格重新啟動")
+        XCTAssertNil(window.attachedSheet)
+    }
+
+    func testRestartFailureKeepsSheetOpenAndRetries() async throws {
+        makeManagers()
+        let draft = try await supervisors.makeDraft(forRepository: repositoryRoot)
+        try supervisors.create(draft, forRepository: repositoryRoot)
+        var restartCalls = 0
+        var restartFails = true
+        let sheet = try await presentSheet(restart: { _ in
+            restartCalls += 1
+            if restartFails { throw SupervisorError.folderMissing }
+        })
+
+        let allow = try textView("主管允許清單", in: sheet)
+        type(allow.string + "\nBash(ls:*)", into: allow)
+        try button("儲存並重新啟動主管", in: sheet).performClick(nil)
+        XCTAssertEqual(restartCalls, 1)
+        XCTAssertNotNil(window.attachedSheet, "重啟失敗留在 sheet 內")
+        XCTAssertTrue(texts(in: sheet).contains { $0.contains("設定已儲存") })
+        XCTAssertTrue(hasButton("儲存並重新啟動主管", in: sheet), "按鈕文字維持")
+
+        // 第二次 save 回 .saved，仍要重試重啟。
+        restartFails = false
+        try button("儲存並重新啟動主管", in: sheet).performClick(nil)
+        XCTAssertEqual(restartCalls, 2)
+        XCTAssertNil(window.attachedSheet)
     }
 
     func testNonGitLabRepositoryShowsMessage() async throws {

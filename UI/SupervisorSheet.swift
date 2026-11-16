@@ -17,6 +17,11 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     private let isEditing: Bool
     private let panel: NSPanel
 
+    /// 重新啟動主管的動作；預設呼叫 manager，測試換成可失敗的版本。
+    private let restartSupervisor: (String) throws -> Void
+    /// 設定已寫入但重新啟動還沒成功：再按一次不能只靠 `save` 的回傳值（第二次會是 `.saved`），否則永遠不再重啟。
+    private var pendingRestart = false
+
     /// 載入時的設定；用來判斷這次修改要不要重新啟動主管。
     private var original: SupervisorDraft?
 
@@ -38,11 +43,12 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
 
     static func present(
         repositoryRoot: String, on window: NSWindow, supervisors: SupervisorManager, workspaces: WorkspaceManager,
-        tasks: TaskManager
+        tasks: TaskManager, restart: ((String) throws -> Void)? = nil
     ) {
         guard presented == nil else { return }
         let sheet = SupervisorSheet(
-            repositoryRoot: repositoryRoot, supervisors: supervisors, workspaces: workspaces, tasks: tasks)
+            repositoryRoot: repositoryRoot, supervisors: supervisors, workspaces: workspaces, tasks: tasks,
+            restart: restart ?? { try supervisors.restart(forRepository: $0) })
         presented = sheet
         window.beginSheet(sheet.panel) { _ in presented = nil }
         Task { await sheet.load() }
@@ -67,7 +73,10 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         }
     }
 
-    private init(repositoryRoot: String, supervisors: SupervisorManager, workspaces: WorkspaceManager, tasks: TaskManager) {
+    private init(repositoryRoot: String, supervisors: SupervisorManager, workspaces: WorkspaceManager, tasks: TaskManager,
+        restart: @escaping (String) throws -> Void
+    ) {
+        restartSupervisor = restart
         self.repositoryRoot = repositoryRoot
         self.supervisors = supervisors
         self.workspaces = workspaces
@@ -328,7 +337,7 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     private func updatePrimaryButton() {
-        primaryButton.title = !isEditing ? "建立" : needsRestart ? "儲存並重新啟動主管" : "儲存"
+        primaryButton.title = !isEditing ? "建立" : (needsRestart || pendingRestart) ? "儲存並重新啟動主管" : "儲存"
     }
 
     func textDidChange(_ notification: Notification) {
@@ -367,18 +376,31 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         guard let draft = currentDraft() else { return }
         do {
             if isEditing {
-                if try supervisors.save(draft, forRepository: repositoryRoot) == .needsRestart {
-                    try supervisors.restart(forRepository: repositoryRoot)
+                if try supervisors.save(draft, forRepository: repositoryRoot) == .needsRestart { pendingRestart = true }
+                if pendingRestart {
+                    do {
+                        try restartSupervisor(repositoryRoot)
+                    } catch {
+                        throw RestartFailure(reason: error.localizedDescription)
+                    }
+                    pendingRestart = false
                 }
             } else {
                 try supervisors.create(draft, forRepository: repositoryRoot)
             }
             close()
+        } catch let failure as RestartFailure {
+            show(error: "設定已儲存，但重新啟動主管失敗：\(failure.reason)。請再按一次重試，或關閉後從主管列重新啟動。")
         } catch {
-            errorLabel.stringValue = error.localizedDescription
-            errorLabel.isHidden = false
-            resizeToFit()
+            show(error: error.localizedDescription)
         }
+    }
+
+    private func show(error message: String) {
+        errorLabel.stringValue = message
+        errorLabel.isHidden = false
+        updatePrimaryButton()
+        resizeToFit()
     }
 
     @objc private func cancel() {
@@ -388,6 +410,10 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     private func close() {
         panel.sheetParent?.endSheet(panel)
     }
+}
+
+private struct RestartFailure: Error {
+    let reason: String
 }
 
 private struct TextArea {
