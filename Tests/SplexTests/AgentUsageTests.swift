@@ -70,6 +70,67 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(AgentUsageStatusView.color(forPercent: 10), .labelColor)
     }
 
+    // MARK: - 不退回舊數字
+
+    private func window(_ percent: Double, resetsAt seconds: TimeInterval?) -> AgentUsageWindow {
+        AgentUsageWindow(usedPercent: percent, resetsAt: seconds.map(Date.init(timeIntervalSince1970:)))
+    }
+
+    private func usage(_ fiveHour: AgentUsageWindow?, _ weekly: AgentUsageWindow?, updatedAt seconds: TimeInterval) -> AgentUsage {
+        AgentUsage(provider: .claude, fiveHour: fiveHour, weekly: weekly, updatedAt: Date(timeIntervalSince1970: seconds))
+    }
+
+    func testFresherWindowComparesResetTimeThenPercent() {
+        let current = window(30, resetsAt: 10_000)
+        XCTAssertEqual(AgentUsageWindow.fresher(window(45, resetsAt: 10_000), than: current)?.usedPercent, 45, "同一個區間用量上升")
+        XCTAssertEqual(AgentUsageWindow.fresher(window(20, resetsAt: 10_000), than: current)?.usedPercent, 30, "同一個區間百分比變低是舊數字")
+        XCTAssertEqual(AgentUsageWindow.fresher(window(20, resetsAt: 10_000 + 120), than: current)?.usedPercent, 30,
+                       "重設時間差不到 10 分鐘仍算同一個區間")
+        XCTAssertEqual(AgentUsageWindow.fresher(window(70, resetsAt: 10_000 - 18_000), than: current)?.usedPercent, 30,
+                       "上一個區間的數字再高也不採用")
+        XCTAssertEqual(AgentUsageWindow.fresher(window(2, resetsAt: 10_000 + 18_000), than: current)?.usedPercent, 2,
+                       "新的區間剛開始，百分比低也要採用")
+        XCTAssertEqual(AgentUsageWindow.fresher(nil, than: current), current, "讀到的沒有這個區間時保留")
+        XCTAssertEqual(AgentUsageWindow.fresher(current, than: nil), current)
+        XCTAssertEqual(AgentUsageWindow.fresher(window(5, resetsAt: nil), than: current)?.usedPercent, 5, "沒有重設時間無從比較，用新讀到的")
+    }
+
+    /// 截圖的情況：畫面上是新 session 的「5h 6%  7d 28%」，舊 session 寫進來「5h 沒資料、7d 19%」。
+    func testUsageKeepsDisplayedNumbersWhenReadingOlderSession() {
+        let displayed = usage(window(6, resetsAt: 20_000), window(28, resetsAt: 600_000), updatedAt: 1_000)
+        let older = usage(nil, window(19, resetsAt: 600_000), updatedAt: 1_030)
+        XCTAssertEqual(older.keepingFresher(than: displayed), displayed, "數字與更新時間都不變，太久沒更新時照樣變淡")
+
+        let newer = usage(window(9, resetsAt: 20_000), window(19, resetsAt: 600_000), updatedAt: 1_060)
+        let merged = newer.keepingFresher(than: displayed)
+        XCTAssertEqual(merged.fiveHour?.usedPercent, 9, "採用較新的區間")
+        XCTAssertEqual(merged.weekly?.usedPercent, 28, "舊的區間仍擋下")
+        XCTAssertEqual(merged.updatedAt, Date(timeIntervalSince1970: 1_060), "有採用就更新時間")
+
+        XCTAssertEqual(older.keepingFresher(than: nil), older, "畫面上還沒有數字時直接顯示")
+    }
+
+    /// 定時讀取讀到舊 session 寫的快照時，狀態列維持原本的數字；同一區間用量上升時照常更新。
+    func testStatusViewIgnoresOlderSnapshot() throws {
+        let reader = try makeReader()
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) })
+        refresh(view)
+        XCTAssertEqual(view.usages.first?.fiveHour?.usedPercent, 23.5)
+
+        try #"{"updated_at":1792231000,"rate_limits":{"seven_day":{"used_percentage":12,"resets_at":1792800000}}}"#
+            .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
+        refresh(view)
+        let segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
+        XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["5h 24%  7d 41%"], "不退回舊數字")
+        XCTAssertEqual(view.usages.first?.updatedAt, Date(timeIntervalSince1970: 1_792_230_970), "更新時間也不被舊數字刷新")
+
+        try claudeSnapshot.replacingOccurrences(of: "41.2", with: "47")
+            .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
+        refresh(view)
+        XCTAssertEqual(view.usages.first?.weekly?.usedPercent, 47, "新數字照常更新")
+    }
+
     // MARK: - 讀檔
 
     /// 最新的 Codex 紀錄沒有用量事件（剛開的 session）時，往前找上一份有的。

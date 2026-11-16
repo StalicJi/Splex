@@ -96,6 +96,7 @@ final class AgentUsageStatusView: NSStackView {
     }
 
     /// 重新讀取勾選的各家用量；讀檔在背景執行，完成後回到主執行緒更新畫面。
+    /// 讀到比畫面上還舊的數字時保留畫面上的（見 `AgentUsage.keepingFresher(than:)`）。
     func refresh(completion: (() -> Void)? = nil) {
         let providers = AgentUsagePreferences.enabledProviders
         let reader = reader
@@ -103,7 +104,8 @@ final class AgentUsageStatusView: NSStackView {
         readTask = Task { [weak self] in
             let usages = await Task.detached(priority: .utility) { providers.compactMap(reader.read) }.value
             guard let self, !Task.isCancelled else { return }
-            self.usages = usages
+            let displayed = Dictionary(self.usages.map { ($0.provider, $0) }, uniquingKeysWith: { first, _ in first })
+            self.usages = usages.map { $0.keepingFresher(than: displayed[$0.provider]) }
             self.render()
             completion?()
         }

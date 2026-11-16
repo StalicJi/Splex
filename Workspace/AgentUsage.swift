@@ -18,38 +18,32 @@ enum AgentUsageProvider: String, CaseIterable, Sendable {
     }
 }
 
-/// 一個限制區間的用量。
-struct AgentUsageWindow: Equatable, Sendable {
-    /// 0～100。
-    let usedPercent: Double
-    let resetsAt: Date?
-
-    /// 過了重設時間、但還沒有新的數字時，實際用量已經歸零。
-    func isReset(at now: Date) -> Bool {
-        resetsAt.map { $0 <= now } ?? false
-    }
-}
-
 struct AgentUsage: Equatable, Sendable {
     let provider: AgentUsageProvider
     let fiveHour: AgentUsageWindow?
     let weekly: AgentUsageWindow?
     /// 數字最後一次更新的時間（快照或紀錄寫入的時間）。
     let updatedAt: Date
+
+    /// 跟畫面上的數字合併，避免顯示退回比較舊的數字：同時開著好幾個 session 時，
+    /// 很久沒對話的那個仍會把自己手上的舊數字寫進快照檔（見 statusline 腳本）。5 小時與每週各自用 `AgentUsageWindow.fresher` 比；
+    /// 讀到的數字至少有一個區間被採用才算有更新，否則沿用畫面上的更新時間，太久沒更新時照樣變淡。
+    func keepingFresher(than displayed: AgentUsage?) -> AgentUsage {
+        guard let displayed, displayed.provider == provider else { return self }
+        let merged = windows.keepingFresher(than: displayed.windows)
+        return AgentUsage(provider: provider, fiveHour: merged.fiveHour, weekly: merged.weekly, updatedAt: merged.updatedAt)
+    }
+
+    private var windows: AgentUsageWindows {
+        AgentUsageWindows(fiveHour: fiveHour, weekly: weekly, updatedAt: updatedAt)
+    }
 }
 
 enum AgentUsageParser {
     /// Claude Code 快照檔：statusline 傳入的 `rate_limits` 原封不動加上寫入時間。
     static func claude(from data: Data, fileDate: Date) -> AgentUsage? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let limits = object["rate_limits"] as? [String: Any]
-        else { return nil }
-        let usage = AgentUsage(
-            provider: .claude,
-            fiveHour: window(limits["five_hour"], percentKey: "used_percentage"),
-            weekly: window(limits["seven_day"], percentKey: "used_percentage"),
-            updatedAt: (object["updated_at"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? fileDate)
-        return usage.fiveHour == nil && usage.weekly == nil ? nil : usage
+        guard let windows = ClaudeUsageSnapshot.decode(data, fileDate: fileDate) else { return nil }
+        return AgentUsage(provider: .claude, fiveHour: windows.fiveHour, weekly: windows.weekly, updatedAt: windows.updatedAt)
     }
 
     /// Codex rollout 紀錄：從檔尾往前找最後一筆有 `rate_limits` 的事件。`primary`／`secondary` 依
