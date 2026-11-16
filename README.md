@@ -23,6 +23,17 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；背景窗格的長指令（跑超過門檻，預設 10 秒，可在設定調整）結束時也會標示，成功 WAIT、失敗 FAIL，需要 shell integration；⌘⇧U 依新到舊跳到需要注意的終端機
 - 我的單（⌃⌘G，需先設定 GitLab 網址或勾選 GitHub）：蓋住內容區，只列目前 Workspace 專案的單（依 git origin 篩選，來源是 GitHub 或設定的 GitLab），指派給你或你開的 Task 與 Issue（只列還開著的單，每個來源（指派給我、我開的）最多 100 張，GitHub 的 100 筆含 PR），依類型分段；origin 對不到或不支援時（例如 SSH 窗格）顯示說明；右側顯示描述與最近 5 則留言，可拷貝成 prompt（貼給 agent）、在瀏覽器開啟或拷貝連結；有新動態的單標灰色圓點。資料在打開檢視與按重新整理（⌘R）時更新，背景每 5 分鐘也會更新，標題列按鈕右上角的紅圈顯示全部專案的未讀總數（新單加未讀留言）；Esc 或 ⌃⌘G 關閉
 
+**Repo 主管**（詳見 [Docs/specs/2026-11-16-repo-supervisor-design.md](Docs/specs/2026-11-16-repo-supervisor-design.md)）
+
+讓一個常駐的 claude（主管）替某個 GitLab repo 看 issue、拆需求、派任務給工作 agent，再盯著 MR；你只負責審閱與 merge。
+
+- 設定：任務選單「設定主管…」（已有主管時是「編輯主管…」「移除主管…」，Sidebar 專案群組右鍵也有），填白名單作者、label 過濾、輪詢間隔、並行上限、狀態 label、檢查失敗重試次數、兩份允許清單與工作規則後按「建立」。需要 repo 的 `origin` 是設定的 GitLab
+- 主管資料夾：`~/SplexSupervisors/<repo>/`（撞名加 `-2`），內容為 `CLAUDE.md`（固定短說明，要求每輪先重讀規則與設定）、`RULES.md`（工作規則，可在表單改、可還原預設）、`supervisor.json`（表單設定）、`.claude/settings.json`（主管允許清單，另帶 repo 目錄的 `additionalDirectories`）、`worker-settings.json`（工作 agent 允許清單）、`needs/` 與 `state.json`（主管自己的工作資料，Splex 不覆蓋）
+- 排程敲門：Splex 每隔輪詢間隔（預設 5 分鐘）對閒置的主管 claude 貼上「執行一輪」並送出；主管忙碌、在等你授權、已暫停、窗格有你未送出的輸入，或你正在看那個窗格時都會跳過，下一個 30 秒再試
+- 主管列（主管 Workspace 內容區上方）：暫停／繼續、立即執行、編輯主管、開啟資料夾，並顯示下一輪時間或略過原因；主管沒在執行或資料夾不見時出現「重新啟動」「重新產生」。這些動作在任務選單裡也都有對應項目（暫停主管、立即執行主管、開啟主管資料夾）
+- 主管開的任務在 MR 建好後進入等待 merge 狀態，任務列出現「開啟 MR」，不佔並行名額；由你在 GitLab merge 後，主管才會清理任務
+- worktree 初始化：任務選單「編輯檢查…」多一欄初始化指令（含逾時分鐘數），任務建好後、agent 啟動前在新 worktree 內執行，可用 `$SPLEX_TASK_PORT`（分配給該任務的起始 port，可用到 +9）。主管 Workspace 不套用「回答完成 WAIT」，也不發系統通知，只有在等你授權時才亮
+
 **Claude 用量**
 
 底部狀態列可顯示 Claude Code 的 5 小時與每週用量（Pro／Max 訂閱才有）。
@@ -72,7 +83,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3；`--help`／`--version` 除外）。重開 Splex 後還原的終端機也照樣能用。
 
-讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 agent（claude 或 codex），開的時候畫面不切換、焦點不被搶走。審閱、合併與丟棄仍然只能由你在畫面上操作，CLI 做不到。
+讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 agent（claude 或 codex），開的時候畫面不切換、焦點不被搶走。審閱、本機合併與丟棄仍然只能由你在畫面上操作；`submit`、`send`、`close` 是給「主管」用的，見下。
 
 | 指令 | 說明 |
 |---|---|
@@ -80,9 +91,14 @@ Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能�
 | `splex task list` | 列出所有任務與 agent 的狀態 |
 | `splex task status <ID>` | 查一個任務 |
 | `splex task wait <ID>… [--timeout <秒>]` | 等任務的 agent 停下來（閒置、在等你、已結束，或任務離開進行中）才返回 |
+| `splex task submit <ID>` | 任務檢查通過後，把變更 commit、push 到 `task/` branch，任務轉為等待 merge（主管接著開 MR） |
+| `splex task send <ID> (--message <文字> \| --message-file <路徑\|->)` | 對等待 merge 的任務傳一段訊息（例如 MR 留言）：任務回到進行中，訊息貼給它的 agent 並送出；`--message-file -` 讀 stdin，最多 64 KiB |
+| `splex task close <ID>` | MR 已 merge 後清理任務（worktree、branch、Workspace）；GitLab 上要有 merged 的 MR，且 `sha` 與 `submit` 送出的 commit 相符 |
 | `splex --help`、`splex <指令> --help`、`splex --version` | 說明（寫給 claude 看的）與版本 |
 
 所有指令都接受 `--json`。預設輸出是固定欄位文字（`list` 與 `wait` 以 tab 分隔、第一列是欄名；`new` 與 `status` 是一行一個 `key<TAB>value`）。結束碼：0 成功、1 Splex 拒絕（例如已有 5 個由 CLI 開啟的任務）、2 參數錯誤、3 連不到 Splex 或忙碌中、4 `wait` 逾時。
+
+協定版本現在是 3。`submit`、`send`、`close` 只有「開啟該任務的 Workspace」能用（同一個 Workspace 的不同窗格都可以，別的 Workspace 或沒有開啟者的任務一律被拒，錯誤碼 `unauthorized`）；`send` 回到進行中時仍受並行上限限制，滿了回 `limit_reached`，狀態不對回 `wrong_state`。這三個指令是主管 claude 用的，平常不需要自己下。
 
 任務描述建議用 heredoc 從 stdin 傳入，內容照原樣交給新任務的 agent，不經 shell 跳脫：
 

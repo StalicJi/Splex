@@ -214,3 +214,87 @@ Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（
 | 2 | `send` 繞過並行上限（high） | 接受。`awaitingMerge` 回到 `working` 也要占名額，滿了回 `limitReached`；主管下一輪先投遞待送訊息再派新工作。原先擔心的卡死不成立（工作中任務終會送出或被標 `blocked`）；`blocked` 占名額列為已知限制 |
 | 3 | 敲門會送出使用者草稿（medium） | 接受問題，不採事件佇列。改以 Splex 鍵盤輸入路徑追蹤「未送出輸入」旗標，並在主管窗格為作用中時不敲 |
 | 4 | `submit`／`close` 缺呼叫者授權（medium） | 接受。`send`／`submit`／`close` 都綁任務 `origin` 的 Workspace（不綁窗格，主管重開窗格後仍能管理）；無 `origin` 一律拒絕 |
+
+## 12. 實作備註
+
+實作（260af43..51477fe，21 個 task）與本文不同或本文沒寫到的決定，依序來自 SDD 裁決（Ruling）：
+
+| 項目 | 決定 | 原因 |
+|---|---|---|
+| 型別名稱 | MR 狀態判斷結果叫 `MergeRequestOutcome`，不叫 `MergeCheck`（Ruling 6） | `TaskManager` 已有同名的本機合併前檢查型別 |
+| 初始化指令執行 | 用 `posix_spawn`＋新 session＋逾時 `killpg`，不用 `Foundation.Process`（Ruling 5） | 逾時要連孫程序（如 `npm install`）一起殺，否則變孤兒繼續改 worktree |
+| `SupervisorConfig` 欄位 | 多 `repositoryRoot`、`gitLabBaseURL`（Ruling 12） | 主管 cwd 不是 repo，`splex task new` 要 `--repo`、`glab` 要 `--hostname`；表單唯讀顯示 |
+| 主管 `.claude/settings.json` | 加 `permissions.additionalDirectories: [repositoryRoot]`（Ruling 13） | 主管用 Glob／Grep 讀 repo 估模組時不必每次授權；`repositoryRoot` 變更與允許清單變更一樣需重啟主管 |
+| 工作 agent 的 `--settings` | 啟動指令拆成兩段 `${SPLEX_TASK_SETTINGS:+--settings} ${SPLEX_TASK_SETTINGS:+"$SPLEX_TASK_SETTINGS"}`（Ruling 15） | zsh 不做 word splitting，原寫法變成單一參數「--settings /path」；已在 zsh 與 bash 實測，路徑含空白與單引號仍是一個參數 |
+| 重新產生 | `regenerate` 回傳 `.restoredFromCache`／`.rebuiltFromDefaults`；沒有快取時以預設規則、綁定、Project 檢查與查得的設定重建並寫回（Ruling 16） | 重開 App 後快取消失，原設計會失效；重建後規則與允許清單回預設，UI 一律提示到「編輯主管」確認白名單作者 |
+| 資料夾存在時 | `makeDraft` 與 `regenerate` 一律讀資料夾內容並更新快取 | 避免蓋掉使用者手改的 `RULES.md`／`supervisor.json` |
+| 規則補登（中斷後收養任務） | 條件為任務 `openedBy` ＝ `主管 · <repositoryRoot 最後一段>`、名稱前綴 `<需求 id> `、且需求為 `queued`（Ruling 14） | 主管不知道自己的 Workspace ID；因此 Workspace 名稱不可改（撞名加 `-2` 時也不變），使用者改名則補登失敗、需重開任務，不會誤收養 |
+| 敲門並行 | 每個主管 Workspace 有 in-flight 防護，「立即執行」與排程 tick 不會同時敲兩次（T17 修正） | 交錯時會雙重貼上 |
+| 選單項目 | 暫停／繼續、立即執行、開啟資料夾、開啟 MR 都加到任務選單（Ruling 18） | `DESIGN.md`「每個動作都要有選單項目」規則；「重新啟動」「重新產生」只在故障時出現，比照窗格標題列按鈕不加選單（Ruling 19） |
+| 名額預留 | 並行上限 ＝ working 數＋進行中預留數；`create` 與對 `awaitingMerge` 任務的 `send` 在通過檢查時預留、結束釋放（Ruling 8） | 兩個請求交錯時會超過上限 |
+| `submit` 指紋 | `commitAll` 後比對 `HEAD^{tree}` 與檢查指紋，不符就不 push、回 `checksNotPassed`（Ruling 7） | 算指紋到 commit 之間的修改會被推出去；本機 commit 保留，下次檢查跑在它上面 |
+| `close` | 必須是 merged 的 MR 且 `sha` 等於 `submittedCommit`；MR 查詢錯誤一律回 `gitlab_failed`；缺 base URL 回 `notGitLabProject`（Ruling 7、11） | 舊 MR 已 merged 不能放行後續未合併變更；正式環境以 `GitLabMergeChecker` 接線（Ruling 11 補計畫缺口） |
+| 呼叫者授權 | 以 Workspace 判斷（任務 `origin`），不綁窗格 | 主管重開窗格後仍能管理；無 `origin` 一律拒絕 |
+| 協定錯誤碼 | 新增 `wrong_state`、`setup_failed` 等；`splex task close` 文字輸出為 `closed\t<id>`、`branch\t<branch>` 兩行（Ruling 9） | 配合新指令 |
+| 測試 | `testPushSetsUpstreamToTaskBranch` 允許 push 到測試自建的本機暫存 bare repo（Ruling 1） | 全域限制意在不碰網路與共用 remote |
+
+### 使用者審閱待辦（規則中實作者自決處）
+
+`SupervisorDefaults.rules` 有四處是實作者自行決定，驗收時請一併確認是否合意：
+
+1. 第一次執行設 baseline，不處理既有 issue。
+2. MR 說明加 `Closes #iid`。
+3. `--base` 用 GitLab 的 `default_branch`。
+4. Project 關掉自動檢查時，任務會停住（沒有檢查 `submit` 不會通過）。
+
+### 已知限制補充
+
+- 丟棄 `awaitingMerge` 任務只刪本機 worktree 與 branch，GitLab 的 MR 與遠端 branch 要自己關。
+- `GitCommandRunner` 沒有 timeout：`submit` 遇 pre-push hook 或網路停滯可能卡住。
+- 主管被移除或資料夾讀不到時，其進行中任務會改算進 CLI 上限 5。
+- 其餘延後的 Minor 見 SDD ledger（`.superpowers/sdd/2026-11-16-repo-supervisor/progress.md`）。
+
+## 13. 實機驗收清單（待使用者執行）
+
+控制者裁決（Ruling 20）：以下步驟需要使用者的帳號與判斷，未由實作者代做。每項結果請填在「結果」欄。全套單元測試 2116 個、0 失敗（@51477fe）。
+
+### A. 準備
+
+| # | 項目 | 怎麼做 | 通過的樣子 | 結果 |
+|---|---|---|---|---|
+| 1 | 審閱預設規則 | 讀 `Workspace/SupervisorDefaults.swift` 的 `rules` 全文與上節四個自決處，依意見修改後重跑 `TEST SupervisorConfigTests` | 規則文字合意，測試 0 失敗 | |
+| 2 | 指定沙盒 GitLab 專案 | 選一個可隨意開 issue／MR 的專案，clone 到本機；確認 `origin` 指向它，且 GitLab 網址已在設定填好 | 任務選單出現「設定主管…」且可建立 | |
+
+### B. 完整情境（spec 第 7 節）
+
+| # | 步驟 | 怎麼驗證 | 通過的樣子 | 結果 |
+|---|---|---|---|---|
+| 3 | 設定主管並首次啟動 | 「設定主管…」填表按「建立」；在主管窗格按一次「信任這個資料夾」 | 出現 `~/SplexSupervisors/<repo>/`（含 `CLAUDE.md`、`RULES.md`、`supervisor.json`、`.claude/settings.json`、`worker-settings.json`、`needs/`、`state.json`）；Sidebar 有「主管 · <repo>」；約 30 秒後第一次敲門 | |
+| 4 | 開不清楚的 issue | 用白名單作者開一張描述含糊的 issue，按「立即執行」 | issue 被標 `needs-info` 並有留言回問；`needs/` 出現記錄 | |
+| 5 | 回覆後排隊 | 在 issue 留言補資料，再跑一輪 | label 變 `queued` | |
+| 6 | 派任務與初始化 | 專案「編輯檢查…」先設初始化指令（例如印出 `$SPLEX_TASK_PORT` 到檔案）與一個會失敗的檢查；再跑一輪 | 出現任務 Workspace；初始化指令有跑且 `SPLEX_TASK_PORT` 有值（可用到 +9）；任務 agent 以 `--settings` 啟動、不會一直停在授權確認 | |
+| 7 | 檢查失敗丟回 | 讓任務產生會讓檢查失敗的變更 | 失敗輸出被丟回任務 agent，重試不超過 `checkRetries`，用完標 `blocked` 並留言 | |
+| 8 | 通過、送出、開 MR | 改成檢查通過 | `submit` 後任務變等待 merge（不佔名額、審閱畫面無本地合併）；GitLab 有 MR，說明含 `Closes #iid`；issue 變 `review`；任務列「開啟 MR」開對網址 | |
+| 9 | MR 留言再修正 | 在 MR 留一則意見，再跑一輪 | 主管用 `send` 把意見交給任務、任務回到進行中；修正後重新 `submit`，同一個 MR 更新 | |
+| 10 | merge 與清理 | 在 GitLab merge MR（預設會刪 source branch），再跑一輪 | 主管 `close` 成功：worktree、branch、Workspace 清除；issue 結案 | |
+| 11 | 並行上限 | 把並行上限設 1，開兩張 `queued` issue，其中一個任務送出後對其 MR 留言 | 滿額時 MR 意見被延後（`limit_reached`）；有空名額的下一輪先處理待送訊息再派新工作 | |
+| 12 | 相同模組依序 | 開兩張會改同一模組的 issue | 主管依序派，不同時開兩個 | |
+
+### C. Review Focus 與各 task 留下的實機待辦
+
+| # | 項目 | 怎麼驗證 | 通過的樣子 | 結果 |
+|---|---|---|---|---|
+| 13 | 注音打字到一半不被敲門 | 主管窗格切到別的 Workspace 再回來，用注音打字到一半停 6 分鐘不送出 | 這 6 分鐘沒有被貼上敲門文字，主管列顯示「主管窗格有未送出的輸入」 | |
+| 14 | 別的 Workspace 不能 close | 在別的 Workspace 的 claude 執行 `splex task close <主管任務 ID>` | 回 `unauthorized`、任務未被動到 | |
+| 15 | 注音選字 Return | 注音選字後按 Return 確認，再按 Return 送出 | 選字 Return 不清旗標；一般 Return 才清 | |
+| 16 | 組字中其他按鍵 | 組字中按 Esc、Backspace；聽寫、輸入法選單 `insertText`；Cmd+V、拖放；Ctrl-C（注音輸入法下） | 旗標行為合理（保守：寧可少敲）、Cmd+V 不重複計算 | |
+| 17 | Shift／Option+Return | 在主管窗格輸入文字後按 Shift+Return（換行） | 旗標仍在、不被敲門（最終審查建議必修，若不通過就是缺陷） | |
+| 18 | 使用者正在看判斷 | 在主管窗格為作用中窗格、別的 App 在前景、切到別的 Workspace 三種情況觀察敲門 | 只有主管窗格在作用中視窗的選取 Workspace 時才略過；其餘照常 | |
+| 19 | 敲門文字完整送達 | 觀察真實 Ghostty 下貼上後送出 | claude 收到完整文字再送出，沒有只送出一半或漏 Return | |
+| 20 | 檢查表單版面 | 開「編輯檢查…」 | 新增的初始化區塊約多 130pt，指令欄會換行、超過 3 行可捲動，不被切掉 | |
+| 21 | 主管設定表單 | 開「設定主管…」，含小螢幕高度 | 480pt 內可捲動；多行文字框按 Return 只換行、不觸發「建立／儲存」；表單上再開「編輯檢查」sheet 可正常疊開與關閉 | |
+| 22 | 儲存後重啟 | 編輯主管改允許清單後按「儲存並重新啟動主管」 | 主管 claude 重開；重啟失敗時會持續重試並提示，不留下半套狀態 | |
+| 23 | Sidebar 群組右鍵與移除 | 專案群組右鍵的設定、編輯、移除主管；移除確認 | 選項依有無主管切換；移除後主管 Workspace 關閉、停止敲門、進行中任務不受影響、資料夾保留並告知路徑 | |
+| 24 | 重新產生 | 刪掉主管資料夾後在主管列按「重新產生」，再重開 App 後重做一次 | 重建成功；回預設時提示「規則與白名單都回到預設值」，請到「編輯主管」確認白名單作者 | |
+| 25 | 回答完成 WAIT 與通知 | 主管答完一輪 | 主管 Workspace 不出現回答完成的 WAIT、無系統通知；只有等授權時才亮 | |
+| 26 | 窗格閒置狀態 | 長時間不動主管、其間睡眠喚醒 | 敲門仍正常、無滑鼠回報亂碼（見另案） | |
