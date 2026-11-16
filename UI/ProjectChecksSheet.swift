@@ -27,7 +27,8 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
     private let timeoutField = NSTextField(string: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let removeButton = NSButton(title: "－", target: nil, action: nil)
-    private let setupCommandView = NSTextView()
+    private let setupScrollView = NSTextView.scrollableTextView()
+    private var setupCommandView: NSTextView { setupScrollView.documentView as! NSTextView }
     private let setupTimeoutField = NSTextField(string: "")
 
     static func present(
@@ -149,13 +150,9 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
         setupCommandView.isAutomaticDashSubstitutionEnabled = false
         setupCommandView.isAutomaticTextReplacementEnabled = false
         setupCommandView.isAutomaticSpellingCorrectionEnabled = false
-        setupCommandView.isHorizontallyResizable = false
-        setupCommandView.autoresizingMask = [.width]
         setupCommandView.textContainerInset = NSSize(width: 2, height: 4)
         setupCommandView.setAccessibilityLabel("初始化指令")
-        let scrollView = NSScrollView()
-        scrollView.documentView = setupCommandView
-        scrollView.hasVerticalScroller = true
+        let scrollView = setupScrollView
         scrollView.borderType = .bezelBorder
         scrollView.widthAnchor.constraint(equalToConstant: 520).isActive = true
         scrollView.heightAnchor.constraint(equalToConstant: 60).isActive = true

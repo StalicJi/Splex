@@ -284,6 +284,20 @@ final class ProjectChecksSheetTests: XCTestCase {
         XCTAssertEqual(saveCount, 0)
     }
 
+    func testSetupCommandViewWrapsAndScrolls() throws {
+        let sheet = try presentSheet()
+        sheet.contentView?.layoutSubtreeIfNeeded()
+        let textView = try setupCommandView(in: sheet)
+        let scrollView = try XCTUnwrap(textView.enclosingScrollView)
+        XCTAssertTrue(textView.isVerticallyResizable)
+        XCTAssertEqual(textView.textContainer?.widthTracksTextView, true, "長指令要自動換行")
+
+        textView.string = (1...10).map { "echo line \($0)" }.joined(separator: "\n")
+        let container = try XCTUnwrap(textView.textContainer)
+        textView.layoutManager?.ensureLayout(for: container)
+        XCTAssertGreaterThan(textView.frame.height, scrollView.contentSize.height, "超過 3 行要能捲動")
+    }
+
     func testAccessibilityLabelsAndFonts() throws {
         let sheet = try presentSheet()
         let add = try button("＋", in: sheet)
