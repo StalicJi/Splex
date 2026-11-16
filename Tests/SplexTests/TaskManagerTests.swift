@@ -13,6 +13,7 @@ final class TaskManagerTests: XCTestCase {
     private var directories: Set<String> = [repositoryRoot]
     private var saved: [TaskDocument] = []
     private var workspaces: WorkspaceManager!
+    private let setupRunner = FakeWorktreeSetupRunner()
 
     private func exists(_ path: String) -> Bool {
         directories.contains(path) || git.worktrees.contains(path)
@@ -27,7 +28,8 @@ final class TaskManagerTests: XCTestCase {
             directoryExists: { [unowned self] in exists($0) })
         return TaskManager(
             workspaces: workspaces, git: git, document: document, save: { [unowned self] in saved.append($0) },
-            directoryExists: { [unowned self] in exists($0) }, now: { Self.now }, flush: flush)
+            directoryExists: { [unowned self] in exists($0) }, now: { Self.now }, flush: flush,
+            setupRunner: setupRunner)
     }
 
     /// 固定的「現在」，日期編號的 slug 才不會在午夜前後變動。
@@ -177,6 +179,101 @@ final class TaskManagerTests: XCTestCase {
 
         XCTAssertFalse(git.callNames().contains("addWorktree"))
         XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
+    // MARK: - 初始化與 port
+
+    func testCreateAssignsPortAndPassesItToAgent() async throws {
+        let manager = makeManager()
+
+        _ = try await manager.create(draft)
+
+        XCTAssertEqual(manager.tasks.first?.port, 4100)
+        XCTAssertEqual(engine.createdSessions.last?.configuration.environment["SPLEX_TASK_PORT"], "4100")
+    }
+
+    func testPortSkipsPortsOfPersistedTasks() async throws {
+        let seed = makeManager()
+        _ = try await seed.create(draft)
+        var existing = seed.tasks
+        existing[0].port = 4100
+        let manager = makeManager(document: TaskDocument(tasks: existing))
+        var other = draft
+        other.name = "Other"
+
+        let id = try await manager.create(other)
+
+        XCTAssertEqual(manager.task(id)?.port, 4110)
+    }
+
+    func testCreateRunsSetupBeforeCreatingWorkspace() async throws {
+        let setup = WorktreeSetup(command: "npm ci")
+        let project = ProjectModel(
+            id: ProjectID(), name: "splex", rootDirectory: Self.repositoryRoot, environment: ["P": "1"], worktreeSetup: setup)
+        let manager = makeManager(workspaceDocument: WorkspaceDocument(projects: [project]))
+        let workspaceCountDuringSetup = LockedBox<Int?>(nil)
+        let workspaces = try XCTUnwrap(self.workspaces)
+        setupRunner.onRun = { workspaceCountDuringSetup.value = await MainActor.run { workspaces.workspaces.count } }
+
+        _ = try await manager.create(draft)
+
+        let call = try XCTUnwrap(setupRunner.calls.first)
+        XCTAssertEqual(call.setup, setup)
+        XCTAssertEqual(call.worktree, Self.worktreePath)
+        XCTAssertEqual(call.environment, ["P": "1", "SPLEX_TASK_PORT": "4100"])
+        XCTAssertEqual(workspaceCountDuringSetup.value, 0, "初始化要在建立任務 Workspace 之前跑")
+        XCTAssertEqual(workspaces.workspaces.count, 1)
+    }
+
+    func testSetupFailureRollsBack() async throws {
+        let project = ProjectModel(
+            id: ProjectID(), name: "splex", rootDirectory: Self.repositoryRoot, worktreeSetup: WorktreeSetup(command: "npm ci"))
+        let manager = makeManager(workspaceDocument: WorkspaceDocument(projects: [project]))
+        setupRunner.outcome = .failed(exitCode: 1, outputTail: "npm ERR")
+
+        do {
+            _ = try await manager.create(draft)
+            XCTFail("初始化失敗應該丟錯")
+        } catch let TaskManagerError.setupFailed(message) {
+            XCTAssertTrue(message.contains("npm ERR"), message)
+        }
+
+        XCTAssertEqual(Array(git.calls.suffix(2)), ["removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login"])
+        XCTAssertTrue(manager.tasks.isEmpty)
+        XCTAssertTrue(workspaces.workspaces.isEmpty)
+    }
+
+    func testNoSetupSkipsRunner() async throws {
+        let manager = makeManager()
+
+        _ = try await manager.create(draft)
+
+        XCTAssertTrue(setupRunner.calls.isEmpty)
+    }
+
+    func testPortsExhaustedFailsBeforeAddingWorktree() async throws {
+        let seed = makeManager()
+        _ = try await seed.create(draft)
+        let template = try XCTUnwrap(seed.tasks.first)
+        let full = stride(from: TaskPort.first, through: TaskPort.last, by: TaskPort.stride).map { port in
+            var task = TaskModel(
+                id: TaskID(), name: "t\(port)", prompt: "p", repositoryRoot: template.repositoryRoot,
+                baseBranch: "main", baseCommit: template.baseCommit, branch: "task/t\(port)",
+                worktreePath: "/w/t\(port)", workspaceID: template.workspaceID, state: .working, createdAt: Self.now)
+            task.port = port
+            return task
+        }
+        let worktreeAddsBefore = git.calls.filter { $0.hasPrefix("addWorktree") }.count
+        let manager = makeManager(document: TaskDocument(tasks: full))
+        var other = draft
+        other.name = "Other"
+
+        do {
+            _ = try await manager.create(other)
+            XCTFail("port 用完應該失敗")
+        } catch TaskManagerError.invalidDraft {}
+
+        XCTAssertEqual(git.calls.filter { $0.hasPrefix("addWorktree") }.count, worktreeAddsBefore, "\(git.calls)")
     }
 
     /// Workspace 建不起來時，已建的 worktree 與 branch 倒序移除，不留下紀錄。
@@ -845,5 +942,17 @@ final class TaskManagerTests: XCTestCase {
             id: TaskID(), name: slug, prompt: "做事", repositoryRoot: repositoryRoot, baseBranch: "main",
             baseCommit: String(repeating: "a", count: 40), branch: "task/\(slug)", worktreePath: path,
             workspaceID: workspaceID, state: state, createdAt: Date(timeIntervalSince1970: 1_760_000_000))
+    }
+}
+
+
+/// 測試用：可跨執行緒讀寫的單一值。
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }

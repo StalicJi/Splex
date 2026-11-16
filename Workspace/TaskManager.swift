@@ -11,6 +11,8 @@ enum TaskManagerError: Error, Equatable {
     case mergeNotReverted(String)
     /// claude 從 CLI 開的任務已達 `TaskManager.cliTaskLimit` 個，附上目前計入的任務。
     case limitReached([TaskModel])
+    /// worktree 初始化失敗、逾時或無法啟動，附上原因與指令輸出尾端；已回滾 worktree 與 branch。
+    case setupFailed(String)
 }
 
 /// 建任務表單的即時預覽：送出後會產生的 branch 與 worktree 路徑，以及不能送出的原因。
@@ -67,6 +69,7 @@ final class TaskManager {
         }
     }
     static let promptEnvironmentKey = "SPLEX_TASK_PROMPT"
+    static let portEnvironmentKey = "SPLEX_TASK_PORT"
     /// claude 從 CLI 開的任務（`origin != nil`）最多同時存在幾個；遺失與清理未完成的也算，手動建立的不算。
     static let cliTaskLimit = 5
 
@@ -93,13 +96,15 @@ final class TaskManager {
     private let directoryExists: (String) -> Bool
     private let now: () -> Date
     private let flushWrites: () -> Void
+    private let setupRunner: WorktreeSetupRunning
     /// 最後一個排進來的建立請求；下一個建立先等它結束（不論成敗）。
     private var creationTail: Task<Void, Never>?
 
     init(
         workspaces: WorkspaceManager, git: TaskGit, document: TaskDocument, save: @escaping (TaskDocument) -> Void,
         directoryExists: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
-        now: @escaping () -> Date = Date.init, flush: @escaping () -> Void = {}
+        now: @escaping () -> Date = Date.init, flush: @escaping () -> Void = {},
+        setupRunner: WorktreeSetupRunning = WorktreeSetupRunner()
     ) {
         self.workspaces = workspaces
         self.git = git
@@ -108,6 +113,7 @@ final class TaskManager {
         self.directoryExists = directoryExists
         self.now = now
         self.flushWrites = flush
+        self.setupRunner = setupRunner
         interruptRunningChecks()
     }
 
@@ -219,6 +225,10 @@ final class TaskManager {
             let openedFromCLI = tasks.filter { $0.origin != nil }
             if openedFromCLI.count >= Self.cliTaskLimit { throw TaskManagerError.limitReached(openedFromCLI) }
         }
+        // 以所有現存任務紀錄（不論狀態）占用的 port 為準，避免和還沒清理的任務撞 port。
+        guard let port = TaskPort.next(excluding: Set(tasks.compactMap(\.port))) else {
+            throw TaskManagerError.invalidDraft("沒有可用的 port，請先清理已完成的任務。")
+        }
         let preview = await preview(draft)
         if let problem = preview.problem { throw TaskManagerError.invalidDraft(problem) }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,7 +245,18 @@ final class TaskManager {
             throw error
         }
 
-        let checks = workspaces.project(forRepository: draft.repositoryRoot)?.checkSettings?.checks ?? []
+        let project = workspaces.project(forRepository: draft.repositoryRoot)
+        if let setup = project?.worktreeSetup {
+            let outcome = await setupRunner.run(
+                setup, worktree: preview.worktreePath,
+                environment: (project?.environment ?? [:]).merging([Self.portEnvironmentKey: String(port)]) { _, new in new })
+            if let message = Self.setupFailureMessage(outcome) {
+                await rollBack(draft, preview)
+                throw TaskManagerError.setupFailed(message)
+            }
+        }
+
+        let checks = project?.checkSettings?.checks ?? []
         let launchPrompt = TaskBrief.launchPrompt(
             description: draft.prompt, criteria: draft.acceptanceCriteria, checks: checks)
         let workspaceID: WorkspaceID
@@ -243,8 +264,9 @@ final class TaskManager {
             workspaceID = try workspaces.createWorkspace(
                 name: name, workingDirectory: preview.worktreePath, linkToProject: false,
                 firstLaunch: SessionLaunch(
-                    command: Self.launchCommand(for: draft.agentType), environment: [Self.promptEnvironmentKey: launchPrompt]),
-                select: origin == nil, projectID: workspaces.project(forRepository: draft.repositoryRoot)?.id)
+                    command: Self.launchCommand(for: draft.agentType),
+                    environment: [Self.promptEnvironmentKey: launchPrompt, Self.portEnvironmentKey: String(port)]),
+                select: origin == nil, projectID: project?.id)
         } catch {
             await rollBack(draft, preview)
             throw error
@@ -256,6 +278,7 @@ final class TaskManager {
             worktreePath: preview.worktreePath, workspaceID: workspaceID, state: .working, createdAt: now(),
             origin: origin, agentType: draft.agentType)
         task.acceptanceCriteria = draft.acceptanceCriteria
+        task.port = port
         tasks.append(task)
         commit()
         return task.id
@@ -265,6 +288,16 @@ final class TaskManager {
     func linkTaskWorkspaces(ofRepository root: String, toProject projectID: ProjectID) {
         for task in tasks where task.repositoryRoot == root {
             workspaces.linkWorkspace(task.workspaceID, toProject: projectID)
+        }
+    }
+
+    /// 初始化成功回傳 nil；否則回傳給使用者看的失敗說明（含輸出尾端）。
+    private static func setupFailureMessage(_ outcome: WorktreeSetupOutcome) -> String? {
+        switch outcome {
+        case .succeeded: nil
+        case .failed(let exitCode, let tail): "初始化指令失敗（結束碼 \(exitCode)）。\n\(tail)"
+        case .timedOut(let tail): "初始化指令逾時。\n\(tail)"
+        case .couldNotStart(let reason): "初始化指令無法啟動：\(reason)"
         }
     }
 
@@ -495,6 +528,7 @@ final class TaskManager {
         case GitError.notARepository: "不是 Git repository。"
         case TaskManagerError.invalidDraft(let problem): problem
         case TaskManagerError.notFound: "找不到這個任務。"
+        case TaskManagerError.setupFailed(let detail): "worktree 初始化失敗，已還原。\n\(detail)"
         case TaskManagerError.busy: "這個任務正在處理中，請稍候。"
         case TaskManagerError.mergeNotReverted(let detail):
             "主工作目錄仍留著 squash 的暫存內容，請手動執行 git reset --merge 或自行處理。\n\(detail)"
