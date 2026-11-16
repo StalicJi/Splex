@@ -127,6 +127,11 @@ final class SupervisorManager {
         workspaces.project(forRepository: root)?.supervisor
     }
 
+    /// 所有已建立主管 Workspace 的主管（排程敲門用）。
+    var supervisorWorkspaceIDs: [WorkspaceID] {
+        workspaces.projects.compactMap { $0.supervisor?.workspaceID }
+    }
+
     func supervisor(forWorkspace id: WorkspaceID) -> (root: String, binding: SupervisorBinding, config: SupervisorConfig)? {
         guard let project = workspaces.projects.first(where: { $0.supervisor?.workspaceID == id }),
               let binding = project.supervisor, let draft = cachedDraft(of: project)

@@ -65,6 +65,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var handledGitHubEnabled: Bool
     /// 每 5 分鐘在背景更新兩個來源，清單關著也更新，按鈕的未讀總數才會動。
     private let issueRefresher: IssueAutoRefresher
+    /// 依主管設定的間隔，對閒置的主管 claude 貼「執行一輪」。
+    private(set) lazy var supervisorTicker = SupervisorTicker(
+        supervisors: supervisors,
+        paneState: { [weak self] in self?.supervisorPaneState(of: $0) ?? SupervisorPaneState(agent: .none, hasUnsentInput: false) },
+        deliver: { [weak self] text, workspaceID in
+            guard let self else { return .noAgent }
+            return await feedbackDelivery.paste(
+                text, intoWorkspace: workspaceID, agent: .claude, allowUnknownStatus: false, submit: true)
+        },
+        isUserWatching: { [weak self] in self?.isUserWatchingSupervisor(in: $0) ?? false })
     /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
     private var reviewingTaskIDs: Set<TaskID> = []
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
@@ -198,6 +208,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         NotificationCenter.default.addObserver(
             self, selector: #selector(issueUnreadDidChange(_:)), name: GitLabBoard.unreadDidChange, object: gitHubBoard)
         self.issueRefresher.start()
+        supervisorTicker.start()
         for name in [GitLabPreferences.didChange, GitHubPreferences.didChange] {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(issueSourcesDidChange(_:)), name: name, object: nil)
@@ -366,6 +377,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func agentPaneStatus(of task: TaskModel) -> AgentPaneStatus {
         let pane = manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID)
         return AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
+    }
+
+    /// 主管窗格的狀態與有沒有未送出的輸入；排程敲門前判斷用。
+    func supervisorPaneState(of workspaceID: WorkspaceID) -> SupervisorPaneState {
+        let pane = manager.agentPane(running: .claude, in: workspaceID)
+        let agent = AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
+        return SupervisorPaneState(agent: agent, hasUnsentInput: pane.map { manager.hasUnsentInput($0.sessionID) } ?? false)
+    }
+
+    /// 主視窗在最前面、選取的是這個 Workspace，且主管窗格是目前作用中的窗格。
+    func isUserWatchingSupervisor(in workspaceID: WorkspaceID) -> Bool {
+        guard window?.isKeyWindow == true, let workspace = manager.selectedWorkspace, workspace.id == workspaceID,
+              let pane = manager.agentPane(running: .claude, in: workspaceID) else { return false }
+        return workspace.selectedTab?.activePaneID == pane.pane
     }
 
     /// 任務的檢查狀態；預設取 `taskChecks`，測試可以換成固定的狀態。
