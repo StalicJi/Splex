@@ -66,6 +66,26 @@ final class WorktreeSetupRunnerTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(3))
     }
 
+    func testTimeoutKillsGrandchildProcess() async throws {
+        let worktree = try makeWorktree()
+        let runner = WorktreeSetupRunner(shell: shell, timeoutOverride: .milliseconds(500))
+
+        let outcome = await runner.run(
+            WorktreeSetup(command: "sleep 30 & echo $! > child.pid; wait"), worktree: worktree.path, environment: [:])
+
+        guard case .timedOut = outcome else { return XCTFail("應該逾時，實際為 \(outcome)") }
+        let text = try String(contentsOf: worktree.appendingPathComponent("child.pid"), encoding: .utf8)
+        let childPID = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let deadline = ContinuousClock.now + .seconds(2)
+        var isGone = false
+        while ContinuousClock.now < deadline {
+            if kill(childPID, 0) == -1 && errno == ESRCH { isGone = true; break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        if !isGone { kill(childPID, SIGKILL) }
+        XCTAssertTrue(isGone, "孫程序 \(childPID) 逾時後仍存活")
+    }
+
     func testMissingWorktreeCouldNotStart() async {
         let runner = WorktreeSetupRunner(shell: shell)
         let missing = temporaryRoot.appendingPathComponent("不存在").path
