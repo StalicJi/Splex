@@ -355,6 +355,29 @@ final class TaskGitTests: XCTestCase {
         XCTAssertEqual(paths, ["b.txt", "new/c.txt"])
     }
 
+    func testPushSetsUpstreamToTaskBranch() async throws {
+        // 只推到測試自己建的本機 bare repo，不碰任何真的遠端。
+        let bare = parent.appendingPathComponent("origin.git", isDirectory: true)
+        try FileManager.default.createDirectory(at: bare, withIntermediateDirectories: true)
+        try run("init", "-q", "--bare", in: bare)
+        try run("remote", "add", "origin", bare.path)
+        let base = try await git.commit(of: "main", repository: repository.path)
+        try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "task/x", baseCommit: base)
+        let worktree = URL(fileURLWithPath: worktreePath)
+        try write("c.txt", "c\n", in: worktree)
+        try run("add", "-A", in: worktree)
+        try run("commit", "-qm", "task work", in: worktree)
+
+        try await git.push(branch: "task/x", worktree: worktreePath)
+
+        let pushed = try output("rev-parse", "refs/heads/task/x", in: bare).trimmingCharacters(in: .whitespacesAndNewlines)
+        let head = try await git.commit(of: "HEAD", repository: worktreePath)
+        XCTAssertEqual(pushed, head)
+        let upstream = try output("rev-parse", "--abbrev-ref", "@{u}", in: worktree)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(upstream, "origin/task/x")
+    }
+
     // MARK: - 輔助
 
     /// 假的 git：把 `stderr` 印到標準錯誤並以 128 結束。

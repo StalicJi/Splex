@@ -163,6 +163,9 @@ protocol TerminalSession: AnyObject {
     /// 以貼上的方式送出文字：遵循 bracketed paste，不會自動執行（不含 Return）。
     func sendText(_ text: String)
 
+    /// 模擬按下並放開 Return 鍵；通常接在 `sendText` 之後，讓貼上的內容被送出。
+    func sendReturnKey()
+
     /// 結束 Shell 並釋放所有資源。可重複呼叫。
     func close()
 }

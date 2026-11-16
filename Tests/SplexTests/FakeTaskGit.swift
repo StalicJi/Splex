@@ -231,6 +231,10 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         try record("commit", message)
     }
 
+    func push(branch: String, worktree: String) async throws {
+        try record("push", branch)
+    }
+
     func worktreeFingerprint(worktree: String) async throws -> String {
         try record("worktreeFingerprint", worktree)
         let held: Gate? = lock.withLock {

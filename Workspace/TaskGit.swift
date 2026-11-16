@@ -30,6 +30,8 @@ protocol TaskGit: Sendable {
     /// 還原尚未 commit 的 squash；不影響和合併無關的未暫存修改。
     func resetMerge(repository: String) async throws
     func commit(repository: String, message: String) async throws
+    /// `git push -u origin HEAD:refs/heads/<branch>`：推任務 branch 並設定 upstream；失敗拋 `GitError`。
+    func push(branch: String, worktree: String) async throws
 
     /// 整個 worktree 內容（含未追蹤、遵守 `.gitignore`）的 tree hash，不動任務自己的 index。
     func worktreeFingerprint(worktree: String) async throws -> String
@@ -235,6 +237,10 @@ struct TaskGitCLI: TaskGit {
         try message.write(to: messageFile, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: messageFile) }
         _ = try await runner.run(["commit", "-q", "-F", messageFile.path], in: repository, isReadOnly: false)
+    }
+
+    func push(branch: String, worktree: String) async throws {
+        _ = try await runner.run(["push", "-u", "origin", "HEAD:refs/heads/\(branch)"], in: worktree, isReadOnly: false)
     }
 
     // MARK: - 指紋

@@ -170,4 +170,54 @@ final class ReviewFeedbackDeliveryTests: XCTestCase {
         XCTAssertEqual(allowedLegacy, .pasted)
         XCTAssertEqual(claude.sentTexts, ["意見", "意見"])
     }
+
+    // MARK: - 貼上後送出 Return
+
+    func testSubmitSendsReturnAfterPaste() async {
+        let tab = workspace.selectedTab!
+        let claude = session(of: tab.activePaneID, in: tab)
+        markIdle(claude, in: tab, pane: tab.activePaneID)
+
+        let outcome = await delivery.paste("指令", intoTask: task, allowUnknownStatus: false, submit: true)
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(claude.sentTexts, ["指令"])
+        XCTAssertEqual(claude.sentReturnKeys, 1)
+    }
+
+    func testDefaultDoesNotSendReturn() async {
+        let tab = workspace.selectedTab!
+        let claude = session(of: tab.activePaneID, in: tab)
+        markIdle(claude, in: tab, pane: tab.activePaneID)
+
+        _ = await delivery.paste("意見", intoTask: task, allowUnknownStatus: false)
+
+        XCTAssertEqual(claude.sentReturnKeys, 0)
+    }
+
+    func testBusyDoesNotSendAnything() async {
+        let tab = workspace.selectedTab!
+        let claude = session(of: tab.activePaneID, in: tab)
+        claude.codingAgent = .claude
+        statuses[tab.paneSessions[tab.activePaneID]!] = activity(.busy)
+
+        let outcome = await delivery.paste("指令", intoTask: task, allowUnknownStatus: false, submit: true)
+
+        XCTAssertEqual(outcome, .busy)
+        XCTAssertTrue(claude.sentTexts.isEmpty)
+        XCTAssertEqual(claude.sentReturnKeys, 0)
+    }
+
+    func testPasteIntoWorkspaceFindsAgentPane() async {
+        let tab = workspace.selectedTab!
+        let claude = session(of: tab.activePaneID, in: tab)
+        markIdle(claude, in: tab, pane: tab.activePaneID)
+
+        let outcome = await delivery.paste(
+            "派工", intoWorkspace: task.workspaceID, agent: .claude, allowUnknownStatus: false, submit: true)
+
+        XCTAssertEqual(outcome, .pasted)
+        XCTAssertEqual(claude.sentTexts, ["派工"])
+        XCTAssertEqual(claude.sentReturnKeys, 1)
+    }
 }
