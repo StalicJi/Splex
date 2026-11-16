@@ -44,6 +44,13 @@ struct SupervisorDraft: Equatable {
     var rules: String
 }
 
+enum SupervisorRegenerateResult: Equatable {
+    /// 用原本的設定與規則寫回（資料夾還讀得到，或記憶體裡有）。
+    case restoredFromCache
+    /// 原本的設定已找不到，用預設值重建；規則也回到預設。
+    case rebuiltFromDefaults
+}
+
 enum SupervisorSaveResult: Equatable {
     case saved
     /// 主管允許清單（或 repo 目錄）變了，要重新啟動主管 claude 才會生效。
@@ -57,8 +64,6 @@ enum SupervisorError: LocalizedError, Equatable {
     case alreadyConfigured
     case notConfigured
     case folderMissing
-    /// 資料夾不見，記憶體裡也沒有設定可以重寫（例如資料夾在 Splex 關閉時被刪掉）。
-    case configUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -67,8 +72,7 @@ enum SupervisorError: LocalizedError, Equatable {
         case .invalidConfig(let problem): Self.message(for: problem)
         case .alreadyConfigured: "這個 repo 已經有主管了。"
         case .notConfigured: "這個 repo 還沒有設定主管。"
-        case .folderMissing: "找不到主管資料夾，請先「重新產生」。"
-        case .configUnavailable: "主管資料夾已被刪除，也找不到原本的設定；請移除主管後重新設定。"
+        case .folderMissing: "主管資料夾不見了，請按「重新產生」；若無法重建，請移除主管後重新設定。"
         }
     }
 
@@ -88,8 +92,9 @@ enum SupervisorError: LocalizedError, Equatable {
 
 /// repo 主管的唯一入口：主管資料夾、`ProjectModel.supervisor`、主管 Workspace，以及主管對任務的並行規則。
 ///
-/// 設定（`supervisor.json` 與 `RULES.md`）存在記憶體快取，建立、儲存、重新產生時更新；
-/// 快取沒有的（App 剛開）第一次用到時才從資料夾讀。資料夾在執行中被刪掉時，快取讓「重新產生」能寫回原本的內容。
+/// 設定（`supervisor.json` 與 `RULES.md`）以資料夾為準：編輯、儲存、重新產生都先讀資料夾（使用者可能手改過），
+/// 讀到的內容存進記憶體快取。任務規則（`policy`）只查快取，App 剛開沒有快取時才讀資料夾。
+/// 資料夾在執行中被刪掉時，快取讓「重新產生」能寫回原本的內容；連快取都沒有就用預設值重建。
 @MainActor
 final class SupervisorManager {
     /// 主管 claude 的啟動指令：從 Finder 開的 App 的 PATH 找不到 claude，所以透過登入互動 shell；結束後留在 shell。
@@ -124,7 +129,7 @@ final class SupervisorManager {
 
     func supervisor(forWorkspace id: WorkspaceID) -> (root: String, binding: SupervisorBinding, config: SupervisorConfig)? {
         guard let project = workspaces.projects.first(where: { $0.supervisor?.workspaceID == id }),
-              let binding = project.supervisor, let draft = draft(of: project)
+              let binding = project.supervisor, let draft = cachedDraft(of: project)
         else { return nil }
         return (project.rootDirectory, binding, draft.config)
     }
@@ -136,12 +141,17 @@ final class SupervisorManager {
             workerSettingsPath: SupervisorFolder(url: URL(fileURLWithPath: supervisor.binding.directory)).workerSettingsPath)
     }
 
-    /// 已有主管就讀它目前的設定；沒有（或讀不到）就用預設值，作者預填目前登入的 GitLab 帳號。
+    /// 已有主管就讀它目前的設定（以資料夾為準，使用者可能從「開啟資料夾」手改過）；
+    /// 沒有（或讀不到）就用預設值，作者預填目前登入的 GitLab 帳號。
     func makeDraft(forRepository root: String) async throws -> SupervisorDraft {
         if let project = workspaces.project(forRepository: root), project.supervisor != nil,
-           let existing = draft(of: project) {
+           let existing = currentDraft(of: project) {
             return existing
         }
+        return try await defaultDraft(forRepository: root)
+    }
+
+    private func defaultDraft(forRepository root: String) async throws -> SupervisorDraft {
         guard let gitLabURL = gitLab.baseURL() else { throw SupervisorError.gitLabNotConfigured }
         guard let projectPath = await gitLab.projectPath(forRepository: root) else {
             throw SupervisorError.notGitLabProject
@@ -185,7 +195,7 @@ final class SupervisorManager {
             throw SupervisorError.notConfigured
         }
         let cleaned = try Self.validated(draft)
-        let previous = self.draft(of: project)
+        let previous = currentDraft(of: project)
         let folder = Self.folder(of: binding)
         try folder.write(config: cleaned.config, rules: cleaned.rules)
         drafts[project.id] = cleaned
@@ -194,13 +204,27 @@ final class SupervisorManager {
         return folder.supervisorAllowChanged(from: previous.config, to: cleaned.config) ? .needsRestart : .saved
     }
 
-    /// 資料夾被外部刪除時，用快取的設定與規則重寫。
-    func regenerate(forRepository root: String) throws {
+    /// 在原本的資料夾路徑重寫主管檔案（資料夾被外部刪除或檔案缺漏時用）。
+    /// 讀得到原本的設定（資料夾或記憶體）就照原樣寫回；都沒有（例如 Splex 關閉時被刪）就用預設值重建，
+    /// GitLab 查詢失敗時丟出與 `makeDraft` 相同的錯誤。
+    func regenerate(forRepository root: String) async throws -> SupervisorRegenerateResult {
         guard let project = workspaces.project(forRepository: root), let binding = project.supervisor else {
             throw SupervisorError.notConfigured
         }
-        guard let draft = draft(of: project) else { throw SupervisorError.configUnavailable }
-        try Self.folder(of: binding).write(config: draft.config, rules: draft.rules)
+        let folder = Self.folder(of: binding)
+        if let existing = currentDraft(of: project) {
+            try folder.write(config: existing.config, rules: existing.rules)
+            return .restoredFromCache
+        }
+        let defaults = try await defaultDraft(forRepository: root)
+        // 查 GitLab 期間主管可能已被移除或換了資料夾，不能寫到別處。
+        guard self.binding(forRepository: root)?.directory == binding.directory else {
+            throw SupervisorError.notConfigured
+        }
+        let rebuilt = Self.validatedOrAsIs(defaults)
+        try folder.write(config: rebuilt.config, rules: rebuilt.rules)
+        drafts[project.id] = rebuilt
+        return .rebuiltFromDefaults
     }
 
     // MARK: - 主管 Workspace
@@ -271,11 +295,18 @@ final class SupervisorManager {
         }
     }
 
-    private func draft(of project: ProjectModel) -> SupervisorDraft? {
-        if let cached = drafts[project.id] { return cached }
+    /// 任務每次建立都會查 policy，所以平常只查記憶體；快取沒有（App 剛開）才讀資料夾。
+    private func cachedDraft(of project: ProjectModel) -> SupervisorDraft? {
+        drafts[project.id] ?? currentDraft(of: project)
+    }
+
+    /// 以資料夾為準並更新快取；資料夾讀不到時才用快取（例如資料夾在執行中被刪掉）。
+    private func currentDraft(of project: ProjectModel) -> SupervisorDraft? {
         guard let binding = project.supervisor else { return nil }
         let folder = Self.folder(of: binding)
-        guard let config = try? folder.readConfig(), let rules = try? folder.readRules() else { return nil }
+        guard let config = try? folder.readConfig(), let rules = try? folder.readRules() else {
+            return drafts[project.id]
+        }
         let loaded = SupervisorDraft(config: config, rules: rules)
         drafts[project.id] = loaded
         return loaded
@@ -286,6 +317,11 @@ final class SupervisorManager {
         case .success(let config): return SupervisorDraft(config: config, rules: draft.rules)
         case .failure(let problem): throw SupervisorError.invalidConfig(problem)
         }
+    }
+
+    /// 重建時作者可能查不到（清單為空、過不了檢查），仍要先把資料夾寫回；作者留給「編輯主管」補。
+    private static func validatedOrAsIs(_ draft: SupervisorDraft) -> SupervisorDraft {
+        (try? validated(draft)) ?? draft
     }
 
     private static func folder(of binding: SupervisorBinding) -> SupervisorFolder {

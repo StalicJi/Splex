@@ -92,16 +92,18 @@ final class SupervisorManagerTests: XCTestCase {
         }
     }
 
-    func testMakeDraftReadsExistingSupervisorFolder() async throws {
+    /// 使用者可能從「開啟資料夾」手改檔案，編輯主管要以資料夾為準，不能拿記憶體裡的舊版蓋回去。
+    func testMakeDraftReadsFolderEditsMadeOutsideSplex() async throws {
         let manager = makeManager()
-        var draft = try await manager.makeDraft(forRepository: repositoryRoot)
-        draft.config.pollMinutes = 9
-        draft.rules = "自訂規則"
-        _ = try manager.create(draft, forRepository: repositoryRoot)
+        _ = try await createDefault(manager)
+        let folder = SupervisorFolder(url: folderRoot.appendingPathComponent("app"))
+        var edited = try folder.readConfig()
+        edited.pollMinutes = 9
+        try folder.write(config: edited, rules: "手改的規則")
 
         let reread = try await manager.makeDraft(forRepository: repositoryRoot)
         XCTAssertEqual(reread.config.pollMinutes, 9)
-        XCTAssertEqual(reread.rules, "自訂規則")
+        XCTAssertEqual(reread.rules, "手改的規則")
     }
 
     // MARK: - 建立
@@ -307,11 +309,49 @@ final class SupervisorManagerTests: XCTestCase {
         let folder = SupervisorFolder(url: folderRoot.appendingPathComponent("app"))
         try FileManager.default.removeItem(at: folder.url)
 
-        try manager.regenerate(forRepository: repositoryRoot)
+        let result = try await manager.regenerate(forRepository: repositoryRoot)
 
+        XCTAssertEqual(result, .restoredFromCache)
         XCTAssertTrue(folder.isPresent)
         XCTAssertEqual(try folder.readConfig().pollMinutes, 7)
         XCTAssertEqual(try folder.readRules(), "保留的規則")
+    }
+
+    /// App 重開後記憶體沒有設定，資料夾又不見時，「重新產生」用預設值重建，不能走進死路。
+    func testRegenerateAfterRelaunchRebuildsFromDefaults() async throws {
+        let manager = makeManager()
+        var draft = try await manager.makeDraft(forRepository: repositoryRoot)
+        draft.config.pollMinutes = 7
+        let workspaceID = try manager.create(draft, forRepository: repositoryRoot)
+        let reopened = SupervisorManager(
+            workspaces: workspaces, tasks: tasks, gitLab: FakeSupervisorGitLabLookup(), folderRoot: folderRoot)
+        let folder = SupervisorFolder(url: folderRoot.appendingPathComponent("app"))
+        try FileManager.default.removeItem(at: folder.url)
+
+        let result = try await reopened.regenerate(forRepository: repositoryRoot)
+
+        XCTAssertEqual(result, .rebuiltFromDefaults)
+        XCTAssertTrue(folder.isPresent)
+        let config = try folder.readConfig()
+        XCTAssertEqual(config.gitLabProject, "group/app")
+        XCTAssertEqual(config.repositoryRoot, repositoryRoot)
+        XCTAssertEqual(config.pollMinutes, SupervisorConfig(
+            gitLabProject: "", allowedAuthors: [], supervisorAllow: [], workerAllow: []).pollMinutes)
+        XCTAssertEqual(try folder.readRules(), SupervisorDefaults.rules)
+        XCTAssertNotNil(reopened.policy(forWorkspace: workspaceID))
+    }
+
+    func testRegenerateRebuildFailsLikeMakeDraftWhenGitLabLookupFails() async throws {
+        let manager = makeManager()
+        _ = try await createDefault(manager)
+        let reopened = SupervisorManager(
+            workspaces: workspaces, tasks: tasks, gitLab: FakeSupervisorGitLabLookup(projectPath: nil),
+            folderRoot: folderRoot)
+        try FileManager.default.removeItem(at: folderRoot.appendingPathComponent("app"))
+
+        await assertSupervisorError(.notGitLabProject) {
+            _ = try await reopened.regenerate(forRepository: repositoryRoot)
+        }
     }
 
     func testRestartWithMissingFolderThrows() async throws {
