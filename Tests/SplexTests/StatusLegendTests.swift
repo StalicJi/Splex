@@ -24,7 +24,7 @@ final class StatusLegendTests: XCTestCase {
         XCTAssertTrue(visibleText.contains("Shell 停在提示字元，或 claude 閒置"), "IDLE 說明兩種閒置")
         XCTAssertFalse(visibleText.contains("主對話與子代理"))
         XCTAssertTrue(visibleText.contains("Dock 只算"))
-        XCTAssertTrue(visibleText.contains("splex-usage.json"))
+        XCTAssertTrue(visibleText.contains("設定裡接上 Claude Code"))
     }
 
     func testLegendListsCheckSymbols() throws {

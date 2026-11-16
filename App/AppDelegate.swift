@@ -35,6 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             createDefaultWorkspace(in: manager)
         }
 
+        // CLI 路徑可能因 App 搬位置而失效，背景修復 statusline 轉接腳本，不擋啟動。
+        Task.detached(priority: .utility) { ClaudeUsageConnection.standard.repairScriptIfNeeded() }
+
         let tasks = makeTaskManager(workspaces: manager)
         taskManager = tasks
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。

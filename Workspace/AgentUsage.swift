@@ -3,8 +3,9 @@ import Foundation
 /// AI CLI 的方案用量（5 小時與每週限制），顯示在底部狀態列。
 ///
 /// 只讀本機檔案，不連網、不需要憑證：
-/// - Claude Code：使用者的 statusline 腳本把 Claude Code 傳入的 `rate_limits` 寫成 `~/.claude/splex-usage.json`
-///   （`{"updated_at": 秒, "rate_limits": {"five_hour": {...}, "seven_day": {...}}}`，欄位見 Claude Code 的 statusline 文件）。
+/// - Claude Code：由 Splex 接上的 statusline 轉接腳本經 `splex usage record-claude` 寫成 `~/.claude/splex-usage.json`，
+///   或由使用者自己的 statusline 腳本寫入（把 Claude Code 傳入的 `rate_limits` 存成
+///   `{"updated_at": 秒, "rate_limits": {"five_hour": {...}, "seven_day": {...}}}`，欄位見 Claude Code 的 statusline 文件）。
 /// - Codex：Codex CLI 每次回應都在 `~/.codex/sessions/年/月/日/rollout-*.jsonl` 寫一筆含 `rate_limits` 的事件
 ///   （`primary` 是 300 分鐘、`secondary` 是 10080 分鐘）。這是 Codex 的內部紀錄格式，沒有公開文件，改版時可能要跟著調整。
 enum AgentUsageProvider: String, CaseIterable, Sendable {

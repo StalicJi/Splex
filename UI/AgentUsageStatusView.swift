@@ -256,7 +256,7 @@ final class AgentUsageStatusView: NSStackView {
     }
 
     private static let iconSize: CGFloat = 12
-    /// 超過這段時間沒更新就變淡：statusline 每 10 秒寫一次，只有沒有 claude 在跑時才會這麼久沒更新。
+    /// 超過這段時間沒更新就變淡：statusline 在 claude 回應時更新，只有沒有 claude 在跑時才會這麼久沒更新。
     static let staleInterval: TimeInterval = 10 * 60
     private static let staleAlpha: CGFloat = 0.45
 

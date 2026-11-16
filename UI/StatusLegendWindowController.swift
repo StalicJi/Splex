@@ -123,7 +123,7 @@ final class StatusLegendWindowController: NSWindowController {
             dataRow("子代理 2", "窗格標題列：這是第 2 個子代理"),
             dataRow("1 執行中/3", "Inspector：執行中的子代理／全部"),
             dataRow("新的 N、仍在等你 M", "工具列「需要注意」；Dock 只算新的"),
-            dataRow("5h 34%", "AI 用量；Claude 需要 statusline 寫出 ~/.claude/splex-usage.json"),
+            dataRow("5h 34%", "AI 用量；Claude 要先在狀態列或設定裡接上 Claude Code"),
         ]
     }
 

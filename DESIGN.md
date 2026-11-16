@@ -278,7 +278,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### 說明面板與設定視窗的提示
 - **說明面板**（說明 › 狀態與數字說明…，`StatusLegendWindowController`）：非強制回應的小面板，分「終端機」「檢查」「數字」三段（「檢查」列出四類符號，過期是修飾不是第五類，另起一行說明），用真的 `StatusBadge` 畫，內容由 `SessionStatus.allCases` 與 `StatusIndicator` 產生，新增狀態時不會漏。「說明」選單只放這一個項目。
-- **設定視窗的用量提示：** 勾選了某家 AI CLI 卻讀不到用量時，在用量選項下逐家寫一行原因（Claude Code 需要 statusline 寫出 `~/.claude/splex-usage.json`；Codex 是 `~/.codex/sessions` 沒有紀錄）；讀得到就不顯示。
+- **設定視窗的用量提示：** 用量選項下固定一行說明「顯示 5 小時與每週用量。Claude Code 用量由 Splex 接上的 statusline 提供；Codex 讀 ~/.codex/sessions 的紀錄。」，勾選 Claude 時再依狀態顯示一行與按鈕：沒有偵測到 Claude Code（`~/.claude` 不存在）、已接上（「中斷連接」；還沒資料時說明 claude 下一次回應後就會出現）、statusline 已被改掉（「重新接上」）、目前由你自己的 statusline 提供（可選「接上 Claude Code」）、還沒接上（「接上 Claude Code」）。Codex 沒有紀錄時另寫一行 `~/.codex/sessions` 沒有紀錄。
 
 ### 任務列與審閱畫面（職責分工）
 - **任務列**（內容區頂端）：任務走到哪、下一步做什麼、生命週期動作。進行中是「審閱變更」；審閱中是「繼續修改」＋「合併…」；清理未完成是「重試清理」；⋯ 選單放「丟棄任務…」「只移除紀錄…」。有未貼上的意見時顯示「意見 N」。Focus Mode 只收終端機外框，審閱中任務列保留。`branch ← 基底 · {agent}` 的最後一段是任務的 agent（claude 或 codex），中段截斷，`· {agent}` 保得住。
