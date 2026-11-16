@@ -2,8 +2,9 @@ import AppKit
 
 /// 把 GitLab 的 Markdown 轉成詳細內容用的 `NSAttributedString`。
 ///
-/// 解析結果的區塊之間沒有換行、softBreak 會變空格、表格被拆成儲存格，所以這裡自己補換行、
-/// 把換行照原文保留，並用來源位置把表格切回原文。網址一律自己補全，不交給解析器。
+/// 解析結果的區塊之間沒有換行、softBreak 會變空格，所以這裡自己補換行、把換行照原文保留。
+/// 表格用 `NSTextTable` 排成真的表格；解析不出儲存格位置時，才用來源位置把原文切回來照原樣顯示。
+/// 網址一律自己補全，不交給解析器。
 @MainActor
 enum GitLabMarkdown {
     private static let listIndent: CGFloat = 16
@@ -30,12 +31,20 @@ enum GitLabMarkdown {
         )
         let output = NSMutableAttributedString()
         var markedListItems = Set<Int>()
+        var endsWithTable = false
         for block in blocks(of: parsed) {
-            if output.length > 0 {
+            // 表格每一格都自帶段落結尾的換行，接在表格後面的區塊不用再補。
+            if output.length > 0, !endsWithTable {
                 output.append(NSAttributedString(string: "\n", attributes: [.font: Typography.text]))
             }
-            output.append(rendered(block, context: context, markedListItems: &markedListItems))
+            let table = Structure(components: block.components).isTable ? self.table(of: block, context: context) : nil
+            output.append(table ?? rendered(block, context: context, markedListItems: &markedListItems))
+            endsWithTable = table != nil
         }
+        if endsWithTable {
+            output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
+        }
+        fitTableWidths(in: output)
         return output
     }
 
@@ -86,6 +95,14 @@ enum GitLabMarkdown {
         let link: String?
         let imageReference: String?
         let sourcePosition: AttributedString.MarkdownSourcePosition?
+        let tableCell: TableCellPosition?
+    }
+
+    /// 儲存格所在的列（以列的 identity 區分，標題列另外標記）與欄。
+    private struct TableCellPosition {
+        let rowIdentity: Int
+        let isHeader: Bool
+        let column: Int
     }
 
     private struct Block {
@@ -116,10 +133,29 @@ enum GitLabMarkdown {
                 intent: run.inlinePresentationIntent ?? [],
                 link: run.link?.absoluteString,
                 imageReference: run.imageURL?.absoluteString,
-                sourcePosition: run.markdownSourcePosition
+                sourcePosition: run.markdownSourcePosition,
+                tableCell: tableCellPosition(in: components)
             ))
         }
         return blocks
+    }
+
+    /// `components` 由內往外排：先遇到儲存格，再遇到它所在的列。
+    private static func tableCellPosition(in components: [PresentationIntent.IntentType]) -> TableCellPosition? {
+        var column: Int?
+        for component in components {
+            switch component.kind {
+            case .tableCell(let columnIndex):
+                column = columnIndex
+            case .tableHeaderRow:
+                return column.map { TableCellPosition(rowIdentity: component.identity, isHeader: true, column: $0) }
+            case .tableRow:
+                return column.map { TableCellPosition(rowIdentity: component.identity, isHeader: false, column: $0) }
+            default:
+                break
+            }
+        }
+        return nil
     }
 
     // MARK: - 輸出區塊
@@ -153,14 +189,32 @@ enum GitLabMarkdown {
         let baseFont = structure.isHeading ? Typography.textEmphasized
             : structure.isCodeBlock ? Typography.data : Typography.text
         let color = structure.quoteDepth > 0 ? NSColor.secondaryLabelColor : NSColor.labelColor
+        output.append(inlineContent(of: block.runs, baseFont: baseFont, color: color, structure: structure, context: context))
+
+        // 程式碼區塊與原始 HTML 區塊的文字自帶結尾換行，區塊分隔已經會補，這裡去掉避免多一個空行。
+        if output.string.hasSuffix("\n") {
+            output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
+        }
+        applyParagraphStyles(to: output, structure: structure, hasMarker: hasMarker)
+        return output
+    }
+
+    private static func inlineContent(
+        of runs: [InlineRun],
+        baseFont: NSFont,
+        color: NSColor,
+        structure: Structure,
+        context: RenderContext
+    ) -> NSMutableAttributedString {
+        let output = NSMutableAttributedString()
         var index = 0
-        while index < block.runs.count {
-            let run = block.runs[index]
+        while index < runs.count {
+            let run = runs[index]
             if let imageReference = run.imageReference {
                 var altText = run.text
-                while index + 1 < block.runs.count, block.runs[index + 1].imageReference == imageReference {
+                while index + 1 < runs.count, runs[index + 1].imageReference == imageReference {
                     index += 1
-                    altText += block.runs[index].text
+                    altText += runs[index].text
                 }
                 output.append(imageLink(altText: altText, reference: imageReference, font: baseFont, color: color, context: context))
             } else {
@@ -168,12 +222,6 @@ enum GitLabMarkdown {
             }
             index += 1
         }
-
-        // 程式碼區塊與原始 HTML 區塊的文字自帶結尾換行，區塊分隔已經會補，這裡去掉避免多一個空行。
-        if output.string.hasSuffix("\n") {
-            output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
-        }
-        applyParagraphStyles(to: output, structure: structure, hasMarker: hasMarker)
         return output
     }
 
@@ -193,9 +241,7 @@ enum GitLabMarkdown {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         }
         if structure.isCodeBlock {
-            attributes[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(
-                NSColor.quaternaryLabelColor.alphaComponent / 2
-            )
+            attributes[.backgroundColor] = subtleBackground
         }
         if let link = run.link, let url = resolve(link, projectURL: context.projectURL, baseURL: context.baseURL, source: context.source) {
             attributes[.link] = url
@@ -230,6 +276,135 @@ enum GitLabMarkdown {
     }
 
     // MARK: - 表格
+
+    private static let cellHorizontalPadding: CGFloat = 8
+    private static let cellVerticalPadding: CGFloat = 4
+    private static let cellBorderWidth: CGFloat = 0.5
+
+    private static var subtleBackground: NSColor {
+        NSColor.quaternaryLabelColor.withAlphaComponent(NSColor.quaternaryLabelColor.alphaComponent / 2)
+    }
+
+    /// 依每欄最寬的儲存格設定表格寬度，最寬到容器的 100%；各格寬度是所在欄佔整張表的百分比。
+    /// `NSTextTable` 沒設寬度時會撐滿容器、各欄平分，短表格被拉開、長內容反而被擠到換行；
+    /// 用百分比，容器夠寬時每欄剛好放得下，容器變窄時各欄等比例縮小、在格內換行。
+    /// 寬度跟著字型走，所以換字級後（閱讀區）要再呼叫一次。
+    static func fitTableWidths(in text: NSAttributedString) {
+        var columnWidths: [ObjectIdentifier: (table: NSTextTable, widths: [CGFloat])] = [:]
+        var cells: [NSTextTableBlock] = []
+        let string = text.string as NSString
+        text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let cell = (value as? NSParagraphStyle)?.textBlocks.first as? NSTextTableBlock else { return }
+            cells.append(cell)
+            var contentRange = range
+            while contentRange.length > 0, string.character(at: NSMaxRange(contentRange) - 1) == 0x0A {
+                contentRange.length -= 1
+            }
+            let width = ceil(text.attributedSubstring(from: contentRange).size().width)
+            let key = ObjectIdentifier(cell.table)
+            var entry = columnWidths[key] ?? (cell.table, Array(repeating: 0, count: cell.table.numberOfColumns))
+            if cell.startingColumn < entry.widths.count {
+                entry.widths[cell.startingColumn] = max(entry.widths[cell.startingColumn], width)
+            }
+            columnWidths[key] = entry
+        }
+        var shares: [ObjectIdentifier: [CGFloat]] = [:]
+        for (key, entry) in columnWidths {
+            // 格寬的百分比只算內容，留白與框線另外加在外面，所以表格總寬＝各欄內容＋每欄的留白與框線。
+            // 內容各加 2pt 餘裕，避免四捨五入後剛好被擠到換行。
+            let contents = entry.widths.map { $0 + 2 }
+            let chrome = (cellHorizontalPadding * 2 + cellBorderWidth) * CGFloat(contents.count) + cellBorderWidth
+            let total = contents.reduce(0, +) + chrome
+            entry.table.setValue(total, type: .absoluteValueType, for: .width)
+            entry.table.setValue(100, type: .percentageValueType, for: .maximumWidth)
+            shares[key] = contents.map { $0 / total * 100 }
+        }
+        for cell in cells {
+            guard let share = shares[ObjectIdentifier(cell.table)], cell.startingColumn < share.count else { continue }
+            cell.setValue(share[cell.startingColumn], type: .percentageValueType, for: .width)
+        }
+    }
+
+    private struct TableRow {
+        let identity: Int
+        let isHeader: Bool
+        var cells: [Int: [InlineRun]] = [:]
+    }
+
+    /// 每一格是一個以換行結尾的段落，段落樣式掛著指向同一個 `NSTextTable` 的 `NSTextTableBlock`。
+    /// 空白格放一個空格，讓每一格都有自己的段落，欄位才不會錯位。
+    /// 任何一段解析不出儲存格位置就回傳 nil，交給 `rendered` 照原文顯示。
+    private static func table(of block: Block, context: RenderContext) -> NSAttributedString? {
+        var rows: [TableRow] = []
+        for run in block.runs {
+            guard let cell = run.tableCell else { return nil }
+            if rows.last?.identity != cell.rowIdentity {
+                rows.append(TableRow(identity: cell.rowIdentity, isHeader: cell.isHeader))
+            }
+            rows[rows.count - 1].cells[cell.column, default: []].append(run)
+        }
+        let alignments = columnAlignments(of: block)
+        let widestRow = rows.compactMap { $0.cells.keys.max() }.max().map { $0 + 1 } ?? 0
+        let columnCount = max(alignments.count, widestRow)
+        guard !rows.isEmpty, columnCount > 0 else { return nil }
+
+        let table = NSTextTable()
+        table.numberOfColumns = columnCount
+        table.layoutAlgorithm = .automaticLayoutAlgorithm
+        table.collapsesBorders = true
+        table.hidesEmptyCells = false
+
+        let output = NSMutableAttributedString()
+        for (rowIndex, row) in rows.enumerated() {
+            let baseFont = row.isHeader ? Typography.textEmphasized : Typography.text
+            for column in 0..<columnCount {
+                let content = inlineContent(
+                    of: row.cells[column] ?? [], baseFont: baseFont, color: .labelColor,
+                    structure: Structure(components: []), context: context)
+                // 格內的換行會被當成下一格的開頭，一律換成空格。
+                content.mutableString.replaceOccurrences(
+                    of: "\n", with: " ", options: [], range: NSRange(location: 0, length: content.length))
+                if content.length == 0 {
+                    content.append(NSAttributedString(string: " ", attributes: [.font: baseFont]))
+                }
+                content.append(NSAttributedString(string: "\n", attributes: [.font: baseFont]))
+                let style = NSMutableParagraphStyle()
+                style.textBlocks = [cellBlock(table: table, row: rowIndex, column: column, isHeader: row.isHeader)]
+                style.alignment = column < alignments.count ? alignments[column] : .left
+                content.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: content.length))
+                output.append(content)
+            }
+        }
+        return output
+    }
+
+    private static func cellBlock(table: NSTextTable, row: Int, column: Int, isHeader: Bool) -> NSTextTableBlock {
+        let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
+        cell.setBorderColor(.separatorColor)
+        cell.setWidth(cellBorderWidth, type: .absoluteValueType, for: .border)
+        for edge in [NSRectEdge.minY, .maxY] {
+            cell.setWidth(cellVerticalPadding, type: .absoluteValueType, for: .padding, edge: edge)
+        }
+        for edge in [NSRectEdge.minX, .maxX] {
+            cell.setWidth(cellHorizontalPadding, type: .absoluteValueType, for: .padding, edge: edge)
+        }
+        if isHeader { cell.backgroundColor = .quaternaryLabelColor }
+        return cell
+    }
+
+    private static func columnAlignments(of block: Block) -> [NSTextAlignment] {
+        for kind in block.components {
+            guard case .table(let columns) = kind else { continue }
+            return columns.map { column in
+                switch column.alignment {
+                case .center: return .center
+                case .right: return .right
+                default: return .left
+                }
+            }
+        }
+        return []
+    }
 
     /// 儲存格被拆開後原文就沒了，所以用各儲存格的來源行號，把表格涵蓋的整行從原文切回來。
     private static func tableSource(of block: Block, context: RenderContext) -> String {

@@ -58,7 +58,7 @@
 - `lastActivityAt` 只在終端機標題或目錄改變時更新，不代表真正的輸出活動。
 - 選單指令需要 Splex 是作用中的 App（有 key window）才會生效。這是 macOS 的標準行為；從背景送出按鍵的自動化工具會無效。
 - 我的單（GitLab）：`updated_at` 不分是誰改的，自己留言或改標籤也會被標成有新動態。
-- 我的單（GitLab）：Markdown 表格不排版、圖片不下載（顯示成連結）。
+- 我的單（GitLab）：圖片不下載（顯示成連結）；放在清單或引言裡的 Markdown 表格不跟著縮排。
 - 我的單（GitLab）：「拷貝成 prompt」的描述是原文，裡面的 `/uploads/…` 相對連結 agent 打不開。
 - 我的單（GitLab）：只列還開著的單，每個 scope 最多 100 張；張數在單數超過 100 張、或資料欄位缺漏時可能和 `gitlab-sync` 不同。
 - 我的單（GitLab）：只支援一台 GitLab；不支援 Merge Request。

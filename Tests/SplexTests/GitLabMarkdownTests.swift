@@ -85,18 +85,103 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertTrue(render("<details>x</details>").string.contains("<details>x</details>"))
     }
 
-    func testTableKeepsSource() {
-        let source = "| 欄 | 值 |\n|---|---|\n| 甲 | 一 |"
-        let text = render(source)
-        XCTAssertEqual(text.string, source)
-        XCTAssertEqual(font(of: text, at: "甲"), Typography.data)
+    private func tableBlock(of text: NSAttributedString, at needle: String) -> NSTextTableBlock? {
+        paragraphStyle(of: text, at: needle)?.textBlocks.first as? NSTextTableBlock
     }
 
-    func testTableWithChineseKeepsSource() {
-        let source = "前言\n\n| 欄位 | 值 |\n|---|---|\n| 甲乙 | 一二 |\n\n後記"
-        let text = render(source)
-        XCTAssertEqual(text.string, "前言\n| 欄位 | 值 |\n|---|---|\n| 甲乙 | 一二 |\n後記")
-        XCTAssertEqual(font(of: text, at: "一二"), Typography.data)
+    func testTableIsLaidOutAsTextTable() throws {
+        let text = render("| 欄 | 值 |\n|---|---|\n| 甲 | 一 |")
+        XCTAssertFalse(text.string.contains("|"), text.string)
+        let header = try XCTUnwrap(tableBlock(of: text, at: "欄"))
+        let cell = try XCTUnwrap(tableBlock(of: text, at: "一"))
+        XCTAssertEqual(header.table.numberOfColumns, 2)
+        XCTAssertTrue(header.table === cell.table)
+        XCTAssertEqual([header.startingRow, header.startingColumn], [0, 0])
+        XCTAssertEqual([cell.startingRow, cell.startingColumn], [1, 1])
+        XCTAssertEqual(tableBlock(of: text, at: "值")?.startingColumn, 1)
+        XCTAssertEqual(tableBlock(of: text, at: "甲")?.startingRow, 1)
+        XCTAssertEqual(font(of: text, at: "欄"), Typography.textEmphasized)
+        XCTAssertEqual(font(of: text, at: "甲"), Typography.text)
+        XCTAssertNotNil(header.backgroundColor)
+        XCTAssertNil(cell.backgroundColor)
+    }
+
+    func testTableWidthFitsContent() throws {
+        let text = render("| 站 | 位址 |\n|---|---|\n| 錦水 | 192.168.0.1:8795 |")
+        let table = try XCTUnwrap(tableBlock(of: text, at: "錦水")?.table)
+        XCTAssertEqual(table.valueType(for: .width), .absoluteValueType)
+        let width = table.value(for: .width)
+        let content = NSAttributedString(string: "192.168.0.1:8795", attributes: [.font: Typography.text]).size().width
+        XCTAssertGreaterThan(width, content, "放得下最寬的內容加留白")
+        XCTAssertLessThan(width, 300, "依內容決定寬度，不撐滿容器")
+        XCTAssertEqual(table.valueType(for: .maximumWidth), .percentageValueType)
+        XCTAssertEqual(table.value(for: .maximumWidth), 100)
+        let narrow = try XCTUnwrap(tableBlock(of: text, at: "錦水"))
+        let wide = try XCTUnwrap(tableBlock(of: text, at: "192.168"))
+        XCTAssertEqual(narrow.valueType(for: .width), .percentageValueType, "欄寬照內容比例分配，不平分")
+        XCTAssertGreaterThan(wide.value(for: .width), narrow.value(for: .width) * 2)
+        let contentShare = (narrow.value(for: .width) + wide.value(for: .width)) / 100 * width
+        XCTAssertEqual(contentShare, width - (8 * 2 + 0.5) * 2 - 0.5, accuracy: 0.5, "百分比只算內容，留白與框線另計")
+        XCTAssertEqual(tableBlock(of: text, at: "站")?.value(for: .width) ?? 0, narrow.value(for: .width), accuracy: 0.01)
+    }
+
+    func testFitTableWidthsFollowsFontChange() throws {
+        let text = NSMutableAttributedString(attributedString: render("| 欄 |\n|---|\n| 一段比較長的內容 |"))
+        let table = try XCTUnwrap(tableBlock(of: text, at: "一段")?.table)
+        let before = table.value(for: .width)
+        text.addAttribute(.font, value: NSFont.systemFont(ofSize: 24), range: NSRange(location: 0, length: text.length))
+        GitLabMarkdown.fitTableWidths(in: text)
+        XCTAssertGreaterThan(table.value(for: .width), before, "字放大後重新量寬度")
+    }
+
+    func testTableWithChineseKeepsSurroundingParagraphs() throws {
+        let text = render("前言\n\n| 欄位 | 值 |\n|---|---|\n| 甲乙 | 一二 |\n\n後記")
+        XCTAssertTrue(text.string.hasPrefix("前言\n"), text.string)
+        XCTAssertTrue(text.string.hasSuffix("\n後記"), text.string)
+        XCTAssertNotNil(tableBlock(of: text, at: "一二"))
+        XCTAssertNil(tableBlock(of: text, at: "前言"))
+        XCTAssertNil(tableBlock(of: text, at: "後記"))
+    }
+
+    func testTableCellKeepsInlineFormatting() throws {
+        let text = render("| 名稱 | 位置 |\n|---|---|\n| `code` | [文件](/docs/a) |")
+        XCTAssertEqual(font(of: text, at: "code"), Typography.data)
+        let range = (text.string as NSString).range(of: "文件")
+        let link = text.attribute(.link, at: range.location, effectiveRange: nil) as? URL
+        XCTAssertEqual(link?.absoluteString, "http://h/gitlab/docs/a")
+        XCTAssertEqual(tableBlock(of: text, at: "文件")?.startingColumn, 1)
+    }
+
+    func testTableColumnAlignment() {
+        let text = render("| 左 | 中 | 右 |\n|:--|:-:|--:|\n| a | b | c |")
+        XCTAssertEqual(paragraphStyle(of: text, at: "a")?.alignment, .left)
+        XCTAssertEqual(paragraphStyle(of: text, at: "b")?.alignment, .center)
+        XCTAssertEqual(paragraphStyle(of: text, at: "c")?.alignment, .right)
+        XCTAssertEqual(paragraphStyle(of: text, at: "中")?.alignment, .center)
+    }
+
+    func testTableEmptyCellKeepsColumns() throws {
+        let text = render("| 甲 | 乙 |\n|---|---|\n|  | 二 |\n| 三 | 四 |")
+        let second = try XCTUnwrap(tableBlock(of: text, at: "二"))
+        XCTAssertEqual([second.startingRow, second.startingColumn], [1, 1])
+        let third = try XCTUnwrap(tableBlock(of: text, at: "三"))
+        XCTAssertEqual([third.startingRow, third.startingColumn], [2, 0])
+        var emptyCellRows: [Int] = []
+        text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let block = (value as? NSParagraphStyle)?.textBlocks.first as? NSTextTableBlock,
+                  block.startingColumn == 0, block.startingRow == 1 else { return }
+            emptyCellRows.append(block.startingRow)
+            XCTAssertTrue((text.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        XCTAssertFalse(emptyCellRows.isEmpty)
+    }
+
+    func testTwoTablesAreSeparate() throws {
+        let text = render("| a |\n|---|\n| 1 |\n\n中間\n\n| b |\n|---|\n| 2 |")
+        let first = try XCTUnwrap(tableBlock(of: text, at: "1"))
+        let second = try XCTUnwrap(tableBlock(of: text, at: "2"))
+        XCTAssertFalse(first.table === second.table)
+        XCTAssertNil(tableBlock(of: text, at: "中間"))
     }
 
     func testImageBecomesTextLink() throws {
