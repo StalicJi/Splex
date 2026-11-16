@@ -284,6 +284,23 @@ final class ProjectChecksSheetTests: XCTestCase {
         XCTAssertEqual(saveCount, 0)
     }
 
+    /// 多行的初始化指令欄裡按 Tab／Shift-Tab 要像單行欄位一樣換欄位，不插入 tab 字元，鍵盤使用者才離得開。
+    func testTabInSetupCommandMovesToNextField() throws {
+        let sheet = try presentSheet()
+        let textView = try setupCommandView(in: sheet)
+        textView.string = "npm ci"
+        XCTAssertTrue(sheet.makeFirstResponder(textView))
+
+        textView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(textView.string, "npm ci")
+        XCTAssertFalse(sheet.firstResponder === textView, "Tab 後焦點離開初始化指令欄")
+
+        XCTAssertTrue(sheet.makeFirstResponder(textView))
+        textView.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertEqual(textView.string, "npm ci")
+        XCTAssertFalse(sheet.firstResponder === textView, "Shift-Tab 後焦點離開初始化指令欄")
+    }
+
     func testSetupCommandViewWrapsAndScrolls() throws {
         let sheet = try presentSheet()
         sheet.contentView?.layoutSubtreeIfNeeded()

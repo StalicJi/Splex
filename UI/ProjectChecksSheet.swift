@@ -5,7 +5,7 @@ import AppKit
 /// repository 還沒有 Project 時，按儲存才建立（並把已開著的任務 Workspace 補關聯上去）；取消不會留下空的 Project。
 /// 不使用 NSAlert：驗證失敗要留在 sheet 內標出該列並保留輸入。
 @MainActor
-final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSTextViewDelegate {
     /// sheet 顯示期間保留參照，關閉後釋放。
     private static var presented: ProjectChecksSheet?
     private static let rowDragType = NSPasteboard.PasteboardType("com.splex.project-check-row")
@@ -152,6 +152,7 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
         setupCommandView.isAutomaticSpellingCorrectionEnabled = false
         setupCommandView.textContainerInset = NSSize(width: 2, height: 4)
         setupCommandView.setAccessibilityLabel("初始化指令")
+        setupCommandView.delegate = self
         let scrollView = setupScrollView
         scrollView.borderType = .bezelBorder
         scrollView.widthAnchor.constraint(equalToConstant: 520).isActive = true
@@ -232,6 +233,11 @@ final class ProjectChecksSheet: NSObject, NSTableViewDataSource, NSTableViewDele
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         updateButtons()
+    }
+
+    /// 初始化指令欄裡的 Tab／Shift-Tab 換欄位，不插入 tab 字元。
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        TabKeyNavigation.moveFocus(from: textView, for: commandSelector)
     }
 
     /// 打字當下就寫回，儲存時不會漏掉還在編輯的內容。

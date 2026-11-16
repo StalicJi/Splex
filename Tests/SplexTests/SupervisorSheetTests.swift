@@ -121,6 +121,28 @@ final class SupervisorSheetTests: XCTestCase {
         XCTAssertTrue(hasButton("建立", in: sheet))
     }
 
+    /// 作者與兩份允許清單是多行欄位：Tab／Shift-Tab 換欄位、不插入 tab；工作規則是大段文字，保留 Tab 插入。
+    func testTabMovesFocusOutOfListAreasButIndentsRules() async throws {
+        makeManagers()
+        let sheet = try await presentSheet()
+        for label in ["白名單作者", "主管允許清單", "工作 agent 允許清單"] {
+            let area = try textView(label, in: sheet)
+            let before = area.string
+            for command in [#selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:))] {
+                XCTAssertTrue(sheet.makeFirstResponder(area), label)
+                area.doCommand(by: command)
+                XCTAssertEqual(area.string, before, label)
+                XCTAssertFalse(sheet.firstResponder === area, "\(label)：\(command) 後焦點要離開")
+            }
+        }
+        let rules = try textView("工作規則", in: sheet)
+        XCTAssertTrue(sheet.makeFirstResponder(rules))
+        rules.setSelectedRange(NSRange(location: 0, length: 0))
+        rules.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(rules.string.hasPrefix("\t"), "規則欄保留 Tab 縮排")
+        XCTAssertTrue(sheet.firstResponder === rules)
+    }
+
     func testRestoreDefaultRulesOnlyResetsRules() async throws {
         makeManagers()
         let sheet = try await presentSheet()

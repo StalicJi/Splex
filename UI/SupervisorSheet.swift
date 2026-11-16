@@ -93,6 +93,8 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
             guard panel.sheetParent != nil else { return }
             original = draft
             panel.contentView = makeFormView(draft: draft)
+            // sheet 先以「載入中…」顯示過，key view loop 還是舊內容的；換上表單後重算，Tab 才走得到各欄位。
+            panel.recalculateKeyViewLoop()
             updatePrimaryButton()
             resizeToFit()
         } catch SupervisorError.notGitLabProject {
@@ -347,6 +349,12 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
 
     func controlTextDidChange(_ notification: Notification) {
         errorLabel.isHidden = true
+    }
+
+    /// 作者與允許清單是短清單：Tab／Shift-Tab 換欄位。工作規則是大段文字，保留 Tab 插入。
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard textView !== rulesArea.textView else { return false }
+        return TabKeyNavigation.moveFocus(from: textView, for: commandSelector)
     }
 
     // MARK: - 動作
