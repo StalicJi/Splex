@@ -31,7 +31,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 審閱中任務的意見（只在記憶體）；放在畫面外面，切換 Workspace 再回來不會不見。
     private let reviewComments: ReviewCommentBook
     /// 把意見貼進任務自己的 agent 窗格；貼上前即時重讀 agent 狀態。
-    private let feedbackDelivery: ReviewFeedbackDelivery
+    let feedbackDelivery: ReviewFeedbackDelivery
     /// 正在貼意見的任務（含等使用者確認狀態未知的期間）；這段時間再按「貼到 {agent}」不處理。
     private var tasksPastingFeedback: Set<TaskID> = []
     /// 「複製意見」寫入的剪貼簿；測試換成獨立的，不碰使用者的剪貼簿。

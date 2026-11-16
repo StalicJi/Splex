@@ -197,6 +197,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.logger.error("任務紀錄無法讀取，已改用空白紀錄：\(reason, privacy: .public)")
         }
         let writeQueue = DispatchQueue(label: "Splex.TaskRepository", qos: .utility)
+        let mergeChecker = GitLabMergeChecker(
+            resolver: IssueScopeResolver(probe: IssueLocationProbe()), tokenReader: GitLabTokenReader(),
+            transport: URLSessionGitLabTransport(), baseURL: { GitLabPreferences().baseURL })
         return TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: document, save: { document in
             do {
                 let data = try TaskRepository.encode(document)
@@ -210,7 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 Self.logger.error("任務紀錄編碼失敗：\(error.localizedDescription, privacy: .public)")
             }
-        }, flush: { writeQueue.sync {} })
+        }, flush: { writeQueue.sync {} }, mergeChecker: mergeChecker)
     }
 
     private func createDefaultWorkspace(in manager: WorkspaceManager) {
