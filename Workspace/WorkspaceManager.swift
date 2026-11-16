@@ -566,10 +566,20 @@ final class WorkspaceManager {
         commit([.list, .content(id)])
     }
 
-    /// 依 Sidebar 順序選取（0 起算）。超出範圍時不動作。
+    /// 依 `⌘` 編號的順序選取（0 起算，任務不佔編號，見 `WorkspaceOrdering.shortcutOrder`）。超出範圍時不動作。
     func selectWorkspace(atIndex index: Int) {
-        guard document.workspaces.indices.contains(index) else { return }
-        selectWorkspace(document.workspaces[index].id)
+        let order = shortcutOrder
+        guard order.indices.contains(index) else { return }
+        selectWorkspace(order[index])
+    }
+
+    /// 選單「切換到第 N 個 Workspace」能不能按。
+    func hasWorkspace(atIndex index: Int) -> Bool {
+        shortcutOrder.indices.contains(index)
+    }
+
+    private var shortcutOrder: [WorkspaceID] {
+        WorkspaceOrdering.shortcutOrder(workspaces: document.workspaces, projects: document.projects)
     }
 
     /// 選取上一個（-1）或下一個（+1）Workspace，頭尾循環。

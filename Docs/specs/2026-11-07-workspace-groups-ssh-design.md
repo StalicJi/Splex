@@ -95,7 +95,7 @@
 | 情境 | 行為 |
 |---|---|
 | 成群條件 | `projectID` 相同且有對應的 Project，`workingDirectory` 等於 Project 的 `rootDirectory` 或在它底下，符合的成員有 2 個以上 |
-| 任務 Workspace | 不成群。任務的 worktree 在 `<repo>.worktrees/<slug>`，不在 `rootDirectory` 底下（`TaskSlug.worktreePath`），所以上一條就排除了，不用新增欄位；`projectID` 照留，環境變數和檢查要用。新任務照舊加在清單尾端 |
+| 任務 Workspace | **2026-11-16 使用者改決定：** 收進專案群組（`<repo>.worktrees/<slug>` 也算成員，排在群組最後），但不佔 `⌘` 編號（`WorkspaceOrdering.shortcutOrder`），所以開任務不會推動其他編號。以下是原決定：不成群。任務的 worktree 在 `<repo>.worktrees/<slug>`，不在 `rootDirectory` 底下（`TaskSlug.worktreePath`），所以上一條就排除了，不用新增欄位；`projectID` 照留，環境變數和檢查要用。新任務照舊加在清單尾端 |
 | 收合時留下的成員 | **實作時調整（2026-11-08 使用者改成全部收起）：** 不留任何成員，所有成員和它們的 SSH 列一律隱藏，選取中、WAIT、FAIL 的成員也一樣。原本是留下選取中與 WAIT、FAIL 的成員 |
 | 成員轉成 WAIT 或 FAIL | **實作時調整（2026-11-08）：** 收合時不長出列，群組列的整組狀態跟著變；由非 WAIT 變成 WAIT 時，群組列的 WAIT 色塊照既有規則閃一下（前一個狀態以群組為單位記）。原本是以成員的列出現在群組列下方 |
 | 群組列的狀態 | **實作時調整（2026-11-08 使用者改成全部收起）：** 只有收合時顯示，內容是全部成員的彙總（`SessionStatus.summary`，WAIT 優先），放在群組列右側、成員數的左邊；WAIT、FAIL 用完整樣式（WAIT 是色塊），其他狀態只有符號；展開時不顯示也不留寬。原本是被藏起來的成員的彙總，放在左側的狀態欄 |

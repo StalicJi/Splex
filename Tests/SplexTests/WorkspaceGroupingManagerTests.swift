@@ -57,16 +57,20 @@ final class WorkspaceGroupingManagerTests: XCTestCase {
         XCTAssertEqual(names(manager), ["g1", "g2", "g3", "x"])
     }
 
-    func testTaskWorkspaceStaysAtEndWithProjectID() throws {
+    /// 任務收進群組最後，但不佔 ⌘ 編號，所以群組後面的 `x` 仍是 ⌘3。
+    func testTaskWorkspaceJoinsEndOfGroupWithoutShiftingNumbers() throws {
         let manager = makeManager(workspaces: [model("g1"), model("g2"), model("x", inProject: false)])
 
         let id = try manager.createWorkspace(
             name: "t", workingDirectory: "/a/l1-ems.worktrees/t", linkToProject: false, select: false,
             projectID: project.id)
 
-        XCTAssertEqual(manager.workspaces.last?.id, id)
-        XCTAssertEqual(manager.workspace(id)?.projectID, project.id)
-        XCTAssertNil(manager.groupID(of: id))
+        XCTAssertEqual(names(manager), ["g1", "g2", "t", "x"])
+        XCTAssertEqual(manager.groupID(of: id), project.id)
+        manager.selectWorkspace(atIndex: 2)
+        XCTAssertEqual(manager.selectedWorkspace?.name, "x")
+        XCTAssertTrue(manager.hasWorkspace(atIndex: 2))
+        XCTAssertFalse(manager.hasWorkspace(atIndex: 3))
     }
 
     func testLinkingExistingWorkspaceJoinsGroup() {

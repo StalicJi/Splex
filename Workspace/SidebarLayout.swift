@@ -66,9 +66,11 @@ enum SidebarLayout {
         let members = WorkspaceOrdering.groups(workspaces: workspaces, projects: projects)
         var groupByWorkspace: [WorkspaceID: ProjectID] = [:]
         for (projectID, ids) in members { for id in ids { groupByWorkspace[id] = projectID } }
+        // 任務不佔編號（`WorkspaceOrdering.shortcutOrder`）。
         // 重複的 WorkspaceID（手動編輯過的 workspaces.json）取第一次出現的編號，不能當掉。
         let shortcutByWorkspace = Dictionary(
-            workspaces.enumerated().map { ($0.element.id, $0.offset + 1 <= maxShortcut ? $0.offset + 1 : nil) },
+            WorkspaceOrdering.shortcutOrder(workspaces: workspaces, projects: projects).enumerated()
+                .map { ($0.element, $0.offset + 1 <= maxShortcut ? $0.offset + 1 : nil) },
             uniquingKeysWith: { first, _ in first })
 
         var result: [SidebarEntry] = []

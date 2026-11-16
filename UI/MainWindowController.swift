@@ -1532,7 +1532,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(selectNextWorkspace(_:)), #selector(selectPreviousWorkspace(_:)):
             return manager.workspaces.count > 1
         case #selector(selectWorkspaceByNumber(_:)):
-            return manager.workspaces.indices.contains(menuItem.tag - 1)
+            return manager.hasWorkspace(atIndex: menuItem.tag - 1)
         case #selector(jumpToAttention(_:)):
             return manager.nextAttentionTarget() != nil
         case #selector(restartStoppedSessions(_:)):

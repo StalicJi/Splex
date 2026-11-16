@@ -89,6 +89,20 @@ final class SidebarLayoutTests: XCTestCase {
         for (id, shortcut) in collapsed { XCTAssertEqual(expanded[id], shortcut) }
     }
 
+    func testTaskInGroupHasNoShortcutAndLaterNumbersDoNotShift() {
+        let members = (1...2).map { workspace("m\($0)", in: project) }
+        let task = WorkspaceModel(
+            id: WorkspaceID(), name: "t", projectID: project.id, workingDirectory: "/a/l1-ems.worktrees/t",
+            createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: 0))
+        let after = workspace("after")
+        let result = entries([workspace("s")] + members + [task, after])
+        let shortcuts = result.compactMap { entry -> Int?? in
+            if case .workspace(_, _, let shortcut) = entry { return .some(shortcut) } else { return nil }
+        }
+        XCTAssertEqual(shortcuts, [1, 2, 3, nil, 4])
+        XCTAssertEqual(group(in: result).members, members.map(\.id) + [task.id])
+    }
+
     func testMembersBeyondNineHaveNoShortcut() {
         let leading = (1...7).map { workspace("s\($0)") }
         let members = (1...4).map { workspace("m\($0)", in: project) }

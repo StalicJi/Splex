@@ -34,9 +34,42 @@ final class WorkspaceOrderingTests: XCTestCase {
         XCTAssertTrue(WorkspaceOrdering.groups(workspaces: workspaces, projects: [projectA]).isEmpty)
     }
 
-    func testTaskWorktreeIsNotMember() {
+    /// 2026-11-16 使用者改決定：任務 Workspace 收進它的專案群組（取代 spec D3「任務不併入群組」）。
+    func testTaskWorktreeIsMember() {
         let task = workspace("t", dir: "/a/l1-ems.worktrees/x", project: projectA)
-        XCTAssertFalse(WorkspaceOrdering.isMember(task, of: projectA))
+        XCTAssertTrue(WorkspaceOrdering.isMember(task, of: projectA))
+        XCTAssertTrue(WorkspaceOrdering.isTaskWorktree(task, of: projectA))
+        XCTAssertFalse(WorkspaceOrdering.isTaskWorktree(member("g"), of: projectA))
+    }
+
+    func testWorktreeFolderItselfOrOtherProjectIsNotMember() {
+        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("w", dir: "/a/l1-ems.worktrees", project: projectA), of: projectA))
+        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("w", dir: "/a/l1-ems2.worktrees/x", project: projectA), of: projectA))
+        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("w", dir: "/b/l1-ems.worktrees/x", project: projectA), of: projectA))
+        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("w", dir: "/a/l1-ems.worktrees/x"), of: projectA))
+    }
+
+    func testTaskJoinsGroupAndCountsTowardThreshold() {
+        let g1 = member("g1")
+        let task = workspace("t", dir: "/a/l1-ems.worktrees/x", project: projectA)
+        let result = WorkspaceOrdering.normalized([g1, workspace("x"), task], projects: [projectA])
+        XCTAssertEqual(names(result), ["g1", "t", "x"])
+        XCTAssertEqual(WorkspaceOrdering.groups(workspaces: result, projects: [projectA]), [projectA.id: [g1.id, task.id]])
+    }
+
+    /// 任務不佔 ⌘ 編號（使用者 2026-11-16 決定），開任務、結束任務都不會推動其他 Workspace 的編號。
+    func testShortcutOrderSkipsTaskWorktrees() {
+        let (s, g1, g2) = (workspace("s"), member("g1"), member("g2"))
+        let task = workspace("t", dir: "/a/l1-ems.worktrees/x", project: projectA)
+        let after = workspace("after")
+        let order = WorkspaceOrdering.shortcutOrder(workspaces: [s, g1, g2, task, after], projects: [projectA])
+        XCTAssertEqual(order, [s.id, g1.id, g2.id, after.id])
+    }
+
+    /// 沒有 Project 的任務（repo 沒有對應的 Project）認不出是任務，照舊佔編號。
+    func testWorktreeWithoutProjectKeepsShortcut() {
+        let orphan = workspace("t", dir: "/a/l1-ems.worktrees/x")
+        XCTAssertEqual(WorkspaceOrdering.shortcutOrder(workspaces: [orphan], projects: [projectA]), [orphan.id])
     }
 
     func testSubdirectoryIsMember() {

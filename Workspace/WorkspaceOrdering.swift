@@ -3,12 +3,39 @@ import Foundation
 /// 決定哪些 Workspace 成群，以及它們在文件裡的順序。全部是沒有副作用的純函式。
 /// 同一個群組的成員在文件裡必須相鄰，畫面順序、`⌘` 數字與拖拉才不會錯亂。
 enum WorkspaceOrdering {
-    /// 比對路徑元件而不是字串前綴，`/a/l1-ems2` 與 `/a/l1-ems.worktrees/x` 都不算在 `/a/l1-ems` 底下。
+    /// 在 Project 根目錄底下，或是它的任務 worktree（`TaskSlug.worktreePath`：`<repo 上一層>/<repo>.worktrees/<slug>`）。
+    /// 任務收進專案群組是使用者 2026-11-16 的決定（取代 spec D3「任務不併入群組」）。
+    /// 比對路徑元件而不是字串前綴，`/a/l1-ems2` 不算在 `/a/l1-ems` 底下。
     nonisolated static func isMember(_ workspace: WorkspaceModel, of project: ProjectModel) -> Bool {
         guard workspace.projectID == project.id else { return false }
-        let root = pathComponents(project.rootDirectory)
         let directory = pathComponents(workspace.workingDirectory)
-        return directory.count >= root.count && Array(directory.prefix(root.count)) == root
+        return startsWith(directory, pathComponents(project.rootDirectory)) || isInsideWorktrees(directory, of: project)
+    }
+
+    /// 工作目錄在 Project 的 `.worktrees` 資料夾裡，也就是 Splex 任務的 Workspace。
+    /// 只看路徑，`WorkspaceManager` 才不用依賴 `TaskManager`。
+    nonisolated static func isTaskWorktree(_ workspace: WorkspaceModel, of project: ProjectModel) -> Bool {
+        workspace.projectID == project.id && isInsideWorktrees(pathComponents(workspace.workingDirectory), of: project)
+    }
+
+    /// `⌘1`～`⌘9` 依這個順序：文件順序去掉任務 Workspace（使用者 2026-11-16 決定任務不佔編號），
+    /// 開任務、結束任務都不會推動其他 Workspace 的編號。Sidebar 顯示與選取都用它，兩邊才不會對不上。
+    /// 沒有 Project 的任務認不出來，照舊佔編號。
+    nonisolated static func shortcutOrder(workspaces: [WorkspaceModel], projects: [ProjectModel]) -> [WorkspaceID] {
+        workspaces.filter { workspace in
+            !projects.contains { isTaskWorktree(workspace, of: $0) }
+        }.map(\.id)
+    }
+
+    private nonisolated static func isInsideWorktrees(_ directory: [String], of project: ProjectModel) -> Bool {
+        let root = pathComponents(project.rootDirectory)
+        guard let name = root.last, root.count > 1 else { return false }
+        let worktrees = Array(root.dropLast()) + ["\(name).worktrees"]
+        return directory.count > worktrees.count && startsWith(directory, worktrees)
+    }
+
+    private nonisolated static func startsWith(_ path: [String], _ prefix: [String]) -> Bool {
+        path.count >= prefix.count && Array(path.prefix(prefix.count)) == prefix
     }
 
     /// 只含成員 2 個以上的 Project，成員依文件順序。
