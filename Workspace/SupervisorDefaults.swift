@@ -105,6 +105,7 @@ enum SupervisorDefaults {
     branch: null
     mrIid: null
     retries: 0
+    blockedCount: 0
     ---
     ## 需求
     （整理後的需求與驗收條件）
@@ -116,6 +117,7 @@ enum SupervisorDefaults {
     - `status`：`needs-info`、`queued`、`working`、`review`、`blocked`、`done`。要知道各需求狀態時用 Grep 搜 `needs/*.md` 的 `^status:`。
     - `estimatedModules`：讀 `repositoryRoot` 裡的程式碼後，估計會改到的資料夾或檔案（相對 repo 根目錄）。
     - `retries`：派工失敗或檢查失敗丟回的次數；收到新的補充或 MR 意見時歸零。
+    - `blockedCount`：這份需求被標 blocked 的累計次數，只增不減；blocked 留言的標記用它區分每一次。
 
     ## 每輪流程
 
@@ -176,7 +178,7 @@ enum SupervisorDefaults {
 
     - 你留的每則留言，第一行都是隱藏標記 `<!-- splex-supervisor reply-to:<留言id> -->`：
       - 回某則留言：`reply-to:<留言id>`；回 issue 本文：`reply-to:issue-<iid>`；
-      - 送出後附 MR 連結：`reply-to:mr-<需求id>-<submittedCommit 前 8 碼>`；標 blocked：`reply-to:blocked-<需求id>-<taskId 前 8 碼，沒有就寫 none>-<retries>`。
+      - 送出後附 MR 連結：`reply-to:mr-<需求id>-<submittedCommit 前 8 碼>`；標 blocked：`reply-to:blocked-<需求id>-<blockedCount>`（`blockedCount` 是這次加 1 之後的值）。
     - 為什麼：glab 登入的是使用者本人，他也在白名單裡；沒有標記，下一輪會把你的回覆當成新需求。
     - 回留言前，先看該 issue／MR 的留言（這輪已抓過就用抓到的，沒有就照「收新東西」第 2 步抓）有沒有相同的 `reply-to:` 標記；已經有就不要再留，當作已回並寫回 `state.json`（上一輪可能留完言還沒寫回就中斷）。
     - 留言做法：Write `needs/outbox/reply-<標記>.md`（標記在第一行），然後
@@ -185,9 +187,11 @@ enum SupervisorDefaults {
 
     ## 派工
 
-    下面任一條不成立就停止這輪派工：
+    先做下方的「派工前先補登」，再檢查下面兩條；任一條不成立就停止這輪派工：
     - `pending` 是空的（還有待送訊息時不派新工作，名額留給 MR 意見）。
     - 工作中的需求數小於 `maxConcurrent`。工作中＝`status` 是 `working`，或 `blocked` 且有 `taskId`（blocked 的任務仍占名額，要等使用者處理）。
+
+    **派工前先補登（防重複）：** 上一輪可能 `splex task new` 成功、還沒把 `taskId` 寫進需求單就中斷。檢查名額之前先執行 `splex task list --json`，對 `result.tasks` 裡每個 `openedBy` 不是空的、`name` 以「`<需求id> `」（需求 id 加一個空白）開頭、且沒有任何需求單記錄它 `id` 的任務：把 `id`、`branch` 寫進那份需求單，`status: working`、`retries: 0`，**不要再開新任務**（任務若已是 `awaitingMerge`，巡視時會照該列接著做）。
 
     對 `queued` 需求依 `createdAt` 由舊到新：
     1. `estimatedModules` 與任一工作中需求重疊（相同路徑，或一方是另一方的上層資料夾）→ 跳過，下一輪再看。
@@ -214,9 +218,11 @@ enum SupervisorDefaults {
     |---|---|
     | 成功 | 移出 `pending`；需求單 `status: working`（從 `review` 回來也是），`retries: 0` |
     | `busy`、`limit_reached` | 留在 `pending`，下一輪再送 |
-    | `not_found`、`wrong_state`、`unauthorized` | 移出 `pending`，「標 blocked」並說明原因 |
+    | `not_found` | 「任務不見了」（見下） |
+    | `wrong_state`、`unauthorized` | 移出 `pending`，「標 blocked」並說明原因 |
 
     **再巡視**：對每個有 `taskId` 的 `working`、`blocked` 需求執行 `splex task status <taskId> --json`。
+    回 `not_found`（不論需求是 `working` 或 `blocked`）→「任務不見了」，不再往下看。
     需求已是 `blocked` 時只看一件事：`agent` 是 `idle`、`check.outcome` 是 `passed` 且 `check.stale` 是 false → 送出；其他一律跳過，不要重複標 blocked 或留言。
     需求是 `working` 時，由上往下取第一個符合的列：
 
@@ -243,7 +249,13 @@ enum SupervisorDefaults {
     4. 需求單 `status: review`；來源 issue 加 `labels.review`，拿掉 `labels.queued` 與 `labels.blocked`。
     5. 在來源（issue，或 MR 留言所在的 MR）回留言附 MR 連結（標記 `reply-to:mr-<需求id>-<submittedCommit 前 8 碼>`；重送時也回一則，說明 MR 已更新）。
 
-    **標 blocked：** 需求單 `status: blocked`；來源 issue 加 `labels.blocked`；回留言說明卡在哪（失敗步驟、錯誤尾端或原因）與需要使用者做什麼（修好後留言讓你繼續，或在 Splex 丟棄任務）。之後使用者在來源留言 → 當補充送給工作 agent；檢查變成通過 → 照常送出。
+    **標 blocked：** 先把需求單 `blockedCount` 加 1、`status: blocked` 並寫回（中斷後重來時標記不變，查重才會生效）；來源 issue 加 `labels.blocked`；回留言說明卡在哪（失敗步驟、錯誤尾端或原因）與需要使用者做什麼（修好後留言讓你繼續，或在 Splex 丟棄任務）。之後使用者在來源留言 → 當補充送給工作 agent；檢查變成通過 → 照常送出；使用者在 Splex 丟棄任務 → 下一輪 `not_found`，照「任務不見了」處理，名額就會空出來。
+
+    **任務不見了（`not_found`）：** 任務已被使用者在 Splex 丟棄或清理。巡視、投遞、收尾遇到都這樣處理：
+    1. 移除 `pending` 裡這個任務的訊息。
+    2. 需求單清掉 `taskId`，`status: done`（不再算工作中，名額空出來）。
+    3. 來源 issue 拿掉 `labels.blocked`、`labels.queued`、`labels.review`。
+    4. 輸出說明「任務 <taskId> 已不在 Splex，需求 <需求id> 視為結束；要重做請在來源留言」。之後的新留言照「分類」的 `done` 列當新需求。
 
     ## 收尾
 
@@ -255,7 +267,7 @@ enum SupervisorDefaults {
     | `not_merged` | 還沒 merge，或 merge 的不是送出的那一版：略過，下一輪再試 |
     | `wrong_state` | 用 `splex task status <taskId> --json` 看實際 `state`：是 `working` 就把需求單改回 `working`（之後照巡視處理），否則略過 |
     | `busy`、`gitlab_failed` | 略過，下一輪再試 |
-    | `not_found` | 任務已被使用者在 Splex 處理掉：需求單 `status: done`，輸出說明 |
+    | `not_found` | 「任務不見了」（同「驗收與送出」） |
 
     你不 merge MR、不丟棄任務；那是使用者的事。
 

@@ -181,6 +181,33 @@ final class SupervisorConfigTests: XCTestCase {
         }
     }
 
+    /// 中斷後重跑不能重複派工、任務被丟棄後名額要回來、每次 blocked 的留言標記都不同。
+    func testRulesSurviveInterruptions() throws {
+        let rules = SupervisorDefaults.rules
+        let dispatch = try section("## 派工", in: rules)
+        XCTAssertTrue(dispatch.contains("splex task list --json"))
+        XCTAssertTrue(dispatch.contains("不要再開新任務"))
+
+        XCTAssertTrue(rules.contains("blockedCount: 0"))
+        XCTAssertTrue(rules.contains("reply-to:blocked-<需求id>-<blockedCount>"))
+        XCTAssertFalse(rules.contains("-<retries>`"), "blocked 標記不能用會歸零的 retries")
+
+        XCTAssertTrue(rules.contains("**任務不見了（`not_found`）：**"))
+        let delivery = try section("## 驗收與送出", in: rules)
+        let closing = try section("## 收尾", in: rules)
+        XCTAssertTrue(delivery.contains("| `not_found` | 「任務不見了」"), "投遞")
+        XCTAssertTrue(delivery.contains("回 `not_found`（不論需求是 `working` 或 `blocked`）→「任務不見了」"), "巡視")
+        XCTAssertTrue(closing.contains("| `not_found` | 「任務不見了」"), "收尾")
+    }
+
+    /// 從某個二級標題取到下一個二級標題之前的內容。
+    private func section(_ heading: String, in rules: String) throws -> Substring {
+        let start = try XCTUnwrap(rules.range(of: heading), heading)
+        let rest = rules[start.upperBound...]
+        let end = rest.range(of: "\n## ")?.lowerBound ?? rest.endIndex
+        return rest[..<end]
+    }
+
     /// 每輪流程 6 步依 spec 第 3 節順序，第 4 步先投遞待送訊息。
     func testRoundStepsAreInSpecOrder() throws {
         let rules = SupervisorDefaults.rules
