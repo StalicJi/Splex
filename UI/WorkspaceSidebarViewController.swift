@@ -60,13 +60,14 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     fileprivate enum Row: Equatable {
         case workspace(WorkspaceRow)
-        case group(SidebarGroup)
+        /// `tally` 只在收合時有內容：全部成員的終端機計數（展開時成員各自顯示）。
+        case group(SidebarGroup, tally: StatusTally)
         case ssh(SidebarSSHRow)
 
         var id: RowID {
             switch self {
             case .workspace(let row): .workspace(row.id)
-            case .group(let group): .group(group.projectID)
+            case .group(let group, _): .group(group.projectID)
             case .ssh(let row): .ssh(row.workspaceID, row.entry.id)
             }
         }
@@ -278,7 +279,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         entries.compactMap { entry in
             switch entry {
             case .group(let group):
-                return .group(group)
+                let memberStatuses = group.isCollapsed ? group.members.flatMap { sessionStatuses[$0] ?? [] } : []
+                return .group(group, tally: StatusTally(memberStatuses))
             case .workspace(let id, let group, let shortcut):
                 guard let workspace = manager.workspace(id) else { return nil }
                 let statuses = sessionStatuses[id] ?? []
@@ -303,7 +305,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     func activateRow(_ row: Int) {
         guard rows.indices.contains(row) else { return }
         switch rows[row] {
-        case .group(let group):
+        case .group(let group, _):
             manager.setGroupCollapsed(group.projectID, !manager.isGroupCollapsed(group.projectID))
         case .ssh(let ssh):
             onOpenSSH?(ssh.entry.id, ssh.workspaceID, .jumpOrOpen)
@@ -860,11 +862,13 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         switch rows[row] {
-        case .group(let group):
+        case .group(let group, let tally):
             let identifier = NSUserInterfaceItemIdentifier("SidebarGroupRow")
             let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarGroupRowView
                 ?? SidebarGroupRowView(identifier: identifier)
-            cell.configure(group, previousStatus: groupStatuses.previousStatus(of: group.projectID, current: group.collapsedStatus))
+            cell.configure(
+                group, tally: tally,
+                previousStatus: groupStatuses.previousStatus(of: group.projectID, current: group.collapsedStatus))
             cell.containsSelectedWorkspace = cardSegment(atRow: row) != nil
             let rowID = rows[row].id
             cell.onPress = { [weak self] in self?.activateRow(withID: rowID) ?? false }
@@ -908,7 +912,7 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         switch rows[row] {
         case .ssh:
             return nil
-        case .group(let group):
+        case .group(let group, _):
             draggingItem = .group(group.projectID)
         case .workspace(let workspace):
             draggingItem = .workspace(workspace.id)
@@ -1187,6 +1191,7 @@ private final class WorkspaceRowView: NSTableCellView {
     /// 否則一開始算出的窄寬度會讓文字一直維持窄的換行結果。
     override func layout() {
         super.layout()
+        if let firstLine { tallyView.fit(alongside: nameLabel, in: firstLine) }
         guard let secondLine else { return }
         let countWidth = countLabel.isHidden ? 0 : countLabel.intrinsicContentSize.width + secondLine.spacing
         // 符號前面隔 spacing；後面接數量時那段距離是 Spacing.small（countWidth 已經算了 spacing，這裡補差額）。

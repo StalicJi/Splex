@@ -190,9 +190,13 @@ final class SidebarGroupRowView: NSTableCellView {
     private let folderIcon = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let badge = StatusBadge()
+    /// 收合時全部成員的終端機計數，規則和 Workspace 列相同（`StatusTally`）。
+    private let tallyView = StatusTallyView()
     private let countLabel = Typography.dataLabel()
     private let chevron = NSImageView()
     private var group: SidebarGroup?
+    private var tally = StatusTally([])
+    private weak var line: NSStackView?
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -212,11 +216,14 @@ final class SidebarGroupRowView: NSTableCellView {
             view.setAccessibilityElement(false)
         }
 
-        let line = NSStackView(views: [folderIcon, nameLabel, NSView(), badge, countLabel, chevron])
+        let line = NSStackView(views: [folderIcon, nameLabel, NSView(), badge, tallyView, countLabel, chevron])
         line.spacing = Spacing.tight
         line.setCustomSpacing(Spacing.small, after: nameLabel)
+        // 計數和成員數都是數字，多留一點距離，免得「● 2  ◐ 3  2 個」看成一串。
+        line.setCustomSpacing(Spacing.small, after: tallyView)
         line.translatesAutoresizingMaskIntoConstraints = false
         addSubview(line)
+        self.line = line
         // Workspace 列的狀態欄往左外推 4pt，裡面的符號再內縮 4pt，符號就落在 `rowContentIndent`；圖示直接從這裡開始。
         let indent = WorkspaceSidebarViewController.rowContentIndent
         NSLayoutConstraint.activate([
@@ -231,9 +238,16 @@ final class SidebarGroupRowView: NSTableCellView {
         fatalError("SidebarGroupRowView 不支援從 Interface Builder 建立")
     }
 
+    override func layout() {
+        super.layout()
+        if let line { tallyView.fit(alongside: nameLabel, in: line) }
+    }
+
     /// previousStatus：這個群組上一輪的狀態（由清單提供，重載會換成新的 cell，不能看 cell 自己顯示過什麼）。
-    func configure(_ group: SidebarGroup, previousStatus: SessionStatus?) {
+    func configure(_ group: SidebarGroup, tally: StatusTally, previousStatus: SessionStatus?) {
         self.group = group
+        self.tally = tally
+        tallyView.show(tally)
         let status = group.collapsedStatus
         // WAIT、FAIL 需要使用者處理，用完整樣式（WAIT 是色塊、FAIL 寫出狀態字）；其他狀態只放符號，名稱才有空間。
         // 先設樣式：閃爍只在完整樣式下播放。
@@ -254,9 +268,11 @@ final class SidebarGroupRowView: NSTableCellView {
     private func updateAccessibilityLabel() {
         guard let group else { return }
         let waiting = group.waitingCount > 0 ? "\(group.waitingCount) 個在等你" : nil
+        // 「在等你」數的是 Workspace，計數數的是終端機，加上「終端機」才分得出來。
+        let terminals = tally.spokenText.map { "終端機 \($0)" }
         let selection = containsSelectedWorkspace ? "含目前的 Workspace" : nil
         let spoken = [
-            group.name, "群組", "\(group.memberCount) 個 Workspace", waiting, selection,
+            group.name, "群組", "\(group.memberCount) 個 Workspace", waiting, terminals, selection,
             group.isCollapsed ? "已收合" : "已展開",
         ].compactMap { $0 }
         setAccessibilityLabel(spoken.joined(separator: "，"))

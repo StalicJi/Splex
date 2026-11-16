@@ -10,6 +10,15 @@ final class StatusTallyView: NSView {
 
     private(set) var displayedItems: [StatusTally.Item] = []
 
+    /// 名稱至少要留的寬度（名稱本身更短時以名稱為準）。放不下時先收起計數：計數只是補充，
+    /// 狀態欄位仍然顯示最優先的狀態；Sidebar 最窄 220pt 時名稱不能被擠到看不見。
+    static let minimumNameWidth: CGFloat = 80
+
+    /// 這一行放不下名稱和計數，計數先收起來（`fit(alongside:in:)` 決定）。
+    private(set) var isCrowded = false {
+        didSet { if isCrowded != oldValue { updateVisibility() } }
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         stack.spacing = Spacing.small
@@ -36,7 +45,7 @@ final class StatusTallyView: NSView {
 
     func show(_ tally: StatusTally) {
         toolTip = tally.spokenText
-        isHidden = tally.displayedItems.isEmpty
+        defer { updateVisibility() }
         guard tally.displayedItems != displayedItems else { return }
         displayedItems = tally.displayedItems
         itemViews = displayedItems.map(Self.makeItemViews)
@@ -46,6 +55,26 @@ final class StatusTallyView: NSView {
             return pair
         }, in: .leading)
         applyColors()
+    }
+
+    /// 所在的列在 `layout()` 呼叫：`name` 和這個計數同在 `line` 裡，判斷名稱還留不留得到 `minimumNameWidth`。
+    /// 只用各欄位要的寬度計算（計數一律算進去）、不看目前的 frame，收起計數後重新排版也得到同樣的結果，不會來回切換。
+    func fit(alongside name: NSTextField, in line: NSStackView) {
+        guard !displayedItems.isEmpty else { return }
+        let views = line.arrangedSubviews.filter { $0 === self || !$0.isHidden }
+        let spacing = zip(views, views.dropFirst()).reduce(CGFloat(0)) { total, pair in
+            let custom = line.customSpacing(after: pair.0)
+            return total + (custom == NSStackView.useDefaultSpacing ? line.spacing : custom)
+        }
+        let others = views.filter { $0 !== name }.reduce(CGFloat(0)) { total, view in
+            total + (view === self ? stack.fittingSize.width : view.fittingSize.width)
+        }
+        let roomForName = line.bounds.width - line.edgeInsets.left - line.edgeInsets.right - spacing - others
+        isCrowded = roomForName < min(name.intrinsicContentSize.width, Self.minimumNameWidth)
+    }
+
+    private func updateVisibility() {
+        isHidden = displayedItems.isEmpty || isCrowded
     }
 
     override func viewDidChangeEffectiveAppearance() {

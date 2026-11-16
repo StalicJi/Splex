@@ -86,7 +86,8 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(iconFrame.midY, nameFrame.midY, accuracy: 2, "和名稱同一行")
     }
 
-    /// Sidebar 的下限 220pt：右側只有「5 個」，名稱完整顯示不截斷；展開、收合（狀態欄有字）都一樣。
+    /// Sidebar 的下限 220pt：右側不寫 ⌘ 編號，名稱完整顯示不截斷；展開、收合（狀態欄有字）都一樣。
+    /// 收合時 5 個成員都在跑，成員數前面多一組終端機計數（`◐ 5`），名稱仍放得下。
     func testNarrowSidebarShowsCountAndFullName() throws {
         try makeTwoToSixSidebar(width: 220)
         let row = 1
@@ -96,7 +97,9 @@ final class SidebarGroupRowTests: XCTestCase {
             layoutWindow()
             let state = isCollapsed ? "收合" : "展開"
             XCTAssertEqual(try badge(row: row).status == nil, !isCollapsed, "前提：只有收合時有狀態")
-            XCTAssertEqual(textsOutsideBadge(row: row), ["l1-ems", "5 個"], "\(state)：右側只寫成員數")
+            XCTAssertEqual(
+                textsOutsideBadge(row: row), isCollapsed ? ["l1-ems", "5", "5 個"] : ["l1-ems", "5 個"],
+                "\(state)：右側不寫 ⌘ 編號")
             try assertNameFits("l1-ems", row: row, "\(state)：名稱完整顯示")
         }
     }
@@ -142,7 +145,7 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(badgeFrame.minX, name.convert(name.bounds, to: cell).maxX, "在名稱右邊")
         XCTAssertLessThanOrEqual(badgeFrame.maxX, count.convert(count.bounds, to: cell).minX, "在成員數左邊")
         try assertNameFits("l1-ems", row: row, "220pt 時名稱完整顯示")
-        XCTAssertEqual(textsOutsideBadge(row: row), ["l1-ems", "5 個"])
+        XCTAssertEqual(textsOutsideBadge(row: row), ["l1-ems", "5 個"], "WAIT 色塊佔了寬度，計數先收起來讓名稱放得下")
     }
 
     /// FAIL 和 WAIT 一樣用完整樣式（狀態字），其他狀態只有符號；展開時不顯示狀態，也不留寬。
@@ -462,7 +465,7 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(try cardRows(), [groupRow], "只有群組列有卡片")
         XCTAssertFalse(delegate.tableView!(table, shouldSelectRow: groupRow), "群組列仍然不是選取列")
         XCTAssertEqual(
-            try cell(row: groupRow).accessibilityLabel(), "l1-ems，群組，5 個 Workspace，含目前的 Workspace，已收合")
+            try cell(row: groupRow).accessibilityLabel(), "l1-ems，群組，5 個 Workspace，終端機 5 個執行中，含目前的 Workspace，已收合")
 
         pressArrow(keyCode: 124)
 
@@ -536,12 +539,13 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(try cell(row: groupRow).accessibilityLabel(), "l1-ems，群組，5 個 Workspace，已展開")
 
         manager.setGroupCollapsed(project.id, true)
-        XCTAssertEqual(try cell(row: groupRow).accessibilityLabel(), "l1-ems，群組，5 個 Workspace，已收合", "沒人等你就不念")
+        XCTAssertEqual(
+            try cell(row: groupRow).accessibilityLabel(), "l1-ems，群組，5 個 Workspace，終端機 5 個執行中，已收合", "沒人等你就不念在等你")
 
         fakes[ids["茂林案"]!]!.simulateAttention(.bell)
         sidebar.reload()
         let row = try cell(row: groupRow)
-        XCTAssertEqual(row.accessibilityLabel(), "l1-ems，群組，5 個 Workspace，1 個在等你，已收合")
+        XCTAssertEqual(row.accessibilityLabel(), "l1-ems，群組，5 個 Workspace，1 個在等你，終端機 1 個輪到你、4 個執行中，已收合")
         XCTAssertEqual(row.toolTip, "l1-ems\n5 個 Workspace", "完整名稱與成員數")
     }
 
@@ -617,13 +621,15 @@ final class SidebarGroupRowTests: XCTestCase {
         try makeDefaultSidebar()
         manager.setGroupCollapsed(project.id, true)
         for member in members { fakes[ids[member]!]!.isAtShellPrompt = false }
+        fakes[ids["茂林案"]!]!.isAtShellPrompt = true
         sidebar.reload()
         try cell(row: groupRow).toolTip = "未重載"
         try label("站場模擬器", row: 0).toolTip = "未重載"
 
         sidebar.reload()
-        // 被藏的成員狀態改變、但其他成員還在跑，彙總不變：列相等，也不重載。
-        fakes[ids["茂林案"]!]!.isAtShellPrompt = true
+        // 被藏的成員由 IDLE 變 EXIT：兩者都不計數，其他成員還在跑，彙總也不變：列相等，不重載。
+        // （RUN 變 IDLE 會改變群組列的計數，那時本來就要重載。）
+        manager.terminateSessions(in: ids["茂林案"]!)
         sidebar.reload()
 
         XCTAssertEqual(try cell(row: groupRow).toolTip, "未重載", "Row 相等時不呼叫 reloadData，防止 Sidebar 閃爍")
