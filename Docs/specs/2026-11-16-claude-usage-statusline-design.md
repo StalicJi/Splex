@@ -75,7 +75,19 @@ Claude Code 只在執行 statusline 時把 `rate_limits` 交給外部程式（�
   - 第 9 節查證後如果需要重開：「已經開著的 claude 要重開才會生效。」
 - 按鈕：「啟用」（預設）、「不要」。
 
-接上失敗時（例如 `settings.json` 不是合法 JSON、沒有寫入權限）不改任何檔案，改跳錯誤視窗說明原因，例如：「~/.claude/settings.json 的格式無法解析，Splex 沒有修改它。修好後再試一次。」
+`settings.json` 已經是 Splex 的指令、只是轉接腳本不見時（狀態 4 的一種，見 5.3），接上不會改 `settings.json`，確認視窗改成：
+
+- 標題：「讓 Splex 補回 Claude Code 的轉接腳本？」
+- 內文：「~/.claude/settings.json 已經設定由 Splex 接上，但轉接腳本 ~/.claude/splex-statusline.sh 不見了，claude 的狀態列因此無法顯示。」「Splex 會重新產生這個腳本，不會修改 settings.json。」（不提備份與重開：`settings.json` 沒變，下一次 statusline 更新就會用到新腳本）
+- 按鈕：「補回」（預設）、「不要」。
+
+哪一種確認視窗、要不要提原本的狀態列與備份，都由 `ClaudeUsageConnection.connectPreview()` 決定，與 `connect()` 實際的行為一致。
+
+接上失敗時（例如 `settings.json` 不是合法 JSON、寫入失敗）不改任何檔案，改跳錯誤視窗說明原因：
+
+- `settings.json` 解不開：「~/.claude/settings.json 的格式無法解析，Splex 沒有修改它。修好後再試一次。」
+- 原始設定檔解不開、轉接腳本也取不回原本的指令：說明為了不弄丟原本的設定沒有修改任何檔案，並指引從 `settings.json.splex-backup`（如果有）找回原本的 `statusLine`、再刪掉 `splex-statusline-original.json`。
+- 其他讀寫失敗：「Splex 讀寫 ~/.claude 裡的設定檔時失敗，沒有完成修改。」附上系統的錯誤說明（不一律說是權限問題，例如也可能是磁碟已滿）。
 
 ## 5. `settings.json` 的修改與還原
 
@@ -96,7 +108,7 @@ Splex 的指令固定為 `sh "$HOME/.claude/splex-statusline.sh"`；判斷「是
 ### 5.2 中斷連接
 
 1. 讀取並解析 `settings.json`（失敗 → 回報錯誤，不改檔）。
-2. `statusLine.command` 還是 Splex 的指令 → 換回 `splex-statusline-original.json` 存的物件；存的是 `null` 或檔案不存在就移除 `statusLine`。檔案在但解不開、最外層不是物件或沒有 `statusLine` → 改用轉接腳本的 `original_command`，把目前 `statusLine` 的 `command` 換回它（空字串就移除 `statusLine`）；腳本也讀不到 → 回報錯誤，不改任何檔案。寫法同 5.1 第 7 步。
+2. `statusLine.command` 還是 Splex 的指令 → 換回 `splex-statusline-original.json` 存的物件；存的是 `null` 或檔案不存在就移除 `statusLine`。檔案在但解不開、最外層不是物件或沒有 `statusLine` → 改用轉接腳本的 `original_command`，把目前 `statusLine` 的 `command` 換回它（空字串就移除 `statusLine`）；腳本也讀不到 → 回報錯誤（第 4.1 節「原始設定檔解不開」），不改任何檔案。要換回的指令本身也是 Splex 的指令（舊版紀錄可能記成這樣）→ 移除 `statusLine`，不換回一個指向即將刪除的腳本的指令。寫法同 5.1 第 7 步。
 3. 已經不是 Splex 的指令 → 不動 `settings.json`（使用者或其他工具後來改過，不能蓋掉）。
 4. 刪除 `splex-statusline-original.json`、`splex-statusline.sh`、`splex-usage.json`。備份檔保留。
 
@@ -104,7 +116,10 @@ Splex 的指令固定為 `sh "$HOME/.claude/splex-statusline.sh"`；判斷「是
 
 ### 5.3 重新接上（狀態 4）
 
-等同先刪除舊的接上紀錄再照 5.1 接上：被改掉之後的 `statusLine` 成為新的「原本設定」，接上後照樣保留它的輸出。
+狀態 4 有兩種來源，「重新接上」的做法不同：
+
+- **`statusLine` 被改成別的指令**：等同先刪除舊的接上紀錄再照 5.1 接上；被改掉之後的 `statusLine` 成為新的「原本設定」，接上後照樣保留它的輸出。確認視窗用 4.1 的一般版本。
+- **`statusLine` 還是 Splex 的指令，但轉接腳本不見了**（例如清理 `~/.claude` 時刪掉，或 `settings.json` 從別台電腦同步過來）：走 5.1 第 2 步，只補回腳本；`settings.json` 與原始設定檔都不動，舊的接上紀錄保留。確認視窗用 4.1 的「補回轉接腳本」版本。
 
 ## 6. 轉接腳本
 

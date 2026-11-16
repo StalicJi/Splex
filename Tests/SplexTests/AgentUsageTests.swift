@@ -423,7 +423,7 @@ final class AgentUsageTests: XCTestCase {
     }
 
     func testConfirmAlertText() {
-        let alert = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: true, hasSettingsFile: true)
+        let alert = ClaudeUsageConnectionPrompt.makeConfirmAlert(for: .modifySettings(hasOriginalStatusLine: true, backsUpSettings: true))
         XCTAssertEqual(alert.messageText, "讓 Splex 接上 Claude Code 的狀態列？")
         let text = alert.informativeText
         XCTAssertTrue(text.contains("Splex 會修改 ~/.claude/settings.json 的 statusLine，讓 Claude Code 把 5 小時與每週用量交給 Splex。"))
@@ -432,13 +432,44 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertTrue(text.contains("已經開著的 claude 要重開才會生效。"))
         XCTAssertEqual(alert.buttons.map(\.title), ["啟用", "不要"])
 
-        let without = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: false, hasSettingsFile: true)
+        let without = ClaudeUsageConnectionPrompt.makeConfirmAlert(for: .modifySettings(hasOriginalStatusLine: false, backsUpSettings: true))
         XCTAssertFalse(without.informativeText.contains("你原本的狀態列會照常顯示"))
 
-        let noSettings = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: false, hasSettingsFile: false)
+        let noSettings = ClaudeUsageConnectionPrompt.makeConfirmAlert(for: .modifySettings(hasOriginalStatusLine: false, backsUpSettings: false))
         XCTAssertFalse(noSettings.informativeText.contains("備份"), "沒有 settings.json 就沒有東西可備份")
         XCTAssertTrue(noSettings.informativeText.contains("之後可以在 Splex 設定裡中斷連接，還原原本的設定。"))
         XCTAssertTrue(noSettings.informativeText.contains("已經開著的 claude 要重開才會生效。"))
+    }
+
+    /// settings.json 已經指向 Splex、只是轉接腳本不見時，接上只補腳本，確認視窗不能說會改 settings.json。
+    func testRestoreScriptAlertDoesNotClaimToModifySettings() {
+        let alert = ClaudeUsageConnectionPrompt.makeConfirmAlert(for: .restoreScript)
+        XCTAssertEqual(alert.messageText, "讓 Splex 補回 Claude Code 的轉接腳本？")
+        let text = alert.informativeText
+        XCTAssertFalse(text.contains("Splex 會修改 ~/.claude/settings.json"), text)
+        XCTAssertFalse(text.contains("備份"), text)
+        XCTAssertTrue(text.contains("不會修改 settings.json"), text)
+        XCTAssertTrue(text.contains("~/.claude/splex-statusline.sh"), text)
+        XCTAssertEqual(alert.buttons.map(\.title), ["補回", "不要"])
+    }
+
+    func testRunRestoresMissingScriptWithRestoreAlert() throws {
+        let connection = try makeConnection()
+        let settingsURL = home.appending(path: ".claude/settings.json")
+        let settings = Data(#"{"statusLine":{"command":"sh \"$HOME/.claude/splex-statusline.sh\"","type":"command"}}"#.utf8)
+        try settings.write(to: settingsURL)
+        var texts: [String] = []
+
+        let outcome = ClaudeUsageConnectionPrompt.run(connection: connection) { alert in
+            texts.append(alert.informativeText)
+            return .alertFirstButtonReturn
+        }
+
+        XCTAssertEqual(outcome, .connected)
+        XCTAssertEqual(texts.count, 1, "補回成功不跳錯誤視窗")
+        XCTAssertTrue(texts.first?.contains("不會修改 settings.json") ?? false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: home.appending(path: ".claude/splex-statusline.sh").path))
+        XCTAssertEqual(try Data(contentsOf: settingsURL), settings)
     }
 
     func testRunMentionsBackupOnlyWithSettingsFile() throws {

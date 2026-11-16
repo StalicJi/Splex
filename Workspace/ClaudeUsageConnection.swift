@@ -54,8 +54,20 @@ struct ClaudeUsageConnection: Sendable {
         return hasUsageData ? .ownStatusLine : .notConnected
     }
 
-    /// 確認視窗用：沒有 settings.json 就不會有備份可說。
-    var hasSettingsFile: Bool { FileManager.default.fileExists(atPath: settingsURL.path) }
+    /// `connect()` 實際會做的事，讓確認視窗照實說明。
+    enum ConnectPreview: Equatable, Sendable {
+        /// settings.json 已經指向 Splex 的腳本，只補回不見的轉接腳本，settings.json 不動。
+        case restoreScript
+        /// 改寫 settings.json 的 `statusLine`；沒有 settings.json 時不會有備份。
+        case modifySettings(hasOriginalStatusLine: Bool, backsUpSettings: Bool)
+    }
+
+    func connectPreview() -> ConnectPreview {
+        let command = currentStatusLineCommand()
+        if Self.isSplexCommand(command) { return .restoreScript }
+        return .modifySettings(hasOriginalStatusLine: command != nil,
+                               backsUpSettings: FileManager.default.fileExists(atPath: settingsURL.path))
+    }
 
     func currentStatusLineCommand() -> String? {
         guard let settings = try? readSettings() else { return nil }
@@ -146,7 +158,7 @@ struct ClaudeUsageConnection: Sendable {
             originalStatusLine = value
             needsRecord = false
         case .unreadable:
-            throw .writeFailed("splex-statusline-original.json 無法解析，沒有補回轉接腳本")
+            throw .unreadableOriginalRecord
         }
         do {
             if needsRecord {
@@ -171,7 +183,7 @@ struct ClaudeUsageConnection: Sendable {
         case .unreadable:
             guard let script = try? String(contentsOf: scriptURL, encoding: .utf8),
                   let originalCommand = Self.scriptVariable(named: "original_command", in: script) else {
-                throw .writeFailed("splex-statusline-original.json 無法解析，轉接腳本也讀不到原本的指令")
+                throw .unreadableOriginalRecord
             }
             if originalCommand.isEmpty { return nil }
             var statusLine = current as? [String: Any] ?? [:]
@@ -338,15 +350,20 @@ struct ClaudeUsageConnection: Sendable {
 enum ClaudeUsageConnectionError: Error, Equatable, Sendable {
     /// 不是合法 JSON，或最外層不是物件。
     case unreadableSettings
-    /// 附系統錯誤說明。
+    /// Splex 記錄原本 statusLine 的檔案解不開，也沒辦法從轉接腳本取回原本的指令；為了不弄丟它，什麼都不改。
+    case unreadableOriginalRecord
+    /// 附系統錯誤說明；原因不一定是權限（也可能是磁碟已滿等），由系統說明交代。
     case writeFailed(String)
 
     var message: String {
         switch self {
         case .unreadableSettings:
             "~/.claude/settings.json 的格式無法解析，Splex 沒有修改它。修好後再試一次。"
+        case .unreadableOriginalRecord:
+            "Splex 記錄你原本 statusline 的 ~/.claude/splex-statusline-original.json 無法解析，為了不弄丟原本的設定，Splex 沒有修改任何檔案。"
+                + "如果有 ~/.claude/settings.json.splex-backup，可以從裡面找回原本的 statusLine 手動改回，再刪掉 splex-statusline-original.json。"
         case .writeFailed(let detail):
-            "Splex 讀寫 ~/.claude 裡的設定檔時失敗，沒有完成修改。確認檔案權限後再試一次。（\(detail)）"
+            "Splex 讀寫 ~/.claude 裡的設定檔時失敗，沒有完成修改。（\(detail)）"
         }
     }
 }

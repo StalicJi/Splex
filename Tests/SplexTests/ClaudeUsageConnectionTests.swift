@@ -278,9 +278,7 @@ final class ClaudeUsageConnectionTests: XCTestCase {
             let settings = try Data(contentsOf: settingsURL)
 
             XCTAssertThrowsError(try connection().disconnect()) { error in
-                guard case .writeFailed? = error as? ClaudeUsageConnectionError else {
-                    return XCTFail("應該是 writeFailed：\(error)")
-                }
+                XCTAssertEqual(error as? ClaudeUsageConnectionError, .unreadableOriginalRecord)
             }
 
             XCTAssertEqual(try Data(contentsOf: settingsURL), settings)
@@ -341,9 +339,7 @@ final class ClaudeUsageConnectionTests: XCTestCase {
         let settings = try Data(contentsOf: settingsURL)
 
         XCTAssertThrowsError(try connection().connect()) { error in
-            guard case .writeFailed? = error as? ClaudeUsageConnectionError else {
-                return XCTFail("應該是 writeFailed：\(error)")
-            }
+            XCTAssertEqual(error as? ClaudeUsageConnectionError, .unreadableOriginalRecord)
         }
 
         XCTAssertFalse(exists(scriptURL))
@@ -421,12 +417,34 @@ final class ClaudeUsageConnectionTests: XCTestCase {
         XCTAssertEqual(try permissions(of: originalURL), 0o600)
     }
 
-    func testHasSettingsFile() throws {
-        XCTAssertFalse(connection().hasSettingsFile)
+    /// 確認視窗依 `connectPreview()` 說明接上時實際會做的事。
+    func testConnectPreview() throws {
+        XCTAssertEqual(connection().connectPreview(), .modifySettings(hasOriginalStatusLine: false, backsUpSettings: false),
+                       "沒有 settings.json 就沒有東西可備份")
 
         try writeSettings(["model": "opus"])
+        XCTAssertEqual(connection().connectPreview(), .modifySettings(hasOriginalStatusLine: false, backsUpSettings: true))
 
-        XCTAssertTrue(connection().hasSettingsFile)
+        try writeSettings(["statusLine": ["type": "command", "command": "sh ~/a.sh"]])
+        XCTAssertEqual(connection().connectPreview(), .modifySettings(hasOriginalStatusLine: true, backsUpSettings: true))
+
+        try connection().connect()
+        try FileManager.default.removeItem(at: scriptURL)
+        XCTAssertEqual(connection().connectPreview(), .restoreScript, "腳本不見時接上只補腳本，不改 settings.json")
+
+        try writeSettings(["statusLine": ["type": "command", "command": "sh ~/.claude/splex-statusline.sh"]])
+        XCTAssertEqual(connection().connectPreview(), .restoreScript, "波浪號版本也是 Splex 的指令，不算原本的 statusline")
+    }
+
+    func testErrorMessagesPointToTheRealCause() {
+        let writeFailed = ClaudeUsageConnectionError.writeFailed("No space left on device").message
+        XCTAssertFalse(writeFailed.contains("權限"), "不是每種寫入失敗都是權限問題")
+        XCTAssertTrue(writeFailed.contains("No space left on device"))
+
+        let unreadable = ClaudeUsageConnectionError.unreadableOriginalRecord.message
+        XCTAssertTrue(unreadable.contains("splex-statusline-original.json"))
+        XCTAssertTrue(unreadable.contains("settings.json.splex-backup"), "告訴使用者去哪裡找回原本的設定")
+        XCTAssertFalse(unreadable.contains("權限"))
     }
 
     // MARK: - 狀態
