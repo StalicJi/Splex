@@ -83,6 +83,8 @@ struct TaskReviewChanges: GitChangeSource {
 /// 以 `git` 指令實作的 `TaskGit`。
 struct TaskGitCLI: TaskGit {
     var runner = GitCommandRunner()
+    /// push 最多等幾秒：pre-push hook 或網路卡住時，`splex task submit` 不能一直占著任務。
+    var pushTimeout: TimeInterval = 120
 
     func currentBranch(repository: String) async throws -> String? {
         // detached HEAD 時 symbolic-ref 回傳 1 且沒有輸出。
@@ -242,7 +244,8 @@ struct TaskGitCLI: TaskGit {
     }
 
     func push(branch: String, worktree: String) async throws {
-        _ = try await runner.run(["push", "-u", "origin", "HEAD:refs/heads/\(branch)"], in: worktree, isReadOnly: false)
+        _ = try await runner.run(
+            ["push", "-u", "origin", "HEAD:refs/heads/\(branch)"], in: worktree, isReadOnly: false, timeout: pushTimeout)
     }
 
     // MARK: - 指紋

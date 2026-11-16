@@ -390,6 +390,26 @@ final class TaskGitTests: XCTestCase {
         XCTAssertEqual(upstream, "origin/task/x")
     }
 
+    /// pre-push hook 或網路卡住時 push 不能一直等：超過上限就結束 git、丟 GitError（submit 才回 git_failed、釋放 busy）。
+    func testPushTimesOutWhenGitHangs() async throws {
+        let script = parent.appendingPathComponent("hanging-git")
+        try "#!/bin/sh\nexec sleep 30\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        var runner = GitCommandRunner()
+        runner.executable = script
+        let hanging = TaskGitCLI(runner: runner, pushTimeout: 0.3)
+        XCTAssertEqual(TaskGitCLI().pushTimeout, 120, "正式上限 120 秒")
+
+        let started = Date()
+        do {
+            try await hanging.push(branch: "task/x", worktree: repository.path)
+            XCTFail("應該逾時")
+        } catch GitError.commandFailed(let message) {
+            XCTAssertTrue(message.contains("git push 超過"), message)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "逾時後立刻返回，不等卡住的 git")
+    }
+
     // MARK: - 輔助
 
     /// 假的 git：把 `stderr` 印到標準錯誤並以 128 結束。
