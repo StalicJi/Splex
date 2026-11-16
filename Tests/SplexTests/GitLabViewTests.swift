@@ -430,7 +430,7 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(controller.listView.table.accessibilityLabel(), "我的單")
     }
 
-    func testFreshRowIsBoldWithGrayDot() async throws {
+    func testFreshRowIsBoldWithBlueDot() async throws {
         serveTwoTasksAndAnIssue()
         await makeController()
         await refreshAndWait()
@@ -444,9 +444,9 @@ final class GitLabViewTests: XCTestCase {
         let title = try XCTUnwrap(texts(ofRow: try itemRow(1)).first { $0.stringValue == "第一張" })
         XCTAssertEqual(title.font, Typography.textEmphasized)
         let dot = try XCTUnwrap(descendants(of: NSImageView.self, in: row).first { $0.identifier == GitLabListView.freshDotIdentifier })
-        XCTAssertEqual(dot.contentTintColor, .secondaryLabelColor)
+        XCTAssertEqual(dot.contentTintColor, .systemBlue, "使用者 2026-11-16 改成藍色，比灰點明顯")
         XCTAssertFalse(dot.isHiddenOrHasHiddenAncestor)
-        XCTAssertEqual(dot.frame.width, 6, accuracy: 0.5)
+        XCTAssertEqual(dot.frame.width, 8, accuracy: 0.5)
         XCTAssertTrue((row?.accessibilityLabel() ?? "").contains("有新動態"))
     }
 
@@ -494,6 +494,68 @@ final class GitLabViewTests: XCTestCase {
         list.apply(sections: GitLabSections.make([item]), collapsesClosed: { _ in true }, isTruncated: false,
                    selectedID: nil, isFresh: { _ in false }, now: Date())
         XCTAssertFalse(visibleTexts(in: list).contains("只顯示最近更新的 100 張，其餘請到網頁查看。"))
+    }
+
+    // MARK: 已關閉收合時的提示（使用者 2026-11-16 拍板）
+
+    /// 一段開著 1 張、已關閉 3 張（id 2、3、4）；`fresh` 與 `comments` 指定哪些單有新動態與幾則未讀留言。
+    private func standaloneList(
+        collapsed: Bool, fresh: Set<Int> = [], comments: [Int: Int] = [:]
+    ) -> GitLabListView {
+        let closedAt = Date(timeIntervalSince1970: 500)
+        let items = [GitLabTestFixtures.item(id: 1, iid: 1, ref: "web#1", title: "開著")]
+            + (2...4).map { GitLabTestFixtures.item(id: $0, iid: $0, ref: "web#\($0)", title: "已關 \($0)",
+                                                    isClosed: true, closedAt: closedAt) }
+        let list = GitLabListView()
+        list.frame = NSRect(x: 0, y: 0, width: 340, height: 600)
+        list.apply(sections: GitLabSections.make(items), collapsesClosed: { _ in collapsed }, isTruncated: false,
+                   selectedID: nil, isFresh: { fresh.contains($0.id) },
+                   unreadCommentCount: { comments[$0.id] ?? 0 }, now: Date(timeIntervalSince1970: 1_000))
+        return list
+    }
+
+    private func closedHeaderCell(in list: GitLabListView) throws -> NSView {
+        let cells = (0..<list.table.numberOfRows).compactMap { list.table.view(atColumn: 0, row: $0, makeIfNecessary: true) }
+        return try XCTUnwrap(cells.first { ($0.accessibilityLabel() ?? "").hasPrefix("已關閉") }, "找不到「已關閉」子標題")
+    }
+
+    func testCollapsedClosedHeaderShowsFreshCountWithBlueDot() throws {
+        let header = try closedHeaderCell(in: standaloneList(collapsed: true, fresh: [2, 4]))
+
+        XCTAssertTrue(visibleTexts(in: header).contains("2 張有新動態"))
+        let dot = try XCTUnwrap(descendants(of: NSImageView.self, in: header).first { $0.identifier == GitLabListView.freshDotIdentifier })
+        XCTAssertEqual(dot.contentTintColor, GitLabListView.freshDotColor)
+        XCTAssertTrue((header.accessibilityLabel() ?? "").contains("2 張有新動態"))
+    }
+
+    func testCollapsedClosedHeaderPrefersUnreadCommentBadge() throws {
+        let header = try closedHeaderCell(in: standaloneList(collapsed: true, fresh: [2, 3], comments: [2: 1, 3: 2]))
+
+        let badge = try XCTUnwrap(descendants(of: GitLabUnreadBadge.self, in: header).first, "有未讀留言時用紅圈")
+        XCTAssertEqual(descendants(of: NSTextField.self, in: badge).first?.stringValue, "3")
+        XCTAssertTrue(visibleTexts(in: header).contains("則未讀留言"))
+        XCTAssertFalse(visibleTexts(in: header).contains { $0.hasSuffix("張有新動態") }, "紅圈和藍點只顯示一種")
+        XCTAssertTrue((header.accessibilityLabel() ?? "").contains("3 則未讀留言"))
+    }
+
+    func testClosedHeaderHasNoHintWhenExpandedOrNothingIsFresh() throws {
+        let expanded = try closedHeaderCell(in: standaloneList(collapsed: false, fresh: [2], comments: [3: 1]))
+        XCTAssertFalse(visibleTexts(in: expanded).contains { $0.contains("有新動態") || $0.contains("未讀留言") },
+                       "展開後由每張單自己的點表示")
+        XCTAssertTrue(descendants(of: GitLabUnreadBadge.self, in: expanded).isEmpty)
+
+        let quiet = try closedHeaderCell(in: standaloneList(collapsed: true))
+        XCTAssertEqual(visibleTexts(in: quiet), ["已關閉", "3"])
+    }
+
+    /// 已關閉的單標題是灰字；有新動態時改回一般文字色，才看得出哪張有動態。
+    func testFreshClosedRowTitleUsesLabelColor() throws {
+        let list = standaloneList(collapsed: false, fresh: [2])
+        let rows = (0..<list.table.numberOfRows).compactMap { list.table.view(atColumn: 0, row: $0, makeIfNecessary: true) }
+        let titles = rows.flatMap { descendants(of: NSTextField.self, in: $0) }
+
+        XCTAssertEqual(titles.first { $0.stringValue == "已關 2" }?.textColor, .labelColor)
+        XCTAssertEqual(titles.first { $0.stringValue == "已關 3" }?.textColor, .secondaryLabelColor)
     }
 
     // MARK: 已關閉與未讀留言

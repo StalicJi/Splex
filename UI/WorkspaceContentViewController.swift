@@ -730,11 +730,16 @@ final class WorkspaceContentViewController: NSViewController {
             gitLab.setLocation(IssueLocation(directory: nil, isSSHPane: false))
             return
         }
+        gitLab.setLocation(issueLocation(for: workspace))
+    }
+
+    /// 某個 Workspace 在「我的單」眼中的位置：選取 Tab 的作用中窗格目錄，以及它是不是 SSH 窗格。
+    /// 清單與標題列選單共用這個規則，選單說對到哪個 Workspace，切過去清單看到的就是同一個 repo。
+    func issueLocation(for workspace: WorkspaceModel) -> IssueLocation {
         let tab = workspace.selectedTab
         let sessionID = tab.flatMap { $0.paneSessions[$0.activePaneID] }
         let isSSHPane = sessionID.map { manager.liveSession($0)?.sshCommand != nil || manager.launchedSSH[$0] != nil }
-        gitLab.setLocation(IssueLocation(
-            directory: activeDirectory(in: workspace, tab: tab), isSSHPane: isSSHPane ?? false))
+        return IssueLocation(directory: activeDirectory(in: workspace, tab: tab), isSSHPane: isSSHPane ?? false)
     }
 
     private func activeDirectory(in workspace: WorkspaceModel, tab: TerminalTabModel?) -> String {

@@ -59,6 +59,7 @@ final class MainMenuShortcutTests: XCTestCase {
 
         let expected: [Shortcut] = [
             ("顯示或隱藏我的單", "g", [.command, .control], #selector(MainWindowController.toggleGitLab(_:))),
+            ("有未讀的專案…", "", [.command], #selector(MainWindowController.showIssueProjectsMenu(_:))),
             ("重新整理", "r", [.command], #selector(MainWindowController.refreshGitLab(_:))),
             ("在瀏覽器開啟", "\r", [.command], #selector(MainWindowController.openGitLabItemInBrowser(_:))),
             ("拷貝連結", "", [.command], #selector(MainWindowController.copyGitLabLink(_:))),

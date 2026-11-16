@@ -9,7 +9,9 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     static let freshDotIdentifier = NSUserInterfaceItemIdentifier("GitLabFreshDot")
     static let truncatedNote = "只顯示最近更新的 100 張，其餘請到網頁查看。"
     static let searchPlaceholder = "搜尋標題、編號或標籤"
-    static let freshDotSize: CGFloat = 6
+    /// 新動態點：使用者 2026-11-16 指定 8pt 藍色（原本 6pt 灰色太不明顯），見 DESIGN.md「新動態」。
+    static let freshDotSize: CGFloat = 8
+    static let freshDotColor: NSColor = .systemBlue
     static let closedHeaderHeight: CGFloat = 26
     /// `.inset` 樣式的列框是整欄寬，系統選取底色左右各內縮 10pt；段標題橫條與搜尋框照同樣的寬度對齊。
     static let rowHorizontalInset: CGFloat = 10
@@ -29,15 +31,28 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     private enum Row: Equatable {
         case header(title: String, count: Int)
         /// 段內已關閉單的子標題；`kind` 讓兩段的子標題各有自己的 identity，也讓點擊知道要切換哪一段。
-        case closedHeader(kind: GitLabItemKind, count: Int, isCollapsed: Bool)
+        /// `hint` 只在收合且裡面有新動態時有值，展開後由每張單自己的點表示。
+        case closedHeader(kind: GitLabItemKind, count: Int, isCollapsed: Bool, hint: ClosedHint?)
         case item(GitLabItem, isFresh: Bool, unreadCommentCount: Int, timeText: String)
 
         var identity: String {
             switch self {
             case .header(let title, _): "header:\(title)"
-            case .closedHeader(let kind, _, _): "closed:\(kind.title.uppercased())"
+            case .closedHeader(let kind, _, _, _): "closed:\(kind.title.uppercased())"
             case .item(let item, _, _, _): "item:\(item.id)"
             }
+        }
+    }
+
+    /// 收合的「已關閉 N」裡有新動態：有未讀留言時寫留言總數（紅圈），否則寫有新動態的張數（藍點）。
+    struct ClosedHint: Equatable {
+        let freshCount: Int
+        let unreadCommentCount: Int
+
+        var isEmpty: Bool { freshCount == 0 && unreadCommentCount == 0 }
+
+        var spokenText: String {
+            unreadCommentCount > 0 ? "\(unreadCommentCount) 則未讀留言" : "\(freshCount) 張有新動態"
         }
     }
 
@@ -211,8 +226,14 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             rows += section.items.filter { !$0.isClosed }.map(itemRow)
             if section.closedCount > 0 {
                 let isCollapsed = collapsesClosed(section.kind)
-                rows.append(.closedHeader(kind: section.kind, count: section.closedCount, isCollapsed: isCollapsed))
-                if !isCollapsed { rows += section.items.filter(\.isClosed).map(itemRow) }
+                let closedItems = section.items.filter(\.isClosed)
+                let hint = isCollapsed
+                    ? ClosedHint(freshCount: closedItems.filter(isFresh).count,
+                                 unreadCommentCount: closedItems.reduce(0) { $0 + unreadCommentCount($1) })
+                    : nil
+                rows.append(.closedHeader(kind: section.kind, count: section.closedCount, isCollapsed: isCollapsed,
+                                          hint: hint?.isEmpty == false ? hint : nil))
+                if !isCollapsed { rows += closedItems.map(itemRow) }
             }
             return rows
         }
@@ -326,8 +347,8 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         switch rows[row] {
         case .header(let title, let count):
             return GitLabSectionHeaderCell(title: title, count: count)
-        case .closedHeader(let kind, let count, let isCollapsed):
-            let cell = GitLabClosedHeaderCell(count: count, isCollapsed: isCollapsed)
+        case .closedHeader(let kind, let count, let isCollapsed, let hint):
+            let cell = GitLabClosedHeaderCell(count: count, isCollapsed: isCollapsed, hint: hint)
             cell.onPress = { [weak self] in self?.onToggleClosed?(kind) }
             return cell
         case .item(let item, let isFresh, let unreadCommentCount, let timeText):
@@ -341,7 +362,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
 
     /// 點「已關閉 N」子標題切換展開／收合；點單則照 `confirmClick(onRow:)`。
     func handleClick(onRow row: Int) {
-        if rows.indices.contains(row), case .closedHeader(let kind, _, _) = rows[row] {
+        if rows.indices.contains(row), case .closedHeader(let kind, _, _, _) = rows[row] {
             onToggleClosed?(kind)
         } else {
             confirmClick(onRow: row)
@@ -455,7 +476,7 @@ private final class GitLabClosedHeaderCell: NSTableCellView {
     /// 輔助使用的「按下」（VoiceOver）；滑鼠點擊走表格的 action。
     var onPress: (() -> Void)?
 
-    init(count: Int, isCollapsed: Bool) {
+    init(count: Int, isCollapsed: Bool, hint: GitLabListView.ClosedHint?) {
         super.init(frame: .zero)
         let stateText = isCollapsed ? "已收合" : "已展開"
         let chevron = NSImageView()
@@ -471,19 +492,40 @@ private final class GitLabClosedHeaderCell: NSTableCellView {
         label.font = Typography.text
         label.textColor = .secondaryLabelColor
         let countLabel = Typography.dataLabel(String(count))
-        let stack = NSStackView(views: [chevron, label, countLabel])
+        var views: [NSView] = [chevron, label, countLabel]
+        if let hint {
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+            views += [spacer] + Self.hintViews(hint)
+        }
+        let stack = NSStackView(views: views)
         stack.spacing = Spacing.tight
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            // 和單的 `#編號` 同一條左緣。
+            // 和單的 `#編號` 同一條左緣；提示靠右，和單的相對時間同一條右緣。
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Spacing.tight),
+            hint == nil
+                ? stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Spacing.tight)
+                : stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel("已關閉 \(count) 張，\(stateText)")
+        setAccessibilityLabel(["已關閉 \(count) 張", hint?.spokenText, stateText].compactMap { $0 }.joined(separator: "，"))
+    }
+
+    /// 紅圈與藍點只顯示一種：有未讀留言時寫留言總數，否則寫有新動態的張數。
+    private static func hintViews(_ hint: GitLabListView.ClosedHint) -> [NSView] {
+        let text = NSTextField(labelWithString: hint.unreadCommentCount > 0 ? "則未讀留言" : "\(hint.freshCount) 張有新動態")
+        text.font = Typography.textEmphasized
+        text.textColor = .labelColor
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        text.lineBreakMode = .byTruncatingTail
+        let marker: NSView = hint.unreadCommentCount > 0
+            ? GitLabUnreadBadge(count: hint.unreadCommentCount)
+            : GitLabListView.makeFreshDot()
+        return [marker, text]
     }
 
     @available(*, unavailable)
@@ -513,7 +555,7 @@ private final class GitLabItemCell: NSTableCellView {
         if unreadCommentCount > 0 {
             topViews.append(GitLabUnreadBadge(count: unreadCommentCount))
         } else if isFresh {
-            topViews.insert(Self.makeFreshDot(), at: 0)
+            topViews.insert(GitLabListView.makeFreshDot(), at: 0)
         }
         if item.isClosed { topViews.append(GitLabClosedBadge()) }
         topViews += [spacer, time]
@@ -523,7 +565,8 @@ private final class GitLabItemCell: NSTableCellView {
         let title = NSTextField(wrappingLabelWithString: item.title)
         title.isSelectable = false
         title.font = isFresh ? Typography.textEmphasized : Typography.text
-        title.textColor = item.isClosed ? .secondaryLabelColor : .labelColor
+        // 已關閉的單是灰字；有新動態時改回一般文字色，才看得出哪張有動態。
+        title.textColor = item.isClosed && !isFresh ? .secondaryLabelColor : .labelColor
         title.maximumNumberOfLines = 2
         // 多行又要結尾截斷：換行模式維持換行，改用「截斷最後一行」；直接設 byTruncatingTail 會變成單行。
         title.lineBreakMode = .byWordWrapping
@@ -562,15 +605,18 @@ private final class GitLabItemCell: NSTableCellView {
     required init?(coder: NSCoder) {
         fatalError("GitLabItemCell 不支援從 Interface Builder 建立")
     }
+}
 
-    private static func makeFreshDot() -> NSImageView {
+extension GitLabListView {
+    /// 新動態點；單的第一行與收合的「已關閉」提示共用。
+    static func makeFreshDot() -> NSImageView {
         let dot = NSImageView()
-        dot.identifier = GitLabListView.freshDotIdentifier
-        let size = GitLabListView.freshDotSize
+        dot.identifier = freshDotIdentifier
+        let size = freshDotSize
         dot.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
         dot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
         dot.imageScaling = .scaleProportionallyDown
-        dot.contentTintColor = .secondaryLabelColor
+        dot.contentTintColor = freshDotColor
         dot.setAccessibilityElement(false)
         dot.setContentHuggingPriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([

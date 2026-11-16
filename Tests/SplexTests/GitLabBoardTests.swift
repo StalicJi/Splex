@@ -274,6 +274,69 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertEqual(postCount, 1, "已經全部已讀就不再發")
     }
 
+    // MARK: 分 repo 未讀（標題列選單）
+
+    private func respondNotes(_ ids: [Int]) {
+        for id in ids { transport.set("notes/\(id)", .respond("[]")) }
+    }
+
+    /// 單 1（g/p）多 2 則留言、單 3（G/P，大小寫不同）是新單、單 4（g/r）是帶 1 則留言的新單、單 2 沒變。
+    private func loadMixedUnread() async {
+        respondNotes([1, 2, 3, 4])
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, project: "g/p"), JSON.issue(id: 2, project: "g/q")])))
+        await refreshAndWait()
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, updated: 1, project: "g/p", comments: 2),
+            JSON.issue(id: 2, project: "g/q"),
+            JSON.issue(id: 3, updated: 3, project: "G/P"),
+            JSON.issue(id: 4, updated: 4, project: "g/r", comments: 1)])))
+        await refreshAndWait()
+    }
+
+    func testUnreadProjectsGroupByPathIgnoringCase() async {
+        await loadMixedUnread()
+
+        let projects = board.unreadProjects
+        XCTAssertEqual(projects.map(\.path), ["g/r", "g/p"], "最近動態新到舊；沒有未讀的 g/q 不列；名稱用第一張單的大小寫")
+        XCTAssertEqual(projects.map(\.newCount), [1, 1])
+        XCTAssertEqual(projects.map(\.unreadCommentCount), [1, 2])
+        XCTAssertEqual(projects.map(\.source), [.gitLab, .gitLab])
+        XCTAssertEqual(projects.reduce(0) { $0 + $1.total }, board.unreadTotal, "各 repo 加總等於紅圈")
+        XCTAssertEqual(projects.first?.projectURL, URL(string: "http://gitlab.internal/g/r"))
+    }
+
+    func testMarkSeenInProjectClearsOnlyThatProject() async {
+        await loadMixedUnread()
+
+        board.markSeen(projectPath: "G/P")
+
+        XCTAssertEqual(board.unreadProjects.map(\.path), ["g/r"], "不分大小寫，同一個 repo 的單全部標已讀")
+        XCTAssertEqual(board.unreadTotal, 2)
+    }
+
+    /// 總數沒變、但未讀換到別的 repo 時也要通知，標題列 tooltip 的分 repo 數字才會跟上。
+    func testUnreadDidChangeIsPostedWhenBreakdownChanges() async {
+        respondNotes([1, 2])
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, project: "g/p"), JSON.issue(id: 2, project: "g/q")])))
+        await refreshAndWait()
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, project: "g/p", comments: 1), JSON.issue(id: 2, project: "g/q")])))
+        await refreshAndWait()
+        XCTAssertEqual(board.unreadTotal, 1, "前提")
+        var postCount = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: GitLabBoard.unreadDidChange, object: board, queue: nil
+        ) { _ in MainActor.assumeIsolated { postCount += 1 } }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 2, project: "g/q", comments: 1)])))
+        await refreshAndWait()
+
+        XCTAssertEqual(board.unreadTotal, 1, "總數沒變")
+        XCTAssertEqual(board.unreadProjects.map(\.path), ["g/q"])
+        XCTAssertEqual(postCount, 1)
+    }
+
     func testMarkAllSeenWithoutDataDoesNothing() {
         board.markAllSeen()
         XCTAssertEqual(board.unreadTotal, 0)

@@ -223,6 +223,8 @@ enum MainMenu {
         let menu = NSMenu(title: "我的單")
         menu.addItem(item("顯示或隱藏我的單", #selector(MainWindowController.toggleGitLab(_:)), "g",
                           [.command, .control]))
+        // 和標題列「我的單」按鈕同一份選單（依 repo 列出未讀），從這裡叫出時貼在視窗右上。
+        menu.addItem(item("有未讀的專案…", #selector(MainWindowController.showIssueProjectsMenu(_:)), ""))
         menu.addItem(item("重新整理", #selector(MainWindowController.refreshGitLab(_:)), "r"))
         menu.addItem(item("在瀏覽器開啟", #selector(MainWindowController.openGitLabItemInBrowser(_:)), "\r"))
         menu.addItem(item("拷貝連結", #selector(MainWindowController.copyGitLabLink(_:)), ""))

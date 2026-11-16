@@ -58,6 +58,35 @@ final class GitLabSeenStoreTests: XCTestCase {
         XCTAssertFalse(store.isNew(appeared))
     }
 
+    /// 使用者 2026-11-16 決定：只是被關閉（含自己合併）不算新動態，不然「已關閉」的提示會一直亮著。
+    func testClosingOnlyIsNotFresh() {
+        store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]))
+        let closed = Fixtures.item(id: 1, updatedAt: at(230), isClosed: true, closedAt: at(200))
+
+        XCTAssertFalse(store.isFresh(closed), "更新時間和關閉時間差不到 1 分鐘：只是被關閉")
+    }
+
+    func testActivityAfterClosingIsFresh() {
+        store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]))
+        let closedThenEdited = Fixtures.item(id: 1, updatedAt: at(500), isClosed: true, closedAt: at(200))
+
+        XCTAssertTrue(store.isFresh(closedThenEdited), "關閉後又有更新（改標籤、留言）仍算")
+    }
+
+    func testClosingWithUnreadCommentsIsFresh() {
+        store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100), commentCount: 1)]))
+        let closedWithComment = Fixtures.item(id: 1, updatedAt: at(210), isClosed: true, closedAt: at(200), commentCount: 2)
+
+        XCTAssertTrue(store.isFresh(closedWithComment), "關閉時一起留了言：有未讀留言就算")
+    }
+
+    func testNewItemThatIsAlreadyClosedIsFresh() {
+        store.reconcile(with: list([Fixtures.item(id: 1)]))
+        let appearedClosed = Fixtures.item(id: 2, updatedAt: at(210), isClosed: true, closedAt: at(200))
+
+        XCTAssertTrue(store.isFresh(appearedClosed), "沒看過的單是新單，和未讀總數一致")
+    }
+
     func testMarkSeenClearsFresh() {
         store.reconcile(with: list([Fixtures.item(id: 1, updatedAt: at(100))]))
         let updated = Fixtures.item(id: 1, updatedAt: at(200))

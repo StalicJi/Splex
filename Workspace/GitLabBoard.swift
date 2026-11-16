@@ -93,9 +93,9 @@ final class GitLabBoard {
     private(set) var me: GitLabUser?
     private(set) var visibility: Visibility = .hidden
     var onChange: (() -> Void)?
-    /// 未讀總數改變時發出（object 是這個 board）；`onChange` 只給清單畫面用，工具列改聽這個通知。
+    /// 各 repo 的未讀改變時發出（object 是這個 board）；`onChange` 只給清單畫面用，工具列改聽這個通知。
     static let unreadDidChange = Notification.Name("SplexIssueUnreadDidChange")
-    private var lastPostedUnreadTotal = 0
+    private var lastPostedUnreadProjects: [IssueProjectUnread] = []
 
     init(environment: GitLabEnvironment) {
         self.environment = environment
@@ -128,6 +128,22 @@ final class GitLabBoard {
         return (currentSnapshot?.items ?? []).reduce(0) { total, item in
             total + (store.isNew(item) ? 1 : 0) + store.unreadCommentCount(item)
         }
+    }
+
+    /// 整份 snapshot 依 repo 分的未讀（標題列選單），不受 Workspace 篩選影響；加總等於 `unreadTotal`。
+    var unreadProjects: [IssueProjectUnread] {
+        let store = environment.seenStore
+        return IssueProjectUnread.make(
+            items: currentSnapshot?.items ?? [], source: source,
+            isNew: store.isNew, unreadCommentCount: store.unreadCommentCount)
+    }
+
+    /// 把某個 repo（不分大小寫）的單全標成已讀：標題列選單在瀏覽器開啟那個 repo 之後用。
+    func markSeen(projectPath: String) {
+        for item in currentSnapshot?.items ?? [] where item.projectPath.caseInsensitiveCompare(projectPath) == .orderedSame {
+            environment.seenStore.markSeen(item)
+        }
+        notifyChange()
     }
 
     /// 把整份 snapshot 的單（含留言數）全標成已讀，不看 Workspace 篩選。
@@ -369,11 +385,12 @@ final class GitLabBoard {
         return created
     }
 
+    /// 比對各 repo 的明細而不只總數：總數不變、未讀換到別的 repo 時，標題列 tooltip 也要更新。
     private func notifyChange() {
         onChange?()
-        let total = unreadTotal
-        guard total != lastPostedUnreadTotal else { return }
-        lastPostedUnreadTotal = total
+        let projects = unreadProjects
+        guard projects != lastPostedUnreadProjects else { return }
+        lastPostedUnreadProjects = projects
         NotificationCenter.default.post(name: Self.unreadDidChange, object: self)
     }
 }

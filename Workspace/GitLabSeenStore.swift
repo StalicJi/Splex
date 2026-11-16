@@ -40,11 +40,20 @@ final class GitLabSeenStore {
         defaults.bool(forKey: keys.baseline)
     }
 
+    /// 更新時間和關閉時間差在這之內，視為「只是被關閉」：GitLab／GitHub 關閉時會順手更新 `updatedAt`。
+    static let closingOnlyWindow: TimeInterval = 60
+
     /// 還沒建立基準時一律不算新動態，避免第一次打開整份清單都亮點。
+    /// 看過的單只是被關閉（含自己合併）也不算，不然「已關閉」的提示會一直亮著；沒看過的單照舊算新單。
     func isFresh(_ item: GitLabItem) -> Bool {
         guard hasBaseline else { return false }
         guard let seenTime = seenTimes[String(item.id)] else { return true }
-        return item.updatedAt.timeIntervalSince1970 > seenTime
+        return item.updatedAt.timeIntervalSince1970 > seenTime && !isClosingOnly(item)
+    }
+
+    private func isClosingOnly(_ item: GitLabItem) -> Bool {
+        guard item.isClosed, let closedAt = item.closedAt else { return false }
+        return item.updatedAt.timeIntervalSince(closedAt) < Self.closingOnlyWindow && unreadCommentCount(item) == 0
     }
 
     /// 有基準、但已讀紀錄裡沒有這張單：它是基準之後才出現的新單。

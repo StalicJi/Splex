@@ -66,6 +66,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
     private var reviewingTaskIDs: Set<TaskID> = []
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
+    private let issueUnreadMenu = IssueUnreadMenu()
     private let gitHubPreferences: GitHubPreferences
     private let gitHubTokenReader: any GitLabTokenReading
     private lazy var settingsWindowController = SettingsWindowController(
@@ -199,6 +200,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 self, selector: #selector(issueSourcesDidChange(_:)), name: name, object: nil)
         }
         attentionMenu.onSelect = { [weak self] in self?.reveal($0) }
+        issueUnreadMenu.onToggleList = { [weak self] in self?.toggleGitLab(nil) }
+        issueUnreadMenu.onSelect = { [weak self] in self?.openIssueProject($0) }
+        issueUnreadMenu.onMarkAllSeen = { [weak self] in self?.markAllIssuesSeen(nil) }
         inspector.onRevealSession = { [weak self] in self?.reveal($0) }
         manager.onChange = { [weak self] change in self?.handle(change) }
         manager.isTerminalCovered = { [weak content] in content?.isTerminalCovered ?? false }
@@ -545,6 +549,101 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.gitLab.copySelectedPrompt()
     }
 
+    // MARK: - 我的單：分 repo 的未讀選單
+
+    /// 彈出分 repo 的未讀選單；測試換成記錄用，不真的開選單。參數同 `presentAttentionMenu`。
+    var presentIssueProjectsMenu: (NSMenu, NSPoint, NSView?) -> Void = { menu, location, view in
+        menu.popUp(positioning: nil, at: location, in: view)
+    }
+
+    /// 標題列「我的單」按鈕與選單「有未讀的專案…」。選單只用快取的範圍同步建好，不等 git，所以不會卡住、
+    /// 也不會連按疊出兩個；還沒判斷過的 Workspace 在背景判斷，項目先寫「判斷中…」。
+    /// 滑鼠點按鈕時彈在游標處；鍵盤、VoiceOver 或選單列叫出時貼在內容區右上角。
+    @objc func showIssueProjectsMenu(_ sender: Any?) {
+        guard content.gitLab.isAnySourceEnabled else { return }
+        let menu = issueUnreadMenu.make(entries: issueMenuEntries(resolvingPending: true), isListOpen: content.isShowingGitLab)
+        if sender is NSToolbarItem, let event = NSApp.currentEvent, Self.mouseEventTypes.contains(event.type) {
+            presentIssueProjectsMenu(menu, NSEvent.mouseLocation, nil)
+            return
+        }
+        guard let window, let contentView = window.contentView else { return }
+        let layoutRect = window.contentLayoutRect
+        let point = NSPoint(x: layoutRect.maxX - menu.size.width - Spacing.gutter, y: layoutRect.maxY - Spacing.small)
+        presentIssueProjectsMenu(menu, point, contentView)
+    }
+
+    private static let mouseEventTypes: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]
+
+    /// 兩個來源合併、最近動態新到舊；加總等於標題列紅圈。
+    private var unreadIssueProjects: [IssueProjectUnread] {
+        IssueProjectUnread.newestFirst(gitLabBoard.unreadProjects + gitHubBoard.unreadProjects)
+    }
+
+    /// `resolvingPending`：沒有快取的 Workspace 在背景開始判斷（結果寫進清單共用的快取，下次打開選單就有）。
+    private func issueMenuEntries(resolvingPending: Bool) -> [IssueUnreadMenuEntry] {
+        let candidates = manager.workspaces.map { workspace in
+            let location = content.issueLocation(for: workspace)
+            let mapping = issueMapping(for: location)
+            if mapping == .pending, resolvingPending {
+                Task { [weak self] in _ = await self?.content.gitLab.scope(for: location) }
+            }
+            return IssueWorkspaceCandidate(
+                id: workspace.id, name: workspace.name, isTask: tasks.task(forWorkspace: workspace.id) != nil,
+                mapping: mapping)
+        }
+        return IssueUnreadMenuPlan.entries(
+            projects: unreadIssueProjects, workspaces: candidates, selectedWorkspaceID: manager.selectedWorkspace?.id)
+    }
+
+    /// SSH 窗格的本機目錄不代表遠端專案（清單切過去只會顯示說明），不對應任何 repo。
+    private func issueMapping(for location: IssueLocation) -> IssueWorkspaceCandidate.Mapping {
+        guard !location.isSSHPane else { return .unavailable }
+        switch content.gitLab.cachedScope(for: location) {
+        case .project(let source, let path): return .project(source, path: path)
+        case nil: return .pending
+        default: return .unavailable
+        }
+    }
+
+    /// 點了選單裡的 repo：切到對應的 Workspace 並打開清單；沒有對應時在瀏覽器開啟並把那個 repo 標已讀。
+    /// 判斷中的項目先等所有 Workspace 判斷完（每個目錄有 5 秒逾時）再決定；目標 Workspace 已被關掉時改走瀏覽器。
+    private func openIssueProject(_ entry: IssueUnreadMenuEntry) {
+        switch entry.target {
+        case .workspace(let id) where manager.workspace(id) != nil:
+            manager.selectWorkspace(id)
+            content.setGitLabVisible(true)
+        case .workspace, .browser:
+            openIssueProjectInBrowser(entry.project)
+        case .pending:
+            Task { [weak self] in await self?.openIssueProjectAfterResolving(entry.project) }
+        case .unavailable:
+            break
+        }
+    }
+
+    private func openIssueProjectAfterResolving(_ project: IssueProjectUnread) async {
+        let locations = manager.workspaces.map(content.issueLocation(for:)).filter { !$0.isSSHPane }
+        for location in locations where content.gitLab.cachedScope(for: location) == nil {
+            _ = await content.gitLab.scope(for: location)
+        }
+        guard let entry = issueMenuEntries(resolvingPending: false).first(where: {
+            $0.project.source == project.source && $0.project.matches(path: project.path)
+        }) else { return }
+        // 判斷失敗（逾時、git 錯誤）不會進快取，仍是判斷中：當成沒有對應。
+        if entry.target == .pending {
+            openIssueProjectInBrowser(entry.project)
+        } else {
+            openIssueProject(entry)
+        }
+    }
+
+    /// 使用者 2026-11-16 決定：在瀏覽器開啟就算看過，那個 repo 的未讀清掉（Splex 不知道網頁上看了什麼）。
+    private func openIssueProjectInBrowser(_ project: IssueProjectUnread) {
+        guard let url = project.projectURL else { return }
+        content.openGitLabURL(url)
+        (project.source == .gitLab ? gitLabBoard : gitHubBoard).markSeen(projectPath: project.path)
+    }
+
     /// 兩個來源的未讀一起清掉；清單關著也能用。
     @objc func markAllIssuesSeen(_ sender: Any?) {
         gitLabBoard.markAllSeen()
@@ -594,7 +693,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let isOn = content.isShowingGitLab
         let unreadTotal = gitLabBoard.unreadTotal + gitHubBoard.unreadTotal
         gitLabItem?.image = IssueListToolbarIcon.image(isOn: isOn, unreadTotal: unreadTotal)
-        gitLabItem?.toolTip = unreadTotal > 0 ? "我的單（⌃⌘G），\(unreadTotal) 則未讀" : "我的單（⌃⌘G）"
+        gitLabItem?.toolTip = IssueUnreadMenuPlan.tooltip(projects: unreadIssueProjects)
         updateGitHistoryButton()
     }
 
@@ -705,7 +804,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.label = "我的單"
             item.toolTip = "我的單（⌃⌘G）"
-            item.action = #selector(toggleGitLab(_:))
+            // 按下先彈出依 repo 列出未讀的選單（使用者 2026-11-16 選方案 A）；⌃⌘G 仍直接開關清單。
+            item.action = #selector(showIssueProjectsMenu(_:))
             item.isBordered = false
             // 只有啟用了來源才在工具列上，在的時候一律可按。
             item.autovalidates = false
@@ -1460,6 +1560,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleGitLab(_:)):
             menuItem.state = content.isShowingGitLab ? .on : .off
             return content.isShowingGitLab || content.gitLab.isAnySourceEnabled
+        case #selector(showIssueProjectsMenu(_:)):
+            return content.gitLab.isAnySourceEnabled
         case #selector(refreshGitLab(_:)):
             return content.gitLab.canRefresh
         case #selector(markAllIssuesSeen(_:)):

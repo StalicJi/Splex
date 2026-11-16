@@ -221,7 +221,7 @@ final class GitLabCoverTests: XCTestCase {
         let item = try XCTUnwrap(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))
         XCTAssertEqual(item.label, "我的單")
         XCTAssertEqual(item.toolTip, "我的單（⌃⌘G）")
-        XCTAssertEqual(item.action, #selector(MainWindowController.toggleGitLab(_:)))
+        XCTAssertEqual(item.action, #selector(MainWindowController.showIssueProjectsMenu(_:)), "按下彈出分 repo 的選單")
         XCTAssertFalse(item.isBordered)
         XCTAssertFalse(item.autovalidates)
         XCTAssertEqual(item.image?.accessibilityDescription, "我的單")

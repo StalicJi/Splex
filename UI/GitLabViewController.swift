@@ -295,6 +295,16 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         resolveScope(refreshesSource: true)
     }
 
+    /// 標題列選單用：只看快取，不執行任何程式；沒有足夠的快取時為 nil。和清單共用同一份快取與設定。
+    func cachedScope(for location: IssueLocation) -> IssueScope? {
+        resolver.cachedScope(for: location, settings: settings())
+    }
+
+    /// 標題列選單用：判斷一個位置的範圍（會跑 git；同一目錄進行中的判斷會共用），結果寫進共用快取。
+    func scope(for location: IssueLocation) async -> IssueScope {
+        await resolver.scope(for: location, settings: settings())
+    }
+
     /// 相同的位置不做事；清單關著時只記下位置，不執行任何程式，打開時才判斷（spec 5.5）。
     func setLocation(_ location: IssueLocation) {
         guard location != self.location else { return }
