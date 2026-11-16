@@ -9,6 +9,8 @@ enum TaskBarAction: Equatable {
     case forget
     /// 審閱畫面的「貼到 {agent}」：把審閱意見貼進任務的 agent。
     case pasteFeedback
+    /// 等待 merge 的任務：在瀏覽器開啟它的 MR 清單（網址由主視窗依主管設定組出）。
+    case openMergeRequest
 }
 
 extension TaskState {
@@ -70,6 +72,8 @@ struct TaskBarContext: Equatable {
     let agentStatus: AgentPaneStatus
     /// 檢查狀態；沒有設定檢查或還沒跑過時為 nil，任務列不顯示。
     var checkSummary: TaskCheckSummary?
+    /// 等待 merge 時「開啟 MR」的網址；任務的主管查不到時為 nil，按鈕隱藏。
+    var mergeRequestURL: URL?
 }
 
 /// 任務 Workspace 內容區最上方的一列：任務名稱、`task/<slug> ← 基底`、狀態，右側是主要動作與更多選單。
@@ -93,6 +97,7 @@ final class TaskBarView: NSView {
     private let errorLabel = NSTextField(labelWithString: "")
     private let primaryButton = NSButton(title: "", target: nil, action: nil)
     private let mergeButton = NSButton(title: "合併…", target: nil, action: nil)
+    private let openMergeRequestButton = NSButton(title: "開啟 MR", target: nil, action: nil)
     private let moreButton = NSButton(
         image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "更多") ?? NSImage(),
         target: nil, action: nil)
@@ -141,7 +146,7 @@ final class TaskBarView: NSView {
         errorLabel.lineBreakMode = .byTruncatingTail
         errorLabel.setContentCompressionResistancePriority(CompressionOrder.error, for: .horizontal)
 
-        for button in [primaryButton, mergeButton] {
+        for button in [primaryButton, mergeButton, openMergeRequestButton] {
             button.bezelStyle = .rounded
             button.controlSize = .small
             button.target = self
@@ -149,6 +154,7 @@ final class TaskBarView: NSView {
         }
         primaryButton.action = #selector(primaryPressed)
         mergeButton.action = #selector(mergePressed)
+        openMergeRequestButton.action = #selector(openMergeRequestPressed)
         // NSButton(image:) 的預設標題是「按鈕」，只顯示圖示時要清掉。
         moreButton.title = ""
         moreButton.imagePosition = .imageOnly
@@ -165,7 +171,7 @@ final class TaskBarView: NSView {
         let stack = NSStackView(views: [
             icon, nameLabel, branchLabel, GitInlineSeparator(), stateLabel,
             checkSeparatorLabel, checkIcon, checkLabel, nextStepLabel, errorLabel, NSView(),
-            primaryButton, mergeButton, moreButton,
+            primaryButton, mergeButton, openMergeRequestButton, moreButton,
         ])
         stack.spacing = Spacing.small
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
@@ -247,6 +253,8 @@ final class TaskBarView: NSView {
         }
         primaryButton.isHidden = primaryAction == nil
         mergeButton.isHidden = task.state != .reviewing
+        openMergeRequestButton.isHidden = task.state != .awaitingMerge || context.mergeRequestURL == nil
+        openMergeRequestButton.toolTip = "在瀏覽器開啟這個任務的 MR"
         mergeButton.toolTip = "合併回 \(task.baseBranch)，會先確認（⇧⌘M）"
         if case .cleanupFailed(_, let message) = task.state {
             errorLabel.stringValue = message
@@ -316,6 +324,10 @@ final class TaskBarView: NSView {
 
     @objc private func mergePressed() {
         onAction?(.merge)
+    }
+
+    @objc private func openMergeRequestPressed() {
+        onAction?(.openMergeRequest)
     }
 
     @objc private func discardPressed() {

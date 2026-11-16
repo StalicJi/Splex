@@ -135,3 +135,23 @@ extension SupervisorBinding {
 private extension String {
     var trimmedLine: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
+
+extension SupervisorConfig {
+    /// 某個 branch 的 MR 清單網址（含已關閉與已合併）；沒有 GitLab 網址或專案時為 nil。
+    /// branch 是 query 的值，`/` 要編成 `%2F`；用 `percentEncodedQueryItems` 才不會被再編碼一次。
+    func mergeRequestsURL(sourceBranch: String) -> URL? {
+        let base = gitLabBaseURL.trimmedLine.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let project = gitLabProject.trimmedLine.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !base.isEmpty, !project.isEmpty, var components = URLComponents(string: "\(base)/\(project)/-/merge_requests")
+        else { return nil }
+        var valueAllowed = CharacterSet.urlQueryAllowed
+        valueAllowed.remove(charactersIn: "/&=+#?")
+        guard let encodedBranch = sourceBranch.addingPercentEncoding(withAllowedCharacters: valueAllowed) else { return nil }
+        components.percentEncodedQueryItems = [
+            URLQueryItem(name: "scope", value: "all"),
+            URLQueryItem(name: "state", value: "all"),
+            URLQueryItem(name: "source_branch", value: encodedBranch),
+        ]
+        return components.url
+    }
+}

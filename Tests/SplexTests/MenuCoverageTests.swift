@@ -23,7 +23,8 @@ final class MenuCoverageTests: XCTestCase {
     }
 
     /// 任務列按鈕對應的選單 action；新增 `TaskBarAction` case 時這裡不補會編譯失敗。
-    private static func menuAction(for action: TaskBarAction) -> Selector {
+    /// `openMergeRequest` 是開外部網頁的捷徑（網址依主管設定而定），沒有對應的選單項目。
+    private static func menuAction(for action: TaskBarAction) -> Selector? {
         switch action {
         case .review, .resume: #selector(MainWindowController.toggleReview(_:))
         case .discard: #selector(MainWindowController.discardSelectedTask(_:))
@@ -31,6 +32,7 @@ final class MenuCoverageTests: XCTestCase {
         case .merge: #selector(MainWindowController.mergeSelectedTask(_:))
         case .forget: #selector(MainWindowController.forgetSelectedTask(_:))
         case .pasteFeedback: #selector(MainWindowController.pasteReviewFeedback(_:))
+        case .openMergeRequest: nil
         }
     }
 
@@ -48,7 +50,7 @@ final class MenuCoverageTests: XCTestCase {
 
     // 這兩份清單要涵蓋 enum 的每個 case；menuAction(for:) 的 switch 在新增 case 時會編譯失敗，
     // 提醒同時補上這裡（enum 不是 CaseIterable，所以清單手寫）。
-    private static let taskBarActions: [TaskBarAction] = [.review, .resume, .discard, .retryCleanup, .merge, .forget, .pasteFeedback]
+    private static let taskBarActions: [TaskBarAction] = [.review, .resume, .discard, .retryCleanup, .merge, .forget, .pasteFeedback, .openMergeRequest]
     private static let paneHeaderActions: [PaneHeaderAction] = [.activate, .splitRight, .splitDown, .toggleZoom, .close, .showSubagents]
 
     func testEveryOnScreenActionHasMenuEquivalent() throws {
@@ -65,7 +67,7 @@ final class MenuCoverageTests: XCTestCase {
 
         var onScreen: [String: Selector] = [:]
         for action in Self.taskBarActions {
-            onScreen["任務列 \(action)"] = Self.menuAction(for: action)
+            Self.menuAction(for: action).map { onScreen["任務列 \(action)"] = $0 }
         }
         for action in Self.paneHeaderActions {
             Self.menuAction(for: action).map { onScreen["窗格標題列 \(action)"] = $0 }

@@ -136,6 +136,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
     /// 任務的檢查狀態摘要；只有進行中、通過、失敗（`showsInSidebar`）才會顯示。
     var taskCheckSummary: ((TaskID) -> TaskCheckSummary?)?
+    /// 主管 Workspace 的主管狀態；第二行顯示「主管 · …」，不是主管 Workspace 時為 nil。
+    var supervisorStatus: (WorkspaceID) -> SupervisorBarStatus? = { _ in nil }
     /// 群組右鍵的主管項目：Project 的 repo 目錄有沒有主管，以及設定、編輯、移除（交給主視窗處理）。
     var hasSupervisor: (String) -> Bool = { _ in false }
     var onEditSupervisor: ((String) -> Void)?
@@ -567,6 +569,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 1. 還沒看過的提示摘要
     /// 2. claude 仍在等你（提示看過也一樣）：「在等你：<在等什麼>」，和提示同樣的寫法與版面
     ///    （1、2 由 `attentionLine(in:)` 組好，多窗格時前面帶窗格名稱）
+    /// 2.5 主管 Workspace：「主管 · <下一輪時間／已暫停／略過原因>」
     /// 3. 任務 Workspace：「任務 · <狀態>」，agent 閒置時加「 · {agent} 閒置」，有未貼的意見時加「 · 意見 N」
     /// 4. branch
     /// 5. 目錄
@@ -575,6 +578,9 @@ final class WorkspaceSidebarViewController: NSViewController {
         let check = task.flatMap { taskCheckSummary?($0.id) }.flatMap { $0.showsInSidebar ? $0 : nil }
         if let line = manager.attentionLine(in: workspace.id) {
             return .notice(line, check: check)
+        }
+        if let status = supervisorStatus(workspace.id) {
+            return .task(status.sidebarText, tooltip: status.sidebarText, check: nil)
         }
         if let task {
             // 走到這裡代表 Workspace 沒有提示（第 1 層沒成立），閒置才值得提醒：agent 做完了、在等下一步。

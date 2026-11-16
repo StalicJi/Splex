@@ -79,7 +79,14 @@ final class WorkspaceContentViewController: NSViewController {
     var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
     /// 任務的檢查狀態摘要，顯示在任務列；沒有就不顯示。
     var taskCheckSummary: (TaskID) -> TaskCheckSummary? = { _ in nil }
+    /// 任務「開啟 MR」的網址；任務的主管查不到時為 nil。
+    var taskMergeRequestURL: (TaskModel) -> URL? = { _ in nil }
+    /// 主管 Workspace 的主管列狀態；不是主管 Workspace 時為 nil。
+    var supervisorStatus: (WorkspaceID) -> SupervisorBarStatus? = { _ in nil }
+    var onSupervisorAction: ((WorkspaceID, SupervisorBarAction) -> Void)?
     private let taskBar = TaskBarView()
+    private let supervisorBar = SupervisorBarView()
+    private var supervisorBarWorkspaceID: WorkspaceID?
     private var taskBarTaskID: TaskID?
     /// 任務審閱中時蓋在終端機上，與 Git 歷史互斥；主視窗接上檢查與簡報面板的動作。
     let review: TaskReviewViewController
@@ -215,7 +222,12 @@ final class WorkspaceContentViewController: NSViewController {
             guard let self, let id = taskBarTaskID else { return }
             onTaskAction?(id, action)
         }
-        let column = NSStackView(views: [taskBar, area])
+        supervisorBar.isHidden = true
+        supervisorBar.onAction = { [weak self] action in
+            guard let self, let id = supervisorBarWorkspaceID else { return }
+            onSupervisorAction?(id, action)
+        }
+        let column = NSStackView(views: [taskBar, supervisorBar, area])
         column.orientation = .vertical
         column.spacing = 0
         column.alignment = .width
@@ -231,6 +243,7 @@ final class WorkspaceContentViewController: NSViewController {
             // alignment = .width 只讓排列的 View 彼此等寬；任務列隱藏時 area 沒有寬度約束，
             // 會縮成最小寬度靠右，所以兩者都明確撐滿 column。
             taskBar.widthAnchor.constraint(equalTo: column.widthAnchor),
+            supervisorBar.widthAnchor.constraint(equalTo: column.widthAnchor),
             area.widthAnchor.constraint(equalTo: column.widthAnchor),
             emptyState.centerXAnchor.constraint(equalTo: terminalArea.centerXAnchor),
             emptyState.centerYAnchor.constraint(equalTo: terminalArea.centerYAnchor),
@@ -557,6 +570,7 @@ final class WorkspaceContentViewController: NSViewController {
     /// Focus Mode 時與 Tab 列一樣隱藏；但審閱畫面在 Focus Mode 照樣顯示，審閱中要留著任務列，
     /// 生命週期按鈕（繼續修改、合併…）才不會從畫面上消失。
     private func reloadTaskBar(for workspace: WorkspaceModel?) {
+        reloadSupervisorBar(for: workspace)
         guard let workspace, let task = tasks?.task(forWorkspace: workspace.id),
               !isChromeHidden || task.state == .reviewing else {
             taskBar.isHidden = true
@@ -566,8 +580,20 @@ final class WorkspaceContentViewController: NSViewController {
         taskBarTaskID = task.id
         taskBar.update(task, context: TaskBarContext(
             unpastedComments: reviewComments.comments(for: task.id).count, agentStatus: taskAgentPaneStatus(task),
-            checkSummary: taskCheckSummary(task.id)))
+            checkSummary: taskCheckSummary(task.id), mergeRequestURL: taskMergeRequestURL(task)))
         taskBar.isHidden = false
+    }
+
+    /// 主管列只在主管 Workspace 顯示（任務列只在任務 Workspace 顯示，兩者不會同時出現）；Focus Mode 一起隱藏。
+    private func reloadSupervisorBar(for workspace: WorkspaceModel?) {
+        guard let workspace, !isChromeHidden, let status = supervisorStatus(workspace.id) else {
+            supervisorBar.isHidden = true
+            supervisorBarWorkspaceID = nil
+            return
+        }
+        supervisorBarWorkspaceID = workspace.id
+        supervisorBar.update(status: status)
+        supervisorBar.isHidden = false
     }
 
     /// agent 的狀態每一輪都可能變，只更新任務列（與審閱中簡報面板的經過時間），不動終端機排版與焦點。

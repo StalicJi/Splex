@@ -137,6 +137,33 @@ final class TaskBarTests: XCTestCase {
         XCTAssertEqual(more.menu?.items.map(\.title), ["丟棄任務…"])
     }
 
+    func testAwaitingMergeShowsOpenMergeRequest() throws {
+        let bar = TaskBarView()
+        let url = try XCTUnwrap(URL(string:
+            "https://gitlab.example.com/group/app/-/merge_requests?scope=all&state=all&source_branch=task%2Ffix-login"))
+        bar.update(makeTask(in: .awaitingMerge), context: TaskBarContext(
+            unpastedComments: 0, agentStatus: .idle, mergeRequestURL: url))
+        var actions: [TaskBarAction] = []
+        bar.onAction = { actions.append($0) }
+
+        try button("開啟 MR", in: bar).performClick(nil)
+        XCTAssertEqual(actions, [.openMergeRequest])
+    }
+
+    func testOpenMergeRequestHiddenWithoutSupervisor() {
+        let bar = TaskBarView()
+        bar.update(makeTask(in: .awaitingMerge), context: TaskBarContext(unpastedComments: 0, agentStatus: .idle))
+        XCTAssertNil(visibleButtons(in: bar).first { $0.title == "開啟 MR" })
+    }
+
+    func testOpenMergeRequestHiddenOutsideAwaitingMerge() throws {
+        let bar = TaskBarView()
+        let url = try XCTUnwrap(URL(string: "https://gitlab.example.com/g/p/-/merge_requests"))
+        bar.update(makeTask(in: .working), context: TaskBarContext(
+            unpastedComments: 0, agentStatus: .idle, mergeRequestURL: url))
+        XCTAssertNil(visibleButtons(in: bar).first { $0.title == "開啟 MR" })
+    }
+
     func testCodexNextSteps() {
         let cases: [(TaskState, AgentPaneStatus, String?)] = [
             (.working, .busy, "codex 在做或等授權，等它停下來再審閱"),
