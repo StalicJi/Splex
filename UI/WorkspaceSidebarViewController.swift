@@ -77,6 +77,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         let name: String
         /// nil 表示沒有終端機。
         let status: SessionStatus?
+        /// 狀態欄位只顯示最優先的一個，計數補上各有幾個在等、在跑。
+        let tally: StatusTally
         let detail: Detail
         let runningCount: RunningCount
         /// 1~9 對應 ⌘1~⌘9；第 10 個以後沒有快捷鍵。
@@ -233,16 +235,18 @@ final class WorkspaceSidebarViewController: NSViewController {
     }
 
     func reload() {
-        // status(ofWorkspace:) 每次都會讀程序 argv，一輪只算一次，版面和閃爍比對共用這一份。
+        // sessionStatuses(ofWorkspace:) 每次都會讀程序 argv，一輪只算一次，狀態欄位、計數和閃爍比對共用這一份。
         // workspaces.json 被手動編輯或合併出重複的 WorkspaceID 時取第一筆，不能在啟動時當掉。
-        let statuses = Dictionary(
-            manager.workspaces.map { ($0.id, manager.status(ofWorkspace: $0.id)) }, uniquingKeysWith: { first, _ in first })
+        let sessionStatuses = Dictionary(
+            manager.workspaces.map { ($0.id, manager.sessionStatuses(ofWorkspace: $0.id)) },
+            uniquingKeysWith: { first, _ in first })
+        let statuses = sessionStatuses.mapValues { SessionStatus.summary(of: $0) }
         entries = makeEntries(statuses: statuses)
         // 留白只看列的排列；排列沒變時 `rows` 也相等、表格不重載，舊的列高與列框仍然正確。
         rowGaps = SidebarLayout.gaps(for: entries)
         // 重載之前就算好，重載時建立的列框才拿到這一輪的卡片。
         cardSegments = SidebarLayout.cardSegments(for: entries, selected: manager.selectedWorkspace?.id)
-        let newRows = makeRows(entries: entries, statuses: statuses)
+        let newRows = makeRows(entries: entries, sessionStatuses: sessionStatuses)
         let isReloading = newRows != rows
         workspaceStatuses.advance(to: statuses, isReloading: isReloading)
         groupStatuses.advance(to: Self.groupStatuses(in: entries), isReloading: isReloading)
@@ -270,17 +274,19 @@ final class WorkspaceSidebarViewController: NSViewController {
         return result
     }
 
-    private func makeRows(entries: [SidebarEntry], statuses: [WorkspaceID: SessionStatus?]) -> [Row] {
+    private func makeRows(entries: [SidebarEntry], sessionStatuses: [WorkspaceID: [SessionStatus]]) -> [Row] {
         entries.compactMap { entry in
             switch entry {
             case .group(let group):
                 return .group(group)
             case .workspace(let id, let group, let shortcut):
                 guard let workspace = manager.workspace(id) else { return nil }
+                let statuses = sessionStatuses[id] ?? []
                 return .workspace(WorkspaceRow(
                     id: id,
                     name: workspace.name,
-                    status: statuses[id] ?? nil,
+                    status: SessionStatus.summary(of: statuses),
+                    tally: StatusTally(statuses),
                     detail: detail(for: workspace),
                     runningCount: manager.sessionCounts(in: id),
                     shortcutNumber: shortcut,
@@ -1089,6 +1095,7 @@ private struct StatusHistory<Key: Hashable> {
 ///                                                    git push
 ///
 /// 狀態欄位固定寬度，名稱與第二行從同一條線開始，視線可以由上往下掃過所有狀態。
+/// 同時有好幾個終端機在等或在跑時，⌘ 編號前面多一組計數（例如「● 2  ◐ 1」，見 `StatusTally`）。
 /// 需要注意時第二行改為通知內容，從狀態欄位的左緣開始、用滿整列寬度、最多兩行，不顯示數量。
 /// 狀態欄位的符號對齊 Sidebar 的內容起點，色塊往左突出（像懸掛標點），文字線才不會被推開。
 /// 選取列是淺灰卡片（`WorkspaceTableRowView`），文字顏色不變。
@@ -1101,6 +1108,8 @@ private final class WorkspaceRowView: NSTableCellView {
     private let checkIcon = NSImageView()
     private let countLabel = Typography.dataLabel()
     private let shortcutLabel = Typography.dataLabel()
+    /// 第一行 ⌘ 編號前面的狀態計數；狀態欄位只看得到最優先的一個，同時有在跑和在等時由它補上。
+    private let tallyView = StatusTallyView()
     private var detail: WorkspaceSidebarViewController.Detail = .directory("")
     private var detailBelowName: NSLayoutConstraint!
     private var detailBelowBadge: NSLayoutConstraint!
@@ -1138,9 +1147,11 @@ private final class WorkspaceRowView: NSTableCellView {
         countLabel.toolTip = "還開著／全部終端機"
         shortcutLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let firstLine = NSStackView(views: [badge, nameLabel, NSView(), shortcutLabel])
+        let firstLine = NSStackView(views: [badge, nameLabel, NSView(), tallyView, shortcutLabel])
         firstLine.spacing = Spacing.tight
         firstLine.setCustomSpacing(Spacing.small, after: nameLabel)
+        // 計數和 ⌘ 編號是兩件事，多留一點距離，免得把編號看成另一個數量。
+        firstLine.setCustomSpacing(Spacing.small, after: tallyView)
         let secondLine = NSStackView(views: [detailIcon, detailLabel, checkIcon, countLabel])
         secondLine.spacing = Spacing.tight
         // 檢查符號和數量是兩件事，多留一點距離，免得看成一組。
@@ -1232,10 +1243,12 @@ private final class WorkspaceRowView: NSTableCellView {
         countLabel.isHidden = isNotice || row.status == nil
         countLabel.stringValue = row.runningCount.text
         shortcutLabel.stringValue = row.shortcutNumber.map { "⌘\($0)" } ?? ""
+        tallyView.show(row.tally)
         applyFonts()
         applyColors()
 
-        let status = row.status.map { "，\($0.spokenName)" } ?? "，沒有終端機"
+        let tally = row.tally.spokenText.map { "，\($0)" } ?? ""
+        let status = (row.status.map { "，\($0.spokenName)" } ?? "，沒有終端機") + tally
         let count = row.status == nil ? "" : "，\(row.runningCount.spokenText)"
         let shortcut = row.shortcutNumber.map { "，快捷鍵 Command \($0)" } ?? ""
         setAccessibilityLabel("\(row.name)\(status)，\(row.detail.spokenText)\(count)\(shortcut)")

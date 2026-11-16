@@ -97,6 +97,24 @@ final class SessionStatusTests: XCTestCase {
         XCTAssertEqual(manager.status(ofWorkspace: a), .exited, "結束後提示也一併清除")
     }
 
+    /// 狀態欄位只看得到 WAIT，每個終端機的狀態要另外列得出來，Sidebar 才能算出還有幾個在跑。
+    func testSessionStatusesListEveryTerminalInTheWorkspace() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let first = try XCTUnwrap(engine.createdSessions.last)
+        manager.newTab(in: a)
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+
+        first.simulateAttention(.notification(title: "Claude Code", body: "等待你的回覆"))
+
+        XCTAssertEqual(manager.sessionStatuses(ofWorkspace: a).sorted(), [.running, .waiting])
+        XCTAssertEqual(manager.status(ofWorkspace: a), .waiting, "狀態欄位仍然是合併後最優先的一個")
+        XCTAssertEqual(
+            StatusTally(manager.sessionStatuses(ofWorkspace: a)).displayedItems,
+            [.init(status: .waiting, count: 1), .init(status: .running, count: 1)])
+        XCTAssertEqual(manager.sessionStatuses(ofWorkspace: WorkspaceID()), [], "不存在的 Workspace 沒有終端機")
+    }
+
     func testFailedLaunchIsReportedAsFailed() throws {
         let manager = makeManager()
         engine.failNextSession = true

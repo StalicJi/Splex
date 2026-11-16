@@ -1125,9 +1125,14 @@ final class WorkspaceManager {
 
     /// Workspace 所有終端機合併後的狀態；沒有終端機時為 nil。
     func status(ofWorkspace workspaceID: WorkspaceID) -> SessionStatus? {
-        guard let workspace = workspace(workspaceID) else { return nil }
-        let sessionIDs = workspace.tabs.flatMap(\.paneSessions.values)
-        return SessionStatus.summary(of: sessionIDs.map { status(of: $0, in: workspaceID) })
+        SessionStatus.summary(of: sessionStatuses(ofWorkspace: workspaceID))
+    }
+
+    /// Workspace 每個終端機各自的狀態；Workspace 不存在時是空的。
+    /// 每次都會讀程序 argv，同時需要合併狀態與計數（`StatusTally`）時，呼叫一次再自己合併。
+    func sessionStatuses(ofWorkspace workspaceID: WorkspaceID) -> [SessionStatus] {
+        guard let workspace = workspace(workspaceID) else { return [] }
+        return workspace.tabs.flatMap(\.paneSessions.values).map { status(of: $0, in: workspaceID) }
     }
 
     func tabNeedsAttention(_ tabID: TabID, in workspaceID: WorkspaceID) -> Bool {
