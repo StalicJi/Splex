@@ -234,7 +234,8 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(manager.status(of: sessionID, in: a), .running)
     }
 
-    /// 過渡期 Stop hook 還在、或 Claude Code 自己也送通知時，同一件事只跳一次系統通知。
+    /// claude 窗格響鈴後緊接著讀到回答完成時，同一件事只跳一次系統通知。
+    /// （claude 窗格的桌面通知已不標示，見 `WorkspaceAttentionTests.testNotificationFromClaudePaneIsIgnored`。）
     func testSecondAlertWithinMergeWindowDoesNotNotifyAgain() throws {
         let manager = makeManager()
         let (_, _, monitor) = try makeBackgroundClaude(in: manager)
@@ -244,7 +245,7 @@ final class AgentMonitorTests: XCTestCase {
         try fixture.appendTranscript(sessionId: "s1", [])
         refresh(monitor)
 
-        try XCTUnwrap(engine.createdSessions.first).simulateAttention(.notification(title: "Claude Code", body: "好了"))
+        try XCTUnwrap(engine.createdSessions.first).simulateAttention(.bell)
         XCTAssertEqual(raised, 1)
         try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了")])
         try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle", statusUpdatedAt: 1_792_000_100_000)

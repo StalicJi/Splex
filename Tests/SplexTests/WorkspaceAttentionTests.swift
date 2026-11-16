@@ -144,6 +144,31 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertEqual(manager.latestAttention(in: a)?.reason.summary, "第二則")
     }
 
+    /// Claude Code 自己送的桌面通知（閒置、等授權）和 `AgentMonitor` 讀登記檔的提示重複，而且不會隨新一輪撤掉，
+    /// 被放大窗格蓋住時會一直卡在 WAIT，所以 claude 窗格的通知不標示；響鈴與其他程式的通知照舊。
+    func testNotificationFromClaudePaneIsIgnored() throws {
+        let manager = makeManager()
+        let (a, _, session) = try makeBackgroundSession(in: manager)
+        session.codingAgent = .claude
+
+        XCTAssertFalse(session.simulateAttention(
+            .notification(title: "Claude Code", body: "Claude is waiting for your input")))
+        XCTAssertNil(manager.latestAttention(in: a), "claude 窗格的通知交給 AgentMonitor，不重複標示")
+
+        XCTAssertTrue(session.simulateAttention(.bell), "claude 窗格的響鈴仍要標示")
+        XCTAssertEqual(manager.latestAttention(in: a)?.reason, .terminal(.bell))
+    }
+
+    func testNotificationFromOtherProgramIsStillMarked() throws {
+        let manager = makeManager()
+        let (a, _, session) = try makeBackgroundSession(in: manager)
+        session.codingAgent = .codex
+        let notification = TerminalAttention.notification(title: "Codex", body: "完成")
+
+        XCTAssertTrue(session.simulateAttention(notification))
+        XCTAssertEqual(manager.latestAttention(in: a)?.reason, .terminal(notification))
+    }
+
     func testAttentionSummaryFallsBackToTitleThenBellText() {
         XCTAssertEqual(TerminalAttention.notification(title: "Claude Code", body: "完成").summary, "完成")
         XCTAssertEqual(TerminalAttention.notification(title: "Claude Code", body: "").summary, "Claude Code")
@@ -225,6 +250,60 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertEqual(manager.status(of: sessionID, in: a), .waiting, "claude 還在等，維持 WAIT")
         XCTAssertEqual(manager.status(ofWorkspace: a), .waiting)
         XCTAssertEqual(manager.stillWaiting(in: a), AgentWaiting(text: "等你授權", since: Date(timeIntervalSince1970: 100)))
+    }
+
+    // MARK: - Sidebar 第二行
+
+    /// Workspace A 分成兩個窗格，第二個窗格跑 claude（標題「✳ Test-M」）；回傳第二個窗格，B 為目前選取。
+    private func makeSplitWorkspace(
+        in manager: WorkspaceManager
+    ) throws -> (workspace: WorkspaceID, claudeSession: FakeTerminalSession, claudeSessionID: SessionID) {
+        let a = try createWorkspace("A", in: manager)
+        let firstPane = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        manager.split(firstPane, placement: .right, in: a)
+        let secondPane = try XCTUnwrap(
+            manager.workspace(a)?.selectedTab?.layout.paneIDs.first { $0 != firstPane })
+        let claudeSession = try XCTUnwrap(engine.createdSessions.last)
+        claudeSession.codingAgent = .claude
+        claudeSession.title = "✳ Test-M"
+        let claudeSessionID = try XCTUnwrap(manager.sessionID(for: secondPane, in: a))
+        _ = try createWorkspace("B", in: manager)
+        return (a, claudeSession, claudeSessionID)
+    }
+
+    func testAttentionLineOmitsPaneNameWhenWorkspaceHasOnePane() throws {
+        let manager = makeManager()
+        let (a, _, session) = try makeBackgroundSession(in: manager)
+        session.simulateAttention(.bell)
+
+        XCTAssertEqual(manager.attentionLine(in: a), "終端機響鈴", "只有一個窗格時不必標是哪個")
+    }
+
+    /// 有好幾個窗格時要分得出是哪個在等，被放大窗格蓋住的窗格也一樣；窗格名稱拿掉 AI CLI 的狀態符號。
+    func testAttentionLineNamesPaneWhenWorkspaceHasSeveralPanes() throws {
+        let manager = makeManager()
+        let (a, claudeSession, _) = try makeSplitWorkspace(in: manager)
+
+        claudeSession.simulateAttention(.bell)
+
+        XCTAssertEqual(manager.attentionLine(in: a), "Test-M · 終端機響鈴")
+    }
+
+    func testAttentionLineNamesStillWaitingPane() throws {
+        let manager = makeManager()
+        let (a, _, claudeSessionID) = try makeSplitWorkspace(in: manager)
+        manager.raiseAgentAlert(.waiting("等你授權"), for: claudeSessionID)
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date(timeIntervalSince1970: 100)), for: claudeSessionID)
+        XCTAssertTrue(manager.revealSession(claudeSessionID))
+
+        XCTAssertEqual(manager.attentionLine(in: a), "Test-M · 在等你：等你授權", "看過提示但 claude 還在等")
+    }
+
+    func testAttentionLineIsNilWithoutNotice() throws {
+        let manager = makeManager()
+        let (a, _, _) = try makeSplitWorkspace(in: manager)
+
+        XCTAssertNil(manager.attentionLine(in: a))
     }
 
     func testStillWaitingSkipsSessionsWithUnseenNotice() throws {

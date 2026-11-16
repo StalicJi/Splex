@@ -1025,9 +1025,44 @@ final class WorkspaceManager {
         return document.workspaces.lazy.compactMap { $0.sessions[sessionID]?.lastTitle }.first ?? "終端機"
     }
 
+    /// 窗格的顯示名稱（Sidebar 第二行、Inspector 卡片）：目前的標題，沒有時用最後記錄的標題；
+    /// AI CLI 的窗格拿掉它加在標題前的狀態符號。都沒有時是「終端機」。
+    func paneName(of sessionID: SessionID) -> String {
+        let live = liveSession(sessionID)
+        let agent = live?.codingAgent
+        let lastTitle = document.workspaces.lazy.compactMap { $0.sessions[sessionID]?.lastTitle }.first
+        return [live?.title, lastTitle].lazy.compactMap { Self.paneTitle($0, agent: agent) }.first ?? "終端機"
+    }
+
+    /// 拿掉狀態符號後的標題；空白或只剩狀態符號時為 nil，讓呼叫端改用下一個來源。
+    /// Claude Code 剛啟動時標題可能是空字串或「✳ 」，`headerTitle` 在符號後沒有文字時會原樣保留，這裡也當成沒有標題。
+    private static func paneTitle(_ title: String?, agent: CodingAgent?) -> String? {
+        guard let title else { return nil }
+        let cleaned = (agent?.headerTitle(from: title) ?? title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = cleaned.first, !(cleaned.count == 1 && CodingAgent.isStatusGlyph(first)) else { return nil }
+        return cleaned
+    }
+
     /// Workspace 中最新的一筆提示，Sidebar 用來顯示標示與說明文字。
     func latestAttention(in workspaceID: WorkspaceID) -> AttentionNotice? {
         pendingAttention.newest(in: workspaceID)
+    }
+
+    /// Sidebar 第二行的提示句：還沒看的最新提示優先，其次是看過提示但 claude 仍在等你；兩者都沒有時為 nil。
+    /// Workspace 有兩個以上窗格時，前面加「窗格名稱 · 」，分得出是哪個窗格在等（包括被放大窗格蓋住的）。
+    func attentionLine(in workspaceID: WorkspaceID) -> String? {
+        guard let workspace = workspace(workspaceID) else { return nil }
+        let line: (sessionID: SessionID, text: String)
+        if let notice = latestAttention(in: workspaceID) {
+            line = (notice.sessionID, notice.reason.summary)
+        } else if let still = stillWaitingSession(in: workspace) {
+            // 和等待提示的摘要同一句：看過提示後第二行的文字與版面都不變，Sidebar 不必重繪這一列。
+            line = (still.sessionID, AgentAlert.waiting(still.waiting.text).summary)
+        } else {
+            return nil
+        }
+        let paneCount = workspace.tabs.reduce(0) { $0 + $1.layout.paneIDs.count }
+        return paneCount > 1 ? "\(paneName(of: line.sessionID)) · \(line.text)" : line.text
     }
 
     /// 某個終端機的提示；沒有時為 nil。
@@ -1155,11 +1190,14 @@ final class WorkspaceManager {
     /// Workspace 中依 Tab、窗格順序第一個「claude 仍在等、但提示已看過」的終端機（Sidebar 第二行）。
     /// 還有沒看的提示時由提示摘要優先顯示，所以這裡跳過。
     func stillWaiting(in workspaceID: WorkspaceID) -> AgentWaiting? {
-        guard let workspace = workspace(workspaceID) else { return nil }
+        workspace(workspaceID).flatMap(stillWaitingSession(in:))?.waiting
+    }
+
+    private func stillWaitingSession(in workspace: WorkspaceModel) -> (sessionID: SessionID, waiting: AgentWaiting)? {
         let sessionIDs = workspace.tabs.flatMap { tab in tab.layout.paneIDs.compactMap { tab.paneSessions[$0] } }
         for sessionID in sessionIDs where !pendingAttention.contains(sessionID) {
             if let waiting = agentWaiting(for: sessionID) {
-                return waiting
+                return (sessionID, waiting)
             }
         }
         return nil
@@ -1247,7 +1285,8 @@ final class WorkspaceManager {
 
     /// 記下提示並通知 UI；是新的提示（之前沒有，或內容不同）時再通知系統通知的訂閱者。
     /// 同一個終端機在這段時間內、其中一筆來自 `AgentMonitor` 的第二筆提示只更新內容、不再發系統通知：
-    /// Claude Code 自己送的終端機通知、舊的 Stop hook 與 `AgentMonitor` 讀到的狀態，常常是同一件事在幾秒內先後到。
+    /// claude 窗格的響鈴與 `AgentMonitor` 讀到的狀態，常常是同一件事在幾秒內先後到
+    /// （claude 窗格的桌面通知已在 `terminalSession(_:didRequestAttention:)` 擋掉）。
     /// 終端機自己的提示之間（例如響鈴後緊接著通知）不合併，照舊各自通知。
     static let attentionMergeWindow: TimeInterval = 5
 
@@ -1544,7 +1583,10 @@ extension WorkspaceManager: TerminalSessionDelegate {
         onChange?(.attention)
     }
 
+    /// claude 窗格送的桌面通知（閒置、等授權）不標示：`AgentMonitor` 讀登記檔已經提出回答完成與在等你，
+    /// 而且那些提示會在新一輪撤掉；終端機通知不會，被放大窗格蓋住時會一直顯示 WAIT。響鈴照舊標示。
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool {
+        if case .notification = attention, session.codingAgent == .claude { return false }
         guard let (workspaceID, sessionID) = location(of: session), sessionID != viewedSessionID else {
             return false
         }

@@ -243,7 +243,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Sidebar Row（prompt 式列）
 - **第一行：** 狀態欄位、名稱（選取或 WAIT 時 600）、⌘N 快捷鍵（Data）。
-- **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。
+- **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。Workspace 有兩個以上窗格（跨 Tab 合計）時，摘要前面加「窗格名稱 · 」（`WorkspaceManager.attentionLine(in:)`，名稱與 Inspector 卡片同一個來源 `paneName(of:)`，拿掉 AI CLI 的狀態符號），被放大窗格蓋住的窗格在等時也分得出是哪一個；只有一個窗格時不加。
 - **數量欄：** `還開著/全部`（還開著＝程序活著，RUN 或 IDLE 都算）；全部開著時只顯示總數（`2`），否則顯示 `1/2`。格式只有一個定義（`RunningCount`），只顯示在 Sidebar，不在別處自己拼字串。有 tooltip「還開著／全部終端機」，並寫入該列的 accessibility label。
 - **檢查狀態：** 任務 Workspace 的第二行在任務那一層時，依序是「前段文字（任務狀態＋與任務列相同的短句，例如 `任務 · 審閱中 · 測試失敗`，短句用類別顏色）→ 檢查符號 → 終端機數量」：前段文字太長時在前段裡結尾截斷，符號**不壓縮**、和數量之間留 `Spacing.small`。符號不像任務列那樣放在短句前面，是為了比照提示層、讓 220pt 的 Sidebar 也看得到結果；完整短句寫進 tooltip（文字與符號都有）與語音名稱。第二行在提示那一層（例如 WAIT 的「回答完成」）時，畫面上不寫短句，只放同一個不壓縮的檢查符號；提示層不顯示數量，所以符號在第二行的最尾端，短句只在 tooltip 與語音名稱，WAIT 期間也看得到結果。只顯示進行中、通過、失敗三類；未完成與過期不上 Sidebar。
 - **選取：** 淺灰卡片（見 Layout 的 Sidebar），文字顏色不反白；Sidebar 取得鍵盤焦點時只有細框改成強調色。
@@ -323,6 +323,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - 我的單開著時不搶審閱與 Git 歷史的焦點，視窗層的 Esc 先關我的單再輪到 Git 歷史，⌥⌘G 等於關掉我的單並確保目前 Workspace 的 Git 歷史開著。
 
 **The Answered Rule.** 回答完成（`.agent(.answered)`）代表「輪到你」，不是「有事發生、看一眼就好」：使用者正在看那個窗格也照樣顯示 WAIT（但不發系統通知），之後只有兩件事會清掉它——在那個窗格按下會送進終端機的鍵（含貼上，只按修飾鍵不算），或 AI CLI 開始新的一輪（狀態不再是閒置，例如審閱意見自動貼進去送出）。點進窗格、⇧⌘U 跳過去、回到 App、進入審閱都只算「看到」，不清掉。響鈴、通知、等你授權、子代理失敗、長指令結束或失敗仍照舊在使用者看到時清掉。
+
+**The One Source for Claude Rule.** claude 窗格的「輪到你」只來自 `AgentMonitor` 讀登記檔（回答完成、在等你），Claude Code 自己送的桌面通知（OSC 9／777，例如「Claude is waiting for your input」、等授權）一律不標示：它和登記檔重複，而且不會隨新一輪撤掉，窗格被放大窗格蓋住時會讓 Workspace 一直停在 WAIT。claude 窗格的響鈴、其他程式（含 Codex）的通知照舊標示。
 
 **The One Count Rule.** 終端機計數只有一個定義（`RunningCount`）：全部開著只寫總數（`2`），否則 `1/2`；語音念成「2 個終端機，1 個還開著」。只顯示在 Sidebar，Inspector 不顯示終端機數量；子代理計數是另一個格式（「1 執行中/3」）。
 

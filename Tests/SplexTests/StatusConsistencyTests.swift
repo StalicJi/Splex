@@ -46,7 +46,7 @@ final class StatusConsistencyTests: XCTestCase {
         XCTAssertEqual(workspaces.attentionCount, 0, "看過的提示不在佇列裡")
         XCTAssertEqual(try sidebarBadge(of: scene.a).status, .waiting)
         let texts = try sidebarTexts(of: scene.a)
-        XCTAssertTrue(texts.contains("在等你：等你授權"), "\(texts)")
+        XCTAssertTrue(texts.contains("claude · 在等你：等你授權"), "A 有兩個窗格，前面帶窗格名稱：\(texts)")
 
         workspaces.selectWorkspace(scene.a)
         try XCTUnwrap(controller).toggleInspectorPanel(nil)
@@ -57,7 +57,7 @@ final class StatusConsistencyTests: XCTestCase {
         refreshAgents(scene.window)
 
         try assertEverySurface(shows: .running, in: scene)
-        XCTAssertFalse(try sidebarTexts(of: scene.a).contains { $0.hasPrefix("在等你") }, "不再等就不寫在等什麼")
+        XCTAssertFalse(try sidebarTexts(of: scene.a).contains { $0.contains("在等你") }, "不再等就不寫在等什麼")
     }
 
     func testSidebarSecondLineKeepsWaitingTextAfterSeen() throws {
@@ -66,7 +66,7 @@ final class StatusConsistencyTests: XCTestCase {
         refreshAgents(scene.window)
         try register(status: "waiting", waitingFor: "permission prompt")
         refreshAgents(scene.window)
-        XCTAssertTrue(try sidebarTexts(of: scene.a).contains("在等你：等你授權"), "還沒看的提示")
+        XCTAssertTrue(try sidebarTexts(of: scene.a).contains("claude · 在等你：等你授權"), "還沒看的提示")
 
         XCTAssertTrue(workspaces.revealSession(scene.claudeSession))
         workspaces.selectWorkspace(scene.b)
@@ -74,7 +74,7 @@ final class StatusConsistencyTests: XCTestCase {
 
         XCTAssertEqual(workspaces.attentionCount, 0)
         let texts = try sidebarTexts(of: scene.a)
-        XCTAssertTrue(texts.contains("在等你：等你授權"), "看過但 claude 還在等：\(texts)")
+        XCTAssertTrue(texts.contains("claude · 在等你：等你授權"), "看過但 claude 還在等：\(texts)")
     }
 
     func testTaskSecondLineShowsIdleClaude() throws {
