@@ -8,6 +8,8 @@ final class AgentUsageTests: XCTestCase {
     private var root: URL!
     private var savedProviders: Any?
     private let providersKey = "SplexUsageProviders"
+    private var savedPromptDismissed: Any?
+    private let promptDismissedKey = "SplexClaudeUsagePromptDismissed"
 
     override func setUp() async throws {
         try await super.setUp()
@@ -16,11 +18,14 @@ final class AgentUsageTests: XCTestCase {
         // 設定與 Debug App 共用 UserDefaults，測試結束後還原使用者的選擇。
         savedProviders = UserDefaults.standard.object(forKey: providersKey)
         UserDefaults.standard.removeObject(forKey: providersKey)
+        savedPromptDismissed = UserDefaults.standard.object(forKey: promptDismissedKey)
+        UserDefaults.standard.removeObject(forKey: promptDismissedKey)
     }
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: root)
         UserDefaults.standard.set(savedProviders, forKey: providersKey)
+        UserDefaults.standard.set(savedPromptDismissed, forKey: promptDismissedKey)
         try await super.tearDown()
     }
 
@@ -114,7 +119,7 @@ final class AgentUsageTests: XCTestCase {
     func testStatusViewIgnoresOlderSnapshot() throws {
         let reader = try makeReader()
         AgentUsagePreferences.setEnabled(false, for: .codex)
-        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) })
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: try makeConnection())
         refresh(view)
         XCTAssertEqual(view.usages.first?.fiveHour?.usedPercent, 23.5)
 
@@ -144,7 +149,7 @@ final class AgentUsageTests: XCTestCase {
     // MARK: - 狀態列與設定
 
     func testStatusViewShowsEnabledProvidersOnly() throws {
-        let view = AgentUsageStatusView(reader: try makeReader(), now: { Date(timeIntervalSince1970: 1_792_230_000) })
+        let view = AgentUsageStatusView(reader: try makeReader(), now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: try makeConnection())
         refresh(view)
         XCTAssertEqual(view.usages.map(\.provider), [.claude, .codex], "預設全部顯示")
         XCTAssertFalse(view.isHidden)
@@ -172,7 +177,7 @@ final class AgentUsageTests: XCTestCase {
         AgentUsagePreferences.setEnabled(false, for: .codex)
 
         var now = Date(timeIntervalSince1970: 1_792_230_970 + 60)
-        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { now })
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { now }, connection: try makeConnection())
         refresh(view)
         var segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
         XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["5h —  7d 41%"], "缺的區間佔位")
@@ -193,7 +198,7 @@ final class AgentUsageTests: XCTestCase {
     /// 定時讀取之間數字可能落後，最右邊的 ↻ 按鈕按下就立刻重讀；整段隱藏時按鈕跟著隱藏。
     func testRefreshButtonRereadsUsageImmediately() throws {
         let reader = try makeReader()
-        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) })
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: try makeConnection())
         refresh(view)
         let button = try XCTUnwrap(view.arrangedSubviews.last as? NSButton, "↻ 放在最右邊")
         XCTAssertEqual(button.toolTip, "重新整理用量")
@@ -254,6 +259,93 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertFalse(texts.contains { $0.contains(codexText) }, "取消勾選後不再說明")
     }
 
+    // MARK: - 啟用用量（狀態列提示與確認視窗）
+
+    func testStatusViewOffersConnectWhenNotConnected() throws {
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let view = makeView(connection: try makeConnection())
+        refresh(view)
+        XCTAssertEqual(view.claudeState, .notConnected)
+        XCTAssertFalse(view.isHidden)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: view).first { $0.title == "啟用用量" })
+        XCTAssertEqual(button.toolTip, "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量")
+        XCTAssertFalse(button.isBordered)
+        XCTAssertEqual(button.accessibilityLabel(), "啟用用量")
+    }
+
+    func testDeclineHidesConnectOffer() throws {
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let view = makeView(connection: try makeConnection(), prompt: { _ in .declined })
+        refresh(view)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: view).first { $0.title == "啟用用量" })
+        button.performClick(nil)
+        XCTAssertTrue(AgentUsagePreferences.isClaudePromptDismissed)
+        waitUntil("按下「不要」後提示消失") { view.isHidden }
+        XCTAssertFalse(descendants(of: NSButton.self, in: view).contains { $0.title == "啟用用量" })
+    }
+
+    func testAcceptConnectsAndShowsPlaceholder() throws {
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let connection = try makeConnection()
+        let view = makeView(connection: connection, prompt: {
+            ClaudeUsageConnectionPrompt.run(connection: $0, present: { _ in .alertFirstButtonReturn })
+        })
+        refresh(view)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: view).first { $0.title == "啟用用量" })
+        button.performClick(nil)
+
+        XCTAssertEqual(connection.currentStatusLineCommand(), ClaudeUsageConnection.statusLineCommand)
+        waitUntil("接上後顯示佔位") { view.claudeState == .connected(hasData: false) }
+        let segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
+        XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["5h —  7d —"])
+        XCTAssertTrue(segment.toolTip?.contains("已接上") == true, segment.toolTip ?? "")
+        XCTAssertTrue(segment.toolTip?.contains(ClaudeUsageConnectionPrompt.restartNotice) == true)
+        XCTAssertFalse(descendants(of: NSButton.self, in: view).contains { $0.title == "啟用用量" })
+    }
+
+    func testOverriddenStatusLineAddsHint() throws {
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let connection = try makeConnection()
+        try connection.connect()
+        let settings = home.appending(path: ".claude/settings.json")
+        try #"{"statusLine":{"type":"command","command":"echo mine"}}"#.write(to: settings, atomically: true, encoding: .utf8)
+        let view = AgentUsageStatusView(
+            reader: try makeReader(), refreshInterval: 3600,
+            now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: connection)
+        refresh(view)
+        XCTAssertEqual(view.claudeState, .overridden)
+        let segment = try XCTUnwrap(view.arrangedSubviews.first as? NSStackView)
+        XCTAssertTrue(segment.toolTip?.contains("statusline 已被改掉，到設定頁重新接上") == true, segment.toolTip ?? "")
+        XCTAssertTrue(segment.toolTip?.contains("Claude：5 小時") == true, "原本的 tooltip 仍在")
+    }
+
+    func testConfirmAlertText() {
+        let alert = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: true)
+        XCTAssertEqual(alert.messageText, "讓 Splex 接上 Claude Code 的狀態列？")
+        let text = alert.informativeText
+        XCTAssertTrue(text.contains("Splex 會修改 ~/.claude/settings.json 的 statusLine，讓 Claude Code 把 5 小時與每週用量交給 Splex。"))
+        XCTAssertTrue(text.contains("你原本的狀態列會照常顯示。"))
+        XCTAssertTrue(text.contains("改之前會備份成 settings.json.splex-backup，之後可以在 Splex 設定裡中斷連接，還原原本的設定。"))
+        XCTAssertTrue(text.contains("已經開著的 claude 要重開才會生效。"))
+        XCTAssertEqual(alert.buttons.map(\.title), ["啟用", "不要"])
+
+        let without = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: false)
+        XCTAssertFalse(without.informativeText.contains("你原本的狀態列會照常顯示"))
+    }
+
+    func testRunShowsErrorWhenSettingsInvalid() throws {
+        let connection = try makeConnection()
+        try "not json".write(to: home.appending(path: ".claude/settings.json"), atomically: true, encoding: .utf8)
+        var alerts: [NSAlert] = []
+        let outcome = ClaudeUsageConnectionPrompt.run(connection: connection, present: { alert in
+            alerts.append(alert)
+            return .alertFirstButtonReturn
+        })
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(alerts.count, 2)
+        XCTAssertEqual(alerts.last?.informativeText, ClaudeUsageConnectionError.unreadableSettings.message)
+    }
+
     // MARK: - 輔助
 
     private func visibleLabelTexts(in root: NSView?) -> [String] {
@@ -273,6 +365,26 @@ final class AgentUsageTests: XCTestCase {
         try codexLine(timestamp: "2026-10-15T02:00:00.000Z", primary: 34, secondary: 56).write(to: older, atomically: true, encoding: .utf8)
         try #"{"timestamp":"2026-10-16T01:00:00.000Z","type":"session_meta","payload":{}}"#.write(to: newer, atomically: true, encoding: .utf8)
         return AgentUsageReader(claudeSnapshot: claude, codexSessions: sessions)
+    }
+
+    private var home: URL { root.appending(path: "home") }
+
+    /// 暫存假 HOME 的 `~/.claude`：有資料夾、沒有 Splex 的接上紀錄，有快照時就是 `.ownStatusLine`。
+    private func makeConnection() throws -> ClaudeUsageConnection {
+        try FileManager.default.createDirectory(at: home.appending(path: ".claude"), withIntermediateDirectories: true)
+        return ClaudeUsageConnection(home: home, cliPath: "/nonexistent/splex")
+    }
+
+    /// 沒有任何快照與 Codex 紀錄的讀取器，用來走「還沒接上」。
+    private func makeView(
+        connection: ClaudeUsageConnection,
+        prompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = { _ in .declined }
+    ) -> AgentUsageStatusView {
+        let reader = AgentUsageReader(
+            claudeSnapshot: root.appending(path: "none/splex-usage.json"), codexSessions: root.appending(path: "none/sessions"))
+        return AgentUsageStatusView(
+            reader: reader, refreshInterval: 3600,
+            now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: connection, prompt: prompt)
     }
 
     private func refresh(_ view: AgentUsageStatusView) {
