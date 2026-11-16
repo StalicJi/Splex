@@ -317,13 +317,17 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     // MARK: - 鍵盤
 
     /// 把一次按鍵分類成對輸入列的影響。Return 在輸入法組字中只是確認組字，所以算 `.text`。
+    /// 只有不帶修飾鍵的 Return 才是送出：claude 裡 Shift／Option／Control+Return 是換行，草稿還在；
+    /// Cmd+Return 是 App 快捷鍵，比照其他 Command 組合算 `.other`。
     static func classify(
         keyCode: UInt16, modifiers: NSEvent.ModifierFlags, characters: String?, isComposing: Bool
     ) -> TerminalUserInput {
         if isComposing { return .text }
-        let isReturn = Int(keyCode) == kVK_Return || Int(keyCode) == kVK_ANSI_KeypadEnter
-        if isReturn { return .submit }
         if modifiers.contains(.command) { return .other }
+        let isReturn = Int(keyCode) == kVK_Return || Int(keyCode) == kVK_ANSI_KeypadEnter
+        if isReturn {
+            return modifiers.isDisjoint(with: [.shift, .option, .control]) ? .submit : .text
+        }
         if modifiers.contains(.control),
            Int(keyCode) == kVK_ANSI_C || characters == "c" || characters == "\u{03}" {
             return .interrupt
