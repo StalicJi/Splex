@@ -1,0 +1,216 @@
+# Repo 主管 agent 設計
+
+狀態：草稿（2026-11-16，待對抗審查與使用者審閱）
+
+## 1. 目標
+
+每個 repo 可以一鍵設定一個「主管 agent」：輪詢 GitLab 上白名單作者的新內容，分類成新需求／補充／討論／不清楚，排隊派給工作 agent，通過驗收後開 MR，人審 merge 後清理。主管的行為以預填規則提供，使用者可以修改。
+
+### 1.1 使用者拍板的決定
+
+| 題目 | 決定 |
+|---|---|
+| 執行模式 | 主管是主管 Workspace 裡的一個 claude，照說明檔跑；修改主管＝編輯規則與設定 |
+| 檔案位置 | repo 外的主管資料夾 `~/SplexSupervisors/<repo>/` |
+| 權限 | 預設允許清單（表單可改），清單外指令停下來等使用者 |
+| 輪詢觸發 | Splex 定時敲門，主管窗格閒置才貼「執行一輪」 |
+| 清理 | 主管呼叫 `splex task close`，Splex 確認 MR 已 merged 才清理 |
+| 編輯介面 | 設定表單＋規則大文字框，可還原預設 |
+| 輪詢來源 | issue 與 task（GitLab `/issues` 端點兩種都回傳）的本文與新留言、主管開的 MR 上的留言；label 過濾為選填，空白＝全部 |
+| 驗收 | 沿用 Splex Project 檢查（build／測試） |
+| worktree 初始化 | Project 層「初始化指令」＋ `SPLEX_TASK_PORT`，所有任務適用 |
+| 卡住時 | 加 `blocked` label |
+
+### 1.2 不做
+
+- 不做 Splex 原生的分類或排程狀態機；判斷全交給主管 claude。
+- 主管不能丟棄未 merge 的工作。
+- 不自動 merge MR。
+
+## 2. 架構與分工
+
+```
+主管 Workspace（cwd = ~/SplexSupervisors/<repo>/，歸在該 Project 群組、Sidebar 標「主管」）
+  └ claude ← CLAUDE.md（固定短說明）→ 每輪重讀 RULES.md（規則）＋ supervisor.json（設定值）
+       │  glab：讀 issue／task／MR 留言、回留言、改 label、開 MR
+       │  splex task new／send／status／submit／close
+       ▼
+  工作任務（現有任務：worktree＋task/ branch＋Workspace）
+       └ claude --settings <主管資料夾>/worker-settings.json
+```
+
+| 元件 | 負責 | 新增或沿用 |
+|---|---|---|
+| 主管資料夾 | `CLAUDE.md`（Splex 管、固定）、`RULES.md`（工作規則）、`supervisor.json`（表單值）、`.claude/settings.json`（主管允許清單）、`worker-settings.json`（工作 agent 允許清單）、`needs/`（需求單）、`state.json`（已處理留言、佇列、待送訊息） | 新增，由 Splex 產生 |
+| 主管設定表單 | 見第 5 節 | 新增 |
+| 定時敲門 | 每 N 分鐘檢查主管窗格，閒置才貼上並送出「執行一輪」 | 新增，參考 `ReviewFeedbackDelivery` 但要送出 Return |
+| CLI 擴充 | `task status` 帶檢查結果；`task send`；`task submit`；`task close` | 新增，協定版本 2 → 3 |
+| 並行上限 | Splex 強制：主管開的任務只算 `working`，`awaitingMerge` 不算；`task new` 與 `task send` 讓任務回到 `working` 時都要占名額；不計入既有 `cliTaskLimit`（5） | 新增 |
+| worktree 初始化 | Project 設定「初始化指令」，建好 worktree 後、啟動 agent 前執行，帶 `SPLEX_TASK_PORT` | 新增，Project 層 |
+| 驗收 | Project 檢查 | 沿用 |
+
+**邊界原則：** 判斷（分類、措辭、要不要追問）交給主管；守門（並行上限、只能清理「送出的那一版」已 merge 的任務、只有開任務的主管 Workspace 能 `send`／`submit`／`close`、送出前檢查必須通過且對應目前程式碼）交給 Splex。
+
+## 3. 一輪輪詢的資料流
+
+Splex 貼「執行一輪」後，主管依 `RULES.md` 預設順序：
+
+| 步驟 | 做什麼 | 讀寫 |
+|---|---|---|
+| 1. 讀狀態 | 讀 `supervisor.json`、`state.json` | 本機 |
+| 2. 收新東西 | `glab api` 抓 `updated_after`＝上一輪時間減 5 分鐘緩衝的 issue／task（套用 label 過濾），以及自己開的 MR；只留白名單作者、留言 id 大於已處理、非系統留言、非主管自己留的 | GitLab 讀 |
+| 3. 分類並處理 | 逐則處理，每則處理完立刻寫回 `state.json` | GitLab 寫、`needs/` |
+| 4. 巡視工作任務 | 先投遞 `state.json` 裡待送的訊息（MR 意見優先於新工作）；再對每個工作任務 `splex task status`：agent 閒置且檢查通過 → 送出（第 4 節）；檢查失敗 → `task send` 錯誤，超過重試次數 → 加 `blocked` 並在原 issue 留言；在等使用者授權 → 跳過 | Splex CLI |
+| 5. 派工 | 沒有待送訊息、且工作中任務數小於上限時，從 `queued` 依建立順序取；預估模組與進行中任務重疊就跳過、留到下一輪 | `splex task new` |
+| 6. 收尾 | 對 `review` 中的任務 `splex task close`，被拒絕（未 merge）就略過 | Splex CLI |
+
+**分類後的處理：**
+
+| 分類 | 動作 |
+|---|---|
+| 不清楚 | 原處回留言發問，加 `needs-info`；之後的回覆當作補充重新判斷 |
+| 補充（issue 留言） | 寫進 `needs/<iid>.md`；任務已在做 → `splex task send` 通知原 agent；還在排隊 → 只更新需求單 |
+| 補充（MR 留言，MR 仍開著） | 同上，`task send` 讓任務從 `awaitingMerge` 回到 `working`；名額滿被拒時存成待送訊息，下一輪優先投遞 |
+| MR 已 merge 之後的留言 | 不算補充，當成新需求處理（另開需求單與任務） |
+| 新需求 | 建 `needs/<iid>.md`（frontmatter：來源、狀態、預估模組），加 `queued` |
+| 討論 | 只記錄已讀 |
+
+**防重複：**
+- 主管留言都帶隱藏標記 `<!-- splex-supervisor reply-to:<留言id> -->`。glab 登入的是使用者本人帳號、而使用者在白名單內，沒有標記會把自己的回覆當成新需求。
+- 回留言前先查是否已有同一個 `reply-to` 的留言；寫完 GitLab 但還沒寫回 `state.json` 就當掉時，下一輪不會重複回。
+
+## 4. 任務狀態
+
+`TaskState` 新增 `awaitingMerge`。`TaskModel` 新增 `port: Int?` 與 `submittedCommit: String?`（最近一次 `submit` push 出去的 HEAD）。舊的 `tasks.json` 沒有這些欄位也必須能讀。
+
+```
+            splex task new（主管開的，名額內）
+                 ▼
+   ┌──────► working ──── 檢查失敗 → task send 錯誤（仍 working）
+   │             │ splex task submit（記下 submittedCommit）
+   │             ▼
+   │  task send  awaitingMerge ── task close 且有 sha＝submittedCommit 的 merged MR ──► 清理（沿用三步）
+   └─（名額內）── │                                                                  失敗 → cleanupFailed（沿用）
+                 └─ MR 被關閉但沒 merge → close 拒絕，留給使用者在 Splex 丟棄
+```
+
+**呼叫者授權：** `send`、`submit`、`close` 都要求呼叫者（`Requester.workspaceID`）等於任務 `origin.workspaceID`。綁 Workspace 而不綁窗格，是因為主管 claude 重開到新窗格時 `paneID` 會變。沒有 `origin` 的任務（手動建立）一律拒絕；使用者在 UI 上的操作不經過 CLI，不需要例外。被拒的請求照既有 `ControlAuditEntry` 記錄。
+
+| 指令 | Splex 守門條件 | 做的事 |
+|---|---|---|
+| `task new`（由主管 Workspace 發出） | 該主管 `working` 任務數小於 `supervisor.json` 上限 | 建 worktree → 跑 Project 初始化指令 → 以 `worker-settings.json` 啟動 claude；不計入 `cliTaskLimit` |
+| `task status` | 無 | 既有欄位外加最近一次檢查（outcome、失敗步驟、輸出尾端、指紋是否等於目前 worktree） |
+| `task submit <id>` | 呼叫者授權；狀態 `working`；最近一次檢查 `passed` 且 `endFingerprint` 等於目前 worktree 指紋 | `commitAll` → 記 HEAD 為 `submittedCommit` → `git push -u origin task/...` → 狀態改 `awaitingMerge`，回傳 branch 與 commit。MR 由主管自己 `glab mr create`；重送時再 push，MR 自動更新 |
+| `task send <id> <文字>` | 呼叫者授權；目標 agent 必須閒置；目標是 `awaitingMerge` 時要有空名額 | 貼進任務 agent 窗格並送出；`awaitingMerge` 改回 `working`。名額滿時回 `limitReached`、狀態不變 |
+| `task close <id>` | 呼叫者授權；狀態 `awaitingMerge`；GitLab 上有 `source_branch` 等於任務 branch、`state` 為 `merged`、且 `sha` 等於 `submittedCommit` 的 MR | 跑既有清理流程 |
+
+**為什麼要比對 `sha`：** 公司 GitLab 的 MR 預設 merge 後刪除 source branch（`should_remove_source_branch: true`）。任務再改、再 push 會重建同名 branch，舊的 merged MR 仍查得到同一個 `source_branch`；只看 branch 名稱會讓舊 MR 放行清理尚未 merge 的新工作。MR 是主管以 glab 開的，Splex 不知道 IID，所以用 merge 當下的 source HEAD（`sha`）對應「送出的那一版」。
+
+**Splex 介面配合：** `awaitingMerge` 的任務在審閱畫面隱藏「本地合併」、改顯示「開啟 MR」，保留「丟棄」，避免同一份工作本機 squash 又在 GitLab merge。
+
+## 5. 設定表單與一鍵建立
+
+**入口：** 與「編輯檢查」（`editTaskChecks`）同一處，以及 Sidebar Project 群組右鍵。沒有主管時顯示「設定主管…」，有主管時顯示「編輯主管…」「移除主管…」。
+
+**欄位（全部預填）：**
+
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| GitLab 專案 | 由 `origin` 解析（`IssueScopeResolver`），唯讀 | 解析不出 GitLab 專案就不能建立 |
+| 白名單作者 | 目前登入的 GitLab 帳號 | 一行一個 username |
+| label 過濾 | 空白（全部） | |
+| 輪詢間隔 | 5 分鐘（1～60） | |
+| 並行上限 | 2（1～5） | |
+| 狀態 label | `needs-info`／`queued`／`review`／`blocked` | |
+| 檢查失敗重試 | 2 次 | |
+| 主管允許清單、工作 agent 允許清單 | 預填 Claude Code permission rule | 一行一條 |
+| 工作規則 | 使用者提供的流程展開成完整規則 | 對應 `RULES.md`，有「還原預設」 |
+
+Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（沒有檢查時 `submit` 永遠不會通過）。
+
+**按「建立」後：**
+1. 建 `~/SplexSupervisors/<repo 目錄名>/`，撞名加 `-2`；資料夾已存在時不覆蓋 `needs/`、`state.json`。
+2. 寫入檔案。`CLAUDE.md` 只有固定短說明：「每輪開始先重新讀 `RULES.md` 與 `supervisor.json`」。理由：claude 只在啟動時讀 `CLAUDE.md`，規則另放、每輪重讀，修改下一輪生效。
+3. `ProjectModel` 新增 `supervisor`（資料夾路徑、Workspace ID、是否暫停）。
+4. 建主管 Workspace「主管 · <repo>」，歸在該 Project 群組，Sidebar 標「主管」，預設指令 `claude`（透過登入 shell）。
+5. 第一次啟動時 claude 會跳「信任這個資料夾」，需要使用者按一次。
+6. 開始敲門；第一輪由主管建立缺少的 label（寫在規則裡）。
+
+**生效時機：**
+
+| 改了什麼 | 何時生效 |
+|---|---|
+| 規則、`supervisor.json` | 下一輪 |
+| 工作 agent 允許清單 | 下一個新任務（啟動時 `--settings`） |
+| 主管允許清單 | 重啟主管 claude；偵測到有改時按鈕變「儲存並重新啟動主管」 |
+
+**主管 Workspace 標題列：** 暫停／繼續、立即執行、編輯主管、開啟資料夾，顯示下一輪時間。
+
+**移除主管：** 關閉主管 Workspace、停止敲門，進行中任務不受影響；資料夾保留並告知路徑。
+
+**敲門判斷（純函式）：**
+
+| 條件 | 結果 |
+|---|---|
+| 已暫停、找不到主管窗格、claude 沒在跑 | 不敲；標題列顯示「主管沒在執行」與重新啟動 |
+| 狀態 busy、在等使用者、unknown（含信任對話框） | 這次跳過 |
+| 窗格有未送出輸入 | 跳過；標題列顯示「主管窗格有未送出的輸入」 |
+| 主管窗格是作用中視窗裡的作用中窗格（使用者正在看） | 跳過 |
+| 閒置且到時間 | 貼上「執行一輪（Splex 排程 HH:mm）」並送出 |
+
+**未送出輸入的判斷：** 每個窗格記一個旗標，由 Splex 在鍵盤輸入路徑（`GhosttySurfaceView.keyDown`、貼上、輸入法 `insertText`）更新：可見字元、貼上、輸入法輸入設為 true；Return、Ctrl-C 清為 false。只追蹤使用者的輸入，Splex 自己貼的敲門文字不算。判斷偏保守，誤判時只是少敲一次。「立即執行」視為使用者知情，略過這兩列（仍檢查 busy／waiting）。
+
+不採「事件佇列」取代文字注入：claude 沒有穩定的外部收件介面（跨 session socket 是未公開的內部機制，權限模式不同時訊息會被扣住）。
+
+**通知例外：** 主管 Workspace 不套用「回答完成 WAIT」、不發系統通知；只有在等使用者授權時才亮。
+
+## 6. 錯誤處理
+
+| 情況 | 處理 |
+|---|---|
+| GitLab 連不上、`glab` 失敗 | 主管在自己的輸出說明，不改 `state.json`，下一輪重試 |
+| `task new` 超過並行上限 | 拒絕並列出工作中任務；需求留在 `queued` |
+| 初始化指令失敗或逾時（預設 5 分鐘） | 沿用建立失敗回復流程，收掉 worktree 與 branch；錯誤附指令輸出最後幾行；主管依重試規則，用完標 `blocked` |
+| `task send` 目標忙碌 | 拒絕回 `busy`；主管把待送內容留在 `state.json`，下一輪再送 |
+| `task send` 目標是 `awaitingMerge` 但名額滿 | 拒絕回 `limitReached`，狀態不變；主管存成待送訊息，下一輪優先投遞 |
+| `send`／`submit`／`close` 呼叫者不是任務的主管 Workspace，或任務沒有 `origin` | 拒絕回 `unauthorized`，寫稽核紀錄 |
+| `task submit` 狀態不是 `working`／無檢查／未通過／指紋不符／push 失敗 | 各自錯誤碼與原因，維持原狀態 |
+| `task close` 狀態不是 `awaitingMerge`／找不到 MR／MR 開著／關閉未 merge／merged 但 `sha` 不等於 `submittedCommit`／連不上 GitLab | 各自錯誤碼，不清理 |
+| Splex 重開 | 沿用 session 接回，主管接回後繼續敲門 |
+| 主管資料夾被外部刪除 | 標題列顯示錯誤、不敲門，提供「重新產生」 |
+
+**port 分配：** 從 4100 起每任務間隔 10；`SPLEX_TASK_PORT` 為起始值，初始化指令可用起始值＋0～9。任務清掉後釋放。
+
+## 7. 測試
+
+| 層級 | 內容 |
+|---|---|
+| 單元 | `SupervisorConfig` 編解碼、預設、驗證；資料夾產生器（不覆蓋 `needs/`、`state.json`）；敲門判斷每一列（含未送出輸入、作用中窗格、「立即執行」略過）；未送出輸入旗標的設定與清除；並行上限計數（`awaitingMerge` 不算、`send` 回到 `working` 時名額滿被拒）；`submit` 指紋把關與記錄 `submittedCommit`；假 GitLab 測 `close` 的 MR 狀態，含「舊 MR 已 merged 但 `sha` 不同」要拒絕；`send`／`submit`／`close` 的呼叫者授權（同 Workspace 不同窗格可、別的 Workspace 不可、無 `origin` 不可）；舊 `tasks.json` 相容；port 分配與釋放；假 `ProcessRunning` 測初始化指令；`awaitingMerge` 時審閱畫面隱藏本地合併 |
+| 隔離 | 沿用 `IssueListTestIsolationTests` 做法，測試不碰真的 `glab`／GitLab |
+| 協定 | `ControlProtocolTests` 更新到版本 3 |
+| 實機驗收 | 沙盒 GitLab 專案（待定）跑完整情境：開 issue → 不清楚回問 `needs-info` → 回覆後 `queued` → 派任務 → 檢查失敗丟回 → 通過送出、開 MR、`review` → MR 留言 → 修正重 push → 使用者 merge → `close` 清理；另驗並行上限兩種情況與相同模組依序 |
+
+## 8. 分期
+
+1. worktree 初始化與 port
+2. CLI 擴充與 `awaitingMerge`
+3. 主管設定、資料夾產生、敲門、預設規則
+
+## 9. 待定
+
+- 實機驗收用的沙盒 GitLab 專案。
+- `RULES.md` 預設全文（實作第 3 期時撰寫，需使用者審閱）。
+
+## 10. 已知限制
+
+- 被標 `blocked` 的任務在 Splex 仍是 `working`，會繼續占名額；需要使用者介入（修好後讓主管重送，或在 Splex 丟棄）。
+- 未送出輸入的旗標是啟發式：使用者用 Esc 或其他方式清掉 claude 輸入框時旗標不會清，會少敲門直到下一次 Return 或 Ctrl-C。
+
+## 11. 對抗審查裁決（2026-11-16，Codex）
+
+| # | 意見 | 裁決 |
+|---|---|---|
+| 1 | 歷史 merged MR 可放行清理後續未合併變更（high） | 接受。查證公司 GitLab MR 預設 merge 後刪除 source branch，情境成立。改為 `submit` 記 `submittedCommit`，`close` 需 merged MR 的 `sha` 相符；不存 MR IID（Splex 拿不到）。MR merge 後的留言改當新需求 |
+| 2 | `send` 繞過並行上限（high） | 接受。`awaitingMerge` 回到 `working` 也要占名額，滿了回 `limitReached`；主管下一輪先投遞待送訊息再派新工作。原先擔心的卡死不成立（工作中任務終會送出或被標 `blocked`）；`blocked` 占名額列為已知限制 |
+| 3 | 敲門會送出使用者草稿（medium） | 接受問題，不採事件佇列。改以 Splex 鍵盤輸入路徑追蹤「未送出輸入」旗標，並在主管窗格為作用中時不敲 |
+| 4 | `submit`／`close` 缺呼叫者授權（medium） | 接受。`send`／`submit`／`close` 都綁任務 `origin` 的 Workspace（不綁窗格，主管重開窗格後仍能管理）；無 `origin` 一律拒絕 |
