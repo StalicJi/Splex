@@ -121,6 +121,23 @@ final class SupervisorSheetTests: XCTestCase {
         XCTAssertTrue(hasButton("建立", in: sheet))
     }
 
+    /// 表單放在捲動區裡：內容要撐滿表單寬度，不能被擠成 0 寬（標籤截斷、欄位變細線）。
+    func testFormLaysOutAtFullWidth() async throws {
+        makeManagers()
+        let sheet = try await presentSheet()
+        let content = try XCTUnwrap(sheet.contentView)
+        content.layoutSubtreeIfNeeded()
+        let rulesArea = try XCTUnwrap(try textView("工作規則", in: sheet).enclosingScrollView)
+        let formScroll = try XCTUnwrap(rulesArea.enclosingScrollView, "工作規則在表單捲動區裡")
+        let document = try XCTUnwrap(formScroll.documentView)
+        XCTAssertGreaterThanOrEqual(document.frame.width, 540, "捲動內容要撐滿表單寬度")
+        XCTAssertEqual(rulesArea.frame.width, 540, accuracy: 0.5, "多行欄位維持表單寬度")
+        let rulesFrame = rulesArea.convert(rulesArea.bounds, to: content)
+        XCTAssertGreaterThanOrEqual(rulesFrame.minX, 0, "欄位不能被推到可視範圍外")
+        let caption = try XCTUnwrap(descendants(of: NSTextField.self, in: content).first { $0.stringValue == "GitLab 專案" })
+        XCTAssertGreaterThanOrEqual(caption.frame.width, caption.intrinsicContentSize.width - 0.5, "標籤不能被截斷")
+    }
+
     /// 作者與兩份允許清單是多行欄位：Tab／Shift-Tab 換欄位、不插入 tab；工作規則是大段文字，保留 Tab 插入。
     func testTabMovesFocusOutOfListAreasButIndentsRules() async throws {
         makeManagers()

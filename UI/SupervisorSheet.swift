@@ -178,26 +178,14 @@ final class SupervisorSheet: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         form.orientation = .vertical
         form.alignment = .leading
         form.spacing = 12
-        form.translatesAutoresizingMaskIntoConstraints = false
 
-        let documentView = FlippedView()
-        documentView.addSubview(form)
+        // 表單比 sheet 高，放進只垂直捲動的區塊；內容寬度由 VerticalScrollView 釘在可視寬度上。
+        // 接滑鼠時捲軸是 legacy 樣式、會佔掉寬度，預留它的寬度，表單的固定寬欄位才放得下。
+        let scrollView = VerticalScrollView(content: form)
+        let scrollerReserve = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) + 8
         NSLayoutConstraint.activate([
-            form.topAnchor.constraint(equalTo: documentView.topAnchor),
-            form.bottomAnchor.constraint(equalTo: documentView.bottomAnchor),
-            form.leadingAnchor.constraint(equalTo: documentView.leadingAnchor),
-            form.trailingAnchor.constraint(equalTo: documentView.trailingAnchor),
-        ])
-        let scrollView = NSScrollView()
-        scrollView.documentView = documentView
-        scrollView.hasVerticalScroller = true
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            scrollView.widthAnchor.constraint(equalToConstant: Self.formWidth + 16),
+            scrollView.widthAnchor.constraint(equalToConstant: Self.formWidth + scrollerReserve),
             scrollView.heightAnchor.constraint(equalToConstant: 480),
-            documentView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
         ])
 
         errorLabel.font = Typography.text
@@ -427,9 +415,4 @@ private struct RestartFailure: Error {
 private struct TextArea {
     let scrollView: NSScrollView
     let textView: NSTextView
-}
-
-/// 讓表單從上方開始捲動。
-private final class FlippedView: NSView {
-    override var isFlipped: Bool { true }
 }
