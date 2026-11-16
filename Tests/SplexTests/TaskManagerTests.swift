@@ -762,13 +762,14 @@ final class TaskManagerTests: XCTestCase {
     func testLaunchCommandsPassPromptAfterDoubleDash() {
         for agent in TaskAgent.allCases {
             let command = TaskManager.launchCommand(for: agent)
-            XCTAssertTrue(command.contains(#"\#(agent.rawValue) -- "$SPLEX_TASK_PROMPT""#), command)
+            XCTAssertTrue(command.contains(#"-- "$SPLEX_TASK_PROMPT""#), command)
+            XCTAssertTrue(command.contains("\(agent.rawValue) "), command)
             XCTAssertTrue(command.contains(#"exec "${SHELL:-/bin/zsh}" -l"#), command)
             XCTAssertFalse(command.hasPrefix("exec"), command)
         }
         XCTAssertEqual(
             TaskManager.launchCommand(for: .claude),
-            #""${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#)
+            #""${SHELL:-/bin/zsh}" -lic 'claude ${SPLEX_TASK_SETTINGS:+--settings "$SPLEX_TASK_SETTINGS"} -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#)
     }
 
     func testCodexDraftLaunchesCodex() async throws {

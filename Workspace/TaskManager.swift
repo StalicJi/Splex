@@ -79,12 +79,14 @@ final class TaskManager {
     /// 各 agent 是否接受 `--` 加位置參數的 prompt 要逐一實測，所以每個 agent 各寫一條完整字串，不用樣板代入。
     static func launchCommand(for agent: TaskAgent) -> String {
         switch agent {
-        case .claude: #""${SHELL:-/bin/zsh}" -lic 'claude -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+        case .claude: #""${SHELL:-/bin/zsh}" -lic 'claude ${SPLEX_TASK_SETTINGS:+--settings "$SPLEX_TASK_SETTINGS"} -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
         case .codex: #""${SHELL:-/bin/zsh}" -lic 'codex -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
         }
     }
     static let promptEnvironmentKey = "SPLEX_TASK_PROMPT"
     static let portEnvironmentKey = "SPLEX_TASK_PORT"
+    /// 主管開的工作 agent 要套用的 settings 檔路徑；只經環境變數傳入，不拼進指令字串，路徑有空白或引號也安全。
+    static let settingsEnvironmentKey = "SPLEX_TASK_SETTINGS"
     /// claude 從 CLI 開的任務（`origin != nil`）最多同時存在幾個；遺失與清理未完成的也算，手動建立的不算。
     static let cliTaskLimit = 5
 
@@ -294,13 +296,20 @@ final class TaskManager {
         let checks = project?.checkSettings?.checks ?? []
         let launchPrompt = TaskBrief.launchPrompt(
             description: draft.prompt, criteria: draft.acceptanceCriteria, checks: checks)
+        var launchEnvironment = [Self.promptEnvironmentKey: launchPrompt, Self.portEnvironmentKey: String(port)]
+        // codex 沒有 --settings，指令不讀這個變數，所以只對 claude 設定。
+        if draft.agentType == .claude, let origin,
+            let settingsPath = supervisorPolicy(origin.workspaceID)?.workerSettingsPath
+        {
+            launchEnvironment[Self.settingsEnvironmentKey] = settingsPath
+        }
         let workspaceID: WorkspaceID
         do {
             workspaceID = try workspaces.createWorkspace(
                 name: name, workingDirectory: preview.worktreePath, linkToProject: false,
                 firstLaunch: SessionLaunch(
                     command: Self.launchCommand(for: draft.agentType),
-                    environment: [Self.promptEnvironmentKey: launchPrompt, Self.portEnvironmentKey: String(port)]),
+                    environment: launchEnvironment),
                 select: origin == nil, projectID: project?.id)
         } catch {
             await rollBack(draft, preview)

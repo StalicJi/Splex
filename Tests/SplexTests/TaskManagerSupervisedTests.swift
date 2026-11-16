@@ -11,16 +11,18 @@ final class TaskManagerSupervisedTests: XCTestCase {
     private var checker = FakeMergeRequestChecker()
     private var saved: [TaskDocument] = []
     private var workspaces: WorkspaceManager!
+    private var engine = FakeTerminalEngine()
 
-    private func makeManager(tasks: [TaskModel], maxWorking: Int = 2) -> TaskManager {
+    private func makeManager(tasks: [TaskModel], maxWorking: Int = 2, workerSettingsPath: String? = nil) -> TaskManager {
+        engine = FakeTerminalEngine()
         workspaces = WorkspaceManager(
-            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil,
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { _ in true })
         let manager = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(tasks: tasks), save: { [unowned self] in saved.append($0) },
             directoryExists: { [unowned self] in $0 == repositoryRoot || git.worktrees.contains($0) },
             setupRunner: FakeWorktreeSetupRunner(), mergeChecker: checker)
-        let policy = SupervisedTaskPolicy(maxWorking: maxWorking, workerSettingsPath: nil)
+        let policy = SupervisedTaskPolicy(maxWorking: maxWorking, workerSettingsPath: workerSettingsPath)
         let owners = [ownerA, ownerB]
         manager.supervisorPolicy = { owners.contains($0) ? policy : nil }
         return manager
@@ -64,6 +66,43 @@ final class TaskManagerSupervisedTests: XCTestCase {
         } catch {
             XCTFail("錯誤型別不符：\(error)", file: file, line: line)
         }
+    }
+
+    // MARK: - 工作 agent 的 settings
+
+    func testSupervisedTaskGetsWorkerSettingsEnvironment() async throws {
+        let manager = makeManager(tasks: [], workerSettingsPath: "/repo/.splex/worker-settings.json")
+        _ = try await manager.create(draft, origin: origin(ownerA))
+        let environment = try XCTUnwrap(engine.createdSessions.last).configuration.environment
+        XCTAssertEqual(environment[TaskManager.settingsEnvironmentKey], "/repo/.splex/worker-settings.json")
+    }
+
+    func testManualTaskHasNoSettingsEnvironment() async throws {
+        let manager = makeManager(tasks: [], workerSettingsPath: "/repo/.splex/worker-settings.json")
+        _ = try await manager.create(draft)
+        let environment = try XCTUnwrap(engine.createdSessions.last).configuration.environment
+        XCTAssertNil(environment[TaskManager.settingsEnvironmentKey])
+    }
+
+    func testSupervisedTaskWithoutSettingsPathHasNoSettingsEnvironment() async throws {
+        let manager = makeManager(tasks: [], workerSettingsPath: nil)
+        _ = try await manager.create(draft, origin: origin(ownerA))
+        let environment = try XCTUnwrap(engine.createdSessions.last).configuration.environment
+        XCTAssertNil(environment[TaskManager.settingsEnvironmentKey])
+    }
+
+    func testWorkerSettingsPathWithSpaceAndQuoteIsPassedIntact() async throws {
+        let path = "/tmp/my repo/it's/worker-settings.json"
+        let manager = makeManager(tasks: [], workerSettingsPath: path)
+        _ = try await manager.create(draft, origin: origin(ownerA))
+        let environment = try XCTUnwrap(engine.createdSessions.last).configuration.environment
+        XCTAssertEqual(environment[TaskManager.settingsEnvironmentKey], path)
+    }
+
+    func testClaudeLaunchCommandText() {
+        XCTAssertEqual(
+            TaskManager.launchCommand(for: .claude),
+            #""${SHELL:-/bin/zsh}" -lic 'claude ${SPLEX_TASK_SETTINGS:+--settings "$SPLEX_TASK_SETTINGS"} -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#)
     }
 
     // MARK: - 名額
