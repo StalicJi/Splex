@@ -41,6 +41,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let agentMonitor: AgentMonitor
     /// 任務的專案檢查：agent 回答完成時自動執行，合併與 App 結束時停止。
     let taskChecks: TaskCheckCoordinator
+    /// repo 主管：建構時就把並行規則接上 `tasks`，並在主管 Workspace 被關掉時解除主管。
+    let supervisors: SupervisorManager
     private let sidebarItem: NSSplitViewItem
     private let inspectorItem: NSSplitViewItem
     /// 進入 Focus Mode 前 Sidebar 與 Inspector 是否收起；nil 表示不在 Focus Mode。
@@ -121,6 +123,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             manager: manager, reader: agentReader, codexReader: codexReader, inspectProcess: inspectProcess)
         taskChecks = TaskCheckCoordinator(
             tasks: self.tasks, workspaces: manager, git: git, logRoot: logRoot, makeRunner: makeCheckRunner)
+        supervisors = SupervisorManager(workspaces: manager, tasks: self.tasks, gitLab: LiveSupervisorGitLabLookup())
         feedbackDelivery = ReviewFeedbackDelivery(workspaces: manager) { [agentMonitor] in
             await agentMonitor.refreshedActivity(for: $0)
         }

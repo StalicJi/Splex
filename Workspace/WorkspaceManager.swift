@@ -74,6 +74,8 @@ final class WorkspaceManager {
     var onChange: ((WorkspaceChange) -> Void)?
     /// 出現新的「需要注意」提示時呼叫（系統通知用）；同一個終端機的提示內容沒變時不重複呼叫。
     var onAttentionRaised: ((AttentionNotice) -> Void)?
+    /// Workspace 被刪除（已存檔）後呼叫；主管用來在使用者關掉主管 Workspace 時解除設定。
+    var onWorkspaceDeleted: ((WorkspaceID) -> Void)?
 
     private let sessions: TerminalSessionManager
     private let autosaver: WorkspaceAutosaver?
@@ -272,6 +274,12 @@ final class WorkspaceManager {
     @discardableResult
     func saveWorktreeSetup(_ setup: WorktreeSetup?, forRepository root: String) -> ProjectID {
         updateProject(forRepository: root) { $0.worktreeSetup = setup }
+    }
+
+    /// 有 Project 就更新主管（nil 代表移除主管），沒有就以 `root` 建立；比照 `saveCheckSettings`。
+    @discardableResult
+    func saveSupervisorBinding(_ binding: SupervisorBinding?, forRepository root: String) -> ProjectID {
+        updateProject(forRepository: root) { $0.supervisor = binding }
     }
 
     /// 有 Project 就修改它，沒有就以 `root` 建立後再修改；只有儲存設定時才會建立 Project。
@@ -728,14 +736,16 @@ final class WorkspaceManager {
             changes.append(.content(selected))
         }
         commit(changes)
+        onWorkspaceDeleted?(id)
     }
 
     // MARK: - Tab 操作
 
-    func newTab(in workspaceID: WorkspaceID) {
+    /// `launch` 只套用在新 Tab 終端機的第一次啟動。
+    func newTab(in workspaceID: WorkspaceID, launch: SessionLaunch? = nil) {
         guard let workspace = workspace(workspaceID) else { return }
         let directory = activeWorkingDirectory(in: workspace) ?? workspace.workingDirectory
-        addTab(to: workspaceID, workingDirectory: directory)
+        addTab(to: workspaceID, workingDirectory: directory, launch: launch)
         commit([.content(workspaceID)])
     }
 
@@ -959,6 +969,16 @@ final class WorkspaceManager {
     /// 優先在上次的工作目錄啟動；目錄已不存在時改用 Workspace 目錄或家目錄。
     func restartSession(in pane: PaneID, workspaceID: WorkspaceID) {
         restart(pane, in: workspaceID, resumingConversation: false)
+    }
+
+    /// 結束窗格目前的程序（還在執行也一樣，呼叫前應先向使用者確認），在同一個窗格以 `launch` 重新啟動；
+    /// Workspace 與窗格不變，Session 換新 ID。找不到窗格時回傳 nil。
+    @discardableResult
+    func relaunchSession(in pane: PaneID, workspaceID: WorkspaceID, launch: SessionLaunch) -> SessionID? {
+        guard let sessionID = sessionID(for: pane, in: workspaceID) else { return nil }
+        sessions.terminate(sessionID)
+        launchedSSH.removeValue(forKey: sessionID)
+        return restart(pane, in: workspaceID, resumingConversation: false, launch: launch)
     }
 
     /// 開啟 App 時呼叫：上次結束（或當掉）時還在執行的終端機自動重新啟動，當時有 AI 對話的接回對話。
