@@ -1,0 +1,137 @@
+import Foundation
+
+/// 主管用來標示需求狀態的四個 GitLab label。
+struct SupervisorLabels: Codable, Equatable, Sendable {
+    var needsInfo = "needs-info"
+    var queued = "queued"
+    var review = "review"
+    var blocked = "blocked"
+
+    var all: [String] { [needsInfo, queued, review, blocked] }
+
+    fileprivate var trimmed: SupervisorLabels {
+        SupervisorLabels(
+            needsInfo: needsInfo.trimmedLine, queued: queued.trimmedLine,
+            review: review.trimmedLine, blocked: blocked.trimmedLine)
+    }
+}
+
+extension SupervisorLabels {
+    /// 缺哪個 label 就用預設名稱，不讓整份 `supervisor.json` 讀不進來。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = SupervisorLabels()
+        needsInfo = try container.decodeIfPresent(String.self, forKey: .needsInfo) ?? defaults.needsInfo
+        queued = try container.decodeIfPresent(String.self, forKey: .queued) ?? defaults.queued
+        review = try container.decodeIfPresent(String.self, forKey: .review) ?? defaults.review
+        blocked = try container.decodeIfPresent(String.self, forKey: .blocked) ?? defaults.blocked
+    }
+}
+
+/// 主管資料夾 `supervisor.json` 的內容；主管 claude 每輪重讀。
+///
+/// 屬性名稱就是 JSON key，`SupervisorDefaults.rules` 直接引用這些名稱，改名時要一起改規則。
+struct SupervisorConfig: Codable, Equatable, Sendable {
+    var schemaVersion = 1
+    /// GitLab 專案路徑，例如 `group/app`（不含主機）。
+    var gitLabProject: String
+    /// GitLab 網址（例如 `https://gitlab.example.com`）。主管資料夾不是 git repo，glab 要靠它才知道連哪台主機。
+    var gitLabBaseURL: String = ""
+    /// 任務所屬 repo 的主工作目錄；主管在自己的資料夾執行，`splex task new --repo` 要用它。
+    var repositoryRoot: String = ""
+    var allowedAuthors: [String]
+    /// 只看帶這個 label 的 issue；空白代表全部。
+    var labelFilter: String = ""
+    var pollMinutes = 5
+    var maxConcurrent = 2
+    var labels = SupervisorLabels()
+    /// 檢查失敗時把錯誤丟回工作 agent 的次數；用完就標 blocked。
+    var checkRetries = 2
+    var supervisorAllow: [String]
+    var workerAllow: [String]
+
+    static let pollRange = 1...60
+    static let concurrencyRange = 1...5
+    static let retriesRange = 0...5
+
+    enum Problem: Error, Equatable {
+        case noAuthors
+        case pollOutOfRange
+        case concurrencyOutOfRange
+        case retriesOutOfRange
+        case emptyLabel
+        case duplicateLabels
+    }
+
+    /// 儲存前的整理與檢查：作者與兩份允許清單拆行、去空白、去空行、去重；文字欄位去前後空白。
+    func validated() -> Result<SupervisorConfig, Problem> {
+        var cleaned = self
+        cleaned.gitLabProject = gitLabProject.trimmedLine
+        cleaned.gitLabBaseURL = gitLabBaseURL.trimmedLine
+        cleaned.repositoryRoot = repositoryRoot.trimmedLine
+        cleaned.allowedAuthors = Self.normalizedLines(allowedAuthors)
+        cleaned.labelFilter = labelFilter.trimmedLine
+        cleaned.labels = labels.trimmed
+        cleaned.supervisorAllow = Self.normalizedLines(supervisorAllow)
+        cleaned.workerAllow = Self.normalizedLines(workerAllow)
+
+        guard !cleaned.allowedAuthors.isEmpty else { return .failure(.noAuthors) }
+        guard Self.pollRange.contains(pollMinutes) else { return .failure(.pollOutOfRange) }
+        guard Self.concurrencyRange.contains(maxConcurrent) else { return .failure(.concurrencyOutOfRange) }
+        guard Self.retriesRange.contains(checkRetries) else { return .failure(.retriesOutOfRange) }
+        let labelNames = cleaned.labels.all
+        guard !labelNames.contains(where: \.isEmpty) else { return .failure(.emptyLabel) }
+        guard Set(labelNames).count == labelNames.count else { return .failure(.duplicateLabels) }
+        return .success(cleaned)
+    }
+
+    /// 表單的多行文字框可能整段放進一個元素，所以先拆行再整理；保留第一次出現的順序。
+    static func normalizedLines(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values
+            .flatMap { $0.components(separatedBy: .newlines) }
+            .map(\.trimmedLine)
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+}
+
+extension SupervisorConfig {
+    /// 有預設值的欄位缺了就用預設值：日後新增欄位時，舊的 `supervisor.json` 仍讀得進來。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = SupervisorConfig(gitLabProject: "", allowedAuthors: [], supervisorAllow: [], workerAllow: [])
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
+        gitLabProject = try container.decode(String.self, forKey: .gitLabProject)
+        gitLabBaseURL = try container.decodeIfPresent(String.self, forKey: .gitLabBaseURL) ?? defaults.gitLabBaseURL
+        repositoryRoot = try container.decodeIfPresent(String.self, forKey: .repositoryRoot) ?? defaults.repositoryRoot
+        allowedAuthors = try container.decode([String].self, forKey: .allowedAuthors)
+        labelFilter = try container.decodeIfPresent(String.self, forKey: .labelFilter) ?? defaults.labelFilter
+        pollMinutes = try container.decodeIfPresent(Int.self, forKey: .pollMinutes) ?? defaults.pollMinutes
+        maxConcurrent = try container.decodeIfPresent(Int.self, forKey: .maxConcurrent) ?? defaults.maxConcurrent
+        labels = try container.decodeIfPresent(SupervisorLabels.self, forKey: .labels) ?? defaults.labels
+        checkRetries = try container.decodeIfPresent(Int.self, forKey: .checkRetries) ?? defaults.checkRetries
+        supervisorAllow = try container.decode([String].self, forKey: .supervisorAllow)
+        workerAllow = try container.decode([String].self, forKey: .workerAllow)
+    }
+}
+
+/// Project 與它的主管：資料夾、主管 Workspace、是否暫停敲門。存在 `workspaces.json`。
+struct SupervisorBinding: Codable, Equatable, Sendable {
+    var directory: String
+    /// 主管 Workspace；被關掉或還沒建立時為 nil。
+    var workspaceID: WorkspaceID?
+    var isPaused = false
+}
+
+extension SupervisorBinding {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        directory = try container.decode(String.self, forKey: .directory)
+        workspaceID = (try? container.decodeIfPresent(WorkspaceID.self, forKey: .workspaceID)) ?? nil
+        isPaused = (try? container.decodeIfPresent(Bool.self, forKey: .isPaused)) ?? false
+    }
+}
+
+private extension String {
+    var trimmedLine: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}

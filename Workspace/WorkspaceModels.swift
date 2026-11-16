@@ -14,14 +14,16 @@ struct ProjectModel: Codable, Equatable, Identifiable, Sendable {
     var checkSettings: ProjectCheckSettings? = nil
     /// 建立任務 worktree 後的初始化設定；nil 代表不初始化。
     var worktreeSetup: WorktreeSetup? = nil
+    /// 這個 repo 的主管；nil 代表沒有設定主管。
+    var supervisor: SupervisorBinding? = nil
 }
 
 extension ProjectModel {
     private enum CodingKeys: String, CodingKey {
-        case id, name, rootDirectory, environment, checkSettings, worktreeSetup
+        case id, name, rootDirectory, environment, checkSettings, worktreeSetup, supervisor
     }
 
-    /// `checkSettings` 讀不懂時當成 nil，不能讓整份 `workspaces.json` 被視為損毀；其他欄位維持必填。
+    /// `checkSettings`、`worktreeSetup`、`supervisor` 讀不懂時當成 nil，不能讓整份 `workspaces.json` 被視為損毀；其他欄位維持必填。
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(ProjectID.self, forKey: .id)
@@ -30,6 +32,7 @@ extension ProjectModel {
         environment = try container.decode([String: String].self, forKey: .environment)
         checkSettings = (try? container.decodeIfPresent(ProjectCheckSettings.self, forKey: .checkSettings)) ?? nil
         worktreeSetup = (try? container.decodeIfPresent(WorktreeSetup.self, forKey: .worktreeSetup)) ?? nil
+        supervisor = (try? container.decodeIfPresent(SupervisorBinding.self, forKey: .supervisor)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -40,6 +43,7 @@ extension ProjectModel {
         try container.encode(environment, forKey: .environment)
         try container.encodeIfPresent(checkSettings, forKey: .checkSettings)
         try container.encodeIfPresent(worktreeSetup, forKey: .worktreeSetup)
+        try container.encodeIfPresent(supervisor, forKey: .supervisor)
     }
 }
 
