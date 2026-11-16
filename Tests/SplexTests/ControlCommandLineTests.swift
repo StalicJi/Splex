@@ -237,7 +237,7 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(parse(["-h"]), .help(ControlCommandLine.helpText))
         XCTAssertEqual(parse(["task", "wait", "--help"]), .help(ControlCommandLine.commandHelp("task wait")!))
         XCTAssertEqual(parse(["task", "new", "--name", "a", "--help"]), .help(ControlCommandLine.commandHelp("task new")!))
-        XCTAssertEqual(parse(["--version"]), .version("splex 0.2.0（協定 2）"))
+        XCTAssertEqual(parse(["--version"]), .version("splex 0.3.0（協定 3）"))
     }
 
     func testUsageErrorCarriesJSONFlag() {

@@ -32,7 +32,8 @@ final class ControlProtocolTests: XCTestCase {
     )
 
     func testConstantsMatchSpec() {
-        XCTAssertEqual(ControlProtocol.version, 2)
+        XCTAssertEqual(ControlProtocol.version, 3)
+        XCTAssertEqual(ControlProtocol.cliVersion, "0.3.0")
         XCTAssertEqual(ControlProtocol.maxRequestBytes, 262_144)
         XCTAssertEqual(ControlProtocol.maxPromptBytes, 65_536)
         XCTAssertEqual(ControlProtocol.maxWaitIDs, 32)
@@ -158,11 +159,13 @@ final class ControlProtocolTests: XCTestCase {
             .badRequest, .unsupported, .unauthorized, .tooLarge, .busy, .limitReached,
             .notARepository, .invalidDraft, .gitFailed, .notFound, .internal,
             .usageError, .connectionFailed,
+            .wrongState, .checksNotPassed, .notMerged, .setupFailed, .gitLabFailed,
         ]
         XCTAssertEqual(codes.map(\.rawValue), [
             "bad_request", "unsupported", "unauthorized", "too_large", "busy", "limit_reached",
             "not_a_repository", "invalid_draft", "git_failed", "not_found", "internal",
             "usage_error", "connection_failed",
+            "wrong_state", "checks_not_passed", "not_merged", "setup_failed", "gitlab_failed",
         ])
     }
 
@@ -208,5 +211,78 @@ final class ControlProtocolTests: XCTestCase {
 
         guard case .task(let task) = decoded else { return XCTFail("應解碼成單一任務") }
         XCTAssertEqual(task.createdAt.timeIntervalSince1970, 1_792_764_000.25, accuracy: 0.001)
+    }
+
+    // MARK: 協定第 3 版
+
+    func testSubmitSendCloseRoundTripAndWireShape() throws {
+        try roundTrip(request(.taskSubmit(id: "ID-1")))
+        try roundTrip(request(.taskSend(id: "ID-1", message: "請改用\n新做法")))
+        try roundTrip(request(.taskClose(id: "ID-1")))
+
+        let submit = try jsonObject(request(.taskSubmit(id: "ID-1")))
+        XCTAssertEqual(submit["command"] as? String, "task.submit")
+        XCTAssertEqual((submit["arguments"] as? [String: Any])?["id"] as? String, "ID-1")
+
+        let send = try jsonObject(request(.taskSend(id: "ID-1", message: "hi")))
+        XCTAssertEqual(send["command"] as? String, "task.send")
+        let sendArguments = try XCTUnwrap(send["arguments"] as? [String: Any])
+        XCTAssertEqual(sendArguments["id"] as? String, "ID-1")
+        XCTAssertEqual(sendArguments["message"] as? String, "hi")
+
+        let close = try jsonObject(request(.taskClose(id: "ID-1")))
+        XCTAssertEqual(close["command"] as? String, "task.close")
+        XCTAssertEqual((close["arguments"] as? [String: Any])?["id"] as? String, "ID-1")
+    }
+
+    func testTaskSendRequiresMessage() {
+        let json = #"{"version":3,"token":"t","cwd":"/","command":"task.send","arguments":{"id":"X"}}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8))) { error in
+            XCTAssertTrue(error is DecodingError)
+        }
+        let noID = #"{"version":3,"token":"t","cwd":"/","command":"task.send","arguments":{"message":"m"}}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(noID.utf8)))
+    }
+
+    func testSummaryEncodesNewFieldsAsNull() throws {
+        let result = try XCTUnwrap(try jsonObject(ControlResponse.task(summary))["result"] as? [String: Any])
+        XCTAssertTrue(result["check"] is NSNull)
+        XCTAssertTrue(result["submittedCommit"] is NSNull)
+        XCTAssertTrue(result["port"] is NSNull)
+    }
+
+    func testSummaryWithNewFieldsRoundTrips() throws {
+        var full = summary
+        full.check = ControlCheckSummary(outcome: "failed", stale: true, failedStep: "build", outputTail: "error: x")
+        full.submittedCommit = "abc1234"
+        full.port = 4110
+        try roundTrip(ControlResponse.task(full))
+
+        let bare = try jsonObject(ControlCheckSummary(outcome: "passed", stale: false, failedStep: nil, outputTail: nil))
+        XCTAssertEqual(bare["outcome"] as? String, "passed")
+        XCTAssertEqual(bare["stale"] as? Bool, false)
+        XCTAssertTrue(bare["failedStep"] is NSNull)
+        XCTAssertTrue(bare["outputTail"] is NSNull)
+    }
+
+    func testClosedResultRoundTrips() throws {
+        let response = ControlResponse.closed(ControlCloseResult(id: "ID-1", branch: "task/fix"))
+        try roundTrip(response)
+        let object = try jsonObject(response)
+        XCTAssertEqual(object["ok"] as? Bool, true)
+        let result = try XCTUnwrap(object["result"] as? [String: Any])
+        XCTAssertEqual(result["closed"] as? Bool, true)
+        XCTAssertEqual(result["id"] as? String, "ID-1")
+        XCTAssertEqual(result["branch"] as? String, "task/fix")
+    }
+
+    func testVersion2SummaryStillDecodes() throws {
+        let json = #"{"ok":true,"result":{"id":"I","name":"n","agentType":"claude","branch":"b","worktreePath":"/w","state":"working","agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00Z"}}"#
+        guard case .task(let decoded) = try JSONDecoder().decode(ControlResponse.self, from: Data(json.utf8)) else {
+            return XCTFail("應解成單一任務")
+        }
+        XCTAssertNil(decoded.check)
+        XCTAssertNil(decoded.submittedCommit)
+        XCTAssertNil(decoded.port)
     }
 }

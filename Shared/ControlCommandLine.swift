@@ -317,6 +317,9 @@ enum ControlCommandLine {
                 ? "splex: 等待逾時，上面是每個任務當下的狀態；要繼續等就再執行一次同樣的 wait。\n"
                 : ""
             return (table(result.tasks) + goneLines, stderr, exitCode)
+        case .closed(let result):
+            // 暫時的文字格式，Task 10 實作 `task close` 時再定稿。
+            return ("closed\t\(escapeField(result.id))\t\(escapeField(result.branch))\n", "", exitCode)
         case .failure(_, let message):
             return ("", "splex: \(message)\n", exitCode)
         }
@@ -324,7 +327,7 @@ enum ControlCommandLine {
 
     private static func exitCode(for response: ControlResponse) -> Int32 {
         switch response {
-        case .task, .tasks: 0
+        case .task, .tasks, .closed: 0
         case .wait(let result): result.timedOut ? 4 : 0
         case .failure(.usageError, _): 2
         case .failure(.busy, _), .failure(.connectionFailed, _): 3

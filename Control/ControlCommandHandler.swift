@@ -117,6 +117,9 @@ final class ControlCommandHandler {
             }
         case .taskWait:
             return await startWait(request).1.value
+        case .taskSubmit, .taskSend, .taskClose:
+            // 第 3 版新增的指令，App 端處理在 Task 11 實作；在那之前一律回 unsupported。
+            return .failure(.unsupported, "這個指令尚未支援")
         }
     }
 

@@ -2,8 +2,8 @@ import Foundation
 
 /// App 與 `splex` CLI 共用的協定常數。兩邊編譯同一份檔案，版本永遠一致。
 enum ControlProtocol {
-    static let version = 2
-    static let cliVersion = "0.2.0"
+    static let version = 3
+    static let cliVersion = "0.3.0"
     static let maxRequestBytes = 262_144
     static let maxPromptBytes = 65_536
     static let maxWaitIDs = 32
@@ -77,13 +77,16 @@ enum ControlCommand: Codable, Sendable, Equatable {
     case taskList
     case taskStatus(id: String)
     case taskWait(ids: [String], timeout: Int)
+    case taskSubmit(id: String)
+    case taskSend(id: String, message: String)
+    case taskClose(id: String)
 
     private enum CodingKeys: String, CodingKey {
         case command, arguments
     }
 
     private enum ArgumentKeys: String, CodingKey {
-        case name, prompt, base, repo, agentType, id, ids, timeout
+        case name, prompt, base, repo, agentType, id, ids, timeout, message
     }
 
     var wireName: String {
@@ -92,6 +95,9 @@ enum ControlCommand: Codable, Sendable, Equatable {
         case .taskList: "task.list"
         case .taskStatus: "task.status"
         case .taskWait: "task.wait"
+        case .taskSubmit: "task.submit"
+        case .taskSend: "task.send"
+        case .taskClose: "task.close"
         }
     }
 
@@ -102,7 +108,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
             self = .taskList
             return
         }
-        guard ["task.new", "task.status", "task.wait"].contains(name) else {
+        guard ["task.new", "task.status", "task.wait", "task.submit", "task.send", "task.close"].contains(name) else {
             throw ControlDecodingError.unsupportedCommand(name)
         }
         let arguments = try container.nestedContainer(keyedBy: ArgumentKeys.self, forKey: .arguments)
@@ -122,6 +128,15 @@ enum ControlCommand: Codable, Sendable, Equatable {
             ))
         case "task.status":
             self = .taskStatus(id: try arguments.decode(String.self, forKey: .id))
+        case "task.submit":
+            self = .taskSubmit(id: try arguments.decode(String.self, forKey: .id))
+        case "task.send":
+            self = .taskSend(
+                id: try arguments.decode(String.self, forKey: .id),
+                message: try arguments.decode(String.self, forKey: .message)
+            )
+        case "task.close":
+            self = .taskClose(id: try arguments.decode(String.self, forKey: .id))
         default:
             self = .taskWait(
                 ids: try arguments.decode([String].self, forKey: .ids),
@@ -148,12 +163,53 @@ enum ControlCommand: Codable, Sendable, Equatable {
         case .taskWait(let ids, let timeout):
             try arguments.encode(ids, forKey: .ids)
             try arguments.encode(timeout, forKey: .timeout)
+        case .taskSubmit(let id), .taskClose(let id):
+            try arguments.encode(id, forKey: .id)
+        case .taskSend(let id, let message):
+            try arguments.encode(id, forKey: .id)
+            try arguments.encode(message, forKey: .message)
         }
     }
 }
 
 struct OpenedBy: Codable, Sendable, Equatable {
     var workspaceName: String
+}
+
+/// 任務自動檢查的摘要。`outcome` 為 `none`／`neverRun`／`queued`／`running`／`passed`／`failed`／`couldNotStart`／`incomplete`；
+/// `stale` 表示結果對應的不是目前的 commit。
+struct ControlCheckSummary: Codable, Sendable, Equatable {
+    var outcome: String
+    var stale: Bool
+    var failedStep: String?
+    var outputTail: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case outcome, stale, failedStep, outputTail
+    }
+
+    init(outcome: String, stale: Bool, failedStep: String?, outputTail: String?) {
+        self.outcome = outcome
+        self.stale = stale
+        self.failedStep = failedStep
+        self.outputTail = outputTail
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        outcome = try container.decode(String.self, forKey: .outcome)
+        stale = try container.decode(Bool.self, forKey: .stale)
+        failedStep = try container.decodeIfPresent(String.self, forKey: .failedStep)
+        outputTail = try container.decodeIfPresent(String.self, forKey: .outputTail)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(outcome, forKey: .outcome)
+        try container.encode(stale, forKey: .stale)
+        try container.encode(failedStep, forKey: .failedStep)
+        try container.encode(outputTail, forKey: .outputTail)
+    }
 }
 
 /// 回給 CLI 的任務狀態。`state` 是 `TaskModel.state`，`agent` 見 spec 4.3；
@@ -169,9 +225,13 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
     var reason: String?
     var openedBy: OpenedBy?
     var createdAt: Date
+    var check: ControlCheckSummary?
+    var submittedCommit: String?
+    var port: Int?
 
     private enum CodingKeys: String, CodingKey {
         case id, name, agentType, branch, worktreePath, state, agent, reason, openedBy, createdAt
+        case check, submittedCommit, port
     }
 
     init(
@@ -184,7 +244,10 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         agent: String?,
         reason: String?,
         openedBy: OpenedBy?,
-        createdAt: Date
+        createdAt: Date,
+        check: ControlCheckSummary? = nil,
+        submittedCommit: String? = nil,
+        port: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -196,6 +259,9 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         self.reason = reason
         self.openedBy = openedBy
         self.createdAt = createdAt
+        self.check = check
+        self.submittedCommit = submittedCommit
+        self.port = port
     }
 
     init(from decoder: Decoder) throws {
@@ -219,6 +285,10 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
             throw DecodingError.dataCorruptedError(forKey: .createdAt, in: container, debugDescription: "createdAt 不是 ISO 8601 時間：\(createdText)")
         }
         createdAt = created
+        // 第 3 版新增的欄位；第 2 版的 JSON 沒有這些鍵，一律當成 nil。
+        check = try container.decodeIfPresent(ControlCheckSummary.self, forKey: .check)
+        submittedCommit = try container.decodeIfPresent(String.self, forKey: .submittedCommit)
+        port = try container.decodeIfPresent(Int.self, forKey: .port)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -233,6 +303,9 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         try container.encode(reason, forKey: .reason)
         try container.encode(openedBy, forKey: .openedBy)
         try container.encode(createdAtText, forKey: .createdAt)
+        try container.encode(check, forKey: .check)
+        try container.encode(submittedCommit, forKey: .submittedCommit)
+        try container.encode(port, forKey: .port)
     }
 
     /// 時間自己轉成字串，不依賴呼叫端 encoder 的日期策略；精度到秒（`2026-10-23T14:00:00Z`）。
@@ -244,6 +317,12 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         if let date = try? Date(text, strategy: Date.ISO8601FormatStyle()) { return date }
         return try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
+}
+
+/// `task.close` 成功後的結果：`{"closed":true,"id":…,"branch":…}`。
+struct ControlCloseResult: Codable, Sendable, Equatable {
+    var id: String
+    var branch: String
 }
 
 struct ControlWaitResult: Codable, Sendable, Equatable {
@@ -263,6 +342,11 @@ enum ControlErrorCode: String, Codable, Sendable, Equatable {
     case invalidDraft = "invalid_draft"
     case gitFailed = "git_failed"
     case notFound = "not_found"
+    case wrongState = "wrong_state"
+    case checksNotPassed = "checks_not_passed"
+    case notMerged = "not_merged"
+    case setupFailed = "setup_failed"
+    case gitLabFailed = "gitlab_failed"
     case `internal`
     /// 以下兩個只由 CLI 自己產生，App 不會回：本機參數錯誤（結束碼 2）與連不到 Splex（結束碼 3）。
     case usageError = "usage_error"
@@ -275,6 +359,7 @@ enum ControlResponse: Codable, Sendable, Equatable {
     case task(ControlTaskSummary)
     case tasks([ControlTaskSummary])
     case wait(ControlWaitResult)
+    case closed(ControlCloseResult)
     case failure(ControlErrorCode, String)
 
     private enum CodingKeys: String, CodingKey {
@@ -286,11 +371,18 @@ enum ControlResponse: Codable, Sendable, Equatable {
     }
 
     private enum ResultKeys: String, CodingKey {
-        case tasks, timedOut
+        case tasks, timedOut, closed
     }
 
     private struct TaskList: Codable {
         var tasks: [ControlTaskSummary]
+    }
+
+    /// 線上格式多一個 `closed: true` 標記，讓解碼端能和單一任務區分。
+    private struct ClosedPayload: Encodable {
+        var closed = true
+        var id: String
+        var branch: String
     }
 
     init(from decoder: Decoder) throws {
@@ -307,6 +399,8 @@ enum ControlResponse: Codable, Sendable, Equatable {
             self = .wait(try container.decode(ControlWaitResult.self, forKey: .result))
         } else if result.contains(.tasks) {
             self = .tasks(try container.decode(TaskList.self, forKey: .result).tasks)
+        } else if result.contains(.closed) {
+            self = .closed(try container.decode(ControlCloseResult.self, forKey: .result))
         } else {
             self = .task(try container.decode(ControlTaskSummary.self, forKey: .result))
         }
@@ -324,6 +418,9 @@ enum ControlResponse: Codable, Sendable, Equatable {
         case .wait(let result):
             try container.encode(true, forKey: .ok)
             try container.encode(result, forKey: .result)
+        case .closed(let result):
+            try container.encode(true, forKey: .ok)
+            try container.encode(ClosedPayload(id: result.id, branch: result.branch), forKey: .result)
         case .failure(let code, let message):
             try container.encode(false, forKey: .ok)
             var error = container.nestedContainer(keyedBy: ErrorKeys.self, forKey: .error)
