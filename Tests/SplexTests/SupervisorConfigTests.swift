@@ -187,6 +187,10 @@ final class SupervisorConfigTests: XCTestCase {
         let dispatch = try section("## 派工", in: rules)
         XCTAssertTrue(dispatch.contains("splex task list --json"))
         XCTAssertTrue(dispatch.contains("不要再開新任務"))
+        // 補登只收養自己這個主管 Workspace 開的、對應到還在排隊的需求單
+        XCTAssertTrue(dispatch.contains("`openedBy.workspaceName` 等於「主管 · <`repositoryRoot` 的最後一段路徑名>」"))
+        XCTAssertTrue(dispatch.contains("該需求單 `status` 是 `queued` 且沒有 `taskId`"))
+        XCTAssertFalse(dispatch.contains("`openedBy` 不是空的"))
 
         XCTAssertTrue(rules.contains("blockedCount: 0"))
         XCTAssertTrue(rules.contains("reply-to:blocked-<需求id>-<blockedCount>"))
@@ -198,6 +202,14 @@ final class SupervisorConfigTests: XCTestCase {
         XCTAssertTrue(delivery.contains("| `not_found` | 「任務不見了」"), "投遞")
         XCTAssertTrue(delivery.contains("回 `not_found`（不論需求是 `working` 或 `blocked`）→「任務不見了」"), "巡視")
         XCTAssertTrue(closing.contains("| `not_found` | 「任務不見了」"), "收尾")
+
+        // 寫回 blocked 後、留言前中斷：下一輪巡視要補留言與 label，沒有 taskId 的 blocked 也算
+        XCTAssertTrue(delivery.contains("需求是 `blocked`（有沒有 `taskId` 都要）→ 補 blocked 通知"))
+        XCTAssertTrue(delivery.contains("找不到帶目前 `reply-to:blocked-<需求id>-<blockedCount>` 標記的留言"))
+        XCTAssertTrue(delivery.contains("並補加 `labels.blocked`"))
+        let resend = try XCTUnwrap(delivery.range(of: "補 blocked 通知"))
+        let submitOnly = try XCTUnwrap(delivery.range(of: "需求已是 `blocked` 時只再看一件事"))
+        XCTAssertLessThan(resend.lowerBound, submitOnly.lowerBound)
     }
 
     /// 從某個二級標題取到下一個二級標題之前的內容。

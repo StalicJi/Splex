@@ -191,7 +191,12 @@ enum SupervisorDefaults {
     - `pending` 是空的（還有待送訊息時不派新工作，名額留給 MR 意見）。
     - 工作中的需求數小於 `maxConcurrent`。工作中＝`status` 是 `working`，或 `blocked` 且有 `taskId`（blocked 的任務仍占名額，要等使用者處理）。
 
-    **派工前先補登（防重複）：** 上一輪可能 `splex task new` 成功、還沒把 `taskId` 寫進需求單就中斷。檢查名額之前先執行 `splex task list --json`，對 `result.tasks` 裡每個 `openedBy` 不是空的、`name` 以「`<需求id> `」（需求 id 加一個空白）開頭、且沒有任何需求單記錄它 `id` 的任務：把 `id`、`branch` 寫進那份需求單，`status: working`、`retries: 0`，**不要再開新任務**（任務若已是 `awaitingMerge`，巡視時會照該列接著做）。
+    **派工前先補登（防重複）：** 上一輪可能 `splex task new` 成功、還沒把 `taskId` 寫進需求單就中斷。檢查名額之前先執行 `splex task list --json`。`result.tasks` 裡的任務**三個條件都成立**才補登：
+    - `openedBy.workspaceName` 等於「主管 · <`repositoryRoot` 的最後一段路徑名>」（例如 `repositoryRoot` 是 `/work/app` → `主管 · app`）。這是 Splex 建立主管 Workspace 時取的名稱，也就是你自己開的任務；`task list` 不分 repo，別的 repo 的主管或其他 Workspace 開的任務都不能動。
+    - `name` 以「`<需求id> `」（需求 id 加一個空白）開頭。
+    - 該需求單 `status` 是 `queued` 且沒有 `taskId`。
+
+    補登：把任務的 `id`、`branch` 寫進那份需求單，`status: working`、`retries: 0`，**不要再開新任務**（任務若已是 `awaitingMerge`，巡視時會照該列接著做）。任一條件不成立就不補登，照常派工。
 
     對 `queued` 需求依 `createdAt` 由舊到新：
     1. `estimatedModules` 與任一工作中需求重疊（相同路徑，或一方是另一方的上層資料夾）→ 跳過，下一輪再看。
@@ -221,9 +226,10 @@ enum SupervisorDefaults {
     | `not_found` | 「任務不見了」（見下） |
     | `wrong_state`、`unauthorized` | 移出 `pending`，「標 blocked」並說明原因 |
 
-    **再巡視**：對每個有 `taskId` 的 `working`、`blocked` 需求執行 `splex task status <taskId> --json`。
-    回 `not_found`（不論需求是 `working` 或 `blocked`）→「任務不見了」，不再往下看。
-    需求已是 `blocked` 時只看一件事：`agent` 是 `idle`、`check.outcome` 是 `passed` 且 `check.stale` 是 false → 送出；其他一律跳過，不要重複標 blocked 或留言。
+    **再巡視**：對每個 `working`、`blocked` 需求依序：
+    1. 有 `taskId` 就執行 `splex task status <taskId> --json`；回 `not_found`（不論需求是 `working` 或 `blocked`）→「任務不見了」，不再往下看。
+    2. 需求是 `blocked`（有沒有 `taskId` 都要）→ 補 blocked 通知：抓來源的留言（照「收新東西」第 2 步），找不到帶目前 `reply-to:blocked-<需求id>-<blockedCount>` 標記的留言，就用 `needs/outbox/reply-blocked-<需求id>-<blockedCount>.md` 補留言，並補加 `labels.blocked`（上一輪可能寫回 blocked 後、留言前就中斷）。沒有 `taskId` 的到此為止。
+    3. 需求已是 `blocked` 時只再看一件事：`agent` 是 `idle`、`check.outcome` 是 `passed` 且 `check.stale` 是 false → 送出；其他一律跳過，不要重複標 blocked。
     需求是 `working` 時，由上往下取第一個符合的列：
 
     | `result` 的條件 | 動作 |
@@ -249,7 +255,12 @@ enum SupervisorDefaults {
     4. 需求單 `status: review`；來源 issue 加 `labels.review`，拿掉 `labels.queued` 與 `labels.blocked`。
     5. 在來源（issue，或 MR 留言所在的 MR）回留言附 MR 連結（標記 `reply-to:mr-<需求id>-<submittedCommit 前 8 碼>`；重送時也回一則，說明 MR 已更新）。
 
-    **標 blocked：** 先把需求單 `blockedCount` 加 1、`status: blocked` 並寫回（中斷後重來時標記不變，查重才會生效）；來源 issue 加 `labels.blocked`；回留言說明卡在哪（失敗步驟、錯誤尾端或原因）與需要使用者做什麼（修好後留言讓你繼續，或在 Splex 丟棄任務）。之後使用者在來源留言 → 當補充送給工作 agent；檢查變成通過 → 照常送出；使用者在 Splex 丟棄任務 → 下一輪 `not_found`，照「任務不見了」處理，名額就會空出來。
+    **標 blocked：**
+    1. 新的次數＝`blockedCount` 加 1。Write 留言檔 `needs/outbox/reply-blocked-<需求id>-<新的次數>.md`：第一行標記 `<!-- splex-supervisor reply-to:blocked-<需求id>-<新的次數> -->`，接著說明卡在哪（失敗步驟、錯誤尾端或原因）與需要使用者做什麼（修好後留言讓你繼續，或在 Splex 丟棄任務）。
+    2. 需求單 `blockedCount` 改成新的次數、`status: blocked`，一次寫回。
+    3. 來源 issue 加 `labels.blocked`，照「防重複」用該留言檔留言。2、3 之間中斷時，下一輪巡視的「補 blocked 通知」會補上。
+
+    之後使用者在來源留言 → 當補充送給工作 agent；檢查變成通過 → 照常送出；使用者在 Splex 丟棄任務 → 下一輪 `not_found`，照「任務不見了」處理，名額就會空出來。
 
     **任務不見了（`not_found`）：** 任務已被使用者在 Splex 丟棄或清理。巡視、投遞、收尾遇到都這樣處理：
     1. 移除 `pending` 裡這個任務的訊息。
