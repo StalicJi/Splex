@@ -375,6 +375,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             _ = claudePrompt(claudeConnection)
         }
         reloadClaudeConnection()
+        // 狀態列聽這個通知重新判斷，按完不用等下一次定時更新。
+        NotificationCenter.default.post(name: AgentUsagePreferences.didChange, object: nil)
     }
 
     @objc private func appearanceChanged() {

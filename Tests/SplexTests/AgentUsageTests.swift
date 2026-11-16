@@ -322,6 +322,28 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertNil(object["statusLine"])
     }
 
+    /// 狀態列聽 `AgentUsagePreferences.didChange` 重新整理；設定頁按完接上／中斷連接後要馬上更新。
+    func testSettingsConnectionButtonsNotifyStatusBar() throws {
+        let connection = try makeConnection()
+        let gitHub = makeGitHubSettingsDoubles()
+        let settings = SettingsWindowController(
+            usageReader: { _ in nil }, claudeConnection: connection,
+            claudePrompt: { ClaudeUsageConnectionPrompt.run(connection: $0, present: { _ in .alertFirstButtonReturn }) },
+            gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
+        defer { settings.close() }
+        settings.showWindow(nil)
+
+        let connected = expectation(forNotification: AgentUsagePreferences.didChange, object: nil)
+        connectionButton(in: settings)?.performClick(nil)
+        wait(for: [connected], timeout: 1)
+        XCTAssertEqual(connectionButton(in: settings)?.title, "中斷連接")
+
+        let disconnected = expectation(forNotification: AgentUsagePreferences.didChange, object: nil)
+        connectionButton(in: settings)?.performClick(nil)
+        wait(for: [disconnected], timeout: 1)
+        XCTAssertEqual(connectionButton(in: settings)?.title, "接上 Claude Code")
+    }
+
     func testSettingsDisconnectFailureShowsErrorAlert() throws {
         let connection = try makeConnection()
         let gitHub = makeGitHubSettingsDoubles()
@@ -401,7 +423,7 @@ final class AgentUsageTests: XCTestCase {
     }
 
     func testConfirmAlertText() {
-        let alert = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: true)
+        let alert = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: true, hasSettingsFile: true)
         XCTAssertEqual(alert.messageText, "讓 Splex 接上 Claude Code 的狀態列？")
         let text = alert.informativeText
         XCTAssertTrue(text.contains("Splex 會修改 ~/.claude/settings.json 的 statusLine，讓 Claude Code 把 5 小時與每週用量交給 Splex。"))
@@ -410,8 +432,30 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertTrue(text.contains("已經開著的 claude 要重開才會生效。"))
         XCTAssertEqual(alert.buttons.map(\.title), ["啟用", "不要"])
 
-        let without = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: false)
+        let without = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: false, hasSettingsFile: true)
         XCTAssertFalse(without.informativeText.contains("你原本的狀態列會照常顯示"))
+
+        let noSettings = ClaudeUsageConnectionPrompt.makeConfirmAlert(hasOriginalStatusLine: false, hasSettingsFile: false)
+        XCTAssertFalse(noSettings.informativeText.contains("備份"), "沒有 settings.json 就沒有東西可備份")
+        XCTAssertTrue(noSettings.informativeText.contains("之後可以在 Splex 設定裡中斷連接，還原原本的設定。"))
+        XCTAssertTrue(noSettings.informativeText.contains("已經開著的 claude 要重開才會生效。"))
+    }
+
+    func testRunMentionsBackupOnlyWithSettingsFile() throws {
+        let connection = try makeConnection()
+        var texts: [String] = []
+        let decline: (NSAlert) -> NSApplication.ModalResponse = { alert in
+            texts.append(alert.informativeText)
+            return .alertSecondButtonReturn
+        }
+
+        XCTAssertEqual(ClaudeUsageConnectionPrompt.run(connection: connection, present: decline), .declined)
+        try "{}".write(to: home.appending(path: ".claude/settings.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(ClaudeUsageConnectionPrompt.run(connection: connection, present: decline), .declined)
+
+        XCTAssertEqual(texts.count, 2)
+        XCTAssertFalse(texts.first?.contains("備份") ?? true)
+        XCTAssertTrue(texts.last?.contains("settings.json.splex-backup") ?? false)
     }
 
     func testRunShowsErrorWhenSettingsInvalid() throws {

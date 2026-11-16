@@ -27,7 +27,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 底部狀態列可顯示 Claude Code 的 5 小時與每週用量（Pro／Max 訂閱才有）。
 
-- 接上：在狀態列按「啟用用量」，或到設定（⌘,）按「接上 Claude Code」，確認後 Splex 會把 `~/.claude/settings.json` 的 `statusLine` 換成轉接腳本；原本的 statusline 照常顯示。已經開著的 claude 要重開才會生效。
+- 接上：在狀態列按「啟用用量」，或到設定（⌘,）按「接上 Claude Code」，確認後 Splex 會把 `~/.claude/settings.json` 的 `statusLine` 換成轉接腳本；原本有 statusline 的話照常顯示。已經開著的 claude 要重開才會生效。
 - Splex 會動到四個檔案：`~/.claude/settings.json`（只改 `statusLine`，改之前備份成 `~/.claude/settings.json.splex-backup`）、`~/.claude/splex-statusline.sh`（轉接腳本）、`~/.claude/splex-statusline-original.json`（原本的 statusLine 設定）、`~/.claude/splex-usage.json`（用量快照）。
 - 中斷連接：到設定按「中斷連接」，`statusLine` 還原成原本的設定，並刪除 Splex 寫的三個檔案（備份檔保留）。
 - 限制：

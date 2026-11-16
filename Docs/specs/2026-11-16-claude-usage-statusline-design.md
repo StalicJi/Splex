@@ -52,9 +52,9 @@ Claude Code 只在執行 statusline 時把 `rate_limits` 交給外部程式（�
 | # | 狀態 | 判斷方式 | 狀態列 Claude 段 | 設定頁「狀態列用量」 |
 |---|---|---|---|---|
 | 1 | 沒有 Claude Code | `~/.claude` 資料夾不存在 | 不顯示 | 「沒有偵測到 Claude Code」 |
-| 2 | 已接上、有資料 | `statusLine.command` 是 Splex 的指令，快照讀得到 | 正常顯示數字 | 「已接上」＋「中斷連接」 |
-| 3 | 已接上、還沒資料 | `statusLine.command` 是 Splex 的指令，快照讀不到 | `5h —  7d —`，tooltip：「已接上，claude 下一次回應後就會出現用量。只有 Pro／Max 訂閱有用量。」 | 同一段說明＋「中斷連接」 |
-| 4 | 被別人改掉 | 有 Splex 的接上紀錄（第 5.1 節的原始設定檔），但 `statusLine.command` 已經不是 Splex 的指令 | 有快照就照常顯示（停住後超過 10 分鐘變淡），tooltip 加一句「statusline 已被改掉，到設定頁重新接上」 | 「statusline 已被改掉」＋「重新接上」 |
+| 2 | 已接上、有資料 | `statusLine.command` 是 Splex 的指令、轉接腳本存在，快照讀得到 | 正常顯示數字 | 「已接上」＋「中斷連接」 |
+| 3 | 已接上、還沒資料 | `statusLine.command` 是 Splex 的指令、轉接腳本存在，快照讀不到 | `5h —  7d —`，tooltip：「已接上，claude 下一次回應後就會出現用量。只有 Pro／Max 訂閱有用量。」 | 同一段說明＋「中斷連接」 |
+| 4 | 被別人改掉 | 有 Splex 的接上紀錄（第 5.1 節的原始設定檔），但 `statusLine.command` 已經不是 Splex 的指令；或指令是 Splex 的、轉接腳本卻不見了 | 有快照就照常顯示（停住後超過 10 分鐘變淡），tooltip 加一句「statusline 已被改掉，到設定頁重新接上」 | 「statusline 已被改掉」＋「重新接上」 |
 | 5 | 自己的 statusline 在寫 | 沒有 Splex 的接上紀錄，但快照讀得到 | 正常顯示數字，不顯示任何提示 | 「目前由你自己的 statusline 提供」＋「接上 Claude Code」（可選） |
 | 6 | 還沒接上 | 以上都不符合 | 沒按過「不要」時：Claude 圖示＋淡色「啟用用量」按鈕，tooltip：「讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量」；按過「不要」時不顯示 | 「接上 Claude Code」按鈕＋一句說明 |
 
@@ -71,7 +71,7 @@ Claude Code 只在執行 statusline 時把 `rate_limits` 交給外部程式（�
 - 內文：
   - 「Splex 會修改 ~/.claude/settings.json 的 statusLine，讓 Claude Code 把 5 小時與每週用量交給 Splex。」
   - 原本有 statusline 時加：「你原本的狀態列會照常顯示。」
-  - 「改之前會備份成 settings.json.splex-backup，之後可以在 Splex 設定裡中斷連接，還原原本的設定。」
+  - 「改之前會備份成 settings.json.splex-backup，之後可以在 Splex 設定裡中斷連接，還原原本的設定。」（沒有 `settings.json` 時只說後半句，不提備份）
   - 第 9 節查證後如果需要重開：「已經開著的 claude 要重開才會生效。」
 - 按鈕：「啟用」（預設）、「不要」。
 
@@ -84,19 +84,19 @@ Claude Code 只在執行 statusline 時把 `rate_limits` 交給外部程式（�
 ### 5.1 接上
 
 1. 讀取並解析 `settings.json`；檔案不存在時當成 `{}`。解析失敗或最外層不是物件 → 停止，回報錯誤（第 4.1 節）。
-2. `statusLine.command` 已經是 Splex 的指令 → 不做事，視為成功（重複接上）。
+2. `statusLine.command` 已經是 Splex 的指令 → 不改 `settings.json`，視為成功（重複接上）；只有轉接腳本不見時補回腳本：`original_command` 從原始設定檔取（存 `null` 或檔案不存在 → 空字串，檔案不存在時順便存 `{"statusLine": null}`；原始設定檔解不開 → 回報錯誤，不改檔）。
 3. 把目前的 `statusLine` 物件原封不動存到 `~/.claude/splex-statusline-original.json`：`{"statusLine": <原本的物件>}`；原本沒有就存 `{"statusLine": null}`。這個檔同時是「Splex 接上過」的紀錄。
 4. 把整份 `settings.json` 複製成 `settings.json.splex-backup`（覆蓋舊備份；檔案不存在就不備份）。
 5. 產生轉接腳本（第 6 節）。
 6. 新的 `statusLine`：原本的物件，只把 `type` 設為 `"command"`、`command` 換成 Splex 的指令；`padding`、`refreshInterval` 等其他欄位保留。原本沒有就是 `{"type": "command", "command": <Splex 的指令>}`。
 7. 用 `JSONSerialization`（`.prettyPrinted`、`.sortedKeys`、`.withoutEscapingSlashes`）產生整份 JSON，先寫暫存檔再換名。
 
-Splex 的指令固定為 `sh "$HOME/.claude/splex-statusline.sh"`；判斷「是不是 Splex 的指令」就是比對這個字串。
+Splex 的指令固定為 `sh "$HOME/.claude/splex-statusline.sh"`；判斷「是不是 Splex 的指令」：與這個字串相同，或指令字串含 `splex-statusline.sh`（例如 `sh ~/.claude/splex-statusline.sh`）。這種指令絕不記成原本的設定，否則腳本會呼叫自己。原始設定檔與備份檔的權限沿用 `settings.json`（沒有時 0600）。
 
 ### 5.2 中斷連接
 
 1. 讀取並解析 `settings.json`（失敗 → 回報錯誤，不改檔）。
-2. `statusLine.command` 還是 Splex 的指令 → 換回 `splex-statusline-original.json` 存的物件；存的是 `null` 就移除 `statusLine`。寫法同 5.1 第 7 步。
+2. `statusLine.command` 還是 Splex 的指令 → 換回 `splex-statusline-original.json` 存的物件；存的是 `null` 或檔案不存在就移除 `statusLine`。檔案在但解不開、最外層不是物件或沒有 `statusLine` → 改用轉接腳本的 `original_command`，把目前 `statusLine` 的 `command` 換回它（空字串就移除 `statusLine`）；腳本也讀不到 → 回報錯誤，不改任何檔案。寫法同 5.1 第 7 步。
 3. 已經不是 Splex 的指令 → 不動 `settings.json`（使用者或其他工具後來改過，不能蓋掉）。
 4. 刪除 `splex-statusline-original.json`、`splex-statusline.sh`、`splex-usage.json`。備份檔保留。
 
@@ -118,7 +118,13 @@ Splex 產生 `~/.claude/splex-statusline.sh`，內容範例：
 splex_cli='/Applications/Splex.app/Contents/Helpers/splex'
 original_command='sh /Users/someone/.claude/statusline.sh'
 
-input=$(cat)
+# 原本的指令若又執行這支腳本，第二層直接結束，避免無限遞迴。
+[ -n "$SPLEX_STATUSLINE_ACTIVE" ] && exit 0
+SPLEX_STATUSLINE_ACTIVE=1
+export SPLEX_STATUSLINE_ACTIVE
+# $(...) 會吃掉結尾的換行：多讀一個 x 再拿掉，原本的 statusline 收到的輸入才會一模一樣。
+input=$(cat; printf x)
+input=${input%x}
 if [ -x "$splex_cli" ]; then
   printf '%s' "$input" | "$splex_cli" usage record-claude >/dev/null 2>&1 &
 fi
@@ -129,7 +135,7 @@ printf '%s' "$input" | sh -c "$original_command"
 - `splex_cli` 是產生腳本時的 `Bundle.main` 裡 `Contents/Helpers/splex` 的絕對路徑；`original_command` 是原本的 `statusLine.command`（沒有就是空字串）。兩者都用單引號包住，內容裡的 `'` 轉成 `'\''`。
 - 原本沒有 statusline 時腳本不輸出任何東西，claude 的畫面和接上前一樣。
 - CLI 不存在或失敗時只略過記錄，原本的 statusline 照常。
-- Splex 啟動時：腳本存在、且腳本裡的 `splex_cli` 不存在或不可執行 → 用目前的 CLI 路徑重新產生腳本（`original_command` 從 `splex-statusline-original.json` 取）。路徑還有效就不動。
+- Splex 啟動時：腳本存在、且腳本裡的 `splex_cli` 不存在或不可執行 → 用目前的 CLI 路徑重新產生腳本（`original_command` 從 `splex-statusline-original.json` 取）。路徑還有效就不動。腳本不存在、`settings.json` 卻是 Splex 的指令時，也照 5.1 第 2 步補回腳本。以上都只在目前的 CLI 路徑可執行時做。
 
 ## 7. CLI：`splex usage record-claude`
 

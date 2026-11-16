@@ -68,7 +68,11 @@ final class ClaudeUsageConnectionTests: XCTestCase {
     }
 
     /// 照 Claude Code 的方式執行 Splex 的 statusLine 指令。
-    private func runStatusLine() throws -> Run {
+    /// 超過 `timeout` 秒還沒結束就終止它並讓測試失敗，腳本出錯（例如無限遞迴）也不會卡住整套測試。
+    private func runStatusLine(
+        input: String = statusLineInput, timeout: TimeInterval = 10,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws -> Run {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", ClaudeUsageConnection.statusLineCommand]
@@ -78,12 +82,22 @@ final class ClaudeUsageConnectionTests: XCTestCase {
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
-        try stdin.fileHandleForWriting.write(contentsOf: Data(Self.statusLineInput.utf8))
+        try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
         try stdin.fileHandleForWriting.close()
+        guard exited.wait(timeout: .now() + timeout) == .success else {
+            process.terminate()
+            XCTFail("statusLine 指令 \(timeout) 秒內沒有結束", file: file, line: line)
+            return Run(stdout: "", exitCode: -1)
+        }
         let output = stdout.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
         return Run(stdout: String(decoding: output, as: UTF8.self), exitCode: process.terminationStatus)
+    }
+
+    private func permissions(of url: URL) throws -> Int? {
+        try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
     }
 
     private func scriptText() throws -> String {
@@ -221,6 +235,200 @@ final class ClaudeUsageConnectionTests: XCTestCase {
         XCTAssertEqual(try settingsObject()["statusLine"] as? NSDictionary, splexStatusLine())
     }
 
+    // MARK: - 原始設定檔讀不到時的中斷連接（I1）
+
+    func testDisconnectFallsBackToScriptWhenOriginalRecordUnreadable() throws {
+        let commands = ["sh ~/a.sh", "printf '%s' \"it's\"\necho two"]
+        for unreadable in ["{ bad", "[1]", "{}"] {
+            for command in commands {
+                let original: NSDictionary = ["type": "command", "command": command, "padding": 2]
+                try writeSettings(["model": "opus", "statusLine": original])
+                try connection().connect()
+                try Data(unreadable.utf8).write(to: originalURL)
+
+                try connection().disconnect()
+
+                let settings = try settingsObject()
+                XCTAssertEqual(settings["statusLine"] as? NSDictionary, original, "\(unreadable) \(command)")
+                XCTAssertEqual(settings["model"] as? String, "opus")
+                XCTAssertFalse(exists(originalURL))
+                XCTAssertFalse(exists(scriptURL))
+            }
+        }
+    }
+
+    func testDisconnectFallbackRemovesStatusLineWhenScriptHadNoOriginal() throws {
+        try writeSettings(["model": "opus"])
+        try connection().connect()
+        try Data("{ bad".utf8).write(to: originalURL)
+
+        try connection().disconnect()
+
+        XCTAssertEqual(try settingsObject(), ["model": "opus"])
+    }
+
+    func testDisconnectRefusesWhenOriginalRecordAndScriptUnreadable() throws {
+        for brokenScript in [nil, "echo hi\n"] {
+            try writeSettings(["statusLine": ["type": "command", "command": "sh ~/a.sh"]])
+            try connection().connect()
+            try Data("{ bad".utf8).write(to: originalURL)
+            try FileManager.default.removeItem(at: scriptURL)
+            if let brokenScript { try Data(brokenScript.utf8).write(to: scriptURL) }
+            try Data("{}".utf8).write(to: snapshotURL)
+            let settings = try Data(contentsOf: settingsURL)
+
+            XCTAssertThrowsError(try connection().disconnect()) { error in
+                guard case .writeFailed? = error as? ClaudeUsageConnectionError else {
+                    return XCTFail("應該是 writeFailed：\(error)")
+                }
+            }
+
+            XCTAssertEqual(try Data(contentsOf: settingsURL), settings)
+            XCTAssertEqual(try Data(contentsOf: originalURL), Data("{ bad".utf8))
+            XCTAssertEqual(try? Data(contentsOf: scriptURL), brokenScript.map { Data($0.utf8) })
+            XCTAssertEqual(try Data(contentsOf: snapshotURL), Data("{}".utf8))
+        }
+    }
+
+    func testDisconnectRemovesStatusLineWhenOriginalRecordMissing() throws {
+        try writeSettings(["model": "opus", "statusLine": ["type": "command", "command": "sh ~/a.sh"]])
+        try connection().connect()
+        try FileManager.default.removeItem(at: originalURL)
+
+        try connection().disconnect()
+
+        XCTAssertEqual(try settingsObject(), ["model": "opus"])
+        XCTAssertFalse(exists(scriptURL))
+    }
+
+    // MARK: - 轉接腳本被刪掉（I2）
+
+    func testMissingScriptIsOverriddenAndConnectRestoresIt() throws {
+        try writeSettings(["statusLine": ["type": "command", "command": "sh ~/a.sh"]])
+        try connection().connect()
+        let settings = try Data(contentsOf: settingsURL)
+        let original = try Data(contentsOf: originalURL)
+        try FileManager.default.removeItem(at: scriptURL)
+
+        XCTAssertEqual(connection().state(hasUsageData: true), .overridden)
+
+        try connection().connect()
+
+        let script = try scriptText()
+        XCTAssertTrue(script.contains("\noriginal_command='sh ~/a.sh'\n"), script)
+        XCTAssertTrue(script.contains("\nsplex_cli='\(Self.fakeCLIPath)'\n"), script)
+        XCTAssertEqual(try permissions(of: scriptURL), 0o755)
+        XCTAssertEqual(try Data(contentsOf: settingsURL), settings)
+        XCTAssertEqual(try Data(contentsOf: originalURL), original)
+        XCTAssertEqual(connection().state(hasUsageData: true), .connected(hasData: true))
+    }
+
+    func testConnectRestoresMissingScriptWithoutOriginalRecord() throws {
+        // 例如 settings.json 從別台電腦同步過來，只有 Splex 的指令。
+        try writeSettings(["statusLine": splexStatusLine()])
+        let settings = try Data(contentsOf: settingsURL)
+
+        try connection().connect()
+
+        XCTAssertTrue(try scriptText().contains("\noriginal_command=''\n"))
+        XCTAssertEqual(try parsedObject(at: originalURL), ["statusLine": NSNull()])
+        XCTAssertEqual(try Data(contentsOf: settingsURL), settings)
+    }
+
+    func testConnectRefusesToRestoreScriptWhenOriginalRecordUnreadable() throws {
+        try writeSettings(["statusLine": splexStatusLine()])
+        try Data("{ bad".utf8).write(to: originalURL)
+        let settings = try Data(contentsOf: settingsURL)
+
+        XCTAssertThrowsError(try connection().connect()) { error in
+            guard case .writeFailed? = error as? ClaudeUsageConnectionError else {
+                return XCTFail("應該是 writeFailed：\(error)")
+            }
+        }
+
+        XCTAssertFalse(exists(scriptURL))
+        XCTAssertEqual(try Data(contentsOf: originalURL), Data("{ bad".utf8))
+        XCTAssertEqual(try Data(contentsOf: settingsURL), settings)
+    }
+
+    func testRepairRestoresMissingScript() throws {
+        try writeSettings(["statusLine": ["type": "command", "command": "sh ~/a.sh"]])
+        try connection().connect()
+        let settings = try Data(contentsOf: settingsURL)
+        try FileManager.default.removeItem(at: scriptURL)
+
+        connection(cliPath: "/nonexistent/other").repairScriptIfNeeded()
+        XCTAssertFalse(exists(scriptURL), "CLI 不能執行時不補")
+
+        let workingCLI = try makeExecutable(named: "splex")
+        connection(cliPath: workingCLI).repairScriptIfNeeded()
+
+        let repaired = try scriptText()
+        XCTAssertTrue(repaired.contains("\nsplex_cli='\(workingCLI)'\n"), repaired)
+        XCTAssertTrue(repaired.contains("\noriginal_command='sh ~/a.sh'\n"), repaired)
+        XCTAssertEqual(try Data(contentsOf: settingsURL), settings)
+    }
+
+    // MARK: - 指令本身就是執行 Splex 腳本（I3）
+
+    func testStatusLineRunningSplexScriptCountsAsConnected() throws {
+        try writeSettings(["statusLine": ["type": "command", "command": "sh ~/a.sh"]])
+        try connection().connect()
+        try writeSettings(["statusLine": ["type": "command", "command": "sh ~/.claude/splex-statusline.sh"]])
+
+        XCTAssertEqual(connection().state(hasUsageData: false), .connected(hasData: false))
+
+        try FileManager.default.removeItem(at: scriptURL)
+        try connection().connect()
+
+        let script = try scriptText()
+        XCTAssertTrue(script.contains("\noriginal_command='sh ~/a.sh'\n"), script)
+    }
+
+    func testConnectNeverRecordsSplexScriptAsOriginal() throws {
+        try writeSettings(["statusLine": ["type": "command", "command": "sh ~/.claude/splex-statusline.sh", "padding": 1]])
+
+        try connection().connect()
+
+        let script = try scriptText()
+        XCTAssertFalse(script.contains("\noriginal_command='sh ~/.claude/splex-statusline.sh'"), script)
+        XCTAssertTrue(script.contains("\noriginal_command=''\n"), script)
+        XCTAssertEqual(try parsedObject(at: originalURL), ["statusLine": NSNull()])
+
+        try connection().disconnect()
+        XCTAssertNil(try settingsObject()["statusLine"])
+    }
+
+    // MARK: - 權限與 settings.json 是否存在（M2、M4）
+
+    func testRecordAndBackupFollowSettingsPermissions() throws {
+        try writeSettings(["model": "opus"])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+        // 舊的備份檔權限比較寬，覆蓋後也要跟著收緊。
+        try Data("old".utf8).write(to: backupURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: backupURL.path)
+
+        try connection().connect()
+
+        XCTAssertEqual(try permissions(of: backupURL), 0o600)
+        XCTAssertEqual(try permissions(of: originalURL), 0o600)
+        XCTAssertEqual(try permissions(of: settingsURL), 0o600)
+    }
+
+    func testRecordIsOwnerOnlyWithoutSettings() throws {
+        try connection().connect()
+
+        XCTAssertEqual(try permissions(of: originalURL), 0o600)
+    }
+
+    func testHasSettingsFile() throws {
+        XCTAssertFalse(connection().hasSettingsFile)
+
+        try writeSettings(["model": "opus"])
+
+        XCTAssertTrue(connection().hasSettingsFile)
+    }
+
     // MARK: - 狀態
 
     func testStates() throws {
@@ -331,6 +539,28 @@ final class ClaudeUsageConnectionTests: XCTestCase {
 
         XCTAssertEqual(run.stdout, "it's|\(home.path)", file: file, line: line)
         XCTAssertEqual(run.exitCode, 0, file: file, line: line)
+    }
+
+    func testScriptKeepsTrailingNewlineOfInput() throws {
+        try writeSettings(["statusLine": ["type": "command", "command": "wc -c"]])
+        try connection().connect()
+
+        let run = try runStatusLine(input: "{\"a\":1}\n")
+
+        XCTAssertEqual(run.stdout.trimmingCharacters(in: .whitespacesAndNewlines), "8")
+    }
+
+    /// 遞迴防護：原本的指令又執行 Splex 腳本時要立刻結束，不能一層層叫下去。
+    func testScriptStopsWhenOriginalCommandRunsItself() throws {
+        let script = ClaudeUsageConnection.script(
+            cliPath: Self.fakeCLIPath, originalCommand: ClaudeUsageConnection.statusLineCommand)
+        try Data(script.utf8).write(to: scriptURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let run = try runStatusLine(timeout: 2)
+
+        XCTAssertEqual(run.exitCode, 0)
+        XCTAssertEqual(run.stdout, "")
     }
 
     func testScriptRecordsUsageWithRealCLI() throws {
