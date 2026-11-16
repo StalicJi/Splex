@@ -134,6 +134,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         taskChecks = TaskCheckCoordinator(
             tasks: self.tasks, workspaces: manager, git: git, logRoot: logRoot, makeRunner: makeCheckRunner)
         supervisors = SupervisorManager(workspaces: manager, tasks: self.tasks, gitLab: LiveSupervisorGitLabLookup())
+        manager.suppressesAnsweredAlert = { [weak supervisors] id in
+            supervisors?.supervisorWorkspaceIDs.contains(id) == true
+        }
         feedbackDelivery = ReviewFeedbackDelivery(workspaces: manager) { [agentMonitor] in
             await agentMonitor.refreshedActivity(for: $0)
         }

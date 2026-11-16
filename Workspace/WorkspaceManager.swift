@@ -84,6 +84,10 @@ final class WorkspaceManager {
     private let isAppActive: () -> Bool
     /// 目前選取的 Workspace 的終端機是否被 Git 歷史或審閱蓋住；由內容區設定，預設 false。
     var isTerminalCovered: () -> Bool = { false }
+
+    /// 回傳 true 的 Workspace 不套用「回答完成」提示（主管每幾分鐘跑一輪，不該一直閃 WAIT 與跳通知）。
+    /// 其他提示（等授權、子代理失敗）不受影響。
+    var suppressesAnsweredAlert: (WorkspaceID) -> Bool = { _ in false }
     /// 終端機前景 AI CLI 目前的對話；不是 AI CLI 或對不上時回傳 nil。
     private let locateConversation: @MainActor (TerminalSession) -> AgentConversation?
     private var pendingAttention = AttentionQueue()
@@ -1208,6 +1212,7 @@ final class WorkspaceManager {
         guard !isViewed || !reason.clearsWhenSeen, sessions.isLive(sessionID),
               let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id
         else { return false }
+        if case .answered = alert, suppressesAnsweredAlert(workspaceID) { return false }
         raiseAttention(
             AttentionNotice(sessionID: sessionID, workspaceID: workspaceID, reason: reason, receivedAt: Date()),
             notifiesSystem: !isViewed)
