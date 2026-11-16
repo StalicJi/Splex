@@ -18,7 +18,8 @@ final class TaskManagerSupervisedTests: XCTestCase {
             directoryExists: { _ in true })
         let manager = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(tasks: tasks), save: { [unowned self] in saved.append($0) },
-            directoryExists: { _ in true }, setupRunner: FakeWorktreeSetupRunner(), mergeChecker: checker)
+            directoryExists: { [unowned self] in $0 == repositoryRoot || git.worktrees.contains($0) },
+            setupRunner: FakeWorktreeSetupRunner(), mergeChecker: checker)
         let policy = SupervisedTaskPolicy(maxWorking: maxWorking, workerSettingsPath: nil)
         let owners = [ownerA, ownerB]
         manager.supervisorPolicy = { owners.contains($0) ? policy : nil }
@@ -240,6 +241,98 @@ final class TaskManagerSupervisedTests: XCTestCase {
         }
         XCTAssertFalse(manager.isBusy(task.id))
     }
+
+    // MARK: - 交錯（await 期間狀態改變）
+
+    /// 等到閘門前有呼叫停住。
+    private func waitUntilHeld(_ gate: FakeTaskGit.Gate) async {
+        // 設上限，條件永遠不成立時讓測試失敗而不是卡死。
+        for _ in 0..<10_000 where !gate.isWaiting { await Task.yield() }
+        XCTAssertTrue(gate.isWaiting, "預期有呼叫停在閘門前")
+    }
+
+    func testCloseDoesNotCleanUpWhenReopenedDuringCheck() async throws {
+        let task = makeTask("race", state: .awaitingMerge, owner: ownerA, submittedCommit: "abc")
+        let manager = makeManager(tasks: [task])
+        let gate = checker.holdCheck()
+        let closing = Task { try await manager.close(task.id) }
+        await waitUntilHeld(gate)
+        await assertError({ $0 == .busy }) { _ = try await manager.sendFeedback(task.id) { .pasted } }
+        gate.release()
+        try await closing.value
+        XCTAssertNil(manager.task(task.id))
+    }
+
+    func testSendFeedbackRejectsWhileSubmitting() async throws {
+        let task = makeTask("sub", passedAt: "fingerprint-0")
+        let manager = makeManager(tasks: [task])
+        let gate = git.holdPush()
+        let submitting = Task { try await manager.submit(task.id) }
+        await waitUntilHeld(gate)
+        var delivered = false
+        await assertError({ $0 == .busy }) { _ = try await manager.sendFeedback(task.id) { delivered = true; return .pasted } }
+        XCTAssertFalse(delivered)
+        gate.release()
+        _ = try await submitting.value
+        XCTAssertEqual(manager.task(task.id)?.state, .awaitingMerge)
+    }
+
+    func testSubmitDoesNotMarkAwaitingMergeWhenStateChangedDuringPush() async throws {
+        let task = makeTask("push2", passedAt: "fingerprint-0")
+        let manager = makeManager(tasks: [task])
+        let gate = git.holdPush()
+        let submitting = Task { try await manager.submit(task.id) }
+        await waitUntilHeld(gate)
+        manager.startReview(task.id)
+        gate.release()
+        do { _ = try await submitting.value; XCTFail("應該丟錯") } catch {
+            guard case TaskManagerError.wrongState = error else { return XCTFail("錯誤不符：\(error)") }
+        }
+        XCTAssertEqual(manager.task(task.id)?.state, .reviewing)
+        XCTAssertNil(manager.task(task.id)?.submittedCommit)
+    }
+
+    func testReopensCannotExceedLimitTogether() async throws {
+        let first = makeTask("r1", state: .awaitingMerge, owner: ownerA)
+        let second = makeTask("r2", state: .awaitingMerge, owner: ownerA)
+        let manager = makeManager(tasks: [first, second, makeTask("w", owner: ownerA)])
+        let gate = FakeTaskGit.Gate()
+        let firstReopen = Task { try await manager.sendFeedback(first.id) { await gate.wait(); return .pasted } }
+        await waitUntilHeld(gate)
+        await assertError({ if case .limitReached = $0 { return true } else { return false } }) {
+            _ = try await manager.sendFeedback(second.id) { .pasted }
+        }
+        gate.release()
+        _ = try await firstReopen.value
+        XCTAssertEqual(manager.task(first.id)?.state, .working)
+        XCTAssertEqual(manager.task(second.id)?.state, .awaitingMerge)
+    }
+
+    func testCreateInProgressReservesSlot() async throws {
+        let manager = makeManager(tasks: [makeTask("w", owner: ownerA), makeTask("p", state: .awaitingMerge, owner: ownerA)])
+        let gate = git.holdAddWorktree()
+        let creating = Task { try await manager.create(draft, origin: origin(ownerA)) }
+        await waitUntilHeld(gate)
+        await assertError({ if case .limitReached = $0 { return true } else { return false } }) {
+            _ = try await manager.sendFeedback(manager.tasks.first { $0.state == .awaitingMerge }!.id) { .pasted }
+        }
+        gate.release()
+        _ = try? await creating.value
+        // 建立結束後預留釋放：不再被誤擋（此時 working 已是 2 個，仍應被實際數量擋下，而不是被殘留預留擋下）。
+        let count = manager.tasks.filter { $0.origin?.workspaceID == ownerA && $0.state == .working }.count
+        XCTAssertLessThanOrEqual(count, 2)
+    }
+
+    func testSubmitRejectsChangesMadeAfterFingerprint() async throws {
+        let task = makeTask("late", passedAt: "fingerprint-0")
+        let manager = makeManager(tasks: [task])
+        git.headTreeValue = "tree-with-late-edit"
+        await assertError({ if case .checksNotPassed = $0 { return true } else { return false } }) {
+            _ = try await manager.submit(task.id)
+        }
+        XCTAssertFalse(git.calls.contains { $0.hasPrefix("push") })
+        XCTAssertEqual(manager.task(task.id)?.state, .working)
+    }
 }
 
 /// 測試用：回傳設定好的結果或錯誤，並記下查詢。
@@ -249,6 +342,14 @@ final class FakeMergeRequestChecker: MergeRequestChecking, @unchecked Sendable {
     private var _outcome: MergeRequestOutcome = .merged
     private var _error: Error?
     private var _requests: [Request] = []
+    private var _gate: FakeTaskGit.Gate?
+
+    /// 讓下一次 `check` 停住，直到 `Gate.release()`。
+    func holdCheck() -> FakeTaskGit.Gate {
+        let gate = FakeTaskGit.Gate()
+        lock.withLock { _gate = gate }
+        return gate
+    }
 
     var outcome: MergeRequestOutcome {
         get { lock.withLock { _outcome } }
@@ -261,7 +362,12 @@ final class FakeMergeRequestChecker: MergeRequestChecking, @unchecked Sendable {
     var requests: [Request] { lock.withLock { _requests } }
 
     func check(branch: String, commit: String, repositoryRoot: String) async throws -> MergeRequestOutcome {
-        try lock.withLock {
+        let gate: FakeTaskGit.Gate? = lock.withLock {
+            defer { _gate = nil }
+            return _gate
+        }
+        await gate?.wait()
+        return try lock.withLock {
             _requests.append(Request(branch: branch, commit: commit))
             if let _error { throw _error }
             return _outcome

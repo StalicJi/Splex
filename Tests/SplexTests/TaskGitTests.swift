@@ -297,6 +297,18 @@ final class TaskGitTests: XCTestCase {
         XCTAssertEqual(unchanged, afterUntrackedAdd, "內容不變指紋就不變")
     }
 
+    func testFingerprintEqualsHeadTreeAfterCommitAll() async throws {
+        let worktree = try await makeCleanWorktree()
+        try write("a.txt", "a\nchanged\n", in: worktree)
+        try write("new.txt", "new\n", in: worktree)
+        let fingerprint = try await git.worktreeFingerprint(worktree: worktree.path)
+        _ = try await git.commitAll(worktree: worktree.path, message: "收齊")
+        let headTree = try await git.headTree(worktree: worktree.path)
+        XCTAssertEqual(fingerprint, headTree)
+        let cleanFingerprint = try await git.worktreeFingerprint(worktree: worktree.path)
+        XCTAssertEqual(cleanFingerprint, headTree, "沒有變更時 commitAll 不產生 commit，指紋仍等於 HEAD tree")
+    }
+
     func testFingerprintIgnoresGitignoredFiles() async throws {
         try write(".gitignore", "ignored.log\n")
         try run("add", "-A")

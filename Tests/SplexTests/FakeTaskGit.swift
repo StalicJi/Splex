@@ -14,6 +14,8 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     private var _existingBranches: Set<String> = ["main"]
     private var _heldAddWorktree: Gate?
     private var _heldWorktreeFingerprint: Gate?
+    private var _heldPush: Gate?
+    private var _headTree = "fingerprint-0"
     private var _fingerprints: [String] = ["fingerprint-0"]
     private var _fingerprintCallCount = 0
     private var _completedFingerprintCount = 0
@@ -76,6 +78,19 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         return gate
     }
 
+    /// `headTree` 的回傳值；預設和預設指紋相同（`fingerprint-0`）。
+    var headTreeValue: String {
+        get { lock.withLock { _headTree } }
+        set { lock.withLock { _headTree = newValue } }
+    }
+
+    /// 讓下一次 `push` 停住，直到 `Gate.release()`（測試推送期間發生的事）。
+    func holdPush() -> Gate {
+        let gate = Gate()
+        lock.withLock { _heldPush = gate }
+        return gate
+    }
+
     /// `holdAddWorktree`／`holdWorktreeFingerprint` 的閘門；先 release 再被等待時直接通過。
     final class Gate: @unchecked Sendable {
         private let lock = NSLock()
@@ -94,7 +109,7 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
             waiting?.resume()
         }
 
-        fileprivate func wait() async {
+        func wait() async {
             await withCheckedContinuation { continuation in
                 let passes: Bool = lock.withLock {
                     if isReleased { return true }
@@ -233,6 +248,11 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
 
     func push(branch: String, worktree: String) async throws {
         try record("push", branch)
+        let held: Gate? = lock.withLock {
+            defer { _heldPush = nil }
+            return _heldPush
+        }
+        await held?.wait()
     }
 
     func worktreeFingerprint(worktree: String) async throws -> String {
@@ -248,6 +268,11 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
             _completedFingerprintCount += 1
             return _fingerprints[index]
         }
+    }
+
+    func headTree(worktree: String) async throws -> String {
+        try record("headTree", worktree)
+        return headTreeValue
     }
 
     func changedPaths(from: String, to: String, worktree: String) async throws -> [String] {

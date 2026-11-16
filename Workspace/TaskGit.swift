@@ -35,6 +35,8 @@ protocol TaskGit: Sendable {
 
     /// 整個 worktree 內容（含未追蹤、遵守 `.gitignore`）的 tree hash，不動任務自己的 index。
     func worktreeFingerprint(worktree: String) async throws -> String
+    /// HEAD commit 的 tree hash（`git rev-parse HEAD^{tree}`）；commit 之後和 `worktreeFingerprint` 比對，確認推上去的內容就是檢查過的內容。
+    func headTree(worktree: String) async throws -> String
     /// 兩個 tree 之間有變動的路徑，依路徑排序。
     func changedPaths(from: String, to: String, worktree: String) async throws -> [String]
 }
@@ -258,6 +260,10 @@ struct TaskGitCLI: TaskGit {
         _ = try await runner.run(["add", "-A"], in: worktree, isReadOnly: false, environment: environment)
         return try await runner.run(["write-tree"], in: worktree, isReadOnly: false, environment: environment).text
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func headTree(worktree: String) async throws -> String {
+        try await text(["rev-parse", "HEAD^{tree}"], in: worktree)
     }
 
     func changedPaths(from: String, to: String, worktree: String) async throws -> [String] {

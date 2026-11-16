@@ -104,6 +104,9 @@ final class TaskManager {
     var onWillReleaseWorktree: ((TaskID) async -> Void)?
     /// 合併進行中的任務（squash 已放進暫存區、還沒 commit 或取消）；期間拒絕丟棄、清理與再次合併。不寫進紀錄。
     private var busyTaskIDs: Set<TaskID> = []
+    /// 每個主管「正在占用、還沒反映在任務狀態」的 worker 名額：建立中的任務與正在貼意見重開的任務。
+    /// 名額檢查和實際加入之間隔著 await，沒有預留就會讓同時進行的請求一起通過而超過上限。
+    private var reservedSlots: [WorkspaceID: Int] = [:]
     /// 依任務來源 Workspace 查主管的並行規則；沒有規則表示不是主管任務（由第 3 期接上）。
     var supervisorPolicy: (WorkspaceID) -> SupervisedTaskPolicy? = { _ in nil }
 
@@ -241,9 +244,13 @@ final class TaskManager {
     }
 
     private func performCreate(_ draft: Draft, origin: TaskOrigin?) async throws -> TaskID {
+        // 預留的名額在整個建立流程（成功或失敗）結束時釋放；成功時任務已加入 tasks，不會重複計算。
+        var reservedOwner: WorkspaceID?
+        defer { if let reservedOwner { releaseWorkingSlot(for: reservedOwner) } }
         if let origin {
             if let policy = supervisorPolicy(origin.workspaceID) {
-                try requireWorkingSlot(for: origin.workspaceID, policy: policy)
+                try reserveWorkingSlot(for: origin.workspaceID, policy: policy)
+                reservedOwner = origin.workspaceID
             } else {
                 // 主管任務有自己的上限，不佔 claude 從 CLI 開任務的名額。
                 let openedFromCLI = tasks.filter { task in
@@ -469,9 +476,15 @@ final class TaskManager {
 
     /// 只數 `.working`：送出後等 merge 的任務不佔 worker 名額，主管才能繼續派新任務；
     /// 重開（`sendFeedback`）時再檢查一次，避免重開後超過上限。
-    private func requireWorkingSlot(for owner: WorkspaceID, policy: SupervisedTaskPolicy) throws {
+    private func reserveWorkingSlot(for owner: WorkspaceID, policy: SupervisedTaskPolicy) throws {
         let working = tasks.filter { $0.origin?.workspaceID == owner && $0.state == .working }
-        if working.count >= policy.maxWorking { throw TaskManagerError.limitReached(working) }
+        if working.count + reservedSlots[owner, default: 0] >= policy.maxWorking { throw TaskManagerError.limitReached(working) }
+        reservedSlots[owner, default: 0] += 1
+    }
+
+    private func releaseWorkingSlot(for owner: WorkspaceID) {
+        let remaining = reservedSlots[owner, default: 0] - 1
+        reservedSlots[owner] = remaining > 0 ? remaining : nil
     }
 
     /// 檢查通過且程式碼沒再改過，才 commit 並 push 任務 branch；push 成功才進入等待 merge。
@@ -492,8 +505,17 @@ final class TaskManager {
         }
         // 沒有東西可 commit（false）時照樣往下：worktree 裡的 commit 可能早就做好了。
         _ = try await git.commitAll(worktree: task.worktreePath, message: "Task: \(task.name)")
+        // 算指紋到 commitAll 之間 worktree 可能又被改過（commitAll 會收進所有檔案）：
+        // commit 出來的 tree 必須就是檢查過的內容，否則不推。
+        guard try await git.headTree(worktree: task.worktreePath) == fingerprint else {
+            throw TaskManagerError.checksNotPassed("程式碼在檢查後改過，請重新執行檢查。")
+        }
         let head = try await git.commit(of: "HEAD", repository: task.worktreePath)
         try await git.push(branch: task.branch, worktree: task.worktreePath)
+        // push 期間狀態被改掉（例如開始審閱）就不能再覆寫；branch 已經推上去，照實回報。
+        guard self.task(id)?.state == .working else {
+            throw TaskManagerError.wrongState("任務在送出途中狀態已改變，branch 已推送但沒有標成等待 merge。")
+        }
         update(id) {
             $0.submittedCommit = head
             $0.state = .awaitingMerge
@@ -508,12 +530,20 @@ final class TaskManager {
         _ id: TaskID, deliver: @MainActor () async -> ReviewFeedbackDelivery.Outcome
     ) async throws -> ReviewFeedbackDelivery.Outcome {
         guard let task = task(id) else { throw TaskManagerError.notFound }
+        // 送出或關閉進行中：狀態隨時會變，這時貼意見會和它們互相覆蓋。
+        guard !isBusy(id) else { throw TaskManagerError.busy }
         switch task.state {
         case .working:
             return await deliver()
         case .awaitingMerge:
+            // deliver 期間先占住名額與任務，重開的結果才不會讓同時進行的請求超過上限，也不會被關閉清掉。
+            busyTaskIDs.insert(id)
+            defer { busyTaskIDs.remove(id) }
+            var reservedOwner: WorkspaceID?
+            defer { if let reservedOwner { releaseWorkingSlot(for: reservedOwner) } }
             if let owner = task.origin?.workspaceID, let policy = supervisorPolicy(owner) {
-                try requireWorkingSlot(for: owner, policy: policy)
+                try reserveWorkingSlot(for: owner, policy: policy)
+                reservedOwner = owner
             }
             let outcome = await deliver()
             if outcome == .pasted { update(id) { $0.state = .working } }
@@ -542,6 +572,10 @@ final class TaskManager {
         }
         busyTaskIDs.remove(id)
         guard outcome == .merged else { throw TaskManagerError.notMerged(outcome) }
+        // 查詢期間任務可能已被改動：只有仍是送出時的那個狀態與 commit 才能清理。
+        guard let current = self.task(id), current.state == .awaitingMerge, current.submittedCommit == commit else {
+            throw TaskManagerError.wrongState("任務在查詢期間狀態已改變，沒有清理。")
+        }
         await runCleanUp(id, from: .deleteWorkspace)
     }
 
