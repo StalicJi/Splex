@@ -205,6 +205,10 @@ Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（
 
 - 被標 `blocked` 的任務在 Splex 仍是 `working`，會繼續占名額；需要使用者介入（修好後讓主管重送，或在 Splex 丟棄）。
 - 未送出輸入的旗標是啟發式：使用者用 Esc 或其他方式清掉 claude 輸入框時旗標不會清，會少敲門直到下一次 Return 或 Ctrl-C。
+- GitLab 專案的 Merge method 若是 fast-forward 或 semi-linear（先 rebase 再合併），GitLab 會改寫 commit，merged MR 的 `sha` 永遠不等於 `submittedCommit`，`splex task close` 會一直回 `not_merged`（訊息會提示）；這種專案的任務要在 Splex 手動丟棄（Ruling 23，不改判斷）。
+- `glab api` 仍可寫入 GitLab：主管 `.claude/settings.json` 的固定 deny 只擋常見的破壞指令（合併／核准 MR、改 repo／release／CI 變數／登入、`git push`，Ruling 22），`Bash(glab:*)` 底下的 `glab api --method POST|PUT|DELETE` 擋不住。
+- 移除主管後，它開的舊任務 `origin` 指向已不存在的主管 Workspace，沒有任何 Workspace 能再用 CLI `send`／`submit`／`close`；要在 Splex 手動審閱、合併或丟棄。
+- 重新設定主管（移除後再設定）會得到新的主管 Workspace ID，舊任務的 `origin` 對不上：新主管不能操作也不會補登舊任務，需在 Splex 手動處理。
 
 ## 11. 對抗審查裁決（2026-11-16，Codex）
 
@@ -237,6 +241,13 @@ Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（
 | 呼叫者授權 | 以 Workspace 判斷（任務 `origin`），不綁窗格 | 主管重開窗格後仍能管理；無 `origin` 一律拒絕 |
 | 協定錯誤碼 | 新增 `wrong_state`、`setup_failed` 等；`splex task close` 文字輸出為 `closed\t<id>`、`branch\t<branch>` 兩行（Ruling 9） | 配合新指令 |
 | 測試 | `testPushSetsUpstreamToTaskBranch` 允許 push 到測試自建的本機暫存 bare repo（Ruling 1） | 全域限制意在不碰網路與共用 remote |
+| 固定 deny（最終修正波） | 主管 `.claude/settings.json` 固定 `permissions.deny`：`glab mr merge`／`mr approve`／`repo`／`release`／`variable`／`auth` 與 `git push`；`worker-settings.json` 固定 deny `git push`、`glab`；不出現在表單（Ruling 22） | `Bash(glab:*)` 太寬；deny 只會更保守 |
+| 主管設定讀不到（最終修正波） | 只要有綁定就查得到主管（設定可為 nil）：主管列與 Sidebar 顯示「資料夾不見了」或「設定檔讀不懂」並提供「重新產生」；policy 的上限為 nil，`task new` 與重開等待 merge 的任務回 `wrong_state`「主管設定讀不到，請在 Splex 按「重新產生」」；不敲門 | 原本重開 App 後資料夾不見時主管從畫面消失、任務改算 CLI 上限 |
+| `supervisor.json` 解碼（最終修正波） | 逐欄容錯，缺欄位或型別不對用預設值；`pollMinutes`、`maxConcurrent`、`checkRetries` 讀檔後夾回 1…60、1…5、0…5 | 使用者手改壞一欄不能讓主管停擺；手改 100 個並行不能照放行 |
+| 接回工作 agent（最終修正波） | App 重開接回主管任務的 claude 對話時帶 `SPLEX_TASK_SETTINGS`（目前 policy 的路徑）與 `SPLEX_TASK_PORT`，接回指令同樣拆兩段 `--settings`；由 `WorkspaceManager.resumeLaunchOverride` 問 `TaskManager`；`AppDelegate` 改在 controller 建好後才接回 | 原本接回後工作 agent 沒有 deny 與 port |
+| `task send` 與草稿（最終修正波） | 要送出的貼上（`task send`、敲門）遇到窗格有未送出輸入回 `busy`、不貼不送；審閱意見只貼不送，不受影響 | Return 會把使用者草稿連同訊息一起送出 |
+| push 上限（最終修正波） | `git push` 超過 120 秒就結束並回 `git_failed`，任務維持進行中 | pre-push hook 或網路停滯時 `submit` 不能一直占著任務 |
+| `close` 清理未完成（最終修正波） | MR 已合併但清理失敗時仍回成功，多 `warning`（文字輸出多一行 `warning\t…`），規則要求主管轉告使用者 | 不能讓主管以為還沒合併而一直重試 |
 
 ### 使用者審閱待辦（規則中實作者自決處）
 
@@ -250,13 +261,35 @@ Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（
 ### 已知限制補充
 
 - 丟棄 `awaitingMerge` 任務只刪本機 worktree 與 branch，GitLab 的 MR 與遠端 branch 要自己關。
-- `GitCommandRunner` 沒有 timeout：`submit` 遇 pre-push hook 或網路停滯可能卡住。
-- 主管被移除或資料夾讀不到時，其進行中任務會改算進 CLI 上限 5。
-- 其餘延後的 Minor 見 SDD ledger（`.superpowers/sdd/2026-11-16-repo-supervisor/progress.md`）。
+- 主管被移除後，其進行中任務會改算進 CLI 上限 5（仍有綁定、只是設定讀不到時則拒絕新增與重開）。
+- 除了 `push`（120 秒），其他 git 指令仍沒有上限。
+
+### 延後項目摘要
+
+各 task 審查與最終審查列為可延後、尚未處理的代表項目：
+
+| 範圍 | 項目 |
+|---|---|
+| 初始化指令 | 建立途中取消時初始化會跑完或逾時（不理會取消）；被訊號結束時結束碼未改報 128+signal |
+| 檢查表單 | 逾時欄以 toolTip 定位、標籤與欄位未建立 accessibility 關聯 |
+| GitLab 查詢 | 錯誤訊息裡的路徑 `%2F` 被解碼；branch 含 `+` 時查詢字串未編成 `%2B`；`gitLabBaseURL` 帶路徑前綴時 `--hostname` 推導錯 |
+| 送出 | `commitAll` 前沒有先停檢查（`onWillReleaseWorktree`），極少數情況會和檢查搶 `index.lock` |
+| CLI 投遞 | `task send` 繞過畫面「貼上意見」的防重入；對進行中任務投遞期間沒有 busy |
+| 規則（中斷） | `task send` 成功但未移出 `pending` 就中斷會重送；需求單建好未寫回就中斷會再寫一次補充 |
+| 規則（GitLab） | MR 關閉未 merge 時需求一直停在 `review`；label 名稱含逗號會拆錯 |
+| 重新產生 | 只有一個檔案壞掉、又沒有快取時，會用預設值一起蓋掉完好的另一個檔案 |
+| 主管 Workspace | 重新啟動固定用第一個 Tab 的第一個窗格，使用者重排後可能重啟錯窗格 |
+| 接線 | `onWorkspaceDeleted`、`supervisorPolicy`、`resumeLaunchOverride` 都是單一 closure，第二個實例會搶走接線 |
+| 敲門排程 | 移除主管後 `lastKnockAt`／`lastSkips` 不清；ticker 跑很久後才建立的主管會立刻到期 |
+| 鍵盤分類 | 組字中按 Esc／Backspace 清光仍算 `.text`（保守：少敲門）；Ctrl+Shift+C 也算中斷 |
+| 回答完成 | 綁定主管前已存在的「回答完成」提示不會清掉 |
+| 選單 | 「開啟 MR」選單項目沒有檢查任務是否忙碌；「立即執行」的回傳值只透過 `lastSkip` 顯示 |
 
 ## 13. 實機驗收清單（待使用者執行）
 
-控制者裁決（Ruling 20）：以下步驟需要使用者的帳號與判斷，未由實作者代做。每項結果請填在「結果」欄。全套單元測試 2116 個、0 失敗（@51477fe）。
+控制者裁決（Ruling 20）：以下步驟需要使用者的帳號與判斷，未由實作者代做。每項結果請填在「結果」欄。全套單元測試 2116 個、0 失敗（@51477fe）；最終修正波後的結果見本節末。
+
+**開始前先確認：** 沙盒與公司 GitLab 專案的 Merge method（Settings → Merge requests）是「Merge commit」。fast-forward 或 semi-linear 會改寫 commit，`close` 會一直回 `not_merged`（見第 10 節）。
 
 ### A. 準備
 
@@ -288,7 +321,7 @@ Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（
 | 14 | 別的 Workspace 不能 close | 在別的 Workspace 的 claude 執行 `splex task close <主管任務 ID>` | 回 `unauthorized`、任務未被動到 | |
 | 15 | 注音選字 Return | 注音選字後按 Return 確認，再按 Return 送出 | 選字 Return 不清旗標；一般 Return 才清 | |
 | 16 | 組字中其他按鍵 | 組字中按 Esc、Backspace；聽寫、輸入法選單 `insertText`；Cmd+V、拖放；Ctrl-C（注音輸入法下） | 旗標行為合理（保守：寧可少敲）、Cmd+V 不重複計算 | |
-| 17 | Shift／Option+Return | 在主管窗格輸入文字後按 Shift+Return（換行） | 草稿保留、不會被敲門送出。來源：Task 15 審查列為延後項，controller 已定為最終審查修正波必修（Ruling 21）；修正後帶修飾鍵的 Return 不會清掉未送出輸入 | |
+| 17 | Shift／Option+Return | 在主管窗格輸入文字後按 Shift+Return（換行） | 草稿保留、不會被敲門送出。已在最終修正波修正（Ruling 21）：帶 Shift／Option／Control 的 Return 算輸入、Cmd+Return 不影響草稿，只有不帶修飾鍵的 Return 才清旗標；請實機確認 | |
 | 18 | 使用者正在看判斷 | 在主管窗格為作用中窗格、別的 App 在前景、切到別的 Workspace 三種情況觀察敲門 | 只有主管窗格在作用中視窗的選取 Workspace 時才略過；其餘照常 | |
 | 19 | 敲門文字完整送達 | 觀察真實 Ghostty 下貼上後送出 | claude 收到完整文字再送出，沒有只送出一半或漏 Return | |
 | 20 | 檢查表單版面 | 開「編輯檢查…」 | 新增的初始化區塊約多 130pt，指令欄會換行、超過 3 行可捲動，不被切掉 | |
@@ -298,3 +331,8 @@ Project 尚未設定檢查時，表單顯示警告與「編輯檢查」按鈕（
 | 24 | 重新產生 | 刪掉主管資料夾後在主管列按「重新產生」，再重開 App 後重做一次 | 重建成功；回預設時提示「規則與白名單都回到預設值」，請到「編輯主管」確認白名單作者 | |
 | 25 | 回答完成 WAIT 與通知 | 主管答完一輪 | 主管 Workspace 不出現回答完成的 WAIT、無系統通知；只有等授權時才亮 | |
 | 26 | 窗格閒置狀態 | 長時間不動主管、其間睡眠喚醒 | 敲門仍正常、無滑鼠回報亂碼（見另案） | |
+| 27 | 重開 App 接回工作 agent | 主管任務的工作 claude 還在跑時結束 Splex 再開 | 窗格接回原對話；在該任務窗格 `echo $SPLEX_TASK_PORT` 有值；agent 仍不能 `git push`（被 deny）；一般窗格照常接回，開 App 時畫面沒有異常閃爍 | |
+| 28 | 設定檔讀不懂 | 把 `supervisor.json` 改成不合法的 JSON 後重開 App | 主管列與 Sidebar 顯示「設定檔讀不懂」與「重新產生」；主管 `splex task new` 回 `wrong_state`；按「重新產生」後恢復 | |
+| 29 | 草稿擋下投遞 | 在任務的 claude 窗格打字不送出，讓主管 `task send` | 回 `busy`、草稿沒被送出；送出草稿後下一輪才投遞 | |
+
+最終修正波（efb2fc2 起的 5 個 commit）後全套單元測試 2152 個（3 個略過）：唯一失敗是已知偶發的 `GhosttyColorSchemeTests.testConditionalThemeFollowsSplexAppearance`（逾時），單獨重跑 3 個 0 失敗。
