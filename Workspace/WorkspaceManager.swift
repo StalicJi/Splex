@@ -263,20 +263,21 @@ final class WorkspaceManager {
     /// 有 Project 就更新檢查設定，沒有就以 `root` 建立後寫入；只有儲存時才會建立 Project。
     @discardableResult
     func saveCheckSettings(_ settings: ProjectCheckSettings, forRepository root: String) -> ProjectID {
-        let projectID = project(forRepository: root)?.id ?? self.projectID(forDirectory: (root as NSString).standardizingPath)
-        if let index = document.projects.firstIndex(where: { $0.id == projectID }) {
-            document.projects[index].checkSettings = settings
-        }
-        commit([.list])
-        return projectID
+        updateProject(forRepository: root) { $0.checkSettings = settings }
     }
 
     /// 有 Project 就更新初始化設定（nil 代表清除），沒有就以 `root` 建立；比照 `saveCheckSettings`。
     @discardableResult
     func saveWorktreeSetup(_ setup: WorktreeSetup?, forRepository root: String) -> ProjectID {
+        updateProject(forRepository: root) { $0.worktreeSetup = setup }
+    }
+
+    /// 有 Project 就修改它，沒有就以 `root` 建立後再修改；只有儲存設定時才會建立 Project。
+    @discardableResult
+    private func updateProject(forRepository root: String, _ mutate: (inout ProjectModel) -> Void) -> ProjectID {
         let projectID = project(forRepository: root)?.id ?? self.projectID(forDirectory: (root as NSString).standardizingPath)
         if let index = document.projects.firstIndex(where: { $0.id == projectID }) {
-            document.projects[index].worktreeSetup = setup
+            mutate(&document.projects[index])
         }
         commit([.list])
         return projectID
