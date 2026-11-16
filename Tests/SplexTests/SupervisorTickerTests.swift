@@ -19,6 +19,8 @@ final class SupervisorTickerTests: XCTestCase {
     private var watching = false
     private var outcome = ReviewFeedbackDelivery.Outcome.pasted
     private var delivered: [(String, WorkspaceID)] = []
+    /// 設了就讓 deliver 卡住，直到測試放行。
+    private var deliverGate: (() async -> Void)?
 
     override func setUp() async throws {
         let folderRoot = FileManager.default.temporaryDirectory.appendingPathComponent("SupervisorTickerTests-\(UUID())")
@@ -36,6 +38,7 @@ final class SupervisorTickerTests: XCTestCase {
             supervisors: manager, paneState: { [unowned self] _ in state },
             deliver: { [unowned self] text, id in
                 delivered.append((text, id))
+                await deliverGate?()
                 return outcome
             },
             isUserWatching: { [unowned self] _ in watching }, now: { [unowned self] in clock })
@@ -118,6 +121,26 @@ final class SupervisorTickerTests: XCTestCase {
         await ticker.tick()
         let poll = manager.supervisor(forWorkspace: workspaceID)!.config.pollMinutes
         XCTAssertEqual(ticker.nextRunAt(workspaceID), clock.addingTimeInterval(TimeInterval(poll * 60)))
+    }
+
+    func testRunNowDuringTickDeliveryDoesNotKnockTwice() async {
+        passFirstKnockDelay()
+        var release: CheckedContinuation<Void, Never>?
+        deliverGate = { await withCheckedContinuation { release = $0 } }
+        let tick = Task { await ticker.tick() }
+        while release == nil { await Task.yield() }
+
+        let manual = await ticker.runNow(workspaceID)
+        XCTAssertEqual(manual, .skip(.busy))
+        XCTAssertEqual(delivered.count, 1)
+
+        let knockTime = clock
+        release?.resume()
+        await tick.value
+        XCTAssertEqual(delivered.count, 1)
+        let poll = manager.supervisor(forWorkspace: workspaceID)!.config.pollMinutes
+        XCTAssertEqual(ticker.nextRunAt(workspaceID), knockTime.addingTimeInterval(TimeInterval(poll * 60)))
+        XCTAssertNil(ticker.lastSkip(workspaceID))
     }
 
     func testTickNotifiesOnChange() async {

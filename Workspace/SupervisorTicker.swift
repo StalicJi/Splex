@@ -26,6 +26,8 @@ final class SupervisorTicker {
     private var startedAt: Date
     private var lastKnockAt: [WorkspaceID: Date] = [:]
     private var lastSkips: [WorkspaceID: KnockSkipReason] = [:]
+    /// 正在貼上的主管；貼上期間 tick 與手動執行可能同時進來，不能對同一窗格敲兩次。
+    private var inFlight: Set<WorkspaceID> = []
     private var loop: Task<Void, Never>?
 
     /// 排程狀態有變（敲過門或跳過原因變了）時通知，UI 據此更新。
@@ -114,6 +116,11 @@ final class SupervisorTicker {
             lastSkips[workspaceID] = decision.skipReason
             return decision
         }
+        guard inFlight.insert(workspaceID).inserted else {
+            lastSkips[workspaceID] = .busy
+            return .skip(.busy)
+        }
+        defer { inFlight.remove(workspaceID) }
         let outcome = await deliver(SupervisorKnock.message(at: now()), workspaceID)
         if outcome == .pasted {
             lastKnockAt[workspaceID] = now()
