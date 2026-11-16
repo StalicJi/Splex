@@ -57,6 +57,47 @@ final class GitLabClientTests: XCTestCase {
         return (GitLabClient(baseURL: base ?? self.base, token: token, transport: transport), transport)
     }
 
+    func testMergeRequestsEncodesSubgroupPathOnce() async throws {
+        let (client, transport) = client { _ in Fixture.ok("[]") }
+        _ = try await client.mergeRequests(projectPath: "group/sub/project", sourceBranch: "splex/task-1")
+        let url = try XCTUnwrap(transport.requests.first?.url)
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertTrue(components.percentEncodedPath.contains("projects/group%2Fsub%2Fproject/merge_requests"))
+        XCTAssertFalse(url.absoluteString.contains("%252F"))
+        let query = try XCTUnwrap(components.queryItems)
+        XCTAssertEqual(query.first { $0.name == "source_branch" }?.value, "splex/task-1")
+        XCTAssertEqual(query.first { $0.name == "state" }?.value, "all")
+        XCTAssertEqual(transport.requests.first?.token, token)
+    }
+
+    func testMergeRequestsKeepsBaseURLPrefix() async throws {
+        let (client, transport) = client(base: URL(string: "http://gitlab.internal/gitlab")!) { _ in Fixture.ok("[]") }
+        _ = try await client.mergeRequests(projectPath: "g/p", sourceBranch: "b")
+        let url = try XCTUnwrap(transport.requests.first?.url)
+        XCTAssertTrue(url.absoluteString.hasPrefix("http://gitlab.internal/gitlab/api/v4/projects/g%2Fp/merge_requests"))
+    }
+
+    func testMergeRequestsDecodesSha() async throws {
+        let json = #"[{"iid":3,"state":"merged","sha":"abc123"},{"iid":4,"state":"opened","sha":null}]"#
+        let (client, _) = client { _ in Fixture.ok(json) }
+        let result = try await client.mergeRequests(projectPath: "g/p", sourceBranch: "b")
+        XCTAssertEqual(result, [
+            GitLabMergeRequestState(iid: 3, state: "merged", sha: "abc123"),
+            GitLabMergeRequestState(iid: 4, state: "opened", sha: nil),
+        ])
+    }
+
+    func testMergeRequestsMapsHTTPError() async {
+        let (client, _) = client { _ in GitLabResponse(status: 404, headers: [:], body: Data()) }
+        do {
+            _ = try await client.mergeRequests(projectPath: "g/p", sourceBranch: "b")
+            XCTFail("應該丟錯")
+        } catch {
+            guard case .http(let status, _) = error else { return XCTFail("錯誤種類不對：\(error)") }
+            XCTAssertEqual(status, 404)
+        }
+    }
+
     func testTokenOnlyInHeader() async throws {
         let (client, transport) = client { _ in Fixture.ok(#"{"id":1,"username":"alice"}"#) }
         _ = try await client.currentUser()

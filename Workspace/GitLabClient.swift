@@ -127,6 +127,16 @@ struct GitLabClient: IssueProvider {
             hasMore: humanNotes.count > Self.notesShown || Self.hasNextPage(response))
     }
 
+    /// 只查第一頁（100 筆）：一條分支很少有超過 100 個 MR。
+    func mergeRequests(projectPath: String, sourceBranch: String) async throws(GitLabError) -> [GitLabMergeRequestState] {
+        let response = try await fetch(encodedProjectPath: projectPath, suffix: "merge_requests", query: [
+            URLQueryItem(name: "source_branch", value: sourceBranch),
+            URLQueryItem(name: "state", value: "all"),
+            URLQueryItem(name: "per_page", value: "100"),
+        ])
+        return try GitLabDecoding.mergeRequests(from: response.body)
+    }
+
     private static func listQuery(scope: String, state: String, updatedAfter: Date?) -> [URLQueryItem] {
         var query = [
             URLQueryItem(name: "scope", value: scope),
@@ -165,6 +175,29 @@ struct GitLabClient: IssueProvider {
         for component in ("api/v4/" + path).split(separator: "/") {
             url.appendPathComponent(String(component))
         }
+        return try await send(to: url, query: query)
+    }
+
+    /// 專案路徑（`group/sub/project`）整段編碼成 `group%2Fsub%2Fproject`，
+    /// 用 `percentEncodedPath` 組網址，避免 `appendPathComponent` 把 `%` 再編一次。
+    private func fetch(
+        encodedProjectPath: String, suffix: String, query: [URLQueryItem]
+    ) async throws(GitLabError) -> GitLabResponse {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        guard let encodedProject = encodedProjectPath.addingPercentEncoding(withAllowedCharacters: allowed),
+              var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)
+        else { throw .badFormat }
+        let prefix = components.percentEncodedPath.hasSuffix("/")
+            ? String(components.percentEncodedPath.dropLast()) : components.percentEncodedPath
+        components.percentEncodedPath = "\(prefix)/api/v4/projects/\(encodedProject)/\(suffix)"
+        guard let url = components.url else { throw .badFormat }
+        return try await send(to: url, query: query)
+    }
+
+    /// 兩種 fetch 共用：加上查詢、送出請求，並統一狀態碼與傳輸錯誤的對應。
+    private func send(to requestURL: URL, query: [URLQueryItem]) async throws(GitLabError) -> GitLabResponse {
+        var url = requestURL
         if !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             components.queryItems = query
             url = components.url ?? url
