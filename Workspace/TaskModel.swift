@@ -53,13 +53,15 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     var confirmedCriteria: Set<Int> = []
     /// 最近一次檢查；從沒跑過時為 nil。
     var lastCheck: TaskCheckRun? = nil
+    /// 分配給這個任務的開發伺服器 port（`SPLEX_TASK_PORT`）；舊紀錄沒有。
+    var port: Int? = nil
 }
 
 extension TaskModel {
     private enum CodingKeys: String, CodingKey {
         case id, name, prompt, repositoryRoot, baseBranch, baseCommit, branch, worktreePath
         case workspaceID, state, createdAt, origin, agentType
-        case acceptanceCriteria, confirmedCriteria, lastCheck
+        case acceptanceCriteria, confirmedCriteria, lastCheck, port
     }
 
     /// `agentType` 缺少或不認得時都讀成 claude：單一欄位的錯誤不能讓整份 `tasks.json` 解碼失敗，
@@ -85,6 +87,7 @@ extension TaskModel {
         let confirmed = (try? container.decodeIfPresent(Set<Int>.self, forKey: .confirmedCriteria)) ?? []
         confirmedCriteria = confirmed.filter { acceptanceCriteria.indices.contains($0) }
         lastCheck = (try? container.decodeIfPresent(TaskCheckRun.self, forKey: .lastCheck)) ?? nil
+        port = (try? container.decodeIfPresent(Int.self, forKey: .port)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -105,6 +108,7 @@ extension TaskModel {
         try container.encode(acceptanceCriteria, forKey: .acceptanceCriteria)
         try container.encode(confirmedCriteria.sorted(), forKey: .confirmedCriteria)
         try container.encodeIfPresent(lastCheck, forKey: .lastCheck)
+        try container.encodeIfPresent(port, forKey: .port)
     }
 }
 

@@ -271,6 +271,17 @@ final class WorkspaceManager {
         return projectID
     }
 
+    /// 有 Project 就更新初始化設定（nil 代表清除），沒有就以 `root` 建立；比照 `saveCheckSettings`。
+    @discardableResult
+    func saveWorktreeSetup(_ setup: WorktreeSetup?, forRepository root: String) -> ProjectID {
+        let projectID = project(forRepository: root)?.id ?? self.projectID(forDirectory: (root as NSString).standardizingPath)
+        if let index = document.projects.firstIndex(where: { $0.id == projectID }) {
+            document.projects[index].worktreeSetup = setup
+        }
+        commit([.list])
+        return projectID
+    }
+
     // MARK: - 保存的 SSH 連線
 
     func sshConnections(in workspaceID: WorkspaceID) -> [SSHConnection] {

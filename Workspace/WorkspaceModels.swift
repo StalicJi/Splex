@@ -12,11 +12,13 @@ struct ProjectModel: Codable, Equatable, Identifiable, Sendable {
     var environment: [String: String] = [:]
     /// nil 或沒有任何檢查，都代表沒有設定檢查。
     var checkSettings: ProjectCheckSettings? = nil
+    /// 建立任務 worktree 後的初始化設定；nil 代表不初始化。
+    var worktreeSetup: WorktreeSetup? = nil
 }
 
 extension ProjectModel {
     private enum CodingKeys: String, CodingKey {
-        case id, name, rootDirectory, environment, checkSettings
+        case id, name, rootDirectory, environment, checkSettings, worktreeSetup
     }
 
     /// `checkSettings` 讀不懂時當成 nil，不能讓整份 `workspaces.json` 被視為損毀；其他欄位維持必填。
@@ -27,6 +29,7 @@ extension ProjectModel {
         rootDirectory = try container.decode(String.self, forKey: .rootDirectory)
         environment = try container.decode([String: String].self, forKey: .environment)
         checkSettings = (try? container.decodeIfPresent(ProjectCheckSettings.self, forKey: .checkSettings)) ?? nil
+        worktreeSetup = (try? container.decodeIfPresent(WorktreeSetup.self, forKey: .worktreeSetup)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -36,6 +39,7 @@ extension ProjectModel {
         try container.encode(rootDirectory, forKey: .rootDirectory)
         try container.encode(environment, forKey: .environment)
         try container.encodeIfPresent(checkSettings, forKey: .checkSettings)
+        try container.encodeIfPresent(worktreeSetup, forKey: .worktreeSetup)
     }
 }
 
