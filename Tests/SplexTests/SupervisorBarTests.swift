@@ -96,6 +96,20 @@ final class SupervisorBarTests: XCTestCase {
         XCTAssertEqual(actions, [.resume, .restart, .regenerate])
     }
 
+    func testManualRunSkipReasonsShowInStatusText() {
+        let expected: [KnockSkipReason: String] = [
+            .busy: "主管忙碌中，這輪沒送出", .waiting: "主管在等你，這輪沒送出", .unknown: "讀不到主管狀態，這輪沒送出",
+        ]
+        for (reason, text) in expected {
+            let bar = makeBar(status(nextRunAt: Date(), lastSkip: reason))
+            XCTAssertTrue(texts(in: bar).contains(text), "\(reason)：\(texts(in: bar))")
+        }
+        // 使用者正在看、還沒到時間不算問題，回到下一輪時間。
+        for reason in [KnockSkipReason.userWatching, .notDue] {
+            XCTAssertTrue(status(nextRunAt: Date(), lastSkip: reason).text.hasPrefix("下一輪"), "\(reason)")
+        }
+    }
+
     func testSidebarTextPrefixesStatus() {
         XCTAssertEqual(status(isPaused: true).sidebarText, "主管 · 已暫停")
         XCTAssertEqual(status(isRunning: false).sidebarText, "主管 · 主管沒在執行")
@@ -124,5 +138,154 @@ final class SupervisorBarTests: XCTestCase {
 
     private func descendants<View: NSView>(of type: View.Type, in root: NSView) -> [View] {
         root.subviews.flatMap { [$0 as? View].compactMap { $0 } + descendants(of: type, in: $0) }
+    }
+}
+
+private struct StubSupervisorGitLab: SupervisorGitLabLookup {
+    func baseURL() -> URL? { URL(string: "https://gitlab.example.com") }
+    func projectPath(forRepository root: String) async -> String? { "group/app" }
+    func currentUsername() async -> String? { "alice" }
+}
+
+/// 主視窗串接：主管列顯示條件、動作、「開啟 MR」網址與 Sidebar 第二行。使用假引擎、暫存資料夾與假 GitLab。
+@MainActor
+final class SupervisorBarControllerTests: XCTestCase {
+    private let root = "/work/app"
+    private var controller: MainWindowController!
+    private var workspaces: WorkspaceManager!
+    private var tasks: TaskManager!
+    private var supervisorID: WorkspaceID!
+    private var plainID: WorkspaceID!
+    private var folderRoot: URL!
+    private var opened: [URL] = []
+
+    override func setUp() async throws {
+        folderRoot = FileManager.default.temporaryDirectory.appendingPathComponent("SupervisorBarControllerTests-\(UUID())")
+        try FileManager.default.createDirectory(at: folderRoot, withIntermediateDirectories: true)
+        let root = folderRoot!
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        workspaces = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil,
+            directoryExists: { _ in true })
+        plainID = try workspaces.createWorkspace(name: "Plain", workingDirectory: "/work/other", linkToProject: false)
+        _ = try workspaces.createWorkspace(name: "App", workingDirectory: self.root, linkToProject: true)
+        tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
+        let issueList = makeIssueListDoubles()
+        controller = MainWindowController(
+            manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
+            supervisorGitLab: StubSupervisorGitLab(), supervisorFolderRoot: folderRoot)
+        controller.openURL = { [unowned self] in opened.append($0) }
+        let draft = try await controller.supervisors.makeDraft(forRepository: self.root)
+        supervisorID = try controller.supervisors.create(draft, forRepository: self.root)
+    }
+
+    override func tearDown() async throws {
+        controller.window?.orderOut(nil)
+        controller = nil
+        try await super.tearDown()
+    }
+
+    private func makeTask(state: TaskState, origin: WorkspaceID?) -> TaskModel {
+        var task = TaskModel(
+            id: TaskID(), name: "Fix Login", prompt: "p", repositoryRoot: root, baseBranch: "main",
+            baseCommit: "a", branch: "task/fix-login", worktreePath: "/w", workspaceID: WorkspaceID(),
+            state: state, createdAt: Date())
+        task.origin = origin.map { TaskOrigin(workspaceID: $0, paneID: PaneID(), workspaceName: "主管") }
+        return task
+    }
+
+    func testSupervisorBarStatusOnlyForSupervisorWorkspace() {
+        XCTAssertNotNil(controller.supervisorBarStatus(forWorkspace: supervisorID))
+        XCTAssertNil(controller.supervisorBarStatus(forWorkspace: plainID), "非主管 Workspace 不顯示主管列")
+    }
+
+    func testMergeRequestURLOnlyWhenAwaitingMergeWithKnownSupervisor() {
+        XCTAssertEqual(
+            controller.mergeRequestURL(of: makeTask(state: .awaitingMerge, origin: supervisorID))?.absoluteString,
+            "https://gitlab.example.com/group/app/-/merge_requests?scope=all&state=all&source_branch=task%2\u{46}fix-login")
+        XCTAssertNil(controller.mergeRequestURL(of: makeTask(state: .working, origin: supervisorID)))
+        XCTAssertNil(controller.mergeRequestURL(of: makeTask(state: .awaitingMerge, origin: WorkspaceID())), "主管查不到")
+        XCTAssertNil(controller.mergeRequestURL(of: makeTask(state: .awaitingMerge, origin: nil)))
+    }
+
+    func testOpenMergeRequestActionOpensURL() {
+        let task = makeTask(state: .awaitingMerge, origin: supervisorID)
+        tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
+        let issueList = makeIssueListDoubles()
+        let other = MainWindowController(
+            manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
+            supervisorGitLab: StubSupervisorGitLab(), supervisorFolderRoot: folderRoot)
+        other.openURL = { [unowned self] in opened.append($0) }
+        defer { other.window?.orderOut(nil) }
+        // 同一份 Project 的主管記在 workspaces 上，新的 controller 也查得到。
+        XCTAssertNotNil(other.mergeRequestURL(of: task))
+        other.handleTaskAction(.openMergeRequest, for: task.id)
+        XCTAssertEqual(opened.map(\.absoluteString), [
+            "https://gitlab.example.com/group/app/-/merge_requests?scope=all&state=all&source_branch=task%2\u{46}fix-login"])
+    }
+
+    func testOpenFolderActionOpensSupervisorFolder() throws {
+        let directory = try XCTUnwrap(controller.supervisors.supervisor(forWorkspace: supervisorID)?.binding.directory)
+        controller.handleSupervisorAction(.openFolder, forWorkspace: supervisorID)
+        XCTAssertEqual(opened, [URL(fileURLWithPath: directory)])
+    }
+
+    func testPauseAndResumeActionsToggleBinding() {
+        controller.handleSupervisorAction(.pause, forWorkspace: supervisorID)
+        XCTAssertEqual(controller.supervisorBarStatus(forWorkspace: supervisorID)?.isPaused, true)
+        controller.handleSupervisorAction(.resume, forWorkspace: supervisorID)
+        XCTAssertEqual(controller.supervisorBarStatus(forWorkspace: supervisorID)?.isPaused, false)
+    }
+
+    func testSupervisorMenuItemsEnableOnlyInSupervisorWorkspace() {
+        func validate(_ action: Selector) -> (Bool, String) {
+            let item = NSMenuItem(title: "", action: action, keyEquivalent: "")
+            return (controller.validateMenuItem(item), item.title)
+        }
+        workspaces.selectWorkspace(plainID)
+        XCTAssertFalse(validate(#selector(MainWindowController.toggleSupervisorPause(_:))).0)
+        XCTAssertFalse(validate(#selector(MainWindowController.runSupervisorNow(_:))).0)
+        XCTAssertFalse(validate(#selector(MainWindowController.openSupervisorFolder(_:))).0)
+        XCTAssertFalse(validate(#selector(MainWindowController.openTaskMergeRequest(_:))).0)
+
+        workspaces.selectWorkspace(supervisorID)
+        XCTAssertEqual(validate(#selector(MainWindowController.toggleSupervisorPause(_:)))  == (true, "暫停主管"), true)
+        XCTAssertTrue(validate(#selector(MainWindowController.runSupervisorNow(_:))).0)
+        XCTAssertTrue(validate(#selector(MainWindowController.openSupervisorFolder(_:))).0)
+        XCTAssertFalse(validate(#selector(MainWindowController.openTaskMergeRequest(_:))).0, "主管 Workspace 不是任務")
+
+        XCTAssertTrue(NSApp.sendAction(#selector(MainWindowController.toggleSupervisorPause(_:)), to: controller, from: nil))
+        XCTAssertEqual(validate(#selector(MainWindowController.toggleSupervisorPause(_:))) == (true, "繼續主管"), true)
+    }
+
+    func testSidebarSecondLineShowsSupervisorStatusAndNoticeWins() throws {
+        let table = try sidebarTable()
+        controller.handleSupervisorAction(.pause, forWorkspace: supervisorID)
+        XCTAssertTrue(allTexts(table).contains("主管 · 主管沒在執行"), "\(allTexts(table))")
+
+        // 假引擎沒有 claude，狀態是「主管沒在執行」；提示（等你授權）優先於它。
+        workspaces.selectWorkspace(plainID)
+        let sessionID = try XCTUnwrap(workspaces.workspace(supervisorID)?.sessions.keys.first)
+        XCTAssertTrue(workspaces.raiseAgentAlert(.waiting("等你授權"), for: sessionID))
+        XCTAssertFalse(allTexts(table).contains("主管 · 主管沒在執行"), "\(allTexts(table))")
+    }
+
+    private func sidebarTable() throws -> NSTableView {
+        try XCTUnwrap(descendants(of: NSTableView.self, in: controller.window?.contentView)
+            .first { $0.accessibilityLabel() == "Workspace 清單" })
+    }
+
+    private func allTexts(_ table: NSTableView) -> [String] {
+        (0..<table.numberOfRows).flatMap { row in
+            descendants(of: NSTextField.self, in: table.view(atColumn: 0, row: row, makeIfNecessary: true))
+                .filter { !$0.isHidden }.map(\.stringValue)
+        }
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { [$0 as? View].compactMap { $0 } + descendants(of: type, in: $0) }
     }
 }

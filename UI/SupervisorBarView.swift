@@ -13,14 +13,26 @@ struct SupervisorBarStatus: Equatable {
     var folderMissing: Bool
     var isRunning: Bool
 
-    /// 依序取第一個成立的：資料夾不見 → 沒在執行 → 已暫停 → 有未送出的輸入 → 下一輪時間。
+    /// 依序取第一個成立的：資料夾不見 → 沒在執行 → 已暫停 → 上一輪沒送出的原因 → 下一輪時間。
     var text: String {
         if folderMissing { return "資料夾不見了" }
         if !isRunning { return "主管沒在執行" }
         if isPaused { return "已暫停" }
-        if lastSkip == .unsentInput { return "主管窗格有未送出的輸入" }
+        if let lastSkip, let skipText = Self.skipText(for: lastSkip) { return skipText }
         guard let nextRunAt else { return "" }
         return "下一輪 \(Self.clockFormatter.string(from: nextRunAt))"
+    }
+
+    /// 上一輪（含手動「立即執行」）沒送出的原因；只有使用者需要知道的才有文字。
+    /// 暫停、資料夾不見、沒在執行已由前面的狀態涵蓋；使用者正在看、還沒到時間不是問題，回到「下一輪」。
+    private static func skipText(for reason: KnockSkipReason) -> String? {
+        switch reason {
+        case .unsentInput: "主管窗格有未送出的輸入"
+        case .busy: "主管忙碌中，這輪沒送出"
+        case .waiting: "主管在等你，這輪沒送出"
+        case .unknown: "讀不到主管狀態，這輪沒送出"
+        case .paused, .folderMissing, .notRunning, .userWatching, .notDue: nil
+        }
     }
 
     /// Sidebar 第二行：「主管 · <狀態>」；沒有狀態文字時只寫「主管」。
