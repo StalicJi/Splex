@@ -31,19 +31,6 @@ final class MenuCoverageTests: XCTestCase {
         case .merge: #selector(MainWindowController.mergeSelectedTask(_:))
         case .forget: #selector(MainWindowController.forgetSelectedTask(_:))
         case .pasteFeedback: #selector(MainWindowController.pasteReviewFeedback(_:))
-        case .openMergeRequest: #selector(MainWindowController.openTaskMergeRequest(_:))
-        }
-    }
-
-    /// 主管列按鈕對應的選單 action。「重新啟動」「重新產生」是只在壞掉時才出現的修復按鈕，
-    /// 比照窗格標題列的 `activate`，沒有選單項目（資料夾不見時「編輯主管…」仍可重寫設定，重新啟動可關掉窗格再開）。
-    private static func menuAction(for action: SupervisorBarAction) -> Selector? {
-        switch action {
-        case .pause, .resume: #selector(MainWindowController.toggleSupervisorPause(_:))
-        case .runNow: #selector(MainWindowController.runSupervisorNow(_:))
-        case .edit: #selector(MainWindowController.editSupervisor(_:))
-        case .openFolder: #selector(MainWindowController.openSupervisorFolder(_:))
-        case .restart, .regenerate: nil
         }
     }
 
@@ -61,8 +48,7 @@ final class MenuCoverageTests: XCTestCase {
 
     // 這兩份清單要涵蓋 enum 的每個 case；menuAction(for:) 的 switch 在新增 case 時會編譯失敗，
     // 提醒同時補上這裡（enum 不是 CaseIterable，所以清單手寫）。
-    private static let taskBarActions: [TaskBarAction] = [.review, .resume, .discard, .retryCleanup, .merge, .forget, .pasteFeedback, .openMergeRequest]
-    private static let supervisorBarActions: [SupervisorBarAction] = [.pause, .resume, .runNow, .edit, .openFolder, .restart, .regenerate]
+    private static let taskBarActions: [TaskBarAction] = [.review, .resume, .discard, .retryCleanup, .merge, .forget, .pasteFeedback]
     private static let paneHeaderActions: [PaneHeaderAction] = [.activate, .splitRight, .splitDown, .toggleZoom, .close, .showSubagents]
 
     func testEveryOnScreenActionHasMenuEquivalent() throws {
@@ -80,9 +66,6 @@ final class MenuCoverageTests: XCTestCase {
         var onScreen: [String: Selector] = [:]
         for action in Self.taskBarActions {
             onScreen["任務列 \(action)"] = Self.menuAction(for: action)
-        }
-        for action in Self.supervisorBarActions {
-            Self.menuAction(for: action).map { onScreen["主管列 \(action)"] = $0 }
         }
         for action in Self.paneHeaderActions {
             Self.menuAction(for: action).map { onScreen["窗格標題列 \(action)"] = $0 }

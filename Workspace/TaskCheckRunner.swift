@@ -446,7 +446,7 @@ private struct StepSupervisor {
 }
 
 /// 只留最後 8 KB 原始輸出；結束時取最後 40 行，再經過 `sanitizedOutput`。
-struct OutputTail {
+private struct OutputTail {
     private static let byteLimit = 8 * 1024
     private static let lineLimit = 40
     private static let newline = UInt8(ascii: "\n")

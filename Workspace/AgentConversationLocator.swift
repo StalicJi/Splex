@@ -87,17 +87,9 @@ extension AgentConversation {
     /// 開頭不能寫 `exec`：Ghostty 在 macOS 會把指令包成 `bash -c "exec -l <指令>"`，
     /// 再加一個 `exec` 會變成去執行名為 exec 的程式而失敗（`exec: exec: not found`）。
     var resumeLaunch: SessionLaunch {
-        resumeLaunch(settingsVariable: nil)
-    }
-
-    /// `settingsVariable` 不為 nil 時，claude 接回也套用該環境變數指向的 settings 檔（主管任務的工作 agent）。
-    /// 寫法同 `TaskManager.launchCommand`：`--settings` 與路徑分成兩個 `${…:+…}`，zsh 才會拆成兩個參數，
-    /// 變數沒設時兩段都消失。其他 agent 沒有 `--settings`，不受影響。
-    func resumeLaunch(settingsVariable: String?) -> SessionLaunch {
-        let claude = settingsVariable.map { "claude ${\($0):+--settings} ${\($0):+\"$\($0)\"}" } ?? "claude"
         let resume = switch (agent, id) {
-        case (.claude, .some): #"\#(claude) --resume "$SPLEX_RESUME_CONVERSATION""#
-        case (.claude, nil): "\(claude) --resume"
+        case (.claude, .some): #"claude --resume "$SPLEX_RESUME_CONVERSATION""#
+        case (.claude, nil): "claude --resume"
         case (.copilot, .some): #"copilot --resume "$SPLEX_RESUME_CONVERSATION""#
         case (.copilot, nil): "copilot --resume"
         case (.codex, .some): #"codex resume "$SPLEX_RESUME_CONVERSATION""#

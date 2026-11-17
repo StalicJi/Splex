@@ -14,8 +14,6 @@ enum TaskState: Codable, Equatable, Sendable {
     case working
     /// 顯示審閱畫面；agent 仍在背景。
     case reviewing
-    /// 任務 branch 已 push 並開好 MR，等使用者在 GitLab 合併；不能審閱、不能在本機合併，只能丟棄。
-    case awaitingMerge
     /// worktree 目錄、任務 branch 或 Workspace 不見了，只能丟棄。
     case missing
     /// 已決定合併或丟棄，但清理沒做完。
@@ -55,17 +53,13 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     var confirmedCriteria: Set<Int> = []
     /// 最近一次檢查；從沒跑過時為 nil。
     var lastCheck: TaskCheckRun? = nil
-    /// 分配給這個任務的開發伺服器 port（`SPLEX_TASK_PORT`）；舊紀錄沒有。
-    var port: Int? = nil
-    /// 送出 MR 當下任務 branch 的 commit；舊紀錄和尚未送出的任務沒有。
-    var submittedCommit: String? = nil
 }
 
 extension TaskModel {
     private enum CodingKeys: String, CodingKey {
         case id, name, prompt, repositoryRoot, baseBranch, baseCommit, branch, worktreePath
         case workspaceID, state, createdAt, origin, agentType
-        case acceptanceCriteria, confirmedCriteria, lastCheck, port, submittedCommit
+        case acceptanceCriteria, confirmedCriteria, lastCheck
     }
 
     /// `agentType` 缺少或不認得時都讀成 claude：單一欄位的錯誤不能讓整份 `tasks.json` 解碼失敗，
@@ -91,8 +85,6 @@ extension TaskModel {
         let confirmed = (try? container.decodeIfPresent(Set<Int>.self, forKey: .confirmedCriteria)) ?? []
         confirmedCriteria = confirmed.filter { acceptanceCriteria.indices.contains($0) }
         lastCheck = (try? container.decodeIfPresent(TaskCheckRun.self, forKey: .lastCheck)) ?? nil
-        port = (try? container.decodeIfPresent(Int.self, forKey: .port)) ?? nil
-        submittedCommit = (try? container.decodeIfPresent(String.self, forKey: .submittedCommit)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -113,8 +105,6 @@ extension TaskModel {
         try container.encode(acceptanceCriteria, forKey: .acceptanceCriteria)
         try container.encode(confirmedCriteria.sorted(), forKey: .confirmedCriteria)
         try container.encodeIfPresent(lastCheck, forKey: .lastCheck)
-        try container.encodeIfPresent(port, forKey: .port)
-        try container.encodeIfPresent(submittedCommit, forKey: .submittedCommit)
     }
 }
 

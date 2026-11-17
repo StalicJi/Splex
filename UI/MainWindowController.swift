@@ -31,7 +31,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 審閱中任務的意見（只在記憶體）；放在畫面外面，切換 Workspace 再回來不會不見。
     private let reviewComments: ReviewCommentBook
     /// 把意見貼進任務自己的 agent 窗格；貼上前即時重讀 agent 狀態。
-    let feedbackDelivery: ReviewFeedbackDelivery
+    private let feedbackDelivery: ReviewFeedbackDelivery
     /// 正在貼意見的任務（含等使用者確認狀態未知的期間）；這段時間再按「貼到 {agent}」不處理。
     private var tasksPastingFeedback: Set<TaskID> = []
     /// 「複製意見」寫入的剪貼簿；測試換成獨立的，不碰使用者的剪貼簿。
@@ -41,8 +41,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let agentMonitor: AgentMonitor
     /// 任務的專案檢查：agent 回答完成時自動執行，合併與 App 結束時停止。
     let taskChecks: TaskCheckCoordinator
-    /// repo 主管：建構時就把並行規則接上 `tasks`，並在主管 Workspace 被關掉時解除主管。
-    let supervisors: SupervisorManager
     private let sidebarItem: NSSplitViewItem
     private let inspectorItem: NSSplitViewItem
     /// 進入 Focus Mode 前 Sidebar 與 Inspector 是否收起；nil 表示不在 Focus Mode。
@@ -65,16 +63,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var handledGitHubEnabled: Bool
     /// 每 5 分鐘在背景更新兩個來源，清單關著也更新，按鈕的未讀總數才會動。
     private let issueRefresher: IssueAutoRefresher
-    /// 依主管設定的間隔，對閒置的主管 claude 貼「執行一輪」。
-    private(set) lazy var supervisorTicker = SupervisorTicker(
-        supervisors: supervisors,
-        paneState: { [weak self] in self?.supervisorPaneState(of: $0) ?? SupervisorPaneState(agent: .none, hasUnsentInput: false) },
-        deliver: { [weak self] text, workspaceID in
-            guard let self else { return .noAgent }
-            return await feedbackDelivery.paste(
-                text, intoWorkspace: workspaceID, agent: .claude, allowUnknownStatus: false, submit: true)
-        },
-        isUserWatching: { [weak self] in self?.isUserWatchingSupervisor(in: $0) ?? false })
     /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
     private var reviewingTaskIDs: Set<TaskID> = []
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
@@ -117,9 +105,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitHubPreferences: GitHubPreferences = GitHubPreferences(),
         gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader(),
         issueListDefaults: UserDefaults = .standard,
-        issueRefresher: IssueAutoRefresher? = nil,
-        supervisorGitLab: SupervisorGitLabLookup = LiveSupervisorGitLabLookup(),
-        supervisorFolderRoot: URL = SupervisorFolder.defaultRoot
+        issueRefresher: IssueAutoRefresher? = nil
     ) {
         self.manager = manager
         self.gitHubPreferences = gitHubPreferences
@@ -135,11 +121,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             manager: manager, reader: agentReader, codexReader: codexReader, inspectProcess: inspectProcess)
         taskChecks = TaskCheckCoordinator(
             tasks: self.tasks, workspaces: manager, git: git, logRoot: logRoot, makeRunner: makeCheckRunner)
-        supervisors = SupervisorManager(
-            workspaces: manager, tasks: self.tasks, gitLab: supervisorGitLab, folderRoot: supervisorFolderRoot)
-        manager.suppressesAnsweredAlert = { [weak supervisors] id in
-            supervisors?.supervisorWorkspaceIDs.contains(id) == true
-        }
         feedbackDelivery = ReviewFeedbackDelivery(workspaces: manager) { [agentMonitor] in
             await agentMonitor.refreshedActivity(for: $0)
         }
@@ -214,14 +195,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         NotificationCenter.default.addObserver(
             self, selector: #selector(issueUnreadDidChange(_:)), name: GitLabBoard.unreadDidChange, object: gitHubBoard)
         self.issueRefresher.start()
-        // 每輪敲門後更新主管列與 Sidebar 第二行；保留原本已設的回呼。
-        let previousTickerChange = supervisorTicker.onChange
-        supervisorTicker.onChange = { [weak self] in
-            previousTickerChange?()
-            self?.sidebar.reload()
-            self?.content.refreshTaskBar()
-        }
-        supervisorTicker.start()
         for name in [GitLabPreferences.didChange, GitHubPreferences.didChange] {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(issueSourcesDidChange(_:)), name: name, object: nil)
@@ -240,9 +213,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         review.pendingFeedbackCount = { [weak self] in self?.pendingFeedbackCount(for: $0) ?? 0 }
         review.onEditChecks = { [weak self] in self?.editTaskChecks(nil) }
         sidebar.tasks = self.tasks
-        sidebar.hasSupervisor = { [weak self] in self?.supervisors.binding(forRepository: $0) != nil }
-        sidebar.onEditSupervisor = { [weak self] in self?.presentSupervisorSheet(forRepository: $0) }
-        sidebar.onRemoveSupervisor = { [weak self] in self?.confirmSupervisorRemoval(forRepository: $0) }
         content.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.onTaskAction = { [weak self] id, action in self?.handleTaskAction(action, for: id) }
         sidebar.unpastedComments = { [reviewComments] in reviewComments.comments(for: $0).count }
@@ -269,11 +239,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // Sidebar 不帶經過時間，檢查執行中時才不會每次輪詢都重載清單。
         sidebar.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0, includesElapsed: false) }
         content.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0) }
-        content.taskMergeRequestURL = { [weak self] in self?.mergeRequestURL(of: $0) }
-        let supervisorStatus: (WorkspaceID) -> SupervisorBarStatus? = { [weak self] in self?.supervisorBarStatus(forWorkspace: $0) }
-        content.supervisorStatus = supervisorStatus
-        sidebar.supervisorStatus = supervisorStatus
-        content.onSupervisorAction = { [weak self] id, action in self?.handleSupervisorAction(action, forWorkspace: id) }
         agentMonitor.onBadgesChange = { [weak self] in self?.content.reload() }
         // agent 在忙與閒置之間切換不會改變提示或標題列的計數，Sidebar 每一輪都要重算「agent 閒置」；
         // 內容沒變時 Sidebar 不會重載清單。
@@ -398,20 +363,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func agentPaneStatus(of task: TaskModel) -> AgentPaneStatus {
         let pane = manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID)
         return AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
-    }
-
-    /// 主管窗格的狀態與有沒有未送出的輸入；排程敲門前判斷用。
-    func supervisorPaneState(of workspaceID: WorkspaceID) -> SupervisorPaneState {
-        let pane = manager.agentPane(running: .claude, in: workspaceID)
-        let agent = AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
-        return SupervisorPaneState(agent: agent, hasUnsentInput: pane.map { manager.hasUnsentInput($0.sessionID) } ?? false)
-    }
-
-    /// 主視窗在最前面、選取的是這個 Workspace，且主管窗格是目前作用中的窗格。
-    func isUserWatchingSupervisor(in workspaceID: WorkspaceID) -> Bool {
-        guard window?.isKeyWindow == true, let workspace = manager.selectedWorkspace, workspace.id == workspaceID,
-              let pane = manager.agentPane(running: .claude, in: workspaceID) else { return false }
-        return workspace.selectedTab?.activePaneID == pane.pane
     }
 
     /// 任務的檢查狀態；預設取 `taskChecks`，測試可以換成固定的狀態。
@@ -978,7 +929,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     var isShowingGitHistory: Bool { content.isShowingGitHistory }
 
-    func handleTaskAction(_ action: TaskBarAction, for id: TaskID) {
+    private func handleTaskAction(_ action: TaskBarAction, for id: TaskID) {
         // 合併進行中（squash 已在暫存區）時只能回到終端機；其他操作要等合併 sheet 結束。
         if tasks.isBusy(id), action != .resume, let window {
             inform(on: window, message: "這個任務正在合併", detail: "請先在合併視窗按「合併」或「取消」。")
@@ -995,76 +946,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case .merge: confirmMergingWithComments(of: id) { [weak self] in self?.mergeTask(id) }
         case .forget: forgetTask(id)
         case .pasteFeedback: pasteFeedback(for: id)
-        case .openMergeRequest:
-            tasks.task(id).flatMap { mergeRequestURL(of: $0) }.map(openURL)
         }
-    }
-
-    // MARK: - 主管列
-
-    /// 開網址與資料夾；測試換成記錄用的閉包，不真的開瀏覽器或 Finder。
-    var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
-
-    /// 任務「開啟 MR」的網址：由任務的 `origin` 找到開它的主管，取它的 GitLab 設定；查不到主管就沒有。
-    func mergeRequestURL(of task: TaskModel) -> URL? {
-        guard task.state == .awaitingMerge, let origin = task.origin,
-              let supervisor = supervisors.supervisor(forWorkspace: origin.workspaceID) else { return nil }
-        return supervisor.config?.mergeRequestsURL(sourceBranch: task.branch)
-    }
-
-    /// 只要有主管就有狀態；設定讀不到時也要顯示，使用者才按得到「重新產生」。
-    func supervisorBarStatus(forWorkspace id: WorkspaceID) -> SupervisorBarStatus? {
-        guard let supervisor = supervisors.supervisor(forWorkspace: id) else { return nil }
-        return SupervisorBarStatus(
-            isPaused: supervisor.binding.isPaused, nextRunAt: supervisorTicker.nextRunAt(id),
-            lastSkip: supervisorTicker.lastSkip(id),
-            folderMissing: !SupervisorFolder(url: URL(fileURLWithPath: supervisor.binding.directory)).isPresent,
-            configUnreadable: supervisor.config == nil,
-            isRunning: supervisorPaneState(of: id).agent != .none)
-    }
-
-    func handleSupervisorAction(_ action: SupervisorBarAction, forWorkspace id: WorkspaceID) {
-        guard let supervisor = supervisors.supervisor(forWorkspace: id) else { return }
-        let root = supervisor.root
-        switch action {
-        case .pause: supervisors.setPaused(true, forRepository: root)
-        case .resume: supervisors.setPaused(false, forRepository: root)
-        case .runNow:
-            Task { [weak self] in
-                // 略過的原因由 ticker 記成 lastSkip，主管列的狀態文字（SupervisorBarStatus）會顯示。
-                _ = await self?.supervisorTicker.runNow(id)
-                self?.content.refreshTaskBar()
-                self?.sidebar.reload()
-            }
-        case .edit: presentSupervisorSheet(forRepository: root)
-        case .openFolder: openURL(URL(fileURLWithPath: supervisor.binding.directory))
-        case .restart:
-            do { try supervisors.restart(forRepository: root) } catch { presentSupervisorError(error) }
-        case .regenerate:
-            Task { [weak self] in await self?.regenerateSupervisor(forRepository: root) }
-        }
-        content.refreshTaskBar()
-        sidebar.reload()
-    }
-
-    private func regenerateSupervisor(forRepository root: String) async {
-        do {
-            let result = try await supervisors.regenerate(forRepository: root)
-            if result == .rebuiltFromDefaults, let window {
-                inform(
-                    on: window, message: "主管資料夾已用預設值重建",
-                    detail: "規則與白名單都回到預設值，作者清單可能是空的；請到「編輯主管」確認「白名單作者」。")
-            }
-        } catch {
-            presentSupervisorError(error)
-        }
-        content.refreshTaskBar()
-        sidebar.reload()
-    }
-
-    private func presentSupervisorError(_ error: Error) {
-        guard let window else { return }
-        WorkspaceActions.presentError(error, window: window)
     }
 
     // MARK: - 任務選單
@@ -1100,28 +982,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         ProjectChecksSheet.present(repositoryRoot: root, on: window, workspaces: manager, tasks: tasks)
     }
 
-    @objc func editSupervisor(_ sender: Any?) {
-        guard let root = checksRepositoryRoot else { return }
-        presentSupervisorSheet(forRepository: root)
-    }
-
-    @objc func removeSupervisor(_ sender: Any?) {
-        guard let root = checksRepositoryRoot else { return }
-        confirmSupervisorRemoval(forRepository: root)
-    }
-
-    /// 選單與 Sidebar 群組右鍵共用：以 repository 路徑開主管設定表單。
-    func presentSupervisorSheet(forRepository root: String) {
-        guard let window else { return }
-        SupervisorSheet.present(
-            repositoryRoot: root, on: window, supervisors: supervisors, workspaces: manager, tasks: tasks)
-    }
-
-    func confirmSupervisorRemoval(forRepository root: String) {
-        guard let window else { return }
-        SupervisorSheet.confirmRemoval(repositoryRoot: root, on: window, supervisors: supervisors)
-    }
-
     @objc func toggleTaskCheck(_ sender: Any?) {
         guard let task = selectedTask else { return }
         taskChecks.toggleRun(task.id)
@@ -1132,27 +992,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         guard !content.isShowingGitLab, selectedTask?.state == .reviewing else { return }
         content.review.isBriefVisible.toggle()
     }
-
-    // MARK: 主管選單（動作與主管列相同，走 handleSupervisorAction）
-
-    private var selectedSupervisorWorkspaceID: WorkspaceID? {
-        manager.selectedWorkspace.map(\.id).flatMap { supervisors.supervisor(forWorkspace: $0) == nil ? nil : $0 }
-    }
-
-    @objc func toggleSupervisorPause(_ sender: Any?) {
-        guard let id = selectedSupervisorWorkspaceID, let status = supervisorBarStatus(forWorkspace: id) else { return }
-        handleSupervisorAction(status.isPaused ? .resume : .pause, forWorkspace: id)
-    }
-
-    @objc func runSupervisorNow(_ sender: Any?) {
-        selectedSupervisorWorkspaceID.map { handleSupervisorAction(.runNow, forWorkspace: $0) }
-    }
-
-    @objc func openSupervisorFolder(_ sender: Any?) {
-        selectedSupervisorWorkspaceID.map { handleSupervisorAction(.openFolder, forWorkspace: $0) }
-    }
-
-    @objc func openTaskMergeRequest(_ sender: Any?) { performOnSelectedTask { _ in .openMergeRequest } }
 
     @objc func mergeSelectedTask(_ sender: Any?) { performOnSelectedTask { _ in .merge } }
     @objc func retrySelectedTaskCleanup(_ sender: Any?) { performOnSelectedTask { _ in .retryCleanup } }
@@ -1168,7 +1007,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             switch task.state {
             case .reviewing: return true
             case .working: return !isBusy
-            case .missing, .cleanupFailed, .awaitingMerge: return false
+            case .missing, .cleanupFailed: return false
             }
         case #selector(pasteReviewFeedback(_:)):
             return task.state == .reviewing && !isBusy && pendingFeedbackCount(for: task.id) > 0
@@ -1180,7 +1019,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(forgetSelectedTask(_:)):
             switch task.state {
             case .cleanupFailed, .missing: return !isBusy
-            case .working, .reviewing, .awaitingMerge: return false
+            case .working, .reviewing: return false
             }
         case #selector(discardSelectedTask(_:)):
             // 任務列的 ⋯ 選單一律有「丟棄任務…」，選單列跟著一致。
@@ -1673,25 +1512,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return isTaskMenuItemEnabled(menuItem.action, for: task)
         case #selector(editTaskChecks(_:)):
             return checksRepositoryRoot != nil
-        case #selector(editSupervisor(_:)):
-            guard let root = checksRepositoryRoot else { return false }
-            menuItem.title = supervisors.binding(forRepository: root) == nil ? "設定主管…" : "編輯主管…"
-            return true
-        case #selector(removeSupervisor(_:)):
-            let hasSupervisor = checksRepositoryRoot.flatMap { supervisors.binding(forRepository: $0) } != nil
-            menuItem.isHidden = !hasSupervisor
-            return hasSupervisor
-        case #selector(toggleSupervisorPause(_:)):
-            guard let id = selectedSupervisorWorkspaceID, let status = supervisorBarStatus(forWorkspace: id) else {
-                menuItem.title = "暫停主管"
-                return false
-            }
-            menuItem.title = status.isPaused ? "繼續主管" : "暫停主管"
-            return true
-        case #selector(runSupervisorNow(_:)), #selector(openSupervisorFolder(_:)):
-            return selectedSupervisorWorkspaceID != nil
-        case #selector(openTaskMergeRequest(_:)):
-            return selectedTask.flatMap { mergeRequestURL(of: $0) } != nil
         case #selector(toggleTaskCheck(_:)):
             let task = selectedTask
             menuItem.title = task.map { taskChecks.isRunningOrQueued($0.id) } == true ? "停止檢查" : "執行檢查"

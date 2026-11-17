@@ -89,14 +89,6 @@ struct GitLabNotes: Equatable, Sendable {
     let hasMore: Bool
 }
 
-/// merge request 的最小資訊：判斷任務分支有沒有被 merge 只需要這三個欄位。
-struct GitLabMergeRequestState: Equatable, Sendable {
-    let iid: Int
-    let state: String
-    /// 該 MR 來源分支最新的 commit；GitLab 偶爾會回 null。
-    let sha: String?
-}
-
 /// 逐欄位寬鬆解析 GitLab 回應：選填欄位型別怪異時當作沒有，
 /// 必填欄位缺漏的單筆資料直接略過，不讓一筆壞資料拖垮整份清單。
 enum GitLabDecoding {
@@ -106,13 +98,6 @@ enum GitLabDecoding {
 
     static func notes(from data: Data) throws(GitLabError) -> [GitLabNote] {
         try objects(from: data).compactMap(note(from:))
-    }
-
-    static func mergeRequests(from data: Data) throws(GitLabError) -> [GitLabMergeRequestState] {
-        try objects(from: data).compactMap { object in
-            guard let iid = object["iid"] as? Int, let state = object["state"] as? String else { return nil }
-            return GitLabMergeRequestState(iid: iid, state: state, sha: object["sha"] as? String)
-        }
     }
 
     static func user(from data: Data) throws(GitLabError) -> GitLabUser {

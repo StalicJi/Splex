@@ -74,8 +74,6 @@ final class WorkspaceManager {
     var onChange: ((WorkspaceChange) -> Void)?
     /// 出現新的「需要注意」提示時呼叫（系統通知用）；同一個終端機的提示內容沒變時不重複呼叫。
     var onAttentionRaised: ((AttentionNotice) -> Void)?
-    /// Workspace 被刪除（已存檔）後呼叫；主管用來在使用者關掉主管 Workspace 時解除設定。
-    var onWorkspaceDeleted: ((WorkspaceID) -> Void)?
 
     private let sessions: TerminalSessionManager
     private let autosaver: WorkspaceAutosaver?
@@ -84,13 +82,6 @@ final class WorkspaceManager {
     private let isAppActive: () -> Bool
     /// 目前選取的 Workspace 的終端機是否被 Git 歷史或審閱蓋住；由內容區設定，預設 false。
     var isTerminalCovered: () -> Bool = { false }
-
-    /// 回傳 true 的 Workspace 不套用「回答完成」提示（主管每幾分鐘跑一輪，不該一直閃 WAIT 與跳通知）。
-    /// 其他提示（等授權、子代理失敗）不受影響。
-    var suppressesAnsweredAlert: (WorkspaceID) -> Bool = { _ in false }
-    /// App 重開接回 AI 對話時，讓任務模組換成該 Workspace 要用的啟動設定（主管任務的工作 agent 要沿用 settings 與 port）；
-    /// 回 nil 照一般方式接回。由 `TaskManager` 建構時接上。
-    var resumeLaunchOverride: (WorkspaceID, AgentConversation) -> SessionLaunch? = { _, _ in nil }
     /// 終端機前景 AI CLI 目前的對話；不是 AI CLI 或對不上時回傳 nil。
     private let locateConversation: @MainActor (TerminalSession) -> AgentConversation?
     private var pendingAttention = AttentionQueue()
@@ -110,8 +101,6 @@ final class WorkspaceManager {
     static let launchedSSHTimeout: TimeInterval = 10
     /// 從發出 `ssh` 或回到本機 Shell 之後還沒按過鍵的窗格，點 SSH 項目時才能在同一個區塊換 Session 重連。
     private var reconnectableSessions: Set<SessionID> = []
-    /// 使用者在窗格輸入列打了字、還沒送出（Return／Ctrl-C 會清掉）；主管 agent 「執行一輪」據此避開草稿。
-    private var sessionsWithUnsentInput: Set<SessionID> = []
     /// 每個終端機上次被使用者造訪（跳過去或點進去）的時間；⇧⌘U 繞「仍在等」時最久沒去看的先。
     private var lastVisitedAt: [SessionID: Date] = [:]
     private let now: () -> Date
@@ -274,27 +263,9 @@ final class WorkspaceManager {
     /// 有 Project 就更新檢查設定，沒有就以 `root` 建立後寫入；只有儲存時才會建立 Project。
     @discardableResult
     func saveCheckSettings(_ settings: ProjectCheckSettings, forRepository root: String) -> ProjectID {
-        updateProject(forRepository: root) { $0.checkSettings = settings }
-    }
-
-    /// 有 Project 就更新初始化設定（nil 代表清除），沒有就以 `root` 建立；比照 `saveCheckSettings`。
-    @discardableResult
-    func saveWorktreeSetup(_ setup: WorktreeSetup?, forRepository root: String) -> ProjectID {
-        updateProject(forRepository: root) { $0.worktreeSetup = setup }
-    }
-
-    /// 有 Project 就更新主管（nil 代表移除主管），沒有就以 `root` 建立；比照 `saveCheckSettings`。
-    @discardableResult
-    func saveSupervisorBinding(_ binding: SupervisorBinding?, forRepository root: String) -> ProjectID {
-        updateProject(forRepository: root) { $0.supervisor = binding }
-    }
-
-    /// 有 Project 就修改它，沒有就以 `root` 建立後再修改；只有儲存設定時才會建立 Project。
-    @discardableResult
-    private func updateProject(forRepository root: String, _ mutate: (inout ProjectModel) -> Void) -> ProjectID {
         let projectID = project(forRepository: root)?.id ?? self.projectID(forDirectory: (root as NSString).standardizingPath)
         if let index = document.projects.firstIndex(where: { $0.id == projectID }) {
-            mutate(&document.projects[index])
+            document.projects[index].checkSettings = settings
         }
         commit([.list])
         return projectID
@@ -743,16 +714,14 @@ final class WorkspaceManager {
             changes.append(.content(selected))
         }
         commit(changes)
-        onWorkspaceDeleted?(id)
     }
 
     // MARK: - Tab 操作
 
-    /// `launch` 只套用在新 Tab 終端機的第一次啟動。
-    func newTab(in workspaceID: WorkspaceID, launch: SessionLaunch? = nil) {
+    func newTab(in workspaceID: WorkspaceID) {
         guard let workspace = workspace(workspaceID) else { return }
         let directory = activeWorkingDirectory(in: workspace) ?? workspace.workingDirectory
-        addTab(to: workspaceID, workingDirectory: directory, launch: launch)
+        addTab(to: workspaceID, workingDirectory: directory)
         commit([.content(workspaceID)])
     }
 
@@ -978,16 +947,6 @@ final class WorkspaceManager {
         restart(pane, in: workspaceID, resumingConversation: false)
     }
 
-    /// 結束窗格目前的程序（還在執行也一樣，呼叫前應先向使用者確認），在同一個窗格以 `launch` 重新啟動；
-    /// Workspace 與窗格不變，Session 換新 ID。找不到窗格時回傳 nil。
-    @discardableResult
-    func relaunchSession(in pane: PaneID, workspaceID: WorkspaceID, launch: SessionLaunch) -> SessionID? {
-        guard let sessionID = sessionID(for: pane, in: workspaceID) else { return nil }
-        sessions.terminate(sessionID)
-        launchedSSH.removeValue(forKey: sessionID)
-        return restart(pane, in: workspaceID, resumingConversation: false, launch: launch)
-    }
-
     /// 開啟 App 時呼叫：上次結束（或當掉）時還在執行的終端機自動重新啟動，當時有 AI 對話的接回對話。
     func restoreSessionsFromLastRun() {
         for workspace in document.workspaces {
@@ -1021,7 +980,7 @@ final class WorkspaceManager {
             workspace.sessions[newSessionID]?.agentConversation = conversation
             workspace.sessions[newSessionID]?.sshConnectionID = sshConnectionID
         }
-        let firstLaunch = launch ?? conversation.map { resumeLaunchOverride(workspaceID, $0) ?? $0.resumeLaunch }
+        let firstLaunch = launch ?? conversation?.resumeLaunch
         // 重開後是全新的本機 Shell，還沒按過鍵，點 SSH 項目時可以在同一個區塊連線。
         // 會跑指令的不是閒置的 Shell（接回的 AI 對話、窗格自己的指令、defaultCommand）；SSH 連線由 `markLaunched` 接手。
         let startsPlainShell = firstLaunch == nil
@@ -1215,7 +1174,6 @@ final class WorkspaceManager {
         guard !isViewed || !reason.clearsWhenSeen, sessions.isLive(sessionID),
               let workspaceID = document.workspaces.first(where: { $0.sessions[sessionID] != nil })?.id
         else { return false }
-        if case .answered = alert, suppressesAnsweredAlert(workspaceID) { return false }
         raiseAttention(
             AttentionNotice(sessionID: sessionID, workspaceID: workspaceID, reason: reason, receivedAt: Date()),
             notifiesSystem: !isViewed)
@@ -1414,7 +1372,6 @@ final class WorkspaceManager {
         let launchedCount = launchedSSH.count
         launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
         reconnectableSessions = reconnectableSessions.filter(sessions.isLive)
-        sessionsWithUnsentInput = sessionsWithUnsentInput.filter(sessions.isLive)
         commandTracker.retain { sessions.isLive($0) }
         return removedNotices || agentWaitingBySession.count != waitingCount || launchedSSH.count != launchedCount
     }
@@ -1632,20 +1589,10 @@ extension WorkspaceManager: TerminalSessionDelegate {
         }
     }
 
-    /// 這個窗格是否有使用者還沒送出的輸入。
-    func hasUnsentInput(_ sessionID: SessionID) -> Bool {
-        sessionsWithUnsentInput.contains(sessionID)
-    }
-
     /// 使用者在終端機裡輸入就是回應了它，連回答完成也清掉（The Answered Rule）。
     /// 按過鍵的 Shell 也不能再被重用；這和有沒有提示無關，所以要在判斷提示之前處理。
-    func terminalSessionDidReceiveUserInput(_ session: TerminalSession, kind: TerminalUserInput) {
+    func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {
         guard let (_, sessionID) = location(of: session) else { return }
-        switch kind {
-        case .text: sessionsWithUnsentInput.insert(sessionID)
-        case .submit, .interrupt: sessionsWithUnsentInput.remove(sessionID)
-        case .other: break
-        }
         reconnectableSessions.remove(sessionID)
         guard pendingAttention.remove(sessionID) else { return }
         onChange?(.attention)

@@ -585,52 +585,6 @@ final class WorkspaceAttentionTests: XCTestCase {
         manager.liveSession(sessionID) as? FakeTerminalSession
     }
 
-    // MARK: - 主管 Workspace 不套用回答完成
-
-    private func backgroundSessionID(of workspace: WorkspaceID, in manager: WorkspaceManager) throws -> SessionID {
-        let tab = try XCTUnwrap(manager.workspace(workspace)?.selectedTab)
-        return try XCTUnwrap(tab.paneSessions[tab.activePaneID])
-    }
-
-    func testAnsweredAlertSuppressedForSupervisorWorkspace() throws {
-        let manager = makeManager()
-        let (a, _, _) = try makeBackgroundSession(in: manager)
-        let sessionID = try backgroundSessionID(of: a, in: manager)
-        manager.suppressesAnsweredAlert = { $0 == a }
-        var raised: [AttentionNotice] = []
-        manager.onAttentionRaised = { raised.append($0) }
-
-        XCTAssertFalse(manager.raiseAgentAlert(.answered("好了", at: Date()), for: sessionID))
-
-        XCTAssertEqual(manager.attentionCount, 0)
-        XCTAssertNil(manager.latestAttention(in: a))
-        XCTAssertTrue(raised.isEmpty)
-    }
-
-    func testWaitingAlertStillRaisedForSupervisorWorkspace() throws {
-        let manager = makeManager()
-        let (a, _, _) = try makeBackgroundSession(in: manager)
-        let sessionID = try backgroundSessionID(of: a, in: manager)
-        manager.suppressesAnsweredAlert = { $0 == a }
-        var raised: [AttentionNotice] = []
-        manager.onAttentionRaised = { raised.append($0) }
-
-        XCTAssertTrue(manager.raiseAgentAlert(.waiting("等你授權"), for: sessionID))
-
-        XCTAssertEqual(manager.attentionCount, 1)
-        XCTAssertEqual(raised.count, 1)
-    }
-
-    func testOtherWorkspacesUnaffected() throws {
-        let manager = makeManager()
-        let (a, b, _) = try makeBackgroundSession(in: manager)
-        let sessionID = try backgroundSessionID(of: a, in: manager)
-        manager.suppressesAnsweredAlert = { $0 == b }
-
-        XCTAssertTrue(manager.raiseAgentAlert(.answered("好了", at: Date()), for: sessionID))
-        XCTAssertEqual(manager.attentionCount, 1)
-    }
-
     private func displayedSession(in manager: WorkspaceManager) -> SessionID? {
         manager.selectedWorkspace?.selectedTab.flatMap { $0.paneSessions[$0.activePaneID] }
     }

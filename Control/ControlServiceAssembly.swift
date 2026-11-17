@@ -59,16 +59,11 @@ final class ControlServiceAssembly {
             activity: activity)
         workspaces.afterStatusRefresh = { waits.check(now: Date()) }
         let handler = ControlCommandHandler(
-            registry: registry, workspaces: workspaces, tasks: tasks, agentState: agentState, waits: waits, checks: window.taskChecks,
+            registry: registry, workspaces: workspaces, tasks: tasks, agentState: agentState, waits: waits,
             refreshAgents: { [weak window] completion in
                 // handler 以 continuation 等 completion，視窗不在時也要呼叫一次。
                 guard let window else { return completion() }
                 window.refreshAgents(completion: completion)
-            },
-            deliverText: { [weak window] text, task in
-                // 視窗不在時沒有可貼的窗格，等同沒有 agent。
-                guard let window else { return .noAgent }
-                return await window.feedbackDelivery.paste(text, intoTask: task, allowUnknownStatus: false, submit: true)
             },
             log: LoggerControlAuditLog(), activity: activity)
         let server = ControlServer(socket: socket, handler: handler)

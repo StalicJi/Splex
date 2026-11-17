@@ -836,9 +836,9 @@ final class SidebarGroupRowTests: XCTestCase {
 
         XCTAssertNotNil(writer(forRow: groupRow), "群組列可以拖")
         XCTAssertNotNil(writer(forRow: 0), "Workspace 列可以拖")
-        XCTAssertEqual(try menuTitles(forRow: groupRow), ["收合", "設定主管…"])
+        XCTAssertEqual(try menuTitles(forRow: groupRow), ["收合"])
         manager.setGroupCollapsed(project.id, true)
-        XCTAssertEqual(try menuTitles(forRow: groupRow), ["展開", "設定主管…"])
+        XCTAssertEqual(try menuTitles(forRow: groupRow), ["展開"])
         XCTAssertEqual(try menuTitles(forRow: 0).first, "重新命名…", "Workspace 列的選單換回來")
     }
 
@@ -848,11 +848,11 @@ final class SidebarGroupRowTests: XCTestCase {
         // 選單顯示前 AppKit 會呼叫 menuNeedsUpdate，用實際點擊的列重建內容。
         sidebar.prepareContextMenu(menu, forRow: groupRow)
 
-        XCTAssertEqual(menu.items.map(\.title), ["收合", "設定主管…"])
+        XCTAssertEqual(menu.items.map(\.title), ["收合"])
         perform(menu.items[0])
         XCTAssertTrue(manager.isGroupCollapsed(project.id))
         sidebar.prepareContextMenu(menu, forRow: groupRow)
-        XCTAssertEqual(menu.items.map(\.title), ["展開", "設定主管…"])
+        XCTAssertEqual(menu.items.map(\.title), ["展開"])
         perform(menu.items[0])
         XCTAssertFalse(manager.isGroupCollapsed(project.id))
     }

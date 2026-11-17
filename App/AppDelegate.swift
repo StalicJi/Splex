@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controlService = control
         let (manager, loadProblem) = makeWorkspaceManager(sessionEnvironment: control.sessionEnvironment)
         workspaceManager = manager
+        manager.restoreSessionsFromLastRun()
         if manager.workspaces.isEmpty {
             createDefaultWorkspace(in: manager)
         }
@@ -45,9 +46,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
             controller?.applyTerminalTheme(theme)
         }
-        // 接回上次的終端機要等 TaskManager 與主管（建在 controller 裡）都接好：
-        // 主管任務的工作 agent 接回時要沿用 worker settings 與 port（`WorkspaceManager.resumeLaunchOverride`）。
-        manager.restoreSessionsFromLastRun()
         controller.showWindow(nil)
         windowController = controller
         control.start(workspaces: manager, tasks: tasks, window: controller)
@@ -199,9 +197,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.logger.error("任務紀錄無法讀取，已改用空白紀錄：\(reason, privacy: .public)")
         }
         let writeQueue = DispatchQueue(label: "Splex.TaskRepository", qos: .utility)
-        let mergeChecker = GitLabMergeChecker(
-            resolver: IssueScopeResolver(probe: IssueLocationProbe()), tokenReader: GitLabTokenReader(),
-            transport: URLSessionGitLabTransport(), baseURL: { GitLabPreferences().baseURL })
         return TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: document, save: { document in
             do {
                 let data = try TaskRepository.encode(document)
@@ -215,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 Self.logger.error("任務紀錄編碼失敗：\(error.localizedDescription, privacy: .public)")
             }
-        }, flush: { writeQueue.sync {} }, mergeChecker: mergeChecker)
+        }, flush: { writeQueue.sync {} })
     }
 
     private func createDefaultWorkspace(in manager: WorkspaceManager) {

@@ -18,32 +18,20 @@ struct GitCommandRunner: Sendable {
 
     /// `isReadOnly` 為 false 時不設 `GIT_OPTIONAL_LOCKS=0`（寫入型指令需要正常取得鎖）；
     /// exit code 在 `acceptedExitCodes` 內視為成功（例如 `git diff --no-index` 有差異時回傳 1）。
-    /// 有 `timeout` 時超過秒數就結束 git 並丟 `GitError.commandFailed`；不等輸出讀完，
-    /// 因為 hook 之類的孫程序可能還握著輸出管線，讀取會一直卡到它結束。
     func run(
         _ arguments: [String], in directory: String, maxOutputBytes: Int = .max,
         isReadOnly: Bool = true, acceptedExitCodes: Set<Int32> = [0],
-        environment: [String: String] = [:], timeout: TimeInterval? = nil
+        environment: [String: String] = [:]
     ) async throws -> GitCommandOutput {
         let handle = ProcessHandle()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let result = ResumeOnce(continuation)
                 DispatchQueue.global(qos: .userInitiated).async {
-                    result.resume(with: Result {
+                    continuation.resume(with: Result {
                         try runBlocking(
                             arguments, in: directory, maxOutputBytes: maxOutputBytes, isReadOnly: isReadOnly,
                             acceptedExitCodes: acceptedExitCodes, environment: environment, handle: handle)
                     })
-                }
-                if let timeout {
-                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout) {
-                        let command = arguments.first.map { "git \($0)" } ?? "git"
-                        // 先搶到回傳權再結束 git：反過來的話，結束後的 CancellationError 可能先回傳。
-                        let timedOut = result.resume(with: .failure(GitError.commandFailed(
-                            stderr: "\(command) 超過 \(Int(timeout.rounded())) 秒沒有完成，已中止（可能是 hook 或網路卡住）。")))
-                        if timedOut { handle.cancel() }
-                    }
                 }
             }
         } onCancel: {
@@ -160,25 +148,4 @@ private final class ProcessHandle: @unchecked Sendable {
 
 private final class DataBox: @unchecked Sendable {
     var data = Data()
-}
-
-/// 執行完成與逾時兩邊搶著回傳結果，只有先到的那個生效。
-private final class ResumeOnce: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<GitCommandOutput, Error>?
-
-    init(_ continuation: CheckedContinuation<GitCommandOutput, Error>) {
-        self.continuation = continuation
-    }
-
-    /// 回傳這次有沒有生效（是不是第一個）。
-    @discardableResult
-    func resume(with result: Result<GitCommandOutput, Error>) -> Bool {
-        lock.lock()
-        let pending = continuation
-        continuation = nil
-        lock.unlock()
-        pending?.resume(with: result)
-        return pending != nil
-    }
 }

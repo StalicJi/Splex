@@ -30,13 +30,9 @@ protocol TaskGit: Sendable {
     /// 還原尚未 commit 的 squash；不影響和合併無關的未暫存修改。
     func resetMerge(repository: String) async throws
     func commit(repository: String, message: String) async throws
-    /// `git push -u origin HEAD:refs/heads/<branch>`：推任務 branch 並設定 upstream；失敗拋 `GitError`。
-    func push(branch: String, worktree: String) async throws
 
     /// 整個 worktree 內容（含未追蹤、遵守 `.gitignore`）的 tree hash，不動任務自己的 index。
     func worktreeFingerprint(worktree: String) async throws -> String
-    /// HEAD commit 的 tree hash（`git rev-parse HEAD^{tree}`）；commit 之後和 `worktreeFingerprint` 比對，確認推上去的內容就是檢查過的內容。
-    func headTree(worktree: String) async throws -> String
     /// 兩個 tree 之間有變動的路徑，依路徑排序。
     func changedPaths(from: String, to: String, worktree: String) async throws -> [String]
 }
@@ -83,8 +79,6 @@ struct TaskReviewChanges: GitChangeSource {
 /// 以 `git` 指令實作的 `TaskGit`。
 struct TaskGitCLI: TaskGit {
     var runner = GitCommandRunner()
-    /// push 最多等幾秒：pre-push hook 或網路卡住時，`splex task submit` 不能一直占著任務。
-    var pushTimeout: TimeInterval = 120
 
     func currentBranch(repository: String) async throws -> String? {
         // detached HEAD 時 symbolic-ref 回傳 1 且沒有輸出。
@@ -243,11 +237,6 @@ struct TaskGitCLI: TaskGit {
         _ = try await runner.run(["commit", "-q", "-F", messageFile.path], in: repository, isReadOnly: false)
     }
 
-    func push(branch: String, worktree: String) async throws {
-        _ = try await runner.run(
-            ["push", "-u", "origin", "HEAD:refs/heads/\(branch)"], in: worktree, isReadOnly: false, timeout: pushTimeout)
-    }
-
     // MARK: - 指紋
 
     func worktreeFingerprint(worktree: String) async throws -> String {
@@ -263,10 +252,6 @@ struct TaskGitCLI: TaskGit {
         _ = try await runner.run(["add", "-A"], in: worktree, isReadOnly: false, environment: environment)
         return try await runner.run(["write-tree"], in: worktree, isReadOnly: false, environment: environment).text
             .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    func headTree(worktree: String) async throws -> String {
-        try await text(["rev-parse", "HEAD^{tree}"], in: worktree)
     }
 
     func changedPaths(from: String, to: String, worktree: String) async throws -> [String] {

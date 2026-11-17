@@ -158,9 +158,6 @@ final class TerminologyTests: XCTestCase {
 
         XCTAssertNil(TaskState.working.explanation)
         XCTAssertNil(TaskState.reviewing.explanation)
-
-        XCTAssertEqual(TaskState.awaitingMerge.title, "等待 merge")
-        XCTAssertNotNil(TaskState.awaitingMerge.explanation)
     }
 
     // MARK: - 輔助

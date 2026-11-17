@@ -237,7 +237,7 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(parse(["-h"]), .help(ControlCommandLine.helpText))
         XCTAssertEqual(parse(["task", "wait", "--help"]), .help(ControlCommandLine.commandHelp("task wait")!))
         XCTAssertEqual(parse(["task", "new", "--name", "a", "--help"]), .help(ControlCommandLine.commandHelp("task new")!))
-        XCTAssertEqual(parse(["--version"]), .version("splex 0.3.0（協定 3）"))
+        XCTAssertEqual(parse(["--version"]), .version("splex 0.2.0（協定 2）"))
     }
 
     func testUsageErrorCarriesJSONFlag() {
@@ -448,144 +448,6 @@ final class ControlCommandLineTests: XCTestCase {
         }
     }
 
-    // MARK: - submit／send／close
-
-    func testSubmitAndCloseParseWithOneID() {
-        XCTAssertEqual(parse(["task", "submit", "ID-1"]), .request(.taskSubmit(id: "ID-1"), json: false))
-        XCTAssertEqual(parse(["task", "close", "ID-1", "--json"]), .request(.taskClose(id: "ID-1"), json: true))
-    }
-
-    func testSubmitAndCloseRequireExactlyOneID() {
-        assertUsageError(["task", "submit"])
-        assertUsageError(["task", "close"])
-        assertUsageError(["task", "submit", "A", "B"])
-        assertUsageError(["task", "close", "A", "B"])
-        assertUsageError(["task", "submit", "A", "--message", "x"])
-    }
-
-    func testSendWithMessageText() {
-        XCTAssertEqual(
-            parse(["task", "send", "ID-1", "--message", "請補測試"]),
-            .request(.taskSend(id: "ID-1", message: "請補測試"), json: false))
-    }
-
-    func testSendReadsStandardInputForMessageFileDash() {
-        XCTAssertEqual(
-            parse(["task", "send", "ID-1", "--message-file", "-"], standardInput: "多行\n訊息"),
-            .request(.taskSend(id: "ID-1", message: "多行\n訊息"), json: false))
-        XCTAssertEqual(readSources, [.standardInput])
-    }
-
-    func testSendResolvesMessageFileAgainstCwd() {
-        _ = parse(["task", "send", "ID-1", "--message-file", "notes/m.txt"], file: Data("內容".utf8))
-        XCTAssertEqual(readSources, [.file("/Users/me/app/notes/m.txt")])
-    }
-
-    func testSendMessageRuleViolationsAreUsageErrors() {
-        assertUsageError(["task", "send", "ID-1"])
-        assertUsageError(["task", "send", "--message", "x"])
-        assertUsageError(["task", "send", "ID-1", "--message", "x", "--message-file", "-"])
-        assertUsageError(["task", "send", "ID-1", "--message", "  \n"])
-        assertUsageError(["task", "send", "ID-1", "--message-file", ""])
-        assertUsageError(["task", "send", "ID-1", "--message-file", "nope.txt"])
-        assertUsageError(["task", "send", "A", "B", "--message", "x"])
-        assertUsageError(["task", "send", "ID-1", "--message", "x", "--prompt", "y"])
-    }
-
-    func testSendMessageSizeLimit() {
-        let atLimit = String(repeating: "a", count: ControlProtocol.maxPromptBytes)
-        guard case .request = parse(["task", "send", "ID-1", "--message-file", "-"], standardInput: atLimit) else {
-            return XCTFail("剛好上限應該接受")
-        }
-        assertUsageError(["task", "send", "ID-1", "--message-file", "-"], standardInput: atLimit + "a")
-    }
-
-    func testNewRejectsMessageOptions() {
-        assertUsageError(["task", "new", "--name", "a", "--prompt", "b", "--message", "c"])
-    }
-
-    func testRenderClosed() {
-        let output = ControlCommandLine.render(.closed(ControlCloseResult(id: "ID-1", branch: "task/fix")), json: false)
-
-        XCTAssertEqual(output.stdout, "closed\tID-1\nbranch\ttask/fix\n")
-        XCTAssertEqual(output.stderr, "")
-        XCTAssertEqual(output.exitCode, 0)
-    }
-
-    func testRenderClosedWithWarningAddsWarningLine() {
-        let result = ControlCloseResult(id: "ID-1", branch: "task/fix", warning: "MR 已合併，但 Splex 清理未完成")
-        let output = ControlCommandLine.render(.closed(result), json: false)
-
-        XCTAssertEqual(output.stdout, "closed\tID-1\nbranch\ttask/fix\nwarning\tMR 已合併，但 Splex 清理未完成\n")
-        XCTAssertEqual(output.exitCode, 0)
-    }
-
-    func testRenderClosedJSONIsOneLine() {
-        let output = ControlCommandLine.render(.closed(ControlCloseResult(id: "ID-1", branch: "task/fix")), json: true)
-
-        XCTAssertEqual(output.stdout.filter { $0 == "\n" }.count, 1)
-        XCTAssertTrue(output.stdout.contains("\"closed\":true"))
-        XCTAssertEqual(output.exitCode, 0)
-    }
-
-    func testStatusShowsCheckLines() {
-        var task = summary
-        task.state = "awaitingMerge"
-        task.port = 4110
-        task.submittedCommit = "abc1234"
-        task.check = ControlCheckSummary(outcome: "failed", stale: true, failedStep: "test", outputTail: "第一行\n第二行\tX")
-
-        let lines = ControlCommandLine.render(.task(task), json: false).stdout.split(separator: "\n").map(String.init)
-
-        XCTAssertTrue(lines.contains("state\tawaitingMerge"))
-        XCTAssertTrue(lines.contains("port\t4110"))
-        XCTAssertTrue(lines.contains("submittedCommit\tabc1234"))
-        XCTAssertTrue(lines.contains("check\tfailed"))
-        XCTAssertTrue(lines.contains("checkStale\ttrue"))
-        XCTAssertTrue(lines.contains("checkFailedStep\ttest"))
-        XCTAssertTrue(lines.contains("checkOutput\t第一行\\n第二行\\tX"))
-    }
-
-    func testStatusOmitsCheckLinesWhenAbsent() {
-        let text = ControlCommandLine.render(.task(summary), json: false).stdout
-        for key in ["port\t", "submittedCommit\t", "check\t", "checkStale\t", "checkFailedStep\t", "checkOutput\t"] {
-            XCTAssertFalse(text.contains("\n\(key)") || text.hasPrefix(key), key)
-        }
-        var fresh = summary
-        fresh.check = ControlCheckSummary(outcome: "passed", stale: false, failedStep: nil, outputTail: nil)
-        let freshText = ControlCommandLine.render(.task(fresh), json: false).stdout
-        XCTAssertTrue(freshText.contains("check\tpassed\n"))
-        XCTAssertFalse(freshText.contains("checkStale"))
-    }
-
-    func testNewFailureCodesExitOne() {
-        for code in [ControlErrorCode.wrongState, .checksNotPassed, .notMerged, .setupFailed, .gitLabFailed] {
-            XCTAssertEqual(ControlCommandLine.render(.failure(code, "x"), json: false).exitCode, 1, code.rawValue)
-        }
-        XCTAssertEqual(ControlCommandLine.render(.failure(.busy, "x"), json: false).exitCode, 3)
-    }
-
-    func testHelpListsNewSubcommands() {
-        let help = ControlCommandLine.helpText
-        for phrase in [
-            "splex task submit <ID>",
-            "splex task send <ID> (--message <文字> | --message-file <路徑|->)",
-            "splex task close <ID>",
-            "只有開這個任務的主管 Workspace",
-            "awaitingMerge",
-            "submittedCommit",
-            "wrong_state", "checks_not_passed", "not_merged", "setup_failed", "gitlab_failed",
-        ] {
-            XCTAssertTrue(help.contains(phrase), "說明缺少：\(phrase)")
-        }
-        for name in ["task submit", "task send", "task close"] {
-            let section = ControlCommandLine.commandHelp(name)
-            XCTAssertNotNil(section, name)
-            XCTAssertTrue(section!.contains("只有開這個任務的主管 Workspace"), name)
-        }
-        XCTAssertEqual(parse(["task", "send", "--help"]), .help(ControlCommandLine.commandHelp("task send")!))
-    }
-
     // MARK: - help
 
     func testHelpTextCoversSpecPoints() {
@@ -608,19 +470,6 @@ final class ControlCommandLineTests: XCTestCase {
         ] {
             XCTAssertTrue(help.contains(phrase), "說明缺少：\(phrase)")
         }
-    }
-
-    /// 主管會讀 help：審閱說明要和 submit／close 一致，允許清單要明說 submit／send／close 保留確認，close 要說明 warning 行。
-    func testHelpExplainsSupervisorCommandsAndCloseWarning() {
-        let help = ControlCommandLine.helpText
-        XCTAssertTrue(help.contains("本機審閱與合併由使用者在 Splex 操作；CLI 只能送出（push）與在 GitLab 合併後關閉"))
-        XCTAssertFalse(help.contains("CLI 做不到"), "舊說法和 submit／close 矛盾")
-        XCTAssertTrue(help.contains("splex task submit／send／close 會 push、對 agent 輸入文字，請保留確認，不要加入允許清單"))
-        XCTAssertEqual(
-            ControlCommandLine.commandHelp("task submit")?.contains("請保留確認，不要加入允許清單"), true, "單一指令的說明也帶允許清單段落")
-        let close = ControlCommandLine.commandHelp("task close") ?? ""
-        XCTAssertTrue(close.contains("warning<TAB>"), close)
-        XCTAssertTrue(help.contains("清理未完成時多一行 warning"))
     }
 
     func testCommandHelpExistsForEverySubcommand() {

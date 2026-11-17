@@ -36,10 +36,9 @@ enum ControlCommandLine {
         var firstError: String?
     }
 
-    private static let valueOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent", "--timeout", "--message", "--message-file"]
+    private static let valueOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent", "--timeout"]
     private static let newOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent"]
-    private static let sendOptions: Set<String> = ["--message", "--message-file"]
-    private static let subcommands = ["new", "list", "status", "wait", "submit", "send", "close"]
+    private static let subcommands = ["new", "list", "status", "wait"]
     private static let maxNameLength = 100
 
     static func parse(arguments: [String], cwd: String, readPrompt: (PromptSource) throws -> Data) -> ParseOutcome {
@@ -136,7 +135,7 @@ enum ControlCommandLine {
             throw UsageError(message: "不認得的指令：\(first)。用法見 splex --help")
         }
         guard parsed.words.count >= 2 else {
-            throw UsageError(message: "缺少子指令（new、list、status、wait、submit、send、close）。用法見 splex --help")
+            throw UsageError(message: "缺少子指令（new、list、status、wait）。用法見 splex --help")
         }
         let subcommand = parsed.words[1]
         guard subcommands.contains(subcommand) else {
@@ -146,7 +145,6 @@ enum ControlCommandLine {
         let allowed: Set<String> = switch subcommand {
         case "new": newOptions
         case "wait": ["--timeout"]
-        case "send": sendOptions
         default: []
         }
         if let extra = parsed.options.keys.sorted().first(where: { !allowed.contains($0) }) {
@@ -165,13 +163,6 @@ enum ControlCommandLine {
         case "status":
             guard operands.count == 1 else { throw usage("task status 要給剛好一個任務 ID", command: "status") }
             return .taskStatus(id: operands[0])
-        case "submit":
-            return .taskSubmit(id: try singleID(operands, subcommand: "submit"))
-        case "close":
-            return .taskClose(id: try singleID(operands, subcommand: "close"))
-        case "send":
-            let id = try singleID(operands, subcommand: "send")
-            return .taskSend(id: id, message: try makeSendMessage(options: parsed.options, cwd: cwd, readPrompt: readPrompt))
         default:
             return try makeTaskWait(ids: operands, timeoutText: parsed.options["--timeout"])
         }
@@ -216,41 +207,6 @@ enum ControlCommandLine {
             name: name, prompt: prompt, base: base, repo: repo.map { absolutePath($0, cwd: cwd) }, agentType: agentType))
     }
 
-    private static func singleID(_ operands: [String], subcommand: String) throws -> String {
-        guard operands.count == 1 else { throw usage("task \(subcommand) 要給剛好一個任務 ID", command: subcommand) }
-        return operands[0]
-    }
-
-    private static let sendExample = """
-        範例：
-          splex task send <ID> --message-file - <<'EOF'
-          請補上登入失敗的測試
-          EOF
-        """
-
-    /// `--message` 與 `--message-file` 的規則和 `task new` 的描述一致：擇一、`-` 讀 stdin、最多 64 KiB。
-    private static func makeSendMessage(
-        options: [String: String],
-        cwd: String,
-        readPrompt: (PromptSource) throws -> Data
-    ) throws -> String {
-        let source: PromptSource
-        switch (options["--message"], options["--message-file"]) {
-        case (nil, nil):
-            throw UsageError(message: "必須用 --message 或 --message-file 給要傳的訊息。\n\(sendExample)")
-        case (.some, .some):
-            throw UsageError(message: "--message 與 --message-file 只能擇一。\n\(sendExample)")
-        case (let text?, nil):
-            source = .text(text)
-        case (nil, let path?):
-            guard !path.isEmpty else { throw usage("--message-file 不能是空字串", command: "send") }
-            source = path == "-" ? .standardInput : .file(absolutePath(path, cwd: cwd))
-        }
-        return try validatedPrompt(
-            source: source, readPrompt: readPrompt,
-            label: "訊息", command: "send", blankMessage: "訊息是空白。\n\(sendExample)")
-    }
-
     private static func validatedAgent(_ rawAgent: String?) throws -> TaskAgent {
         guard let rawAgent else { return .claude }
         guard let agent = TaskAgent(rawValue: rawAgent) else {
@@ -276,28 +232,21 @@ enum ControlCommandLine {
     }
 
     /// 描述照原樣送出（不去頭尾空白），只在本機擋掉空白、超過 64 KiB 與不是 UTF-8 的內容。
-    /// `task send` 的訊息沿用同一套規則，用 `label`、`command`、`blankMessage` 換掉錯誤訊息的措辭。
-    private static func validatedPrompt(
-        source: PromptSource,
-        readPrompt: (PromptSource) throws -> Data,
-        label: String = "描述",
-        command: String = "new",
-        blankMessage: String? = nil
-    ) throws -> String {
+    private static func validatedPrompt(source: PromptSource, readPrompt: (PromptSource) throws -> Data) throws -> String {
         let data: Data
         do {
             data = try readPrompt(source)
         } catch {
-            throw UsageError(message: "無法讀取\(label)（\(describe(source))）：\(error.localizedDescription)")
+            throw UsageError(message: "無法讀取描述（\(describe(source))）：\(error.localizedDescription)")
         }
         if data.count > ControlProtocol.maxPromptBytes {
-            throw usage("\(label)超過 64 KiB（上限 \(ControlProtocol.maxPromptBytes) bytes）", command: command)
+            throw usage("描述超過 64 KiB（上限 \(ControlProtocol.maxPromptBytes) bytes）", command: "new")
         }
         guard let prompt = String(data: data, encoding: .utf8) else {
-            throw usage("\(label)必須是 UTF-8 文字", command: command)
+            throw usage("描述必須是 UTF-8 文字", command: "new")
         }
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw UsageError(message: blankMessage ?? "任務描述是空白。\n\(heredocExample)")
+            throw UsageError(message: "任務描述是空白。\n\(heredocExample)")
         }
         return prompt
     }
@@ -368,9 +317,6 @@ enum ControlCommandLine {
                 ? "splex: 等待逾時，上面是每個任務當下的狀態；要繼續等就再執行一次同樣的 wait。\n"
                 : ""
             return (table(result.tasks) + goneLines, stderr, exitCode)
-        case .closed(let result):
-            let warning = result.warning.map { "warning\t\(escapeField($0))\n" } ?? ""
-            return ("closed\t\(escapeField(result.id))\nbranch\t\(escapeField(result.branch))\n\(warning)", "", exitCode)
         case .failure(_, let message):
             return ("", "splex: \(message)\n", exitCode)
         }
@@ -378,7 +324,7 @@ enum ControlCommandLine {
 
     private static func exitCode(for response: ControlResponse) -> Int32 {
         switch response {
-        case .task, .tasks, .closed: 0
+        case .task, .tasks: 0
         case .wait(let result): result.timedOut ? 4 : 0
         case .failure(.usageError, _): 2
         case .failure(.busy, _), .failure(.connectionFailed, _): 3
@@ -417,14 +363,6 @@ enum ControlCommandLine {
             ("openedBy", task.openedBy?.workspaceName ?? ""),
             ("createdAt", task.createdAtText),
         ]
-        if let port = task.port { pairs.append(("port", String(port))) }
-        if let submittedCommit = task.submittedCommit { pairs.append(("submittedCommit", submittedCommit)) }
-        if let check = task.check {
-            pairs.append(("check", check.outcome))
-            if check.stale { pairs.append(("checkStale", "true")) }
-            if let failedStep = check.failedStep { pairs.append(("checkFailedStep", failedStep)) }
-            if let outputTail = check.outputTail { pairs.append(("checkOutput", outputTail)) }
-        }
         if task.state == "working" {
             if task.agentType.reportsWaitingForApproval {
                 pairs.append(("next", "splex task wait \(task.id) --timeout \(foregroundWaitTimeout)"))
@@ -476,12 +414,6 @@ enum ControlCommandLine {
 
         \(waitSection)
 
-        \(submitSection)
-
-        \(sendSection)
-
-        \(closeSection)
-
         \(outputSection)
 
         \(exitCodeSection)
@@ -498,9 +430,6 @@ enum ControlCommandLine {
         case "task list": section = listSection
         case "task status": section = statusSection
         case "task wait": section = waitSection
-        case "task submit": section = submitSection
-        case "task send": section = sendSection
-        case "task close": section = closeSection
         default: return nil
         }
         return """
@@ -515,16 +444,13 @@ enum ControlCommandLine {
             """
     }
 
-    private static let reviewNotice = "本機審閱與合併由使用者在 Splex 操作；CLI 只能送出（push）與在 GitLab 合併後關閉。"
+    private static let reviewNotice = "審閱與合併（以及丟棄任務）由使用者在 Splex 畫面上操作，CLI 做不到。"
 
     private static let usageLines = """
           splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex] [--base <branch>] [--repo <路徑>]
           splex task list
           splex task status <ID>
           splex task wait <ID>… [--timeout <秒>]
-          splex task submit <ID>
-          splex task send <ID> (--message <文字> | --message-file <路徑|->)
-          splex task close <ID>
           splex usage record-claude
         """
 
@@ -560,13 +486,9 @@ enum ControlCommandLine {
     private static let statusSection = """
         查任務狀態：splex task status <ID>
           ID 是完整的任務 ID（task new 或 task list 印出的 UUID）。輸出一行一個 key<TAB>value。
-          state：working（進行中）、reviewing（等使用者審閱）、awaitingMerge（已送出合併請求，等合併）、missing（worktree、branch 或 Workspace 不見了）、cleanupFailed（合併或丟棄後清理沒做完）。
+          state：working（進行中）、reviewing（等使用者審閱）、missing（worktree、branch 或 Workspace 不見了）、cleanupFailed（合併或丟棄後清理沒做完）。
           agent：running（工作中）、idle（閒置）、waiting（在等使用者，reason 說明原因）、
                  unknown（讀不到 agent 的狀態）、starting（agent 尚未啟動）、exited（沒有執行中的 agent，終端機回到 shell）。
-          其他欄位（沒有值時整列省略）：
-            port（任務的開發 port）、submittedCommit（送出合併請求時的 commit）、
-            check（最近一次自動檢查的結果）、checkStale（只在檢查結果已過期時出現，值為 true）、
-            checkFailedStep（失敗的步驟名稱）、checkOutput（失敗輸出的尾段，換行寫成 \\n）。
         """
 
     private static let waitSection = """
@@ -582,48 +504,9 @@ enum ControlCommandLine {
           \(userActionAdvice)
         """
 
-    private static let supervisorOnlyNotice = "只有開這個任務的主管 Workspace 能使用 submit、send、close；其他 Workspace 會被拒絕。"
-
-    private static let submitSection = """
-        送出合併請求：splex task submit <ID>
-          把任務 branch 推上去並建立合併請求，成功後任務進入 awaitingMerge。輸出同 status，一行一個 key<TAB>value。
-          \(supervisorOnlyNotice)
-        \(errorCodeLines)
-        """
-
-    private static let sendSection = """
-        傳訊息給任務的 agent：splex task send <ID> (--message <文字> | --message-file <路徑|->)
-          訊息請用 --message-file - 搭配 heredoc，內容照原樣交給 agent，不經 shell 跳脫：
-            splex task send <ID> --message-file - <<'EOF'
-            請補上登入失敗的測試
-            EOF
-          --message 與 --message-file 一定要給其中一個；只有 --message-file - 會讀 stdin。訊息最多 64 KiB。
-          成功時輸出同 status，一行一個 key<TAB>value。
-          \(supervisorOnlyNotice)
-        \(errorCodeLines)
-        """
-
-    private static let closeSection = """
-        關閉已合併的任務：splex task close <ID>
-          確認任務 branch 已在 GitLab 合併後，清理 worktree 與 Workspace。
-          成功時輸出兩行：closed<TAB><ID> 與 branch<TAB><branch>。
-          MR 已合併但 Splex 清理未完成時多一行 warning<TAB><說明>，請轉告使用者到 Splex 重試清理。
-          \(supervisorOnlyNotice)
-        \(errorCodeLines)
-        """
-
-    private static let errorCodeLines = """
-        這三個指令的錯誤碼（寫在 stderr 的「splex: 」之後；加 --json 時在 error.code）：
-          wrong_state        任務目前的狀態不能做這個動作
-          checks_not_passed  自動檢查還沒通過（或結果已過期），不能送出
-          not_merged         branch 還沒在 GitLab 合併，不能關閉
-          setup_failed       任務的環境初始化沒完成
-          gitlab_failed      呼叫 GitLab 失敗（例如推送或建立合併請求）
-        """
-
     private static let outputSection = #"""
         輸出：
-          預設是固定欄位文字：list 與 wait 為 tab 分隔、第一列是欄名；new、status、submit、send 一行一個 key<TAB>value；close 輸出 closed 與 branch 兩行（清理未完成時多一行 warning）。
+          預設是固定欄位文字：list 與 wait 為 tab 分隔、第一列是欄名；new 與 status 一行一個 key<TAB>value。
           欄位裡的 \、tab、換行、CR 與其他控制字元會寫成 \\、\t、\n、\r、\u{XX} 這種字面字串，不做寬度對齊。
           需要程式化處理時請加 --json：stdout 是一行 JSON（失敗時也是），stderr 不另外輸出。
           文字模式的錯誤寫到 stderr，第一行以「splex: 」開頭。
@@ -632,7 +515,7 @@ enum ControlCommandLine {
     private static let exitCodeSection = """
         結束碼：
           0  成功（wait：全部停下來，包括全部都已不在清單）
-          1  Splex 拒絕請求（例如名稱或基底不合規則、CLI 任務已達上限、找不到任務、沒有授權、狀態不符、檢查未通過、尚未合併）
+          1  Splex 拒絕請求（例如名稱或基底不合規則、CLI 任務已達上限、找不到任務、沒有授權）
           2  參數錯誤（CLI 自己檢查，沒有送出請求）
           3  連不到 Splex，或 Splex 忙碌中
           4  wait 逾時
@@ -651,7 +534,6 @@ enum ControlCommandLine {
             Bash(splex task status:*)
             Bash(splex task wait:*)
           task new 請保留詢問，因為新任務會把描述交給一個新的 agent（claude 或 codex）執行。
-          splex task submit／send／close 會 push、對 agent 輸入文字，請保留確認，不要加入允許清單。
         不要印出或寫下 SPLEX_SESSION_TOKEN（這個終端機連到 Splex 的憑證）。
         """
 }

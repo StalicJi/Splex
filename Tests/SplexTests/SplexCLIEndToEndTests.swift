@@ -136,17 +136,6 @@ final class SplexCLIEndToEndTests: XCTestCase {
             URL(fileURLWithPath: root).resolvingSymlinksInPath().path)
     }
 
-    func testCloseNotMergedExits1WithReason() throws {
-        let handler = startServer(responding: .failure(.notMerged, "MR 還沒合併"))
-
-        let run = try runCLI(["task", "close", summary.id], environment: serviceEnvironment())
-
-        XCTAssertEqual(run.exitCode, 1)
-        XCTAssertEqual(run.stdout, "")
-        XCTAssertTrue(run.stderr.contains("MR 還沒合併"), run.stderr)
-        XCTAssertEqual(handler.requests.first?.command, .taskClose(id: summary.id))
-    }
-
     func testJSONOutputParses() throws {
         _ = startServer(responding: .tasks([summary]))
 

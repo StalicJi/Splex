@@ -54,18 +54,6 @@ struct CommandResult: Equatable, Sendable {
     let duration: TimeInterval
 }
 
-/// 使用者在終端機裡的一次輸入屬於哪一類；用來判斷輸入列是否還有沒送出的草稿。
-enum TerminalUserInput: Equatable, Sendable {
-    /// 打字、貼上、拖放、輸入法組字：輸入列多了內容。
-    case text
-    /// Return：把輸入列送出。
-    case submit
-    /// Ctrl-C：中斷並清空輸入列。
-    case interrupt
-    /// 方向鍵、功能鍵、Command 快捷鍵等：不改變輸入列內容。
-    case other
-}
-
 @MainActor
 protocol TerminalSessionDelegate: AnyObject {
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String)
@@ -77,7 +65,7 @@ protocol TerminalSessionDelegate: AnyObject {
     func terminalSessionDidBecomeFocused(_ session: TerminalSession)
 
     /// 使用者把輸入送進終端機（按鍵、貼上、拖放）；只按修飾鍵不算。程式用 `sendText` 送的不算。
-    func terminalSessionDidReceiveUserInput(_ session: TerminalSession, kind: TerminalUserInput)
+    func terminalSessionDidReceiveUserInput(_ session: TerminalSession)
 
     /// 回傳 false 表示上層不處理，交回引擎預設行為。
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool
@@ -98,7 +86,7 @@ extension TerminalSessionDelegate {
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String) {}
     func terminalSession(_ session: TerminalSession, didChangeWorkingDirectory path: String) {}
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {}
-    func terminalSessionDidReceiveUserInput(_ session: TerminalSession, kind: TerminalUserInput) {}
+    func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {}
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool { false }
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool { false }
     func terminalSession(_ session: TerminalSession, didFinishCommand result: CommandResult) {}
@@ -174,9 +162,6 @@ protocol TerminalSession: AnyObject {
 
     /// 以貼上的方式送出文字：遵循 bracketed paste，不會自動執行（不含 Return）。
     func sendText(_ text: String)
-
-    /// 模擬按下並放開 Return 鍵；通常接在 `sendText` 之後，讓貼上的內容被送出。
-    func sendReturnKey()
 
     /// 結束 Shell 並釋放所有資源。可重複呼叫。
     func close()

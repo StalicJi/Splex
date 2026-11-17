@@ -9,8 +9,6 @@ enum TaskBarAction: Equatable {
     case forget
     /// 審閱畫面的「貼到 {agent}」：把審閱意見貼進任務的 agent。
     case pasteFeedback
-    /// 等待 merge 的任務：在瀏覽器開啟它的 MR 清單（網址由主視窗依主管設定組出）。
-    case openMergeRequest
 }
 
 extension TaskState {
@@ -19,7 +17,6 @@ extension TaskState {
         switch self {
         case .working: "進行中"
         case .reviewing: "審閱中"
-        case .awaitingMerge: "等待 merge"
         case .missing: "worktree 遺失"
         case .cleanupFailed: "清理未完成"
         }
@@ -43,7 +40,6 @@ extension TaskState {
     /// 狀態的白話說明（tooltip 用）；進行中與審閱中不需要說明。
     var explanation: String? {
         switch self {
-        case .awaitingMerge: "已送出 MR，等待在 GitLab 合併；合併後由主管清理。"
         case .missing: "找不到這個任務的 Workspace、worktree 資料夾或 branch，只能丟棄或只移除紀錄"
         case .cleanupFailed: "合併或丟棄後，刪除 worktree 或 branch 失敗；可以重試清理"
         case .working, .reviewing: nil
@@ -72,8 +68,6 @@ struct TaskBarContext: Equatable {
     let agentStatus: AgentPaneStatus
     /// 檢查狀態；沒有設定檢查或還沒跑過時為 nil，任務列不顯示。
     var checkSummary: TaskCheckSummary?
-    /// 等待 merge 時「開啟 MR」的網址；任務的主管查不到時為 nil，按鈕隱藏。
-    var mergeRequestURL: URL?
 }
 
 /// 任務 Workspace 內容區最上方的一列：任務名稱、`task/<slug> ← 基底`、狀態，右側是主要動作與更多選單。
@@ -97,7 +91,6 @@ final class TaskBarView: NSView {
     private let errorLabel = NSTextField(labelWithString: "")
     private let primaryButton = NSButton(title: "", target: nil, action: nil)
     private let mergeButton = NSButton(title: "合併…", target: nil, action: nil)
-    private let openMergeRequestButton = NSButton(title: "開啟 MR", target: nil, action: nil)
     private let moreButton = NSButton(
         image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "更多") ?? NSImage(),
         target: nil, action: nil)
@@ -146,7 +139,7 @@ final class TaskBarView: NSView {
         errorLabel.lineBreakMode = .byTruncatingTail
         errorLabel.setContentCompressionResistancePriority(CompressionOrder.error, for: .horizontal)
 
-        for button in [primaryButton, mergeButton, openMergeRequestButton] {
+        for button in [primaryButton, mergeButton] {
             button.bezelStyle = .rounded
             button.controlSize = .small
             button.target = self
@@ -154,7 +147,6 @@ final class TaskBarView: NSView {
         }
         primaryButton.action = #selector(primaryPressed)
         mergeButton.action = #selector(mergePressed)
-        openMergeRequestButton.action = #selector(openMergeRequestPressed)
         // NSButton(image:) 的預設標題是「按鈕」，只顯示圖示時要清掉。
         moreButton.title = ""
         moreButton.imagePosition = .imageOnly
@@ -171,7 +163,7 @@ final class TaskBarView: NSView {
         let stack = NSStackView(views: [
             icon, nameLabel, branchLabel, GitInlineSeparator(), stateLabel,
             checkSeparatorLabel, checkIcon, checkLabel, nextStepLabel, errorLabel, NSView(),
-            primaryButton, mergeButton, openMergeRequestButton, moreButton,
+            primaryButton, mergeButton, moreButton,
         ])
         stack.spacing = Spacing.small
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
@@ -219,8 +211,7 @@ final class TaskBarView: NSView {
             return canTellApproval ? "\(agent) 在做，等它做完再貼意見" : "\(agent) 在做或等授權，等它停下來再貼意見"
         case (.reviewing, .waiting): return "\(agent) 在等你授權 · ⌥⌘R 回到終端機（意見保留）"
         // 審閱中沒有 agent 或讀不到狀態時，spec 沒有對應句子，不顯示。
-        case (.reviewing, .none), (.reviewing, .unknown), (.cleanupFailed, _), (.missing, _), (.awaitingMerge, _):
-            return nil
+        case (.reviewing, .none), (.reviewing, .unknown), (.cleanupFailed, _), (.missing, _): return nil
         }
     }
 
@@ -238,7 +229,7 @@ final class TaskBarView: NSView {
         case .working: primaryAction = .review
         case .reviewing: primaryAction = .resume
         case .cleanupFailed: primaryAction = .retryCleanup
-        case .missing, .awaitingMerge: primaryAction = nil
+        case .missing: primaryAction = nil
         }
         primaryButton.title = switch primaryAction {
         case .review: "審閱變更"
@@ -253,8 +244,6 @@ final class TaskBarView: NSView {
         }
         primaryButton.isHidden = primaryAction == nil
         mergeButton.isHidden = task.state != .reviewing
-        openMergeRequestButton.isHidden = task.state != .awaitingMerge || context.mergeRequestURL == nil
-        openMergeRequestButton.toolTip = "在瀏覽器開啟這個任務的 MR"
         mergeButton.toolTip = "合併回 \(task.baseBranch)，會先確認（⇧⌘M）"
         if case .cleanupFailed(_, let message) = task.state {
             errorLabel.stringValue = message
@@ -296,7 +285,7 @@ final class TaskBarView: NSView {
     private func updateMoreMenu(for state: TaskState) {
         let includesForget = switch state {
         case .cleanupFailed, .missing: true
-        case .working, .reviewing, .awaitingMerge: false
+        case .working, .reviewing: false
         }
         guard includesForget != moreMenuIncludesForget else { return }
         moreMenuIncludesForget = includesForget
@@ -324,10 +313,6 @@ final class TaskBarView: NSView {
 
     @objc private func mergePressed() {
         onAction?(.merge)
-    }
-
-    @objc private func openMergeRequestPressed() {
-        onAction?(.openMergeRequest)
     }
 
     @objc private func discardPressed() {

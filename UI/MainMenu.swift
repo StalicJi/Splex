@@ -102,15 +102,6 @@ enum MainMenu {
         // 標題依狀態在「執行檢查」與「停止檢查」之間切換（`validateMenuItem`）。
         menu.addItem(item("執行檢查", #selector(MainWindowController.toggleTaskCheck(_:)), "k", [.command, .option]))
         menu.addItem(item("編輯檢查…", #selector(MainWindowController.editTaskChecks(_:)), ""))
-        // 標題依有沒有主管在「設定主管…」與「編輯主管…」之間切換；沒有主管時「移除主管…」隱藏（`validateMenuItem`）。
-        menu.addItem(item("設定主管…", #selector(MainWindowController.editSupervisor(_:)), ""))
-        menu.addItem(item("移除主管…", #selector(MainWindowController.removeSupervisor(_:)), ""))
-        // 只在主管 Workspace 啟用；標題依暫停狀態在「暫停主管」與「繼續主管」之間切換。
-        menu.addItem(item("暫停主管", #selector(MainWindowController.toggleSupervisorPause(_:)), ""))
-        menu.addItem(item("立即執行主管", #selector(MainWindowController.runSupervisorNow(_:)), ""))
-        menu.addItem(item("開啟主管資料夾", #selector(MainWindowController.openSupervisorFolder(_:)), ""))
-        // 只在等待 merge 且查得到主管的任務啟用。
-        menu.addItem(item("開啟 MR", #selector(MainWindowController.openTaskMergeRequest(_:)), ""))
         menu.addItem(item("合併…", #selector(MainWindowController.mergeSelectedTask(_:)), "m", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("重試清理", #selector(MainWindowController.retrySelectedTaskCleanup(_:)), ""))

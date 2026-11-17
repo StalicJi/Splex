@@ -6,7 +6,6 @@
 // 授權全文見 THIRD_PARTY_NOTICES.md。
 
 import AppKit
-import Carbon.HIToolbox
 import GhosttyKit
 
 @MainActor
@@ -24,8 +23,8 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     var onBecomeFirstResponder: (() -> Void)?
     /// 從別的 App 切回 Splex 時呼叫，讓搜尋中的 controller 重新讀尋找剪貼簿。只在 View 放進視窗後才會觸發。
     var onApplicationDidBecomeActive: (() -> Void)?
-    /// 使用者把輸入送進終端機時呼叫：按鍵（只按修飾鍵不算）、貼上、拖放，並帶上這次輸入的分類。
-    var onUserInput: ((TerminalUserInput) -> Void)?
+    /// 使用者把輸入送進終端機時呼叫：按鍵（只按修飾鍵不算）、貼上、拖放。
+    var onUserInput: (() -> Void)?
 
     var hasSurface: Bool { surface != nil }
 
@@ -316,38 +315,12 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     // MARK: - 鍵盤
 
-    /// 把一次按鍵分類成對輸入列的影響。Return 在輸入法組字中只是確認組字，所以算 `.text`。
-    /// 只有不帶修飾鍵的 Return 才是送出：claude 裡 Shift／Option／Control+Return 是換行，草稿還在；
-    /// Cmd+Return 是 App 快捷鍵，比照其他 Command 組合算 `.other`。
-    static func classify(
-        keyCode: UInt16, modifiers: NSEvent.ModifierFlags, characters: String?, isComposing: Bool
-    ) -> TerminalUserInput {
-        if isComposing { return .text }
-        if modifiers.contains(.command) { return .other }
-        let isReturn = Int(keyCode) == kVK_Return || Int(keyCode) == kVK_ANSI_KeypadEnter
-        if isReturn {
-            return modifiers.isDisjoint(with: [.shift, .option, .control]) ? .submit : .text
-        }
-        if modifiers.contains(.control),
-           Int(keyCode) == kVK_ANSI_C || characters == "c" || characters == "\u{03}" {
-            return .interrupt
-        }
-        let hasPrintableCharacter = (characters ?? "").unicodeScalars.contains { scalar in
-            let isFunctionKey = (0xF700...0xF8FF).contains(scalar.value)
-            return !isFunctionKey && !CharacterSet.controlCharacters.contains(scalar)
-        }
-        return hasPrintableCharacter ? .text : .other
-    }
-
     override func keyDown(with event: NSEvent) {
         guard let surface else {
             interpretKeyEvents([event])
             return
         }
-        // 組字狀態要在事件送出前判斷：確認組字後 marked text 就清空了。
-        onUserInput?(Self.classify(
-            keyCode: event.keyCode, modifiers: event.modifierFlags,
-            characters: event.characters, isComposing: hasMarkedText()))
+        onUserInput?()
 
         // 依 Ghostty 設定（例如 macos-option-as-alt）調整用來轉換文字的修飾鍵。
         let translationEvent = makeTranslationEvent(for: event, surface: surface)
@@ -492,7 +465,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         guard let surface, let text = TerminalDropContent.text(from: pasteboard) else { return false }
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
         window?.makeFirstResponder(self)
-        onUserInput?(.text)
+        onUserInput?()
         return true
     }
 
@@ -504,7 +477,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     @objc func paste(_ sender: Any?) {
         performBindingAction("paste_from_clipboard")
-        onUserInput?(.text)
+        onUserInput?()
     }
 
     @objc override func selectAll(_ sender: Any?) {
@@ -552,7 +525,6 @@ extension GhosttySurfaceView: @preconcurrency NSTextInputClient {
         // 非鍵盤觸發的輸入（例如輸入法選單、聽寫）直接送出文字。
         guard let surface, !text.isEmpty else { return }
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
-        onUserInput?(.text)
     }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
