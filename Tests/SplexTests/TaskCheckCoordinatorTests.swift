@@ -757,6 +757,29 @@ final class TaskCheckCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.isRunningOrQueued(id))
     }
 
+    func testTabAgentInOtherWorkspaceStillMarksResultStaleByWorkingDirectory() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        await runOnce(id, .passed)
+        XCTAssertFalse(coordinator.status(of: id).isStale)
+        let otherWorkspace = try workspaces.createWorkspace(
+            name: "其他", workingDirectory: repository("splex"), linkToProject: false)
+        try XCTUnwrap(engine.createdSessions.last).codingAgent = .claude
+        let paneID = try XCTUnwrap(workspaces.workspace(otherWorkspace)?.selectedTab?.activePaneID)
+        let record = TabAgentModel(
+            id: TabAgentID(), paneID: paneID, name: "write-tests", agentType: .claude,
+            workingDirectory: task(id).worktreePath + "/Sources",
+            origin: TaskOrigin(workspaceID: otherWorkspace, paneID: PaneID(), workspaceName: "其他"), createdAt: clock)
+        workspaces.addTabAgent(record)
+        tabAgentPaneStatuses[record.id] = .busy
+        let session = try XCTUnwrap(workspaces.agentPane(ofTabAgent: record)?.sessionID)
+
+        advanceClock()
+        coordinator.agentStartedTurn(session: session, agent: .claude, workspace: otherWorkspace)
+
+        XCTAssertTrue(coordinator.status(of: id).isStale, "依工作目錄判斷，不看窗格在哪個 Workspace")
+    }
+
     func testTabAgentOutsideWorktreeIsIgnored() async throws {
         try makeCoordinator(settings: twoChecks)
         let id = try await makeTask("Fix Login")

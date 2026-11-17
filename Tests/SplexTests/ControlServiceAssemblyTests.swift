@@ -142,6 +142,54 @@ final class ControlServiceAssemblyTests: XCTestCase {
         XCTAssertEqual(try send(.tabList, token: token, to: socketPath), .tabAgents([]))
     }
 
+    /// 鎖住接線：Assembly 設定的 `afterStatusRefresh` 要呼叫 Tab agent 的等待協調器，關掉的 Tab 才會讓 `tab.wait` 回 gone。
+    func testTabWaitReturnsGoneWhenTabClosedAfterStatusRefresh() throws {
+        let (assembly, socketPath) = try makeReadyAssembly()
+        let workspaces = try restoreLastRun(with: assembly)
+        let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
+        self.controller = controller
+        assembly.start(workspaces: workspaces, tasks: tasks, window: controller)
+        let token = try XCTUnwrap(engine.createdSessions.first?.configuration.environment["SPLEX_SESSION_TOKEN"])
+
+        let created = try send(
+            .tabNew(TabNewArguments(name: "write-tests", prompt: "寫測試", agentType: .claude)),
+            token: token, to: socketPath)
+        guard case .tabCreated(let tabCreated) = created else { return XCTFail("應該建立 Tab agent：\(created)") }
+        let tabID = tabCreated.tab.id
+        let record = try XCTUnwrap(workspaces.tabAgents.first)
+
+        let waitFinished = expectation(description: "tab.wait 回應")
+        let result = ResultBox()
+        let request = ControlRequest(
+            version: ControlProtocol.version, token: token, cwd: "/work/a", command: .tabWait(ids: [tabID], timeout: 60))
+        DispatchQueue.global().async {
+            result.value = Result {
+                let client = try ControlTestClient(path: socketPath, receiveTimeout: 20)
+                try client.send(request)
+                return client.readToEnd()
+            }
+            waitFinished.fulfill()
+        }
+        // 讓等待先登記完成（handler 在主執行緒），再關掉 Tab 並刷新狀態。
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        let workspaceID = try XCTUnwrap(workspaces.location(ofTabAgent: record)?.workspaceID)
+        let tabIndex = try XCTUnwrap(workspaces.workspace(workspaceID)?.tabIndex(containing: record.paneID))
+        let closingTab = try XCTUnwrap(workspaces.workspace(workspaceID)?.tabs[tabIndex].id)
+        workspaces.closeTab(closingTab, in: workspaceID)
+        workspaces.refreshStatuses()
+        wait(for: [waitFinished], timeout: 25)
+
+        let data = try XCTUnwrap(result.value).get()
+        let response = try ControlResponse.decode(
+            Data(data.dropLast()), for: .tabWait(ids: [tabID], timeout: 60))
+        guard case .tabWait(let waited) = response else { return XCTFail("應該是 tab.wait 結果：\(response)") }
+        XCTAssertEqual(waited.gone, [tabID])
+        XCTAssertFalse(waited.timedOut)
+    }
+
     private func send(_ command: ControlCommand, token: String, to socketPath: String) throws -> ControlResponse {
         try ControlResponse.decode(Data(exchange(command, token: token, socketPath: socketPath).dropLast()), for: command)
     }

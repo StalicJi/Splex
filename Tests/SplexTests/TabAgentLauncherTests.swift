@@ -87,12 +87,11 @@ final class TabAgentLauncherTests: XCTestCase {
     }
 
     func testCodexRejectedWhenCodexRunsInSameDirectory() throws {
-        let other = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
         let otherSession = try XCTUnwrap(engine.createdSessions.last)
         otherSession.codingAgent = .codex
         otherSession.foregroundProcessID = 42
         processes[42] = AgentProcess(pid: 42, startedAt: Date(), workingDirectory: "/work/a")
-        _ = other
 
         XCTAssertThrowsError(try launcher.launch(request(agent: .codex), by: origin)) { error in
             XCTAssertEqual(error as? TabAgentLaunchError, .codexAlreadyRunning(directory: "/work/a"))

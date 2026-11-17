@@ -924,6 +924,10 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertEqual(manager.tabAgents(under: real.path).map(\.id), [viaLink.id])
     }
 
+    func testTabAgentsUnderPathIsEmptyWithoutRecords() {
+        XCTAssertEqual(makeManager().tabAgents(under: "/w/app"), [])
+    }
+
     func testDirectoryExistsAtPathUsesInjectedCheck() {
         let manager = makeManager()
         XCTAssertTrue(manager.directoryExists(atPath: "/work/a"))

@@ -1394,6 +1394,7 @@ final class WorkspaceManager {
 
     /// 工作目錄在 `path` 之下（含自己）的 Tab agent；兩邊都先解開 symlink。
     func tabAgents(under path: String) -> [TabAgentModel] {
+        guard !tabAgents.isEmpty else { return [] }
         let root = Self.canonicalPath(path)
         return tabAgents.filter {
             let directory = Self.canonicalPath($0.workingDirectory)
