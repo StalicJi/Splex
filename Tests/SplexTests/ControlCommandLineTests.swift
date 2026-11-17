@@ -217,7 +217,7 @@ final class ControlCommandLineTests: XCTestCase {
             XCTAssertFalse(full.contains(old), "舊句子仍在：\(old)")
         }
         for new in [
-            "並等待任務的 agent 停下來",
+            "有兩種分工",
             "Workspace 與 agent（claude 或 codex）",
             "交給新任務的 agent",
             "讀不到 agent 的狀態",
@@ -225,7 +225,7 @@ final class ControlCommandLineTests: XCTestCase {
             "沒有執行中的 agent，終端機回到 shell",
             "每個任務的 agent 停下來",
             "交給一個新的 agent（claude 或 codex）執行",
-            "讓 Splex 終端機裡的 claude 開任務",
+            "什麼時候用：",
             "id、name、agentType、branch、worktree 等，以及（claude 任務才有）可以直接複製的 wait 指令（next）。",
         ] {
             XCTAssertTrue(full.contains(new), "新句子缺少：\(new)")
@@ -592,5 +592,116 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(
             ControlCommandLine.userActionAdvice("任務"),
             "若 wait 返回時有任務是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個任務、原因（reason 欄），不要馬上對這些任務再呼叫 wait（會立刻返回）。")
+    }
+
+    // MARK: - tab 子指令
+
+    private func usageMessage(_ arguments: [String], standardInput: String = "修正登入頁", file: StaticString = #filePath, line: UInt = #line) -> String {
+        guard case .usageError(let message, _) = parse(arguments, standardInput: standardInput) else {
+            XCTFail("應為參數錯誤：\(arguments)", file: file, line: line)
+            return ""
+        }
+        return message
+    }
+
+    func testParsesTabCommands() {
+        XCTAssertEqual(parse(["tab", "new", "--name", "n", "--prompt", "p"]),
+                       .request(.tabNew(TabNewArguments(name: "n", prompt: "p", agentType: .claude)), json: false))
+        XCTAssertEqual(parse(["tab", "new", "--name", "n", "--prompt", "p", "--agent", "codex"]),
+                       .request(.tabNew(TabNewArguments(name: "n", prompt: "p", agentType: .codex)), json: false))
+        XCTAssertEqual(parse(["tab", "list"]), .request(.tabList, json: false))
+        XCTAssertEqual(parse(["tab", "status", "X"]), .request(.tabStatus(id: "X"), json: false))
+        XCTAssertEqual(parse(["tab", "wait", "A", "B", "A", "--timeout", "0"]),
+                       .request(.tabWait(ids: ["A", "B"], timeout: 0), json: false))
+    }
+
+    func testTabNewRejectsBaseAndRepo() {
+        for option in ["--base", "--repo"] {
+            let message = usageMessage(["tab", "new", "--name", "n", "--prompt", "p", option, "x"])
+            XCTAssertTrue(message.contains("tab new 不接受 \(option)"), message)
+            XCTAssertTrue(message.contains("用法見 splex tab new --help"), message)
+        }
+    }
+
+    func testTabNewNameErrorDoesNotSuggestEnglish() {
+        let message = usageMessage(["tab", "new", "--prompt", "p"])
+        let expected = """
+            必須用 --name 給 Tab agent 名稱（例如 --name write-tests）。
+            範例：
+              splex tab new --name write-tests --prompt-file - <<'EOF'
+              幫 LoginViewModel 補單元測試；只改 Tests/ 底下的檔案，不要 commit。
+              EOF
+            """
+        XCTAssertEqual(message, expected)
+        XCTAssertFalse(message.contains("英文"))
+        XCTAssertFalse(message.contains("branch"))
+    }
+
+    func testTabPromptErrorsUseTabWording() {
+        let example = "splex tab new --name write-tests --prompt-file - <<'EOF'"
+        let missing = usageMessage(["tab", "new", "--name", "n"])
+        XCTAssertTrue(missing.hasPrefix("必須用 --prompt 或 --prompt-file 給 Tab agent 的描述。"), missing)
+        XCTAssertTrue(missing.contains(example), missing)
+        let blank = usageMessage(["tab", "new", "--name", "n", "--prompt-file", "-"], standardInput: "  \n")
+        XCTAssertTrue(blank.hasPrefix("描述是空白。"), blank)
+        XCTAssertTrue(blank.contains(example), blank)
+        XCTAssertFalse(blank.contains("任務"))
+    }
+
+    func testTabErrorsSayTabAgent() {
+        let none = usageMessage(["tab", "wait"])
+        XCTAssertTrue(none.contains("tab wait 至少要給一個 Tab agent ID"), none)
+        let two = usageMessage(["tab", "status", "A", "B"])
+        XCTAssertTrue(two.contains("Tab agent ID"), two)
+        let many = usageMessage(["tab", "wait"] + (0..<33).map { "ID\($0)" })
+        XCTAssertTrue(many.contains("Tab agent ID"), many)
+        for message in [none, two, many] {
+            XCTAssertFalse(message.contains("任務"), message)
+        }
+    }
+
+    func testTabAgentAndTimeoutValidation() {
+        let agent = usageMessage(["tab", "new", "--name", "n", "--prompt", "p", "--agent", "copilot"])
+        XCTAssertTrue(agent.contains("--agent 只能是 claude、codex"), agent)
+        XCTAssertTrue(agent.contains("用法見 splex tab new --help"), agent)
+        let timeout = usageMessage(["tab", "wait", "X", "--timeout", "86401"])
+        XCTAssertTrue(timeout.contains("用法見 splex tab wait --help"), timeout)
+    }
+
+    func testTabHelpTopics() {
+        XCTAssertEqual(parse(["tab", "new", "--help"]), .help(ControlCommandLine.commandHelp("tab new")!))
+        guard case .help(let wait) = parse(["tab", "wait", "--help"]) else { return XCTFail("應為說明") }
+        XCTAssertTrue(wait.contains("run_in_background"))
+        XCTAssertTrue(wait.contains("splex tab wait"))
+    }
+
+    func testTabNewHelpCoversSpec47() throws {
+        let help = try XCTUnwrap(ControlCommandLine.commandHelp("tab new"))
+        for phrase in ["沒有隔離", "git stash", "checkout", "reset", "全專案格式化", "DerivedData", "$TMPDIR", "CLI 讀不到",
+                       "第 N 個 Tab", "釋出名額", "任務的檢查", "不能混用", "splex tab list"] {
+            XCTAssertTrue(help.contains(phrase), "tab new 說明缺少：\(phrase)")
+        }
+        XCTAssertTrue(ControlCommandLine.helpText.contains("Bash(splex tab wait:*)"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("Bash(splex tab list:*)"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("Bash(splex tab status:*)"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("不能混用"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("tab new 請保留詢問"))
+        XCTAssertTrue(try XCTUnwrap(ControlCommandLine.commandHelp("tab wait")).contains(ControlCommandLine.userActionAdvice("Tab agent")))
+    }
+
+    func testTaskMessagesUnchanged() {
+        XCTAssertEqual(
+            usageMessage(["task", "new", "--prompt", "p"]),
+            """
+            必須用 --name 給任務名稱（建議用英文，例如 --name fix-login）。
+            範例：
+              splex task new --name fix-login --prompt-file - <<'EOF'
+              修正登入頁在 Safari 上按 Enter 沒反應的問題
+              EOF
+            """)
+        XCTAssertEqual(usageMessage(["task", "wait"]), "task wait 至少要給一個任務 ID\n用法見 splex task wait --help")
+        XCTAssertEqual(
+            usageMessage(["task", "wait", "X", "--timeout", "86401"]),
+            "--timeout 必須是 0–86400 的整數秒數（收到 86401）\n用法見 splex task wait --help")
     }
 }

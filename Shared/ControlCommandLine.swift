@@ -36,8 +36,40 @@ enum ControlCommandLine {
         var firstError: String?
     }
 
+    /// `task`（開 worktree 的任務）與 `tab`（同目錄的 Tab agent）共用解析與驗證，只有訊息的說法不同。
+    private enum CommandGroup: String {
+        case task, tab
+
+        /// 接在「給」後面的名詞；英文名詞前後補空白，讓中英文混排好讀。
+        var nameTarget: String { self == .task ? "任務名稱" : " Tab agent 名稱" }
+
+        var promptTarget: String { self == .task ? "任務描述" : " Tab agent 的描述" }
+
+        var nameExample: String { self == .task ? "fix-login" : "write-tests" }
+
+        var heredocExample: String {
+            switch self {
+            case .task:
+                """
+                範例：
+                  splex task new --name fix-login --prompt-file - <<'EOF'
+                  修正登入頁在 Safari 上按 Enter 沒反應的問題
+                  EOF
+                """
+            case .tab:
+                """
+                範例：
+                  splex tab new --name write-tests --prompt-file - <<'EOF'
+                  幫 LoginViewModel 補單元測試；只改 Tests/ 底下的檔案，不要 commit。
+                  EOF
+                """
+            }
+        }
+    }
+
     private static let valueOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent", "--timeout"]
     private static let newOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent"]
+    private static let tabNewOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--agent"]
     private static let subcommands = ["new", "list", "status", "wait"]
     private static let maxNameLength = 100
 
@@ -109,8 +141,8 @@ enum ControlCommandLine {
     }
 
     private static func helpTopic(for words: [String]) -> String {
-        guard words.count >= 2, words[0] == "task" else { return helpText }
-        return commandHelp("task \(words[1])") ?? helpText
+        guard words.count >= 2, let group = CommandGroup(rawValue: words[0]) else { return helpText }
+        return commandHelp("\(group.rawValue) \(words[1])") ?? helpText
     }
 
     /// `usage` 是本機指令，不送請求給 Splex；不是 `usage` 開頭就回 nil 交給一般流程。
@@ -131,7 +163,7 @@ enum ControlCommandLine {
         guard let first = parsed.words.first else {
             throw UsageError(message: "缺少指令。用法見 splex --help")
         }
-        guard first == "task" else {
+        guard let group = CommandGroup(rawValue: first) else {
             throw UsageError(message: "不認得的指令：\(first)。用法見 splex --help")
         }
         guard parsed.words.count >= 2 else {
@@ -139,100 +171,104 @@ enum ControlCommandLine {
         }
         let subcommand = parsed.words[1]
         guard subcommands.contains(subcommand) else {
-            throw UsageError(message: "不認得的子指令：task \(subcommand)。用法見 splex --help")
+            throw UsageError(message: "不認得的子指令：\(group.rawValue) \(subcommand)。用法見 splex --help")
         }
         let operands = Array(parsed.words.dropFirst(2))
         let allowed: Set<String> = switch subcommand {
-        case "new": newOptions
+        case "new": group == .task ? newOptions : tabNewOptions
         case "wait": ["--timeout"]
         default: []
         }
         if let extra = parsed.options.keys.sorted().first(where: { !allowed.contains($0) }) {
-            throw usage("task \(subcommand) 不接受 \(extra)", command: subcommand)
+            throw usage("\(group.rawValue) \(subcommand) 不接受 \(extra)", group: group, command: subcommand)
         }
 
         switch subcommand {
         case "new":
             guard operands.isEmpty else {
-                throw usage("task new 不接受位置參數：\(operands[0])；名稱與描述請用 --name 與 --prompt-file", command: "new")
+                throw usage("\(group.rawValue) new 不接受位置參數：\(operands[0])；名稱與描述請用 --name 與 --prompt-file", group: group, command: "new")
             }
-            return try makeTaskNew(options: parsed.options, cwd: cwd, readPrompt: readPrompt)
+            return try makeNewCommand(group: group, options: parsed.options, cwd: cwd, readPrompt: readPrompt)
         case "list":
-            guard operands.isEmpty else { throw usage("task list 不接受參數：\(operands[0])", command: "list") }
-            return .taskList
+            guard operands.isEmpty else { throw usage("\(group.rawValue) list 不接受參數：\(operands[0])", group: group, command: "list") }
+            return group == .task ? .taskList : .tabList
         case "status":
-            guard operands.count == 1 else { throw usage("task status 要給剛好一個任務 ID", command: "status") }
-            return .taskStatus(id: operands[0])
+            guard operands.count == 1 else { throw usage("\(group.rawValue) status 要給剛好一個\(idNoun(group))", group: group, command: "status") }
+            return group == .task ? .taskStatus(id: operands[0]) : .tabStatus(id: operands[0])
         default:
-            return try makeTaskWait(ids: operands, timeoutText: parsed.options["--timeout"])
+            return try makeWaitCommand(group: group, ids: operands, timeoutText: parsed.options["--timeout"])
         }
     }
 
-    private static func usage(_ message: String, command: String) -> UsageError {
-        UsageError(message: "\(message)\n用法見 splex task \(command) --help")
+    private static func usage(_ message: String, group: CommandGroup, command: String) -> UsageError {
+        UsageError(message: "\(message)\n用法見 splex \(group.rawValue) \(command) --help")
     }
 
-    private static let heredocExample = """
-        範例：
-          splex task new --name fix-login --prompt-file - <<'EOF'
-          修正登入頁在 Safari 上按 Enter 沒反應的問題
-          EOF
-        """
+    /// 接在「個」後面的 ID 名詞；英文名詞前補空白，讓中英文混排好讀。
+    private static func idNoun(_ group: CommandGroup) -> String {
+        group == .task ? "任務 ID" : " Tab agent ID"
+    }
 
-    private static func makeTaskNew(
+    private static func makeNewCommand(
+        group: CommandGroup,
         options: [String: String],
         cwd: String,
         readPrompt: (PromptSource) throws -> Data
     ) throws -> ControlCommand {
-        let name = try validatedName(options["--name"])
+        let name = try validatedName(options["--name"], group: group)
         let source: PromptSource
         switch (options["--prompt"], options["--prompt-file"]) {
         case (nil, nil):
-            throw UsageError(message: "必須用 --prompt 或 --prompt-file 給任務描述。\n\(heredocExample)")
+            throw UsageError(message: "必須用 --prompt 或 --prompt-file 給\(group.promptTarget)。\n\(group.heredocExample)")
         case (.some, .some):
-            throw UsageError(message: "--prompt 與 --prompt-file 只能擇一。\n\(heredocExample)")
+            throw UsageError(message: "--prompt 與 --prompt-file 只能擇一。\n\(group.heredocExample)")
         case (let text?, nil):
             source = .text(text)
         case (nil, let path?):
-            guard !path.isEmpty else { throw usage("--prompt-file 不能是空字串", command: "new") }
+            guard !path.isEmpty else { throw usage("--prompt-file 不能是空字串", group: group, command: "new") }
             source = path == "-" ? .standardInput : .file(absolutePath(path, cwd: cwd))
         }
-        let prompt = try validatedPrompt(source: source, readPrompt: readPrompt)
+        let prompt = try validatedPrompt(source: source, group: group, readPrompt: readPrompt)
+        let agentType = try validatedAgent(options["--agent"], group: group)
+        guard group == .task else {
+            return .tabNew(TabNewArguments(name: name, prompt: prompt, agentType: agentType))
+        }
         let base = options["--base"]
-        if base?.isEmpty == true { throw usage("--base 不能是空字串", command: "new") }
+        if base?.isEmpty == true { throw usage("--base 不能是空字串", group: group, command: "new") }
         let repo = options["--repo"]
-        if repo?.isEmpty == true { throw usage("--repo 不能是空字串", command: "new") }
-        let agentType = try validatedAgent(options["--agent"])
+        if repo?.isEmpty == true { throw usage("--repo 不能是空字串", group: group, command: "new") }
         return .taskNew(TaskNewArguments(
             name: name, prompt: prompt, base: base, repo: repo.map { absolutePath($0, cwd: cwd) }, agentType: agentType))
     }
 
-    private static func validatedAgent(_ rawAgent: String?) throws -> TaskAgent {
+    private static func validatedAgent(_ rawAgent: String?, group: CommandGroup) throws -> TaskAgent {
         guard let rawAgent else { return .claude }
         guard let agent = TaskAgent(rawValue: rawAgent) else {
             let available = TaskAgent.allCases.map(\.rawValue).joined(separator: "、")
-            throw usage("--agent 只能是 \(available)（收到「\(rawAgent)」）", command: "new")
+            throw usage("--agent 只能是 \(available)（收到「\(rawAgent)」）", group: group, command: "new")
         }
         return agent
     }
 
-    private static func validatedName(_ rawName: String?) throws -> String {
+    private static func validatedName(_ rawName: String?, group: CommandGroup) throws -> String {
         guard let rawName else {
-            throw UsageError(message: "必須用 --name 給任務名稱（建議用英文，例如 --name fix-login）。\n\(heredocExample)")
+            // tab 的名稱不會變成 branch，所以不建議用英文
+            let hint = group == .task ? "建議用英文，例如 --name \(group.nameExample)" : "例如 --name \(group.nameExample)"
+            throw UsageError(message: "必須用 --name 給\(group.nameTarget)（\(hint)）。\n\(group.heredocExample)")
         }
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty { throw usage("名稱不能是空白", command: "new") }
+        if name.isEmpty { throw usage("名稱不能是空白", group: group, command: "new") }
         if name.count > maxNameLength {
-            throw usage("名稱最多 \(maxNameLength) 個字元（目前 \(name.count) 個）", command: "new")
+            throw usage("名稱最多 \(maxNameLength) 個字元（目前 \(name.count) 個）", group: group, command: "new")
         }
         if name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
-            throw usage("名稱不能含換行、tab 等控制字元", command: "new")
+            throw usage("名稱不能含換行、tab 等控制字元", group: group, command: "new")
         }
         return name
     }
 
     /// 描述照原樣送出（不去頭尾空白），只在本機擋掉空白、超過 64 KiB 與不是 UTF-8 的內容。
-    private static func validatedPrompt(source: PromptSource, readPrompt: (PromptSource) throws -> Data) throws -> String {
+    private static func validatedPrompt(source: PromptSource, group: CommandGroup, readPrompt: (PromptSource) throws -> Data) throws -> String {
         let data: Data
         do {
             data = try readPrompt(source)
@@ -240,13 +276,14 @@ enum ControlCommandLine {
             throw UsageError(message: "無法讀取描述（\(describe(source))）：\(error.localizedDescription)")
         }
         if data.count > ControlProtocol.maxPromptBytes {
-            throw usage("描述超過 64 KiB（上限 \(ControlProtocol.maxPromptBytes) bytes）", command: "new")
+            throw usage("描述超過 64 KiB（上限 \(ControlProtocol.maxPromptBytes) bytes）", group: group, command: "new")
         }
         guard let prompt = String(data: data, encoding: .utf8) else {
-            throw usage("描述必須是 UTF-8 文字", command: "new")
+            throw usage("描述必須是 UTF-8 文字", group: group, command: "new")
         }
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw UsageError(message: "任務描述是空白。\n\(heredocExample)")
+            let blank = group == .task ? "任務描述是空白。" : "描述是空白。"
+            throw UsageError(message: "\(blank)\n\(group.heredocExample)")
         }
         return prompt
     }
@@ -259,21 +296,22 @@ enum ControlCommandLine {
         }
     }
 
-    private static func makeTaskWait(ids: [String], timeoutText: String?) throws -> ControlCommand {
+    private static func makeWaitCommand(group: CommandGroup, ids: [String], timeoutText: String?) throws -> ControlCommand {
         var seen = Set<String>()
         let uniqueIDs = ids.filter { seen.insert($0).inserted }
-        if uniqueIDs.isEmpty { throw usage("task wait 至少要給一個任務 ID", command: "wait") }
+        let name = "\(group.rawValue) wait"
+        if uniqueIDs.isEmpty { throw usage("\(name) 至少要給一個\(idNoun(group))", group: group, command: "wait") }
         if uniqueIDs.count > ControlProtocol.maxWaitIDs {
-            throw usage("task wait 最多 \(ControlProtocol.maxWaitIDs) 個任務 ID（去掉重複後有 \(uniqueIDs.count) 個）", command: "wait")
+            throw usage("\(name) 最多 \(ControlProtocol.maxWaitIDs) 個\(idNoun(group))（去掉重複後有 \(uniqueIDs.count) 個）", group: group, command: "wait")
         }
         var timeout = ControlProtocol.defaultWaitTimeout
         if let timeoutText {
             guard let value = Int(timeoutText), (0...ControlProtocol.maxWaitTimeout).contains(value) else {
-                throw usage("--timeout 必須是 0–\(ControlProtocol.maxWaitTimeout) 的整數秒數（收到 \(timeoutText)）", command: "wait")
+                throw usage("--timeout 必須是 0–\(ControlProtocol.maxWaitTimeout) 的整數秒數（收到 \(timeoutText)）", group: group, command: "wait")
             }
             timeout = value
         }
-        return .taskWait(ids: uniqueIDs, timeout: timeout)
+        return group == .task ? .taskWait(ids: uniqueIDs, timeout: timeout) : .tabWait(ids: uniqueIDs, timeout: timeout)
     }
 
     /// 純字串運算，不碰檔案系統；`..` 與 `.` 也一併整理掉。
@@ -460,9 +498,14 @@ enum ControlCommandLine {
     // MARK: - 說明
 
     static let helpText = """
-        splex：讓 Splex 終端機裡的 claude 開任務、查詢任務，並等待任務的 agent 停下來。
-        每個任務有自己的 worktree、task/ branch、Workspace 與 agent（claude 或 codex）。
+        splex：讓 Splex 終端機裡的 claude 把工作分給另一個 agent，查詢它的狀態，並等它停下來。有兩種分工：
+          任務（splex task …）：每個任務有自己的 worktree、task/ branch、Workspace 與 agent（claude 或 codex）。
+            什麼時候用：工作要和現在的目錄隔離，或完成後要由使用者審閱、合併。
+          Tab agent（splex tab …）：在同一個 Workspace、同一個目錄開一個背景 Tab，讓另一個 claude 或 codex 帶著描述啟動；沒有 worktree、沒有隔離。
+            什麼時候用：小而快的平行幫手（補測試、查資料、跑檢查），改的檔案和你不重疊，不需要審閱與合併。
+        任務 ID 與 Tab agent ID 不能混用：task 指令只認任務 ID，tab 指令只認 Tab agent ID。
         \(reviewNotice)
+        \(tabReviewNotice)
 
         用法：
         \(usageLines)
@@ -478,6 +521,14 @@ enum ControlCommandLine {
 
         \(waitSection)
 
+        \(tabNewSection)
+
+        \(tabListSection)
+
+        \(tabStatusSection)
+
+        \(tabWaitSection)
+
         \(outputSection)
 
         \(exitCodeSection)
@@ -489,17 +540,22 @@ enum ControlCommandLine {
 
     static func commandHelp(_ name: String) -> String? {
         let section: String
+        let notice: String
         switch name {
-        case "task new": section = newSection
-        case "task list": section = listSection
-        case "task status": section = statusSection
-        case "task wait": section = waitSection
+        case "task new": (section, notice) = (newSection, reviewNotice)
+        case "task list": (section, notice) = (listSection, reviewNotice)
+        case "task status": (section, notice) = (statusSection, reviewNotice)
+        case "task wait": (section, notice) = (waitSection, reviewNotice)
+        case "tab new": (section, notice) = (tabNewSection, tabReviewNotice)
+        case "tab list": (section, notice) = (tabListSection, tabReviewNotice)
+        case "tab status": (section, notice) = (tabStatusSection, tabReviewNotice)
+        case "tab wait": (section, notice) = (tabWaitSection, tabReviewNotice)
         default: return nil
         }
         return """
             \(section)
 
-            \(reviewNotice)
+            \(notice)
             加 --json 改輸出一行 JSON；完整說明見 splex --help。
 
             \(exitCodeSection)
@@ -510,11 +566,17 @@ enum ControlCommandLine {
 
     private static let reviewNotice = "審閱與合併（以及丟棄任務）由使用者在 Splex 畫面上操作，CLI 做不到。"
 
+    private static let tabReviewNotice = "Tab agent 的 Tab 由使用者在 Splex 畫面上關閉，CLI 做不到。"
+
     private static let usageLines = """
           splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex] [--base <branch>] [--repo <路徑>]
           splex task list
           splex task status <ID>
           splex task wait <ID>… [--timeout <秒>]
+          splex tab new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex]
+          splex tab list
+          splex tab status <ID>
+          splex tab wait <ID>… [--timeout <秒>]
           splex usage record-claude
         """
 
@@ -568,6 +630,59 @@ enum ControlCommandLine {
           \(userActionAdvice("任務"))
         """
 
+    private static let tabNewSection = """
+        開 Tab agent：splex tab new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex]
+          在你所在的 Workspace、執行 splex 時的目錄，新增一個背景 Tab 並啟動另一個 agent（claude 或 codex，預設 claude）。
+          新 Tab 和你在同一個目錄、沒有隔離（沒有 worktree 與 branch）；要隔離請用 splex task new。
+          描述請用 --prompt-file - 搭配 heredoc，內容照原樣交給新 Tab 的 agent，不經 shell 跳脫：
+            splex tab new --name write-tests --prompt-file - <<'EOF'
+            幫 LoginViewModel 補單元測試；只改 Tests/ 底下的檔案，不要 commit。
+            完成後把摘要寫到 $TMPDIR/write-tests.md
+            EOF
+          描述裡請寫清楚：
+            分工：哪些檔案歸誰改，兩邊不要改同一個檔案。
+            commit：建議由你統一 commit；子 agent 不要 commit、git stash、git checkout、git reset，也不要全專案格式化，以免吃進或弄掉對方的改動。
+            build 與測試：避免兩邊同時跑（會搶 DerivedData 等鎖）。
+            結果：它的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，指定 repo 外的結果檔（例如 $TMPDIR/<名稱>.md），不要放在 repo 裡，以免被 git add -A 一起 commit，wait 返回後再讀。
+          --prompt 與 --prompt-file 一定要給其中一個；只有 --prompt-file - 會讀 stdin。描述最多 64 KiB。
+          名稱不會變成 branch，用中文或英文都可以；去掉前後空白後 1–100 個字元，不能含換行、tab 等控制字元。
+          codex 卡在授權畫面時，Splex 看到的是忙碌中，wait 可能等到逾時（結束碼 4）；需要時用 splex tab status <ID> 查詢。
+          回報時請告訴使用者是「<Workspace> 第 N 個 Tab」（成功輸出的 workspace 與 tab 欄；Tab 編號之後關 Tab 或拖動 Tab 都會改變）。
+          Tab agent 的 Tab 只能由使用者在畫面上關閉，CLI 不能關；關閉後才會釋出名額（最多 5 個），用完請提醒使用者關掉那個 Tab。
+          在任務的 worktree 裡開 Tab agent 時，任務的檢查會等它停下來才自動跑；合併前請確認它已經做完。
+          任務 ID 與 Tab agent ID 不能混用。
+          tab new 中途被中斷（例如 Bash 工具逾時或使用者中斷）時，Tab 可能已經開了；
+          請先執行 splex tab list 確認，再決定要不要重開。
+          成功時一行一個 key<TAB>value：id、name、agentType、workingDirectory、workspace、tab 等，以及（claude 才有）可以直接複製的 wait 指令（next）與 note。
+        """
+
+    private static let tabListSection = """
+        列出 Tab agent：splex tab list
+          每個 Tab agent 一列，tab 分隔，第一列是欄名：id、name、agent、reason、workspace、tab、openedBy、agentType（claude 或 codex，放在最後一欄）。
+          tab 是查詢當下的 Tab 編號（1 起算，和 Inspector 卡片的「Tab N」、⌃N 捷徑同一套編號）。
+        """
+
+    private static let tabStatusSection = """
+        查 Tab agent 狀態：splex tab status <ID>
+          ID 是完整的 Tab agent ID（tab new 或 tab list 印出的 UUID），不是任務 ID。輸出一行一個 key<TAB>value。
+          agent：running（工作中）、idle（閒置）、waiting（在等使用者，reason 說明原因）、
+                 unknown（讀不到 agent 的狀態）、starting（agent 尚未啟動）、exited（沒有執行中的 agent，終端機回到 shell）。
+        """
+
+    private static let tabWaitSection = """
+        等待 Tab agent：splex tab wait <ID>… [--timeout <秒>]
+          等到每個 Tab agent 停下來（閒置、在等使用者或已結束）才返回，並印出每個 Tab agent 最後的狀態。
+          一次可以給 1～32 個 ID；已不在的 ID（窗格已關閉，或 ID 有誤）列為 gone。
+          --timeout 預設 1800 秒，範圍 0–86400，0 表示立刻檢查一次。逾時時結束碼 4，仍印出每個 Tab agent 當下的狀態。
+          在 Claude Code 裡請用背景執行：Bash 工具設定 run_in_background: true，再執行
+            splex tab wait <ID> <ID>
+          若在前景執行，--timeout 要小於 Bash 工具的逾時，結束碼 4 時再呼叫一次。
+          Bash 工具預設 120 秒就逾時，前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540：
+            splex tab wait <ID> --timeout 540
+          \(userActionAdvice("Tab agent"))
+          回報時請告訴使用者是「<Workspace> 第 N 個 Tab」。
+        """
+
     private static let outputSection = #"""
         輸出：
           預設是固定欄位文字：list 與 wait 為 tab 分隔、第一列是欄名；new 與 status 一行一個 key<TAB>value。
@@ -579,7 +694,7 @@ enum ControlCommandLine {
     private static let exitCodeSection = """
         結束碼：
           0  成功（wait：全部停下來，包括全部都已不在清單）
-          1  Splex 拒絕請求（例如名稱或基底不合規則、CLI 任務已達上限、找不到任務、沒有授權）
+          1  Splex 拒絕請求（例如名稱或基底不合規則、CLI 任務或 Tab agent 已達上限、找不到任務或 Tab agent、沒有授權）
           2  參數錯誤（CLI 自己檢查，沒有送出請求）
           3  連不到 Splex，或 Splex 忙碌中
           4  wait 逾時
@@ -597,7 +712,11 @@ enum ControlCommandLine {
             Bash(splex task list:*)
             Bash(splex task status:*)
             Bash(splex task wait:*)
+            Bash(splex tab list:*)
+            Bash(splex tab status:*)
+            Bash(splex tab wait:*)
           task new 請保留詢問，因為新任務會把描述交給一個新的 agent（claude 或 codex）執行。
+          tab new 請保留詢問，因為它會把描述交給一個新的 agent 執行。
         不要印出或寫下 SPLEX_SESSION_TOKEN（這個終端機連到 Splex 的憑證）。
         """
 }
