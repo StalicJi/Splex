@@ -38,6 +38,20 @@ enum WorkspaceManagerError: LocalizedError, Equatable {
     }
 }
 
+enum TabLaunchFailure: Error, Equatable {
+    case workspaceNotFound
+    /// 帶 `SessionMetadata.failureReason`，沒有時是空字串。
+    case sessionFailed(String)
+}
+
+struct TabAgentLocation: Equatable {
+    let workspaceID: WorkspaceID
+    let workspaceName: String
+    /// 1 起算，等於 Tab 在 Workspace 裡的順序。
+    let tabNumber: Int
+    let sessionID: SessionID
+}
+
 /// 只用在終端機第一次啟動的指令與環境變數；不寫進 `SessionMetadata`，重新啟動時回到一般 shell。
 struct SessionLaunch: Equatable, Sendable {
     var command: String?
@@ -1128,6 +1142,17 @@ final class WorkspaceManager {
         SessionStatus.summary(of: sessionStatuses(ofWorkspace: workspaceID))
     }
 
+    /// 和 `status(ofWorkspace:)` 相同，但略過 Tab agent 的窗格：背景 Tab agent 不該影響 Workspace 的任務判斷。
+    func status(ofWorkspaceExcludingTabAgents workspaceID: WorkspaceID) -> SessionStatus? {
+        guard let workspace = workspace(workspaceID) else { return nil }
+        let tabAgentPanes = Set(tabAgents.map(\.paneID))
+        let statuses = workspace.tabs
+            .flatMap(\.paneSessions)
+            .filter { !tabAgentPanes.contains($0.key) }
+            .map { status(of: $0.value, in: workspaceID) }
+        return SessionStatus.summary(of: statuses)
+    }
+
     /// Workspace 每個終端機各自的狀態；Workspace 不存在時是空的。
     /// 每次都會讀程序 argv，同時需要合併狀態與計數（`StatusTally`）時，呼叫一次再自己合併。
     func sessionStatuses(ofWorkspace workspaceID: WorkspaceID) -> [SessionStatus] {
@@ -1145,11 +1170,12 @@ final class WorkspaceManager {
         pendingAttention.contains(sessionID) || agentWaiting(for: sessionID) != nil
     }
 
-    /// Workspace 裡跑著指定 agent 的窗格。搜尋順序：目前 Tab 的作用中窗格、同 Tab 其他窗格、其他 Tab（依 Tab 順序）。
+    /// Workspace 裡跑著指定 agent 的窗格（Tab agent 的窗格不算，它們有自己的紀錄）。搜尋順序：目前 Tab 的作用中窗格、同 Tab 其他窗格、其他 Tab（依 Tab 順序）。
     func agentPane(running agent: CodingAgent, in workspaceID: WorkspaceID) -> AgentPane? {
         guard let workspace = workspace(workspaceID) else { return nil }
+        let tabAgentPanes = Set(tabAgents.map(\.paneID))
         return panesInSearchOrder(of: workspace)
-            .first { liveSession($0.sessionID)?.codingAgent == agent }
+            .first { !tabAgentPanes.contains($0.pane) && liveSession($0.sessionID)?.codingAgent == agent }
             .map { AgentPane(pane: $0.pane, sessionID: $0.sessionID) }
     }
 
@@ -1348,6 +1374,59 @@ final class WorkspaceManager {
         tabAgents.first { $0.id == id }
     }
 
+    /// Tab agent 紀錄所在的位置；窗格被搬到別的 Workspace 後，位置跟著變。
+    func location(ofTabAgent tab: TabAgentModel) -> TabAgentLocation? {
+        for workspace in document.workspaces {
+            guard let tabIndex = workspace.tabIndex(containing: tab.paneID),
+                  let sessionID = workspace.tabs[tabIndex].paneSessions[tab.paneID] else { continue }
+            return TabAgentLocation(
+                workspaceID: workspace.id, workspaceName: workspace.name, tabNumber: tabIndex + 1, sessionID: sessionID)
+        }
+        return nil
+    }
+
+    /// Tab agent 的窗格：前景必須還是紀錄裡的那個 agent（結束後回到 Shell 或換成別的 agent 都算不在）。
+    func agentPane(ofTabAgent tab: TabAgentModel) -> AgentPane? {
+        guard let location = location(ofTabAgent: tab),
+              liveSession(location.sessionID)?.codingAgent == tab.agentType.codingAgent else { return nil }
+        return AgentPane(pane: tab.paneID, sessionID: location.sessionID)
+    }
+
+    /// 工作目錄在 `path` 之下（含自己）的 Tab agent；兩邊都先解開 symlink。
+    func tabAgents(under path: String) -> [TabAgentModel] {
+        let root = Self.canonicalPath(path)
+        return tabAgents.filter {
+            let directory = Self.canonicalPath($0.workingDirectory)
+            return directory == root || directory.hasPrefix(root + "/")
+        }
+    }
+
+    func directoryExists(atPath path: String) -> Bool {
+        directoryExists(path)
+    }
+
+    /// 在 Workspace 最後面開一個 Tab 並啟動 Session，不搶走使用者正在看的 Tab 或 Workspace。
+    /// 啟動失敗時把剛開的 Tab 與 Session 紀錄移除，呼叫端不必收拾；無論成功或失敗只通知一次。
+    func openBackgroundTab(
+        in workspaceID: WorkspaceID, workingDirectory: String, launch: SessionLaunch
+    ) -> Result<AgentPane, TabLaunchFailure> {
+        guard workspace(workspaceID) != nil else { return .failure(.workspaceNotFound) }
+        let sessionID = addTab(to: workspaceID, workingDirectory: workingDirectory, launch: launch, selects: false)
+        defer { commit([.content(workspaceID)]) }
+        guard let workspace = workspace(workspaceID), let location = workspace.pane(for: sessionID) else {
+            return .failure(.workspaceNotFound)
+        }
+        guard sessions.isLive(sessionID) else {
+            let reason = workspace.sessions[sessionID]?.failureReason ?? ""
+            mutateWorkspace(workspaceID) {
+                $0.removeTab(at: location.tabIndex)
+                $0.sessions[sessionID] = nil
+            }
+            return .failure(.sessionFailed(reason))
+        }
+        return .success(AgentPane(pane: location.pane, sessionID: sessionID))
+    }
+
     func addTabAgent(_ tab: TabAgentModel) {
         document.tabAgents = LossyArray(tabAgents + [tab])
         commit([])
@@ -1413,14 +1492,16 @@ final class WorkspaceManager {
     }
 
     @discardableResult
-    private func addTab(to workspaceID: WorkspaceID, workingDirectory: String, launch: SessionLaunch? = nil) -> SessionID {
+    private func addTab(
+        to workspaceID: WorkspaceID, workingDirectory: String, launch: SessionLaunch? = nil, selects: Bool = true
+    ) -> SessionID {
         let pane = PaneID()
         let sessionID = makeSessionMetadata(in: workspaceID, workingDirectory: workingDirectory)
         let tab = TerminalTabModel(
             id: TabID(), layout: SplitTree(pane: pane), activePaneID: pane, paneSessions: [pane: sessionID])
         mutateWorkspace(workspaceID) { workspace in
             workspace.tabs.append(tab)
-            workspace.selectedTabID = tab.id
+            if selects || workspace.selectedTabID == nil { workspace.selectedTabID = tab.id }
         }
         startSession(sessionID, in: workspaceID, launch: launch)
         return sessionID

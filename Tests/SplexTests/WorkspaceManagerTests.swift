@@ -710,4 +710,223 @@ final class WorkspaceManagerTests: XCTestCase {
 
         XCTAssertEqual(relaunched.tabAgents, [valid])
     }
+
+    // MARK: - 背景 Tab 與 Tab agent 查詢
+
+    private let backgroundLaunch = SessionLaunch(
+        command: "claude", environment: ["SPLEX_TASK_PROMPT": "請寫測試", "SPLEX_TAB_NAME": "write-tests"])
+
+    /// 開背景 Tab 並登記紀錄；回傳新窗格與紀錄。
+    private func openTabAgent(
+        _ manager: WorkspaceManager, in workspace: WorkspaceID, agent: TaskAgent = .claude
+    ) throws -> (pane: AgentPane, record: TabAgentModel) {
+        let pane = try manager.openBackgroundTab(
+            in: workspace, workingDirectory: "/work/a", launch: backgroundLaunch).get()
+        let record = TabAgentModel(
+            id: TabAgentID(), paneID: pane.pane, name: "write-tests", agentType: agent, workingDirectory: "/work/a",
+            origin: TaskOrigin(workspaceID: workspace, paneID: PaneID(), workspaceName: "A"),
+            createdAt: Date(timeIntervalSince1970: 100))
+        manager.addTabAgent(record)
+        return (pane, record)
+    }
+
+    func testBackgroundTabKeepsSelection() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        manager.selectWorkspace(a)
+        let tabsBefore = try XCTUnwrap(manager.workspace(a)?.tabs)
+        let selectedTab = manager.workspace(a)?.selectedTabID
+
+        let pane = try manager.openBackgroundTab(in: a, workingDirectory: "/work/a", launch: backgroundLaunch).get()
+
+        let workspace = try XCTUnwrap(manager.workspace(a))
+        XCTAssertEqual(workspace.tabs.count, tabsBefore.count + 1)
+        XCTAssertEqual(workspace.tabs.last?.activePaneID, pane.pane)
+        XCTAssertEqual(workspace.tabs.last?.paneSessions[pane.pane], pane.sessionID)
+        XCTAssertEqual(workspace.selectedTabID, selectedTab)
+        XCTAssertEqual(manager.selectedWorkspace?.id, a)
+        let configuration = try XCTUnwrap(engine.createdSessions.last?.configuration)
+        XCTAssertEqual(configuration.command, backgroundLaunch.command)
+        XCTAssertEqual(configuration.environment["SPLEX_TASK_PROMPT"], "請寫測試")
+        XCTAssertEqual(configuration.environment["SPLEX_TAB_NAME"], "write-tests")
+    }
+
+    func testBackgroundTabCommitsOnce() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        var changes: [WorkspaceChange] = []
+        manager.onChange = { changes.append($0) }
+
+        _ = try manager.openBackgroundTab(in: a, workingDirectory: "/work/a", launch: backgroundLaunch).get()
+        XCTAssertEqual(changes.filter { $0 == .content(a) }.count, 1, "成功時只通知一次")
+
+        changes.removeAll()
+        engine.failNextSession = true
+        _ = manager.openBackgroundTab(in: a, workingDirectory: "/work/a", launch: backgroundLaunch)
+        XCTAssertEqual(changes.filter { $0 == .content(a) }.count, 1, "失敗回滾時也只通知一次")
+    }
+
+    func testBackgroundTabRollsBackWhenSessionFails() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let before = try XCTUnwrap(manager.workspace(a))
+        engine.failNextSession = true
+
+        let result = manager.openBackgroundTab(in: a, workingDirectory: "/work/a", launch: backgroundLaunch)
+
+        guard case .failure(.sessionFailed(let reason)) = result else {
+            return XCTFail("應該回傳 sessionFailed：\(result)")
+        }
+        XCTAssertFalse(reason.isEmpty)
+        let after = try XCTUnwrap(manager.workspace(a))
+        XCTAssertEqual(after.tabs.count, before.tabs.count)
+        XCTAssertEqual(after.sessions.count, before.sessions.count)
+        XCTAssertEqual(after.selectedTabID, before.selectedTabID)
+    }
+
+    func testBackgroundTabFailsWhenWorkspaceMissing() {
+        let manager = makeManager()
+        let result = manager.openBackgroundTab(in: WorkspaceID(), workingDirectory: "/work/a", launch: backgroundLaunch)
+        XCTAssertEqual(result, .failure(.workspaceNotFound))
+    }
+
+    func testBackgroundTabSelectsWhenNothingSelected() throws {
+        let workspace = WorkspaceModel(
+            id: WorkspaceID(), name: "A", projectID: nil, workingDirectory: "/work/a",
+            createdAt: Date(), updatedAt: Date())
+        let manager = makeManager(document: WorkspaceDocument(workspaces: [workspace]))
+        XCTAssertNil(manager.workspace(workspace.id)?.selectedTabID)
+
+        _ = try manager.openBackgroundTab(in: workspace.id, workingDirectory: "/work/a", launch: backgroundLaunch).get()
+
+        let updated = try XCTUnwrap(manager.workspace(workspace.id))
+        XCTAssertEqual(updated.selectedTabID, updated.tabs.last?.id)
+    }
+
+    func testAgentPaneOfTabAgentNeedsSameAgentInForeground() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let opened = try openTabAgent(manager, in: a)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+
+        XCTAssertNil(manager.agentPane(ofTabAgent: opened.record), "前景沒有 agent")
+        session.codingAgent = .codex
+        XCTAssertNil(manager.agentPane(ofTabAgent: opened.record), "前景是別的 agent")
+        session.codingAgent = .claude
+        XCTAssertEqual(manager.agentPane(ofTabAgent: opened.record), opened.pane)
+    }
+
+    func testTabAgentSurvivesSessionRestart() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let opened = try openTabAgent(manager, in: a)
+        let oldSession = try XCTUnwrap(engine.createdSessions.last)
+        manager.terminateSessions(in: a)
+
+        manager.restartSession(in: opened.pane.pane, workspaceID: a)
+
+        let newSession = try XCTUnwrap(engine.createdSessions.last)
+        XCTAssertFalse(newSession === oldSession)
+        newSession.codingAgent = .claude
+        let found = try XCTUnwrap(manager.agentPane(ofTabAgent: opened.record))
+        XCTAssertEqual(found.pane, opened.pane.pane)
+        XCTAssertNotEqual(found.sessionID, opened.pane.sessionID)
+    }
+
+    func testRestartingTabAgentPaneDoesNotReplayPrompt() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let opened = try openTabAgent(manager, in: a)
+        manager.terminateSessions(in: a)
+
+        manager.restartSession(in: opened.pane.pane, workspaceID: a)
+
+        let restarted = try XCTUnwrap(engine.createdSessions.last?.configuration)
+        XCTAssertNil(restarted.command)
+        XCTAssertNil(restarted.environment["SPLEX_TASK_PROMPT"])
+    }
+
+    func testLocationFollowsTransfer() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        manager.newTab(in: a)
+        let opened = try openTabAgent(manager, in: a)
+
+        XCTAssertEqual(
+            manager.location(ofTabAgent: opened.record),
+            TabAgentLocation(workspaceID: a, workspaceName: "A", tabNumber: 3, sessionID: opened.pane.sessionID))
+        let tabID = try XCTUnwrap(manager.workspace(a)?.tabs.last?.id)
+        XCTAssertTrue(manager.transfer(.tab(tabID), to: b))
+
+        XCTAssertEqual(
+            manager.location(ofTabAgent: opened.record),
+            TabAgentLocation(workspaceID: b, workspaceName: "B", tabNumber: 2, sessionID: opened.pane.sessionID))
+    }
+
+    func testAgentPaneRunningSkipsTabAgentPanes() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let ordinary = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        let ordinarySession = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions[ordinary])
+        let opened = try openTabAgent(manager, in: a)
+        engine.createdSessions.first?.codingAgent = .claude
+        engine.createdSessions.last?.codingAgent = .claude
+        // 讓 Tab agent 窗格成為作用中的窗格：選取它所在的 Tab。
+        let tabID = try XCTUnwrap(manager.workspace(a)?.tabs.last?.id)
+        manager.selectTab(tabID, in: a)
+
+        XCTAssertEqual(
+            manager.agentPane(running: .claude, in: a), AgentPane(pane: ordinary, sessionID: ordinarySession))
+
+        engine.createdSessions.first?.codingAgent = nil
+        XCTAssertNil(manager.agentPane(running: .claude, in: a), "只剩 Tab agent 窗格時不回傳")
+        XCTAssertEqual(opened.pane.sessionID, manager.workspace(a)?.tabs.last?.paneSessions[opened.pane.pane])
+    }
+
+    func testWorkspaceStatusExcludingTabAgents() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        engine.createdSessions.first?.isAtShellPrompt = true
+        _ = try openTabAgent(manager, in: a)
+        engine.createdSessions.last?.isAtShellPrompt = false
+
+        XCTAssertEqual(manager.status(ofWorkspace: a), .running)
+        XCTAssertEqual(manager.status(ofWorkspaceExcludingTabAgents: a), .idle)
+        XCTAssertNil(manager.status(ofWorkspaceExcludingTabAgents: WorkspaceID()))
+    }
+
+    func testTabAgentsUnderPath() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WorkspaceManagerTests-\(UUID().uuidString)")
+        let real = base.appendingPathComponent("worktree")
+        let link = base.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        func register(_ directory: String) throws -> TabAgentModel {
+            let pane = try manager.openBackgroundTab(in: a, workingDirectory: "/work/a", launch: backgroundLaunch).get()
+            let record = TabAgentModel(
+                id: TabAgentID(), paneID: pane.pane, name: directory, agentType: .claude, workingDirectory: directory,
+                origin: TaskOrigin(workspaceID: a, paneID: PaneID(), workspaceName: "A"), createdAt: Date())
+            manager.addTabAgent(record)
+            return record
+        }
+        let app = try register("/w/app")
+        let sub = try register("/w/app/sub")
+        _ = try register("/w/app-2")
+        let viaLink = try register(link.path)
+
+        XCTAssertEqual(manager.tabAgents(under: "/w/app").map(\.id), [app.id, sub.id])
+        XCTAssertEqual(manager.tabAgents(under: real.path).map(\.id), [viaLink.id])
+    }
+
+    func testDirectoryExistsAtPathUsesInjectedCheck() {
+        let manager = makeManager()
+        XCTAssertTrue(manager.directoryExists(atPath: "/work/a"))
+        XCTAssertFalse(manager.directoryExists(atPath: "/work/missing"))
+    }
 }
