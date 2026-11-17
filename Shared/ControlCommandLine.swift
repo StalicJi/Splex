@@ -287,11 +287,34 @@ enum ControlCommandLine {
     private static let listHeader = ["id", "name", "state", "agent", "reason", "openedBy", "agentType"]
     private static let goneDescription = "已不在清單（可能已合併或丟棄，或 ID 有誤）"
     private static let foregroundWaitTimeout = 540
-    private static let userActionAdvice = "若 wait 返回時有任務是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個任務、原因（reason 欄），不要馬上對這些任務再呼叫 wait（會立刻返回）。"
+    private static let tabListHeader = ["id", "name", "agent", "reason", "workspace", "tab", "openedBy", "agentType"]
+    private static let tabGoneDescription = "已不在（窗格已關閉，或 ID 有誤；用 splex tab list 查）"
+    private static let backgroundWaitAdvice = "在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。"
+
+    /// `noun` 是「任務」或「Tab agent」；英文名詞前後補空白，讓中英文混排好讀。
+    static func userActionAdvice(_ noun: String) -> String {
+        let spaced = noun.first?.isASCII == true
+        let leading = spaced ? " \(noun)" : noun
+        let surrounded = spaced ? " \(noun) " : noun
+        return "若 wait 返回時有\(surrounded)是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個\(leading)、原因（reason 欄），不要馬上對這些\(surrounded)再呼叫 wait（會立刻返回）。"
+    }
     /// 原文來自 spec 4.4；Ruling 10 補上 Bash 工具預設 120 秒逾時的寫法。
-    private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。在 Claude Code 裡請用背景執行 wait，或讓 --timeout 小於 Bash 工具的逾時，逾時（結束碼 4）後再呼叫一次。前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540。\(Self.userActionAdvice)"
+    private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。\(backgroundWaitAdvice)\(userActionAdvice("任務"))"
     private static func codexTaskNote(id: String) -> String {
         "已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status \(id) 查詢。"
+    }
+
+    /// App 組 `tab.new` 回應時用的 `next`／`note`；codex 看不出等授權，不引導去 `wait`。
+    static func tabAgentHints(id: String, agentType: TaskAgent, workspaceName: String, tabNumber: Int) -> (next: String?, note: String) {
+        let sameDirectory = "新 Tab 和你在同一個目錄、沒有隔離；要隔離請用 splex task new。"
+        let resultFile = "它的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下），wait 返回後再讀。"
+        let reporting = "回報時請告訴使用者是 \(workspaceName) 的第 \(tabNumber) 個 Tab；用完後請提醒使用者關掉那個 Tab，才會釋出名額。"
+        guard agentType.reportsWaitingForApproval else {
+            let codexLimit = "codex 在等授權時 Splex 看不出來，wait 可能等到逾時；需要時用 splex tab status \(id) 查詢。"
+            return (nil, sameDirectory + resultFile + reporting + codexLimit)
+        }
+        let note = sameDirectory + resultFile + backgroundWaitAdvice + userActionAdvice("Tab agent") + reporting
+        return ("splex tab wait \(id) --timeout \(foregroundWaitTimeout)", note)
     }
 
     /// CLI 自己產生的錯誤（參數錯誤、連不到 Splex），格式與結束碼和 App 回的失敗一致：
@@ -317,6 +340,19 @@ enum ControlCommandLine {
                 ? "splex: 等待逾時，上面是每個任務當下的狀態；要繼續等就再執行一次同樣的 wait。\n"
                 : ""
             return (table(result.tasks) + goneLines, stderr, exitCode)
+        case .tabCreated(let created):
+            let hints = [("next", created.next), ("note", created.note)].compactMap { key, value in value.map { (key, $0) } }
+            return (keyValueLines(created.tab) + lines(hints), "", exitCode)
+        case .tabAgent(let tab):
+            return (keyValueLines(tab), "", exitCode)
+        case .tabAgents(let tabs):
+            return (table(tabs), "", exitCode)
+        case .tabWait(let result):
+            let goneLines = result.gone.map { "gone\t\(escapeField($0))\t\(tabGoneDescription)\n" }.joined()
+            let stderr = result.timedOut
+                ? "splex: 等待逾時，上面是每個 Tab agent 當下的狀態；要繼續等就再執行一次同樣的 wait。\n"
+                : ""
+            return (table(result.tabs) + goneLines, stderr, exitCode)
         case .failure(_, let message):
             return ("", "splex: \(message)\n", exitCode)
         }
@@ -324,8 +360,9 @@ enum ControlCommandLine {
 
     private static func exitCode(for response: ControlResponse) -> Int32 {
         switch response {
-        case .task, .tasks: 0
+        case .task, .tasks, .tabCreated, .tabAgent, .tabAgents: 0
         case .wait(let result): result.timedOut ? 4 : 0
+        case .tabWait(let result): result.timedOut ? 4 : 0
         case .failure(.usageError, _): 2
         case .failure(.busy, _), .failure(.connectionFailed, _): 3
         case .failure: 1
@@ -346,6 +383,33 @@ enum ControlCommandLine {
                 .map(escapeField)
         }
         return ([listHeader] + rows).map { $0.joined(separator: "\t") + "\n" }.joined()
+    }
+
+    private static func table(_ tabs: [ControlTabAgentSummary]) -> String {
+        let rows = tabs.map { tab in
+            [tab.id, tab.name, tab.agent ?? "", tab.reason ?? "", tab.workspaceName, tab.tabNumber.map(String.init) ?? "", tab.openedBy?.workspaceName ?? "", tab.agentType.rawValue]
+                .map(escapeField)
+        }
+        return ([tabListHeader] + rows).map { $0.joined(separator: "\t") + "\n" }.joined()
+    }
+
+    private static func keyValueLines(_ tab: ControlTabAgentSummary) -> String {
+        lines([
+            ("id", tab.id),
+            ("name", tab.name),
+            ("agentType", tab.agentType.rawValue),
+            ("workingDirectory", tab.workingDirectory),
+            ("workspace", tab.workspaceName),
+            ("tab", tab.tabNumber.map(String.init) ?? ""),
+            ("agent", tab.agent ?? ""),
+            ("reason", tab.reason ?? ""),
+            ("openedBy", tab.openedBy?.workspaceName ?? ""),
+            ("createdAt", tab.createdAtText),
+        ])
+    }
+
+    private static func lines(_ pairs: [(String, String)]) -> String {
+        pairs.map { "\($0.0)\t\(escapeField($0.1))\n" }.joined()
     }
 
     /// `next`／`note` 只在任務進行中時印出（`task new` 的結果一定是進行中）。
@@ -371,7 +435,7 @@ enum ControlCommandLine {
                 pairs.append(("note", codexTaskNote(id: task.id)))
             }
         }
-        return pairs.map { "\($0.0)\t\(escapeField($0.1))\n" }.joined()
+        return lines(pairs)
     }
 
     /// 欄位值裡的 `\`、tab、換行、CR 與其他控制字元寫成字面跳脫，確保一列就是一筆、tab 就是欄位分隔。
@@ -501,7 +565,7 @@ enum ControlCommandLine {
           若在前景執行，--timeout 要小於 Bash 工具的逾時，結束碼 4 時再呼叫一次。
           Bash 工具預設 120 秒就逾時，前景執行時請把 Bash 工具的 timeout 設成 600000（10 分鐘），--timeout 用 540：
             splex task wait <ID> --timeout 540
-          \(userActionAdvice)
+          \(userActionAdvice("任務"))
         """
 
     private static let outputSection = #"""

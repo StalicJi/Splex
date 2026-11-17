@@ -117,6 +117,9 @@ final class ControlCommandHandler {
             }
         case .taskWait:
             return await startWait(request).1.value
+        case .tabNew, .tabList, .tabStatus, .tabWait:
+            // Task 8 換成真正的處理。
+            return .failure(.unsupported, "這個版本的 Splex 還不支援 \(request.command.wireName)")
         }
     }
 

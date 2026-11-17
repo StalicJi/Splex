@@ -144,7 +144,7 @@ final class SplexCLIEndToEndTests: XCTestCase {
         XCTAssertEqual(run.exitCode, 0, run.stderr)
         XCTAssertEqual(run.stderr, "")
         XCTAssertTrue(run.stdout.hasSuffix("\n"))
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(run.stdout.utf8))
+        let decoded = try ControlResponse.decode(Data(run.stdout.utf8), for: .taskList)
         XCTAssertEqual(decoded, .tasks([summary]))
     }
 
@@ -203,7 +203,7 @@ final class SplexCLIEndToEndTests: XCTestCase {
 
         XCTAssertEqual(run.exitCode, 3)
         XCTAssertEqual(run.stderr, "")
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(run.stdout.utf8))
+        let decoded = try ControlResponse.decode(Data(run.stdout.utf8), for: .taskList)
         XCTAssertEqual(decoded, .failure(.connectionFailed, Self.missingServiceMessage))
     }
 
@@ -220,7 +220,7 @@ final class SplexCLIEndToEndTests: XCTestCase {
         let run = try runCLI(["task", "frobnicate", "--json"], environment: ["PATH": "/usr/bin:/bin"])
 
         XCTAssertEqual(run.exitCode, 2)
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(run.stdout.utf8))
+        let decoded = try ControlResponse.decode(Data(run.stdout.utf8), for: .taskStatus(id: "X"))
         guard case .failure(.usageError, _) = decoded else { return XCTFail("應該是參數錯誤：\(decoded)") }
     }
 

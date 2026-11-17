@@ -184,12 +184,18 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     func testResponsesRoundTrip() throws {
-        try roundTrip(ControlResponse.task(summary))
-        try roundTrip(ControlResponse.tasks([summary]))
-        try roundTrip(ControlResponse.tasks([]))
-        try roundTrip(ControlResponse.wait(ControlWaitResult(tasks: [summary], gone: ["GONE"], timedOut: true)))
-        try roundTrip(ControlResponse.wait(ControlWaitResult(tasks: [], gone: [], timedOut: false)))
-        try roundTrip(ControlResponse.failure(.limitReached, "已有 5 個"))
+        let cases: [(ControlResponse, ControlCommand)] = [
+            (.task(summary), .taskStatus(id: "X")),
+            (.tasks([summary]), .taskList),
+            (.tasks([]), .taskList),
+            (.wait(ControlWaitResult(tasks: [summary], gone: ["GONE"], timedOut: true)), .taskWait(ids: ["X"], timeout: 1)),
+            (.wait(ControlWaitResult(tasks: [], gone: [], timedOut: false)), .taskWait(ids: ["X"], timeout: 1)),
+            (.failure(.limitReached, "已有 5 個"), .taskNew(TaskNewArguments(name: "n", prompt: "p"))),
+        ]
+        for (response, command) in cases {
+            let data = try ControlProtocol.makeEncoder().encode(response)
+            XCTAssertEqual(try ControlResponse.decode(data, for: command), response)
+        }
     }
 
     func testWaitResultEncodesSpecShape() throws {
@@ -204,9 +210,125 @@ final class ControlProtocolTests: XCTestCase {
     func testCreatedAtWithFractionalSecondsDecodes() throws {
         let json = #"{"ok":true,"result":{"id":"X","name":"n","agentType":"claude","branch":"b","worktreePath":"/w","state":"working","agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00.250Z"}}"#
 
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(json.utf8))
+        let decoded = try ControlResponse.decode(Data(json.utf8), for: .taskStatus(id: "X"))
 
         guard case .task(let task) = decoded else { return XCTFail("應解碼成單一任務") }
         XCTAssertEqual(task.createdAt.timeIntervalSince1970, 1_792_764_000.25, accuracy: 0.001)
+    }
+
+    // MARK: - tab 指令
+
+    private let tabSummary = ControlTabAgentSummary(
+        id: "8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C",
+        name: "write-tests",
+        agentType: .claude,
+        workingDirectory: "/Users/me/Projects/app",
+        workspaceName: "app",
+        tabNumber: 3,
+        agent: "running",
+        reason: nil,
+        openedBy: OpenedBy(workspaceName: "app"),
+        createdAt: Date(timeIntervalSince1970: 1_792_764_000)
+    )
+
+    func testTabRequestsRoundTrip() throws {
+        let commands: [ControlCommand] = [
+            .tabNew(TabNewArguments(name: "review", prompt: "看一下", agentType: .codex)),
+            .tabList,
+            .tabStatus(id: "X"),
+            .tabWait(ids: ["A", "B"], timeout: 540),
+        ]
+        for command in commands {
+            try roundTrip(request(command))
+        }
+        XCTAssertEqual(commands.map(\.wireName), ["tab.new", "tab.list", "tab.status", "tab.wait"])
+        XCTAssertEqual(commands.map(\.isWait), [false, false, false, true])
+        XCTAssertTrue(ControlCommand.taskWait(ids: ["A"], timeout: 1).isWait)
+        XCTAssertFalse(ControlCommand.taskList.isWait)
+
+        let object = try jsonObject(request(.tabNew(TabNewArguments(name: "review", prompt: "p", agentType: .claude))))
+        XCTAssertEqual(object["command"] as? String, "tab.new")
+        XCTAssertEqual(object["arguments"] as? [String: String], ["agentType": "claude", "name": "review", "prompt": "p"])
+    }
+
+    func testTabNewWithoutAgentTypeFailsToDecode() {
+        let json = #"{"version":2,"token":"t","cwd":"/","command":"tab.new","arguments":{"name":"n","prompt":"p"}}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8)))
+        let unknown = #"{"version":2,"token":"t","cwd":"/","command":"tab.new","arguments":{"name":"n","prompt":"p","agentType":"gemini"}}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(unknown.utf8)))
+    }
+
+    func testUnknownTabCommandIsUnsupported() {
+        let json = #"{"version":2,"token":"t","cwd":"/","command":"tab.close","arguments":{}}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8))) { error in
+            XCTAssertEqual(error as? ControlDecodingError, .unsupportedCommand("tab.close"))
+        }
+    }
+
+    func testTabResultsRoundTripThroughDecodeForCommand() throws {
+        let cases: [(ControlResponse, ControlCommand)] = [
+            (.tabCreated(ControlTabCreated(tab: tabSummary, next: "splex tab wait X", note: "n")),
+             .tabNew(TabNewArguments(name: "n", prompt: "p", agentType: .claude))),
+            (.tabAgent(tabSummary), .tabStatus(id: "X")),
+            (.tabAgents([tabSummary]), .tabList),
+            (.tabAgents([]), .tabList),
+            (.tabWait(ControlTabWaitResult(tabs: [tabSummary], gone: ["G"], timedOut: true)), .tabWait(ids: ["X"], timeout: 1)),
+        ]
+        for (response, command) in cases {
+            let data = try ControlProtocol.makeEncoder().encode(response)
+            XCTAssertEqual(try ControlResponse.decode(data, for: command), response)
+        }
+        let list = try ControlProtocol.makeEncoder().encode(ControlResponse.tabAgents([]))
+        XCTAssertEqual(String(decoding: list, as: UTF8.self), #"{"ok":true,"result":{"tabs":[]}}"#)
+    }
+
+    func testTabSummaryWritesNullsAndSecondPrecision() throws {
+        var bare = tabSummary
+        bare.tabNumber = nil
+        bare.agent = nil
+        bare.reason = nil
+        bare.openedBy = nil
+        let object = try jsonObject(bare)
+
+        for key in ["tabNumber", "agent", "reason", "openedBy"] {
+            XCTAssertTrue(object[key] is NSNull, "\(key) 應為 null")
+        }
+        XCTAssertEqual(object["createdAt"] as? String, "2026-10-23T14:00:00Z")
+        XCTAssertEqual(object["workspaceName"] as? String, "app")
+    }
+
+    func testTabSummaryFailsToDecodeUnknownAgentType() {
+        let json = #"{"id":"X","name":"n","agentType":"gemini","workingDirectory":"/","workspaceName":"w","tabNumber":null,"agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00Z"}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(ControlTabAgentSummary.self, from: Data(json.utf8)))
+    }
+
+    func testTabCreatedWritesNullNextForCodex() throws {
+        let object = try jsonObject(ControlTabCreated(tab: tabSummary, next: nil, note: "n"))
+
+        XCTAssertTrue(object["next"] is NSNull)
+        XCTAssertEqual(object["note"] as? String, "n")
+    }
+
+    func testTaskResponsesAreByteForByteUnchanged() throws {
+        let encoder = ControlProtocol.makeEncoder()
+        func line(_ response: ControlResponse) throws -> String {
+            String(decoding: try encoder.encode(response), as: UTF8.self)
+        }
+        let taskJSON = #"{"agent":"running","agentType":"claude","branch":"task/fix-login","createdAt":"2026-10-23T14:00:00Z","id":"5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33","name":"fix-login","openedBy":{"workspaceName":"app"},"reason":null,"state":"working","worktreePath":"/Users/me/app.worktrees/fix-login"}"#
+
+        XCTAssertEqual(try line(.task(summary)), #"{"ok":true,"result":"# + taskJSON + "}")
+        XCTAssertEqual(try line(.tasks([summary])), #"{"ok":true,"result":{"tasks":["# + taskJSON + "]}}")
+        XCTAssertEqual(try line(.wait(ControlWaitResult(tasks: [], gone: ["X"], timedOut: false))), #"{"ok":true,"result":{"gone":["X"],"tasks":[],"timedOut":false}}"#)
+        XCTAssertEqual(try line(.failure(.limitReached, "已有 5 個")), #"{"error":{"code":"limit_reached","message":"已有 5 個"},"ok":false}"#)
+    }
+
+    func testFailureDecodesForAnyCommand() throws {
+        let json = Data(#"{"ok":false,"error":{"code":"future_code","message":"壞了"}}"#.utf8)
+
+        let forList = try ControlResponse.decode(json, for: .taskList)
+        let forWait = try ControlResponse.decode(json, for: .tabWait(ids: ["X"], timeout: 1))
+
+        XCTAssertEqual(forList, .failure(.internal, "壞了"))
+        XCTAssertEqual(forWait, forList)
     }
 }

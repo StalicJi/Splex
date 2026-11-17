@@ -129,7 +129,7 @@ final class ControlServiceAssemblyTests: XCTestCase {
     }
 
     private func send(_ command: ControlCommand, token: String, to socketPath: String) throws -> ControlResponse {
-        try JSONDecoder().decode(ControlResponse.self, from: exchange(command, token: token, socketPath: socketPath).dropLast())
+        try ControlResponse.decode(Data(exchange(command, token: token, socketPath: socketPath).dropLast()), for: command)
     }
 
     /// handler 在主執行緒，client 要在背景連線、送出與讀取；等待期間主執行緒的 run loop 照常跑。

@@ -3,7 +3,7 @@ import Foundation
 /// App 與 `splex` CLI 共用的協定常數。兩邊編譯同一份檔案，版本永遠一致。
 enum ControlProtocol {
     static let version = 2
-    static let cliVersion = "0.2.0"
+    static let cliVersion = "0.3.0"
     static let maxRequestBytes = 262_144
     static let maxPromptBytes = 65_536
     static let maxWaitIDs = 32
@@ -71,12 +71,23 @@ struct TaskNewArguments: Sendable, Equatable {
     var agentType: TaskAgent = .claude
 }
 
+/// `tab.new` 的參數；`agentType` 在線上必填，缺少或不認得時整個請求解碼失敗。
+struct TabNewArguments: Sendable, Equatable {
+    var name: String
+    var prompt: String
+    var agentType: TaskAgent
+}
+
 /// 編碼成 `command` 字串與 `arguments` 物件兩個鍵（spec 4.5）。
 enum ControlCommand: Codable, Sendable, Equatable {
     case taskNew(TaskNewArguments)
     case taskList
     case taskStatus(id: String)
     case taskWait(ids: [String], timeout: Int)
+    case tabNew(TabNewArguments)
+    case tabList
+    case tabStatus(id: String)
+    case tabWait(ids: [String], timeout: Int)
 
     private enum CodingKeys: String, CodingKey {
         case command, arguments
@@ -92,6 +103,18 @@ enum ControlCommand: Codable, Sendable, Equatable {
         case .taskList: "task.list"
         case .taskStatus: "task.status"
         case .taskWait: "task.wait"
+        case .tabNew: "tab.new"
+        case .tabList: "tab.list"
+        case .tabStatus: "tab.status"
+        case .tabWait: "tab.wait"
+        }
+    }
+
+    /// 會佔著連線等 agent 停下來的指令；server 要另外登記、並在對方斷線時取消。
+    var isWait: Bool {
+        switch self {
+        case .taskWait, .tabWait: true
+        default: false
         }
     }
 
@@ -102,7 +125,11 @@ enum ControlCommand: Codable, Sendable, Equatable {
             self = .taskList
             return
         }
-        guard ["task.new", "task.status", "task.wait"].contains(name) else {
+        if name == "tab.list" {
+            self = .tabList
+            return
+        }
+        guard ["task.new", "task.status", "task.wait", "tab.new", "tab.status", "tab.wait"].contains(name) else {
             throw ControlDecodingError.unsupportedCommand(name)
         }
         let arguments = try container.nestedContainer(keyedBy: ArgumentKeys.self, forKey: .arguments)
@@ -120,10 +147,28 @@ enum ControlCommand: Codable, Sendable, Equatable {
                 repo: try arguments.decodeIfPresent(String.self, forKey: .repo),
                 agentType: agentType
             ))
+        case "tab.new":
+            let agentName = try arguments.decode(String.self, forKey: .agentType)
+            guard let agentType = TaskAgent(rawValue: agentName) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .agentType, in: arguments, debugDescription: "不認得的 agentType：\(agentName)")
+            }
+            self = .tabNew(TabNewArguments(
+                name: try arguments.decode(String.self, forKey: .name),
+                prompt: try arguments.decode(String.self, forKey: .prompt),
+                agentType: agentType
+            ))
         case "task.status":
             self = .taskStatus(id: try arguments.decode(String.self, forKey: .id))
-        default:
+        case "tab.status":
+            self = .tabStatus(id: try arguments.decode(String.self, forKey: .id))
+        case "task.wait":
             self = .taskWait(
+                ids: try arguments.decode([String].self, forKey: .ids),
+                timeout: try arguments.decode(Int.self, forKey: .timeout)
+            )
+        default:
+            self = .tabWait(
                 ids: try arguments.decode([String].self, forKey: .ids),
                 timeout: try arguments.decode(Int.self, forKey: .timeout)
             )
@@ -141,14 +186,30 @@ enum ControlCommand: Codable, Sendable, Equatable {
             try arguments.encode(newTask.base, forKey: .base)
             try arguments.encode(newTask.repo, forKey: .repo)
             try arguments.encode(newTask.agentType.rawValue, forKey: .agentType)
-        case .taskList:
+        case .taskList, .tabList:
             break
-        case .taskStatus(let id):
+        case .taskStatus(let id), .tabStatus(let id):
             try arguments.encode(id, forKey: .id)
-        case .taskWait(let ids, let timeout):
+        case .taskWait(let ids, let timeout), .tabWait(let ids, let timeout):
             try arguments.encode(ids, forKey: .ids)
             try arguments.encode(timeout, forKey: .timeout)
+        case .tabNew(let newTab):
+            try arguments.encode(newTab.name, forKey: .name)
+            try arguments.encode(newTab.prompt, forKey: .prompt)
+            try arguments.encode(newTab.agentType.rawValue, forKey: .agentType)
         }
+    }
+}
+
+/// 摘要裡的時間：自己轉成字串，不依賴呼叫端 encoder 的日期策略；精度到秒（`2026-10-23T14:00:00Z`），解析時也接受小數秒。
+private enum SummaryTimestamp {
+    static func text(_ date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle())
+    }
+
+    static func parse(_ text: String) -> Date? {
+        if let date = try? Date(text, strategy: Date.ISO8601FormatStyle()) { return date }
+        return try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 }
 
@@ -215,7 +276,7 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
         openedBy = try container.decodeIfPresent(OpenedBy.self, forKey: .openedBy)
         let createdText = try container.decode(String.self, forKey: .createdAt)
-        guard let created = Self.parseTimestamp(createdText) else {
+        guard let created = SummaryTimestamp.parse(createdText) else {
             throw DecodingError.dataCorruptedError(forKey: .createdAt, in: container, debugDescription: "createdAt 不是 ISO 8601 時間：\(createdText)")
         }
         createdAt = created
@@ -235,15 +296,126 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         try container.encode(createdAtText, forKey: .createdAt)
     }
 
-    /// 時間自己轉成字串，不依賴呼叫端 encoder 的日期策略；精度到秒（`2026-10-23T14:00:00Z`）。
-    var createdAtText: String {
-        createdAt.formatted(Date.ISO8601FormatStyle())
+    var createdAtText: String { SummaryTimestamp.text(createdAt) }
+}
+
+/// 回給 CLI 的 Tab agent 狀態；沒有值的欄位同樣明確寫成 `null`。
+/// `workspaceName`、`tabNumber` 是查詢當下的位置，之後關 Tab 或拖動 Tab 都會改變。
+struct ControlTabAgentSummary: Codable, Sendable, Equatable {
+    var id: String
+    var name: String
+    var agentType: TaskAgent
+    var workingDirectory: String
+    var workspaceName: String
+    var tabNumber: Int?
+    var agent: String?
+    var reason: String?
+    var openedBy: OpenedBy?
+    var createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, agentType, workingDirectory, workspaceName, tabNumber, agent, reason, openedBy, createdAt
     }
 
-    private static func parseTimestamp(_ text: String) -> Date? {
-        if let date = try? Date(text, strategy: Date.ISO8601FormatStyle()) { return date }
-        return try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    init(
+        id: String,
+        name: String,
+        agentType: TaskAgent,
+        workingDirectory: String,
+        workspaceName: String,
+        tabNumber: Int?,
+        agent: String?,
+        reason: String?,
+        openedBy: OpenedBy?,
+        createdAt: Date
+    ) {
+        self.id = id
+        self.name = name
+        self.agentType = agentType
+        self.workingDirectory = workingDirectory
+        self.workspaceName = workspaceName
+        self.tabNumber = tabNumber
+        self.agent = agent
+        self.reason = reason
+        self.openedBy = openedBy
+        self.createdAt = createdAt
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        let agentName = try container.decode(String.self, forKey: .agentType)
+        guard let decodedAgentType = TaskAgent(rawValue: agentName) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .agentType, in: container, debugDescription: "不認得的 agentType：\(agentName)")
+        }
+        agentType = decodedAgentType
+        workingDirectory = try container.decode(String.self, forKey: .workingDirectory)
+        workspaceName = try container.decode(String.self, forKey: .workspaceName)
+        tabNumber = try container.decodeIfPresent(Int.self, forKey: .tabNumber)
+        agent = try container.decodeIfPresent(String.self, forKey: .agent)
+        reason = try container.decodeIfPresent(String.self, forKey: .reason)
+        openedBy = try container.decodeIfPresent(OpenedBy.self, forKey: .openedBy)
+        let createdText = try container.decode(String.self, forKey: .createdAt)
+        guard let created = SummaryTimestamp.parse(createdText) else {
+            throw DecodingError.dataCorruptedError(forKey: .createdAt, in: container, debugDescription: "createdAt 不是 ISO 8601 時間：\(createdText)")
+        }
+        createdAt = created
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(agentType.rawValue, forKey: .agentType)
+        try container.encode(workingDirectory, forKey: .workingDirectory)
+        try container.encode(workspaceName, forKey: .workspaceName)
+        try container.encode(tabNumber, forKey: .tabNumber)
+        try container.encode(agent, forKey: .agent)
+        try container.encode(reason, forKey: .reason)
+        try container.encode(openedBy, forKey: .openedBy)
+        try container.encode(createdAtText, forKey: .createdAt)
+    }
+
+    var createdAtText: String { SummaryTimestamp.text(createdAt) }
+}
+
+/// `tab.new` 的結果：新 Tab agent 的狀態，加上給發起者的 `next`（接著要跑的 wait 指令）與 `note`。
+struct ControlTabCreated: Codable, Sendable, Equatable {
+    var tab: ControlTabAgentSummary
+    var next: String?
+    var note: String
+
+    private enum CodingKeys: String, CodingKey {
+        case tab, next, note
+    }
+
+    init(tab: ControlTabAgentSummary, next: String?, note: String) {
+        self.tab = tab
+        self.next = next
+        self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        tab = try container.decode(ControlTabAgentSummary.self, forKey: .tab)
+        next = try container.decodeIfPresent(String.self, forKey: .next)
+        note = try container.decode(String.self, forKey: .note)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(tab, forKey: .tab)
+        try container.encode(next, forKey: .next)
+        try container.encode(note, forKey: .note)
+    }
+}
+
+struct ControlTabWaitResult: Codable, Sendable, Equatable {
+    var tabs: [ControlTabAgentSummary]
+    var gone: [String]
+    var timedOut: Bool
 }
 
 struct ControlWaitResult: Codable, Sendable, Equatable {
@@ -270,11 +442,15 @@ enum ControlErrorCode: String, Codable, Sendable, Equatable {
 }
 
 /// 一行回應：成功 `{"ok":true,"result":{…}}`，失敗 `{"ok":false,"error":{"code":…,"message":…}}`。
-/// `result` 依種類是任務物件、`{"tasks":[…]}`（list）或 `{"tasks":[…],"gone":[…],"timedOut":…}`（wait）。
-enum ControlResponse: Codable, Sendable, Equatable {
+/// `result` 的形狀由送出的指令決定，所以只編碼、不自己解碼；解碼用 `decode(_:for:)`。
+enum ControlResponse: Encodable, Sendable, Equatable {
     case task(ControlTaskSummary)
     case tasks([ControlTaskSummary])
     case wait(ControlWaitResult)
+    case tabCreated(ControlTabCreated)
+    case tabAgent(ControlTabAgentSummary)
+    case tabAgents([ControlTabAgentSummary])
+    case tabWait(ControlTabWaitResult)
     case failure(ControlErrorCode, String)
 
     private enum CodingKeys: String, CodingKey {
@@ -285,31 +461,55 @@ enum ControlResponse: Codable, Sendable, Equatable {
         case code, message
     }
 
-    private enum ResultKeys: String, CodingKey {
-        case tasks, timedOut
-    }
-
     private struct TaskList: Codable {
         var tasks: [ControlTaskSummary]
     }
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        guard try container.decode(Bool.self, forKey: .ok) else {
-            let error = try container.nestedContainer(keyedBy: ErrorKeys.self, forKey: .error)
+    private struct TabList: Codable {
+        var tabs: [ControlTabAgentSummary]
+    }
+
+    /// `ok == false` 與指令無關，一律解成 `.failure`；成功的 `result` 依 `command` 決定解成哪一種。
+    static func decode(_ line: Data, for command: ControlCommand) throws -> ControlResponse {
+        let decoder = JSONDecoder()
+        let envelope = try decoder.decode(Envelope.self, from: line)
+        guard envelope.ok else {
             // 新版 App 可能回舊版 CLI 不認得的錯誤碼；保留訊息，當成 internal 處理。
-            let code = ControlErrorCode(rawValue: try error.decode(String.self, forKey: .code)) ?? .internal
-            self = .failure(code, try error.decode(String.self, forKey: .message))
-            return
+            let failure = try decoder.decode(FailureEnvelope.self, from: line).error
+            return .failure(ControlErrorCode(rawValue: failure.code) ?? .internal, failure.message)
         }
-        let result = try container.nestedContainer(keyedBy: ResultKeys.self, forKey: .result)
-        if result.contains(.timedOut) {
-            self = .wait(try container.decode(ControlWaitResult.self, forKey: .result))
-        } else if result.contains(.tasks) {
-            self = .tasks(try container.decode(TaskList.self, forKey: .result).tasks)
-        } else {
-            self = .task(try container.decode(ControlTaskSummary.self, forKey: .result))
+        switch command {
+        case .taskNew, .taskStatus:
+            return .task(try decoder.decode(Success<ControlTaskSummary>.self, from: line).result)
+        case .taskList:
+            return .tasks(try decoder.decode(Success<TaskList>.self, from: line).result.tasks)
+        case .taskWait:
+            return .wait(try decoder.decode(Success<ControlWaitResult>.self, from: line).result)
+        case .tabNew:
+            return .tabCreated(try decoder.decode(Success<ControlTabCreated>.self, from: line).result)
+        case .tabStatus:
+            return .tabAgent(try decoder.decode(Success<ControlTabAgentSummary>.self, from: line).result)
+        case .tabList:
+            return .tabAgents(try decoder.decode(Success<TabList>.self, from: line).result.tabs)
+        case .tabWait:
+            return .tabWait(try decoder.decode(Success<ControlTabWaitResult>.self, from: line).result)
         }
+    }
+
+    private struct Envelope: Decodable {
+        var ok: Bool
+    }
+
+    private struct Success<Result: Decodable>: Decodable {
+        var result: Result
+    }
+
+    private struct FailureEnvelope: Decodable {
+        struct Detail: Decodable {
+            var code: String
+            var message: String
+        }
+        var error: Detail
     }
 
     func encode(to encoder: Encoder) throws {
@@ -322,6 +522,18 @@ enum ControlResponse: Codable, Sendable, Equatable {
             try container.encode(true, forKey: .ok)
             try container.encode(TaskList(tasks: tasks), forKey: .result)
         case .wait(let result):
+            try container.encode(true, forKey: .ok)
+            try container.encode(result, forKey: .result)
+        case .tabCreated(let created):
+            try container.encode(true, forKey: .ok)
+            try container.encode(created, forKey: .result)
+        case .tabAgent(let tab):
+            try container.encode(true, forKey: .ok)
+            try container.encode(tab, forKey: .result)
+        case .tabAgents(let tabs):
+            try container.encode(true, forKey: .ok)
+            try container.encode(TabList(tabs: tabs), forKey: .result)
+        case .tabWait(let result):
             try container.encode(true, forKey: .ok)
             try container.encode(result, forKey: .result)
         case .failure(let code, let message):

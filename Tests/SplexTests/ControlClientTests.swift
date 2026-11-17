@@ -193,7 +193,7 @@ final class ControlClientTests: XCTestCase {
     // MARK: - 線路上的行為
 
     func testStopsAtFirstNewlineWithoutHalfClosing() throws {
-        let response = ControlResponse.tasks([])
+        let response = ControlResponse.wait(ControlWaitResult(tasks: [], gone: [], timedOut: false))
         let server = try OneShotServer(path: root + "/control.sock", behavior: .readThenRespond(try line(response)))
 
         let result = ControlClient.send(request(.taskWait(ids: ["A"], timeout: 5)), socketPath: server.path)

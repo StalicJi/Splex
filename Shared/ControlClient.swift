@@ -16,7 +16,7 @@ enum ControlClient {
             // 不半關閉：App 在 `wait` 期間靠這條連線的 EOF 判斷 CLI 是否已離開。
             // 寫入失敗（例如 App 回 `busy` 後先關閉）不中止，回應可能已經在接收緩衝區裡。
             writeAll(fd, line)
-            return try readResponse(fd, socketPath: socketPath)
+            return try readResponse(fd, for: request.command, socketPath: socketPath)
         }
     }
 
@@ -83,7 +83,7 @@ enum ControlClient {
     }
 
     /// 不設逾時（`wait` 可能等 30 分鐘以上），讀到第一個換行就停，不等對方關閉。
-    private static func readResponse(_ fd: Int32, socketPath: String) throws(ConnectionFailure) -> ControlResponse {
+    private static func readResponse(_ fd: Int32, for command: ControlCommand, socketPath: String) throws(ConnectionFailure) -> ControlResponse {
         var received = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         while !received.contains(0x0A) {
@@ -99,7 +99,7 @@ enum ControlClient {
         }
         let line = received.prefix { $0 != 0x0A }
         do {
-            return try JSONDecoder().decode(ControlResponse.self, from: line)
+            return try ControlResponse.decode(Data(line), for: command)
         } catch {
             throw ConnectionFailure(message: "看不懂 Splex 的回應（\(socketPath)）；CLI 與 App 的版本可能不一致，請重開 Splex")
         }

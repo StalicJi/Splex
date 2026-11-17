@@ -237,7 +237,7 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(parse(["-h"]), .help(ControlCommandLine.helpText))
         XCTAssertEqual(parse(["task", "wait", "--help"]), .help(ControlCommandLine.commandHelp("task wait")!))
         XCTAssertEqual(parse(["task", "new", "--name", "a", "--help"]), .help(ControlCommandLine.commandHelp("task new")!))
-        XCTAssertEqual(parse(["--version"]), .version("splex 0.2.0（協定 2）"))
+        XCTAssertEqual(parse(["--version"]), .version("splex 0.3.0（協定 2）"))
     }
 
     func testUsageErrorCarriesJSONFlag() {
@@ -395,7 +395,7 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(failure.exitCode, 3)
         XCTAssertTrue(failure.stdout.hasSuffix("\n"))
         XCTAssertEqual(failure.stdout.filter { $0 == "\n" }.count, 1)
-        let decoded = try JSONDecoder().decode(ControlResponse.self, from: Data(failure.stdout.utf8))
+        let decoded = try ControlResponse.decode(Data(failure.stdout.utf8), for: .taskList)
         XCTAssertEqual(decoded, .failure(.busy, "忙碌"))
 
         let wait = ControlCommandLine.render(.wait(ControlWaitResult(tasks: [], gone: [], timedOut: true)), json: true)
@@ -416,7 +416,7 @@ final class ControlCommandLineTests: XCTestCase {
         let connection = ControlCommandLine.renderLocalError(.connectionFailed, message: "Splex 沒有在執行", json: true)
         XCTAssertEqual(connection.exitCode, 3)
         XCTAssertEqual(connection.stderr, "")
-        XCTAssertEqual(try JSONDecoder().decode(ControlResponse.self, from: Data(connection.stdout.utf8)), .failure(.connectionFailed, "Splex 沒有在執行"))
+        XCTAssertEqual(try ControlResponse.decode(Data(connection.stdout.utf8), for: .taskList), .failure(.connectionFailed, "Splex 沒有在執行"))
     }
 
     func testRenderLocalErrorInTextMode() {
@@ -480,5 +480,117 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertTrue(ControlCommandLine.commandHelp("task wait")!.contains("run_in_background"))
         XCTAssertTrue(ControlCommandLine.commandHelp("task wait")!.contains("600000"))
         XCTAssertTrue(ControlCommandLine.commandHelp("task new")!.contains("splex task list"))
+    }
+
+    // MARK: - tab 輸出
+
+    private let tabAgentSummary = ControlTabAgentSummary(
+        id: "8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C",
+        name: "write-tests",
+        agentType: .claude,
+        workingDirectory: "/Users/me/Projects/app",
+        workspaceName: "app",
+        tabNumber: 3,
+        agent: "starting",
+        reason: "前景不是 claude（還在啟動，或已改跑別的程式）",
+        openedBy: OpenedBy(workspaceName: "app"),
+        createdAt: Date(timeIntervalSince1970: 1_792_764_000)
+    )
+
+    private func tabCreated(agentType: TaskAgent) -> ControlTabCreated {
+        var tab = tabAgentSummary
+        tab.agentType = agentType
+        let hints = ControlCommandLine.tabAgentHints(id: tab.id, agentType: agentType, workspaceName: "app", tabNumber: 3)
+        return ControlTabCreated(tab: tab, next: hints.next, note: hints.note)
+    }
+
+    func testRenderTabCreatedForClaudePrintsNextAndNote() {
+        let output = ControlCommandLine.render(.tabCreated(tabCreated(agentType: .claude)), json: false)
+
+        let lines = output.stdout.split(separator: "\n").map(String.init)
+        XCTAssertEqual(Array(lines.prefix(10)), [
+            "id\t8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C",
+            "name\twrite-tests",
+            "agentType\tclaude",
+            "workingDirectory\t/Users/me/Projects/app",
+            "workspace\tapp",
+            "tab\t3",
+            "agent\tstarting",
+            "reason\t前景不是 claude（還在啟動，或已改跑別的程式）",
+            "openedBy\tapp",
+            "createdAt\t2026-10-23T14:00:00Z",
+        ])
+        XCTAssertEqual(lines.count, 12)
+        XCTAssertEqual(lines[10], "next\tsplex tab wait 8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C --timeout 540")
+        XCTAssertTrue(lines[11].hasPrefix("note\t新 Tab 和你在同一個目錄"))
+        XCTAssertTrue(lines[11].contains("第 3 個 Tab"))
+        XCTAssertEqual(output.stderr, "")
+        XCTAssertEqual(output.exitCode, 0)
+    }
+
+    func testRenderTabCreatedForCodexHasNoNext() {
+        let output = ControlCommandLine.render(.tabCreated(tabCreated(agentType: .codex)), json: false)
+
+        let lines = output.stdout.split(separator: "\n").map(String.init)
+        XCTAssertFalse(lines.contains { $0.hasPrefix("next\t") })
+        XCTAssertEqual(lines.last.map { $0.hasPrefix("note\t") }, true)
+        XCTAssertTrue(lines.last?.hasSuffix("codex 在等授權時 Splex 看不出來，wait 可能等到逾時；需要時用 splex tab status 8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C 查詢。") == true)
+    }
+
+    func testRenderTabStatusHasNoNextOrNote() {
+        var unnumbered = tabAgentSummary
+        unnumbered.tabNumber = nil
+        unnumbered.openedBy = nil
+
+        let output = ControlCommandLine.render(.tabAgent(unnumbered), json: false)
+
+        let lines = output.stdout.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        XCTAssertEqual(lines.count, 11, "10 欄加結尾換行")
+        XCTAssertFalse(output.stdout.contains("next\t"))
+        XCTAssertFalse(output.stdout.contains("note\t"))
+        XCTAssertTrue(lines.contains("tab\t"))
+        XCTAssertTrue(lines.contains("openedBy\t"))
+        XCTAssertEqual(output.exitCode, 0)
+    }
+
+    func testRenderTabAgentsTable() {
+        let output = ControlCommandLine.render(.tabAgents([tabAgentSummary]), json: false)
+
+        XCTAssertEqual(output.stdout, """
+        id\tname\tagent\treason\tworkspace\ttab\topenedBy\tagentType
+        8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C\twrite-tests\tstarting\t前景不是 claude（還在啟動，或已改跑別的程式）\tapp\t3\tapp\tclaude
+
+        """)
+        XCTAssertEqual(output.exitCode, 0)
+    }
+
+    func testRenderTabWaitGoneAndTimeout() {
+        let result = ControlTabWaitResult(tabs: [tabAgentSummary], gone: ["X"], timedOut: true)
+
+        let output = ControlCommandLine.render(.tabWait(result), json: false)
+
+        XCTAssertTrue(output.stdout.hasPrefix("id\tname\tagent\treason\tworkspace\ttab\topenedBy\tagentType\n"))
+        XCTAssertTrue(output.stdout.hasSuffix("gone\tX\t已不在（窗格已關閉，或 ID 有誤；用 splex tab list 查）\n"))
+        XCTAssertEqual(output.exitCode, 4)
+        XCTAssertEqual(output.stderr, "splex: 等待逾時，上面是每個 Tab agent 當下的狀態；要繼續等就再執行一次同樣的 wait。\n")
+        XCTAssertFalse(output.stderr.contains("任務"))
+        let finished = ControlCommandLine.render(.tabWait(ControlTabWaitResult(tabs: [], gone: ["X"], timedOut: false)), json: false)
+        XCTAssertEqual(finished.exitCode, 0)
+        XCTAssertEqual(finished.stderr, "")
+    }
+
+    func testTabAgentHintsUseTabWording() {
+        let claude = ControlCommandLine.tabAgentHints(id: "ID", agentType: .claude, workspaceName: "app", tabNumber: 3)
+        let codex = ControlCommandLine.tabAgentHints(id: "ID", agentType: .codex, workspaceName: "app", tabNumber: 3)
+
+        XCTAssertEqual(claude.next, "splex tab wait ID --timeout 540")
+        XCTAssertTrue(claude.note.contains("若 wait 返回時有 Tab agent 是 waiting"))
+        XCTAssertFalse(claude.note.contains("任務"))
+        XCTAssertTrue(claude.note.hasSuffix("回報時請告訴使用者是 app 的第 3 個 Tab；用完後請提醒使用者關掉那個 Tab，才會釋出名額。"))
+        XCTAssertNil(codex.next)
+        XCTAssertFalse(codex.note.contains("run_in_background") || codex.note.contains("600000"))
+        XCTAssertEqual(
+            ControlCommandLine.userActionAdvice("任務"),
+            "若 wait 返回時有任務是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個任務、原因（reason 欄），不要馬上對這些任務再呼叫 wait（會立刻返回）。")
     }
 }

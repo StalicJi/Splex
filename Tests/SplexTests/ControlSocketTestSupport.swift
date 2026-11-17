@@ -123,11 +123,11 @@ final class ControlTestClient {
     }
 
     /// 回應必須剛好是一行，以 `\n` 結尾。
-    func readResponse(file: StaticString = #filePath, line: UInt = #line) throws -> ControlResponse {
+    func readResponse(for command: ControlCommand = .taskList, file: StaticString = #filePath, line: UInt = #line) throws -> ControlResponse {
         let data = readToEnd()
         XCTAssertEqual(data.last, 0x0A, "回應沒有以換行結尾", file: file, line: line)
         XCTAssertEqual(data.filter { $0 == 0x0A }.count, 1, "回應不只一行", file: file, line: line)
-        return try JSONDecoder().decode(ControlResponse.self, from: data.dropLast())
+        return try ControlResponse.decode(Data(data.dropLast()), for: command)
     }
 
     func close() {

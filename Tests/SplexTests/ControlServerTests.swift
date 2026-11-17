@@ -331,7 +331,7 @@ final class ControlServerTests: XCTestCase {
         let finished = ControlResponse.wait(ControlWaitResult(tasks: [], gone: ["X"], timedOut: false))
         handler.finishWait(with: finished)
 
-        XCTAssertEqual(try client.readResponse(), finished)
+        XCTAssertEqual(try client.readResponse(for: .taskWait(ids: [], timeout: 1)), finished)
         XCTAssertTrue(handler.cancelled.isEmpty)
     }
 }
