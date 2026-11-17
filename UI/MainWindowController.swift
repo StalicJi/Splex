@@ -361,8 +361,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 任務 agent 所在窗格的狀態；Sidebar、任務列與控制通道（`AgentStopState`）共用。
     func agentPaneStatus(of task: TaskModel) -> AgentPaneStatus {
-        let pane = manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID)
-        return AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })
+        agentMonitor.paneStatus(of: task)
+    }
+
+    /// Tab agent 窗格的狀態；控制通道（`AgentStopState`、`AgentSummaries`）用。
+    func tabAgentPaneStatus(of tab: TabAgentModel) -> AgentPaneStatus {
+        agentMonitor.paneStatus(ofTabAgent: tab)
     }
 
     /// 任務的檢查狀態；預設取 `taskChecks`，測試可以換成固定的狀態。

@@ -1,19 +1,26 @@
 import Foundation
 import os
 
-/// 一次 `task.new` 的稽核紀錄（spec 5「上限與開啟者」）。
+/// 一次 `task.new` 或 `tab.new` 的稽核紀錄（Agent CLI spec 5「上限與開啟者」、Tab agent CLI spec 5「稽核」）。
 struct ControlAuditEntry: Equatable {
+    enum Kind: String {
+        case task, tab
+    }
+
+    let kind: Kind
     let requester: SessionID
-    /// 開任務的終端機所在的 Workspace 名稱（建立當下）。
+    /// 發出請求的終端機所在的 Workspace 名稱（請求當下）。
     let openerWorkspaceName: String
     /// 連線對方的 pid；由 socket server 補上，handler 不知道時為 nil。
     var peerPID: Int32?
     let name: String
     let prompt: String
     let agentType: TaskAgent
-    /// 被拒絕時沒有 branch。
+    /// 只有建立成功的任務有 branch。
     let branch: String?
     let outcome: String
+    /// 成功開啟的 Tab agent 窗格；任務與被拒絕的請求沒有。
+    var paneID: PaneID? = nil
 }
 
 @MainActor
@@ -21,24 +28,36 @@ protocol ControlAuditLog {
     func record(_ entry: ControlAuditEntry)
 }
 
-/// 寫進系統記錄（category `Control`），任務合併或丟棄後仍查得到；描述以 private 記錄。
+/// 寫進系統記錄（category `Control`），任務合併或丟棄、Tab 關掉後仍查得到；描述以 private 記錄。
 struct LoggerControlAuditLog: ControlAuditLog {
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.splex.Splex", category: "Control")
 
     func record(_ entry: ControlAuditEntry) {
         let peer = entry.peerPID.map(String.init) ?? "-"
-        logger.notice("""
-            task.new requester=\(entry.requester.description, privacy: .public) \
-            opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
-            name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) branch=\(entry.branch ?? "-", privacy: .public) \
-            outcome=\(entry.outcome, privacy: .public) prompt=\(entry.prompt, privacy: .private)
-            """)
+        switch entry.kind {
+        case .task:
+            logger.notice("""
+                task.new requester=\(entry.requester.description, privacy: .public) \
+                opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
+                name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) branch=\(entry.branch ?? "-", privacy: .public) \
+                outcome=\(entry.outcome, privacy: .public) prompt=\(entry.prompt, privacy: .private)
+                """)
+        case .tab:
+            let pane = entry.paneID?.description ?? "-"
+            logger.notice("""
+                tab.new requester=\(entry.requester.description, privacy: .public) \
+                opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
+                name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) pane=\(pane, privacy: .public) \
+                outcome=\(entry.outcome, privacy: .public) prompt=\(entry.prompt, privacy: .private)
+                """)
+        }
     }
 }
 
-/// 轉換層：token → 請求者的終端機 → 呼叫 `TaskManager`／`AgentWaitCoordinator` → `ControlResponse`（spec 6.1、6.3–6.5）。
+/// 轉換層：token → 請求者的終端機 → 呼叫 `TaskManager`／`TabAgentLauncher`／`AgentWaitCoordinator` → `ControlResponse`
+/// （Agent CLI spec 6.1、6.3–6.5；Tab agent CLI spec 4.6、6.3–6.5）。
 ///
-/// 規則都在這裡再檢查一次（名稱、基底、描述大小），不信任 CLI 已經擋過。
+/// 規則都在這裡再檢查一次（名稱、基底、描述大小、工作目錄、ID 種類），不信任 CLI 已經擋過。
 @MainActor
 final class ControlCommandHandler {
     private static let unauthorizedMessage = "這個終端機沒有 Splex 的授權，請在 Splex 開啟的終端機裡執行。"
@@ -55,8 +74,9 @@ final class ControlCommandHandler {
         var origin: TaskOrigin { TaskOrigin(workspaceID: workspaceID, paneID: paneID, workspaceName: workspaceName) }
     }
 
-    private struct NewTaskRequest {
-        let arguments: TaskNewArguments
+    /// `task.new`／`tab.new` 的參數，加上請求的 cwd 與連線對方的 pid（稽核用）。
+    private struct NewRequest<Arguments> {
+        let arguments: Arguments
         let cwd: String
         let peerPID: Int32?
     }
@@ -69,26 +89,65 @@ final class ControlCommandHandler {
         var response: ControlResponse { .failure(code, message) }
     }
 
+    /// `task.*` 與 `tab.*` 各自的 ID：錯誤訊息的用語，以及拿錯種類時的提示（spec 4.6）。
+    private enum IDKind {
+        case task, tab
+
+        var other: IDKind {
+            switch self {
+            case .task: .tab
+            case .tab: .task
+            }
+        }
+
+        func malformedMessage(_ text: String) -> String {
+            switch self {
+            case .task: "任務 ID 必須是完整的 UUID：\(text)"
+            case .tab: "Tab agent ID 必須是完整的 UUID：\(text)"
+            }
+        }
+
+        var waitCountMessage: String {
+            switch self {
+            case .task: "task.wait 需要 1–\(ControlProtocol.maxWaitIDs) 個任務 ID。"
+            case .tab: "tab.wait 需要 1–\(ControlProtocol.maxWaitIDs) 個 Tab agent ID。"
+            }
+        }
+
+        /// `ids` 其實是這個種類的 ID，請改用這個種類的指令。
+        func misusedMessage(_ ids: String) -> String {
+            switch self {
+            case .task: "\(ids) 是任務 ID，請用 splex task status／wait"
+            case .tab: "\(ids) 是 Tab agent ID，請用 splex tab status／wait"
+            }
+        }
+    }
+
     private let registry: SessionTokenRegistry
     private let workspaces: WorkspaceManager
     private let tasks: TaskManager
-    private let agentState: AgentStopState
+    private let summaries: AgentSummaries
     private let taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>
+    private let tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>
+    private let launcher: TabAgentLauncher
     private let refreshAgents: (@escaping () -> Void) -> Void
     private let log: ControlAuditLog
     private let activity: ActivityHolding
 
-    /// `activity` 要和 `AgentWaitCoordinator` 共用同一個 `ProcessActivityHolder`（以計數決定何時釋放）。
+    /// `activity` 要和兩個 `AgentWaitCoordinator` 共用同一個 `ProcessActivityHolder`（以計數決定何時釋放）。
     init(
-        registry: SessionTokenRegistry, workspaces: WorkspaceManager, tasks: TaskManager, agentState: AgentStopState,
-        taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>, refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog,
-        activity: ActivityHolding
+        registry: SessionTokenRegistry, workspaces: WorkspaceManager, tasks: TaskManager, summaries: AgentSummaries,
+        taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>,
+        tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>, launcher: TabAgentLauncher,
+        refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog, activity: ActivityHolding
     ) {
         self.registry = registry
         self.workspaces = workspaces
         self.tasks = tasks
-        self.agentState = agentState
+        self.summaries = summaries
         self.taskWaits = taskWaits
+        self.tabWaits = tabWaits
+        self.launcher = launcher
         self.refreshAgents = refreshAgents
         self.log = log
         self.activity = activity
@@ -103,70 +162,53 @@ final class ControlCommandHandler {
         }
         switch request.command {
         case .taskNew(let arguments):
-            let newTask = NewTaskRequest(arguments: arguments, cwd: request.cwd, peerPID: request.peerPID)
-            return await createTask(newTask, by: requester)
+            return await createTask(NewRequest(arguments: arguments, cwd: request.cwd, peerPID: request.peerPID), by: requester)
         case .taskList:
             return .tasks(tasks.tasks.map(currentSummary))
         case .taskStatus(let id):
-            do {
-                let taskID = try Self.taskID(id)
-                guard let task = tasks.task(taskID) else { throw Rejection(code: .notFound, message: "找不到任務 \(id)") }
-                return .task(currentSummary(of: task))
-            } catch {
-                return Self.rejection(for: error).response
-            }
-        case .taskWait:
+            return taskStatus(id)
+        case .tabNew(let arguments):
+            return openTab(NewRequest(arguments: arguments, cwd: request.cwd, peerPID: request.peerPID), by: requester)
+        case .tabList:
+            return .tabAgents(workspaces.tabAgents.sorted { $0.createdAt < $1.createdAt }.compactMap { summaries.tab($0)?.summary })
+        case .tabStatus(let id):
+            return tabStatus(id)
+        case .taskWait, .tabWait:
             return await startWait(request).1.value
-        case .tabNew, .tabList, .tabStatus, .tabWait:
-            // Task 8 換成真正的處理。
-            return .failure(.unsupported, "這個版本的 Splex 還不支援 \(request.command.wireName)")
         }
     }
 
-    /// 先讓 `AgentMonitor` 立刻讀一次，再交給 `AgentWaitCoordinator` 登記；回傳的 WaiterID 給 server 斷線時取消用。
-    /// 請求不合格時沒有 WaiterID，結果 Task 直接帶著錯誤回應。
+    /// 檢查 ID 後先讓 `AgentMonitor` 立刻讀一次，再交給該種類的 `AgentWaitCoordinator` 登記；
+    /// 回傳的 WaiterID 給 server 斷線時取消用。請求不合格時沒有 WaiterID，結果 Task 直接帶著錯誤回應。
     func startWait(_ request: ControlRequest) async -> (UUID?, Task<ControlResponse, Never>) {
-        let ids: [TaskID]
-        let spellings: [String: String]
-        let timeout: Int
         do {
             _ = try authorize(request)
-            guard case .taskWait(let rawIDs, let requestedTimeout) = request.command else {
-                throw Rejection(code: .badRequest, message: "這不是 task.wait 請求。")
+            switch request.command {
+            case .taskWait(let rawIDs, let timeout):
+                let ids = try validatedWaitIDs(rawIDs, kind: .task).map { TaskID($0) }
+                let seconds = try Self.validatedTimeout(timeout)
+                return await register(ids, spelledAs: rawIDs, timeout: seconds, in: taskWaits) {
+                    .wait(ControlWaitResult(tasks: $0.summaries, gone: $0.gone, timedOut: $0.timedOut))
+                }
+            case .tabWait(let rawIDs, let timeout):
+                let ids = try validatedWaitIDs(rawIDs, kind: .tab).map { TabAgentID($0) }
+                let seconds = try Self.validatedTimeout(timeout)
+                return await register(ids, spelledAs: rawIDs, timeout: seconds, in: tabWaits) {
+                    .tabWait(ControlTabWaitResult(tabs: $0.summaries, gone: $0.gone, timedOut: $0.timedOut))
+                }
+            default:
+                throw Rejection(code: .badRequest, message: "這不是 wait 請求。")
             }
-            ids = try Self.validatedWaitIDs(rawIDs)
-            spellings = Self.firstSpellings(of: rawIDs)
-            guard (0...ControlProtocol.maxWaitTimeout).contains(requestedTimeout) else {
-                throw Rejection(code: .badRequest, message: "timeout 必須是 0–\(ControlProtocol.maxWaitTimeout) 秒。")
-            }
-            timeout = requestedTimeout
         } catch {
             let response = Self.rejection(for: error).response
             return (nil, Task { response })
         }
-
-        let refresh = refreshAgents
-        await withCheckedContinuation { continuation in refresh { continuation.resume() } }
-        let (waiterID, result) = taskWaits.register(ids: ids, timeout: TimeInterval(timeout))
-        return (waiterID, Task {
-            let outcome = await result.value
-            // gone 照呼叫端送的拼法回（例如小寫），不回正規化後的大寫 UUID。
-            return .wait(ControlWaitResult(
-                tasks: outcome.summaries, gone: outcome.gone.map { spellings[$0] ?? $0 }, timedOut: outcome.timedOut))
-        })
     }
 
-    /// 對方已斷線（server 偵測到 EOF）：結束那筆等待，不寫回應。
+    /// 對方已斷線（server 偵測到 EOF）：結束那筆等待，不寫回應。WaiterID 只屬於其中一個 coordinator，另一個不做事。
     func cancelWait(_ id: UUID) {
         taskWaits.cancel(id)
-    }
-
-    /// 任務那個 `AgentWaitCoordinator` 的 `poll` 也用這個；`evaluation` 為 nil 時 `agent`、`reason` 留空。
-    nonisolated static func summary(of task: TaskModel, evaluation: AgentStopState.Evaluation? = nil) -> ControlTaskSummary {
-        ControlTaskSummary(
-            id: task.id.description, name: task.name, agentType: task.agentType, branch: task.branch, worktreePath: task.worktreePath,
-            state: stateName(task.state), agent: evaluation?.agent, reason: evaluation?.reason,
-            openedBy: task.origin.map { OpenedBy(workspaceName: $0.workspaceName) }, createdAt: task.createdAt)
+        tabWaits.cancel(id)
     }
 
     // MARK: - 授權
@@ -185,7 +227,7 @@ final class ControlCommandHandler {
 
     // MARK: - task.new
 
-    private func createTask(_ request: NewTaskRequest, by requester: Requester) async -> ControlResponse {
+    private func createTask(_ request: NewRequest<TaskNewArguments>, by requester: Requester) async -> ControlResponse {
         activity.begin()
         defer { activity.end() }
         // 交給 handler 之後就跑完：呼叫端（連線）的取消不能傳進建立流程，
@@ -193,7 +235,7 @@ final class ControlCommandHandler {
         return await Task { await self.performCreate(request, by: requester) }.value
     }
 
-    private func performCreate(_ request: NewTaskRequest, by requester: Requester) async -> ControlResponse {
+    private func performCreate(_ request: NewRequest<TaskNewArguments>, by requester: Requester) async -> ControlResponse {
         let response: ControlResponse
         let branch: String?
         let outcome: String
@@ -211,14 +253,14 @@ final class ControlCommandHandler {
             outcome = "rejected \(rejection.code.rawValue): \(rejection.message)"
         }
         log.record(ControlAuditEntry(
-            requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: request.peerPID,
+            kind: .task, requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: request.peerPID,
             name: request.arguments.name, prompt: request.arguments.prompt, agentType: request.arguments.agentType,
             branch: branch, outcome: outcome))
         return response
     }
 
     /// 依 spec 6.3 的順序檢查：名稱 → 描述大小 → 所屬 repo → 基底。
-    private func makeDraft(_ request: NewTaskRequest) async throws -> TaskManager.Draft {
+    private func makeDraft(_ request: NewRequest<TaskNewArguments>) async throws -> TaskManager.Draft {
         let arguments = request.arguments
         let name = try Self.validatedName(arguments.name)
         guard arguments.prompt.utf8.count <= ControlProtocol.maxPromptBytes else {
@@ -263,54 +305,199 @@ final class ControlCommandHandler {
         return URL(fileURLWithPath: repo, relativeTo: URL(fileURLWithPath: cwd, isDirectory: true)).standardizedFileURL.path
     }
 
-    // MARK: - 摘要與錯誤
+    // MARK: - tab.new
+
+    /// 從檢查名額到新增紀錄之間不得有 `await`（spec 5）：整段在 MainActor 上一次做完，名額才不會被別的請求插隊。
+    private func openTab(_ request: NewRequest<TabNewArguments>, by requester: Requester) -> ControlResponse {
+        let response: ControlResponse
+        let paneID: PaneID?
+        let outcome: String
+        do {
+            let tabRequest = try validatedTabRequest(request)
+            let tab = try launchTab(tabRequest, by: requester.origin)
+            response = .tabCreated(try created(tab))
+            paneID = tab.paneID
+            outcome = "created \(tab.id)"
+        } catch {
+            let rejection = Self.rejection(for: error)
+            response = rejection.response
+            paneID = nil
+            outcome = "rejected \(rejection.code.rawValue): \(rejection.message)"
+        }
+        log.record(ControlAuditEntry(
+            kind: .tab, requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: request.peerPID,
+            name: request.arguments.name, prompt: request.arguments.prompt, agentType: request.arguments.agentType,
+            branch: nil, outcome: outcome, paneID: paneID))
+        return response
+    }
+
+    /// 依 spec 6.3 的順序檢查：名稱 → 描述大小 → 工作目錄。
+    /// 目錄一定要在這裡擋：`openBackgroundTab` 遇到不存在的目錄會退回 Workspace 的目錄，Tab agent 就會在別的地方工作。
+    private func validatedTabRequest(_ request: NewRequest<TabNewArguments>) throws -> TabAgentRequest {
+        let arguments = request.arguments
+        let name = try Self.validatedName(arguments.name)
+        guard arguments.prompt.utf8.count <= ControlProtocol.maxPromptBytes else {
+            throw Rejection(code: .tooLarge, message: "描述超過 64 KiB。")
+        }
+        guard workspaces.directoryExists(atPath: request.cwd) else {
+            throw Rejection(code: .badRequest, message: "工作目錄不存在或不是資料夾：\(request.cwd)")
+        }
+        return TabAgentRequest(
+            name: name, prompt: arguments.prompt, agentType: arguments.agentType, workingDirectory: request.cwd)
+    }
+
+    private func launchTab(_ request: TabAgentRequest, by origin: TaskOrigin) throws -> TabAgentModel {
+        do throws(TabAgentLaunchError) {
+            return try launcher.launch(request, by: origin)
+        } catch {
+            throw launchRejection(for: error)
+        }
+    }
+
+    private func created(_ tab: TabAgentModel) throws -> ControlTabCreated {
+        guard let summary = summaries.tab(tab)?.summary, let tabNumber = summary.tabNumber else {
+            throw Rejection(code: .internal, message: "Tab agent 開啟後找不到它的窗格。")
+        }
+        let hints = ControlCommandLine.tabAgentHints(
+            id: summary.id, agentType: tab.agentType, workspaceName: summary.workspaceName, tabNumber: tabNumber)
+        return ControlTabCreated(tab: summary, next: hints.next, note: hints.note)
+    }
+
+    private func launchRejection(for error: TabAgentLaunchError) -> Rejection {
+        switch error {
+        case .limitReached(let tabs):
+            let lines = ["已有 \(tabs.count) 個由 CLI 開啟的 Tab agent："] + tabs.map(summaries.limitLine) + ["請使用者關掉不用的 Tab 後再開"]
+            return Rejection(code: .limitReached, message: lines.joined(separator: "\n"))
+        case .codexAlreadyRunning(let directory):
+            return Rejection(
+                code: .invalidDraft,
+                message: "這個目錄已經有 codex 在跑（\(directory)），Splex 分不出同一個目錄裡兩個 codex 的狀態；請改用 splex task new（另開 worktree）或 --agent claude。")
+        case .launchFailed(let reason):
+            return Rejection(code: .internal, message: "新 Tab 的終端機啟動失敗，已關閉這個 Tab：\(reason)")
+        case .requesterWorkspaceMissing:
+            return Rejection(code: .internal, message: "找不到請求者所在的 Workspace")
+        }
+    }
+
+    // MARK: - status
+
+    private func taskStatus(_ id: String) -> ControlResponse {
+        do {
+            let taskID = TaskID(try validatedID(id, kind: .task))
+            guard let task = tasks.task(taskID) else { throw Rejection(code: .notFound, message: "找不到任務 \(id)") }
+            return .task(currentSummary(of: task))
+        } catch {
+            return Self.rejection(for: error).response
+        }
+    }
+
+    /// 找不到紀錄，或紀錄的窗格已不在（對帳之前的瞬間）都是 `not_found`（spec 6.4）。
+    private func tabStatus(_ id: String) -> ControlResponse {
+        do {
+            let tabID = TabAgentID(try validatedID(id, kind: .tab))
+            guard let tab = workspaces.tabAgent(tabID), let summary = summaries.tab(tab)?.summary else {
+                throw Rejection(code: .notFound, message: "找不到 Tab agent \(id)（窗格可能已關閉）；用 splex tab list 查")
+            }
+            return .tabAgent(summary)
+        } catch {
+            return Self.rejection(for: error).response
+        }
+    }
 
     private func currentSummary(of task: TaskModel) -> ControlTaskSummary {
-        Self.summary(of: task, evaluation: agentState.evaluate(task))
+        summaries.task(task).summary
     }
 
-    private nonisolated static func stateName(_ state: TaskState) -> String {
-        switch state {
-        case .working: "working"
-        case .reviewing: "reviewing"
-        case .missing: "missing"
-        case .cleanupFailed: "cleanupFailed"
+    // MARK: - wait
+
+    private func register<Key: Hashable & Sendable & CustomStringConvertible, Summary: Sendable>(
+        _ ids: [Key], spelledAs rawIDs: [String], timeout: TimeInterval, in coordinator: AgentWaitCoordinator<Key, Summary>,
+        response: @escaping @Sendable (WaitOutcome<Summary>) -> ControlResponse
+    ) async -> (UUID?, Task<ControlResponse, Never>) {
+        let refresh = refreshAgents
+        await withCheckedContinuation { continuation in refresh { continuation.resume() } }
+        let (waiterID, result) = coordinator.register(ids: ids, timeout: timeout)
+        let spellings = Self.firstSpellings(of: rawIDs)
+        return (waiterID, Task {
+            var outcome = await result.value
+            // gone 照呼叫端送的拼法回（例如小寫），不回正規化後的大寫 UUID。
+            outcome.gone = outcome.gone.map { spellings[$0] ?? $0 }
+            return response(outcome)
+        })
+    }
+
+    private static func validatedTimeout(_ seconds: Int) throws -> TimeInterval {
+        guard (0...ControlProtocol.maxWaitTimeout).contains(seconds) else {
+            throw Rejection(code: .badRequest, message: "timeout 必須是 0–\(ControlProtocol.maxWaitTimeout) 秒。")
+        }
+        return TimeInterval(seconds)
+    }
+
+    // MARK: - ID
+
+    /// 單一 ID：格式 → 種類。
+    private func validatedID(_ text: String, kind: IDKind) throws -> UUID {
+        let id = try Self.uuid(text, kind: kind)
+        try rejectIDs(ofOtherKindThan: kind, in: [text])
+        return id
+    }
+
+    /// wait 的 ID：格式 → 數量 → 種類（spec 6.5）；回傳去重後的 ID，順序照第一次出現。
+    private func validatedWaitIDs(_ rawIDs: [String], kind: IDKind) throws -> [UUID] {
+        let ids = try rawIDs.map { try Self.uuid($0, kind: kind) }.reduce(into: [UUID]()) { unique, id in
+            if !unique.contains(id) { unique.append(id) }
+        }
+        guard (1...ControlProtocol.maxWaitIDs).contains(ids.count) else {
+            throw Rejection(code: .badRequest, message: kind.waitCountMessage)
+        }
+        try rejectIDs(ofOtherKindThan: kind, in: rawIDs)
+        return ids
+    }
+
+    /// 拿另一種的 ID 來問時整批拒絕，依呼叫端的拼法列出全部用錯的 ID（spec 4.6、Ruling 9）。
+    private func rejectIDs(ofOtherKindThan kind: IDKind, in rawIDs: [String]) throws {
+        let other = kind.other
+        var seen: Set<UUID> = []
+        let misused = rawIDs.filter { raw in
+            guard let id = UUID(uuidString: raw), seen.insert(id).inserted else { return false }
+            return exists(id, as: other)
+        }
+        guard !misused.isEmpty else { return }
+        throw Rejection(code: .badRequest, message: other.misusedMessage(misused.joined(separator: "、")))
+    }
+
+    private func exists(_ id: UUID, as kind: IDKind) -> Bool {
+        switch kind {
+        case .task: tasks.task(TaskID(id)) != nil
+        case .tab: workspaces.tabAgent(TabAgentID(id)) != nil
         }
     }
 
-    private static func taskID(_ text: String) throws -> TaskID {
-        guard let uuid = UUID(uuidString: text) else {
-            throw Rejection(code: .badRequest, message: "任務 ID 必須是完整的 UUID：\(text)")
+    private static func uuid(_ text: String, kind: IDKind) throws -> UUID {
+        guard let id = UUID(uuidString: text) else {
+            throw Rejection(code: .badRequest, message: kind.malformedMessage(text))
         }
-        return TaskID(uuid)
+        return id
     }
 
-    /// 正規化後的 ID 字串 → 呼叫端第一次送的拼法。
+    /// 正規化後的 ID 字串（大寫 UUID，等於 `TypedID.description`）→ 呼叫端第一次送的拼法。
     private static func firstSpellings(of rawIDs: [String]) -> [String: String] {
         var spellings: [String: String] = [:]
         for raw in rawIDs {
-            guard let id = try? taskID(raw), spellings[id.description] == nil else { continue }
-            spellings[id.description] = raw
+            guard let id = UUID(uuidString: raw), spellings[id.uuidString] == nil else { continue }
+            spellings[id.uuidString] = raw
         }
         return spellings
     }
 
-    private static func validatedWaitIDs(_ rawIDs: [String]) throws -> [TaskID] {
-        let ids = try rawIDs.map(taskID).reduce(into: [TaskID]()) { unique, id in
-            if !unique.contains(id) { unique.append(id) }
-        }
-        guard (1...ControlProtocol.maxWaitIDs).contains(ids.count) else {
-            throw Rejection(code: .badRequest, message: "task.wait 需要 1–\(ControlProtocol.maxWaitIDs) 個任務 ID。")
-        }
-        return ids
-    }
+    // MARK: - 錯誤
 
     private static func rejection(for error: Error) -> Rejection {
         switch error {
         case let rejection as Rejection:
             return rejection
         case TaskManagerError.limitReached(let counted):
-            let lines = counted.map { "\($0.name)（\(stateName($0.state))）" }
+            let lines = counted.map { "\($0.name)（\(AgentSummaries.stateName($0.state))）" }
             return Rejection(
                 code: .limitReached,
                 message: (["已有 \(counted.count) 個由 CLI 開啟的任務："] + lines).joined(separator: "\n"))

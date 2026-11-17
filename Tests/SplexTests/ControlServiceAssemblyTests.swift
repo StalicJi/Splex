@@ -128,6 +128,20 @@ final class ControlServiceAssemblyTests: XCTestCase {
         XCTAssertNil(ControlSocketTestSupport.identity(of: socketPath), "結束時移除自己的 socket")
     }
 
+    func testTabListOverSocket() throws {
+        let (assembly, socketPath) = try makeReadyAssembly()
+        let workspaces = try restoreLastRun(with: assembly)
+        let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
+        self.controller = controller
+        assembly.start(workspaces: workspaces, tasks: tasks, window: controller)
+        let token = try XCTUnwrap(engine.createdSessions.first?.configuration.environment["SPLEX_SESSION_TOKEN"])
+
+        XCTAssertEqual(try send(.tabList, token: token, to: socketPath), .tabAgents([]))
+    }
+
     private func send(_ command: ControlCommand, token: String, to socketPath: String) throws -> ControlResponse {
         try ControlResponse.decode(Data(exchange(command, token: token, socketPath: socketPath).dropLast()), for: command)
     }

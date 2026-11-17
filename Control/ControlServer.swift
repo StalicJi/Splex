@@ -171,7 +171,7 @@ final class ControlServer: @unchecked Sendable {
         }
     }
 
-    /// 讀到 EOF 或錯誤：對方已離開。只有等待中的 `task.wait` 會被取消；`task.new` 交給 handler 後一定跑完。
+    /// 讀到 EOF 或錯誤：對方已離開。只有等待中的 `task.wait`／`tab.wait` 會被取消；`task.new`、`tab.new` 交給 handler 後一定跑完。
     private func peerLeft(_ connection: Connection) {
         switch connection.phase {
         case .reading, .writing, .closed:
@@ -235,7 +235,7 @@ final class ControlServer: @unchecked Sendable {
             connection.commandName = request.command.wireName
             let received = request
             let handler = handler
-            if case .taskWait = received.command {
+            if received.command.isWait {
                 Task {
                     let (waiterID, result) = await handler.startWait(received)
                     self.queue.async { self.waitRegistered(waiterID, for: connection) }
@@ -275,7 +275,7 @@ final class ControlServer: @unchecked Sendable {
                 peer=\(peer, privacy: .public)
                 """)
         }
-        // 對方已離開（例如被取消的 task.wait）：結果不寫出。
+        // 對方已離開（例如被取消的 wait）：結果不寫出。
         guard !connection.peerGone else { return closeConnection(connection) }
         connection.phase = .writing
         connection.pendingOutput = Self.encodeLine(response)

@@ -457,6 +457,29 @@ final class AgentMonitorTests: XCTestCase {
         return (a, sessionID, monitor)
     }
 
+    // MARK: - Tab agent
+
+    func testTabAgentPaneStatusFollowsItsPane() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let pane = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        let launcher = TabAgentLauncher(workspaces: manager, inspectProcess: { _ in nil })
+        let tab = try launcher.launch(
+            TabAgentRequest(name: "write-tests", prompt: "補測試", agentType: .claude, workingDirectory: "/work/a"),
+            by: TaskOrigin(workspaceID: a, paneID: pane, workspaceName: "A"))
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        let monitor = AgentMonitor(manager: manager, reader: ClaudeActivityReader(home: fixture.home))
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+
+        refresh(monitor)
+        XCTAssertEqual(monitor.paneStatus(ofTabAgent: tab), .none, "前景還不是 claude")
+
+        session.codingAgent = .claude
+        session.foregroundProcessID = Self.pid
+        refresh(monitor)
+        XCTAssertEqual(monitor.paneStatus(ofTabAgent: tab), .busy)
+    }
+
     // MARK: - 標題列
 
     func testPaneHeaderShowsSubagentCount() {

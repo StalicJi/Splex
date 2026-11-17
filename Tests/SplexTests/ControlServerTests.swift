@@ -290,6 +290,21 @@ final class ControlServerTests: XCTestCase {
         XCTAssertEqual(handler.cancelled, [handler.waitID], "只取消一次")
     }
 
+    func testTabWaitIsCancelledWhenPeerDisconnects() throws {
+        let registered = expectation(description: "startWait")
+        let cancelled = expectation(description: "cancelWait")
+        let handler = FakeHandler(onStartWait: { registered.fulfill() }, onCancelWait: { _ in cancelled.fulfill() })
+        startServer(handler)
+        let client = try ControlTestClient(path: socketPath)
+        try client.send(request(.tabWait(ids: [UUID().uuidString], timeout: 1800)))
+        wait(for: [registered], timeout: 2)
+
+        client.close()
+
+        wait(for: [cancelled], timeout: 2)
+        XCTAssertEqual(handler.cancelled, [handler.waitID], "tab.wait 和 task.wait 一樣在斷線時取消")
+    }
+
     func testPeerCloseBeforeWaitIsRegisteredStillCancels() throws {
         let cancelled = expectation(description: "cancelWait")
         let handler = FakeHandler(onCancelWait: { _ in cancelled.fulfill() })

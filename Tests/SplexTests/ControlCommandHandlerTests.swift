@@ -1,7 +1,8 @@
 import XCTest
 @testable import Splex
 
-/// socket 請求轉成任務操作：token 驗證、名稱與基底規則、上限、摘要與稽核（spec 4.2、4.6、6.3、6.4）。
+/// socket 請求轉成任務與 Tab agent 操作：token 驗證、名稱與基底規則、上限、摘要、ID 種類、等待路由與稽核
+/// （Agent CLI spec 4.2、4.6、6.3、6.4；Tab agent CLI spec 4.4–4.6、5、6.3–6.5、6.7）。
 @MainActor
 final class ControlCommandHandlerTests: XCTestCase {
     private final class RecordingAuditLog: ControlAuditLog {
@@ -26,12 +27,18 @@ final class ControlCommandHandlerTests: XCTestCase {
     private var git = FakeTaskGit()
     private var directories: Set<String> = [repositoryRoot, requesterDirectory]
     private var taskAgentStatus = AgentPaneStatus.busy
+    /// 所有 Tab agent 窗格的狀態；預設前景不是 agent（假 Session 前景有程式，所以評估成 starting）。
+    private var tabAgentStatus = AgentPaneStatus.none
+    /// `TabAgentLauncher` 建立紀錄時用的時間。
+    private var launchTime = now
     private var refreshCount = 0
     private let audit = RecordingAuditLog()
     private let activity = FakeActivity()
     private var workspaces: WorkspaceManager!
     private var tasks: TaskManager!
     private var registry: SessionTokenRegistry!
+    private var taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>!
+    private var tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>!
     private var handler: ControlCommandHandler!
     private var requesterWorkspace: WorkspaceID!
     private var requesterPane: PaneID!
@@ -60,22 +67,32 @@ final class ControlCommandHandlerTests: XCTestCase {
         requesterPane = try XCTUnwrap(tab.paneSessions.keys.first { $0 != firstPane })
         token = try XCTUnwrap(registry.issue(for: try XCTUnwrap(tab.paneSessions[requesterPane])))
 
+        // 和 ControlServiceAssembly 相同的接法，只是窗格狀態改成測試可控的屬性。
         let agentState = AgentStopState(
             agentPaneStatus: { [unowned self] _ in taskAgentStatus },
-            workspaceStatus: { [unowned self] in workspaces.status(ofWorkspace: $0) },
-            now: { Self.now })
-        let taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
-            poll: { [unowned self] id in
-                tasks.task(id).map { task in
-                    let evaluation = agentState.evaluate(task)
-                    return (ControlCommandHandler.summary(of: task, evaluation: evaluation), evaluation.hasStopped)
-                }
+            workspaceStatus: { [unowned self] in workspaces.status(ofWorkspaceExcludingTabAgents: $0) },
+            tabPaneStatus: { [unowned self] _ in tabAgentStatus },
+            tabSessionStatus: { [unowned self] tab in
+                workspaces.location(ofTabAgent: tab).map { workspaces.status(of: $0.sessionID, in: $0.workspaceID) }
             },
+            now: { Self.now })
+        let summaries = AgentSummaries(
+            workspaces: workspaces, agentState: agentState, tabPaneStatus: { [unowned self] _ in tabAgentStatus })
+        taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
+            poll: { [unowned self] in tasks.task($0).map(summaries.task) },
             now: { Self.now },
             scheduleDeadline: { _, _ in },
             activity: activity)
+        tabWaits = AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>(
+            poll: { [unowned self] in workspaces.tabAgent($0).flatMap(summaries.tab) },
+            now: { Self.now },
+            scheduleDeadline: { _, _ in },
+            activity: activity)
+        let launcher = TabAgentLauncher(
+            workspaces: workspaces, inspectProcess: { _ in nil }, now: { [unowned self] in launchTime })
         handler = ControlCommandHandler(
-            registry: registry, workspaces: workspaces, tasks: tasks, agentState: agentState, taskWaits: taskWaits,
+            registry: registry, workspaces: workspaces, tasks: tasks, summaries: summaries, taskWaits: taskWaits,
+            tabWaits: tabWaits, launcher: launcher,
             refreshAgents: { [unowned self] completion in
                 refreshCount += 1
                 completion()
@@ -113,6 +130,35 @@ final class ControlCommandHandlerTests: XCTestCase {
         }
         XCTAssertEqual(actualCode, code, message, file: file, line: line)
         if let text { XCTAssertTrue(message.contains(text), "「\(message)」應包含「\(text)」", file: file, line: line) }
+    }
+
+    private func failureMessage(_ response: ControlResponse) -> String? {
+        guard case .failure(_, let message) = response else { return nil }
+        return message
+    }
+
+    private func newTab(
+        name: String = "write-tests", prompt: String = "幫 LoginViewModel 補單元測試", agentType: TaskAgent = .claude,
+        cwd: String = requesterDirectory
+    ) -> ControlRequest {
+        request(.tabNew(TabNewArguments(name: name, prompt: prompt, agentType: agentType)), cwd: cwd)
+    }
+
+    private func createdTab(_ response: ControlResponse, file: StaticString = #filePath, line: UInt = #line) throws
+        -> ControlTabCreated {
+        guard case .tabCreated(let created) = response else {
+            XCTFail("預期開啟成功：\(response)", file: file, line: line)
+            throw UnexpectedResponse()
+        }
+        return created
+    }
+
+    /// 使用者在畫面上關掉 Tab agent 所在的 Tab。
+    private func closeTab(of tabAgentID: String) throws {
+        let record = try XCTUnwrap(workspaces.tabAgents.first { $0.id.description == tabAgentID })
+        let location = try XCTUnwrap(workspaces.location(ofTabAgent: record))
+        let tab = try XCTUnwrap(workspaces.workspace(location.workspaceID)?.tabs[location.tabNumber - 1])
+        workspaces.closeTab(tab.id, in: location.workspaceID)
     }
 
     // MARK: - 授權與版本
@@ -379,5 +425,270 @@ final class ControlCommandHandlerTests: XCTestCase {
         assertFailure(await handler.handle(request(.taskWait(ids: [created.id], timeout: -1))), .badRequest)
         let (_, unauthorized) = await handler.startWait(request(.taskWait(ids: [created.id], timeout: 10), token: "x"))
         assertFailure(await unauthorized.value, .unauthorized)
+    }
+
+    // MARK: - tab.new
+
+    func testTabNewOpensTabInRequesterWorkspace() async throws {
+        let selectedWorkspace = workspaces.selectedWorkspace?.id
+        let selectedTab = workspaces.workspace(requesterWorkspace)?.selectedTab?.id
+        let sessionID = try XCTUnwrap(workspaces.workspace(requesterWorkspace)?.tabs.first?.paneSessions[requesterPane])
+
+        let created = try createdTab(await handler.handle(newTab()))
+
+        let record = try XCTUnwrap(workspaces.tabAgents.first)
+        XCTAssertEqual(created.tab.id, record.id.description)
+        XCTAssertEqual(created.tab.name, "write-tests")
+        XCTAssertEqual(created.tab.agentType, .claude)
+        XCTAssertEqual(created.tab.workingDirectory, WorkspaceManager.canonicalPath(Self.requesterDirectory))
+        XCTAssertEqual(created.tab.workspaceName, "主控")
+        XCTAssertEqual(created.tab.tabNumber, 2)
+        XCTAssertEqual(created.tab.agent, "starting")
+        XCTAssertEqual(created.tab.openedBy, OpenedBy(workspaceName: "主控"))
+        XCTAssertEqual(created.next, "splex tab wait \(record.id) --timeout 540")
+        XCTAssertEqual(
+            created.note,
+            ControlCommandLine.tabAgentHints(id: created.tab.id, agentType: .claude, workspaceName: "主控", tabNumber: 2).note)
+        XCTAssertEqual(record.origin, TaskOrigin(workspaceID: requesterWorkspace, paneID: requesterPane, workspaceName: "主控"))
+        XCTAssertEqual(workspaces.selectedWorkspace?.id, selectedWorkspace, "CLI 開 Tab 不切換 Workspace")
+        XCTAssertEqual(workspaces.workspace(requesterWorkspace)?.selectedTab?.id, selectedTab, "背景開 Tab，不搶走使用者正在看的 Tab")
+
+        XCTAssertEqual(audit.entries.count, 1)
+        let entry = try XCTUnwrap(audit.entries.first)
+        XCTAssertEqual(entry.kind, .tab)
+        XCTAssertEqual(entry.requester, sessionID)
+        XCTAssertEqual(entry.openerWorkspaceName, "主控")
+        XCTAssertEqual(entry.name, "write-tests")
+        XCTAssertEqual(entry.agentType, .claude)
+        XCTAssertEqual(entry.paneID, record.paneID)
+        XCTAssertNil(entry.branch)
+        XCTAssertTrue(entry.outcome.contains(record.id.description), entry.outcome)
+    }
+
+    func testTabNewValidationCodes() async {
+        let blankName = await handler.handle(newTab(name: "   "))
+        let tooLarge = await handler.handle(newTab(prompt: String(repeating: "a", count: ControlProtocol.maxPromptBytes + 1)))
+        let missingDirectory = await handler.handle(newTab(cwd: "/w/missing"))
+
+        assertFailure(blankName, .invalidDraft)
+        assertFailure(tooLarge, .tooLarge)
+        XCTAssertEqual(failureMessage(tooLarge), "描述超過 64 KiB。")
+        assertFailure(missingDirectory, .badRequest)
+        XCTAssertEqual(failureMessage(missingDirectory), "工作目錄不存在或不是資料夾：/w/missing")
+        XCTAssertTrue(workspaces.tabAgents.isEmpty)
+        XCTAssertEqual(workspaces.workspace(requesterWorkspace)?.tabs.count, 1, "沒有開出任何 Tab")
+        XCTAssertEqual(audit.entries.map(\.kind), [.tab, .tab, .tab], "被拒的請求也記稽核")
+        XCTAssertEqual(audit.entries.map(\.paneID), [nil, nil, nil])
+        XCTAssertEqual(
+            audit.entries.map { $0.outcome.components(separatedBy: ":").first },
+            ["rejected invalid_draft", "rejected too_large", "rejected bad_request"])
+    }
+
+    func testPromptOfExactly64KiBIsAccepted() async throws {
+        let prompt = String(repeating: "a", count: ControlProtocol.maxPromptBytes)
+
+        _ = try createdTab(await handler.handle(newTab(prompt: prompt)))
+
+        let environment = try XCTUnwrap(engine.createdSessions.last?.configuration.environment)
+        XCTAssertEqual(
+            environment[TaskManager.promptEnvironmentKey], TabAgentBrief.launchPrompt(description: prompt, name: "write-tests"),
+            "描述剛好 64 KiB 也接受，後面接上說明段落")
+    }
+
+    func testTabLimitMessageListsLocations() async throws {
+        for index in 1...TabAgentLauncher.limit {
+            launchTime = Self.now.addingTimeInterval(TimeInterval(index))
+            _ = try createdTab(await handler.handle(newTab(name: "tab-\(index)")))
+        }
+
+        let response = await handler.handle(newTab(name: "tab-6"))
+
+        let lines = (1...TabAgentLauncher.limit).map { "tab-\($0)：主控 第 \($0 + 1) 個 Tab（starting）" }
+        assertFailure(response, .limitReached)
+        XCTAssertEqual(
+            failureMessage(response),
+            (["已有 5 個由 CLI 開啟的 Tab agent："] + lines + ["請使用者關掉不用的 Tab 後再開"]).joined(separator: "\n"))
+        XCTAssertEqual(workspaces.tabAgents.count, TabAgentLauncher.limit)
+    }
+
+    func testCodexSameDirectoryMessage() async throws {
+        _ = try createdTab(await handler.handle(newTab(name: "first", agentType: .codex)))
+
+        let response = await handler.handle(newTab(name: "second", agentType: .codex))
+
+        assertFailure(response, .invalidDraft)
+        let directory = WorkspaceManager.canonicalPath(Self.requesterDirectory)
+        XCTAssertEqual(
+            failureMessage(response),
+            "這個目錄已經有 codex 在跑（\(directory)），Splex 分不出同一個目錄裡兩個 codex 的狀態；請改用 splex task new（另開 worktree）或 --agent claude。")
+        XCTAssertEqual(workspaces.tabAgents.count, 1)
+    }
+
+    func testLaunchFailureIsInternal() async {
+        engine.failNextSession = true
+
+        let response = await handler.handle(newTab())
+
+        assertFailure(response, .internal, containing: "新 Tab 的終端機啟動失敗，已關閉這個 Tab：")
+        XCTAssertTrue(workspaces.tabAgents.isEmpty)
+        XCTAssertEqual(workspaces.workspace(requesterWorkspace)?.tabs.count, 1)
+    }
+
+    // MARK: - tab.list／tab.status
+
+    func testTabStatusAndList() async throws {
+        let first = try createdTab(await handler.handle(newTab(name: "a"))).tab
+        launchTime = Self.now.addingTimeInterval(-60)
+        let second = try createdTab(await handler.handle(newTab(name: "b"))).tab
+
+        guard case .tabAgent(let status) = await handler.handle(request(.tabStatus(id: first.id))) else {
+            return XCTFail("預期單一 Tab agent")
+        }
+        XCTAssertEqual(status, first)
+        guard case .tabAgents(let list) = await handler.handle(request(.tabList)) else { return XCTFail("預期 Tab agent 清單") }
+        XCTAssertEqual(list.map(\.id), [second.id, first.id], "依建立時間排序")
+        XCTAssertEqual(list.map(\.tabNumber), [3, 2])
+
+        try closeTab(of: first.id)
+
+        assertFailure(
+            await handler.handle(request(.tabStatus(id: first.id))), .notFound,
+            containing: "找不到 Tab agent \(first.id)（窗格可能已關閉）；用 splex tab list 查")
+        guard case .tabAgents(let remaining) = await handler.handle(request(.tabList)) else {
+            return XCTFail("預期 Tab agent 清單")
+        }
+        XCTAssertEqual(remaining.map(\.id), [second.id])
+        XCTAssertEqual(remaining.first?.tabNumber, 2, "Tab 編號是查詢當下的位置")
+        assertFailure(
+            await handler.handle(request(.tabStatus(id: "not-a-uuid"))), .badRequest,
+            containing: "Tab agent ID 必須是完整的 UUID：not-a-uuid")
+    }
+
+    // MARK: - ID 種類（spec 4.6）
+
+    func testIDKindIsCheckedBothWays() async throws {
+        let taskA = try createdSummary(await handler.handle(newTask(name: "a"))).id
+        let taskB = try createdSummary(await handler.handle(newTask(name: "b"))).id
+        let tab = try createdTab(await handler.handle(newTab())).tab.id
+        let taskHint = "是任務 ID，請用 splex task status／wait"
+        let tabHint = "是 Tab agent ID，請用 splex tab status／wait"
+
+        let tabStatus = await handler.handle(request(.tabStatus(id: taskA)))
+        assertFailure(tabStatus, .badRequest)
+        XCTAssertEqual(failureMessage(tabStatus), "\(taskA) \(taskHint)")
+        let taskStatus = await handler.handle(request(.taskStatus(id: tab)))
+        assertFailure(taskStatus, .badRequest)
+        XCTAssertEqual(failureMessage(taskStatus), "\(tab) \(tabHint)")
+
+        let (tabWaiter, tabWait) = await handler.startWait(
+            request(.tabWait(ids: [tab, taskA, taskB.lowercased()], timeout: 10)))
+        XCTAssertNil(tabWaiter, "有一個用錯就整批拒絕")
+        let tabWaitResponse = await tabWait.value
+        assertFailure(tabWaitResponse, .badRequest)
+        XCTAssertEqual(failureMessage(tabWaitResponse), "\(taskA)、\(taskB.lowercased()) \(taskHint)", "列出全部用錯的 ID，照呼叫端的拼法")
+        let taskWait = await handler.handle(request(.taskWait(ids: [taskA, tab], timeout: 10)))
+        assertFailure(taskWait, .badRequest)
+        XCTAssertEqual(failureMessage(taskWait), "\(tab) \(tabHint)")
+        XCTAssertEqual(refreshCount, 0, "被拒的 wait 不讀狀態也不登記")
+    }
+
+    // MARK: - tab.wait
+
+    func testTabWaitRoutesToTabCoordinator() async throws {
+        let tab = try createdTab(await handler.handle(newTab())).tab
+        tabAgentStatus = .waiting("等你授權")
+
+        let (waiterID, result) = await handler.startWait(request(.tabWait(ids: [tab.id], timeout: 1800)))
+
+        XCTAssertNotNil(waiterID)
+        XCTAssertEqual(refreshCount, 1, "登記前先讓 AgentMonitor 讀一次")
+        guard case .tabWait(let wait) = await result.value else { return XCTFail("預期 Tab agent 的等待結果") }
+        XCTAssertEqual(wait.tabs.map(\.id), [tab.id])
+        XCTAssertEqual(wait.tabs.first?.agent, "waiting")
+        XCTAssertEqual(wait.tabs.first?.reason, "等你授權")
+        XCTAssertEqual(wait.gone, [])
+        XCTAssertFalse(wait.timedOut)
+    }
+
+    func testTabWaitRejectsBadArguments() async {
+        let empty = await handler.handle(request(.tabWait(ids: [], timeout: 10)))
+        assertFailure(empty, .badRequest)
+        XCTAssertEqual(failureMessage(empty), "tab.wait 需要 1–32 個 Tab agent ID。")
+        assertFailure(
+            await handler.handle(request(.tabWait(ids: ["bad"], timeout: 10))), .badRequest,
+            containing: "Tab agent ID 必須是完整的 UUID：bad")
+        assertFailure(await handler.handle(request(.tabWait(ids: [TabAgentID().description], timeout: -1))), .badRequest)
+        XCTAssertEqual(refreshCount, 0)
+    }
+
+    func testCancelWaitReachesTabCoordinator() async throws {
+        let tab = try createdTab(await handler.handle(newTab())).tab
+        tabAgentStatus = .busy
+        let (waiterID, result) = await handler.startWait(request(.tabWait(ids: [tab.id], timeout: 1800)))
+
+        handler.cancelWait(try XCTUnwrap(waiterID))
+
+        guard case .tabWait(let wait) = await result.value else { return XCTFail("預期 Tab agent 的等待結果") }
+        XCTAssertTrue(wait.timedOut, "取消時以當下狀態結束")
+        XCTAssertEqual(wait.tabs.first?.agent, "running")
+    }
+
+    func testClosingTabDuringWaitReportsGone() async throws {
+        let tab = try createdTab(await handler.handle(newTab())).tab
+        tabAgentStatus = .busy
+        let (_, result) = await handler.startWait(request(.tabWait(ids: [tab.id], timeout: 1800)))
+
+        try closeTab(of: tab.id)
+        tabWaits.check(now: Self.now)
+
+        guard case .tabWait(let wait) = await result.value else { return XCTFail("預期 Tab agent 的等待結果") }
+        XCTAssertEqual(wait.gone, [tab.id])
+        XCTAssertEqual(wait.tabs, [])
+        XCTAssertFalse(wait.timedOut, "Tab 關掉算停下來，不是逾時")
+    }
+
+    func testTabWaitKeepsCallerSpellingForGone() async throws {
+        let id = try createdTab(await handler.handle(newTab())).tab.id
+        try closeTab(of: id)
+
+        let (_, result) = await handler.startWait(request(.tabWait(ids: [id.lowercased(), id.uppercased()], timeout: 10)))
+
+        guard case .tabWait(let wait) = await result.value else { return XCTFail("預期 Tab agent 的等待結果") }
+        XCTAssertEqual(wait.gone, [id.lowercased()], "gone 照呼叫端送的拼法回，重複的 ID 保留第一次的拼法")
+        XCTAssertFalse(wait.timedOut)
+    }
+
+    // MARK: - 任務 worktree 裡的 Tab agent（spec 6.7）
+
+    func testTaskReasonMentionsWorktreeTabAgents() async throws {
+        let task = try createdSummary(await handler.handle(newTask()))
+        _ = try createdTab(await handler.handle(newTab(name: "in-worktree", cwd: task.worktreePath)))
+        _ = try createdTab(await handler.handle(newTab(name: "elsewhere")))
+        taskAgentStatus = .waiting("等你授權")
+        tabAgentStatus = .busy
+        let notice = "這個 worktree 還有 1 個 Tab agent：主控 第 2 個 Tab（running）"
+
+        guard case .task(let waiting) = await handler.handle(request(.taskStatus(id: task.id))) else {
+            return XCTFail("預期單一任務")
+        }
+        XCTAssertEqual(waiting.agent, "waiting", "agent 仍是任務自己的 agent")
+        XCTAssertEqual(waiting.reason, "等你授權；" + notice)
+        guard case .wait(let wait) = await handler.handle(request(.taskWait(ids: [task.id], timeout: 0))) else {
+            return XCTFail("預期等待結果")
+        }
+        XCTAssertFalse(wait.timedOut, "worktree 裡的 Tab agent 還在忙，不影響任務的 wait 是否停下")
+        XCTAssertEqual(wait.tasks.first?.reason, "等你授權；" + notice)
+
+        taskAgentStatus = .busy
+        guard case .task(let busy) = await handler.handle(request(.taskStatus(id: task.id))) else {
+            return XCTFail("預期單一任務")
+        }
+        XCTAssertEqual(busy.reason, notice, "原本沒有 reason 時只有提示")
+
+        tabAgentStatus = .none
+        guard case .task(let quiet) = await handler.handle(request(.taskStatus(id: task.id))) else {
+            return XCTFail("預期單一任務")
+        }
+        XCTAssertNil(quiet.reason, "前景已不是 agent 的 Tab agent 不提示")
     }
 }

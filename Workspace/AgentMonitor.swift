@@ -60,6 +60,20 @@ final class AgentMonitor {
         activities[sessionID]
     }
 
+    /// 任務 agent 所在窗格的狀態；Sidebar、任務列與控制通道（`AgentStopState`）共用。
+    func paneStatus(of task: TaskModel) -> AgentPaneStatus {
+        resolve(manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID))
+    }
+
+    /// Tab agent 窗格的狀態；前景已不是紀錄裡的 agent 時是 `.none`。
+    func paneStatus(ofTabAgent tab: TabAgentModel) -> AgentPaneStatus {
+        resolve(manager.agentPane(ofTabAgent: tab))
+    }
+
+    private func resolve(_ pane: AgentPane?) -> AgentPaneStatus {
+        AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { activity(for: $0.sessionID) })
+    }
+
     func start() {
         guard timer == nil else { return }
         let timer = Timer(timeInterval: Self.refreshInterval, repeats: true) { [weak self] _ in

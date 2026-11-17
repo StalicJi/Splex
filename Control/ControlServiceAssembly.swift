@@ -13,7 +13,7 @@ final class ControlServiceAssembly {
     private let socket: ListeningSocket?
     private let helpersPath: String
     private let processPath: String
-    /// handler 與 `AgentWaitCoordinator` 必須共用同一個（以計數決定何時釋放 App Nap 的 activity）。
+    /// handler 與兩個 `AgentWaitCoordinator` 必須共用同一個（以計數決定何時釋放 App Nap 的 activity）。
     private let activity = ProcessActivityHolder()
     private weak var workspaces: WorkspaceManager?
     private var server: ControlServer?
@@ -48,21 +48,33 @@ final class ControlServiceAssembly {
     func start(workspaces: WorkspaceManager, tasks: TaskManager, window: MainWindowController) {
         self.workspaces = workspaces
         guard let socket, server == nil else { return }
+        let tabPaneStatus: (TabAgentModel) -> AgentPaneStatus = { [weak window] in window?.tabAgentPaneStatus(of: $0) ?? .none }
         let agentState = AgentStopState(
             agentPaneStatus: { [weak window] in window?.agentPaneStatus(of: $0) ?? .none },
-            workspaceStatus: { [weak workspaces] in workspaces?.status(ofWorkspaceExcludingTabAgents: $0) })
+            workspaceStatus: { [weak workspaces] in workspaces?.status(ofWorkspaceExcludingTabAgents: $0) },
+            tabPaneStatus: tabPaneStatus,
+            tabSessionStatus: { [weak workspaces] tab in
+                guard let workspaces else { return nil }
+                return workspaces.location(ofTabAgent: tab).map { workspaces.status(of: $0.sessionID, in: $0.workspaceID) }
+            })
+        let summaries = AgentSummaries(workspaces: workspaces, agentState: agentState, tabPaneStatus: tabPaneStatus)
         let taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
-            poll: { [weak tasks] id in
-                tasks?.task(id).map { task in
-                    let evaluation = agentState.evaluate(task)
-                    return (ControlCommandHandler.summary(of: task, evaluation: evaluation), evaluation.hasStopped)
-                }
-            },
+            poll: { tasks.task($0).map(summaries.task) },
             scheduleDeadline: WaitDeadline.scheduleOnMainRunLoop,
             activity: activity)
-        workspaces.afterStatusRefresh = { taskWaits.check(now: Date()) }
+        let tabWaits = AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>(
+            poll: { workspaces.tabAgent($0).flatMap(summaries.tab) },
+            scheduleDeadline: WaitDeadline.scheduleOnMainRunLoop,
+            activity: activity)
+        // coordinator 由 handler 持有；這裡用弱參考，否則 WorkspaceManager → 這個 closure → coordinator → poll →
+        // AgentSummaries → WorkspaceManager 會形成循環。
+        workspaces.afterStatusRefresh = { [weak taskWaits, weak tabWaits] in
+            taskWaits?.check(now: Date())
+            tabWaits?.check(now: Date())
+        }
         let handler = ControlCommandHandler(
-            registry: registry, workspaces: workspaces, tasks: tasks, agentState: agentState, taskWaits: taskWaits,
+            registry: registry, workspaces: workspaces, tasks: tasks, summaries: summaries, taskWaits: taskWaits,
+            tabWaits: tabWaits, launcher: TabAgentLauncher(workspaces: workspaces),
             refreshAgents: { [weak window] completion in
                 // handler 以 continuation 等 completion，視窗不在時也要呼叫一次。
                 guard let window else { return completion() }
