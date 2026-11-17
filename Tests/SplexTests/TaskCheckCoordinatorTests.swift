@@ -107,6 +107,9 @@ final class TaskCheckCoordinatorTests: XCTestCase {
     private var clock = Date(timeIntervalSince1970: 1_000)
     /// 套到之後建立的 runner。
     private var runnersFinishOnCancel = true
+    /// 注入給 coordinator 的窗格狀態；沒設的視為 `.none`。
+    private var taskPaneStatuses: [TaskID: AgentPaneStatus] = [:]
+    private var tabAgentPaneStatuses: [TabAgentID: AgentPaneStatus] = [:]
 
     private let build = ProjectCheck(id: CheckID(), name: "建置", command: "make")
     private let unitTest = ProjectCheck(id: CheckID(), name: "測試", command: "make test")
@@ -152,6 +155,8 @@ final class TaskCheckCoordinatorTests: XCTestCase {
                 runners.append(runner)
                 return runner
             },
+            agentPaneStatus: { [unowned self] in taskPaneStatuses[$0.id] ?? .none },
+            tabAgentPaneStatus: { [unowned self] in tabAgentPaneStatuses[$0.id] ?? .none },
             now: { [unowned self] in clock })
         // 與 MainWindowController 相同的接線：合併、丟棄、重試清理放開 worktree 前先停檢查。
         tasks.onWillReleaseWorktree = { [weak coordinator] id in await coordinator?.stopAndWait(id) }
@@ -180,6 +185,20 @@ final class TaskCheckCoordinatorTests: XCTestCase {
 
     private func turn(_ id: TaskID) {
         coordinator.agentStartedTurn(session: session(of: id), agent: .claude, workspace: task(id).workspaceID)
+    }
+
+    /// 在任務的 Workspace 開一個新 Tab、登記成 `directory` 的 Tab agent，並讓它的窗格跑 claude。
+    private func addTabAgent(in id: TaskID, directory: String, status: AgentPaneStatus = .idle) throws -> (record: TabAgentModel, session: SessionID) {
+        workspaces.newTab(in: task(id).workspaceID)
+        try XCTUnwrap(engine.createdSessions.last).codingAgent = .claude
+        let paneID = try XCTUnwrap(workspaces.workspace(task(id).workspaceID)?.selectedTab?.activePaneID)
+        let record = TabAgentModel(
+            id: TabAgentID(), paneID: paneID, name: "write-tests", agentType: .claude, workingDirectory: directory,
+            origin: TaskOrigin(workspaceID: task(id).workspaceID, paneID: PaneID(), workspaceName: "A"), createdAt: clock)
+        workspaces.addTabAgent(record)
+        tabAgentPaneStatuses[record.id] = status
+        let session = try XCTUnwrap(workspaces.agentPane(ofTabAgent: record)?.sessionID)
+        return (record, session)
     }
 
     private func advanceClock() {
@@ -694,6 +713,65 @@ final class TaskCheckCoordinatorTests: XCTestCase {
         await waitUntil("結果寫回") { task(id).lastCheck?.outcome == .passed }
 
         XCTAssertTrue(coordinator.status(of: id).isStale)
+    }
+
+    // MARK: - Tab agent 的 worktree 保護
+
+    func testTabAgentTurnInWorktreeMarksResultStale() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        await runOnce(id, .passed)
+        XCTAssertFalse(coordinator.status(of: id).isStale)
+
+        let tab = try addTabAgent(in: id, directory: task(id).worktreePath + "/Sources", status: .busy)
+        advanceClock()
+        coordinator.agentStartedTurn(session: tab.session, agent: .claude, workspace: task(id).workspaceID)
+
+        XCTAssertTrue(coordinator.status(of: id).isStale)
+    }
+
+    func testTaskAnswerWaitsForBusyTabAgent() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        _ = try addTabAgent(in: id, directory: task(id).worktreePath, status: .busy)
+
+        advanceClock()
+        answer(id)
+
+        XCTAssertFalse(coordinator.isRunningOrQueued(id))
+        XCTAssertTrue(runners.isEmpty)
+    }
+
+    func testLastTabAgentAnswerStartsCheck() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        let tab = try addTabAgent(in: id, directory: task(id).worktreePath, status: .busy)
+        advanceClock()
+        answer(id)
+        XCTAssertFalse(coordinator.isRunningOrQueued(id))
+
+        tabAgentPaneStatuses[tab.record.id] = .idle
+        coordinator.agentAnswered(session: tab.session, agent: .claude, workspace: task(id).workspaceID)
+
+        await runner(1)
+        XCTAssertTrue(coordinator.isRunningOrQueued(id))
+    }
+
+    func testTabAgentOutsideWorktreeIsIgnored() async throws {
+        try makeCoordinator(settings: twoChecks)
+        let id = try await makeTask("Fix Login")
+        seed(id, endFingerprint: nil, outcome: .passed)
+        let tab = try addTabAgent(in: id, directory: root.appendingPathComponent("elsewhere").path, status: .busy)
+
+        advanceClock()
+        coordinator.agentStartedTurn(session: tab.session, agent: .claude, workspace: task(id).workspaceID)
+        XCTAssertFalse(coordinator.status(of: id).isStale)
+
+        coordinator.agentAnswered(session: tab.session, agent: .claude, workspace: task(id).workspaceID)
+        XCTAssertFalse(coordinator.isRunningOrQueued(id), "Tab agent 的訊號與任務無關")
+        answer(id)
+        await runner(1)
+        XCTAssertTrue(coordinator.isRunningOrQueued(id), "忙碌的 Tab agent 在 worktree 外，不擋任務自己的回答完成")
     }
 
     // MARK: - 過期

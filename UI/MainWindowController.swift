@@ -120,7 +120,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         agentMonitor = AgentMonitor(
             manager: manager, reader: agentReader, codexReader: codexReader, inspectProcess: inspectProcess)
         taskChecks = TaskCheckCoordinator(
-            tasks: self.tasks, workspaces: manager, git: git, logRoot: logRoot, makeRunner: makeCheckRunner)
+            tasks: self.tasks, workspaces: manager, git: git, logRoot: logRoot, makeRunner: makeCheckRunner,
+            agentPaneStatus: { [agentMonitor] in agentMonitor.paneStatus(of: $0) },
+            tabAgentPaneStatus: { [agentMonitor] in agentMonitor.paneStatus(ofTabAgent: $0) })
         feedbackDelivery = ReviewFeedbackDelivery(workspaces: manager) { [agentMonitor] in
             await agentMonitor.refreshedActivity(for: $0)
         }

@@ -11,6 +11,8 @@ final class TaskCheckCoordinator {
     private let git: TaskGit
     private let logRoot: URL
     private let makeRunner: () -> TaskCheckRunning
+    private let agentPaneStatus: (TaskModel) -> AgentPaneStatus
+    private let tabAgentPaneStatus: (TabAgentModel) -> AgentPaneStatus
     private let now: () -> Date
 
     private struct QueueEntry {
@@ -52,13 +54,18 @@ final class TaskCheckCoordinator {
 
     init(
         tasks: TaskManager, workspaces: WorkspaceManager, git: TaskGit, logRoot: URL,
-        makeRunner: @escaping () -> TaskCheckRunning = { TaskCheckRunner() }, now: @escaping () -> Date = Date.init
+        makeRunner: @escaping () -> TaskCheckRunning = { TaskCheckRunner() },
+        agentPaneStatus: @escaping (TaskModel) -> AgentPaneStatus = { _ in .none },
+        tabAgentPaneStatus: @escaping (TabAgentModel) -> AgentPaneStatus = { _ in .none },
+        now: @escaping () -> Date = Date.init
     ) {
         self.tasks = tasks
         self.workspaces = workspaces
         self.git = git
         self.logRoot = logRoot
         self.makeRunner = makeRunner
+        self.agentPaneStatus = agentPaneStatus
+        self.tabAgentPaneStatus = tabAgentPaneStatus
         self.now = now
     }
 
@@ -66,18 +73,20 @@ final class TaskCheckCoordinator {
 
     /// spec 5.2：任務的 agent 窗格回答完成，且任務可以跑、Project 開著自動執行時排入。
     func agentAnswered(session: SessionID, agent: CodingAgent, workspace: WorkspaceID) {
-        guard let task = signaledTask(session: session, agent: agent, workspace: workspace),
-              canRun(task), settings(for: task)?.runsAutomatically == true else { return }
-        enqueue(task.id, isManual: false)
+        for task in signaledTasks(session: session, agent: agent, workspace: workspace)
+        where canRun(task) && settings(for: task)?.runsAutomatically == true && !worktreeHasBusyAgent(task) {
+            enqueue(task.id, isManual: false)
+        }
     }
 
     /// 每一輪輪詢看到任務 agent 在工作都會呼叫（level 規則，不是狀態轉變）。
     func agentStartedTurn(session: SessionID, agent: CodingAgent, workspace: WorkspaceID) {
-        guard let task = signaledTask(session: session, agent: agent, workspace: workspace) else { return }
-        lastTurnSeenAt[task.id] = now()
-        // spec 5.5 第 1 條：結果出來之後 agent 又動了，內容可能已經不是檢查看到的那一份。
-        // 執行中的檢查留到結束時再判斷（`finish`）；那時 lastCheck 的結果是 running，不會走到這裡。
-        if Self.isConclusive(task.lastCheck?.outcome) { markStale(task.id) }
+        for task in signaledTasks(session: session, agent: agent, workspace: workspace) {
+            lastTurnSeenAt[task.id] = now()
+            // spec 5.5 第 1 條：結果出來之後 agent 又動了，內容可能已經不是檢查看到的那一份。
+            // 執行中的檢查留到結束時再判斷（`finish`）；那時 lastCheck 的結果是 running，不會走到這裡。
+            if Self.isConclusive(task.lastCheck?.outcome) { markStale(task.id) }
+        }
     }
 
     // MARK: - 手動執行與停止
@@ -377,11 +386,27 @@ final class TaskCheckCoordinator {
 
     // MARK: - 輔助
 
-    /// 只接受任務 agent 窗格的 Session 的訊號（與貼回的定義相同，spec 5.2 第 1 條）。
-    private func signaledTask(session: SessionID, agent: CodingAgent, workspace: WorkspaceID) -> TaskModel? {
-        guard let task = tasks.task(forWorkspace: workspace), agent == task.agentType.codingAgent,
-              workspaces.agentPane(running: agent, in: workspace)?.sessionID == session else { return nil }
-        return task
+    /// 訊號對應到的任務：任務自己的 agent 窗格，加上工作目錄在任務 worktree 底下的 Tab agent 窗格
+    /// （Tab agent 可能開在任何 Workspace，所以看它紀錄的工作目錄，不看它所在的 Workspace；spec 6.7）。
+    private func signaledTasks(session: SessionID, agent: CodingAgent, workspace: WorkspaceID) -> [TaskModel] {
+        var matched: [TaskModel] = []
+        if let task = tasks.task(forWorkspace: workspace), agent == task.agentType.codingAgent,
+           workspaces.agentPane(running: agent, in: workspace)?.sessionID == session {
+            matched.append(task)
+        }
+        for task in tasks.tasks where !matched.contains(where: { $0.id == task.id }) {
+            let hasSignalingTabAgent = workspaces.tabAgents(under: task.worktreePath).contains {
+                $0.agentType.codingAgent == agent && workspaces.agentPane(ofTabAgent: $0)?.sessionID == session
+            }
+            if hasSignalingTabAgent { matched.append(task) }
+        }
+        return matched
+    }
+
+    /// 任務 agent 或 worktree 裡的任一個 Tab agent 還在忙：先不跑檢查，等最後一個停下來的回答完成訊號。
+    private func worktreeHasBusyAgent(_ task: TaskModel) -> Bool {
+        agentPaneStatus(task) == .busy
+            || workspaces.tabAgents(under: task.worktreePath).contains { tabAgentPaneStatus($0) == .busy }
     }
 
     /// spec 5.2 第 2、3 條（不含「自動執行」）：任務在進行或審閱中、沒有在合併、Project 有檢查。
