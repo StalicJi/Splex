@@ -238,6 +238,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { [weak self] in self?.agentPaneStatus(of: $0) ?? .none }
         sidebar.taskAgentPaneStatus = taskAgentPaneStatus
         content.taskAgentPaneStatus = taskAgentPaneStatus
+        content.taskWorktreeTabAgents = { [weak self] in self?.activeTabAgentCount(inWorktreeOf: $0) ?? 0 }
         // Sidebar 不帶經過時間，檢查執行中時才不會每次輪詢都重載清單。
         sidebar.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0, includesElapsed: false) }
         content.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0) }
@@ -369,6 +370,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// Tab agent 窗格的狀態；控制通道（`AgentStopState`、`AgentSummaries`）用。
     func tabAgentPaneStatus(of tab: TabAgentModel) -> AgentPaneStatus {
         agentMonitor.paneStatus(ofTabAgent: tab)
+    }
+
+    /// 任務 worktree 裡還有 agent 在跑的 Tab agent 數量；和 `task status` 的 `reason` 提示同一個條件。
+    func activeTabAgentCount(inWorktreeOf task: TaskModel) -> Int {
+        manager.tabAgents(under: task.worktreePath).filter { tabAgentPaneStatus(of: $0) != .none }.count
     }
 
     /// 任務的檢查狀態；預設取 `taskChecks`，測試可以換成固定的狀態。
@@ -1170,7 +1176,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let message = try await tasks.beginMerge(id)
             let checkLine = TaskMergeSheet.checkLine(
                 for: checkSummary(of: id), modifiedFileCount: checkStatusProvider(id).modifiedPaths.count)
-            TaskMergeSheet.present(task: task, message: message, checkLine: checkLine, on: window, onMerge: { [weak self] message in
+            let tabAgentWarning = TaskMergeSheet.tabAgentWarning(count: activeTabAgentCount(inWorktreeOf: task))
+            TaskMergeSheet.present(
+                task: task, message: message, checkLine: checkLine, tabAgentWarning: tabAgentWarning, on: window, onMerge: { [weak self] message in
                 guard let self else { return }
                 do {
                     try await tasks.finishMerge(id, message: message)

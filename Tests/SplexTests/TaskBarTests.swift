@@ -84,6 +84,20 @@ final class TaskBarTests: XCTestCase {
         XCTAssertEqual(texts(in: bar), textsWithoutOrigin, "列上的文字不變")
     }
 
+    func testWorktreeTabAgentReplacesReviewHint() {
+        let task = makeTask(in: .working)
+        for status in [AgentPaneStatus.idle, .none] {
+            XCTAssertEqual(
+                TaskBarView.nextStep(for: task, status: status, worktreeTabAgents: 1),
+                "Tab agent 還在這個 worktree 工作", "\(status)")
+            XCTAssertEqual(
+                TaskBarView.nextStep(for: task, status: status, worktreeTabAgents: 0),
+                TaskBarView.nextStep(for: task, status: status), "\(status)")
+        }
+        XCTAssertEqual(
+            TaskBarView.nextStep(for: task, status: .busy, worktreeTabAgents: 1), "claude 在做，等它做完再審閱")
+    }
+
     func testTaskBarForMissingAndCleanupFailedTasks() throws {
         let bar = TaskBarView()
         var task = TaskModel(

@@ -84,6 +84,13 @@ final class TaskMergeSheetTests: XCTestCase {
             queuedBehind: nil)
     }
 
+    func testTabAgentWarningText() {
+        XCTAssertNil(TaskMergeSheet.tabAgentWarning(count: 0))
+        XCTAssertEqual(
+            TaskMergeSheet.tabAgentWarning(count: 2),
+            "這個 worktree 還有 2 個 Tab agent 開著；合併後 worktree 會被刪除，它們還沒存到合併內容裡的改動會遺失。")
+    }
+
     func testCheckLine() throws {
         let (controller, window) = try makeController()
         let status = failedStatus()
