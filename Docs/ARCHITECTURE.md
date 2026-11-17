@@ -158,7 +158,7 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 ```
 splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─► Control/（只屬於 Splex）
  argv → 一行 JSON 請求 → 一行 JSON 回應 → 輸出與結束碼            ControlServer → ControlCommandHandler
-                                                                  → TaskManager／TaskWaitCoordinator
+                                                                  → TaskManager／AgentWaitCoordinator
 ```
 
 | 檔案 | 職責 |
@@ -167,11 +167,11 @@ splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─�
 | `Tools/SplexCLI/main.swift` | `splex` 主程式：讀環境變數與描述，串起上面三者；只依賴 Foundation，不連結 GhosttyKit 與 AppKit |
 | `Control/ControlEndpoint.swift` | 啟動時準備 `~/Library/Application Support/<bundle id>/control/control.sock`（0700 目錄、flock、殘留 socket、bind／listen）；服務不了時回 `.unavailable`，終端機就不注入憑證 |
 | `Control/ControlServer.swift` | accept、uid 檢查、同時連線與讀取逾時、解碼請求交給 handler；`task.wait` 期間監看連線，斷線就取消 |
-| `Control/ControlCommandHandler.swift` | `@MainActor` 轉換層：token → 請求者的 Workspace 與窗格 → 呼叫 `TaskManager` 或 `TaskWaitCoordinator` → 回應；稽核記錄 |
+| `Control/ControlCommandHandler.swift` | `@MainActor` 轉換層：token → 請求者的 Workspace 與窗格 → 呼叫 `TaskManager` 或 `AgentWaitCoordinator` → 回應；稽核記錄 |
 | `Control/SessionTokenRegistry.swift` | 每個終端機 session 一把 token（只在記憶體）；終端機結束後立即失效 |
 | `Control/ControlEnvironment.swift`、`ControlServiceAssembly.swift` | 注入終端機的 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`、`SPLEX_CLI` 與 `PATH`；組裝端點、registry、handler 與 server，並提供 `stop()`／`closeSocket()` 給結束流程 |
 | `Control/AgentStopState.swift` | 依窗格狀態（與 Sidebar 同一個來源）算出任務與 Tab agent 的 agent 狀態與是否停下來（含 `starting`／`unknown`／`exited` 的時間規則） |
-| `Control/TaskWaitCoordinator.swift` | 登記 `wait` 的等待；每輪 Agent 狀態刷新後判斷、處理逾時與取消，保證只回應一次 |
+| `Control/AgentWaitCoordinator.swift` | 泛型的等待登記（任務與 Tab agent 各一個實例）；登記 `wait` 的等待；每輪 Agent 狀態刷新後判斷、處理逾時與取消，保證只回應一次 |
 
 建置：`splex-cli` 是 command-line tool target（產物 `splex`），Splex target 依賴它，以 Copy Files 放進 `Splex.app/Contents/Helpers/splex`；`Shared/` 同時屬於兩個 target。
 

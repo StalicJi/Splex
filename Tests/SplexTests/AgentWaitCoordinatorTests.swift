@@ -1,9 +1,9 @@
 import XCTest
 @testable import Splex
 
-/// `splex task wait` 的等待登記：何時回應、回應什麼，以及每筆等待只回應一次（spec 6.5）。
+/// `splex task wait`／`splex tab wait` 的等待登記：何時回應、回應什麼，以及每筆等待只回應一次（spec 6.5）。
 @MainActor
-final class TaskWaitCoordinatorTests: XCTestCase {
+final class AgentWaitCoordinatorTests: XCTestCase {
     private final class FakeActivity: ActivityHolding {
         var begins = 0
         var ends = 0
@@ -14,7 +14,7 @@ final class TaskWaitCoordinatorTests: XCTestCase {
 
     /// 觀察結果 Task：完成幾次、拿到什麼。
     private final class Outcome {
-        var results: [ControlWaitResult] = []
+        var results: [WaitOutcome<ControlTaskSummary>] = []
     }
 
     private struct ScheduledDeadline {
@@ -40,25 +40,25 @@ final class TaskWaitCoordinatorTests: XCTestCase {
         return task
     }
 
-    private func makeCoordinator() -> TaskWaitCoordinator {
-        TaskWaitCoordinator(
-            tasks: { self.tasks[$0] },
-            evaluate: { task in
-                self.evaluated.append(task.id)
-                let hasStopped = self.stopped.contains(task.id)
-                return .init(agent: hasStopped ? "idle" : "running", reason: nil, hasStopped: hasStopped)
-            },
-            summarize: { task in
-                ControlTaskSummary(
+    private typealias TaskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>
+
+    private func makeCoordinator() -> TaskWaits {
+        TaskWaits(
+            poll: { id in
+                guard let task = self.tasks[id] else { return nil }
+                self.evaluated.append(id)
+                let hasStopped = self.stopped.contains(id)
+                let summary = ControlTaskSummary(
                     id: task.id.description, name: task.name, agentType: task.agentType, branch: task.branch, worktreePath: task.worktreePath,
-                    state: "working", agent: nil, reason: nil, openedBy: nil, createdAt: task.createdAt)
+                    state: "working", agent: hasStopped ? "idle" : "running", reason: nil, openedBy: nil, createdAt: task.createdAt)
+                return (summary, hasStopped)
             },
             now: { self.clock },
             scheduleDeadline: { date, fire in self.deadlines.append(ScheduledDeadline(date: date, fire: fire)) },
             activity: activity)
     }
 
-    private func observe(_ task: Task<ControlWaitResult, Never>) -> Outcome {
+    private func observe(_ task: Task<WaitOutcome<ControlTaskSummary>, Never>) -> Outcome {
         let outcome = Outcome()
         Task { outcome.results.append(await task.value) }
         return outcome
@@ -75,8 +75,8 @@ final class TaskWaitCoordinatorTests: XCTestCase {
 
         let value = await result.value
         XCTAssertFalse(value.timedOut)
-        XCTAssertEqual(value.tasks.map(\.id), [task.id.description], "重複的 ID 只列一次")
-        XCTAssertEqual(value.tasks.first?.agent, "idle")
+        XCTAssertEqual(value.summaries.map(\.id), [task.id.description], "重複的 ID 只列一次")
+        XCTAssertEqual(value.summaries.first?.agent, "idle")
         XCTAssertEqual(value.gone, [])
         XCTAssertTrue(deadlines.isEmpty, "立刻完成就不排計時器")
         XCTAssertEqual(activity.begins, 0)
@@ -88,7 +88,7 @@ final class TaskWaitCoordinatorTests: XCTestCase {
 
         let value = await result.value
         XCTAssertTrue(value.timedOut)
-        XCTAssertEqual(value.tasks.first?.agent, "running")
+        XCTAssertEqual(value.summaries.first?.agent, "running")
         XCTAssertEqual(evaluated, [task.id])
         XCTAssertTrue(deadlines.isEmpty)
         XCTAssertEqual(activity.begins, 0)
@@ -124,7 +124,7 @@ final class TaskWaitCoordinatorTests: XCTestCase {
 
         let value = await result.value
         XCTAssertFalse(value.timedOut)
-        XCTAssertEqual(value.tasks.first?.agent, "idle")
+        XCTAssertEqual(value.summaries.first?.agent, "idle")
         XCTAssertFalse(activity.isHeld)
     }
 
@@ -139,7 +139,7 @@ final class TaskWaitCoordinatorTests: XCTestCase {
 
         let value = await result.value
         XCTAssertTrue(value.timedOut)
-        XCTAssertEqual(value.tasks.first?.agent, "running", "逾時仍回報每個任務當下的狀態")
+        XCTAssertEqual(value.summaries.first?.agent, "running", "逾時仍回報每個任務當下的狀態")
         XCTAssertFalse(activity.isHeld)
     }
 
@@ -167,8 +167,10 @@ final class TaskWaitCoordinatorTests: XCTestCase {
         coordinator.check(now: clock)
         await settle()
 
-        XCTAssertEqual(outcome.results, [ControlWaitResult(tasks: [], gone: [missing.description, task.id.description], timedOut: false)],
-                       "等待期間被移除的任務也列入 gone")
+        XCTAssertEqual(outcome.results.count, 1)
+        XCTAssertEqual(outcome.results.first?.summaries.count, 0)
+        XCTAssertEqual(outcome.results.first?.gone, [missing.description, task.id.description], "等待期間被移除的任務也列入 gone")
+        XCTAssertEqual(outcome.results.first?.timedOut, false)
     }
 
     func testAllMissingIsOkAndGone() async {
@@ -177,7 +179,9 @@ final class TaskWaitCoordinatorTests: XCTestCase {
         let (_, result) = makeCoordinator().register(ids: [first, second], timeout: 60)
 
         let value = await result.value
-        XCTAssertEqual(value, ControlWaitResult(tasks: [], gone: [first.description, second.description], timedOut: false))
+        XCTAssertEqual(value.summaries.count, 0)
+        XCTAssertEqual(value.gone, [first.description, second.description])
+        XCTAssertFalse(value.timedOut)
         XCTAssertTrue(deadlines.isEmpty)
     }
 
@@ -197,7 +201,7 @@ final class TaskWaitCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(outcome.results.count, 1)
         XCTAssertEqual(outcome.results.first?.timedOut, true, "取消回固定的 timedOut")
-        XCTAssertEqual(outcome.results.first?.tasks.first?.agent, "running", "取消當下的狀態")
+        XCTAssertEqual(outcome.results.first?.summaries.first?.agent, "running", "取消當下的狀態")
         XCTAssertEqual(evaluated, [], "取消之後逾時與 check 都不再碰這筆等待")
         XCTAssertEqual(activity.begins, 1)
         XCTAssertEqual(activity.ends, 1)
@@ -224,5 +228,27 @@ final class TaskWaitCoordinatorTests: XCTestCase {
         coordinator.check(now: clock)
         XCTAssertEqual(activity.begins, 1)
         XCTAssertEqual(activity.ends, 1)
+    }
+
+    func testWorksWithTabAgentKeys() async {
+        let stoppedTab = TabAgentID()
+        let missing = TabAgentID()
+        let coordinator = AgentWaitCoordinator<TabAgentID, String>(
+            poll: { $0 == stoppedTab ? ("A", true) : nil },
+            scheduleDeadline: { date, fire in self.deadlines.append(ScheduledDeadline(date: date, fire: fire)) },
+            activity: activity)
+
+        let (_, mixed) = coordinator.register(ids: [stoppedTab, missing], timeout: 60)
+        let mixedValue = await mixed.value
+        XCTAssertEqual(mixedValue.summaries, ["A"])
+        XCTAssertEqual(mixedValue.gone, [missing.description])
+        XCTAssertFalse(mixedValue.timedOut)
+
+        let (_, allMissing) = coordinator.register(ids: [missing], timeout: 60)
+        let missingValue = await allMissing.value
+        XCTAssertEqual(missingValue.summaries, [])
+        XCTAssertEqual(missingValue.gone, [missing.description])
+        XCTAssertFalse(missingValue.timedOut)
+        XCTAssertTrue(deadlines.isEmpty)
     }
 }

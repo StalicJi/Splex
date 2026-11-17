@@ -13,7 +13,7 @@ final class ControlServiceAssembly {
     private let socket: ListeningSocket?
     private let helpersPath: String
     private let processPath: String
-    /// handler 與 `TaskWaitCoordinator` 必須共用同一個（以計數決定何時釋放 App Nap 的 activity）。
+    /// handler 與 `AgentWaitCoordinator` 必須共用同一個（以計數決定何時釋放 App Nap 的 activity）。
     private let activity = ProcessActivityHolder()
     private weak var workspaces: WorkspaceManager?
     private var server: ControlServer?
@@ -51,15 +51,18 @@ final class ControlServiceAssembly {
         let agentState = AgentStopState(
             agentPaneStatus: { [weak window] in window?.agentPaneStatus(of: $0) ?? .none },
             workspaceStatus: { [weak workspaces] in workspaces?.status(ofWorkspaceExcludingTabAgents: $0) })
-        let waits = TaskWaitCoordinator(
-            tasks: { [weak tasks] in tasks?.task($0) },
-            evaluate: agentState.evaluate,
-            summarize: { ControlCommandHandler.summary(of: $0) },
-            scheduleDeadline: TaskWaitCoordinator.scheduleOnMainRunLoop,
+        let taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
+            poll: { [weak tasks] id in
+                tasks?.task(id).map { task in
+                    let evaluation = agentState.evaluate(task)
+                    return (ControlCommandHandler.summary(of: task, evaluation: evaluation), evaluation.hasStopped)
+                }
+            },
+            scheduleDeadline: WaitDeadline.scheduleOnMainRunLoop,
             activity: activity)
-        workspaces.afterStatusRefresh = { waits.check(now: Date()) }
+        workspaces.afterStatusRefresh = { taskWaits.check(now: Date()) }
         let handler = ControlCommandHandler(
-            registry: registry, workspaces: workspaces, tasks: tasks, agentState: agentState, waits: waits,
+            registry: registry, workspaces: workspaces, tasks: tasks, agentState: agentState, taskWaits: taskWaits,
             refreshAgents: { [weak window] completion in
                 // handler 以 continuation 等 completion，視窗不在時也要呼叫一次。
                 guard let window else { return completion() }

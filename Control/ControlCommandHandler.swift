@@ -36,7 +36,7 @@ struct LoggerControlAuditLog: ControlAuditLog {
     }
 }
 
-/// 轉換層：token → 請求者的終端機 → 呼叫 `TaskManager`／`TaskWaitCoordinator` → `ControlResponse`（spec 6.1、6.3–6.5）。
+/// 轉換層：token → 請求者的終端機 → 呼叫 `TaskManager`／`AgentWaitCoordinator` → `ControlResponse`（spec 6.1、6.3–6.5）。
 ///
 /// 規則都在這裡再檢查一次（名稱、基底、描述大小），不信任 CLI 已經擋過。
 @MainActor
@@ -73,22 +73,22 @@ final class ControlCommandHandler {
     private let workspaces: WorkspaceManager
     private let tasks: TaskManager
     private let agentState: AgentStopState
-    private let waits: TaskWaitCoordinator
+    private let taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>
     private let refreshAgents: (@escaping () -> Void) -> Void
     private let log: ControlAuditLog
     private let activity: ActivityHolding
 
-    /// `activity` 要和 `TaskWaitCoordinator` 共用同一個 `ProcessActivityHolder`（以計數決定何時釋放）。
+    /// `activity` 要和 `AgentWaitCoordinator` 共用同一個 `ProcessActivityHolder`（以計數決定何時釋放）。
     init(
         registry: SessionTokenRegistry, workspaces: WorkspaceManager, tasks: TaskManager, agentState: AgentStopState,
-        waits: TaskWaitCoordinator, refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog,
+        taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>, refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog,
         activity: ActivityHolding
     ) {
         self.registry = registry
         self.workspaces = workspaces
         self.tasks = tasks
         self.agentState = agentState
-        self.waits = waits
+        self.taskWaits = taskWaits
         self.refreshAgents = refreshAgents
         self.log = log
         self.activity = activity
@@ -123,9 +123,9 @@ final class ControlCommandHandler {
         }
     }
 
-    /// 先讓 `AgentMonitor` 立刻讀一次，再交給 `TaskWaitCoordinator` 登記；回傳的 WaiterID 給 server 斷線時取消用。
+    /// 先讓 `AgentMonitor` 立刻讀一次，再交給 `AgentWaitCoordinator` 登記；回傳的 WaiterID 給 server 斷線時取消用。
     /// 請求不合格時沒有 WaiterID，結果 Task 直接帶著錯誤回應。
-    func startWait(_ request: ControlRequest) async -> (TaskWaitCoordinator.WaiterID?, Task<ControlResponse, Never>) {
+    func startWait(_ request: ControlRequest) async -> (UUID?, Task<ControlResponse, Never>) {
         let ids: [TaskID]
         let spellings: [String: String]
         let timeout: Int
@@ -147,21 +147,21 @@ final class ControlCommandHandler {
 
         let refresh = refreshAgents
         await withCheckedContinuation { continuation in refresh { continuation.resume() } }
-        let (waiterID, result) = waits.register(ids: ids, timeout: TimeInterval(timeout))
+        let (waiterID, result) = taskWaits.register(ids: ids, timeout: TimeInterval(timeout))
         return (waiterID, Task {
-            var value = await result.value
+            let outcome = await result.value
             // gone 照呼叫端送的拼法回（例如小寫），不回正規化後的大寫 UUID。
-            value.gone = value.gone.map { spellings[$0] ?? $0 }
-            return .wait(value)
+            return .wait(ControlWaitResult(
+                tasks: outcome.summaries, gone: outcome.gone.map { spellings[$0] ?? $0 }, timedOut: outcome.timedOut))
         })
     }
 
     /// 對方已斷線（server 偵測到 EOF）：結束那筆等待，不寫回應。
-    func cancelWait(_ id: TaskWaitCoordinator.WaiterID) {
-        waits.cancel(id)
+    func cancelWait(_ id: UUID) {
+        taskWaits.cancel(id)
     }
 
-    /// `TaskWaitCoordinator` 的 `summarize` 也用這個；`evaluation` 為 nil 時 `agent`、`reason` 留空。
+    /// 任務那個 `AgentWaitCoordinator` 的 `poll` 也用這個；`evaluation` 為 nil 時 `agent`、`reason` 留空。
     nonisolated static func summary(of task: TaskModel, evaluation: AgentStopState.Evaluation? = nil) -> ControlTaskSummary {
         ControlTaskSummary(
             id: task.id.description, name: task.name, agentType: task.agentType, branch: task.branch, worktreePath: task.worktreePath,

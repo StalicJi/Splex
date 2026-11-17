@@ -64,15 +64,18 @@ final class ControlCommandHandlerTests: XCTestCase {
             agentPaneStatus: { [unowned self] _ in taskAgentStatus },
             workspaceStatus: { [unowned self] in workspaces.status(ofWorkspace: $0) },
             now: { Self.now })
-        let waits = TaskWaitCoordinator(
-            tasks: { [unowned self] in tasks.task($0) },
-            evaluate: agentState.evaluate,
-            summarize: { ControlCommandHandler.summary(of: $0) },
+        let taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
+            poll: { [unowned self] id in
+                tasks.task(id).map { task in
+                    let evaluation = agentState.evaluate(task)
+                    return (ControlCommandHandler.summary(of: task, evaluation: evaluation), evaluation.hasStopped)
+                }
+            },
             now: { Self.now },
             scheduleDeadline: { _, _ in },
             activity: activity)
         handler = ControlCommandHandler(
-            registry: registry, workspaces: workspaces, tasks: tasks, agentState: agentState, waits: waits,
+            registry: registry, workspaces: workspaces, tasks: tasks, agentState: agentState, taskWaits: taskWaits,
             refreshAgents: { [unowned self] completion in
                 refreshCount += 1
                 completion()
