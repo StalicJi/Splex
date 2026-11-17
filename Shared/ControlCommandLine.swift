@@ -614,7 +614,7 @@ enum ControlCommandLine {
           ID 是完整的任務 ID（task new 或 task list 印出的 UUID）。輸出一行一個 key<TAB>value。
           state：working（進行中）、reviewing（等使用者審閱）、missing（worktree、branch 或 Workspace 不見了）、cleanupFailed（合併或丟棄後清理沒做完）。
           agent：running（工作中）、idle（閒置）、waiting（在等使用者，reason 說明原因）、
-                 unknown（讀不到 agent 的狀態）、starting（前景不是該 agent：還在啟動，或已改跑別的程式，60 秒後算停下來）、exited（沒有執行中的 agent，終端機回到 shell）。
+                 unknown（讀不到 agent 的狀態）、starting（agent 尚未啟動）、exited（沒有執行中的 agent，終端機回到 shell）。
         """
 
     private static let waitSection = """

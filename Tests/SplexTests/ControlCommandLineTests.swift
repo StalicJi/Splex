@@ -221,7 +221,7 @@ final class ControlCommandLineTests: XCTestCase {
             "Workspace 與 agent（claude 或 codex）",
             "交給新任務的 agent",
             "讀不到 agent 的狀態",
-            "前景不是該 agent：還在啟動，或已改跑別的程式，60 秒後算停下來",
+            "agent 尚未啟動",
             "沒有執行中的 agent，終端機回到 shell",
             "每個任務的 agent 停下來",
             "交給一個新的 agent（claude 或 codex）執行",
@@ -673,6 +673,11 @@ final class ControlCommandLineTests: XCTestCase {
         guard case .help(let wait) = parse(["tab", "wait", "--help"]) else { return XCTFail("應為說明") }
         XCTAssertTrue(wait.contains("run_in_background"))
         XCTAssertTrue(wait.contains("splex tab wait"))
+    }
+
+    func testTabStatusHelpExplainsStarting() throws {
+        let help = try XCTUnwrap(ControlCommandLine.commandHelp("tab status"))
+        XCTAssertTrue(help.contains("前景不是該 agent：還在啟動，或已改跑別的程式，60 秒後算停下來"))
     }
 
     func testTabNewHelpCoversSpec47() throws {
