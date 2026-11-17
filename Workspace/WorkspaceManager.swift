@@ -1342,7 +1342,19 @@ final class WorkspaceManager {
         document.collapsedProjectIDs = remaining.isEmpty ? nil : remaining
     }
 
+    var tabAgents: [TabAgentModel] { document.tabAgents?.elements ?? [] }
+
+    func tabAgent(_ id: TabAgentID) -> TabAgentModel? {
+        tabAgents.first { $0.id == id }
+    }
+
+    func addTabAgent(_ tab: TabAgentModel) {
+        document.tabAgents = LossyArray(tabAgents + [tab])
+        commit([])
+    }
+
     private func commit(_ changes: [WorkspaceChange]) {
+        Self.dropOrphanTabAgents(in: &document)
         autosaver?.scheduleSave(document)
         var changes = changes
         if reconcileAttention() && !changes.contains(.attention) {
@@ -1540,7 +1552,17 @@ final class WorkspaceManager {
         }
         document.workspaces = WorkspaceOrdering.normalized(document.workspaces, projects: document.projects)
         dropCollapsedStateOfDissolvedGroups(in: &document)
+        dropOrphanTabAgents(in: &document)
         return document
+    }
+
+    /// 窗格被關閉、Tab 或 Workspace 被刪除後，對應的 Tab agent 紀錄就沒有意義；搬移窗格不會改 PaneID，紀錄會保留。
+    private static func dropOrphanTabAgents(in document: inout WorkspaceDocument) {
+        guard let records = document.tabAgents?.elements else { return }
+        let livePaneIDs = Set(document.workspaces.flatMap(\.tabs).flatMap { $0.paneSessions.keys })
+        let remaining = records.filter { livePaneIDs.contains($0.paneID) }
+        guard remaining.count != records.count else { return }
+        document.tabAgents = remaining.isEmpty ? nil : LossyArray(remaining)
     }
 
     nonisolated static func isExistingDirectory(_ path: String) -> Bool {

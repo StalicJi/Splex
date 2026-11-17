@@ -143,6 +143,33 @@ final class WorkspaceIntegrationTests: XCTestCase {
         }
     }
 
+    // 關掉的 Tab 對應的 Tab agent 紀錄不能被存進檔案。
+    func testClosedTabAgentIsNotSaved() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WorkspaceIntegrationTests-\(UUID().uuidString)", isDirectory: true)
+        self.directory = directory
+        let repository = WorkspaceRepository(fileURL: directory.appendingPathComponent("workspaces.json"))
+        let manager = makeManager(autosaver: WorkspaceAutosaver(repository: repository, delay: 0))
+        let id = try manager.createWorkspace(name: "Persist", workingDirectory: "/tmp", linkToProject: false)
+        manager.newTab(in: id)
+        let tab = try XCTUnwrap(manager.workspace(id)?.selectedTab)
+        manager.addTabAgent(TabAgentModel(
+            id: TabAgentID(), paneID: tab.activePaneID, name: "write-tests", agentType: .claude, workingDirectory: "/tmp",
+            origin: TaskOrigin(workspaceID: id, paneID: PaneID(), workspaceName: "Persist"), createdAt: Date()))
+
+        manager.closeTab(tab.id, in: id)
+
+        func savedTabAgentCount() -> Int? {
+            guard case .loaded(let document) = repository.load() else { return nil }
+            return document.tabAgents?.elements.count ?? 0
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while savedTabAgentCount() != 0 && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(savedTabAgentCount(), 0, "關閉 Tab 後存檔不應留下 Tab agent 紀錄")
+    }
+
     // MARK: - 輔助
 
     private func makeManager(

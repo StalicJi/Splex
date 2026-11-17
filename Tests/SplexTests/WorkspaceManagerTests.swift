@@ -650,4 +650,64 @@ final class WorkspaceManagerTests: XCTestCase {
 
         XCTAssertEqual(manager.checkEnvironment(forWorkspace: workspace.id), ["A": "2"])
     }
+
+    // MARK: - Tab agent 紀錄
+
+    private func makeTabAgent(pointingTo pane: PaneID, in workspace: WorkspaceID) -> TabAgentModel {
+        TabAgentModel(
+            id: TabAgentID(), paneID: pane, name: "write-tests", agentType: .claude, workingDirectory: "/work/a",
+            origin: TaskOrigin(workspaceID: workspace, paneID: PaneID(), workspaceName: "A"),
+            createdAt: Date(timeIntervalSince1970: 100))
+    }
+
+    /// 建一個 Workspace，用 `newTab` 開出第二個 Tab，並登記一筆指向新 Tab 窗格的紀錄。
+    private func makeManagerWithTabAgent() throws -> (manager: WorkspaceManager, workspace: WorkspaceID, tab: TabID, pane: PaneID, record: TabAgentModel) {
+        let manager = makeManager()
+        let workspace = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        manager.newTab(in: workspace)
+        let tab = try XCTUnwrap(manager.workspace(workspace)?.selectedTab)
+        let record = makeTabAgent(pointingTo: tab.activePaneID, in: workspace)
+        manager.addTabAgent(record)
+        XCTAssertEqual(manager.tabAgent(record.id), record)
+        return (manager, workspace, tab.id, tab.activePaneID, record)
+    }
+
+    func testClosingTabDropsTabAgentRecord() throws {
+        let fixture = try makeManagerWithTabAgent()
+        fixture.manager.closeTab(fixture.tab, in: fixture.workspace)
+        XCTAssertTrue(fixture.manager.tabAgents.isEmpty)
+    }
+
+    func testClosingPaneDropsTabAgentRecord() throws {
+        let fixture = try makeManagerWithTabAgent()
+        fixture.manager.closePane(fixture.pane, in: fixture.workspace)
+        XCTAssertTrue(fixture.manager.tabAgents.isEmpty)
+    }
+
+    func testDeletingWorkspaceDropsTabAgentRecord() throws {
+        let fixture = try makeManagerWithTabAgent()
+        fixture.manager.deleteWorkspace(fixture.workspace)
+        XCTAssertTrue(fixture.manager.tabAgents.isEmpty)
+    }
+
+    func testTransferKeepsTabAgentRecord() throws {
+        let fixture = try makeManagerWithTabAgent()
+        let other = try fixture.manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        XCTAssertTrue(fixture.manager.transfer(.pane(fixture.pane), to: other))
+        XCTAssertEqual(fixture.manager.tabAgents, [fixture.record])
+    }
+
+    func testLaunchDropsOrphanTabAgents() throws {
+        let source = makeManager()
+        let workspace = try source.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let pane = try XCTUnwrap(source.workspace(workspace)?.selectedTab?.activePaneID)
+        let valid = makeTabAgent(pointingTo: pane, in: workspace)
+        let orphan = makeTabAgent(pointingTo: PaneID(), in: workspace)
+        var document = source.document
+        document.tabAgents = LossyArray([orphan, valid])
+
+        let relaunched = makeManager(document: document)
+
+        XCTAssertEqual(relaunched.tabAgents, [valid])
+    }
 }

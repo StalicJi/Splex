@@ -171,4 +171,6 @@ struct WorkspaceDocument: Codable, Equatable, Sendable {
     var selectedWorkspaceID: WorkspaceID?
     /// 收合的群組（以 Project 識別）；舊版文件沒有這個欄位，nil 代表全部展開。
     var collapsedProjectIDs: Set<ProjectID>?
+    /// 背景開出的 Tab agent 紀錄；舊版文件沒有這個欄位。讀不懂的紀錄單筆丟棄。
+    var tabAgents: LossyArray<TabAgentModel>? = nil
 }
