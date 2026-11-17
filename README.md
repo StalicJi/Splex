@@ -68,7 +68,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 後續規劃見 [Docs/ROADMAP.md](Docs/ROADMAP.md) 與 [Docs/WORKSPACE_ROADMAP.md](Docs/WORKSPACE_ROADMAP.md)。
 
-## 在 Splex 裡讓 claude 開任務
+## 在 Splex 裡讓 claude 開任務與 Tab agent
 
 Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3；`--help`／`--version` 除外）。重開 Splex 後還原的終端機也照樣能用。
 
@@ -102,19 +102,54 @@ EOF
 
 codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它當成停下來，可能等到逾時（結束碼 4）。交給 codex 之後回報任務 ID 就好，結果由你在 Splex 審閱。
 
+**Tab agent**：`splex tab` 在同一個 Workspace、同一個目錄開一個背景 Tab，讓另一個 claude 或 codex 帶著描述啟動，之後可以查狀態與等待。沒有 worktree、沒有 branch，也沒有隔離。
+
+**任務還是 Tab**：要隔離、之後由你審閱合併，用 `task new`；要在同一份檔案上分頭做事，用 `tab new`。
+
+| 指令 | 說明 |
+|---|---|
+| `splex tab new --name <名稱> (--prompt <文字> \| --prompt-file <路徑\|->) [--agent claude\|codex]` | 在目前的 Workspace、執行 `splex` 時的目錄開 Tab agent；`--agent` 不給時是 claude；名稱不會變成 branch，中英文都可以 |
+| `splex tab list` | 列出所有 Tab agent 與狀態（含 Workspace 與 Tab 編號） |
+| `splex tab status <ID>` | 查一個 Tab agent |
+| `splex tab wait <ID>… [--timeout <秒>]` | 等 Tab agent 停下來（閒置、在等你、已結束）才返回；已不在的 ID 列為 `gone` |
+
+輸出格式、`--json` 與結束碼和 `splex task` 相同。`tab new` 的描述同樣建議用 heredoc 傳入：
+
+```bash
+splex tab new --name write-tests --prompt-file - <<'EOF'
+幫 LoginViewModel 補單元測試；只改 Tests/ 底下的檔案，不要 commit。
+完成後把摘要寫到 $TMPDIR/write-tests.md
+EOF
+```
+
+成功時印出 `id`、`name`、`agentType`、`workingDirectory`、`workspace`、`tab`、`agent`、`reason`、`openedBy`、`createdAt`；claude 另有可以直接複製的 `wait` 指令（`next`）與提醒（`note`）。
+
+同目錄沒有隔離，使用時請注意：
+
+- 描述裡寫清楚分工（哪些檔案歸誰改）；建議由發起的 claude 統一 commit，子 agent 不要 commit、`git stash`、`git checkout`、`git reset`，也不要全專案格式化；build 與測試避免兩邊同時跑，會搶 DerivedData 等鎖。
+- 子 agent 的回覆只顯示在它自己的 Tab，CLI 讀不到。需要結果時，請在描述裡指定放在 repo 外的結果檔（例如 `$TMPDIR/<名稱>.md`），不要放在 repo 裡，以免被 `git add -A` 一起 commit，`wait` 返回後再讀。
+- Tab 只能由你在畫面上關閉，CLI 不能關；關閉後才會釋出名額。由 CLI 開啟的 Tab agent 最多 5 個，和任務分開算，用完請關掉。
+- 在任務的 worktree 裡開 Tab agent 時，任務的檢查會等它停下來才自動跑；合併前請確認它已經做完。
+- 任務 ID 與 Tab agent ID 不能混用：`task` 指令只認任務 ID，`tab` 指令只認 Tab agent ID。
+- `tab wait` 的背景執行與前景 `--timeout` 寫法和 `task wait` 相同（見「等待任務」）；`tab new` 被中斷時 Tab 可能已經開了，先 `splex tab list` 確認再決定要不要重開。
+- codex 卡在授權畫面時 Splex 看不出來，`wait` 可能等到逾時（結束碼 4），需要時用 `splex tab status <ID>` 查。
+
 **等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，代表它在等你到 Splex 處理，claude 會告訴你是哪個任務與原因，不會馬上再 wait（會立刻返回）。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
 
-**允許清單**：建議只把這三條加進 Claude Code 的允許清單，`task new` 保留詢問（新任務會把描述交給一個新的 agent（claude 或 codex）執行）：
+**允許清單**：建議只把這六條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行）：
 
 ```
 Bash(splex task list:*)
 Bash(splex task status:*)
 Bash(splex task wait:*)
+Bash(splex tab list:*)
+Bash(splex tab status:*)
+Bash(splex tab wait:*)
 ```
 
-注意 `"$SPLEX_CLI"`（`PATH` 被 shell 設定蓋掉時的備援，值是 Helpers 裡 `splex` 的完整路徑）不符合 `Bash(splex task:*)` 這類規則，會重新詢問。`SPLEX_SESSION_TOKEN` 是這個終端機的憑證，不要印出或寫下。
+注意 `"$SPLEX_CLI"`（`PATH` 被 shell 設定蓋掉時的備援，值是 Helpers 裡 `splex` 的完整路徑）不符合 `Bash(splex task:*)`、`Bash(splex tab:*)` 這類規則，會重新詢問。`SPLEX_SESSION_TOKEN` 是這個終端機的憑證，不要印出或寫下。
 
-設計細節見 [Docs/specs/2026-10-23-agent-cli-design.md](Docs/specs/2026-10-23-agent-cli-design.md)。
+設計細節見 [Docs/specs/2026-10-23-agent-cli-design.md](Docs/specs/2026-10-23-agent-cli-design.md)（任務）與 [Docs/specs/2026-11-17-tab-agent-cli-design.md](Docs/specs/2026-11-17-tab-agent-cli-design.md)（Tab agent）。
 
 ## 常用快捷鍵
 
