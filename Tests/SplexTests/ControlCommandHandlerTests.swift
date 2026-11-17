@@ -60,7 +60,7 @@ final class ControlCommandHandlerTests: XCTestCase {
         requesterPane = try XCTUnwrap(tab.paneSessions.keys.first { $0 != firstPane })
         token = try XCTUnwrap(registry.issue(for: try XCTUnwrap(tab.paneSessions[requesterPane])))
 
-        let agentState = TaskAgentState(
+        let agentState = AgentStopState(
             agentPaneStatus: { [unowned self] _ in taskAgentStatus },
             workspaceStatus: { [unowned self] in workspaces.status(ofWorkspace: $0) },
             now: { Self.now })

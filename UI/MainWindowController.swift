@@ -359,7 +359,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             .appendingPathComponent("check-logs", isDirectory: true)
     }
 
-    /// 任務 agent 所在窗格的狀態；Sidebar、任務列與控制通道（`TaskAgentState`）共用。
+    /// 任務 agent 所在窗格的狀態；Sidebar、任務列與控制通道（`AgentStopState`）共用。
     func agentPaneStatus(of task: TaskModel) -> AgentPaneStatus {
         let pane = manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID)
         return AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { agentMonitor.activity(for: $0.sessionID) })

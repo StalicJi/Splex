@@ -72,7 +72,7 @@ final class ControlCommandHandler {
     private let registry: SessionTokenRegistry
     private let workspaces: WorkspaceManager
     private let tasks: TaskManager
-    private let agentState: TaskAgentState
+    private let agentState: AgentStopState
     private let waits: TaskWaitCoordinator
     private let refreshAgents: (@escaping () -> Void) -> Void
     private let log: ControlAuditLog
@@ -80,7 +80,7 @@ final class ControlCommandHandler {
 
     /// `activity` 要和 `TaskWaitCoordinator` 共用同一個 `ProcessActivityHolder`（以計數決定何時釋放）。
     init(
-        registry: SessionTokenRegistry, workspaces: WorkspaceManager, tasks: TaskManager, agentState: TaskAgentState,
+        registry: SessionTokenRegistry, workspaces: WorkspaceManager, tasks: TaskManager, agentState: AgentStopState,
         waits: TaskWaitCoordinator, refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog,
         activity: ActivityHolding
     ) {
@@ -162,7 +162,7 @@ final class ControlCommandHandler {
     }
 
     /// `TaskWaitCoordinator` 的 `summarize` 也用這個；`evaluation` 為 nil 時 `agent`、`reason` 留空。
-    nonisolated static func summary(of task: TaskModel, evaluation: TaskAgentState.Evaluation? = nil) -> ControlTaskSummary {
+    nonisolated static func summary(of task: TaskModel, evaluation: AgentStopState.Evaluation? = nil) -> ControlTaskSummary {
         ControlTaskSummary(
             id: task.id.description, name: task.name, agentType: task.agentType, branch: task.branch, worktreePath: task.worktreePath,
             state: stateName(task.state), agent: evaluation?.agent, reason: evaluation?.reason,

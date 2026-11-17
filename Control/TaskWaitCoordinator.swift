@@ -67,7 +67,7 @@ final class TaskWaitCoordinator {
     }
 
     private let tasks: (TaskID) -> TaskModel?
-    private let evaluate: (TaskModel) -> TaskAgentState.Evaluation
+    private let evaluate: (TaskModel) -> AgentStopState.Evaluation
     private let summarize: (TaskModel) -> ControlTaskSummary
     private let now: () -> Date
     private let scheduleDeadline: (Date, @escaping @MainActor () -> Void) -> Void
@@ -76,7 +76,7 @@ final class TaskWaitCoordinator {
 
     init(
         tasks: @escaping (TaskID) -> TaskModel?,
-        evaluate: @escaping (TaskModel) -> TaskAgentState.Evaluation,
+        evaluate: @escaping (TaskModel) -> AgentStopState.Evaluation,
         summarize: @escaping (TaskModel) -> ControlTaskSummary,
         now: @escaping () -> Date = Date.init,
         scheduleDeadline: @escaping (Date, @escaping @MainActor () -> Void) -> Void,
@@ -167,7 +167,7 @@ final class TaskWaitCoordinator {
 
     private struct Evaluated {
         let task: TaskModel
-        let evaluation: TaskAgentState.Evaluation
+        let evaluation: AgentStopState.Evaluation
     }
 
     /// 不在清單裡的 ID 不會出現在結果中，之後列入 `gone`。

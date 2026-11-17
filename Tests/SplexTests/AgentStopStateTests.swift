@@ -3,11 +3,13 @@ import XCTest
 
 /// `splex task wait` 判斷「任務的 agent 停下來了沒」的規則（spec 4.3）。
 @MainActor
-final class TaskAgentStateTests: XCTestCase {
+final class AgentStopStateTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_792_000_000)
     private var clock = Date(timeIntervalSince1970: 1_792_000_000)
     private var paneStatus = AgentPaneStatus.busy
     private var workspace: SessionStatus? = .running
+    private var tabPane = AgentPaneStatus.busy
+    private var tabSession: SessionStatus? = .running
 
     private func makeTask(state: TaskState = .working, agentType: TaskAgent = .claude) -> TaskModel {
         TaskModel(
@@ -16,8 +18,20 @@ final class TaskAgentStateTests: XCTestCase {
             workspaceID: WorkspaceID(), state: state, createdAt: start, agentType: agentType)
     }
 
-    private func makeState() -> TaskAgentState {
-        TaskAgentState(agentPaneStatus: { _ in self.paneStatus }, workspaceStatus: { _ in self.workspace }, now: { self.clock })
+    private func makeState() -> AgentStopState {
+        AgentStopState(agentPaneStatus: { _ in self.paneStatus }, workspaceStatus: { _ in self.workspace }, now: { self.clock })
+    }
+
+    private func makeTabState() -> AgentStopState {
+        AgentStopState(
+            agentPaneStatus: { _ in self.paneStatus }, workspaceStatus: { _ in self.workspace },
+            tabPaneStatus: { _ in self.tabPane }, tabSessionStatus: { _ in self.tabSession }, now: { self.clock })
+    }
+
+    private func makeTabAgent(id: TabAgentID = TabAgentID(), agentType: TaskAgent = .claude) -> TabAgentModel {
+        TabAgentModel(
+            id: id, paneID: PaneID(), name: "write-tests", agentType: agentType, workingDirectory: "/w",
+            origin: TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "A"), createdAt: start)
     }
 
     private func advance(_ seconds: TimeInterval) { clock = clock.addingTimeInterval(seconds) }
@@ -168,9 +182,98 @@ final class TaskAgentStateTests: XCTestCase {
             baseBranch: task.baseBranch, baseCommit: task.baseCommit, branch: task.branch,
             worktreePath: task.worktreePath, workspaceID: workspaceID, state: .working, createdAt: start)
         paneStatus = .busy
-        let state = TaskAgentState(
+        let state = AgentStopState(
             agentPaneStatus: { _ in self.paneStatus }, workspaceStatus: { manager.status(ofWorkspace: $0) }, now: { self.clock })
 
         XCTAssertEqual(state.evaluate(task), .init(agent: "running", reason: nil, hasStopped: false))
+    }
+
+    // MARK: - Tab agent
+
+    func testTabStartingWhileSessionRuns() {
+        let state = makeTabState()
+        let tab = makeTabAgent()
+        tabPane = .none
+        tabSession = .running
+        XCTAssertEqual(
+            state.evaluate(tab),
+            .init(agent: "starting", reason: "前景不是 claude（還在啟動，或已改跑別的程式）", hasStopped: false))
+        advance(60)
+        XCTAssertTrue(state.evaluate(tab).hasStopped)
+    }
+
+    func testTabExitedAtShell() {
+        tabPane = .none
+        tabSession = .idle
+        XCTAssertEqual(
+            makeTabState().evaluate(makeTabAgent()),
+            .init(
+                agent: "exited", reason: "沒有執行中的 claude，終端機回到 shell（可能沒有安裝、啟動失敗或已結束）",
+                hasStopped: true))
+    }
+
+    func testTabIdleAndWaitingFollowTaskRules() {
+        let state = makeTabState()
+        let tab = makeTabAgent()
+        tabPane = .idle
+        advance(5)
+        XCTAssertEqual(state.evaluate(tab), .init(agent: "idle", reason: nil, hasStopped: false))
+
+        tabPane = .waiting("等你授權")
+        XCTAssertEqual(state.evaluate(tab), .init(agent: "waiting", reason: "等你授權", hasStopped: true))
+
+        let unknownState = makeTabState()
+        tabPane = .unknown
+        XCTAssertFalse(unknownState.evaluate(tab).hasStopped)
+        advance(30)
+        XCTAssertTrue(unknownState.evaluate(tab).hasStopped)
+    }
+
+    func testTaskAndTabMemoriesAreSeparate() {
+        let uuid = UUID()
+        let task = TaskModel(
+            id: TaskID(uuid), name: "Fix", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix", worktreePath: "/w.worktrees/fix",
+            workspaceID: WorkspaceID(), state: .working, createdAt: start)
+        let tab = makeTabAgent(id: TabAgentID(uuid))
+        let state = makeTabState()
+
+        paneStatus = .busy
+        _ = state.evaluate(task)
+        advance(5)
+        tabPane = .idle
+        XCTAssertFalse(state.evaluate(tab).hasStopped, "任務看過忙，不能讓同 UUID 的 Tab 也算看過")
+    }
+
+    func testTaskStartingIgnoresTabAgentPanes() throws {
+        let engine = FakeTerminalEngine()
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { $0 == "/work/a" })
+        let workspaceID = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let taskSession = try XCTUnwrap(engine.createdSessions.first)
+        let tabPaneInfo = try manager.openBackgroundTab(
+            in: workspaceID, workingDirectory: "/work/a", launch: SessionLaunch(command: "claude", environment: [:])).get()
+        let tabSessionFake = try XCTUnwrap(engine.createdSessions.last)
+        XCTAssertFalse(taskSession === tabSessionFake)
+        manager.addTabAgent(TabAgentModel(
+            id: TabAgentID(), paneID: tabPaneInfo.pane, name: "t", agentType: .claude, workingDirectory: "/work/a",
+            origin: TaskOrigin(workspaceID: workspaceID, paneID: PaneID(), workspaceName: "A"), createdAt: start))
+        let task = TaskModel(
+            id: TaskID(), name: "Fix", prompt: "p", repositoryRoot: "/w", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix", worktreePath: "/w.worktrees/fix",
+            workspaceID: workspaceID, state: .working, createdAt: start)
+        paneStatus = .none
+        let state = AgentStopState(
+            agentPaneStatus: { _ in self.paneStatus },
+            workspaceStatus: { manager.status(ofWorkspaceExcludingTabAgents: $0) }, now: { self.clock })
+
+        taskSession.isAtShellPrompt = true
+        tabSessionFake.isAtShellPrompt = false
+        XCTAssertEqual(state.evaluate(task).agent, "exited", "Tab agent 窗格在跑，任務窗格已回到 shell")
+
+        taskSession.isAtShellPrompt = false
+        tabSessionFake.isAtShellPrompt = true
+        XCTAssertEqual(state.evaluate(task).agent, "starting", "任務窗格還在跑，Tab agent 窗格在 shell")
     }
 }

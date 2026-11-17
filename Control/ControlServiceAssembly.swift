@@ -48,9 +48,9 @@ final class ControlServiceAssembly {
     func start(workspaces: WorkspaceManager, tasks: TaskManager, window: MainWindowController) {
         self.workspaces = workspaces
         guard let socket, server == nil else { return }
-        let agentState = TaskAgentState(
+        let agentState = AgentStopState(
             agentPaneStatus: { [weak window] in window?.agentPaneStatus(of: $0) ?? .none },
-            workspaceStatus: { [weak workspaces] in workspaces?.status(ofWorkspace: $0) })
+            workspaceStatus: { [weak workspaces] in workspaces?.status(ofWorkspaceExcludingTabAgents: $0) })
         let waits = TaskWaitCoordinator(
             tasks: { [weak tasks] in tasks?.task($0) },
             evaluate: agentState.evaluate,

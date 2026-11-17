@@ -170,7 +170,7 @@ splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─�
 | `Control/ControlCommandHandler.swift` | `@MainActor` 轉換層：token → 請求者的 Workspace 與窗格 → 呼叫 `TaskManager` 或 `TaskWaitCoordinator` → 回應；稽核記錄 |
 | `Control/SessionTokenRegistry.swift` | 每個終端機 session 一把 token（只在記憶體）；終端機結束後立即失效 |
 | `Control/ControlEnvironment.swift`、`ControlServiceAssembly.swift` | 注入終端機的 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`、`SPLEX_CLI` 與 `PATH`；組裝端點、registry、handler 與 server，並提供 `stop()`／`closeSocket()` 給結束流程 |
-| `Control/TaskAgentState.swift` | 依 `TaskClaudeState`（與 Sidebar 同一個來源）算出任務的 claude 狀態與是否停下來（含 `starting`／`unknown`／`exited` 的時間規則） |
+| `Control/AgentStopState.swift` | 依窗格狀態（與 Sidebar 同一個來源）算出任務與 Tab agent 的 agent 狀態與是否停下來（含 `starting`／`unknown`／`exited` 的時間規則） |
 | `Control/TaskWaitCoordinator.swift` | 登記 `wait` 的等待；每輪 Agent 狀態刷新後判斷、處理逾時與取消，保證只回應一次 |
 
 建置：`splex-cli` 是 command-line tool target（產物 `splex`），Splex target 依賴它，以 Copy Files 放進 `Splex.app/Contents/Helpers/splex`；`Shared/` 同時屬於兩個 target。
