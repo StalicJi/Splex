@@ -51,7 +51,7 @@ Splex Application
 | `Workspace/WorkspaceAutosaver.swift` | 延遲合併存檔（0.5 秒），背景佇列寫檔 |
 | `Workspace/GitBranchReader.swift` | 讀 `.git/HEAD` 取得 branch（支援 worktree），在背景執行 |
 | `UI/MainWindowController.swift` | 主視窗組裝（Sidebar／內容／Inspector 三欄）、工具列、Focus Mode、所有選單指令與啟用狀態 |
-| `UI/WorkspaceSidebarViewController.swift` | Workspace 清單、右鍵選單、鍵盤操作、Quick Access（Projects / Worktrees 選單） |
+| `UI/WorkspaceSidebarViewController.swift` | Workspace 清單、右鍵選單、鍵盤操作、Projects／Worktrees 選單（⇧⌘O／⌥⌘O） |
 | `UI/WorkspaceContentViewController.swift` | Tab 列（放在標題列的工具列項目）、終端機區域、底部狀態列（作用中終端機、branch、目錄）；沒有獨立標頭，Workspace 名稱只在 Sidebar 選取列 |
 | `UI/DesignTokens.swift` | 共用間距（4pt 基準；內容區與 Inspector 左側起點 12pt，Sidebar 依 source list 實測的 16pt 對齊）與字級（區段標題 / 說明 / 內文 / 列名稱 / 數字指標） |
 | `UI/InspectorViewController.swift` | 右側 Inspector（預設收起，側欄材質）：AI 工作台，只放 `AgentWorkbenchView`（`UI/AgentWorkbenchView.swift`），目前 Workspace 每個 Claude Code／Codex 窗格一張卡片（`AgentPaneCardView`），點卡片切換到那個窗格 |

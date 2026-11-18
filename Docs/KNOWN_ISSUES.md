@@ -48,7 +48,7 @@
 - 環境變數以明文存在 `workspaces.json`，不適合放密碼或 token；之後可考慮改存 Keychain。
 - 環境變數存檔後，註解與空行不會保留（內部以 dictionary 儲存）。
 - 沒有獨立的 Project 管理畫面；Project 只能從關聯它的 Workspace 設定中編輯。
-- Quick Access 的 Worktrees 可以開啟既有的 worktree；建立與刪除 worktree 只透過任務（新任務、合併、丟棄）。需要系統有 `/usr/bin/git`。
+- 「從 Worktree 開啟」（⌥⌘O）可以開啟既有的 worktree；建立與刪除 worktree 只透過任務（新任務、合併、丟棄）。需要系統有 `/usr/bin/git`。
 - 任務的啟動指令透過 `"${SHELL:-/bin/zsh}" -lic` 執行 claude；登入 shell 是 fish 等不支援這組參數的 shell 時無法啟動。任務 Workspace 最後的 shell 結束時，窗格會停在 libghostty 的「按任意鍵關閉」畫面。
 - 任務紀錄（`tasks.json`）無法讀取時只記錄 log 並改用空白紀錄，原檔會備份；已建立的 worktree 與 `task/` branch 需要手動清理。
 - Inspector 只列 Claude Code 與 Codex 窗格；讀不到狀態時卡片內只有一行說明。

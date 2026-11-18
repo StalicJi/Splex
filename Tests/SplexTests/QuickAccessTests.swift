@@ -1,7 +1,7 @@
 import XCTest
 @testable import Splex
 
-/// Quick Access：解析 git worktree 清單，以及從 Project / Worktree 開啟 Workspace 的規則。
+/// 從 Project／Worktree 開啟（⇧⌘O／⌥⌘O；類別名稱沿用舊的 Quick Access）：解析 git worktree 清單，以及開啟 Workspace 的規則。
 @MainActor
 final class QuickAccessTests: XCTestCase {
     private var engine = FakeTerminalEngine()

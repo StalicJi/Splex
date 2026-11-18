@@ -25,7 +25,7 @@ enum Typography {
     /// 狀態字（WAIT／RUN／EXIT／FAIL）。
     static let token = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
 
-    /// 區段標題（WORKSPACES、QUICK ACCESS）：同一個字級，靠大寫、字重與字距區分層次。
+    /// 區段標題（WORKSPACES）：同一個字級，靠大寫、字重與字距區分層次。
     /// 標題不是資料，所以用系統字而不是等寬字。
     static func sectionHeader(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)

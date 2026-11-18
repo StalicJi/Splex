@@ -151,7 +151,7 @@
       },
       "section-header": {
         "displayName": "Section Header",
-        "purpose": "WORKSPACES／QUICK ACCESS，以及 Inspector 的「AI 窗格」；全大寫（中文不必）、secondaryLabelColor。"
+        "purpose": "WORKSPACES，以及 Inspector 的「AI 窗格」；全大寫（中文不必）、secondaryLabelColor。"
       },
       "data": {
         "displayName": "Data",

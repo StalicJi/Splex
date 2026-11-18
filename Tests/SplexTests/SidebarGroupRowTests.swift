@@ -1056,7 +1056,8 @@ final class SidebarGroupRowTests: XCTestCase {
 
 
     /// 矮到清單只放得下約兩列（約 130pt）：捲到頂端時，群組列之後的列都在畫面外，才看得出有沒有捲動。
-    private static let shortWindowHeight: CGFloat = 270
+    /// Sidebar 底部沒有 Quick Access 區塊後，清單拿到整個 Sidebar 扣掉標題列的高度。
+    private static let shortWindowHeight: CGFloat = 154
 
     private func makeDefaultSidebar(height: CGFloat = 1000) throws {
         let members = members.map { (name: $0, project: Optional(project)) }

@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// 主視窗版面：工具列與標題、Tab 列一律顯示、狀態列、Inspector、Focus Mode、Quick Access 選單與無障礙標籤。
+/// 主視窗版面：工具列與標題、Tab 列一律顯示、狀態列、Inspector、Focus Mode、Projects／Worktrees 選單與無障礙標籤。
 /// 使用假引擎，不啟動 Shell；透過 View 階層確認畫面上的狀態。
 @MainActor
 final class MainWindowLayoutTests: XCTestCase {
@@ -458,8 +458,8 @@ final class MainWindowLayoutTests: XCTestCase {
 
     // MARK: - Sidebar 版面
 
-    /// Quick Access 要撐滿 Sidebar 寬度；標題、Workspace 列圖示與 Quick Access 圖示對齊同一條左側線。
-    func testSidebarSectionsSpanFullWidthAndShareLeadingEdge() throws {
+    /// Sidebar 只有 WORKSPACES 標題與清單（Quick Access 區塊已移除，入口改用選單列）；標題與 Workspace 列圖示對齊同一條左側線。
+    func testSidebarHasNoQuickAccessAndHeaderSharesLeadingEdge() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
         let (_, window) = try makeController(manager)
@@ -469,10 +469,11 @@ final class MainWindowLayoutTests: XCTestCase {
         sidebar.layoutSubtreeIfNeeded()
 
         let labels = descendants(of: NSTextField.self, in: sidebar)
-        let quickAccessHeader = try XCTUnwrap(labels.first { $0.stringValue == "QUICK ACCESS" })
-        let quickAccess = try XCTUnwrap(quickAccessHeader.superview)
-        XCTAssertEqual(quickAccess.frame.width, sidebar.bounds.width, "Quick Access 撐滿 Sidebar")
-        XCTAssertEqual(quickAccess.frame.minX, 0)
+        XCTAssertFalse(labels.contains { $0.stringValue == "QUICK ACCESS" }, "沒有 Quick Access 標題")
+        let buttonTitles = descendants(of: NSButton.self, in: sidebar).map(\.title)
+        for title in ["Projects", "Worktrees", "新任務"] {
+            XCTAssertFalse(buttonTitles.contains(title), "Sidebar 沒有「\(title)」按鈕：\(buttonTitles)")
+        }
 
         /// 文字實際的起點（扣掉 NSTextField 的內距）或圖示的起點，換算到 Sidebar 座標。
         func leadingEdge(of view: NSView) -> CGFloat {
@@ -482,11 +483,7 @@ final class MainWindowLayoutTests: XCTestCase {
         let workspacesHeader = try XCTUnwrap(labels.first { $0.stringValue == "WORKSPACES" })
         let table = try XCTUnwrap(descendants(of: NSTableView.self, in: sidebar).first)
         let rowIcon = try XCTUnwrap(descendants(of: NSImageView.self, in: table).first)
-        let projectsButton = try XCTUnwrap(descendants(of: NSButton.self, in: sidebar).first { $0.title == "Projects" })
-        let edges = [workspacesHeader, quickAccessHeader, rowIcon, projectsButton].map(leadingEdge)
-        for edge in edges {
-            XCTAssertEqual(edge, edges[0], accuracy: 2, "左側起點：\(edges)")
-        }
+        XCTAssertEqual(leadingEdge(of: workspacesHeader), leadingEdge(of: rowIcon), accuracy: 2, "標題與列圖示同一條左側線")
     }
 
     // MARK: - 鍵盤入口
@@ -506,7 +503,7 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(window.firstResponder is NSTableView, "鍵盤焦點在 Workspace 清單")
     }
 
-    func testWorkspaceMenuHasKeyboardEntriesForQuickAccess() throws {
+    func testWorkspaceMenuHasKeyboardEntriesForProjectsAndWorktrees() throws {
         let workspaceMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "Workspace" }?.submenu)
         let entries = workspaceMenu.items.map { ($0.title, $0.keyEquivalent, $0.keyEquivalentModifierMask) }
         XCTAssertTrue(entries.contains { $0.0 == "從 Project 開啟…" && $0.1 == "o" && $0.2 == [.command, .shift] })
@@ -514,8 +511,8 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(entries.contains { $0.0 == "移到 Workspace 清單" && $0.1 == "l" && $0.2 == [.command, .shift] })
     }
 
-    /// 新任務的兩個入口：任務選單（⇧⌘N）與 Quick Access 按鈕；Worktrees 選單只列既有的 worktree。
-    func testNewTaskMenuItemAndQuickAccessButton() throws {
+    /// 新任務的入口是任務選單（⇧⌘N），Sidebar 不再有按鈕；Worktrees 選單只列既有的 worktree。
+    func testNewTaskMenuItemIsTheEntryPoint() throws {
         let taskMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "任務" }?.submenu)
         let item = try XCTUnwrap(taskMenu.items.first { $0.title == "新任務…" })
         XCTAssertEqual(item.keyEquivalent, "n")
@@ -525,15 +522,15 @@ final class MainWindowLayoutTests: XCTestCase {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let (_, window) = try makeController(manager)
-        let button = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView).first { $0.title == "新任務" })
-        XCTAssertEqual(button.action, #selector(MainWindowController.newTask(_:)))
-        XCTAssertEqual(button.toolTip, "建立任務：新的 worktree 與 branch，並在其中啟動 claude 或 codex（⇧⌘N）")
+        XCTAssertFalse(
+            descendants(of: NSButton.self, in: window.contentView).contains { $0.action == #selector(MainWindowController.newTask(_:)) },
+            "畫面上沒有新任務按鈕")
 
         let worktree = GitWorktree(path: "/work/app", branch: "main")
         for worktrees in [[], [worktree]] {
             let worktreesMenu = WorkspaceSidebarViewController(manager: manager).makeWorktreesMenu(worktrees)
             XCTAssertFalse(worktreesMenu.items.contains { $0.action == #selector(MainWindowController.newTask(_:)) },
-                           "新任務只放在 Quick Access 與選單列，Worktrees 選單不重複")
+                           "新任務只放在選單列，Worktrees 選單不重複")
             XCTAssertFalse(worktreesMenu.items.contains { $0.title == "建立新的 worktree 尚未支援" })
             XCTAssertEqual(worktreesMenu.items.last?.isSeparatorItem, false, "清單最後不留多餘的分隔線")
         }
@@ -984,7 +981,7 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(controller.validateMenuItem(item))
     }
 
-    // MARK: - Quick Access
+    // MARK: - 終端機主題、Sidebar 選取列、Projects／Worktrees 選單
 
     /// 切換淺色／深色後終端機換了主題，窗格背景與外觀要跟著換，標題列文字才不會深字配深底。
     func testTerminalThemeChangeUpdatesPaneBackground() throws {

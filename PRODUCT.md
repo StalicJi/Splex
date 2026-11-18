@@ -28,7 +28,7 @@ Splex 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty�
 
 ## Capabilities and Constraints
 
-- 已有：同一個 Project 的 Workspace 在 Sidebar 自動成群（可收合，收合時整組收起，群組列顯示整組狀態，有成員在等你就是 WAIT）、每個 Workspace 的 SSH 連線清單（保存的連線與手打的 `ssh` 一起列出，點一下連線或跳到該窗格，⌥⌘S 選單；不儲存密碼、App 重開不自動重連）、多 Workspace、Tab、水平／垂直分割、Sidebar（含 Quick Access：Projects / Worktrees）、工具列、底部狀態列、右側 Inspector（AI 工作台：每個 AI 窗格的狀態、最後回答與子代理）、Focus Mode、「需要注意」提示（Sidebar／Tab 標示、Dock 數量、⇧⌘U 跳轉）、我的單（蓋住內容區，依目前 Workspace 的 git origin 篩選，只列該專案指派給你或你開的單與最近留言，來源是 GitLab（網址在設定視窗、token 放 Keychain 的 `gitlab-token`）或 GitHub（設定視窗勾選，沿用 gh 的登入），可拷貝成 prompt 貼給 agent，只在重新整理時更新）、長指令完成提示（背景窗格的指令跑超過門檻結束時，成功 WAIT、失敗 FAIL）、Workspace／Project 設定、拖放檔案路徑。
+- 已有：同一個 Project 的 Workspace 在 Sidebar 自動成群（可收合，收合時整組收起，群組列顯示整組狀態，有成員在等你就是 WAIT）、每個 Workspace 的 SSH 連線清單（保存的連線與手打的 `ssh` 一起列出，點一下連線或跳到該窗格，⌥⌘S 選單；不儲存密碼、App 重開不自動重連）、多 Workspace、Tab、水平／垂直分割、Sidebar、從 Project／Worktree 開啟（⇧⌘O／⌥⌘O）、工具列、底部狀態列、右側 Inspector（AI 工作台：每個 AI 窗格的狀態、最後回答與子代理）、Focus Mode、「需要注意」提示（Sidebar／Tab 標示、Dock 數量、⇧⌘U 跳轉）、我的單（蓋住內容區，依目前 Workspace 的 git origin 篩選，只列該專案指派給你或你開的單與最近留言，來源是 GitLab（網址在設定視窗、token 放 Keychain 的 `gitlab-token`）或 GitHub（設定視窗勾選，沿用 gh 的登入），可拷貝成 prompt 貼給 agent，只在重新整理時更新）、長指令完成提示（背景窗格的指令跑超過門檻結束時，成功 WAIT、失敗 FAIL）、Workspace／Project 設定、拖放檔案路徑。
 - 規劃中：Mission Control、CLI / Unix Socket API。
 - 終端機區的字型與配色由使用者的 Ghostty 設定決定，外框 UI 不可覆蓋，必須與任意終端機配色搭配。
 - 單一主視窗；不支援多視窗。

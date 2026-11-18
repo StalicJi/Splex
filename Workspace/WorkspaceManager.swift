@@ -552,7 +552,7 @@ final class WorkspaceManager {
         ((path as NSString).standardizingPath as NSString).resolvingSymlinksInPath
     }
 
-    /// 切換到工作目錄相同的 Workspace；沒有時以 `name` 建立新的（Quick Access 的 Worktrees）。
+    /// 切換到工作目錄相同的 Workspace；沒有時以 `name` 建立新的（「從 Worktree 開啟」⌥⌘O）。
     @discardableResult
     func openWorkspace(atDirectory directory: String, name: String) throws -> WorkspaceID {
         let standardized = (directory as NSString).standardizingPath
@@ -563,7 +563,7 @@ final class WorkspaceManager {
         return try createWorkspace(name: name, workingDirectory: standardized, linkToProject: false)
     }
 
-    /// 切換到關聯此 Project 的第一個 Workspace；沒有時在 Project 目錄建立並關聯（Quick Access 的 Projects）。
+    /// 切換到關聯此 Project 的第一個 Workspace；沒有時在 Project 目錄建立並關聯（「從 Project 開啟」⇧⌘O）。
     @discardableResult
     func openProject(_ projectID: ProjectID) throws -> WorkspaceID {
         if let existing = document.workspaces.first(where: { $0.projectID == projectID }) {

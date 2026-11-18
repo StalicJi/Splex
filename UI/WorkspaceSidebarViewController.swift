@@ -12,8 +12,8 @@ import AppKit
 /// - 每個 Workspace 列底下是它的 SSH 項目（`SidebarSSHRowView`）：點一下開啟或跳到連線中的窗格，也不是選取列。
 /// - 選取卡片包住選取的 Workspace 和它的 SSH 列；選取的成員被收起來時畫在群組列上（表格沒有選取列）。
 ///   換選取只更新列框，不重載表格。
-/// - 下方 Quick Access：從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）。
-///   也可以用選單指令 ⇧⌘O / ⌥⌘O 開啟同樣的選單，⇧⌘L 把鍵盤焦點移到清單。
+/// - 從 Project 或目前 repository 的 Git worktree 開啟 Workspace（已有就切換過去）的選單由這裡產生，
+///   入口是選單指令 ⇧⌘O / ⌥⌘O，在視窗中央彈出；⇧⌘L 把鍵盤焦點移到清單。
 @MainActor
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
@@ -40,7 +40,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var pressedRowID: RowID?
     private var lastSelectedWorkspaceID: WorkspaceID?
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
-    /// 標題與 Quick Access 對齊到同一條線。
+    /// 標題對齊到同一條線。
     fileprivate static let contentLeading: CGFloat = 20
     /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
     static let rowContentIndent = contentLeading - 16
@@ -209,16 +209,16 @@ final class WorkspaceSidebarViewController: NSViewController {
         orphanedTaskArea.edgeInsets = NSEdgeInsets(
             top: Spacing.small, left: Self.contentLeading, bottom: Spacing.small, right: Self.contentLeading)
         orphanedTaskArea.isHidden = true
-        let root = NSStackView(views: [headerRow, scrollView, orphanedTaskArea, makeQuickAccess()])
+        let root = NSStackView(views: [headerRow, scrollView, orphanedTaskArea])
         root.orientation = .vertical
         root.alignment = .width
         root.spacing = 0
         // 垂直 NSStackView 的 .width 只讓子 View 彼此等寬，不保證撐滿；明確讓每一段與 Sidebar 同寬，
-        // 否則 Quick Access 會縮成內容寬度並被推到右側。
+        // 否則較窄的一段會縮成內容寬度並被推到右側。
         for section in root.arrangedSubviews {
             section.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         }
-        // 多出的高度交給 Workspace 清單，Quick Access 維持內容高度。
+        // 多出的高度交給 Workspace 清單，其他段維持內容高度。
         scrollView.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
         root.translatesAutoresizingMaskIntoConstraints = false
 
@@ -384,48 +384,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         }
     }
 
-    // MARK: - Quick Access
-
-    private lazy var projectsButton = quickAccessButton(
-        title: "Projects", symbol: "folder", action: #selector(showProjectsMenu(_:)))
-    private lazy var worktreesButton = quickAccessButton(
-        title: "Worktrees", symbol: "square.stack.3d.up", action: #selector(showWorktreesMenu(_:)))
-    /// 沿 responder chain 交給 `MainWindowController.newTask(_:)`。
-    private lazy var newTaskButton: NSButton = {
-        let button = quickAccessButton(title: "新任務", symbol: "plus.square", action: #selector(MainWindowController.newTask(_:)))
-        button.target = nil
-        button.toolTip = "建立任務：新的 worktree 與 branch，並在其中啟動 claude 或 codex（⇧⌘N）"
-        return button
-    }()
-
-    private func makeQuickAccess() -> NSView {
-        let separator = NSBox()
-        separator.boxType = .separator
-        let header = Typography.sectionHeader("QUICK ACCESS")
-        let stack = NSStackView(views: [separator, header, projectsButton, worktreesButton, newTaskButton])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = Spacing.tight
-        stack.setCustomSpacing(Spacing.gutter, after: separator)
-        stack.setCustomSpacing(Spacing.small, after: header)
-        stack.edgeInsets = NSEdgeInsets(
-            top: Spacing.small, left: Self.contentLeading, bottom: Spacing.gutter, right: Self.contentLeading)
-        stack.setContentHuggingPriority(.required, for: .vertical)
-        separator.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -Self.contentLeading * 2).isActive = true
-        return stack
-    }
-
-    private func quickAccessButton(title: String, symbol: String, action: Selector) -> NSButton {
-        let button = NSButton(
-            title: title, image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(),
-            target: self, action: action)
-        button.isBordered = false
-        button.imagePosition = .imageLeading
-        button.contentTintColor = .secondaryLabelColor
-        button.font = Typography.text
-        button.toolTip = "從 \(title) 開啟 Workspace"
-        return button
-    }
+    // MARK: - Projects／Worktrees 選單（⇧⌘O／⌥⌘O）
 
     /// 已建立的 Project；選擇後切換到關聯它的 Workspace，沒有時在 Project 目錄新建。
     func makeProjectsMenu() -> NSMenu {
@@ -474,39 +433,23 @@ final class WorkspaceSidebarViewController: NSViewController {
         view.window?.makeFirstResponder(tableView)
     }
 
+    /// 選單列的「從 Project 開啟」（⇧⌘O）；在視窗中央彈出，Sidebar 收起時也一樣。
     func presentProjectsMenu() {
-        present(makeProjectsMenu(), anchoredTo: projectsButton)
+        presentAtWindowCenter(makeProjectsMenu())
     }
 
-    /// `git worktree list` 會啟動子程序，在背景執行完再顯示選單。
+    /// 選單列的「從 Worktree 開啟」（⌥⌘O）。`git worktree list` 會啟動子程序，在背景執行完再於視窗中央顯示選單。
     func presentWorktreesMenu() {
         guard let id = manager.selectedWorkspace?.id, let directory = manager.currentDirectory(in: id) else {
-            present(makeWorktreesMenu([]), anchoredTo: worktreesButton)
+            presentAtWindowCenter(makeWorktreesMenu([]))
             return
         }
         Task.detached(priority: .userInitiated) { [weak self] in
             let worktrees = GitWorktree.list(at: directory)
             await MainActor.run {
                 guard let self else { return }
-                self.present(self.makeWorktreesMenu(worktrees), anchoredTo: self.worktreesButton)
+                self.presentAtWindowCenter(self.makeWorktreesMenu(worktrees))
             }
-        }
-    }
-
-    @objc private func showProjectsMenu(_ sender: NSButton) {
-        presentProjectsMenu()
-    }
-
-    @objc private func showWorktreesMenu(_ sender: NSButton) {
-        presentWorktreesMenu()
-    }
-
-    /// Sidebar 顯示時在按鈕下方彈出；Sidebar 收起（例如 Focus Mode）時改在視窗中央彈出。
-    private func present(_ menu: NSMenu, anchoredTo button: NSButton) {
-        if button.window != nil && !button.isHiddenOrHasHiddenAncestor {
-            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + Spacing.tight), in: button)
-        } else {
-            presentAtWindowCenter(menu)
         }
     }
 
