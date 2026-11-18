@@ -333,6 +333,26 @@ Tab agent 不在任務的 worktree 裡時，這一節完全不影響任務。「
 10. 開一個 codex Tab agent → 驗證：開啟成功、`status` 正常；同一個目錄再開第二個 codex → 回 `invalid_draft`
 11. `splex task new`、`task list/status/wait` 照舊可用（回歸）
 
+### 9.1 實機驗收結果（2026-11-18，Debug 版 3dc6184＋1800639，claude 2.1.326、codex 0.164.0）
+
+驗收版複製成 `Splex 驗收.app`（bundle id `dev.splex.Splex.acceptance`，資料與 socket 和 Debug／正式版分開），以 `env -i` 乾淨環境啟動（從 claude 裡用 `open` 啟動會繼承 `CLAUDECODE`、`CLAUDE_CODE_SESSION_ID` 等變數），啟動後隱藏並設成透明。呼叫者的 token 由 Workspace 的啟動指令寫出；任務 claude 的 token 從它的程序環境讀取。驗收資料結束後以 shasum 還原。
+
+| # | 結果 |
+|---|---|
+| 1 | 通過：heredoc（`--prompt-file -`）開在主控第 2 個 Tab；主控仍選第 1 個 Tab、前景 App 不變；子 claude 第一則訊息是描述加說明段落，回答「OK」 |
+| 2 | 第一次不符 → 已修（1800639）：wait 在 claude 還沒收到描述前就以 idle 返回（見 D1）。修正後重驗：建立 03:15:30、claude 03:16:18 才收到描述、03:16:29 回答，wait 03:16:36 返回 `idle`、結束碼 0 |
+| 3 | 通過（修正後重驗）：寫檔描述在權限模式 `default` 的 repo 裡，wait 返回 `waiting`、`reason`「等你授權」，檔案沒有建立 |
+| 4 | 通過：第 6 個回 `limit_reached`，列出 5 個的 Workspace 與 Tab 編號；關掉一個後可再開，編號重排；任務 Workspace 裡開也共用同一個上限 |
+| 5 | 通過：`task status <Tab agent ID>`、`tab wait <任務 ID>`、`tab status <任務 ID>` 都回 `bad_request` 並提示另一組指令；混一個 ID 也整個拒絕 |
+| 6 | 通過：任務 claude 在 worktree 開 Tab agent 後，`task status` 的 `agent` 仍是任務自己的 claude，`reason` 列出 worktree 裡的 Tab agent；任務列在 Tab agent 忙碌時是「Tab agent 還在這個 worktree 工作」、閒置時是「worktree 還有 Tab agent 開著」；合併 sheet 出現警示色＋圖示的警告，取消後主 repo 還原。「貼審閱意見仍貼到任務 claude」未在實機操作，由單元測試與 `task status` 的 `agent`（同一個 `agentPane(running:)` 判斷）佐證 |
+| 7 | 通過：worktree 的 Tab agent 開始工作時，檢查結果標成「（過期）」；它 11:26:57 回答完成後，11:27 自動檢查開始並通過 |
+| 8 | 部分：用 lldb 呼叫 Swift 的 `transfer(_:to:)` 卡住，改在 App 結束時把 Tab 寫進另一個 Workspace 的存檔後重開；`tab status` 的 `workspace`／`tab` 跟著窗格變成「其他」第 2 個 Tab，`openedBy` 不變。拖曳當下 shell 不中斷沿用拖曳分割功能既有的驗收 |
+| 9 | 通過：正常結束再重開後 `tab status` 仍查得到；關掉那個 Tab 後回 `not_found`（另外 App 被強制結束兩次，重開後紀錄也都在） |
+| 10 | 通過：codex Tab agent 開啟成功，`status` 從 running 變 idle；第一個還在啟動時，同目錄第二個就回 `invalid_draft`。這台機器負載高，codex 從開啟到開始工作約 4 分半，前 30 秒後 wait 依 unknown 規則返回並提示到 Splex 查看 |
+| 11 | 通過：`task new/list/status/wait` 照舊；`task list`／`status` 的 `reason` 帶 Tab agent 提示 |
+
+**D1（已修，1800639）**：`idle` 的寬限只從建立時間算 15 秒，但登入 shell（`zsh -lic`）初始化在這台機器上要 10～48 秒，claude 出現後、送出描述前會先寫出 idle，於是 `tab wait`／`task wait` 在 agent 還沒開始工作前就返回。改成從「建立時間」與「最後一次看到 `starting`」兩者較晚者起算，並放寬為 30 秒（4.3 表格已更新）。
+
 ## 10. 風險、已知限制與待驗證事項
 
 - **同目錄同時修改**：沒有鎖或隔離，兩個 agent 可能改到同一個檔案、同時 build、或一邊 commit 吃進另一邊的改動；靠描述分工、說明段落與 `--help` 提醒，需要隔離時用 `task new`。
