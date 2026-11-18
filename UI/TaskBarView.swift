@@ -68,8 +68,30 @@ struct TaskBarContext: Equatable {
     let agentStatus: AgentPaneStatus
     /// 檢查狀態；沒有設定檢查或還沒跑過時為 nil，任務列不顯示。
     var checkSummary: TaskCheckSummary?
-    /// 還開在這個任務 worktree 裡、有 agent 在跑的 Tab agent 數量。
-    var worktreeTabAgents: Int = 0
+    var worktreeTabAgents: WorktreeTabAgents = .none
+}
+
+/// 任務 worktree 裡的 Tab agent 是否還開著（窗格前景仍是 agent）、有沒有在忙，決定任務列取代「可以審閱」的句子。
+enum WorktreeTabAgents: Equatable {
+    case none
+    /// 至少一個開著，但都沒有在忙（閒置、在等使用者或讀不到狀態）。
+    case open
+    /// 至少一個在忙；和自動檢查暫緩的「忙」同一個判斷（`AgentPaneStatus.busy`）。
+    case working
+
+    static func summarize(_ statuses: [AgentPaneStatus]) -> WorktreeTabAgents {
+        if statuses.contains(.busy) { return .working }
+        return statuses.contains { $0 != .none } ? .open : .none
+    }
+
+    /// 取代「可以審閱」提示的句子；沒有 Tab agent 開著時為 nil。
+    var reviewHintReplacement: String? {
+        switch self {
+        case .none: nil
+        case .open: "worktree 還有 Tab agent 開著"
+        case .working: "Tab agent 還在這個 worktree 工作"
+        }
+    }
 }
 
 /// 任務 Workspace 內容區最上方的一列：任務名稱、`task/<slug> ← 基底`、狀態，右側是主要動作與更多選單。
@@ -199,14 +221,16 @@ final class TaskBarView: NSView {
     /// 分不出「忙」與「等授權」的 agent（`reportsWaitingForApproval == false`）用另一組句子，關鍵詞放前面，
     /// 因為下一步是任務列最先被截斷的欄位。
     ///
-    /// 任務進行中、原本會提示可以審閱時，若 worktree 裡還有 Tab agent 在工作，改提醒它還沒做完。
-    static func nextStep(for task: TaskModel, status: AgentPaneStatus, worktreeTabAgents: Int = 0) -> String? {
+    /// 任務進行中、原本會提示可以審閱時，若 worktree 裡還有 Tab agent 開著，改提醒它（在忙時說還在工作）。
+    static func nextStep(
+        for task: TaskModel, status: AgentPaneStatus, worktreeTabAgents: WorktreeTabAgents = .none
+    ) -> String? {
         let agent = task.agentType.rawValue
         let canTellApproval = task.agentType.reportsWaitingForApproval
-        let tabAgentStillWorking = worktreeTabAgents > 0
+        let tabAgentHint = worktreeTabAgents.reviewHintReplacement
         switch (task.state, status) {
-        case (.working, .idle) where tabAgentStillWorking, (.working, .none) where tabAgentStillWorking:
-            return "Tab agent 還在這個 worktree 工作"
+        case (.working, .idle) where tabAgentHint != nil, (.working, .none) where tabAgentHint != nil:
+            return tabAgentHint
         case (.working, .idle): return "下一步：審閱（⌥⌘R）"
         case (.working, .busy):
             return canTellApproval ? "\(agent) 在做，等它做完再審閱" : "\(agent) 在做或等授權，等它停下來再審閱"

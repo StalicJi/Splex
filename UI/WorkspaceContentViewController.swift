@@ -77,8 +77,8 @@ final class WorkspaceContentViewController: NSViewController {
     var onShowInspector: (() -> Void)?
     /// 任務 Workspace 裡 agent 的狀態（和 Sidebar 讀同一個來源），給任務列判斷下一步。
     var taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { _ in .none }
-    /// 任務 worktree 裡還有 agent 在跑的 Tab agent 數量。
-    var taskWorktreeTabAgents: (TaskModel) -> Int = { _ in 0 }
+    /// 任務 worktree 裡的 Tab agent 是否還開著、有沒有在忙。
+    var taskWorktreeTabAgents: (TaskModel) -> WorktreeTabAgents = { _ in .none }
     /// 任務的檢查狀態摘要，顯示在任務列；沒有就不顯示。
     var taskCheckSummary: (TaskID) -> TaskCheckSummary? = { _ in nil }
     private let taskBar = TaskBarView()

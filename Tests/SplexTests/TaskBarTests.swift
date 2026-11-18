@@ -88,14 +88,24 @@ final class TaskBarTests: XCTestCase {
         let task = makeTask(in: .working)
         for status in [AgentPaneStatus.idle, .none] {
             XCTAssertEqual(
-                TaskBarView.nextStep(for: task, status: status, worktreeTabAgents: 1),
+                TaskBarView.nextStep(for: task, status: status, worktreeTabAgents: .working),
                 "Tab agent 還在這個 worktree 工作", "\(status)")
             XCTAssertEqual(
-                TaskBarView.nextStep(for: task, status: status, worktreeTabAgents: 0),
+                TaskBarView.nextStep(for: task, status: status, worktreeTabAgents: .open),
+                "worktree 還有 Tab agent 開著", "\(status)")
+            XCTAssertEqual(
+                TaskBarView.nextStep(for: task, status: status, worktreeTabAgents: .none),
                 TaskBarView.nextStep(for: task, status: status), "\(status)")
         }
         XCTAssertEqual(
-            TaskBarView.nextStep(for: task, status: .busy, worktreeTabAgents: 1), "claude 在做，等它做完再審閱")
+            TaskBarView.nextStep(for: task, status: .busy, worktreeTabAgents: .working), "claude 在做，等它做完再審閱")
+    }
+
+    func testWorktreeTabAgentsCountAsWorkingOnlyWhenOneIsBusy() {
+        XCTAssertEqual(WorktreeTabAgents.summarize([]), .none)
+        XCTAssertEqual(WorktreeTabAgents.summarize([.none, .none]), .none, "前景已不是 agent 的窗格不算開著")
+        XCTAssertEqual(WorktreeTabAgents.summarize([.idle, .waiting("等你授權"), .unknown, .none]), .open)
+        XCTAssertEqual(WorktreeTabAgents.summarize([.idle, .busy]), .working)
     }
 
     func testTaskBarForMissingAndCleanupFailedTasks() throws {

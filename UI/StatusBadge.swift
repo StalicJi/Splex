@@ -274,7 +274,8 @@ enum StatusColors {
         let plate: NSColor?
     }
 
-    static let minimumTextContrast: CGFloat = 4.5
+    /// 動態顏色的 provider 不在 main actor 上執行，也要讀得到。
+    nonisolated static let minimumTextContrast: CGFloat = 4.5
 
     static func resolve(
         _ status: SessionStatus, palette: ANSIPalette?, appearance: NSAppearance,

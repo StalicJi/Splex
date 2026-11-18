@@ -91,6 +91,35 @@ final class TaskMergeSheetTests: XCTestCase {
             "這個 worktree 還有 2 個 Tab agent 開著；合併後 worktree 會被刪除，它們還沒存到合併內容裡的改動會遺失。")
     }
 
+    func testTabAgentWarningShowsWarningIconAndColor() throws {
+        let (_, window) = try makeController()
+        let warning = try XCTUnwrap(TaskMergeSheet.tabAgentWarning(count: 1))
+
+        TaskMergeSheet.present(
+            task: task, message: "m", checkLine: "檢查：✓ 通過", tabAgentWarning: warning, on: window,
+            onMerge: { _ in }, onCancel: {})
+
+        let mergeSheet = try sheet(in: window, "顯示 commit 訊息 sheet")
+        let labels = descendants(of: NSTextField.self, in: mergeSheet.contentView)
+        let warningLabel = try XCTUnwrap(labels.first { $0.stringValue == warning })
+        XCTAssertEqual(warningLabel.textColor, TaskMergeSheet.warningColor)
+        let icon = try XCTUnwrap(descendants(of: NSImageView.self, in: warningLabel.superview).first, "警告前面有圖示")
+        XCTAssertEqual(icon.contentTintColor, TaskMergeSheet.warningColor)
+        let checkLabel = try XCTUnwrap(labels.first { $0.stringValue == "檢查：✓ 通過" })
+        XCTAssertEqual(checkLabel.textColor, .secondaryLabelColor, "檢查結果那行維持次要灰字")
+    }
+
+    func testWarningColorIsLegibleInBothAppearances() throws {
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: name))
+            appearance.performAsCurrentDrawingAppearance {
+                let ratio = TaskMergeSheet.warningColor.resolvedSRGB
+                    .contrastRatio(with: NSColor.windowBackgroundColor.resolvedSRGB)
+                XCTAssertGreaterThanOrEqual(ratio, StatusColors.minimumTextContrast, "\(name)")
+            }
+        }
+    }
+
     func testCheckLine() throws {
         let (controller, window) = try makeController()
         let status = failedStatus()

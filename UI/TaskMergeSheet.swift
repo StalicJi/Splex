@@ -31,6 +31,18 @@ final class TaskMergeSheet: NSObject {
         return line
     }
 
+    /// 警告列的文字與圖示色：系統橘；對視窗背景不足 4.5:1 時（淺色外觀）用狀態字同一套方法往黑調深，跟著外觀切換。
+    static let warningColor = NSColor(name: "SplexWarning") { appearance in
+        var color = NSColor.systemOrange
+        appearance.performAsCurrentDrawingAppearance {
+            color = NSColor.systemOrange.adjusted(
+                toContrast: StatusColors.minimumTextContrast, against: NSColor.windowBackgroundColor.resolvedSRGB)
+        }
+        return color
+    }
+
+    private static let contentWidth: CGFloat = 460
+
     /// 合併後 worktree 會被刪除，還開著的 Tab agent 沒存進合併內容的改動會遺失；只警告、不阻擋合併。
     static func tabAgentWarning(count: Int) -> String? {
         guard count > 0 else { return nil }
@@ -73,10 +85,10 @@ final class TaskMergeSheet: NSObject {
             + "合併後會結束這個任務的終端機，並移除 worktree 與 branch \(task.branch)。")
         note.textColor = .secondaryLabelColor
         note.font = .systemFont(ofSize: 11)
-        note.preferredMaxLayoutWidth = 460
+        note.preferredMaxLayoutWidth = Self.contentWidth
 
         messageScrollView.borderType = .bezelBorder
-        messageScrollView.widthAnchor.constraint(equalToConstant: 460).isActive = true
+        messageScrollView.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
         messageScrollView.heightAnchor.constraint(equalToConstant: 140).isActive = true
         messageView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         messageView.isRichText = false
@@ -95,13 +107,14 @@ final class TaskMergeSheet: NSObject {
         let buttons = NSStackView(views: [progress, NSView(), cancelButton, mergeButton])
 
         var views: [NSView] = [title, note]
-        for line in [checkLine, tabAgentWarning].compactMap({ $0 }) {
-            let label = NSTextField(wrappingLabelWithString: line)
+        if let checkLine {
+            let label = NSTextField(wrappingLabelWithString: checkLine)
             label.textColor = .secondaryLabelColor
             label.font = Typography.text
-            label.preferredMaxLayoutWidth = 460
+            label.preferredMaxLayoutWidth = Self.contentWidth
             views.append(label)
         }
+        if let tabAgentWarning { views.append(warningRow(tabAgentWarning)) }
         let stack = NSStackView(views: views + [messageScrollView, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -111,6 +124,25 @@ final class TaskMergeSheet: NSObject {
         messageScrollView.trailingAnchor.constraint(
             lessThanOrEqualTo: stack.trailingAnchor, constant: -stack.edgeInsets.right).isActive = true
         return stack
+    }
+
+    /// 警示圖示＋警示色文字（設定視窗通知權限提示的同一個符號）；文字會換行，圖示對齊第一行。
+    private func warningRow(_ text: String) -> NSView {
+        let icon = NSImageView(image: NSImage(
+            systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil) ?? NSImage())
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: Typography.text.pointSize, weight: .regular)
+        icon.contentTintColor = Self.warningColor
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.textColor = Self.warningColor
+        label.font = Typography.text
+        let row = NSStackView(views: [icon, label])
+        row.orientation = .horizontal
+        row.alignment = .firstBaseline
+        row.spacing = Spacing.tight
+        label.preferredMaxLayoutWidth = Self.contentWidth - icon.intrinsicContentSize.width - row.spacing
+        return row
     }
 
     @objc private func merge() {

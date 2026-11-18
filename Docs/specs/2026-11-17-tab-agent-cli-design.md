@@ -275,8 +275,8 @@ Tab agent 不在任務的 worktree 裡時，這一節完全不影響任務。「
 |---|---|
 | 任務檢查（`TaskCheckCoordinator`） | worktree 裡的 Tab agent 開始一輪工作時，和任務 agent 一樣記進 `lastTurnSeenAt`，已完成的檢查結果標成過期。自動檢查只在「任務 agent 不在忙，而且 worktree 裡沒有忙碌（`AgentPaneStatus.busy`）的 Tab agent」時開始；任務 agent 回答完成時若還有 Tab agent 在忙就先不跑，等最後一個停下來的回答完成訊號再判斷一次 |
 | `task status`／`task wait` | `agent` 仍是任務自己的 agent，「停下來」規則不變。worktree 裡還有前景是 agent 的 Tab agent（`AgentPaneStatus` 不是 `.none`）時，`reason` 加上「這個 worktree 還有 N 個 Tab agent：<Workspace> 第 N 個 Tab（<agent>）…」，原本有 reason 時以「；」接在後面 |
-| 任務列（`TaskBarView`） | 同上條件時，下一步提示改成「Tab agent 還在這個 worktree 工作」，不顯示「可以審閱」 |
-| 合併 sheet（`TaskMergeSheet`） | 同上條件時加一行警告：「這個 worktree 還有 N 個 Tab agent 開著；合併後 worktree 會被刪除，它們還沒存到合併內容裡的改動會遺失。」不阻擋合併 |
+| 任務列（`TaskBarView`） | 同上條件時不顯示「可以審閱」：其中有忙碌（`AgentPaneStatus.busy`）的 Tab agent 時，下一步提示改成「Tab agent 還在這個 worktree 工作」；都沒有在忙時改成「worktree 還有 Tab agent 開著」（2026-11-18 使用者決定） |
+| 合併 sheet（`TaskMergeSheet`） | 同上條件時加一行警告：「這個 worktree 還有 N 個 Tab agent 開著；合併後 worktree 會被刪除，它們還沒存到合併內容裡的改動會遺失。」前面加 `exclamationmark.triangle.fill` 圖示，文字與圖示用警示色（系統橘，對視窗背景不足 4.5:1 時調深；2026-11-18 使用者決定）。不阻擋合併 |
 
 這幾處共用 `WorkspaceManager.tabAgents(under:)` 與 Tab 的 `AgentPaneStatus`，不需要 Control 層的時間規則。
 

@@ -238,7 +238,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { [weak self] in self?.agentPaneStatus(of: $0) ?? .none }
         sidebar.taskAgentPaneStatus = taskAgentPaneStatus
         content.taskAgentPaneStatus = taskAgentPaneStatus
-        content.taskWorktreeTabAgents = { [weak self] in self?.activeTabAgentCount(inWorktreeOf: $0) ?? 0 }
+        content.taskWorktreeTabAgents = { [weak self] in self?.worktreeTabAgents(of: $0) ?? .none }
         // Sidebar 不帶經過時間，檢查執行中時才不會每次輪詢都重載清單。
         sidebar.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0, includesElapsed: false) }
         content.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0) }
@@ -375,6 +375,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 任務 worktree 裡還有 agent 在跑的 Tab agent 數量；和 `task status` 的 `reason` 提示同一個條件。
     func activeTabAgentCount(inWorktreeOf task: TaskModel) -> Int {
         manager.tabAgents(under: task.worktreePath).filter { tabAgentPaneStatus(of: $0) != .none }.count
+    }
+
+    /// 任務列用：任務 worktree 裡的 Tab agent 是否還開著、有沒有在忙。
+    func worktreeTabAgents(of task: TaskModel) -> WorktreeTabAgents {
+        .summarize(manager.tabAgents(under: task.worktreePath).map { tabAgentPaneStatus(of: $0) })
     }
 
     /// 任務的檢查狀態；預設取 `taskChecks`，測試可以換成固定的狀態。
