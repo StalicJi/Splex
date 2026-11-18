@@ -99,7 +99,7 @@ Agent CLI（`Docs/specs/2026-10-23-agent-cli-design.md`）讓 Splex 終端機裡
 | `agent` | 算停下來？ |
 |---|---|
 | `running` | 否 |
-| `idle` | 是，但「這次 App 執行期間看過它是 running 或 waiting」或「建立超過 15 秒」才算 |
+| `idle` | 是，但「這次 App 執行期間看過它是 running 或 waiting」或「建立時間與最後一次看到 `starting` 兩者較晚者已超過 30 秒」才算（2026-11-18 實機驗收修正：原本只從建立算 15 秒，登入 shell 初始化花了 10～24 秒，claude 出現後、送出描述前寫出的 idle 被當成做完；任務同一條規則） |
 | `waiting` | 是 |
 | `unknown` | 持續 30 秒才算 |
 | `starting` | 這次 App 執行期間持續 60 秒才算 |
@@ -292,7 +292,7 @@ Tab agent 不在任務的 worktree 裡時，這一節完全不影響任務。「
 | 使用者在 Tab agent 窗格裡結束 agent、回到 shell | `exited`，`wait` 立刻返回 |
 | 使用者在 Tab agent 窗格裡又手動啟動同種 agent | 前景程式又是同種 agent，狀態照常讀（視為同一個 Tab agent） |
 | Session 重啟（PaneID 不變、SessionID 換新） | 紀錄照常追蹤 |
-| App 重開 | 紀錄從 `workspaces.json` 讀回（先在 `normalizedForLaunch` 對帳）；窗格照現有規則還原並接回 AI 對話；「看過 running」的記憶清空，`idle` 因建立已超過 15 秒立即算停下來 |
+| App 重開 | 紀錄從 `workspaces.json` 讀回（先在 `normalizedForLaunch` 對帳）；窗格照現有規則還原並接回 AI 對話；「看過 running」的記憶清空，`idle` 因建立已超過 30 秒立即算停下來（重開後若先看到 `starting`，從最後一次看到 `starting` 起再等 30 秒） |
 | 窗格已關、紀錄已清 | `status` → `not_found`；`wait` → `gone` |
 | 拿任務 ID 問 `tab`，或拿 Tab agent ID 問 `task` | `bad_request`，提示改用另一組指令 |
 | 同一個目錄兩個 claude | 狀態以 pid 對應，互不干擾；改同一批檔案的衝突由描述分工處理（4.7） |

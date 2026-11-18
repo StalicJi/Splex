@@ -14,7 +14,7 @@ final class AgentStopState {
 
     private static let unknownGracePeriod: TimeInterval = 30
     private static let startingGracePeriod: TimeInterval = 60
-    private static let earlyIdleGracePeriod: TimeInterval = 15
+    private static let earlyIdleGracePeriod: TimeInterval = 30
 
     private let agentPaneStatus: (TaskModel) -> AgentPaneStatus
     private let workspaceStatus: (WorkspaceID) -> SessionStatus?
@@ -35,6 +35,9 @@ final class AgentStopState {
     /// 每個 agent 第一次連續看到 `starting` 的時間；看到別的狀態就清掉。
     /// 不用 `createdAt`：App 重啟後還原的舊 agent 若立刻算停下來，`wait` 會馬上誤回。
     private var startingSince: [Key: Date] = [:]
+    /// 每個 agent 最後一次看到 `starting` 的時間（agent 出現後也保留）。剛啟動的 idle 寬限從這時與建立時間較晚者起算：
+    /// 登入 shell 初始化可能就超過寬限，claude 出現後、送出描述前寫出的 idle 不能當成做完。
+    private var lastSeenStarting: [Key: Date] = [:]
 
     init(
         agentPaneStatus: @escaping (TaskModel) -> AgentPaneStatus,
@@ -92,8 +95,9 @@ final class AgentStopState {
         case .idle:
             stateName = "idle"
             // agent 剛啟動時可能短暫寫出 idle，沒看過它忙過就再等一下。
+            let graceStart = max(createdAt, lastSeenStarting[key] ?? createdAt)
             agentHasStopped = seenActive.contains(key)
-                || current.timeIntervalSince(createdAt) >= Self.earlyIdleGracePeriod
+                || current.timeIntervalSince(graceStart) >= Self.earlyIdleGracePeriod
         case .unknown:
             stateName = "unknown"
             reason = Self.unknownReason(for: agentType)
@@ -106,6 +110,7 @@ final class AgentStopState {
                 reason = startingReason
                 let since = startingSince[key] ?? current
                 startingSince[key] = since
+                lastSeenStarting[key] = current
                 agentHasStopped = current.timeIntervalSince(since) >= Self.startingGracePeriod
             } else {
                 startingSince[key] = nil

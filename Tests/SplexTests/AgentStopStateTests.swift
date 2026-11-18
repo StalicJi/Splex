@@ -41,14 +41,16 @@ final class AgentStopStateTests: XCTestCase {
         XCTAssertEqual(result, .init(agent: "running", reason: nil, hasStopped: false))
     }
 
-    func testEarlyIdleDoesNotStopUntilSeenRunningOr15Seconds() {
+    func testEarlyIdleDoesNotStopUntilSeenRunningOr30Seconds() {
         let state = makeState()
         let task = makeTask()
         paneStatus = .idle
         advance(5)
         XCTAssertEqual(state.evaluate(task), .init(agent: "idle", reason: nil, hasStopped: false))
         advance(10)
-        XCTAssertTrue(state.evaluate(task).hasStopped, "建立超過 15 秒")
+        XCTAssertFalse(state.evaluate(task).hasStopped, "建立 15 秒還在寬限內")
+        advance(15)
+        XCTAssertTrue(state.evaluate(task).hasStopped, "建立超過 30 秒")
 
         let other = makeState()
         let task2 = makeTask()
@@ -57,6 +59,56 @@ final class AgentStopStateTests: XCTestCase {
         paneStatus = .idle
         advance(-20)
         XCTAssertTrue(other.evaluate(task2).hasStopped, "看過 running 後 idle 立刻算停下來")
+    }
+
+    /// 實機驗收：登入 shell 初始化花了 10～24 秒，claude 出現後初始化期間寫出 idle，不能當成已經做完。
+    func testEarlyIdleGraceCountsFromLastSeenStarting() {
+        let state = makeState()
+        let task = makeTask()
+        paneStatus = .none
+        workspace = .running
+        _ = state.evaluate(task)
+        advance(40)
+        XCTAssertEqual(state.evaluate(task).agent, "starting")
+        paneStatus = .idle
+        advance(1)
+        XCTAssertFalse(state.evaluate(task).hasStopped, "從最後一次看到啟動中起算，還沒滿 30 秒")
+        advance(28)
+        XCTAssertFalse(state.evaluate(task).hasStopped)
+        advance(1)
+        XCTAssertTrue(state.evaluate(task).hasStopped)
+    }
+
+    func testTabEarlyIdleGraceCountsFromLastSeenStarting() {
+        let state = makeTabState()
+        let tab = makeTabAgent()
+        tabPane = .none
+        tabSession = .running
+        _ = state.evaluate(tab)
+        advance(25)
+        _ = state.evaluate(tab)
+        tabPane = .idle
+        advance(10)
+        XCTAssertFalse(state.evaluate(tab).hasStopped, "建立已 35 秒，但 agent 出現才 10 秒")
+        advance(20)
+        XCTAssertTrue(state.evaluate(tab).hasStopped)
+    }
+
+    func testIdleLongAfterLastSeenStartingStopsImmediately() {
+        let state = makeTabState()
+        let tab = makeTabAgent()
+        tabPane = .none
+        tabSession = .running
+        _ = state.evaluate(tab)
+        advance(300)
+        tabPane = .idle
+        XCTAssertTrue(state.evaluate(tab).hasStopped, "開完很久才來查，早已做完")
+    }
+
+    func testRestoredIdleAgentStopsImmediately() {
+        paneStatus = .idle
+        advance(3600)
+        XCTAssertTrue(makeState().evaluate(makeTask()).hasStopped, "App 重開後沒看過啟動中，依建立時間算")
     }
 
     func testWaitingStopsWithReason() {
