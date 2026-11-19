@@ -63,6 +63,8 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(usage.fiveHour?.usedPercent, 34, "取最後一筆")
         XCTAssertEqual(usage.weekly?.usedPercent, 56, "10080 分鐘是每週")
         XCTAssertEqual(usage.weekly?.resetsAt, Date(timeIntervalSince1970: 1_792_589_961))
+        XCTAssertEqual(usage.weekly?.observedAt, usage.updatedAt, "收到時間是用量事件的時間")
+        XCTAssertEqual(usage.fiveHour?.observedAt, usage.updatedAt)
         XCTAssertNil(AgentUsageParser.codex(fromRolloutTail: #"{"type":"response_item"}"#, fileDate: Date()))
     }
 
@@ -100,6 +102,33 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(AgentUsageWindow.fresher(window(5, resetsAt: nil), than: current)?.usedPercent, 5, "沒有重設時間無從比較，用新讀到的")
     }
 
+    /// 兩邊都知道收到時間時，較晚收到的就是現況：涵蓋時間到自然重設與手動提前重設。
+    func testFresherWindowPrefersLaterObservation() {
+        func seen(_ percent: Double, resetsAt reset: TimeInterval, at observed: TimeInterval?) -> AgentUsageWindow {
+            AgentUsageWindow(usedPercent: percent, resetsAt: Date(timeIntervalSince1970: reset),
+                             observedAt: observed.map(Date.init(timeIntervalSince1970:)))
+        }
+        let pinned = seen(100, resetsAt: 600_000, at: 1_000)
+        XCTAssertEqual(AgentUsageWindow.fresher(seen(0, resetsAt: 600_000, at: 2_000), than: pinned)?.usedPercent, 0,
+                       "手動重設、重設時間不變：較晚收到的 0% 取代 100%")
+        XCTAssertEqual(AgentUsageWindow.fresher(seen(0, resetsAt: 500_000, at: 2_000), than: pinned)?.usedPercent, 0,
+                       "手動重設、重設時間提早：仍採用較晚收到的")
+        XCTAssertEqual(AgentUsageWindow.fresher(seen(3, resetsAt: 1_200_000, at: 2_000), than: pinned)?.usedPercent, 3,
+                       "時間到自然重設：新區間由較晚收到的 session 帶來")
+
+        let current = seen(0, resetsAt: 600_000, at: 2_000)
+        XCTAssertEqual(AgentUsageWindow.fresher(seen(100, resetsAt: 600_000, at: 1_500), than: current), current,
+                       "很久沒對話的 session 帶來的 100% 擋下")
+        XCTAssertEqual(AgentUsageWindow.fresher(seen(80, resetsAt: 1_200_000, at: 1_500), than: current), current,
+                       "較早收到的數字就算重設時間較晚也擋下")
+        XCTAssertEqual(AgentUsageWindow.fresher(seen(100, resetsAt: 600_000, at: nil), than: current), current,
+                       "不知道何時收到的數字蓋不掉已知時間的")
+        XCTAssertEqual(AgentUsageWindow.fresher(current, than: window(100, resetsAt: 600_000)), current,
+                       "舊格式快照沒有收到時間：換成新數字")
+        XCTAssertEqual(AgentUsageWindow.fresher(seen(20, resetsAt: 600_000, at: 2_000), than: seen(40, resetsAt: 600_000, at: 2_000))?.usedPercent,
+                       40, "收到時間相同時沿用舊規則，同一個區間取較高的")
+    }
+
     /// 截圖的情況：畫面上是新 session 的「5h 6%  7d 28%」，舊 session 寫進來「5h 沒資料、7d 19%」。
     func testUsageKeepsDisplayedNumbersWhenReadingOlderSession() {
         let displayed = usage(window(6, resetsAt: 20_000), window(28, resetsAt: 600_000), updatedAt: 1_000)
@@ -134,6 +163,28 @@ final class AgentUsageTests: XCTestCase {
             .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
         refresh(view)
         XCTAssertEqual(view.usages.first?.weekly?.usedPercent, 47, "新數字照常更新")
+    }
+
+    /// 每週額度被手動提前重設（重設時間不變、百分比變低）時，狀態列跟著較晚收到的數字走，不必重開 Splex。
+    func testStatusViewFollowsManualReset() throws {
+        let reader = try makeReader()
+        AgentUsagePreferences.setEnabled(false, for: .codex)
+        let view = AgentUsageStatusView(reader: reader, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) }, connection: try makeConnection())
+        func writeSnapshot(weekly: Int, observedAt: Int) throws {
+            try #"{"updated_at":\#(observedAt),"rate_limits":{"seven_day":{"used_percentage":\#(weekly),"resets_at":1792800000,"observed_at":\#(observedAt)}}}"#
+                .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
+        }
+        try writeSnapshot(weekly: 100, observedAt: 1_792_229_000)
+        refresh(view)
+        XCTAssertEqual(view.usages.first?.weekly?.usedPercent, 100)
+
+        try writeSnapshot(weekly: 0, observedAt: 1_792_229_900)
+        refresh(view)
+        XCTAssertEqual(view.usages.first?.weekly?.usedPercent, 0, "較晚收到的 0% 取代畫面上的 100%")
+
+        try writeSnapshot(weekly: 100, observedAt: 1_792_229_500)
+        refresh(view)
+        XCTAssertEqual(view.usages.first?.weekly?.usedPercent, 0, "較早收到的舊數字不會蓋回去")
     }
 
     // MARK: - 讀檔

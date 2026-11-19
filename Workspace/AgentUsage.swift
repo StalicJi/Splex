@@ -6,6 +6,7 @@ import Foundation
 /// - Claude Code：由 Splex 接上的 statusline 轉接腳本經 `splex usage record-claude` 寫成 `~/.claude/splex-usage.json`，
 ///   或由使用者自己的 statusline 腳本寫入（把 Claude Code 傳入的 `rate_limits` 存成
 ///   `{"updated_at": 秒, "rate_limits": {"five_hour": {...}, "seven_day": {...}}}`，欄位見 Claude Code 的 statusline 文件）。
+///   每個區間可以另外帶 `observed_at`（秒，該 session transcript 的修改時間），合併時用它分辨新舊，見 `AgentUsageWindow.fresher`。
 /// - Codex：Codex CLI 每次回應都在 `~/.codex/sessions/年/月/日/rollout-*.jsonl` 寫一筆含 `rate_limits` 的事件
 ///   （`primary` 是 300 分鐘、`secondary` 是 10080 分鐘）。這是 Codex 的內部紀錄格式，沒有公開文件，改版時可能要跟著調整。
 enum AgentUsageProvider: String, CaseIterable, Sendable {
@@ -55,16 +56,19 @@ enum AgentUsageParser {
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let limits = findRateLimits(in: object)
             else { continue }
+            let timestamp = (object["timestamp"] as? String).flatMap { ISO8601DateFormatter.withFractionalSeconds.date(from: $0) }
+            let observedAt = timestamp ?? fileDate
             var fiveHour: AgentUsageWindow?
             var weekly: AgentUsageWindow?
             for (key, isFirst) in [("primary", true), ("secondary", false)] {
-                guard let raw = limits[key] as? [String: Any], let parsed = window(raw, percentKey: "used_percent") else { continue }
+                guard let raw = limits[key] as? [String: Any],
+                      let parsed = window(raw, percentKey: "used_percent", observedAt: observedAt)
+                else { continue }
                 let minutes = (raw["window_minutes"] as? Double) ?? (isFirst ? 300 : 10_080)
                 if minutes <= 24 * 60 { fiveHour = parsed } else { weekly = parsed }
             }
             guard fiveHour != nil || weekly != nil else { continue }
-            let timestamp = (object["timestamp"] as? String).flatMap { ISO8601DateFormatter.withFractionalSeconds.date(from: $0) }
-            return AgentUsage(provider: .codex, fiveHour: fiveHour, weekly: weekly, updatedAt: timestamp ?? fileDate)
+            return AgentUsage(provider: .codex, fiveHour: fiveHour, weekly: weekly, updatedAt: observedAt)
         }
         return nil
     }
@@ -78,10 +82,10 @@ enum AgentUsageParser {
         return nil
     }
 
-    private static func window(_ raw: Any?, percentKey: String) -> AgentUsageWindow? {
+    private static func window(_ raw: Any?, percentKey: String, observedAt: Date) -> AgentUsageWindow? {
         guard let raw = raw as? [String: Any], let percent = raw[percentKey] as? Double else { return nil }
         let resetsAt = (raw["resets_at"] as? Double).map(Date.init(timeIntervalSince1970:))
-        return AgentUsageWindow(usedPercent: percent, resetsAt: resetsAt)
+        return AgentUsageWindow(usedPercent: percent, resetsAt: resetsAt, observedAt: observedAt)
     }
 }
 

@@ -16,7 +16,7 @@ enum ClaudeUsageRecorder {
     /// 回傳是否真的寫了檔：輸入無效、沒有比現有快照更新的數字、編碼失敗或寫入失敗都回 false。
     @discardableResult
     static func record(statusLineInput: Data, snapshotURL: URL, now: Date) -> Bool {
-        guard let incoming = ClaudeUsageSnapshot.decode(statusLineInput, fileDate: now) else { return false }
+        guard let incoming = ClaudeUsageSnapshot.decodeStatusLineInput(statusLineInput, now: now) else { return false }
         let existingData = try? Data(contentsOf: snapshotURL)
         let existing = existingData.flatMap { ClaudeUsageSnapshot.decode($0, fileDate: .distantPast) }
         let merged = ClaudeUsageSnapshot.encode(incoming.keepingFresher(than: existing))

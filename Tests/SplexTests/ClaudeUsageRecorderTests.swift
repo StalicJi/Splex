@@ -16,11 +16,40 @@ final class ClaudeUsageRecorderTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    private func input(fiveHour: Double? = nil, weekly: Double? = nil) -> Data {
+    private func input(fiveHour: Double? = nil, weekly: Double? = nil, transcript: URL? = nil) -> Data {
         var limits: [String: Any] = [:]
         if let fiveHour { limits["five_hour"] = ["used_percentage": fiveHour, "resets_at": 1_800_010_000] }
         if let weekly { limits["seven_day"] = ["used_percentage": weekly, "resets_at": 1_800_500_000] }
-        return try! JSONSerialization.data(withJSONObject: ["rate_limits": limits])
+        var object: [String: Any] = ["rate_limits": limits]
+        if let transcript { object["transcript_path"] = transcript.path }
+        return try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    /// 一個 session 的 transcript，修改時間設成 `modified`（代表這個 session 最後一次收到回應的時間）。
+    private func transcript(_ name: String, modified: Date) throws -> URL {
+        let url = directory.appending(path: "\(name).jsonl")
+        try Data().write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+        return url
+    }
+
+    /// 每週額度被手動提前重設：重設時間不變，剛對話過的 session 帶來 0%；很久沒對話的 session 還帶著 100%。
+    func testRecordFollowsLatestSessionAfterManualReset() throws {
+        try Data(#"{"rate_limits":{"seven_day":{"resets_at":1800500000,"used_percentage":100}},"updated_at":100}"#.utf8)
+            .write(to: snapshotURL)
+        let active = try transcript("active", modified: now.addingTimeInterval(-5.7))
+        let idle = try transcript("idle", modified: now.addingTimeInterval(-3_600))
+
+        XCTAssertTrue(ClaudeUsageRecorder.record(statusLineInput: input(weekly: 0, transcript: active), snapshotURL: snapshotURL, now: now))
+        var windows = try XCTUnwrap(ClaudeUsageSnapshot.decode(try Data(contentsOf: snapshotURL), fileDate: .distantPast))
+        XCTAssertEqual(windows.weekly?.usedPercent, 0, "舊格式快照換成剛收到的 0%")
+        XCTAssertEqual(windows.weekly?.observedAt, now.addingTimeInterval(-6), "收到時間取 transcript 修改時間的整秒")
+
+        XCTAssertFalse(ClaudeUsageRecorder.record(statusLineInput: input(weekly: 100, transcript: idle), snapshotURL: snapshotURL, now: now))
+        XCTAssertFalse(ClaudeUsageRecorder.record(statusLineInput: input(weekly: 100), snapshotURL: snapshotURL, now: now),
+                       "找不到 transcript 的 session 也蓋不掉")
+        windows = try XCTUnwrap(ClaudeUsageSnapshot.decode(try Data(contentsOf: snapshotURL), fileDate: .distantPast))
+        XCTAssertEqual(windows.weekly?.usedPercent, 0, "舊 session 的 100% 不會蓋回去")
     }
 
     func testRecordWritesSnapshot() throws {
