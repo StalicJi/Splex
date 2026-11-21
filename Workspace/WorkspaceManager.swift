@@ -1085,8 +1085,18 @@ final class WorkspaceManager {
         } else {
             return nil
         }
-        let paneCount = workspace.tabs.reduce(0) { $0 + $1.layout.paneIDs.count }
-        return paneCount > 1 ? "\(paneName(of: line.sessionID)) · \(line.text)" : line.text
+        let sessions = workspace.tabs.flatMap { tab in tab.layout.paneIDs.compactMap { tab.paneSessions[$0] } }
+        guard sessions.count > 1 else { return line.text }
+        return "\(distinctPaneName(of: line.sessionID, among: sessions)) · \(line.text)"
+    }
+
+    /// 窗格名稱；同一個 Workspace 裡有同名的窗格（例如兩個都叫 zsh）時，依 Tab 與版面順序加編號（「zsh 2」），
+    /// 不然 Sidebar 的「窗格名稱 · 」分不出是哪一個在等。
+    private func distinctPaneName(of sessionID: SessionID, among sessions: [SessionID]) -> String {
+        let name = paneName(of: sessionID)
+        let sameName = sessions.filter { paneName(of: $0) == name }
+        guard sameName.count > 1, let index = sameName.firstIndex(of: sessionID) else { return name }
+        return "\(name) \(index + 1)"
     }
 
     /// 某個終端機的提示；沒有時為 nil。

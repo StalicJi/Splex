@@ -784,9 +784,9 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue(texts.contains("web#65"))
         XCTAssertTrue(texts.contains(" · Task"))
         XCTAssertTrue(texts.contains("有欄位的單"))
-        XCTAssertTrue(texts.contains("小明 開的 · 指派給你 · 5 分前更新"))
+        XCTAssertTrue(texts.contains("小明 開的 · 指派給你 · 5 分鐘前更新"))
         XCTAssertTrue(texts.contains("bug"))
-        XCTAssertTrue(texts.contains("v1"))
+        XCTAssertTrue(texts.contains("里程碑 v1"), "寫出里程碑，和標籤分得出來")
         XCTAssertTrue(texts.contains("期限 11/20"))
         XCTAssertTrue(texts.contains("內文"))
         XCTAssertTrue(texts.contains("描述"))
@@ -799,9 +799,9 @@ final class GitLabViewTests: XCTestCase {
         texts = visibleTexts(in: detail)
         XCTAssertTrue(texts.contains("沒有描述。"))
         XCTAssertFalse(texts.contains("bug"))
-        XCTAssertFalse(texts.contains("v1"))
+        XCTAssertFalse(texts.contains("里程碑 v1"))
         XCTAssertFalse(texts.contains { $0.hasPrefix("期限") }, "沒有期限就不顯示小標")
-        XCTAssertTrue(texts.contains("小明 開的 · 未指派 · 10 分前更新"))
+        XCTAssertTrue(texts.contains("小明 開的 · 未指派 · 10 分鐘前更新"))
     }
 
     func testNotesStates() throws {
@@ -824,7 +824,7 @@ final class GitLabViewTests: XCTestCase {
 
         detail.show(item: item, me: nil, notes: .loaded(GitLabNotes(notes: [note], hasMore: false)), baseURL: base, now: now)
         var texts = visibleTexts(in: detail)
-        XCTAssertTrue(texts.contains("小華 · 2 分"))
+        XCTAssertTrue(texts.contains("小華 · 2 分鐘前"))
         XCTAssertTrue(texts.contains("留言內容"))
         XCTAssertTrue(texts.contains("1"), "右側顯示的則數")
         XCTAssertFalse(descendants(of: NSButton.self, in: detail).contains { $0.title == "在瀏覽器看全部留言" })

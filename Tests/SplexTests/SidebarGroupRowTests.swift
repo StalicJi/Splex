@@ -53,6 +53,23 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertLessThanOrEqual(chevron.convert(chevron.bounds, to: cell).maxX, cell.bounds.maxX)
     }
 
+    /// 提示一行放得下時維持 60pt，不然下面空一大塊；放不下才加高到 74pt 換兩行。Sidebar 拖寬後重新判斷。
+    func testNoticeRowGrowsOnlyWhenTextNeedsTwoLines() throws {
+        try makeSidebar(workspaces: [("a", nil), ("b", nil)], selecting: "a", width: 240)
+        let b = try XCTUnwrap(ids["b"])
+        let pane = try XCTUnwrap(manager.workspace(b)?.selectedTab?.activePaneID)
+        let session = try XCTUnwrap(manager.sessionID(for: pane, in: b))
+
+        _ = manager.raiseAgentAlert(.failed(agentID: "x", name: "lint", reason: nil), for: session)
+        layoutWindow()
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: 1), 60, "「子代理失敗：lint」一行放得下")
+
+        let long = "已經把登入 API 的錯誤處理改好，測試全部通過，接下來要不要順便整理 log 的格式？"
+        _ = manager.raiseAgentAlert(.answered(long, at: Date()), for: session)
+        layoutWindow()
+        XCTAssertEqual(delegate.tableView!(table, heightOfRow: 1), 74, "長的回答要兩行")
+    }
+
     /// 右側只寫成員數，不寫 ⌘ 編號範圍（「5 個 · ⌘2–6」的 6 會被看成數量）：
     /// 有成員排得到編號、沒有成員排得到編號，Sidebar 寬或窄，都一樣。
     func testGroupRowShowsOnlyMemberCountWhetherOrNotMembersAreNumbered() throws {

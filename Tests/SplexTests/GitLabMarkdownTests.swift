@@ -85,6 +85,16 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertTrue(render("<details>x</details>").string.contains("<details>x</details>"))
     }
 
+    /// 段落、清單、表格之間留距離，清單項目之間不留；表格的格子不加（會撐高格子）。
+    func testBlocksAreSpacedButListItemsAreNot() throws {
+        let text = render("開頭段落\n\n1. 第一項\n2. 第二項\n\n| 欄 |\n|--|\n| 格 |\n\n結尾段落")
+        XCTAssertEqual(paragraphStyle(of: text, at: "開頭段落")?.paragraphSpacing, GitLabMarkdown.blockSpacing)
+        XCTAssertEqual(paragraphStyle(of: text, at: "第一項")?.paragraphSpacing ?? 0, 0, "同一份清單的項目之間不留")
+        XCTAssertEqual(paragraphStyle(of: text, at: "第二項")?.paragraphSpacing, GitLabMarkdown.blockSpacing, "清單和表格之間要留")
+        XCTAssertEqual(paragraphStyle(of: text, at: "格")?.paragraphSpacing ?? 0, 0)
+        XCTAssertEqual(paragraphStyle(of: text, at: "結尾段落")?.paragraphSpacingBefore, GitLabMarkdown.blockSpacing, "表格後面的段落前面留")
+    }
+
     private func tableBlock(of text: NSAttributedString, at needle: String) -> NSTextTableBlock? {
         paragraphStyle(of: text, at: needle)?.textBlocks.first as? NSTextTableBlock
     }

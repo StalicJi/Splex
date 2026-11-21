@@ -97,6 +97,49 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(highlighted.size, try expectedSize("arrow.triangle.branch"), "強調時大小不變")
     }
 
+    /// 視窗窄到終端機區放不下時自動收起 Inspector，變寬後再打開；使用者自己收起的不會被自動打開。
+    func testInspectorAutoHidesInNarrowWindowAndReturnsWhenWide() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1180, height: 720))
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        XCTAssertTrue(controller.isInspectorVisible)
+
+        window.setContentSize(NSSize(width: 760, height: 520))
+        waitForLayout()
+        XCTAssertFalse(controller.isInspectorVisible, "760 寬扣掉 Sidebar 與 Inspector，終端機區不到 480pt")
+
+        window.setContentSize(NSSize(width: 1180, height: 720))
+        waitForLayout()
+        XCTAssertTrue(controller.isInspectorVisible, "變寬後自動打開")
+
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        window.setContentSize(NSSize(width: 760, height: 520))
+        waitForLayout()
+        window.setContentSize(NSSize(width: 1180, height: 720))
+        waitForLayout()
+        XCTAssertFalse(controller.isInspectorVisible, "使用者自己收起的不自動打開")
+    }
+
+    /// Sidebar 預設 240pt，比最窄的 220pt 寬一點，成員名稱比較不會被截掉中間。
+    func testSidebarDefaultsTo240Points() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1180, height: 720))
+        waitForLayout()
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        XCTAssertEqual(split.splitViewItems[0].viewController.view.frame.width, 240, accuracy: 1)
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        XCTAssertEqual(split.splitViewItems[0].viewController.view.frame.width, 240, accuracy: 1, "打開 Inspector 不壓 Sidebar")
+    }
+
     /// 一個正常、一個活著但有失敗提示、一個已結束：Sidebar 算「程序存活」，顯示 2/3；Inspector 不再顯示終端機數量。
     func testSidebarShowsLiveTerminalCount() throws {
         let manager = makeManager()
@@ -141,7 +184,7 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(controller.isInspectorVisible)
         let texts = visibleTexts(in: window)
         XCTAssertTrue(texts.contains("AI 窗格"))
-        XCTAssertTrue(texts.contains("這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。"), "只有 shell 窗格時是空狀態")
+        XCTAssertTrue(texts.contains("沒有 Claude Code 或 Codex 窗格。"), "只有 shell 窗格時是空狀態")
         for removed in ["TERMINALS", "Branch", "Project", "未關聯"] {
             XCTAssertFalse(texts.contains(removed), "不該再有「\(removed)」")
         }

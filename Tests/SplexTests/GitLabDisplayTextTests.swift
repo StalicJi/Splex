@@ -32,6 +32,19 @@ final class GitLabDisplayTextTests: XCTestCase {
         )
     }
 
+    /// 句子裡寫完整：「7 時」會被讀成 7 點。
+    func testTimeAgoSpellsOutUnits() {
+        let now = date(2026, 11, 12)
+        func text(_ secondsAgo: TimeInterval) -> String {
+            GitLabDisplayText.timeAgo(now.addingTimeInterval(-secondsAgo), now: now, calendar: calendar)
+        }
+        XCTAssertEqual(text(30), "剛剛")
+        XCTAssertEqual(text(5 * 60), "5 分鐘前")
+        XCTAssertEqual(text(7 * 3600), "7 小時前")
+        XCTAssertEqual(text(2 * 86_400), "2 天前")
+        XCTAssertEqual(text(31 * 86_400), "10/12")
+    }
+
     func testPersonUsesYouForMe() {
         XCTAssertEqual(GitLabDisplayText.person(Fixtures.alice, me: Fixtures.alice), "你")
         XCTAssertEqual(GitLabDisplayText.person(Fixtures.bob, me: Fixtures.alice), "小華")
@@ -46,12 +59,12 @@ final class GitLabDisplayTextTests: XCTestCase {
         let assignedToMe = Fixtures.item(author: Fixtures.alice, assignees: [Fixtures.bob], updatedAt: fiveMinutesAgo)
         XCTAssertEqual(
             GitLabDisplayText.byline(for: assignedToMe, me: Fixtures.bob, now: now),
-            "小明 開的 · 指派給你 · 5 分前更新"
+            "小明 開的 · 指派給你 · 5 分鐘前更新"
         )
         let several = Fixtures.item(author: Fixtures.alice, assignees: [Fixtures.bob, Fixtures.alice], updatedAt: fiveMinutesAgo)
         XCTAssertEqual(
             GitLabDisplayText.byline(for: several, me: Fixtures.bob, now: now),
-            "小明 開的 · 指派給你、小明 · 5 分前更新"
+            "小明 開的 · 指派給你、小明 · 5 分鐘前更新"
         )
         let unassigned = Fixtures.item(author: Fixtures.alice, assignees: [], updatedAt: now)
         XCTAssertEqual(
@@ -60,7 +73,7 @@ final class GitLabDisplayTextTests: XCTestCase {
         )
         XCTAssertEqual(
             GitLabDisplayText.byline(for: assignedToMe, me: nil, now: now),
-            "小明 開的 · 指派給小華 · 5 分前更新"
+            "小明 開的 · 指派給小華 · 5 分鐘前更新"
         )
     }
 

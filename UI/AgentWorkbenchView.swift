@@ -26,7 +26,7 @@ final class AgentWorkbenchView: NSView {
     private let countGroup = NSStackView()
     private var shownStatusCounts: [AgentPaneSummary.StatusCount] = []
     private let header: NSStackView
-    private let emptyLabel = NSTextField(wrappingLabelWithString: "這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。")
+    private let emptyLabel = NSTextField(wrappingLabelWithString: "沒有 Claude Code 或 Codex 窗格。")
     private let cardStack = NSStackView()
     private let scroll: VerticalScrollView
     /// 標題列與空狀態說明左右各縮排一個卡片內距，與卡片內文字從同一條線開始。

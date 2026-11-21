@@ -275,8 +275,9 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         var tags: [GitLabTagView] = item.labels.map { GitLabTagView(text: NSAttributedString(
             string: $0, attributes: [.font: Typography.text, .foregroundColor: NSColor.labelColor])) }
         if let milestone = item.milestone, !milestone.isEmpty {
+            // 寫出「里程碑」，不然和標籤長得一樣分不出來（期限也是這樣寫「期限 11/20」）。
             tags.append(GitLabTagView(text: NSAttributedString(
-                string: milestone, attributes: [.font: Typography.text, .foregroundColor: NSColor.labelColor])))
+                string: "里程碑 \(milestone)", attributes: [.font: Typography.text, .foregroundColor: NSColor.labelColor])))
         }
         if let due = item.dueDate.flatMap(GitLabDisplayText.dueDate) {
             tags.append(GitLabTagView(text: dueText(due)))
@@ -347,7 +348,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         for (index, note) in notes.enumerated() {
             if index > 0 { views.append(Self.makeSeparator()) }
             let author = GitLabDisplayText.person(note.author, me: me)
-            let time = GitLabDisplayText.relativeTime(note.createdAt, now: now)
+            let time = GitLabDisplayText.timeAgo(note.createdAt, now: now)
             let meta = NSTextField(labelWithString: "\(author) · \(time)")
             meta.font = Typography.text
             meta.textColor = .secondaryLabelColor

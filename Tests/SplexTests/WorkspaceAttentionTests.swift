@@ -289,6 +289,18 @@ final class WorkspaceAttentionTests: XCTestCase {
         XCTAssertEqual(manager.attentionLine(in: a), "Test-M · 終端機響鈴")
     }
 
+    /// 兩個窗格同名（都叫 zsh）時加上依版面順序的編號，才分得出是哪一個在等。
+    func testAttentionLineNumbersPanesWithSameName() throws {
+        let manager = makeManager()
+        let (a, claudeSession, _) = try makeSplitWorkspace(in: manager)
+        claudeSession.codingAgent = nil
+        for session in engine.createdSessions { session.title = "zsh" }
+
+        claudeSession.simulateAttention(.bell)
+
+        XCTAssertEqual(manager.attentionLine(in: a), "zsh 2 · 終端機響鈴")
+    }
+
     func testAttentionLineNamesStillWaitingPane() throws {
         let manager = makeManager()
         let (a, _, claudeSessionID) = try makeSplitWorkspace(in: manager)

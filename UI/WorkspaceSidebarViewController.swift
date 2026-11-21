@@ -39,6 +39,8 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 這次滑鼠按下時點到的列；用識別值記，點擊過程中列可能變動。連點的第二下以後是 nil。
     private var pressedRowID: RowID?
     private var lastSelectedWorkspaceID: WorkspaceID?
+    /// 上次判斷提示列高度時的表格寬度。
+    private var measuredTableWidth: CGFloat = 0
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
     /// 標題對齊到同一條線。
     fileprivate static let contentLeading: CGFloat = 20
@@ -773,8 +775,33 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         case .ssh:
             Self.sshRowHeight
         case .workspace(let workspace):
-            if case .notice = workspace.detail { Self.noticeRowHeight } else { tableView.rowHeight }
+            Self.needsTwoLines(workspace.detail, tableWidth: tableView.bounds.width)
+                ? Self.noticeRowHeight : tableView.rowHeight
         }
+    }
+
+    /// 提示一行放得下時用一般列高，放不下才加高換兩行；不然只有一行的提示（「子代理失敗：lint」）下面會空一大塊。
+    /// 寬度是估的（source list 左右各內縮約 16pt，再扣列內縮、提示圖示、檢查符號），多扣 8pt 保守一點：
+    /// 估錯時寧可多留一行，也不要把兩行的字塞進一行高的列被切掉。
+    fileprivate static func needsTwoLines(_ detail: Detail, tableWidth: CGFloat) -> Bool {
+        guard case .notice(let text, let check) = detail else { return false }
+        let iconWidth: CGFloat = 12
+        let checkWidth: CGFloat = check == nil ? 0 : 10 + Spacing.small
+        let available = tableWidth - 2 * 16 - 2 * rowContentIndent - iconWidth - Spacing.tight - checkWidth - 8
+        let textWidth = (text as NSString).size(withAttributes: [.font: Typography.text]).width
+        return textWidth > available
+    }
+
+    /// Sidebar 拖寬拖窄時，提示列要重新判斷一行還是兩行。
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let width = tableView.bounds.width
+        guard abs(width - measuredTableWidth) > 0.5 else { return }
+        measuredTableWidth = width
+        let noticeRows = IndexSet(rows.indices.filter { index in
+            if case .workspace(let workspace) = rows[index], case .notice = workspace.detail { true } else { false }
+        })
+        if !noticeRows.isEmpty { tableView.noteHeightOfRows(withIndexesChanged: noticeRows) }
     }
 
     fileprivate static let noticeRowHeight: CGFloat = 74

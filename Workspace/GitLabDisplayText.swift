@@ -32,12 +32,21 @@ enum GitLabDisplayText {
         return "\(author) 開的 · \(assignment) · \(updateText(item.updatedAt, now: now))"
     }
 
-    /// 「5 分前更新」；剛剛與日期不接「前」。
+    /// 「5 分鐘前更新」；剛剛與日期不接「前」。
     private static func updateText(_ date: Date, now: Date) -> String {
-        let relative = relativeTime(date, now: now)
-        if relative == "剛剛" { return "剛剛更新" }
-        let isElapsedAmount = relative.hasSuffix("分") || relative.hasSuffix("時") || relative.hasSuffix("天")
-        return isElapsedAmount ? "\(relative)前更新" : "\(relative) 更新"
+        let ago = timeAgo(date, now: now)
+        if ago == "剛剛" { return "剛剛更新" }
+        return ago.hasSuffix("前") ? "\(ago)更新" : "\(ago) 更新"
+    }
+
+    /// 句子裡用的完整寫法：「5 分鐘前」「7 小時前」「3 天前」，剛剛與日期照 `relativeTime`。
+    /// 清單右側空間小才用「7 時」這種縮寫；放在句子裡（留言、更新時間）會被讀成「7 點」。
+    static func timeAgo(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let relative = relativeTime(date, now: now, calendar: calendar)
+        for (short, full) in [(" 分", " 分鐘前"), (" 時", " 小時前"), (" 天", " 天前")] where relative.hasSuffix(short) {
+            return String(relative.dropLast(short.count)) + full
+        }
+        return relative
     }
 
     /// 只接受 `yyyy-MM-dd`，其他格式回傳 nil。

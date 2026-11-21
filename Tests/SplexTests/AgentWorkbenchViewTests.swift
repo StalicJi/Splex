@@ -145,12 +145,12 @@ final class AgentWorkbenchViewTests: XCTestCase {
         let workbench = laidOut(AgentWorkbenchView())
         workbench.show([], now: now)
 
-        XCTAssertTrue(visibleTexts(in: workbench).contains("這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。"))
+        XCTAssertTrue(visibleTexts(in: workbench).contains("沒有 Claude Code 或 Codex 窗格。"))
         XCTAssertTrue(try countGroup(in: workbench).isHiddenOrHasHiddenAncestor, "沒有卡片時不顯示數量")
         XCTAssertTrue(workbench.cards.isEmpty)
 
         workbench.show([summary()], now: now)
-        XCTAssertFalse(visibleTexts(in: workbench).contains("這個 Workspace 沒有執行 Claude Code 或 Codex 的窗格。"))
+        XCTAssertFalse(visibleTexts(in: workbench).contains("沒有 Claude Code 或 Codex 窗格。"))
     }
 
     /// 每秒更新、窗格組成不變時，卡片 View 是同一個物件，不拆掉重建（避免閃爍）。

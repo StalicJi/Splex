@@ -32,20 +32,46 @@ enum GitLabMarkdown {
         let output = NSMutableAttributedString()
         var markedListItems = Set<Int>()
         var endsWithTable = false
+        var previousIsListItem = false
         for block in blocks(of: parsed) {
+            let structure = Structure(components: block.components)
+            let isListItem = structure.listDepth > 0 && !structure.isTable
+            // 同一份清單的項目之間不加，其他區塊（段落、標題、清單、表格）之間留一點距離，不然會黏在一起。
+            let separatesBlocks = output.length > 0 && !(previousIsListItem && isListItem)
             // 表格每一格都自帶段落結尾的換行，接在表格後面的區塊不用再補。
             if output.length > 0, !endsWithTable {
                 output.append(NSAttributedString(string: "\n", attributes: [.font: Typography.text]))
+                if separatesBlocks { setBlockSpacing(in: output, at: output.length - 1, before: false) }
             }
-            let table = Structure(components: block.components).isTable ? self.table(of: block, context: context) : nil
+            let start = output.length
+            let table = structure.isTable ? self.table(of: block, context: context) : nil
             output.append(table ?? rendered(block, context: context, markedListItems: &markedListItems))
+            // 表格後面的區塊：表格最後一格不能加段落間距（會撐高那一格），改在下一段前面加。
+            if separatesBlocks, endsWithTable, output.length > start {
+                setBlockSpacing(in: output, at: start, before: true)
+            }
             endsWithTable = table != nil
+            previousIsListItem = isListItem
         }
         if endsWithTable {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
         }
         fitTableWidths(in: output)
         return output
+    }
+
+    /// 區塊之間的距離。
+    static let blockSpacing: CGFloat = 6
+
+    /// 在 `location` 所在的段落加段落間距（`before` 為 true 時加在前面）；表格的格子不動，以免撐高格子。
+    private static func setBlockSpacing(in text: NSMutableAttributedString, at location: Int, before: Bool) {
+        let paragraph = (text.string as NSString).paragraphRange(for: NSRange(location: location, length: 0))
+        text.enumerateAttribute(.paragraphStyle, in: paragraph) { value, range, _ in
+            let base = (value as? NSParagraphStyle) ?? .default
+            guard base.textBlocks.isEmpty, let style = base.mutableCopy() as? NSMutableParagraphStyle else { return }
+            if before { style.paragraphSpacingBefore = blockSpacing } else { style.paragraphSpacing = blockSpacing }
+            text.addAttribute(.paragraphStyle, value: style, range: range)
+        }
     }
 
     /// GitLab 的圖片可以在 `)` 後面接 `{width=900 height=474}`；解析器不認得，會原樣顯示，所以先拿掉。

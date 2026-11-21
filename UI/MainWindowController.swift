@@ -45,6 +45,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let inspectorItem: NSSplitViewItem
     /// 進入 Focus Mode 前 Sidebar 與 Inspector 是否收起；nil 表示不在 Focus Mode。
     private var stateBeforeFocusMode: (sidebarCollapsed: Bool, inspectorCollapsed: Bool)?
+    /// 視窗太窄時自動收起的 Inspector；變寬時再打開。使用者自己收起的不算。
+    private var isInspectorAutoHidden = false
     /// Sidebar 收起或展開時，把品牌項目從工具列拿掉或放回。
     private var sidebarCollapseObservation: NSKeyValueObservation?
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
@@ -143,6 +145,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // 狀態欄位固定佔 52pt，再窄名稱與 branch 就放不下。
         sidebarItem.minimumThickness = 220
         sidebarItem.maximumThickness = 360
+        // 預設比最窄多 20pt：220pt 時成員名稱（例如「app 重構登入流程」）常被截掉中間。拖窄仍可到 220pt。
+        sidebar.view.setFrameSize(NSSize(width: Self.defaultSidebarWidth, height: sidebar.view.frame.height))
+        // 比 Inspector（defaultLow + 10）高：一樣高時打開 Inspector 會把 Sidebar 擠回最窄，空間應該從終端機區拿。
+        sidebarItem.holdingPriority = .defaultLow + 20
         // 系統的 inspector 項目需要 macOS 14，這裡用一般可收合的項目，預設收起。
         inspectorItem = NSSplitViewItem(viewController: inspector)
         inspectorItem.canCollapse = true
@@ -423,7 +429,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var isFocusModeOn: Bool { stateBeforeFocusMode != nil }
 
     @objc func toggleInspectorPanel(_ sender: Any?) {
+        // 使用者自己按的開關優先：窄視窗下也照開，之後不再自動打開剛被他收起的 Inspector。
+        isInspectorAutoHidden = false
         setInspectorCollapsed(isInspectorVisible)
+    }
+
+    /// Inspector 開著時終端機區至少要留的寬度；再窄窗格標題列與狀態列就被切到看不懂。
+    static let minimumTerminalWidthWithInspector: CGFloat = 480
+    static let defaultSidebarWidth: CGFloat = 240
+
+    func windowDidResize(_ notification: Notification) {
+        updateInspectorForWindowWidth()
+    }
+
+    /// 視窗變窄到終端機區放不下時自動收起 Inspector（不動使用者的開關），變寬後再打開。
+    /// 比照審閱畫面的簡報面板：寬度不夠時收起，而不是把內容擠到被裁切。Focus Mode 期間不管。
+    func updateInspectorForWindowWidth() {
+        guard !isFocusModeOn, let window else { return }
+        let sidebarWidth = sidebarItem.isCollapsed ? 0 : sidebar.view.frame.width
+        let terminalWidth = window.contentLayoutRect.width - sidebarWidth - inspectorItem.minimumThickness
+        let isTooNarrow = terminalWidth < Self.minimumTerminalWidthWithInspector
+        if isTooNarrow, isInspectorVisible {
+            isInspectorAutoHidden = true
+            inspectorItem.isCollapsed = true
+        } else if !isTooNarrow, isInspectorAutoHidden {
+            isInspectorAutoHidden = false
+            setInspectorCollapsed(false)
+        }
     }
 
     /// 點窗格標題列的「子代理 N」：打開 Inspector，已經打開時也把作用中窗格的卡片捲出來。
