@@ -45,6 +45,22 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
     }
 
+    /// 取消落在「已 attach、run() 還沒回來」的空檔時，子程序也要被結束，不能等它跑完。
+    /// 0～3ms 之間各取消一次；修正前大多數時間點都要等 sleep 跑完（負載高時這個空檔更大）。
+    func testCancellationDuringLaunchStillTerminatesProcess() async {
+        let runner = self.runner
+        var slowOffsets: [Int] = []
+        for offset in 0..<30 {
+            let start = ContinuousClock.now
+            let task = Task { try await runner.run(URL(fileURLWithPath: "/bin/sleep"), ["3"], timeout: .seconds(10)) }
+            try? await Task.sleep(for: .microseconds(offset * 100))
+            task.cancel()
+            _ = try? await task.value
+            if ContinuousClock.now - start > .milliseconds(1500) { slowOffsets.append(offset) }
+        }
+        XCTAssertEqual(slowOffsets, [], "這些時間點取消後仍等 sleep 跑完")
+    }
+
     func testMissingExecutableIsLaunchFailed() async {
         do {
             _ = try await runner.run(URL(fileURLWithPath: "/nonexistent/tool"), [], timeout: .seconds(5))

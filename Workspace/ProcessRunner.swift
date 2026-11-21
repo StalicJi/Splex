@@ -64,6 +64,10 @@ struct ProcessRunner: ProcessRunning {
         } catch {
             throw ProcessRunnerError.launchFailed(error.localizedDescription)
         }
+        // attach 之後、run() 回來之前被取消或逾時時，`end()` 看到的程序還沒在跑，不會結束它；
+        // 不補這一步，子程序會照常跑完（逾時的話可能永遠等下去）。run() 回來後 isRunning 已是 true，
+        // 之後才到的取消由 `end()` 結束，兩邊不會漏。
+        if handle.endReason != nil { process.terminate() }
 
         // 兩條 pipe 都要同時讀，任何一條緩衝區塞滿都會卡住子程序。
         let errorData = DataBox()
