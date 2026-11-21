@@ -2106,6 +2106,43 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(replyComposers(in: other.detailView).first?.text, "回覆草稿", "展開的討論串也跟著")
     }
 
+    private func replyCount(inThread id: String, of itemID: Int) -> Int? {
+        guard case .loaded(let notes) = board.notesState(for: itemID) else { return nil }
+        return notes.threads.first { $0.id == id }.map { $0.notes.count - 1 }
+    }
+
+    /// 回覆框在注音組字中時，留言重讀不重建卡片：重建會把回覆框搬到新卡片，焦點掉到視窗、組字就斷了。
+    /// 字送出（確定）後才補做重建，回覆框放進新卡片、焦點還在。
+    func testNotesRebuildWaitsForReplyComposition() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        let detail = controller.detailView
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        let reply = try XCTUnwrap(replyComposers(in: detail).first)
+        typeText("你", into: reply)
+        reply.textView.setMarkedText("ㄏㄠˇ", selectedRange: NSRange(location: 3, length: 0),
+                                     replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(window.firstResponder === reply.textView)
+        let parent = reply.superview
+
+        transport.set("discussions/1", .respond(discussions([("dA", ["甲串", "新回覆"])])))
+        await refreshAndWait()
+        await waitUntil { self.replyCount(inThread: "dA", of: 1) == 1 }
+        layOut()
+        XCTAssertTrue(reply.superview === parent, "組字中回覆框不搬家")
+        XCTAssertTrue(reply.textView.hasMarkedText(), "組字還在")
+        XCTAssertTrue(window.firstResponder === reply.textView)
+        XCTAssertTrue(detail.hasDeferredNotesRebuild)
+        XCTAssertFalse(visibleTexts(in: detail).contains("新回覆"), "還沒重建")
+
+        reply.textView.insertText("好", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await waitUntil { !detail.hasDeferredNotesRebuild }
+        layOut()
+        XCTAssertTrue(visibleTexts(in: detail).contains("新回覆"), "送字後補做重建")
+        XCTAssertTrue(reply.isDescendant(of: try card(containing: "甲串", in: detail)))
+        XCTAssertTrue(window.firstResponder === reply.textView, "回覆框仍有焦點")
+        XCTAssertEqual(reply.text, "你好")
+    }
+
     func testTypingSurvivesBoardRefresh() async throws {
         await showItemWithThreads([("dA", ["甲串"])])
         let detail = controller.detailView

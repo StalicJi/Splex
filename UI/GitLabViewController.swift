@@ -572,6 +572,10 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private func storeDraft(_ text: String, for target: IssueReplyTarget) {
         guard case let (board, itemID)? = shownItem else { return }
         board.setDraft(text, for: IssueReplyKey(itemID: itemID, target: target))
+        // 組字中延後的留言重建，在字確定後補做；排到下一輪，輸入法同一個按鍵裡接著設定的組字字才不會被重建打斷。
+        if detailView.hasDeferredNotesRebuild {
+            DispatchQueue.main.async { [weak self] in self?.render() }
+        }
     }
 
     /// 新增留言框的 Esc 讓焦點回到清單（再按一次才關閉我的單）；回覆框的 Esc 或「取消」收起回覆框。

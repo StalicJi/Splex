@@ -14,7 +14,8 @@ final class IssueComposerTextView: NSTextView {
         guard isReturn, flags == .command, window?.firstResponder === self else {
             return super.performKeyEquivalent(with: event)
         }
-        onCommandReturn?()
+        // 注音組字中不送出還沒確定的字；仍要吃掉這個鍵，不然會接著觸發選單的「在瀏覽器開啟」。
+        if !hasMarkedText() { onCommandReturn?() }
         return true
     }
 
@@ -57,6 +58,11 @@ final class IssueComposerView: NSView, NSTextViewDelegate {
         get { textView.string }
         set {
             guard textView.string != newValue else { return }
+            // 組字中的字不會觸發 textDidChange，草稿只有已確定的部分；寫回的正是這份草稿時不能把組字蓋掉。
+            if textView.hasMarkedText() {
+                let committed = (textView.string as NSString).replacingCharacters(in: textView.markedRange(), with: "")
+                if committed == newValue { return }
+            }
             textView.string = newValue
             textView.setSelectedRange(NSRange(location: (newValue as NSString).length, length: 0))
             textDidChangeInternally()

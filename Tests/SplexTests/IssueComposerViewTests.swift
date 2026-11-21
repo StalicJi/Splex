@@ -124,4 +124,40 @@ final class IssueComposerViewTests: XCTestCase {
         composer.text = "換掉了"
         XCTAssertEqual(composer.textView.selectedRange(), NSRange(location: 3, length: 0))
     }
+
+    /// 注音組字中，字還沒確定、不會觸發 textDidChange，草稿裡只有已確定的字；畫面寫回同一份草稿時不能把組字蓋掉。
+    private func startComposing(_ composer: IssueComposerView) {
+        composer.focus()
+        composer.textView.insertText("你", replacementRange: NSRange(location: NSNotFound, length: 0))
+        composer.textView.setMarkedText("ㄏㄠˇ", selectedRange: NSRange(location: 3, length: 0),
+                                        replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    func testWritingBackSameDraftKeepsMarkedText() {
+        let composer = makeComposer(.reply)
+        startComposing(composer)
+        XCTAssertTrue(composer.textView.hasMarkedText())
+
+        composer.text = "你"
+        XCTAssertTrue(composer.textView.hasMarkedText(), "組字還在")
+        XCTAssertEqual(composer.textView.string, "你ㄏㄠˇ")
+
+        composer.text = "換掉了"
+        XCTAssertFalse(composer.textView.hasMarkedText(), "內容不同時照常覆蓋")
+        XCTAssertEqual(composer.textView.string, "換掉了")
+    }
+
+    func testCommandReturnWhileComposingIsLeftToTheInputMethod() {
+        let composer = makeComposer(.newComment)
+        var sent: [String] = []
+        composer.onSend = { sent.append($0) }
+        startComposing(composer)
+        XCTAssertTrue(composer.textView.performKeyEquivalent(with: commandReturn()), "吃掉 ⌘↩，不讓選單開瀏覽器")
+        XCTAssertTrue(sent.isEmpty, "不送出還沒確定的注音")
+        XCTAssertTrue(composer.textView.hasMarkedText())
+
+        composer.textView.insertText("好", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(composer.textView.performKeyEquivalent(with: commandReturn()))
+        XCTAssertEqual(sent, ["你好"])
+    }
 }

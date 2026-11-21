@@ -69,6 +69,8 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     var onDraftChange: ((IssueReplyTarget, String) -> Void)?
     var onComposerCancel: ((IssueReplyTarget) -> Void)?
     var copiedFeedbackDuration = GitLabDetailView.defaultCopiedFeedbackDuration
+    /// 回覆框在組字中時延後的留言段重建；字確定後控制器再畫一次補上。
+    private(set) var hasDeferredNotesRebuild = false
 
     private let openURL: (URL) -> Void
     private let documentView = GitLabFlippedView()
@@ -198,9 +200,14 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         }
 
         let notesKey = NotesRenderKey(state: notes ?? .loading, minute: Int(now.timeIntervalSince1970 / 60))
-        if itemChanged || notesKey != shownNotes {
-            rebuildNotes(notesKey.state, item: item, me: me, baseURL: baseURL, now: now)
-            shownNotes = notesKey
+        if itemChanged || notesKey != shownNotes || hasDeferredNotesRebuild {
+            // 重建會把回覆框搬到新卡片，焦點會掉到視窗、注音組字跟著中斷；同一張單就等字確定再重建。
+            if !isNewSelection, replyComposer?.textView.hasMarkedText() == true {
+                hasDeferredNotesRebuild = true
+            } else {
+                rebuildNotes(notesKey.state, item: item, me: me, baseURL: baseURL, now: now)
+                shownNotes = notesKey
+            }
         }
         if isNewSelection { scrollToTop() }
     }
@@ -334,6 +341,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         var footerViews: [NSView] = []
         var bodyViews: [NSView] = []
         let replyHadFocus = replyComposer.map(isFocused) ?? false
+        hasDeferredNotesRebuild = false
         threadCards = []
         notesAreLoaded = false
 
