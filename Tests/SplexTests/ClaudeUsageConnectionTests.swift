@@ -575,7 +575,9 @@ final class ClaudeUsageConnectionTests: XCTestCase {
         try Data(script.utf8).write(to: scriptURL)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
-        let run = try runStatusLine(timeout: 2)
+        // 沿用預設的 10 秒上限：真的無限遞迴時永遠不會結束，上限多長都抓得到。原本的 2 秒太緊：
+        // 這段要啟動約 7 個程序，負載高時單一個 sh 啟動實測最慢 0.78 秒，整段實測最慢 2.7 秒，會被誤判成遞迴。
+        let run = try runStatusLine()
 
         XCTAssertEqual(run.exitCode, 0)
         XCTAssertEqual(run.stdout, "")
