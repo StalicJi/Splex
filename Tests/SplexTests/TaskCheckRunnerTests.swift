@@ -157,8 +157,11 @@ final class TaskCheckRunnerTests: XCTestCase {
         let running = Task { await runner.run(checks, startFingerprint: nil) { _ in } }
         try await waitForFile("ready")
 
+        // 碼表要在 cancel() 之前開始：之後才開始的話，主執行緒在兩者之間被系統暫停多久，量到的就少多久，
+        // 負載高時會低於下限（實測暫停約 110ms，量到 0.44 秒）。
+        let cancelledAt = Date()
         runner.cancel(force: false)
-        let elapsed = await secondsUntilDone(running, limit: 5)
+        let elapsed = await secondsUntilDone(running, since: cancelledAt, limit: 5)
         // 沒有放棄上限時會一直補送 SIGKILL；測試結束前放手，避免卡住整個測試。
         stuck.value = false
         let run = await running.value
@@ -170,12 +173,12 @@ final class TaskCheckRunnerTests: XCTestCase {
     }
 
     func testTimeoutGivesUpWhenMainCannotBeKilled() async throws {
-        // 模擬殺不死的主程序：SIGKILL 不送出，TERM 又被忽略，主程序只能等它自己結束。
-        let signals = ProcessGroupSignals(
-            send: { group, signal in if signal != SIGKILL { _ = killpg(group, signal) } },
-            hasLiveMembers: ProcessGroupSignals.system.hasLiveMembers)
+        // 模擬殺不死的主程序：runner 送的訊號（TERM、KILL）都送不到，主程序只能等它自己結束。
+        // 不用 shell 的 `trap '' TERM`：逾時從啟動就開始算，負載高時 shell 還沒執行到 trap 就收到 TERM 而結束，
+        // main.pid 寫不出來（實測 12 輪失敗 6 輪）。
+        let signals = ProcessGroupSignals(send: { _, _ in }, hasLiveMembers: ProcessGroupSignals.system.hasLiveMembers)
         let runner = TaskCheckRunner(groupSignals: signals)
-        let checks = plan(["trap '' TERM; echo $$ > main.pid; sleep 30"], timeout: 0.3) {
+        let checks = plan(["echo $$ > main.pid; sleep 30"], timeout: 0.3) {
             $0.terminateGrace = 0.3
             $0.abandonAfterKill = 0.2
         }
@@ -183,7 +186,7 @@ final class TaskCheckRunnerTests: XCTestCase {
         let main = try await waitForPID("main.pid")
         defer { killpg(main, SIGKILL) }
 
-        let elapsed = await secondsUntilDone(running, limit: 5)
+        let elapsed = await secondsUntilDone(running, since: Date(), limit: 5)
         // 沒有放棄上限時 poll 會無限等主程序結束；直接殺掉群組讓 run 回傳，測試才不會卡住。
         if elapsed == nil { killpg(main, SIGKILL) }
         let run = await running.value
@@ -436,10 +439,12 @@ final class TaskCheckRunnerTests: XCTestCase {
         }
     }
 
-    /// 在 `limit` 秒內回傳就給經過的秒數，否則回傳 nil（呼叫端要負責讓 task 結束）。
-    private func secondsUntilDone(_ task: Task<TaskCheckRun, Never>, limit: TimeInterval) async -> TimeInterval? {
+    /// 在 `limit` 秒內回傳就給從 `startedAt` 起經過的秒數，否則回傳 nil（呼叫端要負責讓 task 結束）。
+    /// `startedAt` 由呼叫端在觸發動作（例如 cancel）之前取，量到的時間才不會少掉中間被系統暫停的那段。
+    private func secondsUntilDone(
+        _ task: Task<TaskCheckRun, Never>, since startedAt: Date, limit: TimeInterval
+    ) async -> TimeInterval? {
         let done = LockedFlag(false)
-        let startedAt = Date()
         Task {
             _ = await task.value
             done.value = true
