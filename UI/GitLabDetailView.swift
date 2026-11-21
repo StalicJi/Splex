@@ -95,8 +95,8 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private var composerSource: IssueSource?
     private var threadCards: [IssueThreadCard] = []
     private var replies = IssueReplyContext.empty
-    /// 回覆框有焦點時，留言重新讀取讓它暫時離開畫面；放回來時把焦點還給它（期間焦點沒有被別人拿走才還）。
-    private var restoresReplyFocus = false
+    /// 留言段目前是不是讀好的討論串；讀取中或失敗時還不知道展開中的討論串在不在。
+    private var notesAreLoaded = false
 
     /// 留言的內容加上「現在」所在的分鐘；時間過了一分鐘，相對時間要重算。
     private struct NotesRenderKey: Equatable {
@@ -188,10 +188,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         let isNewSelection = item.id != shownItem?.id || item.source != shownItem?.source
         let itemChanged = isNewSelection || item != shownItem || me != shownMe
             || baseURL != shownBaseURL || byline != shownByline
-        if isNewSelection {
-            resetCopyFeedback()
-            restoresReplyFocus = false
-        }
+        if isNewSelection { resetCopyFeedback() }
         if itemChanged {
             rebuildItem(item, byline: byline, baseURL: baseURL)
             shownItem = item
@@ -338,6 +335,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         var bodyViews: [NSView] = []
         let replyHadFocus = replyComposer.map(isFocused) ?? false
         threadCards = []
+        notesAreLoaded = false
 
         switch state {
         case .loading:
@@ -350,6 +348,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
             let retry = GitLabTextButton(title: "重試", action: #selector(retryNotes(_:)), target: self)
             bodyViews = [message, retry]
         case .loaded(let notes):
+            notesAreLoaded = true
             if notes.threads.isEmpty {
                 bodyViews = [Self.secondaryLabel(notes.hasMore ? "最近 100 筆動態裡沒有留言。" : "還沒有留言。")]
             } else {
@@ -364,8 +363,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
 
         views.append(notesHeader(count: shownCount))
         views += bodyViews + footerViews
-        setNotesViews(views)
-        placeReplyComposer(hadFocus: replyHadFocus)
+        setNotesViews(views) { placeReplyComposer(hadFocus: replyHadFocus) }
     }
 
     private func notesHeader(count: Int?) -> NSView {
@@ -460,24 +458,31 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         replyComposer.focus()
     }
 
-    /// 回覆框放進展開中的討論串卡片（取代「回覆」），其餘卡片換回按鈕；展開中的討論串不在畫面上就先拿掉。
+    /// 回覆框放進展開中的討論串卡片（取代「回覆」），其餘卡片換回按鈕。
+    /// 留言重新讀取中或讀取失敗時，回覆框先留在留言區（新增留言框上面），焦點與輸入法組字才不會因為離開視窗而中斷；
+    /// 讀好了但討論串不見了才拿掉（控制器接著收起）。
     private func placeReplyComposer(hadFocus: Bool) {
         guard let replyComposer else { return }
         let expanded = replies.expandedThreadID.flatMap { id in threadCards.first { $0.threadID == id } }
         if let expanded {
             expanded.showReplyComposer(replyComposer)
             replyComposer.textView.setAccessibilityLabel("回覆 \(expanded.openingAuthor) 開頭的討論串")
+        } else if replies.expandedThreadID != nil, !notesAreLoaded {
+            keepInNotes(replyComposer)
+        } else {
+            replyComposer.removeFromSuperview()
         }
         for card in threadCards where card !== expanded { card.showReplyComposer(nil) }
-        if expanded == nil { replyComposer.removeFromSuperview() }
+        // 換到另一個父 View 時 AppKit 可能交出焦點；原本有焦點、也沒被別人拿走就還給它。
+        if hadFocus, replyComposer.window != nil, isFocusFree { replyComposer.focus() }
+    }
 
-        let wantsFocus = hadFocus || restoresReplyFocus
-        if expanded != nil {
-            if wantsFocus, isFocusFree { replyComposer.focus() }
-            restoresReplyFocus = false
-        } else {
-            restoresReplyFocus = wantsFocus && replies.expandedThreadID != nil
-        }
+    private func keepInNotes(_ composer: IssueComposerView) {
+        guard composer.superview !== notesStack else { return }
+        let index = newCommentComposer.flatMap { notesStack.arrangedSubviews.firstIndex(of: $0) }
+            ?? notesStack.arrangedSubviews.count
+        notesStack.insertArrangedSubview(composer, at: index)
+        composer.widthAnchor.constraint(equalTo: notesStack.widthAnchor).isActive = true
     }
 
     private func isFocused(_ composer: IssueComposerView) -> Bool {
@@ -492,21 +497,25 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     }
 
     /// 留言段的內容換掉，但新增留言框一直留在最下面（同一個物件，不拿下來）。
-    private func setNotesViews(_ views: [NSView]) {
-        for view in notesStack.arrangedSubviews where view !== newCommentComposer {
-            notesStack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
+    /// 先放新的 View、`placeComposers` 把回覆框搬進新卡片，最後才拿掉舊的，回覆框從頭到尾都在視窗裡。
+    private func setNotesViews(_ views: [NSView], placeComposers: () -> Void) {
+        let oldViews = notesStack.arrangedSubviews.filter { $0 !== newCommentComposer && $0 !== replyComposer }
         for (index, view) in views.enumerated() {
             notesStack.insertArrangedSubview(view, at: index)
             view.widthAnchor.constraint(equalTo: notesStack.widthAnchor).isActive = true
         }
-        guard let composer = newCommentComposer else { return }
-        if composer.superview !== notesStack {
+        if let composer = newCommentComposer, composer.superview !== notesStack {
             notesStack.addArrangedSubview(composer)
             composer.widthAnchor.constraint(equalTo: notesStack.widthAnchor).isActive = true
         }
-        if let last = views.last { notesStack.setCustomSpacing(Spacing.gutter, after: last) }
+        placeComposers()
+        for view in oldViews {
+            notesStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        if let composer = newCommentComposer, let index = notesStack.arrangedSubviews.firstIndex(of: composer), index > 0 {
+            notesStack.setCustomSpacing(Spacing.gutter, after: notesStack.arrangedSubviews[index - 1])
+        }
     }
 
     // MARK: - 共用零件

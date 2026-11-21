@@ -100,6 +100,10 @@ final class GitLabBoard {
     private var notesTask: Task<Void, Never>?
     private var notesCache: [Int: NotesState] = [:]
     private var postStates: [IssueReplyKey: IssuePostState] = [:]
+    /// 草稿與每張單展開回覆框的討論串（spec 5.5）。board 一個來源一份、所有 Workspace 共用，
+    /// 所以換 Workspace、關掉再打開、留言重新讀取都留著；只在記憶體，由「我的單」畫面讀寫。
+    private var drafts: [IssueReplyKey: String] = [:]
+    private var expandedThreadIDs: [Int: String] = [:]
 
     private(set) var state: ListState = .idle
     private(set) var selectedID: Int?
@@ -274,6 +278,20 @@ final class GitLabBoard {
 
     func postState(for key: IssueReplyKey) -> IssuePostState { postStates[key] ?? .idle }
 
+    func draft(for key: IssueReplyKey) -> String? { drafts[key] }
+
+    /// 空字串等於沒有草稿。只記下來、不通知畫面（打字的那個畫面已經是最新的）。
+    func setDraft(_ text: String, for key: IssueReplyKey) {
+        drafts[key] = text.isEmpty ? nil : text
+    }
+
+    func expandedThreadID(forItemID id: Int) -> String? { expandedThreadIDs[id] }
+
+    /// 同一張單一次只展開一個討論串；nil 收起。不通知畫面，由呼叫的畫面自己更新。
+    func setExpandedThreadID(_ threadID: String?, forItemID id: Int) {
+        expandedThreadIDs[id] = threadID
+    }
+
     /// 對目前選取的單送出；結果記在送出當下那張單的 key，之後換單或單離開清單都不受影響。
     /// 成功與「不確定」都會重新讀取留言；成功另外把自己的留言記成已讀。
     func post(_ body: String, to target: IssueReplyTarget) async -> Bool {
@@ -369,8 +387,11 @@ final class GitLabBoard {
     }
 
     /// 網址改變：整個回到初始狀態，已讀紀錄也屬於舊主機，一併清掉；篩選跟著 Workspace，留著。
+    /// 草稿與展開狀態也屬於舊主機的單（新主機的單 id 可能撞號），一起清掉；取消勾選（clearData）則留著。
     func reset() {
         discardData()
+        drafts.removeAll()
+        expandedThreadIDs.removeAll()
         (transport as? URLSessionGitLabTransport)?.invalidate()
         transport = nil
         environment.seenStore.reset()

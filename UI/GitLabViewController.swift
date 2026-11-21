@@ -66,18 +66,6 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         var isData = false
     }
 
-    /// 兩個來源的單 id 可能相同，所以草稿與展開狀態要連來源一起記。
-    private struct IssueItemKey: Hashable {
-        let source: IssueSource
-        let itemID: Int
-    }
-
-    /// 草稿依「來源＋單＋送出目標」分開保存（spec 5.5）。
-    private struct IssueDraftKey: Hashable {
-        let item: IssueItemKey
-        let target: IssueReplyTarget
-    }
-
     var onClose: (() -> Void)?
 
     private let gitLabBoard: GitLabBoard
@@ -116,10 +104,6 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private let closeButton = ContentHeaderButtons.close(
         label: "關閉", target: nil, action: #selector(GitLabActions.toggleGitLab(_:)))
     private var shownMessage: Message?
-    /// 草稿只在記憶體；換單、換 Workspace、關掉再打開、留言重新讀取都留著，送出成功才清掉那一筆。
-    private var drafts: [IssueDraftKey: String] = [:]
-    /// 每張單展開回覆框的討論串；同一張單一次只展開一個。
-    private var expandedThreads: [IssueItemKey: String] = [:]
 
     init(
         gitLabBoard: GitLabBoard, gitHubBoard: GitLabBoard, resolver: IssueScopeResolver,
@@ -550,27 +534,29 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     // MARK: - 留言與回覆
 
-    /// 詳細內容顯示的就是目前 board 選取的單（待定期間也是）。
-    private var shownItemKey: IssueItemKey? {
+    /// 詳細內容顯示的單：目前 board 選取的單（待定期間也是）。草稿與展開狀態存在那個 board，
+    /// board 一個來源一份、所有 Workspace 共用，所以換 Workspace 也看得到同一份草稿（spec 5.5）。
+    private var shownItem: (board: GitLabBoard, itemID: Int)? {
         guard let board = currentBoard, let item = board.selectedItem else { return nil }
-        return IssueItemKey(source: board.source, itemID: item.id)
+        return (board, item.id)
     }
 
     /// 依目前的單算出輸入框要顯示的草稿、送出狀態與展開的討論串，交給詳細內容（不重建留言卡片）。
     /// 展開中的討論串在讀到的留言裡不見了就收起；草稿留著。
     private func showReplies() {
-        guard let board = currentBoard, let key = shownItemKey else { return }
-        let notes = board.notesState(for: key.itemID)
-        if case .loaded(let loaded)? = notes, let expanded = expandedThreads[key],
+        guard case let (board, itemID)? = shownItem else { return }
+        let notes = board.notesState(for: itemID)
+        if case .loaded(let loaded)? = notes, let expanded = board.expandedThreadID(forItemID: itemID),
            !loaded.threads.contains(where: { $0.id == expanded }) {
-            expandedThreads[key] = nil
+            board.setExpandedThreadID(nil, forItemID: itemID)
         }
-        let expanded = expandedThreads[key]
+        let expanded = board.expandedThreadID(forItemID: itemID)
         var context = IssueReplyContext.empty
         context.expandedThreadID = expanded
         for target in [IssueReplyTarget.newComment] + (expanded.map { [.thread($0)] } ?? []) {
-            context.drafts[target] = drafts[IssueDraftKey(item: key, target: target)]
-            context.states[target] = board.postState(for: IssueReplyKey(itemID: key.itemID, target: target))
+            let key = IssueReplyKey(itemID: itemID, target: target)
+            context.drafts[target] = board.draft(for: key)
+            context.states[target] = board.postState(for: key)
         }
         // 留言還在讀取或讀取失敗時不知道討論串的狀態，送出後也沒地方顯示，所以不能送出（spec 5.3）。
         if case .loaded? = notes { context.canPost = !isScopePending }
@@ -578,21 +564,21 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 
     private func setExpandedThread(_ id: String?) {
-        guard let key = shownItemKey else { return }
-        expandedThreads[key] = id
+        guard case let (board, itemID)? = shownItem else { return }
+        board.setExpandedThreadID(id, forItemID: itemID)
         showReplies()
     }
 
     private func storeDraft(_ text: String, for target: IssueReplyTarget) {
-        guard let key = shownItemKey else { return }
-        drafts[IssueDraftKey(item: key, target: target)] = text.isEmpty ? nil : text
+        guard case let (board, itemID)? = shownItem else { return }
+        board.setDraft(text, for: IssueReplyKey(itemID: itemID, target: target))
     }
 
     /// 新增留言框的 Esc 讓焦點回到清單（再按一次才關閉我的單）；回覆框的 Esc 或「取消」收起回覆框。
     /// 送出中不理會，結果回來前畫面要留在原處。
     private func composerDidCancel(_ target: IssueReplyTarget) {
-        guard let board = currentBoard, let key = shownItemKey,
-              board.postState(for: IssueReplyKey(itemID: key.itemID, target: target)) != .sending else { return }
+        guard case let (board, itemID)? = shownItem,
+              board.postState(for: IssueReplyKey(itemID: itemID, target: target)) != .sending else { return }
         switch target {
         case .newComment:
             focusList()
@@ -603,15 +589,17 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     /// 送出目前選取的單；成功才清掉草稿並收起回覆框。失敗與不確定的提示由 board 的送出狀態顯示。
     private func post(_ body: String, to target: IssueReplyTarget) {
-        guard !isScopePending, let board = currentBoard, let key = shownItemKey else { return }
+        guard !isScopePending, case let (board, itemID)? = shownItem else { return }
         Task { [weak self] in
             // board 送出的是「當下選取」的單；排程期間換了單就不送，免得送到另一張。
-            guard board.selectedItem?.id == key.itemID else { return }
+            guard board.selectedItem?.id == itemID else { return }
             let succeeded = await board.post(body, to: target)
-            guard succeeded, let self else { return }
-            drafts[IssueDraftKey(item: key, target: target)] = nil
-            if case .thread(let id) = target, expandedThreads[key] == id { expandedThreads[key] = nil }
-            render()
+            guard succeeded else { return }
+            board.setDraft("", for: IssueReplyKey(itemID: itemID, target: target))
+            if case .thread(let id) = target, board.expandedThreadID(forItemID: itemID) == id {
+                board.setExpandedThreadID(nil, forItemID: itemID)
+            }
+            self?.render()
         }
     }
 

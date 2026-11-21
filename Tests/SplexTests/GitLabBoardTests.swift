@@ -636,6 +636,30 @@ final class GitLabBoardTests: XCTestCase {
 
     private let newCommentKey = IssueReplyKey(itemID: 1, target: .newComment)
 
+    /// 草稿與展開中的討論串存在 board（一個來源一份），所有 Workspace 的「我的單」共用（spec 5.5）。
+    /// 取消勾選（clearData）後留著；換網址（reset）是另一台主機的單，id 會撞，一起清掉。
+    func testDraftsAndExpandedThreadSurviveClearDataButNotReset() {
+        let threadKey = IssueReplyKey(itemID: 1, target: .thread("d1"))
+        board.setDraft("新留言", for: newCommentKey)
+        board.setDraft("回覆", for: threadKey)
+        board.setExpandedThreadID("d1", forItemID: 1)
+        XCTAssertEqual(board.draft(for: newCommentKey), "新留言")
+        XCTAssertEqual(board.draft(for: threadKey), "回覆")
+        XCTAssertNil(board.draft(for: IssueReplyKey(itemID: 2, target: .newComment)))
+        XCTAssertEqual(board.expandedThreadID(forItemID: 1), "d1")
+
+        board.setDraft("", for: threadKey)
+        XCTAssertNil(board.draft(for: threadKey), "清空就是沒有草稿")
+
+        board.clearData()
+        XCTAssertEqual(board.draft(for: newCommentKey), "新留言")
+        XCTAssertEqual(board.expandedThreadID(forItemID: 1), "d1")
+
+        board.reset()
+        XCTAssertNil(board.draft(for: newCommentKey))
+        XCTAssertNil(board.expandedThreadID(forItemID: 1))
+    }
+
     func testSuccessfulPostReloadsNotesAndDoesNotAddUnread() async {
         await loadOneItemForPosting()
         await settle()

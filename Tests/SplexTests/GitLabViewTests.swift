@@ -1926,7 +1926,7 @@ final class GitLabViewTests: XCTestCase {
         transport.set("discussions/1", .hold)
         await makeController()
         await refreshAndWait()
-        await waitUntil { self.transport.heldCount("discussions/1") == 1 }
+        await waitUntil { self.transport.heldCount("discussions/1") >= 1 }
         layOut()
         let loading = try newCommentComposer(in: controller.detailView)
         XCTAssertTrue((loading.superview as? NSStackView)?.arrangedSubviews.last === loading, "固定在留言區最下面")
@@ -2053,6 +2053,57 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(closeCount, 0)
         controller.listView.table.keyDown(with: try keyEvent(53, characters: "\u{1b}"))
         XCTAssertEqual(closeCount, 1, "再按一次 Esc 照舊關閉我的單")
+    }
+
+    /// 重新讀取留言期間（自動更新、⌘R、送出結果不確定後的重讀）回覆框不離開視窗，焦點與打到一半的字都不變。
+    func testReplyBoxStaysInWindowWhileNotesReload() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        let detail = controller.detailView
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        let reply = try XCTUnwrap(replyComposers(in: detail).first)
+        typeText("回覆打字中", into: reply)
+
+        transport.set("discussions/1", .hold)
+        board.refresh()
+        await waitUntil { self.transport.heldCount("discussions/1") >= 1 }
+        layOut()
+        XCTAssertNotNil(reply.textView.window, "讀取中回覆框留在畫面上")
+        XCTAssertTrue(window.firstResponder === reply.textView, "讀取中焦點不變")
+        XCTAssertEqual(reply.text, "回覆打字中")
+
+        transport.release("discussions/1", json: discussions([("dA", ["甲串"])]))
+        await waitUntil { self.loadedThreadIDs(1) == ["dA"] }
+        layOut()
+        XCTAssertTrue(reply.isDescendant(of: try card(containing: "甲串", in: detail)), "讀完放回卡片")
+        XCTAssertTrue(window.firstResponder === reply.textView)
+        XCTAssertEqual(reply.text, "回覆打字中")
+    }
+
+    /// 每個 Workspace 有自己的「我的單」畫面，但 board 共用；草稿與展開中的討論串跟著 board 走（spec 5.5 換 Workspace 不會丟）。
+    func testDraftsAreSharedAcrossWorkspaces() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        try replyButton(in: card(containing: "甲串", in: controller.detailView)).performClick(nil)
+        typeText("回覆草稿", into: try XCTUnwrap(replyComposers(in: controller.detailView).first))
+        typeText("新留言草稿", into: try newCommentComposer(in: controller.detailView))
+
+        let other = GitLabViewController(
+            gitLabBoard: board, gitHubBoard: gitHubBoard, resolver: resolver,
+            settings: { [unowned self] in
+                IssueScopeSettings(gitLabBaseURL: preferences.baseURL, isGitHubEnabled: gitHubEnabled)
+            },
+            pasteboard: pasteboard, openURL: { _ in }, pendingDelay: .milliseconds(50), defaults: defaults)
+        other.view.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        let otherWindow = NSWindow(contentRect: other.view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        otherWindow.isReleasedWhenClosed = false
+        otherWindow.contentViewController = other
+        defer { otherWindow.orderOut(nil) }
+        other.setLocation(Self.webLocation)
+        other.open()
+        await waitUntil { !other.isScopePending && !self.board.isLoading && self.loadedThreadIDs(1) == ["dA"] }
+        otherWindow.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(try newCommentComposer(in: other.detailView).text, "新留言草稿")
+        XCTAssertEqual(replyComposers(in: other.detailView).first?.text, "回覆草稿", "展開的討論串也跟著")
     }
 
     func testTypingSurvivesBoardRefresh() async throws {
