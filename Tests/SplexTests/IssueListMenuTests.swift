@@ -83,4 +83,20 @@ final class IssueListMenuTests: XCTestCase {
         controller.toggleGitLab(nil)
         XCTAssertTrue(controller.validateMenuItem(findItem), "清單開著時 ⌘F 由清單處理")
     }
+
+    func testAddCommentMenuItemSitsAfterCopyPromptWithoutShortcut() throws {
+        let viewMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "顯示方式" }?.submenu)
+        let issueMenu = try XCTUnwrap(viewMenu.items.first { $0.title == "我的單" }?.submenu)
+        let titles = issueMenu.items.map(\.title)
+        let promptIndex = try XCTUnwrap(titles.firstIndex(of: "拷貝成 prompt"))
+        XCTAssertEqual(titles[promptIndex + 1], "新增留言…")
+        let menuItem = issueMenu.items[promptIndex + 1]
+        XCTAssertEqual(menuItem.action, #selector(MainWindowController.addIssueComment(_:)))
+        XCTAssertEqual(menuItem.keyEquivalent, "", "無快捷鍵：⌘↩ 在輸入框裡是送出")
+
+        let (controller, _) = makeController()
+        XCTAssertFalse(controller.validateMenuItem(menuItem), "清單關著時不能按")
+        controller.toggleGitLab(nil)
+        XCTAssertFalse(controller.validateMenuItem(menuItem), "沒有選取的單時不能按")
+    }
 }

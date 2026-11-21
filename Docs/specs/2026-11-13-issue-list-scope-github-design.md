@@ -32,7 +32,7 @@ GitLab 清單目前列出所有專案指派給我或我開的單，使用者要�
 - GitHub Enterprise（`github.com` 以外的 GitHub host）。
 - SSH 窗格裡遠端 repo 的對應。
 - fork 工作流程退回找 `upstream` remote（D5）。
-- 任何寫入 GitHub 的動作。
+- 任何寫入 GitHub 的動作（2026-11-21 的 issue-reply spec 取代：新增留言這一種寫入已開放，其餘仍不做）。
 
 ## 3. 已拍板的決定
 

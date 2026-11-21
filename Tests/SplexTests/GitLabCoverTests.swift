@@ -358,6 +358,59 @@ final class GitLabCoverTests: XCTestCase {
         XCTAssertEqual(actions, [])
     }
 
+    // MARK: - 新增留言
+
+    private func composerTextView(in root: NSView?) -> IssueComposerTextView? {
+        descendants(of: IssueComposerTextView.self, in: root).first { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    func testAddCommentMenuItemFocusesComposer() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        let item = menuItem(#selector(MainWindowController.addIssueComment(_:)))
+        XCTAssertFalse(controller.validateMenuItem(item), "清單關著時停用")
+
+        controller.toggleGitLab(nil)
+        waitUntil("清單與留言讀取完成") { !self.board.isLoading && self.board.selectedItem != nil }
+        XCTAssertTrue(controller.validateMenuItem(item), "清單開著且有選取的單")
+        let textView = try XCTUnwrap(composerTextView(in: content.gitLab.detailView), "找不到新增留言框")
+        XCTAssertFalse(window.firstResponder === textView)
+
+        controller.addIssueComment(nil)
+        XCTAssertTrue(window.firstResponder === textView, "焦點進到新增留言框")
+    }
+
+    /// ⌘↩ 在輸入框是送出；沒有焦點在輸入框時照舊是選單的「在瀏覽器開啟」。
+    func testCommandReturnInComposerPostsInsteadOfOpeningBrowser() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+        waitUntil("清單與留言讀取完成") { !self.board.isLoading && self.board.selectedItem != nil }
+        waitUntil("留言讀完") {
+            if case .loaded = self.board.notesState(for: 1) { return true }
+            return false
+        }
+        transport.set("notes/1", .status(201))
+        let textView = try XCTUnwrap(composerTextView(in: content.gitLab.detailView))
+        controller.addIssueComment(nil)
+        XCTAssertTrue(window.firstResponder === textView)
+        textView.insertText("好的", replacementRange: textView.selectedRange())
+
+        // 視窗層級的快捷鍵入口（NSApplication 會先問 key window，沒接手才輪到主選單）。
+        XCTAssertTrue(window.performKeyEquivalent(with: try keyEvent("\r", keyCode: 36, .command, in: window)),
+                      "輸入框接走 ⌘↩，不交給選單")
+        waitUntil("送出了一個 POST") { self.transport.postCount("notes/1") == 1 }
+        XCTAssertEqual(opened, [], "沒有開瀏覽器")
+
+        XCTAssertTrue(window.makeFirstResponder(content.gitLab.listView.table))
+        XCTAssertFalse(window.performKeyEquivalent(with: try keyEvent("\r", keyCode: 36, .command, in: window)),
+                       "焦點在清單時視窗不接，輪到主選單")
+        let openItem = try menuItem(forKey: "\r", .command)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(openItem.action), to: controller, from: openItem))
+        XCTAssertEqual(opened, [URL(string: "http://gitlab.internal/g/p/-/issues/1")!], "清單裡 ⌘↩ 照舊開瀏覽器")
+        XCTAssertEqual(transport.postCount("notes/1"), 1, "沒有多送")
+    }
+
     // MARK: - 會先關掉 GitLab 的動作
 
     func testRevealClosesGitLabAndFocusesTerminal() throws {

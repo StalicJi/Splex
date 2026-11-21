@@ -600,6 +600,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.gitLab.copySelectedPrompt()
     }
 
+    @objc func addIssueComment(_ sender: Any?) {
+        guard content.isShowingGitLab else { return }
+        content.gitLab.focusNewComment()
+    }
+
     // MARK: - 我的單：分 repo 的未讀選單
 
     /// 彈出分 repo 的未讀選單；測試換成記錄用，不真的開選單。參數同 `presentAttentionMenu`。
@@ -1631,6 +1636,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             menuItem.state = content.gitLab.areAllClosedExpanded ? .on : .off
             // 搜尋中已關閉的單一律展開，切換看不出效果。
             return content.isShowingGitLab && !content.gitLab.isSearching
+        case #selector(addIssueComment(_:)):
+            return content.isShowingGitLab && content.gitLab.canAddComment
         case #selector(startSearch(_:)):
             return content.isShowingGitLab
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):

@@ -230,6 +230,8 @@ enum MainMenu {
         menu.addItem(item("拷貝連結", #selector(MainWindowController.copyGitLabLink(_:)), ""))
         menu.addItem(item("拷貝成 prompt", #selector(MainWindowController.copyGitLabPrompt(_:)), "c",
                           [.command, .option]))
+        // 無快捷鍵：⌘↩ 在輸入框裡是送出，不能再給這個項目。
+        menu.addItem(item("新增留言…", #selector(MainWindowController.addIssueComment(_:)), ""))
         menu.addItem(item("全部標為已讀", #selector(MainWindowController.markAllIssuesSeen(_:)), ""))
         // 勾選＝已關閉的單展開；和清單裡的「已關閉 N」子標題同一個開關。
         menu.addItem(item("顯示已關閉的單", #selector(MainWindowController.toggleClosedIssues(_:)), ""))
