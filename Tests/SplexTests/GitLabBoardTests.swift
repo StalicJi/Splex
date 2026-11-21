@@ -625,6 +625,96 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertEqual(board.visibility, .project("group/a"))
     }
 
+    // MARK: 送出留言
+
+    private func loadOneItemForPosting(comments: Int = 1) async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9, comments: comments)])))
+        transport.set("discussions/1", .respond("[]"))
+        await refreshAndWait()
+        await waitUntil { self.transport.requestCount("discussions/1") == 1 }
+    }
+
+    private let newCommentKey = IssueReplyKey(itemID: 1, target: .newComment)
+
+    func testSuccessfulPostReloadsNotesAndDoesNotAddUnread() async {
+        await loadOneItemForPosting()
+        await settle()
+        transport.set("notes/1", .status(201))
+        let ok = await board.post("你好", to: .newComment)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(board.postState(for: newCommentKey), .idle)
+        await waitUntil { self.transport.requestCount("discussions/1") == 2 }
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 10, comments: 2)])))
+        await refreshAndWait()
+        let item = try! XCTUnwrap(board.selectedItem)
+        XCTAssertEqual(item.commentCount, 2)
+        XCTAssertEqual(board.unreadCommentCount(item), 0)
+    }
+
+    func testFailedPostKeepsFailedState() async {
+        await loadOneItemForPosting()
+        await settle()
+        transport.set("notes/1", .status(403))
+        let ok = await board.post("你好", to: .newComment)
+        XCTAssertFalse(ok)
+        XCTAssertEqual(board.postState(for: newCommentKey), .failed(.forbidden))
+        await settle()
+        XCTAssertEqual(transport.requestCount("discussions/1"), 1)
+    }
+
+    func testUncertainPostReloadsNotes() async {
+        await loadOneItemForPosting()
+        await settle()
+        transport.set("notes/1", .fail(URLError(.timedOut)))
+        let ok = await board.post("你好", to: .newComment)
+        XCTAssertFalse(ok)
+        XCTAssertEqual(board.postState(for: newCommentKey), .uncertain)
+        await waitUntil { self.transport.requestCount("discussions/1") == 2 }
+    }
+
+    func testDoubleSendPostsOnce() async {
+        await loadOneItemForPosting()
+        transport.set("notes/1", .hold)
+        let first = Task { await self.board.post("一", to: .newComment) }
+        await waitUntil { self.transport.heldCount("notes/1") == 1 }
+        XCTAssertEqual(board.postState(for: newCommentKey), .sending)
+        let second = await board.post("二", to: .newComment)
+        XCTAssertFalse(second)
+        XCTAssertEqual(transport.postCount("notes/1"), 1)
+        transport.release("notes/1", json: "{}")
+        _ = await first.value
+    }
+
+    func testResultStaysWithOriginalItemAfterSwitching() async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9), JSON.issue(id: 2, updated: 8)])))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
+        await refreshAndWait()
+        transport.set("notes/1", .hold)
+        let first = Task { await self.board.post("一", to: .newComment) }
+        await waitUntil { self.transport.heldCount("notes/1") == 1 }
+        board.select(2, byUser: true)
+        XCTAssertEqual(board.postState(for: newCommentKey), .sending)
+        XCTAssertEqual(board.postState(for: IssueReplyKey(itemID: 2, target: .newComment)), .idle)
+        transport.release("notes/1", json: "{}")
+        _ = await first.value
+        XCTAssertNotEqual(board.postState(for: newCommentKey), .sending)
+        XCTAssertEqual(board.postState(for: IssueReplyKey(itemID: 2, target: .newComment)), .idle)
+    }
+
+    func testPostCompletesAfterItemLeftTheList() async {
+        await loadOneItemForPosting()
+        transport.set("notes/1", .hold)
+        let first = Task { await self.board.post("一", to: .newComment) }
+        await waitUntil { self.transport.heldCount("notes/1") == 1 }
+        transport.set("issues", .respond("[]"))
+        await refreshAndWait()
+        XCTAssertNil(board.selectedItem)
+        transport.release("notes/1", json: "{}")
+        _ = await first.value
+        XCTAssertNotEqual(board.postState(for: newCommentKey), .sending)
+    }
+
     private func JSON_item(updated: Int) -> GitLabItem {
         GitLabTestFixtures.item(id: 1, updatedAt: Date(timeIntervalSince1970: TimeInterval(updated)))
     }

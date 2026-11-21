@@ -66,6 +66,12 @@ final class GitLabSeenStore {
         seenCommentCounts[String(item.id)] = item.commentCount
     }
 
+    /// 自己送出的留言不算未讀：已讀數以原紀錄（沒有就用目前的留言數）加一，下次清單多出來的那一則就被抵掉。
+    func recordOwnComment(_ item: GitLabItem) {
+        let key = String(item.id)
+        seenCommentCounts[key] = (seenCommentCounts[key] ?? item.commentCount) + 1
+    }
+
     /// 沒有基準時一律 0（第一次抓取全部當已讀）；有基準但這張單沒有紀錄代表它是新出現的，留言全算未讀。
     func unreadCommentCount(_ item: GitLabItem) -> Int {
         guard hasBaseline else { return 0 }

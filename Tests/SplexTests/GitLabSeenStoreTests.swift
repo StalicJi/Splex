@@ -211,4 +211,17 @@ final class GitLabSeenStoreTests: XCTestCase {
         let returned = Fixtures.item(id: 1, commentCount: 3)
         XCTAssertEqual(store.unreadCommentCount(returned), 1)
     }
+
+    func testRecordOwnCommentAddsOneToSeenCount() {
+        store.reconcile(with: list([Fixtures.item(id: 1, commentCount: 3)]))
+        store.recordOwnComment(Fixtures.item(id: 1, commentCount: 3))
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 1, commentCount: 4)), 0)
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 1, commentCount: 5)), 1)
+    }
+
+    func testRecordOwnCommentWithoutRecordStartsFromItemCount() {
+        store.reconcile(with: list([Fixtures.item(id: 1)]))
+        store.recordOwnComment(Fixtures.item(id: 2, commentCount: 2))
+        XCTAssertEqual(store.unreadCommentCount(Fixtures.item(id: 2, commentCount: 3)), 0)
+    }
 }

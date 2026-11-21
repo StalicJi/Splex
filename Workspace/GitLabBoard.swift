@@ -47,6 +47,17 @@ struct GitLabEnvironment {
     }
 }
 
+/// 一次送出的狀態；畫面依它決定輸入框是否可編輯與要顯示的提示。
+enum IssuePostState: Equatable {
+    case idle, sending, failed(GitLabError), uncertain
+}
+
+/// 送出狀態依「單＋目標」分開記錄，換單不會互相干擾。
+struct IssueReplyKey: Hashable {
+    let itemID: Int
+    let target: IssueReplyTarget
+}
+
 /// 一個來源的「我的單」狀態中心。清單與留言各有一個世代編號，回應回來時編號已變就丟棄，
 /// 所以取消（關閉檢視、改網址、換選取）後晚到的結果不會改動畫面。
 /// 篩選與選取也住在這裡：選取只會是畫面看得到的單，選單動作才不會作用到看不見的單（spec S10）。
@@ -88,6 +99,7 @@ final class GitLabBoard {
     private var listTask: Task<Void, Never>?
     private var notesTask: Task<Void, Never>?
     private var notesCache: [Int: NotesState] = [:]
+    private var postStates: [IssueReplyKey: IssuePostState] = [:]
 
     private(set) var state: ListState = .idle
     private(set) var selectedID: Int?
@@ -260,6 +272,45 @@ final class GitLabBoard {
         notifyChange()
     }
 
+    func postState(for key: IssueReplyKey) -> IssuePostState { postStates[key] ?? .idle }
+
+    /// 對目前選取的單送出；結果記在送出當下那張單的 key，之後換單或單離開清單都不受影響。
+    /// 成功與「不確定」都會重新讀取留言；成功另外把自己的留言記成已讀。
+    func post(_ body: String, to target: IssueReplyTarget) async -> Bool {
+        guard let item = selectedItem, let apiBaseURL = environment.apiBaseURL() else { return false }
+        let key = IssueReplyKey(itemID: item.id, target: target)
+        guard postState(for: key) != .sending else { return false }
+        setPostState(.sending, for: key)
+        do throws(GitLabError) {
+            let provider = try await makeProvider(apiBaseURL: apiBaseURL)
+            try await provider.postComment(body, on: item, to: target)
+        } catch {
+            if error == .postOutcomeUnknown {
+                setPostState(.uncertain, for: key)
+                reloadNotes(forItemID: item.id)
+            } else {
+                setPostState(.failed(error), for: key)
+            }
+            return false
+        }
+        environment.seenStore.recordOwnComment(item)
+        setPostState(.idle, for: key)
+        reloadNotes(forItemID: item.id)
+        return true
+    }
+
+    private func setPostState(_ state: IssuePostState, for key: IssueReplyKey) {
+        postStates[key] = state == .idle ? nil : state
+        notifyChange()
+    }
+
+    /// 丟掉這張單的留言快取；只有它仍是選取中的單才馬上重新讀取，否則等下次選到再讀。
+    private func reloadNotes(forItemID id: Int) {
+        notesCache[id] = nil
+        if selectedID == id { loadNotesIfNeeded() }
+        notifyChange()
+    }
+
     func retryNotes() {
         guard let selectedID, case .failed = notesCache[selectedID] else { return }
         notesCache[selectedID] = nil
@@ -334,6 +385,7 @@ final class GitLabBoard {
         selectedID = nil
         me = nil
         notesCache.removeAll()
+        postStates.removeAll()
     }
 
     // MARK: 內部
