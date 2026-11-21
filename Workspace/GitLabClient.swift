@@ -9,6 +9,7 @@ struct GitLabResponse: Sendable {
 
 protocol GitLabTransport: Sendable {
     func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse
+    func post(_ url: URL, headers: [String: String], json: Data) async throws -> GitLabResponse
 }
 
 /// 以 ephemeral session 送出請求。header 由各 client 決定（token 只放在 header），
@@ -30,7 +31,20 @@ final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTask
     }
 
     func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse {
+        try await send(URLRequest(url: url), headers: headers)
+    }
+
+    func post(_ url: URL, headers: [String: String], json: Data) async throws -> GitLabResponse {
         var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = json
+        var headers = headers
+        headers["Content-Type"] = "application/json"
+        return try await send(request, headers: headers)
+    }
+
+    private func send(_ request: URLRequest, headers: [String: String]) async throws -> GitLabResponse {
+        var request = request
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }

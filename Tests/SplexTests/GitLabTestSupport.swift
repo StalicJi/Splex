@@ -74,6 +74,18 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
     private var counts: [String: Int] = [:]
     private var headersByKey: [String: [String: String]] = [:]
     private var urlsByKey: [String: URL] = [:]
+    private var postsByKey: [String: (url: URL, headers: [String: String], json: Data)] = [:]
+    private var postCounts: [String: Int] = [:]
+
+    func lastPost(_ key: String) -> (url: URL, headers: [String: String], json: Data)? {
+        lock.lock(); defer { lock.unlock() }
+        return postsByKey[key]
+    }
+
+    func postCount(_ key: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return postCounts[key, default: 0]
+    }
 
     func lastHeaders(_ key: String) -> [String: String]? {
         lock.lock(); defer { lock.unlock() }
@@ -115,6 +127,14 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
         let path = url.path
         if path.hasSuffix("/user") { return "user" }
         if path.hasSuffix("/issues") { return "issues" }
+        if path.hasSuffix("/discussions") {
+            let parts = path.split(separator: "/")
+            return "discussions/\(parts[parts.count - 2])"
+        }
+        if path.hasSuffix("/notes"), path.contains("/discussions/") {
+            let parts = path.split(separator: "/")
+            return "discussions/\(parts[parts.count - 4])/\(parts[parts.count - 2])/notes"
+        }
         if path.hasSuffix("/notes") {
             let parts = path.split(separator: "/")
             return "notes/\(parts[parts.count - 2])"
@@ -141,7 +161,23 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
 
     func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse {
         let key = Self.key(for: url)
-        let rule = registerRequest(key, url: url, headers: headers)
+        return try await answer(key, rule: registerRequest(key, url: url, headers: headers))
+    }
+
+    /// POST 與 GET 共用同一張規則表與 key 規則。
+    func post(_ url: URL, headers: [String: String], json: Data) async throws -> GitLabResponse {
+        let key = Self.key(for: url)
+        return try await answer(key, rule: registerPost(key, url: url, headers: headers, json: json))
+    }
+
+    private func registerPost(_ key: String, url: URL, headers: [String: String], json: Data) -> Rule? {
+        lock.lock(); defer { lock.unlock() }
+        postCounts[key, default: 0] += 1
+        postsByKey[key] = (url, headers, json)
+        return rules[key]
+    }
+
+    private func answer(_ key: String, rule: Rule?) async throws -> GitLabResponse {
         switch rule {
         case .respond(let json): return Self.response(json)
         case .respondWithHeaders(let json, let headers):

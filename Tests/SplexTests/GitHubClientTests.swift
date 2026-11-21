@@ -8,7 +8,10 @@ final class GitHubFakeTransport: GitLabTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var recordedURLs: [URL] = []
     private var recordedHeaders: [[String: String]] = []
+    private var recordedPost: (url: URL, headers: [String: String], json: Data)?
     private let handler: Handler
+    /// 測試指定 POST 的回應；沒指定就回 201 空物件。
+    var postResponse = GitLabResponse(status: 201, headers: [:], body: Data("{}".utf8))
 
     init(handler: @escaping Handler) {
         self.handler = handler
@@ -16,6 +19,13 @@ final class GitHubFakeTransport: GitLabTransport, @unchecked Sendable {
 
     var urls: [URL] { lock.withLock { recordedURLs } }
     var headers: [[String: String]] { lock.withLock { recordedHeaders } }
+
+    var lastPost: (url: URL, headers: [String: String], json: Data)? { lock.withLock { recordedPost } }
+
+    func post(_ url: URL, headers: [String: String], json: Data) async throws -> GitLabResponse {
+        lock.withLock { recordedPost = (url, headers, json) }
+        return postResponse
+    }
 
     func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse {
         lock.withLock {

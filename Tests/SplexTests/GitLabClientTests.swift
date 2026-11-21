@@ -7,6 +7,9 @@ private final class FakeTransport: GitLabTransport, @unchecked Sendable {
     private let handler: Handler
     private let lock = NSLock()
     private var recorded: [(url: URL, token: String)] = []
+    private var recordedPost: (url: URL, headers: [String: String], json: Data)?
+    /// 測試指定 POST 的回應；沒指定就回 201 空物件。
+    var postResponse = GitLabResponse(status: 201, headers: [:], body: Data("{}".utf8))
 
     init(_ handler: @escaping Handler) { self.handler = handler }
 
@@ -19,6 +22,13 @@ private final class FakeTransport: GitLabTransport, @unchecked Sendable {
     func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse {
         record(url, headers["PRIVATE-TOKEN"] ?? "")
         return try handler(url)
+    }
+
+    var lastPost: (url: URL, headers: [String: String], json: Data)? { lock.withLock { recordedPost } }
+
+    func post(_ url: URL, headers: [String: String], json: Data) async throws -> GitLabResponse {
+        lock.withLock { recordedPost = (url, headers, json) }
+        return postResponse
     }
 
     private func record(_ url: URL, _ token: String) {

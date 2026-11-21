@@ -17,6 +17,25 @@ final class GitLabErrorTests: XCTestCase {
         XCTAssertEqual(GitLabError.tokenNotFound.presentation(for: .gitLab).hint, GitLabError.tokenNotFound.tokenHint)
     }
 
+    func testPostFailureMessages() {
+        XCTAssertEqual(GitLabError.unauthorized.postFailureMessage(for: .gitLab), "token 無效或已過期，留言沒有送出。")
+        XCTAssertEqual(
+            GitLabError.forbidden.postFailureMessage(for: .gitLab),
+            "這個 token 沒有寫入權限（需要 api scope），或你不能在這張單留言。")
+        XCTAssertEqual(
+            GitLabError.forbidden.postFailureMessage(for: .gitHub),
+            "gh 的登入沒有寫入權限（需要 repo scope），或你不能在這張單留言。")
+        XCTAssertEqual(
+            GitLabError.http(status: 404, path: "x").postFailureMessage(for: .gitLab),
+            "找不到這張單或這個討論串，可能已被刪除或移動。")
+        XCTAssertEqual(
+            GitLabError.postOutcomeUnknown.postFailureMessage(for: .gitHub),
+            "不確定有沒有送出，請先確認上面的留言再決定要不要重試。")
+        let other = GitLabError.unreachable(host: "h")
+        XCTAssertEqual(
+            other.postFailureMessage(for: .gitHub), "留言沒有送出：" + other.presentation(for: .gitHub).message)
+    }
+
     func testGitHubPresentation() {
         XCTAssertEqual(GitLabError.ghNotFound.presentation(for: .gitHub).hint?.command, "brew install gh")
         XCTAssertEqual(GitLabError.ghNotLoggedIn.presentation(for: .gitHub).hint?.command, "gh auth login")
