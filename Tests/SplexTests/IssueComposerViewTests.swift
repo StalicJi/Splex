@@ -112,5 +112,16 @@ final class IssueComposerViewTests: XCTestCase {
         composer.layoutSubtreeIfNeeded()
         XCTAssertEqual(composer.scrollView.frame.height, 10 * line + 2 * composer.textView.textContainerInset.height, accuracy: 1)
         XCTAssertTrue(composer.scrollView.hasVerticalScroller)
+        XCTAssertGreaterThan(composer.textView.frame.height, composer.scrollView.contentSize.height)
+    }
+
+    func testSettingSameTextKeepsSelection() {
+        let composer = makeComposer(.newComment)
+        composer.text = "第一行\n第二行"
+        composer.textView.setSelectedRange(NSRange(location: 2, length: 0))
+        composer.text = "第一行\n第二行"
+        XCTAssertEqual(composer.textView.selectedRange(), NSRange(location: 2, length: 0))
+        composer.text = "換掉了"
+        XCTAssertEqual(composer.textView.selectedRange(), NSRange(location: 3, length: 0))
     }
 }

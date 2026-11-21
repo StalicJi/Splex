@@ -56,7 +56,9 @@ final class IssueComposerView: NSView, NSTextViewDelegate {
     var text: String {
         get { textView.string }
         set {
+            guard textView.string != newValue else { return }
             textView.string = newValue
+            textView.setSelectedRange(NSRange(location: (newValue as NSString).length, length: 0))
             textDidChangeInternally()
         }
     }
@@ -117,6 +119,8 @@ final class IssueComposerView: NSView, NSTextViewDelegate {
         textView.drawsBackground = false
         textView.textColor = .labelColor
         textView.textContainerInset = NSSize(width: Spacing.tight, height: Spacing.tight)
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
