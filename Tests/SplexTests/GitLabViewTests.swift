@@ -2055,6 +2055,25 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(closeCount, 1, "再按一次 Esc 照舊關閉我的單")
     }
 
+    /// 回覆框收起後焦點不能掉在視窗上（鍵盤就沒人接），回到清單。
+    func testCancellingReplyReturnsFocusToList() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        let detail = controller.detailView
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        let reply = try XCTUnwrap(replyComposers(in: detail).first)
+        typeText("還沒寫完", into: reply)
+
+        reply.textView.cancelOperation(nil)
+        XCTAssertTrue(replyComposers(in: detail).isEmpty, "Esc 收起回覆框")
+        XCTAssertTrue(window.firstResponder === controller.listView.table, "Esc 後焦點回到清單")
+
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        try XCTUnwrap(replyComposers(in: detail).first?.cancelButton).performClick(nil)
+        XCTAssertTrue(replyComposers(in: detail).isEmpty, "「取消」收起回覆框")
+        XCTAssertTrue(window.firstResponder === controller.listView.table, "「取消」後焦點回到清單")
+        XCTAssertEqual(closeCount, 0)
+    }
+
     /// 留言從頭重讀、畫面顯示「讀取留言中…」期間（送出結果不確定後的重讀）回覆框不離開視窗，焦點與打到一半的字都不變。
     /// 清單自動更新與 ⌘R 的背景重讀則一直顯示舊的卡片（testBackgroundReloadKeepsShownNotes）。
     func testReplyBoxStaysInWindowWhileNotesReload() async throws {

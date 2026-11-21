@@ -578,7 +578,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         }
     }
 
-    /// 新增留言框的 Esc 讓焦點回到清單（再按一次才關閉我的單）；回覆框的 Esc 或「取消」收起回覆框。
+    /// 新增留言框的 Esc 讓焦點回到清單（再按一次才關閉我的單）；回覆框的 Esc 或「取消」收起回覆框，焦點也回到清單。
     /// 送出中不理會，結果回來前畫面要留在原處。
     private func composerDidCancel(_ target: IssueReplyTarget) {
         guard case let (board, itemID)? = shownItem,
@@ -588,6 +588,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             focusList()
         case .thread:
             setExpandedThread(nil)
+            // 回覆框拿掉後焦點會留在視窗上，鍵盤沒人接。
+            focusList()
         }
     }
 
