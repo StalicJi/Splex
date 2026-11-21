@@ -324,7 +324,7 @@ final class GitLabViewTests: XCTestCase {
     /// 閱讀區：標題 15pt、內文 13pt（行距 1.35）、等寬 12pt；動作按鈕在描述上方；內容寬度上限 760pt。
     func testDetailReadingLayout() async throws {
         serve([issueJSON(id: 1, title: "很長的標題", description: "第一段有 `code` 與 **粗體**\n\n- 項目")])
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await makeController(width: 1600)
         await refreshAndWait()
         layOut()
@@ -744,7 +744,7 @@ final class GitLabViewTests: XCTestCase {
 
     func testDueDateChipShowsFullTextAndIsWideEnough() async throws {
         serve([issueJSON(id: 1, ref: "web#65", title: "有期限的單", due: "2026-11-10", assigned: true)])
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await makeController()
         await refreshAndWait()
         layOut()
@@ -772,8 +772,8 @@ final class GitLabViewTests: XCTestCase {
                       labels: ["bug"], milestone: "v1", due: "2026-11-20", assigned: true),
             issueJSON(id: 2, ref: "web#66", kind: "issue", title: "光禿禿的單", updated: now.addingTimeInterval(-600)),
         ])
-        transport.set("notes/1", .respond("[]"))
-        transport.set("notes/2", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
         await makeController()
         await refreshAndWait()
         await waitUntil { self.board.notesState(for: 1) != nil && self.board.notesState(for: 1) != .loading }

@@ -44,7 +44,7 @@ final class GitLabCoverTests: XCTestCase {
         transport = GitLabFakeTransport()
         transport.set("user", .respond(GitLabJSON.user))
         transport.set("issues", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1)])))
-        transport.set("notes/1", .respond(GitLabJSON.notes("好")))
+        transport.set("discussions/1", .respond(GitLabJSON.discussions("好")))
         let fake = transport!
         board = GitLabBoard(environment: .gitLab(
             preferences: preferences,

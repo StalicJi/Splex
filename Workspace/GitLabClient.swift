@@ -83,7 +83,9 @@ final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTask
 }
 
 struct GitLabClient: IssueProvider {
-    private static let notesShown = 5
+    static let threadsShown = 5
+    static let repliesShown = 5
+    static let discussionPageLimit = 5
 
     let baseURL: URL
     let token: String
@@ -127,23 +129,46 @@ struct GitLabClient: IssueProvider {
         return GitLabItemList(items: items, isTruncated: isTruncated)
     }
 
-    /// 只留人寫的留言，顯示最新 5 則並由舊排到新；系統留言不算。
+    /// 讀 `/discussions`（每頁 100、最多 5 頁），去掉系統留言後依最後一則人類留言的時間
+    /// 取最近有動態的 5 串（新到舊）；每串只留開頭和最後 5 則回覆。
     func recentNotes(for item: GitLabItem) async throws(GitLabError) -> GitLabNotes {
-        let response = try await fetch(path: "projects/\(item.projectID)/issues/\(item.iid)/notes", query: [
-            URLQueryItem(name: "sort", value: "desc"),
-            URLQueryItem(name: "order_by", value: "created_at"),
-            URLQueryItem(name: "per_page", value: "100"),
-        ])
-        let humanNotes = try GitLabDecoding.notes(from: response.body).filter { !$0.isSystem }
-        let newest = Array(humanNotes.prefix(Self.notesShown).reversed())
-        return GitLabNotes(
-            notes: newest,
-            hasMore: humanNotes.count > Self.notesShown || Self.hasNextPage(response))
+        let path = "projects/\(item.projectID)/issues/\(item.iid)/discussions"
+        var discussions: [GitLabDecoding.Discussion] = []
+        var hasMorePages = false
+        for page in 1...Self.discussionPageLimit {
+            var query = [URLQueryItem(name: "per_page", value: "100")]
+            if page > 1 { query.append(URLQueryItem(name: "page", value: String(page))) }
+            let response = try await fetch(path: path, query: query)
+            discussions += try GitLabDecoding.discussions(from: response.body)
+            hasMorePages = Self.hasNextPage(response)
+            if !hasMorePages { break }
+        }
+        let human: [(id: String, notes: [GitLabNote])] = discussions.compactMap { discussion in
+            let notes = discussion.notes.filter { !$0.isSystem }
+            return notes.isEmpty ? nil : (discussion.id, notes)
+        }
+        let recent = human
+            .sorted { ($0.notes.last?.createdAt ?? .distantPast) > ($1.notes.last?.createdAt ?? .distantPast) }
+        let threads = recent.prefix(Self.threadsShown).map { entry -> IssueThread in
+            let replies = Array(entry.notes.dropFirst())
+            let shown = replies.suffix(Self.repliesShown)
+            return IssueThread(
+                id: entry.id,
+                notes: [entry.notes[0]] + shown,
+                hiddenReplyCount: replies.count - shown.count)
+        }
+        return GitLabNotes(threads: Array(threads), hasMore: recent.count > Self.threadsShown || hasMorePages)
     }
 
-    // Task 3 會換成真正的實作。
     func postComment(_ body: String, on item: GitLabItem, to target: IssueReplyTarget) async throws(GitLabError) {
-        throw .http(status: 501, path: "")
+        guard let json = try? JSONSerialization.data(withJSONObject: ["body": body]) else { throw .badFormat }
+        let base = "projects/\(item.projectID)/issues/\(item.iid)"
+        switch target {
+        case .newComment:
+            try await send(path: base + "/notes", json: json)
+        case .thread(let id):
+            try await send(path: base + "/discussions/\(id)/notes", json: json)
+        }
     }
 
     private static func listQuery(scope: String, state: String, updatedAfter: Date?) -> [URLQueryItem] {
@@ -186,8 +211,8 @@ struct GitLabClient: IssueProvider {
         }
     }
 
-    private func fetch(path: String, query: [URLQueryItem]) async throws(GitLabError) -> GitLabResponse {
-        // 逐段附加路徑，才能保留網址本身的前綴（例如 /gitlab）。
+    /// 逐段附加路徑，才能保留網址本身的前綴（例如 /gitlab）。
+    private func apiURL(path: String, query: [URLQueryItem]) -> URL {
         var url = baseURL
         for component in ("api/v4/" + path).split(separator: "/") {
             url.appendPathComponent(String(component))
@@ -196,6 +221,28 @@ struct GitLabClient: IssueProvider {
             components.queryItems = query
             url = components.url ?? url
         }
+        return url
+    }
+
+    /// POST 成功只認 201；錯誤對應與 GitHub 共用 `mapPostError`。
+    private func send(path: String, json: Data) async throws(GitLabError) {
+        let url = apiURL(path: path, query: [])
+        let response: GitLabResponse
+        do {
+            response = try await transport.post(url, headers: ["PRIVATE-TOKEN": token], json: json)
+        } catch {
+            throw Self.mapPostError(error, host: baseURL.host ?? "")
+        }
+        switch response.status {
+        case 201: return
+        case 401: throw .unauthorized
+        case 403: throw .forbidden
+        default: throw .http(status: response.status, path: url.path)
+        }
+    }
+
+    private func fetch(path: String, query: [URLQueryItem]) async throws(GitLabError) -> GitLabResponse {
+        let url = apiURL(path: path, query: query)
 
         let response: GitLabResponse
         do {

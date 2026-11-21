@@ -38,6 +38,11 @@ private final class FakeTransport: GitLabTransport, @unchecked Sendable {
     }
 }
 
+private struct ThrowingPostTransport: GitLabTransport {
+    func get(_ url: URL, headers: [String: String]) async throws -> GitLabResponse { throw URLError(.badServerResponse) }
+    func post(_ url: URL, headers: [String: String], json: Data) async throws -> GitLabResponse { throw URLError(.timedOut) }
+}
+
 private enum Fixture {
     static func ok(_ json: String, headers: [String: String] = [:]) -> GitLabResponse {
         GitLabResponse(status: 200, headers: headers, body: Data(json.utf8))
@@ -177,30 +182,113 @@ final class GitLabClientTests: XCTestCase {
         try XCTUnwrap(GitLabDecoding.items(from: Data("[\(Fixture.issueJSON(id: 9, iid: 7))]".utf8), baseURL: base).first)
     }
 
-    func testRecentNotesFiltersSystemAndKeepsFiveOldestFirst() async throws {
-        // desc：最新在前。8 則人寫（day 20...13）穿插 3 則系統。
-        var notes: [String] = []
-        for index in 0..<8 {
-            notes.append(Fixture.noteJSON(id: 100 + index, system: false, day: 20 - index))
-            if index < 3 { notes.append(Fixture.noteJSON(id: 200 + index, system: true, day: 20 - index)) }
+    private static func discussionsPage(_ threads: [String]) -> String { "[" + threads.joined(separator: ",") + "]" }
+
+    private static func humanThread(_ id: String, day: Int) -> String {
+        GitLabJSON.thread(id: id, notes: [GitLabJSON.note(id: day, body: "n\(day)", created: "2026-01-\(String(format: "%02d", day))T00:00:00Z")])
+    }
+
+    func testDiscussionsFollowNextPageUpToFivePages() async throws {
+        let (client, transport) = client { url in
+            let page = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "page" }?.value.flatMap(Int.init) ?? 1
+            return Fixture.ok(
+                Self.discussionsPage([Self.humanThread("t\(page)", day: page)]),
+                headers: ["x-next-page": String(page + 1)])
         }
-        let body = "[\(notes.joined(separator: ","))]"
-        let (client, transport) = client { _ in Fixture.ok(body) }
         let result = try await client.recentNotes(for: try sampleItem())
-        XCTAssertEqual(result.notes.map(\.id), [104, 103, 102, 101, 100])
+        XCTAssertEqual(transport.requests.count, 5)
+        XCTAssertTrue(transport.requests.allSatisfy { $0.url.query?.contains("per_page=100") == true })
+        XCTAssertFalse(transport.requests.contains { $0.url.query?.contains("page=6") == true })
+        XCTAssertEqual(result.threads.count, 5)
         XCTAssertTrue(result.hasMore)
         XCTAssertEqual(
             transport.requests.first?.url.absoluteString,
-            "http://gitlab.internal/api/v4/projects/42/issues/7/notes?sort=desc&order_by=created_at&per_page=100")
+            "http://gitlab.internal/api/v4/projects/42/issues/7/discussions?per_page=100")
     }
 
-    func testNotesHasMoreWhenAllSystem() async throws {
-        let (client, _) = client { _ in
-            Fixture.ok("[\(Fixture.noteJSON(id: 1, system: true, day: 1))]", headers: ["x-next-page": "2"])
+    func testDiscussionsStopWhenNoNextPage() async throws {
+        let (client, transport) = client { _ in
+            Fixture.ok(Self.discussionsPage([Self.humanThread("a", day: 1)]), headers: ["x-next-page": ""])
         }
         let result = try await client.recentNotes(for: try sampleItem())
-        XCTAssertEqual(result.notes, [])
+        XCTAssertEqual(transport.requests.count, 1)
+        XCTAssertFalse(result.hasMore)
+    }
+
+    func testSystemNotesAndSystemOnlyThreadsAreDropped() async throws {
+        let mixed = GitLabJSON.thread(id: "mixed", notes: [
+            GitLabJSON.note(id: 1, body: "人", created: "2026-01-01T00:00:00Z"),
+            GitLabJSON.note(id: 2, body: "系統", system: true, created: "2026-01-02T00:00:00Z"),
+        ])
+        let systemOnly = GitLabJSON.thread(id: "sys", notes: [GitLabJSON.note(id: 3, body: "改標籤", system: true)])
+        let (client, _) = client { _ in Fixture.ok(Self.discussionsPage([mixed, systemOnly])) }
+        let result = try await client.recentNotes(for: try sampleItem())
+        XCTAssertEqual(result.threads.map(\.id), ["mixed"])
+        XCTAssertEqual(result.notes.map(\.id), [1])
+        XCTAssertFalse(result.hasMore)
+    }
+
+    func testPicksFiveMostRecentlyActiveThreads() async throws {
+        let threads = (1...7).map { Self.humanThread("t\($0)", day: $0) }
+        let (client, _) = client { _ in Fixture.ok(Self.discussionsPage(threads)) }
+        let result = try await client.recentNotes(for: try sampleItem())
+        XCTAssertEqual(result.threads.map(\.id), ["t7", "t6", "t5", "t4", "t3"])
         XCTAssertTrue(result.hasMore)
+    }
+
+    func testLongThreadShowsOpeningNoteAndLastFiveReplies() async throws {
+        let notes = (1...9).map {
+            GitLabJSON.note(id: $0, body: "n\($0)", created: "2026-01-\(String(format: "%02d", $0))T00:00:00Z")
+        }
+        let (client, _) = client { _ in Fixture.ok(Self.discussionsPage([GitLabJSON.thread(id: "abc", notes: notes)])) }
+        let result = try await client.recentNotes(for: try sampleItem())
+        let thread = try XCTUnwrap(result.threads.first)
+        XCTAssertEqual(thread.id, "abc")
+        XCTAssertEqual(thread.notes.map(\.id), [1, 5, 6, 7, 8, 9])
+        XCTAssertEqual(thread.hiddenReplyCount, 3)
+    }
+
+    func testPostNewCommentAndReply() async throws {
+        let (client, transport) = client { _ in Fixture.ok("[]") }
+        try await client.postComment("嗨", on: try sampleItem(), to: .newComment)
+        XCTAssertEqual(transport.lastPost?.url.absoluteString, "http://gitlab.internal/api/v4/projects/42/issues/7/notes")
+        XCTAssertEqual(transport.lastPost?.headers["PRIVATE-TOKEN"], token)
+        try await client.postComment("嗨", on: try sampleItem(), to: .thread("abc"))
+        XCTAssertEqual(
+            transport.lastPost?.url.absoluteString,
+            "http://gitlab.internal/api/v4/projects/42/issues/7/discussions/abc/notes")
+    }
+
+    func testPostErrorMapping() async throws {
+        for (status, expected) in [
+            (401, GitLabError.unauthorized), (403, .forbidden),
+            (404, .http(status: 404, path: "/api/v4/projects/42/issues/7/notes")),
+        ] {
+            let (client, transport) = client { _ in Fixture.ok("[]") }
+            transport.postResponse = GitLabResponse(status: status, headers: [:], body: Data())
+            do {
+                try await client.postComment("x", on: try sampleItem(), to: .newComment)
+                XCTFail("應該丟錯")
+            } catch let error as GitLabError { XCTAssertEqual(error, expected) }
+        }
+    }
+
+    func testPostTimeoutIsOutcomeUnknown() async throws {
+        let failing = GitLabClient(baseURL: base, token: token, transport: ThrowingPostTransport())
+        do {
+            try await failing.postComment("x", on: try sampleItem(), to: .newComment)
+            XCTFail("應該丟錯")
+        } catch let error as GitLabError { XCTAssertEqual(error, .postOutcomeUnknown) }
+    }
+
+    func testPostBodyIsExactJSON() async throws {
+        let text = "他說 \"好\"\\n下一行 😀\n第三行"
+        let (client, transport) = client { _ in Fixture.ok("[]") }
+        try await client.postComment(text, on: try sampleItem(), to: .newComment)
+        let json = try XCTUnwrap(transport.lastPost?.json)
+        let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: String])
+        XCTAssertEqual(decoded["body"], text)
     }
 
     func testStatusMapping() async {

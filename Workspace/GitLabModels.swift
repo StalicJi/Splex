@@ -128,6 +128,20 @@ enum GitLabDecoding {
         try objects(from: data).compactMap(note(from:))
     }
 
+    /// 一個討論串的原始內容（含系統留言），由 client 決定怎麼挑選與顯示。
+    struct Discussion: Equatable, Sendable {
+        let id: String
+        let notes: [GitLabNote]
+    }
+
+    static func discussions(from data: Data) throws(GitLabError) -> [Discussion] {
+        try objects(from: data).compactMap { object in
+            guard let id = object["id"] as? String, !id.isEmpty else { return nil }
+            let notes = (object["notes"] as? [[String: Any]] ?? []).compactMap(note(from:))
+            return Discussion(id: id, notes: notes)
+        }
+    }
+
     static func user(from data: Data) throws(GitLabError) -> GitLabUser {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let user = user(from: object)

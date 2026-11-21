@@ -215,12 +215,23 @@ enum GitLabJSON {
 
     static func list(_ issues: [String]) -> String { "[" + issues.joined(separator: ",") + "]" }
 
-    static func notes(_ body: String) -> String {
-        """
-        [{"id":1,"body":"\(body)","system":false,"created_at":"2026-01-01T00:00:00Z",
-        "author":{"id":1,"username":"alice"}}]
-        """
+    /// 單則留言的討論串清單。
+    static func discussions(_ body: String) -> String {
+        discussion(id: "d1", notes: [note(id: 1, body: body)])
     }
+
+    static func note(
+        id: Int, body: String, system: Bool = false, created: String = "2026-01-01T00:00:00Z"
+    ) -> String {
+        #"{"id":\#(id),"body":"\#(body)","system":\#(system),"created_at":"\#(created)","author":{"id":1,"username":"alice"}}"#
+    }
+
+    static func thread(id: String, notes: [String]) -> String {
+        #"{"id":"\#(id)","individual_note":\#(notes.count == 1),"notes":[\#(notes.joined(separator: ","))]}"#
+    }
+
+    /// 只含一個討論串的清單。
+    static func discussion(id: String, notes: [String]) -> String { "[" + thread(id: id, notes: notes) + "]" }
 }
 
 /// 範圍判斷用的假探測器：依目錄回應 origin，可設延遲；不執行 git 或 ssh。

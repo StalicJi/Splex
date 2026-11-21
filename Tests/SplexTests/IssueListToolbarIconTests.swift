@@ -63,7 +63,7 @@ final class IssueListToolbarIconTests: XCTestCase {
     /// 第一次抓取建立基準（全部當已讀），第二次抓取同一張單多出 `comments` 則留言，未讀就是 `comments`。
     private func loadUnread(_ comments: Int, into board: GitLabBoard, transport: GitLabFakeTransport) async {
         transport.set("issues", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1)])))
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await refreshAndWait(board)
         transport.set("issues", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1, comments: comments)])))
         await refreshAndWait(board)

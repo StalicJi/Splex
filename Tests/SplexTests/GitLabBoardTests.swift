@@ -134,9 +134,9 @@ final class GitLabBoardTests: XCTestCase {
         let first = JSON.list([JSON.issue(id: 1, updated: 9), JSON.issue(id: 2, updated: 8), JSON.issue(id: 3, updated: 7),
                                JSON.issue(id: 4, kind: "issue")])
         transport.set("issues", .respond(first))
-        transport.set("notes/1", .respond("[]"))
-        transport.set("notes/2", .respond("[]"))
-        transport.set("notes/3", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
+        transport.set("discussions/3", .respond("[]"))
         await refreshAndWait()
         XCTAssertEqual(board.selectedID, 1)
 
@@ -163,8 +163,8 @@ final class GitLabBoardTests: XCTestCase {
             JSON.issue(id: 1, updated: 9, closedAt: recentlyClosedAt),
             JSON.issue(id: 2, updated: 5),
         ])))
-        transport.set("notes/1", .respond("[]"))
-        transport.set("notes/2", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
         await refreshAndWait()
         XCTAssertEqual(board.selectedID, 2, "第一張開著的單優先，即使已關閉的更新")
 
@@ -176,8 +176,8 @@ final class GitLabBoardTests: XCTestCase {
 
     func testSelectingByUserClearsUnreadComments() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 2), JSON.issue(id: 2, updated: 2, comments: 1)])))
-        transport.set("notes/1", .respond("[]"))
-        transport.set("notes/2", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
         await refreshAndWait()
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 5), JSON.issue(id: 2, updated: 2, comments: 4)])))
         await refreshAndWait()
@@ -190,14 +190,14 @@ final class GitLabBoardTests: XCTestCase {
 
     func testUnreadTotalCountsNewItemsAndComments() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 1), JSON.issue(id: 2, updated: 2, comments: 0)])))
-        transport.set("notes/1", .respond("[]"))
-        transport.set("notes/2", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
         await refreshAndWait()
         XCTAssertEqual(board.unreadTotal, 0, "第一次抓取全部當已讀")
         // 單 2 多 2 則留言、單 3 是新單
         transport.set("issues", .respond(JSON.list([
             JSON.issue(id: 1, comments: 1), JSON.issue(id: 2, updated: 2, comments: 2), JSON.issue(id: 3, updated: 3)])))
-        transport.set("notes/3", .respond("[]"))
+        transport.set("discussions/3", .respond("[]"))
         await refreshAndWait()
         XCTAssertEqual(board.unreadTotal, 3)
         board.select(2, byUser: true)
@@ -208,7 +208,7 @@ final class GitLabBoardTests: XCTestCase {
 
     func testUnreadTotalIgnoresVisibility() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, project: "g/p")])))
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await refreshAndWait()
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, project: "g/p", comments: 2), JSON.issue(id: 2, project: "g/q")])))
         await refreshAndWait()
@@ -228,7 +228,7 @@ final class GitLabBoardTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(token) }
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await refreshAndWait()
         XCTAssertTrue(received.isEmpty, "unreadTotal 沒變不發")
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1), JSON.issue(id: 2, updated: 2)])))
@@ -239,12 +239,12 @@ final class GitLabBoardTests: XCTestCase {
 
     func testMarkAllSeenClearsUnreadIncludingComments() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1), JSON.issue(id: 2, project: "g/q")])))
-        transport.set("notes/1", .respond("[]"))
-        transport.set("notes/2", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
         await refreshAndWait()
         transport.set("issues", .respond(JSON.list([
             JSON.issue(id: 1, comments: 2), JSON.issue(id: 2, project: "g/q"), JSON.issue(id: 3, project: "g/r", comments: 1)])))
-        transport.set("notes/3", .respond("[]"))
+        transport.set("discussions/3", .respond("[]"))
         await refreshAndWait()
         board.setVisibility(.project("g/p"))
         XCTAssertEqual(board.unreadTotal, 4, "前提：未讀包含目前篩選以外的專案（2 則留言＋新單 1 張與它的 1 則留言）")
@@ -258,7 +258,7 @@ final class GitLabBoardTests: XCTestCase {
 
     func testMarkAllSeenPostsUnreadDidChangeOnce() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await refreshAndWait()
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 2)])))
         await refreshAndWait()
@@ -277,7 +277,7 @@ final class GitLabBoardTests: XCTestCase {
     // MARK: 分 repo 未讀（標題列選單）
 
     private func respondNotes(_ ids: [Int]) {
-        for id in ids { transport.set("notes/\(id)", .respond("[]")) }
+        for id in ids { transport.set("discussions/\(id)", .respond("[]")) }
     }
 
     /// 單 1（g/p）多 2 則留言、單 3（G/P，大小寫不同）是新單、單 4（g/r）是帶 1 則留言的新單、單 2 沒變。
@@ -344,8 +344,8 @@ final class GitLabBoardTests: XCTestCase {
 
     func testOnlyUserSelectionMarksSeen() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1), JSON.issue(id: 2, updated: 2)])))
-        transport.set("notes/1", .respond("[]"))
-        transport.set("notes/2", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
         await refreshAndWait()
         // 建立基準後，單有新動態才會亮點
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 11), JSON.issue(id: 2, updated: 12)])))
@@ -362,33 +362,33 @@ final class GitLabBoardTests: XCTestCase {
 
     func testNotesFetchedOnceAndClearedOnRefresh() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9), JSON.issue(id: 2, updated: 8)])))
-        transport.set("notes/1", .respond(JSON.notes("a")))
-        transport.set("notes/2", .respond(JSON.notes("b")))
+        transport.set("discussions/1", .respond(JSON.discussions("a")))
+        transport.set("discussions/2", .respond(JSON.discussions("b")))
         await refreshAndWait()
-        await waitUntil { self.transport.requestCount("notes/1") == 1 }
+        await waitUntil { self.transport.requestCount("discussions/1") == 1 }
         board.select(2, byUser: true)
-        await waitUntil { self.transport.requestCount("notes/2") == 1 }
+        await waitUntil { self.transport.requestCount("discussions/2") == 1 }
         board.select(2, byUser: true)
         await settle()
-        XCTAssertEqual(transport.requestCount("notes/2"), 1)
+        XCTAssertEqual(transport.requestCount("discussions/2"), 1)
         await waitUntil { if case .loaded = self.board.notesState(for: 2) { return true } else { return false } }
 
         await refreshAndWait()
         XCTAssertNil(board.notesState(for: 1), "重新整理清掉留言快取")
         board.select(2, byUser: true)
-        await waitUntil { self.transport.requestCount("notes/2") == 2 }
+        await waitUntil { self.transport.requestCount("discussions/2") == 2 }
     }
 
     func testLateNotesForPreviousSelectionAreDropped() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9), JSON.issue(id: 2, updated: 8)])))
-        transport.set("notes/1", .hold)
-        transport.set("notes/2", .respond(JSON.notes("b")))
+        transport.set("discussions/1", .hold)
+        transport.set("discussions/2", .respond(JSON.discussions("b")))
         await refreshAndWait()
-        await waitUntil { self.transport.heldCount("notes/1") == 1 }
+        await waitUntil { self.transport.heldCount("discussions/1") == 1 }
         board.select(2, byUser: true)
         await waitUntil { if case .loaded = self.board.notesState(for: 2) { return true } else { return false } }
         let changesBefore = changeCount
-        transport.release("notes/1", json: JSON.notes("a"))
+        transport.release("discussions/1", json: JSON.discussions("a"))
         await settle()
         XCTAssertNil(board.notesState(for: 1))
         XCTAssertEqual(changeCount, changesBefore)
@@ -410,7 +410,7 @@ final class GitLabBoardTests: XCTestCase {
 
     func testResetCancelsAndClears() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1)])))
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await refreshAndWait()
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 2)])))
         await refreshAndWait()
@@ -443,7 +443,7 @@ final class GitLabBoardTests: XCTestCase {
 
     func testTwoRefreshesUseOneTransport() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await refreshAndWait()
         await refreshAndWait()
         XCTAssertEqual(transportMade.count, 1)
@@ -461,7 +461,7 @@ final class GitLabBoardTests: XCTestCase {
             JSON.issue(id: 1, updated: 9, project: "group/a"), JSON.issue(id: 2, updated: 8, project: "group/a"),
             JSON.issue(id: 3, updated: 7, project: "group/b"), JSON.issue(id: 4, updated: 6, project: "group/b"),
         ])))
-        for id in 1...4 { transport.set("notes/\(id)", .respond("[]")) }
+        for id in 1...4 { transport.set("discussions/\(id)", .respond("[]")) }
     }
 
     private var visibleIDs: [Int] { board.visibleSections.flatMap(\.items).map(\.id) }
@@ -518,30 +518,30 @@ final class GitLabBoardTests: XCTestCase {
         await settle()
         XCTAssertNil(board.selectedID)
         XCTAssertNil(board.selectedItem)
-        XCTAssertEqual(transport.requestCount("notes/1"), 0)
-        XCTAssertEqual(transport.requestCount("notes/2"), 0)
+        XCTAssertEqual(transport.requestCount("discussions/1"), 0)
+        XCTAssertEqual(transport.requestCount("discussions/2"), 0)
     }
 
     func testSwitchingVisibilityLoadsNotesOnlyOnSelectionChange() async {
         respondWithTwoProjects()
         board.setVisibility(.project("group/a"))
         await refreshAndWait()
-        await waitUntil { self.transport.requestCount("notes/1") == 1 }
+        await waitUntil { self.transport.requestCount("discussions/1") == 1 }
 
         board.setVisibility(.project("group/b"))
-        await waitUntil { self.transport.requestCount("notes/3") == 1 }
+        await waitUntil { self.transport.requestCount("discussions/3") == 1 }
         let changesBefore = changeCount
         board.setVisibility(.project("group/b"))
         await settle()
-        XCTAssertEqual(transport.requestCount("notes/3"), 1, "同一個 visibility 不重抓")
+        XCTAssertEqual(transport.requestCount("discussions/3"), 1, "同一個 visibility 不重抓")
         XCTAssertEqual(changeCount, changesBefore, "同一個 visibility 不做事")
 
         // 兩個專案都看得到時原選取還在，選取沒變就不抓留言。
         board.setVisibility(.all)
         await settle()
         XCTAssertEqual(board.selectedID, 3)
-        XCTAssertEqual(transport.requestCount("notes/1"), 1)
-        XCTAssertEqual(transport.requestCount("notes/3"), 1)
+        XCTAssertEqual(transport.requestCount("discussions/1"), 1)
+        XCTAssertEqual(transport.requestCount("discussions/3"), 1)
     }
 
     func testDisabledSourceDoesNotFetch() async {
@@ -570,9 +570,9 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertEqual(board.source, .gitHub)
         XCTAssertEqual(board.webBaseURL, URL(string: "http://web.internal"))
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         await refreshAndWait()
-        await waitUntil { self.transport.requestCount("notes/1") == 1 }
+        await waitUntil { self.transport.requestCount("discussions/1") == 1 }
         XCTAssertFalse(recorder.urls.isEmpty)
         XCTAssertTrue(recorder.urls.allSatisfy { $0 == apiURL }, "清單與留言都用 apiBaseURL：\(recorder.urls)")
         XCTAssertEqual(transport.lastURL("issues")?.host, "api.internal")
@@ -584,8 +584,8 @@ final class GitLabBoardTests: XCTestCase {
         }
         transport.set("user", .respond(JSON.user(id: 1)))
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1), JSON.issue(id: 2, updated: 2)])))
-        transport.set("notes/1", .respond("[]"))
-        transport.set("notes/2", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
         await refreshAndWait()
         XCTAssertEqual(board.me?.id, 1)
 
@@ -602,7 +602,7 @@ final class GitLabBoardTests: XCTestCase {
 
     func testClearDataKeepsSeenAndVisibility() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 1, project: "group/a")])))
-        transport.set("notes/1", .respond("[]"))
+        transport.set("discussions/1", .respond("[]"))
         board.setVisibility(.project("group/a"))
         await refreshAndWait()
         XCTAssertNotNil(board.me)
