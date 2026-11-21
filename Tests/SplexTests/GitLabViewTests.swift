@@ -1210,7 +1210,7 @@ final class GitLabViewTests: XCTestCase {
         await waitUntil { !self.controller.isScopePending }
         layOut()
         XCTAssertTrue(visibleTexts(in: controller.view).contains(
-            "origin 在 bitbucket.org/team/app，不是 GitHub，也還沒設定 GitLab 網址。"))
+            "origin 在 bitbucket.org/team/app，不是 GitHub，也還沒開啟 GitLab。"))
 
         gitHubEnabled = false
         await show(Self.demoLocation)

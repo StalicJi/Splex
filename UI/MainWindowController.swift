@@ -58,8 +58,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let gitHubBoard: GitLabBoard
     /// 「我的單」的工具列項目；有啟用的來源才在工具列上，開啟中時 icon 換成強調色。
     private(set) var gitLabItem: NSToolbarItem?
-    /// 上次處理過的 GitLab 網址與 GitHub 勾選；通知是全域的，值真的變了才處理。
+    /// 上次處理過的 GitLab 網址、GitLab 與 GitHub 是否啟用；通知是全域的，值真的變了才處理。
     private var handledGitLabURL: URL?
+    private var handledGitLabEnabled: Bool
     private var handledGitHubEnabled: Bool
     /// 每 5 分鐘在背景更新兩個來源，清單關著也更新，按鈕的未讀總數才會動。
     private let issueRefresher: IssueAutoRefresher
@@ -113,6 +114,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
         gitHubBoard = gitHub ?? GitLabBoard(environment: .liveGitHub)
         handledGitLabURL = gitLabBoard.webBaseURL
+        handledGitLabEnabled = gitLabBoard.isEnabled
         handledGitHubEnabled = gitHubBoard.isEnabled
         self.issueRefresher = issueRefresher ?? IssueAutoRefresher(boards: [gitLabBoard, gitHubBoard])
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
@@ -680,18 +682,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.gitLab.focusSearchField()
     }
 
-    /// GitLab 網址或 GitHub 勾選改變（spec 7）：網址變了 GitLab 整個重設（含已讀紀錄）；GitHub 取消勾選只清掉
-    /// 清單資料，已讀紀錄留著（D3）。之後兩個來源都關掉就關清單，否則清單開著時用快取的 remote 重算範圍。
-    /// 通知是全域的（object 為 nil），值沒變就不動，避免別處（例如測試的另一份設定）重設這裡的清單與已讀紀錄。
+    /// GitLab 網址或兩個來源的勾選改變（spec 7）：網址變了 GitLab 整個重設（含已讀紀錄）；取消勾選只清掉
+    /// 清單資料，已讀紀錄留著（D3，GitLab 的勾選也比照）。之後兩個來源都關掉就關清單，否則清單開著時用快取的
+    /// remote 重算範圍。通知是全域的（object 為 nil），值沒變就不動，避免別處（例如測試的另一份設定）重設這裡的
+    /// 清單與已讀紀錄。
     @objc private func issueSourcesDidChange(_ notification: Notification) {
         let url = gitLabBoard.webBaseURL
+        let isGitLabEnabled = gitLabBoard.isEnabled
         let isGitHubEnabled = gitHubBoard.isEnabled
-        let isGitLabChanged = url != handledGitLabURL
+        let isGitLabURLChanged = url != handledGitLabURL
+        let isGitLabToggled = isGitLabEnabled != handledGitLabEnabled
         let isGitHubChanged = isGitHubEnabled != handledGitHubEnabled
-        guard isGitLabChanged || isGitHubChanged else { return }
+        guard isGitLabURLChanged || isGitLabToggled || isGitHubChanged else { return }
         handledGitLabURL = url
+        handledGitLabEnabled = isGitLabEnabled
         handledGitHubEnabled = isGitHubEnabled
-        if isGitLabChanged { gitLabBoard.reset() }
+        if isGitLabURLChanged {
+            gitLabBoard.reset()
+        } else if isGitLabToggled, !isGitLabEnabled {
+            gitLabBoard.clearData()
+        }
         if isGitHubChanged, !isGitHubEnabled { gitHubBoard.clearData() }
         updateGitLabItemPresence()
         guard content.isShowingGitLab else { return }

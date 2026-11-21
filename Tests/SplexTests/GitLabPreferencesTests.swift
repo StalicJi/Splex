@@ -66,6 +66,51 @@ final class GitLabPreferencesTests: XCTestCase {
         XCTAssertEqual(postCount, 2)
     }
 
+    /// 沒存過勾選時跟著網址走：新使用者（沒有網址）不勾，已經填過網址的舊使用者照常啟用。
+    func testEnabledFollowsSavedURLUntilToggled() {
+        let preferences = GitLabPreferences(defaults: defaults)
+        XCTAssertFalse(preferences.isEnabled)
+        XCTAssertNil(preferences.activeBaseURL)
+
+        let url = URL(string: "http://10.0.0.5")!
+        preferences.save(url)
+        XCTAssertTrue(preferences.isEnabled)
+        XCTAssertEqual(preferences.activeBaseURL, url)
+        XCTAssertNil(defaults.object(forKey: "SplexGitLabEnabled"), "只讀不寫")
+    }
+
+    func testSetEnabledKeepsURLAndPostsOnlyWhenChanged() {
+        let preferences = GitLabPreferences(defaults: defaults)
+        let url = URL(string: "http://10.0.0.5")!
+        preferences.save(url)
+        var postCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: GitLabPreferences.didChange, object: nil, queue: nil
+        ) { _ in postCount += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        preferences.setEnabled(false)
+        XCTAssertEqual(postCount, 1)
+        XCTAssertFalse(preferences.isEnabled)
+        XCTAssertNil(preferences.activeBaseURL)
+        XCTAssertEqual(preferences.baseURL, url, "取消勾選不清網址")
+        XCTAssertEqual(defaults.object(forKey: "SplexGitLabEnabled") as? Bool, false)
+
+        preferences.setEnabled(false)
+        XCTAssertEqual(postCount, 1)
+
+        preferences.setEnabled(true)
+        XCTAssertEqual(postCount, 2)
+        XCTAssertEqual(preferences.activeBaseURL, url)
+    }
+
+    func testEnabledWithoutURLIsNotActive() {
+        let preferences = GitLabPreferences(defaults: defaults)
+        preferences.setEnabled(true)
+        XCTAssertTrue(preferences.isEnabled)
+        XCTAssertNil(preferences.activeBaseURL)
+    }
+
     func testBaseURLRoundTrip() {
         let preferences = GitLabPreferences(defaults: defaults)
         XCTAssertNil(preferences.baseURL)

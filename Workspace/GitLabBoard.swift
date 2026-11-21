@@ -24,7 +24,8 @@ struct GitLabEnvironment {
             now: { Date() })
     }
 
-    /// GitLab 來源：啟用與否、API 與網頁網址都來自設定的 GitLab 網址。
+    /// GitLab 來源：有勾選又有網址才啟用；API 與網頁網址是設定的網址（沒勾選時也保留，
+    /// 主視窗才分得出「改網址」和「取消勾選」）。
     static func gitLab(
         preferences: GitLabPreferences,
         tokenReader: any GitLabTokenReading,
@@ -34,7 +35,7 @@ struct GitLabEnvironment {
     ) -> GitLabEnvironment {
         GitLabEnvironment(
             source: .gitLab,
-            isEnabled: { preferences.baseURL != nil },
+            isEnabled: { preferences.activeBaseURL != nil },
             apiBaseURL: { preferences.baseURL },
             webBaseURL: { preferences.baseURL },
             tokenReader: tokenReader,

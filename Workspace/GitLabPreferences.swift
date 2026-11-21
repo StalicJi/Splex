@@ -8,6 +8,7 @@ enum GitLabURLError: Error, Equatable {
 struct GitLabPreferences {
     static let didChange = Notification.Name("SplexGitLabPreferencesDidChange")
     private static let urlKey = "SplexGitLabURL"
+    private static let enabledKey = "SplexGitLabEnabled"
 
     private let defaults: UserDefaults
 
@@ -15,8 +16,28 @@ struct GitLabPreferences {
         self.defaults = defaults
     }
 
+    /// 設定裡填的網址；不論有沒有勾選都保留。
     var baseURL: URL? {
         defaults.string(forKey: Self.urlKey).flatMap { URL(string: $0) }
+    }
+
+    /// 「使用 GitLab」勾選框。勾選框是後來才加的：沒存過勾選時跟著網址走，
+    /// 新使用者沒有網址所以不勾，更新前已經填過網址的人照常啟用。
+    var isEnabled: Bool {
+        defaults.object(forKey: Self.enabledKey) as? Bool ?? (baseURL != nil)
+    }
+
+    /// 有勾選又有網址時才是實際要連的 GitLab。
+    var activeBaseURL: URL? {
+        isEnabled ? baseURL : nil
+    }
+
+    /// 勾選只改開關、不動網址；值真的改變才通知。
+    func setEnabled(_ enabled: Bool) {
+        let wasEnabled = isEnabled
+        defaults.set(enabled, forKey: Self.enabledKey)
+        guard enabled != wasEnabled else { return }
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 
     /// 值真的改變才寫入並通知，避免設定視窗重複存檔造成清單重抓。

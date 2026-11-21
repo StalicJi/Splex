@@ -130,7 +130,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             [finishLabel, finishControls], [NSGridCell.emptyContentView, finishNote],
             [notificationLabel, notificationCheckbox], [NSGridCell.emptyContentView, notificationNote],
             [NSGridCell.emptyContentView, permissionWarning],
-            [gitLabRow.label, gitLabRow.field], [NSGridCell.emptyContentView, gitLabStatus],
+            [gitLabRow.label, gitLabRow.checkbox], [NSGridCell.emptyContentView, gitLabRow.field],
+            [NSGridCell.emptyContentView, gitLabStatus],
             [gitHubLabel, gitHubRow.checkbox], [NSGridCell.emptyContentView, gitHubStatus],
         ])
         // 依 view 找列：之後再插入新的一組也不會讓列號位移。

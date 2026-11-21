@@ -61,18 +61,99 @@ final class GitLabSettingsTests: XCTestCase {
         XCTAssertEqual(width.constant, 300)
 
         let grid = try XCTUnwrap(descendants(of: NSGridView.self, in: root).first)
-        let gitLabRow = try XCTUnwrap(grid.cell(for: field)?.row)
-        let notificationBox = try XCTUnwrap(descendants(of: NSButton.self, in: root)
-            .first { $0.title == "App 不在前景時發出通知" })
+        let buttons = descendants(of: NSButton.self, in: root)
+        let notificationBox = try XCTUnwrap(buttons.first { $0.title == "App 不在前景時發出通知" })
         let notificationRow = try XCTUnwrap(grid.cell(for: notificationBox)?.row)
+
+        // GitLab、GitHub 兩組同一個樣子：組名和勾選框同一列，GitLab 的網址欄在勾選框下一列。
+        let gitLabBox = try XCTUnwrap(buttons.first { $0.title == "使用 GitLab（沿用 Keychain 的 gitlab-token）" })
+        let gitHubBox = try XCTUnwrap(buttons.first { $0.title == "使用 GitHub（沿用 gh 的登入）" })
+        let gitLabRow = try XCTUnwrap(grid.cell(for: gitLabBox)?.row)
+        let gitHubRow = try XCTUnwrap(grid.cell(for: gitHubBox)?.row)
+        let fieldRow = try XCTUnwrap(grid.cell(for: field)?.row)
+        let labelText = { (row: NSGridRow) in (row.cell(at: 0).contentView as? NSTextField)?.stringValue }
+        XCTAssertEqual(labelText(gitLabRow), "GitLab：")
+        XCTAssertEqual(labelText(gitHubRow), "GitHub：")
+        XCTAssertEqual(grid.index(of: fieldRow), grid.index(of: gitLabRow) + 1)
         XCTAssertGreaterThan(grid.index(of: gitLabRow), grid.index(of: notificationRow))
         XCTAssertEqual(gitLabRow.topPadding, Spacing.gutter)
+        XCTAssertEqual(gitHubRow.topPadding, Spacing.gutter)
+    }
+
+    /// 第一次使用：沒勾、網址空白、網址欄和「重新檢查」都不能用。
+    func testNewUserSeesUncheckedEmptyRow() {
+        let row = makeRow(reader: GitLabFakeTokenReader(counter: counter))
+        XCTAssertEqual(row.checkbox.title, "使用 GitLab（沿用 Keychain 的 gitlab-token）")
+        XCTAssertEqual(row.checkbox.state, .off)
+        XCTAssertEqual(row.field.stringValue, "")
+        XCTAssertFalse(row.field.isEnabled)
+        XCTAssertFalse(row.recheckButton.isEnabled)
+        XCTAssertEqual(row.statusLine.stringValue, "勾選並填入網址後，GitLab 專案的 Workspace 會顯示指派給你或你開的單。")
+        XCTAssertEqual(counter.count, 0)
+    }
+
+    func testCheckingWithoutURLEnablesFieldWithoutReadingToken() {
+        let row = makeRow(reader: GitLabFakeTokenReader(counter: counter))
+        row.checkbox.state = .on
+        row.toggle()
+        XCTAssertTrue(preferences.isEnabled)
+        XCTAssertTrue(row.field.isEnabled)
+        XCTAssertFalse(row.recheckButton.isEnabled)
+        XCTAssertEqual(row.statusLine.stringValue, "填入網址後，標題列會出現「我的單」按鈕。")
+        XCTAssertNil(row.pendingCheck)
+        XCTAssertEqual(counter.count, 0)
+    }
+
+    /// 更新前已經填過網址的使用者：視為已勾選，網址照舊顯示。
+    func testSavedURLShowsChecked() {
+        preferences.save(URL(string: "https://gitlab.example.com"))
+        let row = makeRow()
+        XCTAssertEqual(row.checkbox.state, .on)
+        XCTAssertTrue(row.field.isEnabled)
+        XCTAssertEqual(row.field.stringValue, "https://gitlab.example.com")
+        XCTAssertTrue(row.recheckButton.isEnabled)
+    }
+
+    func testUncheckingKeepsURLAndCheckingAgainReadsToken() async {
+        preferences.save(URL(string: "https://gitlab.example.com"))
+        let row = makeRow(reader: GitLabFakeTokenReader(counter: counter))
+        let before = changeCount
+
+        row.checkbox.state = .off
+        row.toggle()
+        XCTAssertEqual(changeCount, before + 1)
+        XCTAssertFalse(preferences.isEnabled)
+        XCTAssertEqual(preferences.baseURL, URL(string: "https://gitlab.example.com"), "網址留著")
+        XCTAssertFalse(row.field.isEnabled)
+        XCTAssertEqual(row.field.stringValue, "https://gitlab.example.com")
+        XCTAssertFalse(row.recheckButton.isEnabled)
+        XCTAssertEqual(row.statusLine.stringValue, "勾選並填入網址後，GitLab 專案的 Workspace 會顯示指派給你或你開的單。")
+        XCTAssertEqual(counter.count, 0)
+
+        row.checkbox.state = .on
+        row.toggle()
+        await row.pendingCheck?.value
+        XCTAssertEqual(counter.count, 1, "勾回來且有網址，檢查一次 token")
+        XCTAssertEqual(row.statusLine.stringValue, "Keychain 的 gitlab-token：讀得到")
+    }
+
+    func testUncheckingDiscardsUnsavedText() {
+        preferences.save(URL(string: "https://gitlab.example.com"))
+        let row = makeRow()
+        row.field.stringValue = "ftp://x"
+        row.checkbox.state = .off
+        row.toggle()
+        XCTAssertEqual(row.field.stringValue, "https://gitlab.example.com")
+        XCTAssertEqual(preferences.baseURL, URL(string: "https://gitlab.example.com"))
+        XCTAssertEqual(row.statusLine.stringValue, "勾選並填入網址後，GitLab 專案的 Workspace 會顯示指派給你或你開的單。")
     }
 
     func testStatusLines() async throws {
         let row = makeRow()
+        row.checkbox.state = .on
+        row.toggle()
         XCTAssertEqual(row.statusLine.stringValue, "填入網址後，標題列會出現「我的單」按鈕。")
-        XCTAssertTrue(row.recheckButton.isHidden)
+        XCTAssertFalse(row.recheckButton.isEnabled)
 
         row.field.stringValue = "ftp://x"
         row.commit()
@@ -83,7 +164,7 @@ final class GitLabSettingsTests: XCTestCase {
         await row.pendingCheck?.value
         XCTAssertTrue(row.statusLine.stringValue.contains("明文 http 只支援區域網路位址，請改用 https。"))
         XCTAssertTrue(row.statusLine.stringValue.contains("Keychain 的 gitlab-token：讀得到"))
-        XCTAssertFalse(row.recheckButton.isHidden)
+        XCTAssertTrue(row.recheckButton.isEnabled)
 
         row.field.stringValue = "https://gitlab.example.com"
         row.commit()

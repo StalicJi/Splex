@@ -632,7 +632,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
                     MessageSegment(text: "）。"),
                 ]
             } else {
-                segments.append(MessageSegment(text: "也還沒設定 GitLab 網址。"))
+                // 沒勾選或沒網址都算沒開啟，和 GitHub 的「尚未開啟」說法一致。
+                segments.append(MessageSegment(text: "也還沒開啟 GitLab。"))
             }
             return (segments, .openSettings)
         case .gitHubDisabled:

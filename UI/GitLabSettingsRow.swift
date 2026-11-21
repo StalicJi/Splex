@@ -1,9 +1,9 @@
 import AppKit
 
-/// 設定視窗的 GitLab 組：網址輸入框、狀態行與「重新檢查」。
+/// 設定視窗的 GitLab 組：勾選框、網址輸入框、狀態行與「重新檢查」，和 GitHub 組同一個樣子。
 ///
-/// 離開輸入框或按 Return 時才驗證並儲存；token 只在儲存成功後與按「重新檢查」時讀，
-/// 打開視窗不讀，避免鑰匙圈鎖住時跳出解鎖視窗。
+/// 沒勾選時網址欄不能編輯。離開輸入框或按 Return 時才驗證並儲存；token 只在勾選且有網址、
+/// 儲存成功後與按「重新檢查」時讀，打開視窗不讀，避免鑰匙圈鎖住時跳出解鎖視窗。
 @MainActor
 final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
     private enum TokenStatus {
@@ -13,6 +13,7 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
     }
 
     let label = NSTextField(labelWithString: "GitLab：")
+    let checkbox = NSButton(checkboxWithTitle: "使用 GitLab（沿用 Keychain 的 gitlab-token）", target: nil, action: nil)
     let field = NSTextField(string: "")
     let statusLine = NSTextField(wrappingLabelWithString: "")
     let recheckButton = NSButton(title: "重新檢查", target: nil, action: nil)
@@ -31,6 +32,9 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
         self.tokenReader = tokenReader
         super.init()
         label.font = Typography.text
+        checkbox.font = Typography.text
+        checkbox.target = self
+        checkbox.action = #selector(checkboxPressed)
         field.font = Typography.text
         field.placeholderString = "https://gitlab.example.com"
         field.setAccessibilityLabel("GitLab 網址")
@@ -48,13 +52,33 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
         reload()
     }
 
-    /// 每次顯示視窗時重新讀取已儲存的網址；不讀 token。
+    /// 每次顯示視窗時重新讀取已儲存的勾選與網址；不讀 token。
     func reload() {
         field.stringValue = preferences.baseURL?.absoluteString ?? ""
         formatError = false
         invalidatePendingCheck()
         tokenStatus = .unchecked
         updateStatus()
+    }
+
+    /// 依勾選框目前的狀態儲存。取消勾選時丟掉還沒存的輸入；勾選時有網址就檢查 token，沒有就把游標放進網址欄。
+    func toggle() {
+        let isOn = checkbox.state == .on
+        invalidatePendingCheck()
+        tokenStatus = .unchecked
+        if !isOn {
+            _ = field.abortEditing()
+            field.stringValue = preferences.baseURL?.absoluteString ?? ""
+            formatError = false
+        }
+        preferences.setEnabled(isOn)
+        updateStatus()
+        guard isOn else { return }
+        if preferences.activeBaseURL != nil {
+            pendingCheck = Task { await recheck() }
+        } else {
+            field.window?.makeFirstResponder(field)
+        }
     }
 
     private func invalidatePendingCheck() {
@@ -81,13 +105,13 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
             invalidatePendingCheck()
             tokenStatus = .unchecked
             updateStatus()
-            guard url != nil else { return }
+            guard preferences.activeBaseURL != nil else { return }
             pendingCheck = Task { await recheck() }
         }
     }
 
     func recheck() async {
-        guard preferences.baseURL != nil else { return }
+        guard preferences.activeBaseURL != nil else { return }
         let generation = checkGeneration
         let result: TokenStatus
         do throws(GitLabError) {
@@ -107,14 +131,23 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
 
     @objc private func fieldEntered() { commit() }
 
+    @objc private func checkboxPressed() { toggle() }
+
     @objc private func recheckPressed() {
         invalidatePendingCheck()
         pendingCheck = Task { await recheck() }
     }
 
     private func updateStatus() {
-        let baseURL = preferences.baseURL
-        recheckButton.isHidden = formatError || baseURL == nil
+        let isEnabled = preferences.isEnabled
+        let baseURL = preferences.activeBaseURL
+        checkbox.state = isEnabled ? .on : .off
+        field.isEnabled = isEnabled
+        recheckButton.isEnabled = !formatError && baseURL != nil
+        if !isEnabled {
+            statusLine.stringValue = "勾選並填入網址後，GitLab 專案的 Workspace 會顯示指派給你或你開的單。"
+            return
+        }
         if formatError {
             statusLine.stringValue = "網址要以 http:// 或 https:// 開頭，並包含主機名稱。"
             return

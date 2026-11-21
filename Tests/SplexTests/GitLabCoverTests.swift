@@ -607,6 +607,28 @@ final class GitLabCoverTests: XCTestCase {
         XCTAssertNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))
     }
 
+    /// 取消勾選 GitLab 和 GitHub 一樣：清單資料清掉、按鈕拿掉，已讀紀錄留著；網址沒變，勾回來接著用。
+    func testUncheckingGitLabKeepsSeenRecords() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+        waitUntil("清單讀取完成") { !self.board.isLoading && self.board.selectedItem != nil }
+        XCTAssertTrue(defaults.bool(forKey: "SplexGitLabSeenBaseline"), "前提：已建立已讀基準")
+
+        preferences.setEnabled(false)
+
+        XCTAssertFalse(content.isShowingGitLab, "只有 GitLab 時關掉清單")
+        XCTAssertNil(board.selectedItem, "清單資料清掉")
+        XCTAssertNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))
+        XCTAssertTrue(defaults.bool(forKey: "SplexGitLabSeenBaseline"), "已讀紀錄留著")
+        XCTAssertFalse(isEnabled(#selector(MainWindowController.toggleGitLab(_:)), in: controller))
+
+        preferences.setEnabled(true)
+
+        XCTAssertNotNil(toolbarItem(MainWindowController.gitLabToolbarItem, in: window), "勾回來按鈕回來")
+        XCTAssertTrue(defaults.bool(forKey: "SplexGitLabSeenBaseline"))
+    }
+
     func testMenuValidation() throws {
         let gitLabActions: [Selector] = [
             #selector(MainWindowController.toggleGitLab(_:)), #selector(MainWindowController.refreshGitLab(_:)),
@@ -702,7 +724,7 @@ final class GitLabCoverTests: XCTestCase {
             content.gitLab.scope == .unsupportedHost(host: "gitlab.internal", path: "g/p")
         }
         let text = messageText(in: content)
-        XCTAssertTrue(text.contains("也還沒設定 GitLab 網址。"), text)
+        XCTAssertTrue(text.contains("也還沒開啟 GitLab。"), text)
         XCTAssertFalse(text.contains("也不是設定的 GitLab"), "沒有設定的 GitLab 可以比對：\(text)")
     }
 
