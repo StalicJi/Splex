@@ -12,6 +12,8 @@ final class GitHubFakeTransport: GitLabTransport, @unchecked Sendable {
     private let handler: Handler
     /// 測試指定 POST 的回應；沒指定就回 201 空物件。
     var postResponse = GitLabResponse(status: 201, headers: [:], body: Data("{}".utf8))
+    /// 測試指定 POST 要丟的錯（例如 URLError）；有設就優先於 postResponse。
+    var postError: (any Error)?
 
     init(handler: @escaping Handler) {
         self.handler = handler
@@ -24,6 +26,7 @@ final class GitHubFakeTransport: GitLabTransport, @unchecked Sendable {
 
     func post(_ url: URL, headers: [String: String], json: Data) async throws -> GitLabResponse {
         lock.withLock { recordedPost = (url, headers, json) }
+        if let postError { throw postError }
         return postResponse
     }
 
@@ -246,6 +249,62 @@ final class GitHubClientTests: XCTestCase {
             XCTAssertEqual(query(url, "per_page"), "100")
         }
         XCTAssertEqual(transport.urls.compactMap { query($0, "page") }, ["3", "2"])
+    }
+
+    func testPostCommentSendsBodyToIssueComments() async throws {
+        let transport = GitHubFakeTransport { _ in response("[]") }
+
+        try await client(transport).postComment("第一行\n第二行", on: commentsItem(), to: .newComment)
+
+        let post = try XCTUnwrap(transport.lastPost)
+        XCTAssertEqual(post.url.host, "api.github.com")
+        XCTAssertTrue(post.url.path.hasSuffix("/repos/octo/demo/issues/12/comments"))
+        XCTAssertEqual(post.headers["Authorization"], "Bearer \(token)")
+        let json = try JSONSerialization.jsonObject(with: post.json) as? [String: String]
+        XCTAssertEqual(json, ["body": "第一行\n第二行"])
+    }
+
+    func testPostCommentMapsStatuses() async throws {
+        func outcome(status: Int = 201, error: (any Error)? = nil) async -> GitLabError? {
+            let transport = GitHubFakeTransport { _ in response("[]") }
+            transport.postResponse = response("{}", status: status)
+            transport.postError = error
+            do {
+                try await client(transport).postComment("hi", on: commentsItem(), to: .newComment)
+                return nil
+            } catch { return error }
+        }
+
+        let ok = await outcome()
+        let unauthorized = await outcome(status: 401)
+        let forbidden = await outcome(status: 403)
+        let notFound = await outcome(status: 404)
+        let timedOut = await outcome(error: URLError(.timedOut))
+        let lost = await outcome(error: URLError(.networkConnectionLost))
+        let refused = await outcome(error: URLError(.cannotConnectToHost))
+        XCTAssertNil(ok)
+        XCTAssertEqual(unauthorized, .unauthorized)
+        XCTAssertEqual(forbidden, .forbidden)
+        guard case .http(let status, _) = notFound else { return XCTFail("應為 .http") }
+        XCTAssertEqual(status, 404)
+        XCTAssertEqual(timedOut, .postOutcomeUnknown)
+        XCTAssertEqual(lost, .postOutcomeUnknown)
+        XCTAssertEqual(refused, .unreachable(host: "api.github.com"))
+    }
+
+    func testGitHubNotesAreSingleNoteThreads() async throws {
+        let transport = GitHubFakeTransport { _ in
+            response(GitHubJSON.list([GitHubJSON.comment(id: 1), GitHubJSON.comment(id: 2)]))
+        }
+
+        let notes = try await client(transport).recentNotes(for: commentsItem())
+
+        XCTAssertEqual(notes.threads.count, 2)
+        for thread in notes.threads {
+            XCTAssertNil(thread.id)
+            XCTAssertEqual(thread.notes.count, 1)
+            XCTAssertEqual(thread.hiddenReplyCount, 0)
+        }
     }
 
     func testCommentsWithNullUser() async throws {

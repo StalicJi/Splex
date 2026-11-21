@@ -5,6 +5,7 @@ protocol IssueProvider: Sendable {
     func currentUser() async throws(GitLabError) -> GitLabUser
     func openItems() async throws(GitLabError) -> GitLabItemList
     func recentNotes(for item: GitLabItem) async throws(GitLabError) -> GitLabNotes
+    func postComment(_ body: String, on item: GitLabItem, to target: IssueReplyTarget) async throws(GitLabError)
 }
 
 /// 清單的時間窗：開著的單全留，已關閉的單只留最近 30 天內關閉的。

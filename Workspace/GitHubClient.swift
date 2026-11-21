@@ -66,6 +66,21 @@ struct GitHubClient: IssueProvider {
         return Self.notes(from: collected, hasEarlierPages: earliestPage > 1)
     }
 
+    func postComment(_ body: String, on item: GitLabItem, to target: IssueReplyTarget) async throws(GitLabError) {
+        if case .thread = target { assertionFailure("GitHub 沒有討論串回覆") }
+        guard let json = try? JSONSerialization.data(withJSONObject: ["body": body]) else { throw .badFormat }
+        let url = try Self.url(path: "/repos/\(item.projectPath)/issues/\(item.iid)/comments", query: [])
+        let response: GitLabResponse
+        do {
+            response = try await transport.post(url, headers: headers, json: json)
+        } catch {
+            throw GitLabClient.mapPostError(error, host: Self.apiHost)
+        }
+        if response.status == 201 { return }
+        throw GitHubDecoding.error(status: response.status, headers: response.headers, now: Date())
+            ?? .http(status: response.status, path: url.path)
+    }
+
     /// 送出前一律檢查：只對 https 的 `api.github.com` 送 token。
     static func validate(_ url: URL) throws(GitLabError) {
         guard url.scheme?.lowercased() == "https",
@@ -105,22 +120,31 @@ struct GitHubClient: IssueProvider {
             hasMore: humanNotes.count > notesShown || hasEarlierPages)
     }
 
-    private func fetch(path: String, query: [URLQueryItem]) async throws(GitLabError) -> GitLabResponse {
+    private var headers: [String: String] {
+        [
+            "Authorization": "Bearer \(token)",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        ]
+    }
+
+    private static func url(path: String, query: [URLQueryItem]) throws(GitLabError) -> URL {
         var components = URLComponents()
         components.scheme = "https"
-        components.host = Self.apiHost
+        components.host = apiHost
         components.path = path
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw .badFormat }
-        try Self.validate(url)
+        try validate(url)
+        return url
+    }
+
+    private func fetch(path: String, query: [URLQueryItem]) async throws(GitLabError) -> GitLabResponse {
+        let url = try Self.url(path: path, query: query)
 
         let response: GitLabResponse
         do {
-            response = try await transport.get(url, headers: [
-                "Authorization": "Bearer \(token)",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            ])
+            response = try await transport.get(url, headers: headers)
         } catch {
             throw GitLabClient.mapError(error, host: Self.apiHost)
         }

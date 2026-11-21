@@ -84,9 +84,37 @@ struct GitLabNote: Equatable, Sendable {
     let isSystem: Bool
 }
 
-struct GitLabNotes: Equatable, Sendable {
+/// 一串討論：`notes[0]` 是開頭，其餘是顯示中的回覆（舊到新）。
+/// `id` 是 GitLab 的討論串 id，nil 代表這串不能回覆。
+struct IssueThread: Equatable, Sendable {
+    let id: String?
     let notes: [GitLabNote]
+    let hiddenReplyCount: Int
+}
+
+/// 留言要送去哪：整張單的新留言，或某個討論串的回覆。
+enum IssueReplyTarget: Hashable, Sendable {
+    case newComment
+    case thread(String)
+}
+
+struct GitLabNotes: Equatable, Sendable {
+    let threads: [IssueThread]
     let hasMore: Bool
+
+    init(threads: [IssueThread], hasMore: Bool) {
+        self.threads = threads
+        self.hasMore = hasMore
+    }
+
+    /// 每則留言各成一個不能回覆、沒有隱藏回覆的討論串。
+    init(notes: [GitLabNote], hasMore: Bool) {
+        self.init(
+            threads: notes.map { IssueThread(id: nil, notes: [$0], hiddenReplyCount: 0) },
+            hasMore: hasMore)
+    }
+
+    var notes: [GitLabNote] { threads.flatMap(\.notes) }
 }
 
 /// 逐欄位寬鬆解析 GitLab 回應：選填欄位型別怪異時當作沒有，

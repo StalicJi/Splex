@@ -141,6 +141,11 @@ struct GitLabClient: IssueProvider {
             hasMore: humanNotes.count > Self.notesShown || Self.hasNextPage(response))
     }
 
+    // Task 3 會換成真正的實作。
+    func postComment(_ body: String, on item: GitLabItem, to target: IssueReplyTarget) async throws(GitLabError) {
+        throw .http(status: 501, path: "")
+    }
+
     private static func listQuery(scope: String, state: String, updatedAfter: Date?) -> [URLQueryItem] {
         var query = [
             URLQueryItem(name: "scope", value: scope),
@@ -154,6 +159,14 @@ struct GitLabClient: IssueProvider {
             URLQueryItem(name: "order_by", value: "updated_at"),
             URLQueryItem(name: "sort", value: "desc"),
         ]
+    }
+
+    /// 寫入專用：逾時或斷線時請求可能已經送達，不能當成單純失敗讓使用者重送。
+    static func mapPostError(_ error: any Error, host: String) -> GitLabError {
+        if let urlError = error as? URLError, urlError.code == .timedOut || urlError.code == .networkConnectionLost {
+            return .postOutcomeUnknown
+        }
+        return mapError(error, host: host)
     }
 
     static func mapError(_ error: any Error, host: String) -> GitLabError {
