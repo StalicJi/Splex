@@ -70,8 +70,8 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertTrue(text.string.contains("• a"), text.string)
         XCTAssertTrue(text.string.contains("1. b"), text.string)
         XCTAssertTrue(text.string.contains("[ ] 待辦"), text.string)
-        XCTAssertEqual(paragraphStyle(of: text, at: "a")?.headIndent, 16)
-        XCTAssertEqual(paragraphStyle(of: text, at: "b")?.headIndent, 16)
+        XCTAssertEqual(paragraphStyle(of: text, at: "a")?.headIndent, 20)
+        XCTAssertEqual(paragraphStyle(of: text, at: "b")?.headIndent, 20)
     }
 
     func testCodeIsMonospaced() {
@@ -85,11 +85,12 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertTrue(render("<details>x</details>").string.contains("<details>x</details>"))
     }
 
-    /// 段落、清單、表格之間留距離，清單項目之間不留；表格的格子不加（會撐高格子）。
-    func testBlocksAreSpacedButListItemsAreNot() throws {
+    /// 段落、清單、表格之間留 10pt，清單項目之間只留 2pt；表格的格子不加（會撐高格子）。
+    func testBlocksAreSpacedAndListItemsAreClose() throws {
         let text = render("開頭段落\n\n1. 第一項\n2. 第二項\n\n| 欄 |\n|--|\n| 格 |\n\n結尾段落")
+        XCTAssertEqual(GitLabMarkdown.blockSpacing, 10)
         XCTAssertEqual(paragraphStyle(of: text, at: "開頭段落")?.paragraphSpacing, GitLabMarkdown.blockSpacing)
-        XCTAssertEqual(paragraphStyle(of: text, at: "第一項")?.paragraphSpacing ?? 0, 0, "同一份清單的項目之間不留")
+        XCTAssertEqual(paragraphStyle(of: text, at: "第一項")?.paragraphSpacing, GitLabMarkdown.listItemSpacing, "同一份清單的項目之間只留一點")
         XCTAssertEqual(paragraphStyle(of: text, at: "第二項")?.paragraphSpacing, GitLabMarkdown.blockSpacing, "清單和表格之間要留")
         XCTAssertEqual(paragraphStyle(of: text, at: "格")?.paragraphSpacing ?? 0, 0)
         XCTAssertEqual(paragraphStyle(of: text, at: "結尾段落")?.paragraphSpacingBefore, GitLabMarkdown.blockSpacing, "表格後面的段落前面留")
@@ -116,32 +117,78 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertNil(cell.backgroundColor)
     }
 
-    func testTableWidthFitsContent() throws {
+    /// 比照 GitLab：表格撐滿容器，欄寬依內容比例分配（不平分），格內留白上下 8、左右 12。
+    func testTableFillsWidthAndSplitsColumnsByContent() throws {
         let text = render("| 站 | 位址 |\n|---|---|\n| 錦水 | 192.168.0.1:8795 |")
         let table = try XCTUnwrap(tableBlock(of: text, at: "錦水")?.table)
-        XCTAssertEqual(table.valueType(for: .width), .absoluteValueType)
-        let width = table.value(for: .width)
-        let content = NSAttributedString(string: "192.168.0.1:8795", attributes: [.font: Typography.text]).size().width
-        XCTAssertGreaterThan(width, content, "放得下最寬的內容加留白")
-        XCTAssertLessThan(width, 300, "依內容決定寬度，不撐滿容器")
-        XCTAssertEqual(table.valueType(for: .maximumWidth), .percentageValueType)
-        XCTAssertEqual(table.value(for: .maximumWidth), 100)
+        XCTAssertEqual(table.valueType(for: .width), .percentageValueType)
+        XCTAssertEqual(table.value(for: .width), 100, "撐滿容器")
         let narrow = try XCTUnwrap(tableBlock(of: text, at: "錦水"))
         let wide = try XCTUnwrap(tableBlock(of: text, at: "192.168"))
         XCTAssertEqual(narrow.valueType(for: .width), .percentageValueType, "欄寬照內容比例分配，不平分")
         XCTAssertGreaterThan(wide.value(for: .width), narrow.value(for: .width) * 2)
-        let contentShare = (narrow.value(for: .width) + wide.value(for: .width)) / 100 * width
-        XCTAssertEqual(contentShare, width - (8 * 2 + 0.5) * 2 - 0.5, accuracy: 0.5, "百分比只算內容，留白與框線另計")
         XCTAssertEqual(tableBlock(of: text, at: "站")?.value(for: .width) ?? 0, narrow.value(for: .width), accuracy: 0.01)
+        XCTAssertEqual(narrow.width(for: .padding, edge: .minX), 12)
+        XCTAssertEqual(narrow.width(for: .padding, edge: .minY), 8)
     }
 
     func testFitTableWidthsFollowsFontChange() throws {
-        let text = NSMutableAttributedString(attributedString: render("| 欄 |\n|---|\n| 一段比較長的內容 |"))
-        let table = try XCTUnwrap(tableBlock(of: text, at: "一段")?.table)
-        let before = table.value(for: .width)
+        let text = NSMutableAttributedString(attributedString: render("| 欄 | 值 |\n|---|---|\n| 一段比較長的內容 | 短 |"))
+        let wide = try XCTUnwrap(tableBlock(of: text, at: "一段"))
+        let before = wide.value(for: .width)
         text.addAttribute(.font, value: NSFont.systemFont(ofSize: 24), range: NSRange(location: 0, length: text.length))
         GitLabMarkdown.fitTableWidths(in: text)
-        XCTAssertGreaterThan(table.value(for: .width), before, "字放大後重新量寬度")
+        XCTAssertNotEqual(wide.value(for: .width), before, "字放大後重新量欄寬")
+    }
+
+    // MARK: - 比照 GitLab 的標題、分隔線、引用、巢狀清單
+
+    private func ruleBlock(of text: NSAttributedString, at needle: String) -> NSTextBlock? {
+        paragraphStyle(of: text, at: needle)?.textBlocks.first.flatMap { $0 is NSTextTableBlock ? nil : $0 }
+    }
+
+    /// 標題帶層級給閱讀區換字級；`#`、`##` 下面有底線，`###` 以下沒有。標題前面多留 16pt。
+    func testHeadingsCarryLevelAndTopTwoLevelsHaveRule() throws {
+        let text = render("前言\n\n# 一級\n\n## 二級\n\n### 三級")
+        func level(_ needle: String) -> Int? {
+            let range = (text.string as NSString).range(of: needle)
+            return text.attribute(GitLabMarkdown.headingLevelKey, at: range.location, effectiveRange: nil) as? Int
+        }
+        XCTAssertEqual([level("一級"), level("二級"), level("三級")], [1, 2, 3])
+        XCTAssertNil(level("前言"))
+        let rule = try XCTUnwrap(ruleBlock(of: text, at: "二級"))
+        XCTAssertEqual(rule.width(for: .border, edge: .maxY), 1)
+        XCTAssertEqual(rule.width(for: .border, edge: .minX), 0)
+        XCTAssertNotNil(ruleBlock(of: text, at: "一級"))
+        XCTAssertNil(ruleBlock(of: text, at: "三級"))
+        XCTAssertEqual(paragraphStyle(of: text, at: "前言")?.paragraphSpacing, GitLabMarkdown.headingSpacingBefore)
+        XCTAssertEqual([ReadingType.headingSize(level: 1), ReadingType.headingSize(level: 2),
+                        ReadingType.headingSize(level: 3), ReadingType.headingSize(level: 4)], [20, 17, 15, 13])
+    }
+
+    /// 解析器把 `---` 變成「⸻」；畫成一條橫線，不留那個字。
+    func testThematicBreakIsDrawnAsLine() throws {
+        let text = render("上\n\n---\n\n下")
+        XCTAssertFalse(text.string.contains("⸻"), text.string)
+        let location = (text.string as NSString).range(of: "上").location + 2
+        let style = try XCTUnwrap(text.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle)
+        let line = try XCTUnwrap(style.textBlocks.first)
+        XCTAssertEqual(line.width(for: .border, edge: .maxY), 1)
+    }
+
+    /// 引用左邊一條直線，文字和直線隔開；清單的縮排照舊。
+    func testQuoteHasLeftBar() throws {
+        let text = render("> 引用的話")
+        let bar = try XCTUnwrap(ruleBlock(of: text, at: "引用的話"))
+        XCTAssertEqual(bar.width(for: .border, edge: .minX), 3)
+        XCTAssertEqual(bar.width(for: .padding, edge: .minX), 10)
+        XCTAssertEqual(bar.width(for: .border, edge: .maxY), 0)
+    }
+
+    func testNestedBulletUsesHollowMarker() {
+        let text = render("- 外層\n  - 內層")
+        XCTAssertTrue(text.string.contains("• 外層"), text.string)
+        XCTAssertTrue(text.string.contains("◦ 內層"), text.string)
     }
 
     func testTableWithChineseKeepsSurroundingParagraphs() throws {
@@ -244,16 +291,16 @@ final class GitLabMarkdownTests: XCTestCase {
         XCTAssertEqual(text.string, "• 甲\n乙")
         let first = paragraphStyle(of: text, at: "甲")
         XCTAssertEqual(first?.firstLineHeadIndent, 0)
-        XCTAssertEqual(first?.headIndent, 16)
+        XCTAssertEqual(first?.headIndent, 20)
         let continuation = paragraphStyle(of: text, at: "乙")
-        XCTAssertEqual(continuation?.firstLineHeadIndent, 16)
-        XCTAssertEqual(continuation?.headIndent, 16)
+        XCTAssertEqual(continuation?.firstLineHeadIndent, 20)
+        XCTAssertEqual(continuation?.headIndent, 20)
     }
 
     func testListSecondParagraphAlignsWithItemText() {
         let text = render("- 甲\n\n  乙")
         XCTAssertEqual(text.string, "• 甲\n乙")
-        XCTAssertEqual(paragraphStyle(of: text, at: "乙")?.firstLineHeadIndent, 16)
+        XCTAssertEqual(paragraphStyle(of: text, at: "乙")?.firstLineHeadIndent, 20)
     }
 
     func testBlockHTMLHasNoExtraBlankLine() {

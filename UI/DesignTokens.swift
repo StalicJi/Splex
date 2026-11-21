@@ -71,6 +71,17 @@ enum ReadingType {
     /// 等寬字比內文小 1pt，視覺上才等高（和外框 12pt／11pt 同一個道理）。
     static let monoSize: CGFloat = 12
     static let lineHeightMultiple: CGFloat = 1.35
+
+    /// Markdown 標題依層級的字級（比照 GitLab）：`#` 20、`##` 17、`###` 15，更小的層級和內文同大、只加粗。
+    /// 閱讀區的例外字級，見 DESIGN.md 的 The One Size Rule。
+    static func headingSize(level: Int) -> CGFloat {
+        switch level {
+        case 1: 20
+        case 2: 17
+        case 3: 15
+        default: bodySize
+        }
+    }
 }
 
 /// 終端機窗格的卡片外觀：卡片之間、卡片與終端機區域邊緣都留同樣的間隙。

@@ -7,8 +7,16 @@ import AppKit
 /// 網址一律自己補全，不交給解析器。
 @MainActor
 enum GitLabMarkdown {
-    private static let listIndent: CGFloat = 16
-    private static let quoteIndent: CGFloat = 12
+    private static let listIndent: CGFloat = 20
+    /// 引用左邊那條直線的寬度與直線到文字的距離。
+    private static let quoteBarWidth: CGFloat = 3
+    private static let quotePadding: CGFloat = 10
+    /// `#`、`##` 標題下方的底線（比照 GitLab）與底線上方的留白。
+    private static let headingRuleWidth: CGFloat = 1
+    private static let headingRulePadding: CGFloat = 4
+
+    /// 標題的層級（1～6），閱讀區依層級換字級（`ReadingType.headingSize`）。
+    static let headingLevelKey = NSAttributedString.Key("SplexMarkdownHeadingLevel")
 
     static func render(
         _ markdown: String, projectURL: URL?, baseURL: URL, source: IssueSource = .gitLab
@@ -36,19 +44,21 @@ enum GitLabMarkdown {
         for block in blocks(of: parsed) {
             let structure = Structure(components: block.components)
             let isListItem = structure.listDepth > 0 && !structure.isTable
-            // 同一份清單的項目之間不加，其他區塊（段落、標題、清單、表格）之間留一點距離，不然會黏在一起。
-            let separatesBlocks = output.length > 0 && !(previousIsListItem && isListItem)
+            // 區塊之間留距離（比照 GitLab），同一份清單的項目之間只留一點，標題前面多留，看得出分段。
+            let spacing = structure.isHeading ? headingSpacingBefore
+                : (previousIsListItem && isListItem) ? listItemSpacing : blockSpacing
+            let isFirst = output.length == 0
             // 表格每一格都自帶段落結尾的換行，接在表格後面的區塊不用再補。
-            if output.length > 0, !endsWithTable {
+            if !isFirst, !endsWithTable {
                 output.append(NSAttributedString(string: "\n", attributes: [.font: Typography.text]))
-                if separatesBlocks { setBlockSpacing(in: output, at: output.length - 1, before: false) }
+                setBlockSpacing(spacing, in: output, at: output.length - 1, before: false)
             }
             let start = output.length
             let table = structure.isTable ? self.table(of: block, context: context) : nil
             output.append(table ?? rendered(block, context: context, markedListItems: &markedListItems))
             // 表格後面的區塊：表格最後一格不能加段落間距（會撐高那一格），改在下一段前面加。
-            if separatesBlocks, endsWithTable, output.length > start {
-                setBlockSpacing(in: output, at: start, before: true)
+            if !isFirst, endsWithTable, output.length > start {
+                setBlockSpacing(spacing, in: output, at: start, before: true)
             }
             endsWithTable = table != nil
             previousIsListItem = isListItem
@@ -60,18 +70,53 @@ enum GitLabMarkdown {
         return output
     }
 
-    /// 區塊之間的距離。
-    static let blockSpacing: CGFloat = 6
+    /// 區塊之間的距離（段落、清單、表格、分隔線）。
+    static let blockSpacing: CGFloat = 10
+    /// 同一份清單的項目之間。
+    static let listItemSpacing: CGFloat = 2
+    /// 標題上方：比一般區塊多，標題才看得出是新的一段的開頭。
+    static let headingSpacingBefore: CGFloat = 16
 
-    /// 在 `location` 所在的段落加段落間距（`before` 為 true 時加在前面）；表格的格子不動，以免撐高格子。
-    private static func setBlockSpacing(in text: NSMutableAttributedString, at location: Int, before: Bool) {
+    /// 在 `location` 所在的段落加段落間距（`before` 為 true 時加在前面）。
+    /// 表格的格子不動，以免撐高格子；標題底線、分隔線、引用這類掛著 `NSTextBlock` 的段落，
+    /// 段落間距會畫在框裡面，改設在 block 的外距。
+    private static func setBlockSpacing(_ spacing: CGFloat, in text: NSMutableAttributedString, at location: Int, before: Bool) {
         let paragraph = (text.string as NSString).paragraphRange(for: NSRange(location: location, length: 0))
         text.enumerateAttribute(.paragraphStyle, in: paragraph) { value, range, _ in
             let base = (value as? NSParagraphStyle) ?? .default
-            guard base.textBlocks.isEmpty, let style = base.mutableCopy() as? NSMutableParagraphStyle else { return }
-            if before { style.paragraphSpacingBefore = blockSpacing } else { style.paragraphSpacing = blockSpacing }
+            if let block = base.textBlocks.first {
+                guard !(block is NSTextTableBlock) else { return }
+                block.setWidth(spacing, type: .absoluteValueType, for: .margin, edge: before ? .minY : .maxY)
+                return
+            }
+            guard let style = base.mutableCopy() as? NSMutableParagraphStyle else { return }
+            if before { style.paragraphSpacingBefore = spacing } else { style.paragraphSpacing = spacing }
             text.addAttribute(.paragraphStyle, value: style, range: range)
         }
+    }
+
+    /// 把整段掛上 `block`（保留原本的縮排等段落樣式）。
+    private static func attach(_ block: NSTextBlock, to text: NSMutableAttributedString) {
+        var styled: [(NSRange, NSParagraphStyle)] = []
+        text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            let style = ((value as? NSParagraphStyle) ?? .default).mutableCopy() as? NSMutableParagraphStyle
+                ?? NSMutableParagraphStyle()
+            style.textBlocks = [block]
+            styled.append((range, style))
+        }
+        for (range, style) in styled { text.addAttribute(.paragraphStyle, value: style, range: range) }
+    }
+
+    /// 只有一邊畫線的框：標題與分隔線是下緣，引用是左緣。
+    private static func ruleBlock(edge: NSRectEdge, width: CGFloat, color: NSColor, padding: CGFloat) -> NSTextBlock {
+        let block = NSTextBlock()
+        // 沒設寬度的 NSTextBlock 不畫邊框、外距也不生效（實測），所以撐滿容器。
+        block.setValue(100, type: .percentageValueType, for: .width)
+        block.setWidth(width, type: .absoluteValueType, for: .border, edge: edge)
+        // 只設單邊的顏色不會畫出來；另外三邊寬度是 0，四邊同色也只畫這一邊。
+        block.setBorderColor(color)
+        block.setWidth(padding, type: .absoluteValueType, for: .padding, edge: edge)
+        return block
     }
 
     /// GitLab 的圖片可以在 `)` 後面接 `{width=900 height=474}`；解析器不認得，會原樣顯示，所以先拿掉。
@@ -202,6 +247,13 @@ enum GitLabMarkdown {
             return output
         }
 
+        if structure.isThematicBreak {
+            // 解析器把 `---` 變成一個「⸻」字元；改成一段空白，畫在框的下緣，就是一條橫線。
+            output.append(NSAttributedString(string: " ", attributes: [.font: Typography.text]))
+            attach(ruleBlock(edge: .maxY, width: headingRuleWidth, color: .separatorColor, padding: 0), to: output)
+            return output
+        }
+
         var hasMarker = false
         if let itemIdentity = block.listItemIdentities.first, !markedListItems.contains(itemIdentity) {
             markedListItems.insert(itemIdentity)
@@ -222,6 +274,14 @@ enum GitLabMarkdown {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
         }
         applyParagraphStyles(to: output, structure: structure, hasMarker: hasMarker)
+        if structure.isHeading {
+            output.addAttribute(headingLevelKey, value: structure.headingLevel, range: NSRange(location: 0, length: output.length))
+            if structure.headingLevel <= 2 {
+                attach(ruleBlock(edge: .maxY, width: headingRuleWidth, color: .separatorColor, padding: headingRulePadding), to: output)
+            }
+        } else if structure.quoteDepth > 0 {
+            attach(ruleBlock(edge: .minX, width: quoteBarWidth, color: .tertiaryLabelColor, padding: quotePadding), to: output)
+        }
         return output
     }
 
@@ -303,17 +363,18 @@ enum GitLabMarkdown {
 
     // MARK: - 表格
 
-    private static let cellHorizontalPadding: CGFloat = 8
-    private static let cellVerticalPadding: CGFloat = 4
+    // 比照 GitLab 的表格：格內留白大一點，讀起來不擠。
+    static let cellHorizontalPadding: CGFloat = 12
+    static let cellVerticalPadding: CGFloat = 8
     private static let cellBorderWidth: CGFloat = 0.5
 
     private static var subtleBackground: NSColor {
         NSColor.quaternaryLabelColor.withAlphaComponent(NSColor.quaternaryLabelColor.alphaComponent / 2)
     }
 
-    /// 依每欄最寬的儲存格設定表格寬度，最寬到容器的 100%；各格寬度是所在欄佔整張表的百分比。
-    /// `NSTextTable` 沒設寬度時會撐滿容器、各欄平分，短表格被拉開、長內容反而被擠到換行；
-    /// 用百分比，容器夠寬時每欄剛好放得下，容器變窄時各欄等比例縮小、在格內換行。
+    /// 表格撐滿容器寬度（比照 GitLab）；各欄寬度依該欄最寬的儲存格分配，內容多的欄分到的多。
+    /// `NSTextTable` 沒設欄寬時各欄平分，短欄被拉開、長內容反而被擠到換行；給每格一個百分比，
+    /// 自動排版會照比例把多出來的寬度分給各欄，容器變窄時各欄等比例縮小、在格內換行。
     /// 寬度跟著字型走，所以換字級後（閱讀區）要再呼叫一次。
     static func fitTableWidths(in text: NSAttributedString) {
         var columnWidths: [ObjectIdentifier: (table: NSTextTable, widths: [CGFloat])] = [:]
@@ -336,13 +397,11 @@ enum GitLabMarkdown {
         }
         var shares: [ObjectIdentifier: [CGFloat]] = [:]
         for (key, entry) in columnWidths {
-            // 格寬的百分比只算內容，留白與框線另外加在外面，所以表格總寬＝各欄內容＋每欄的留白與框線。
+            // 各欄依內容比例分到 100%：加總不到 100% 時，自動排版不會把多出來的寬度分出去，表格就撐不滿。
             // 內容各加 2pt 餘裕，避免四捨五入後剛好被擠到換行。
             let contents = entry.widths.map { $0 + 2 }
-            let chrome = (cellHorizontalPadding * 2 + cellBorderWidth) * CGFloat(contents.count) + cellBorderWidth
-            let total = contents.reduce(0, +) + chrome
-            entry.table.setValue(total, type: .absoluteValueType, for: .width)
-            entry.table.setValue(100, type: .percentageValueType, for: .maximumWidth)
+            let total = max(contents.reduce(0, +), 1)
+            entry.table.setValue(100, type: .percentageValueType, for: .width)
             shares[key] = contents.map { $0 / total * 100 }
         }
         for cell in cells {
@@ -447,6 +506,8 @@ enum GitLabMarkdown {
     private struct Structure {
         var isTable = false
         var isHeading = false
+        var headingLevel = 0
+        var isThematicBreak = false
         var isCodeBlock = false
         var quoteDepth = 0
         var listDepth = 0
@@ -458,7 +519,10 @@ enum GitLabMarkdown {
             for component in components {
                 switch component {
                 case .table: isTable = true
-                case .header: isHeading = true
+                case .header(let level):
+                    isHeading = true
+                    headingLevel = level
+                case .thematicBreak: isThematicBreak = true
                 case .codeBlock: isCodeBlock = true
                 case .blockQuote: quoteDepth += 1
                 case .listItem(let ordinal):
@@ -475,6 +539,8 @@ enum GitLabMarkdown {
                 default: break
                 }
             }
+            // 巢狀的無序清單換成空心圓，一眼看得出是第二層。
+            if listMarker == "•", listDepth >= 2 { listMarker = "◦" }
         }
     }
 
@@ -482,7 +548,8 @@ enum GitLabMarkdown {
     /// 其餘行（項目內的換行、第二個段落）都對齊項目文字。
     private static func applyParagraphStyles(to text: NSMutableAttributedString, structure: Structure, hasMarker: Bool) {
         guard structure.listDepth > 0 || structure.quoteDepth > 0 else { return }
-        let quoteOffset = CGFloat(structure.quoteDepth) * quoteIndent
+        // 引用的縮排由左邊直線的框（`quotePadding`）負責，這裡只算清單的縮排。
+        let quoteOffset: CGFloat = 0
         let textIndent = quoteOffset + CGFloat(structure.listDepth) * listIndent
         let markerIndent = quoteOffset + CGFloat(max(structure.listDepth - 1, 0)) * listIndent
         var isFirstLine = true

@@ -804,6 +804,35 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue(texts.contains("小明 開的 · 未指派 · 10 分鐘前更新"))
     }
 
+    /// 比照 GitLab：每則留言一張卡片（無彩底色、圓角），作者粗體；描述裡的標題依層級放大。
+    func testNotesAreCardsAndHeadingsAreLarger() throws {
+        let detail = GitLabDetailView(openURL: { _ in })
+        detail.frame = NSRect(x: 0, y: 0, width: 600, height: 800)
+        let item = GitLabTestFixtures.item(description: "# 一級\n\n## 二級\n\n內文")
+        let base = URL(string: "http://gitlab.internal")!
+        let now = Date()
+        let notes = [1, 2].map {
+            GitLabNote(id: $0, author: GitLabTestFixtures.bob, body: "留言 \($0)", createdAt: now.addingTimeInterval(-120), isSystem: false)
+        }
+        detail.show(item: item, me: nil, notes: .loaded(GitLabNotes(notes: notes, hasMore: false)), baseURL: base, now: now)
+
+        let cards = descendants(of: InspectorGroupView.self, in: detail)
+        XCTAssertEqual(cards.count, 2, "一則留言一張卡片")
+        let meta = try XCTUnwrap(descendants(of: NSTextField.self, in: cards[0]).first { $0.stringValue == "小華 · 2 分鐘前" })
+        let author = meta.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(author, Typography.textEmphasized, "作者粗體")
+
+        let description = try XCTUnwrap(descendants(of: NSTextView.self, in: detail).first { $0.string.contains("二級") })
+        let storage = try XCTUnwrap(description.textStorage)
+        func size(_ needle: String) -> CGFloat? {
+            let range = (storage.string as NSString).range(of: needle)
+            return (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)?.pointSize
+        }
+        XCTAssertEqual(size("一級"), 20)
+        XCTAssertEqual(size("二級"), 17)
+        XCTAssertEqual(size("內文"), 13)
+    }
+
     func testNotesStates() throws {
         let detail = GitLabDetailView(openURL: { [unowned self] in opened.append($0) })
         var retried = 0

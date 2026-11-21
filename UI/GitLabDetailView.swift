@@ -343,19 +343,31 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         return header
     }
 
+    /// 每則留言一張卡片（比照 GitLab）：作者粗體、時間灰字，下面是內文。
+    /// 卡片沿用 Inspector 分組卡片的無彩底色與圓角，是 DESIGN.md「內容區不用圓角容器」的例外。
     private func noteViews(_ notes: [GitLabNote], item: GitLabItem, me: GitLabUser?, baseURL: URL?, now: Date) -> [NSView] {
-        var views: [NSView] = []
-        for (index, note) in notes.enumerated() {
-            if index > 0 { views.append(Self.makeSeparator()) }
-            let author = GitLabDisplayText.person(note.author, me: me)
-            let time = GitLabDisplayText.timeAgo(note.createdAt, now: now)
-            let meta = NSTextField(labelWithString: "\(author) · \(time)")
-            meta.font = Typography.text
-            meta.textColor = .secondaryLabelColor
-            views.append(meta)
-            views.append(makeMarkdownView(note.body, item: item, baseURL: baseURL))
+        notes.map { note in
+            let meta = NSMutableAttributedString(
+                string: GitLabDisplayText.person(note.author, me: me),
+                attributes: [.font: Typography.textEmphasized, .foregroundColor: NSColor.labelColor])
+            meta.append(NSAttributedString(
+                string: " · " + GitLabDisplayText.timeAgo(note.createdAt, now: now),
+                attributes: [.font: Typography.text, .foregroundColor: NSColor.secondaryLabelColor]))
+            let metaLabel = NSTextField(labelWithAttributedString: meta)
+            let body = makeMarkdownView(note.body, item: item, baseURL: baseURL)
+            let content = NSStackView(views: [metaLabel, body])
+            content.orientation = .vertical
+            content.alignment = .leading
+            content.spacing = Spacing.small
+            // 卡片本身留 8pt，這裡再加 4pt，內文離卡片邊緣 12pt，和 GitLab 的留言框差不多寬鬆。
+            content.edgeInsets = NSEdgeInsets(top: Spacing.tight, left: Spacing.tight, bottom: Spacing.tight, right: Spacing.tight)
+            body.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -2 * Spacing.tight).isActive = true
+            let card = InspectorGroupView(content: content)
+            card.setAccessibilityElement(true)
+            card.setAccessibilityRole(.group)
+            card.setAccessibilityLabel("\(meta.string) 的留言")
+            return card
         }
-        return views
     }
 
     @objc private func retryNotes(_ sender: Any?) {
@@ -379,19 +391,21 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     }
 
     /// `GitLabMarkdown` 用外框字級排版；在檢視層換成閱讀字級：
-    /// 字級放大（保留粗體、斜體與等寬）、加大行距（保留清單縮排，表格除外），連結改回連結色才看得出能點；
-    /// 字變大後表格寬度要重新量。
+    /// 字級放大（保留粗體、斜體與等寬，標題依層級放大）、加大行距（保留清單縮排，表格除外），
+    /// 連結改回連結色才看得出能點；字變大後表格寬度要重新量。
     private static func readingStyled(_ text: NSAttributedString) -> NSAttributedString {
         let styled = NSMutableAttributedString(attributedString: text)
         let whole = NSRange(location: 0, length: styled.length)
-        styled.enumerateAttribute(.font, in: whole) { value, range, _ in
-            styled.addAttribute(.font, value: readingFont(from: value as? NSFont), range: range)
+        styled.enumerateAttributes(in: whole) { attributes, range, _ in
+            let level = attributes[GitLabMarkdown.headingLevelKey] as? Int
+            styled.addAttribute(.font, value: readingFont(from: attributes[.font] as? NSFont, headingLevel: level), range: range)
         }
         styled.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
             let base = (value as? NSParagraphStyle) ?? .default
             guard let style = base.mutableCopy() as? NSMutableParagraphStyle else { return }
             // 行距多出的空間會加在行的上方，表格格內是單行時文字會偏下，所以表格不加大行距。
-            guard style.textBlocks.isEmpty else { return }
+            // 標題底線、引用直線這類一般的 NSTextBlock 照樣加。
+            guard !(style.textBlocks.first is NSTextTableBlock) else { return }
             style.lineHeightMultiple = ReadingType.lineHeightMultiple
             styled.addAttribute(.paragraphStyle, value: style, range: range)
         }
@@ -402,10 +416,12 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         return styled
     }
 
-    private static func readingFont(from font: NSFont?) -> NSFont {
+    private static func readingFont(from font: NSFont?, headingLevel: Int?) -> NSFont {
         guard let font else { return .systemFont(ofSize: ReadingType.bodySize) }
         let isMonospaced = font.fontDescriptor.symbolicTraits.contains(.monoSpace)
-        let size = isMonospaced ? ReadingType.monoSize : ReadingType.bodySize
+        // 等寬字比同列的字小 1pt 才看起來等高（和內文 13／等寬 12 同一個道理）。
+        let textSize = headingLevel.map { ReadingType.headingSize(level: $0) } ?? ReadingType.bodySize
+        let size = isMonospaced ? textSize - 1 : textSize
         return NSFont(descriptor: font.fontDescriptor, size: size) ?? font
     }
 
