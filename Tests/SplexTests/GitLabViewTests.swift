@@ -2055,7 +2055,8 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(closeCount, 1, "再按一次 Esc 照舊關閉我的單")
     }
 
-    /// 重新讀取留言期間（自動更新、⌘R、送出結果不確定後的重讀）回覆框不離開視窗，焦點與打到一半的字都不變。
+    /// 留言從頭重讀、畫面顯示「讀取留言中…」期間（送出結果不確定後的重讀）回覆框不離開視窗，焦點與打到一半的字都不變。
+    /// 清單自動更新與 ⌘R 的背景重讀則一直顯示舊的卡片（testBackgroundReloadKeepsShownNotes）。
     func testReplyBoxStaysInWindowWhileNotesReload() async throws {
         await showItemWithThreads([("dA", ["甲串"])])
         let detail = controller.detailView
@@ -2064,9 +2065,11 @@ final class GitLabViewTests: XCTestCase {
         typeText("回覆打字中", into: reply)
 
         transport.set("discussions/1", .hold)
-        board.refresh()
+        transport.set("discussions/1/dA/notes", .fail(URLError(.timedOut)))
+        reply.sendButton.performClick(nil)
         await waitUntil { self.transport.heldCount("discussions/1") >= 1 }
         layOut()
+        XCTAssertTrue(visibleTexts(in: detail).contains("讀取留言中…"))
         XCTAssertNotNil(reply.textView.window, "讀取中回覆框留在畫面上")
         XCTAssertTrue(window.firstResponder === reply.textView, "讀取中焦點不變")
         XCTAssertEqual(reply.text, "回覆打字中")
@@ -2141,6 +2144,52 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue(reply.isDescendant(of: try card(containing: "甲串", in: detail)))
         XCTAssertTrue(window.firstResponder === reply.textView, "回覆框仍有焦點")
         XCTAssertEqual(reply.text, "你好")
+    }
+
+    /// 背景重讀（清單自動更新、⌘R）期間，已讀好的留言照常顯示、照常能送出，不閃成「讀取留言中…」。
+    func testBackgroundReloadKeepsShownNotes() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        let detail = controller.detailView
+        transport.set("discussions/1", .hold)
+        await refreshAndWait()
+        await waitUntil { self.transport.heldCount("discussions/1") >= 1 }
+        layOut()
+        XCTAssertNoThrow(try card(containing: "甲串", in: detail), "舊的卡片還在")
+        XCTAssertFalse(visibleTexts(in: detail).contains("讀取留言中…"))
+        let composer = try newCommentComposer(in: detail)
+        typeText("嗨", into: composer)
+        XCTAssertTrue(composer.sendButton.isEnabled, "重讀期間仍可送出")
+
+        transport.release("discussions/1", json: discussions([("dA", ["甲串"]), ("dB", ["乙串"])]))
+        await waitUntil { self.loadedThreadIDs(1) == ["dA", "dB"] }
+        layOut()
+        XCTAssertNoThrow(try card(containing: "乙串", in: detail), "新的回來才換掉")
+    }
+
+    /// 每跨一分鐘不必重建留言卡片，只有畫面上的相對時間字串真的變了才重建。
+    func testNotesRebuildOnlyWhenRelativeTimeTextChanges() throws {
+        let detail = hostDetail()
+        let now = Date()
+        let item = GitLabTestFixtures.item()
+        let old = IssueThread(id: "d1", notes: [note(1, GitLabTestFixtures.alice, "很久以前", minutesAgo: 3 * 24 * 60, now: now)],
+                              hiddenReplyCount: 0)
+        let notes = GitLabBoard.NotesState.loaded(GitLabNotes(threads: [old], hasMore: false))
+        detail.show(item: item, me: nil, notes: notes, baseURL: base, now: now)
+        let first = try card(containing: "很久以前", in: detail)
+
+        detail.show(item: item, me: nil, notes: notes, baseURL: base, now: now.addingTimeInterval(120))
+        XCTAssertTrue(try card(containing: "很久以前", in: detail) === first, "「3 天前」沒變就不重建")
+
+        let fresh = IssueThread(id: "d1", notes: [note(1, GitLabTestFixtures.alice, "剛寫的", minutesAgo: 0.5, now: now)],
+                                hiddenReplyCount: 0)
+        let freshNotes = GitLabBoard.NotesState.loaded(GitLabNotes(threads: [fresh], hasMore: false))
+        detail.show(item: item, me: nil, notes: freshNotes, baseURL: base, now: now)
+        let freshCard = try card(containing: "剛寫的", in: detail)
+        detail.show(item: item, me: nil, notes: freshNotes, baseURL: base, now: now.addingTimeInterval(5))
+        XCTAssertTrue(try card(containing: "剛寫的", in: detail) === freshCard, "還是「剛剛」")
+        detail.show(item: item, me: nil, notes: freshNotes, baseURL: base, now: now.addingTimeInterval(60))
+        XCTAssertFalse(try card(containing: "剛寫的", in: detail) === freshCard, "變成「1 分鐘前」要重建")
+        XCTAssertNoThrow(try label("小明 · 1 分鐘前", in: detail))
     }
 
     func testTypingSurvivesBoardRefresh() async throws {

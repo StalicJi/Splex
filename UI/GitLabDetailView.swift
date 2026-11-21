@@ -100,10 +100,19 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     /// 留言段目前是不是讀好的討論串；讀取中或失敗時還不知道展開中的討論串在不在。
     private var notesAreLoaded = false
 
-    /// 留言的內容加上「現在」所在的分鐘；時間過了一分鐘，相對時間要重算。
+    /// 留言的內容加上卡片上顯示的相對時間；時間字串真的變了（「剛剛」→「1 分鐘前」）才要重建，不是每跨一分鐘就重建。
     private struct NotesRenderKey: Equatable {
         let state: GitLabBoard.NotesState
-        let minute: Int
+        let times: [String]
+
+        init(state: GitLabBoard.NotesState, now: Date) {
+            self.state = state
+            guard case .loaded(let notes) = state else {
+                times = []
+                return
+            }
+            times = notes.threads.flatMap(\.notes).map { GitLabDisplayText.timeAgo($0.createdAt, now: now) }
+        }
     }
 
     init(openURL: @escaping (URL) -> Void) {
@@ -188,8 +197,9 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         prepareComposers(for: item.source)
         let byline = GitLabDisplayText.byline(for: item, me: me, now: now)
         let isNewSelection = item.id != shownItem?.id || item.source != shownItem?.source
-        let itemChanged = isNewSelection || item != shownItem || me != shownMe
-            || baseURL != shownBaseURL || byline != shownByline
+        // 留言的 Markdown 與「你」依單、使用者與網址而定；byline 的相對時間只影響上半部。
+        let notesInputsChanged = isNewSelection || item != shownItem || me != shownMe || baseURL != shownBaseURL
+        let itemChanged = notesInputsChanged || byline != shownByline
         if isNewSelection { resetCopyFeedback() }
         if itemChanged {
             rebuildItem(item, byline: byline, baseURL: baseURL)
@@ -199,8 +209,8 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
             shownByline = byline
         }
 
-        let notesKey = NotesRenderKey(state: notes ?? .loading, minute: Int(now.timeIntervalSince1970 / 60))
-        if itemChanged || notesKey != shownNotes || hasDeferredNotesRebuild {
+        let notesKey = NotesRenderKey(state: notes ?? .loading, now: now)
+        if notesInputsChanged || notesKey != shownNotes || hasDeferredNotesRebuild {
             // 重建會把回覆框搬到新卡片，焦點會掉到視窗、注音組字跟著中斷；同一張單就等字確定再重建。
             if !isNewSelection, replyComposer?.textView.hasMarkedText() == true {
                 hasDeferredNotesRebuild = true

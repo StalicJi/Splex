@@ -99,6 +99,10 @@ final class GitLabBoard {
     private var listTask: Task<Void, Never>?
     private var notesTask: Task<Void, Never>?
     private var notesCache: [Int: NotesState] = [:]
+    /// 清單重新整理後待重讀的留言：舊的留在快取裡照常顯示（不閃成讀取中、照常能送出），背景重讀，新的回來才換掉。
+    private var staleNoteIDs: Set<Int> = []
+    /// 正在讀留言的單；避免同一張待重讀的單重複送出請求。
+    private var notesTaskItemID: Int?
     private var postStates: [IssueReplyKey: IssuePostState] = [:]
     /// 草稿與每張單展開回覆框的討論串（spec 5.5）。board 一個來源一份、所有 Workspace 共用，
     /// 所以換 Workspace、關掉再打開、留言重新讀取都留著；只在記憶體，由「我的單」畫面讀寫。
@@ -224,8 +228,14 @@ final class GitLabBoard {
             fetchedAt: environment.now())
         state = .loaded(snapshot)
         notesTask?.cancel()
+        notesTaskItemID = nil
         notesGeneration += 1
-        notesCache.removeAll()
+        let listedIDs = Set(snapshot.items.map(\.id))
+        notesCache = notesCache.filter { id, state in
+            guard listedIDs.contains(id), case .loaded = state else { return false }
+            return true
+        }
+        staleNoteIDs = Set(notesCache.keys)
         selectedID = selectionAfterRefresh(from: previous, to: snapshot)
         loadNotesIfNeeded()
         notifyChange()
@@ -325,6 +335,7 @@ final class GitLabBoard {
     /// 丟掉這張單的留言快取；只有它仍是選取中的單才馬上重新讀取，否則等下次選到再讀。
     private func reloadNotes(forItemID id: Int) {
         notesCache[id] = nil
+        staleNoteIDs.remove(id)
         if selectedID == id { loadNotesIfNeeded() }
         notifyChange()
     }
@@ -338,16 +349,19 @@ final class GitLabBoard {
 
     private func dropLoadingNotes() {
         notesTask?.cancel()
+        notesTaskItemID = nil
         notesGeneration += 1
         notesCache = notesCache.filter { $0.value != .loading }
     }
 
     private func loadNotesIfNeeded() {
-        guard let item = selectedItem, notesCache[item.id] == nil,
-              environment.isEnabled(), let apiBaseURL = environment.apiBaseURL() else { return }
-        notesCache[item.id] = .loading
+        guard let item = selectedItem, environment.isEnabled(), let apiBaseURL = environment.apiBaseURL() else { return }
+        let isStale = staleNoteIDs.contains(item.id)
+        guard notesCache[item.id] == nil || (isStale && notesTaskItemID != item.id) else { return }
+        if !isStale { notesCache[item.id] = .loading }
         notesGeneration += 1
         let generation = notesGeneration
+        notesTaskItemID = item.id
         notesTask = Task { await loadNotes(for: item, apiBaseURL: apiBaseURL, generation: generation) }
     }
 
@@ -358,11 +372,19 @@ final class GitLabBoard {
             result = .loaded(try await provider.recentNotes(for: item))
         } catch {
             guard generation == notesGeneration else { return }
+            notesTaskItemID = nil
+            // 背景重讀失敗時留著舊的留言（下次重新整理再讀）；取消則保留待重讀，下次選到再讀。
+            if staleNoteIDs.contains(item.id) {
+                if error != .cancelled { staleNoteIDs.remove(item.id) }
+                return
+            }
             notesCache[item.id] = error == .cancelled ? nil : .failed(error)
             notifyChange()
             return
         }
         guard generation == notesGeneration else { return }
+        notesTaskItemID = nil
+        staleNoteIDs.remove(item.id)
         notesCache[item.id] = result
         notifyChange()
     }
@@ -406,6 +428,7 @@ final class GitLabBoard {
         selectedID = nil
         me = nil
         notesCache.removeAll()
+        staleNoteIDs.removeAll()
         postStates.removeAll()
     }
 

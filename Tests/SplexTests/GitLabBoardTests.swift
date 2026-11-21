@@ -360,23 +360,57 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertTrue(board.isFresh(byID[1]!))
     }
 
-    func testNotesFetchedOnceAndClearedOnRefresh() async {
+    private func isLoaded(_ id: Int) -> Bool {
+        if case .loaded = board.notesState(for: id) { return true } else { return false }
+    }
+
+    private func firstBody(_ id: Int) -> String? {
+        guard case .loaded(let notes) = board.notesState(for: id) else { return nil }
+        return notes.threads.first?.notes.first?.body
+    }
+
+    /// 重新整理清單後，讀好的留言先留著（畫面不閃成讀取中、還能送出），背景重讀，新的回來才換掉。
+    func testNotesFetchedOnceAndRefetchedInBackgroundOnRefresh() async {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9), JSON.issue(id: 2, updated: 8)])))
         transport.set("discussions/1", .respond(JSON.discussions("a")))
         transport.set("discussions/2", .respond(JSON.discussions("b")))
         await refreshAndWait()
-        await waitUntil { self.transport.requestCount("discussions/1") == 1 }
+        await waitUntil { self.transport.requestCount("discussions/1") == 1 && self.isLoaded(1) }
         board.select(2, byUser: true)
         await waitUntil { self.transport.requestCount("discussions/2") == 1 }
         board.select(2, byUser: true)
         await settle()
         XCTAssertEqual(transport.requestCount("discussions/2"), 1)
-        await waitUntil { if case .loaded = self.board.notesState(for: 2) { return true } else { return false } }
+        await waitUntil { self.firstBody(2) == "b" }
 
+        transport.set("discussions/2", .hold)
         await refreshAndWait()
-        XCTAssertNil(board.notesState(for: 1), "重新整理清掉留言快取")
+        await waitUntil { self.transport.heldCount("discussions/2") == 1 }
+        XCTAssertTrue(isLoaded(2), "背景重讀期間留著舊的留言")
+        XCTAssertTrue(isLoaded(1), "沒選到的單也先留著")
         board.select(2, byUser: true)
-        await waitUntil { self.transport.requestCount("discussions/2") == 2 }
+        await settle()
+        XCTAssertEqual(transport.requestCount("discussions/2"), 2, "重讀中不重複送出")
+        transport.release("discussions/2", json: JSON.discussions("b2"))
+        await waitUntil { self.firstBody(2) == "b2" }
+
+        board.select(1, byUser: true)
+        await waitUntil { self.transport.requestCount("discussions/1") == 2 }
+        XCTAssertTrue(isLoaded(1))
+    }
+
+    func testBackgroundRefetchFailureKeepsShownNotes() async {
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: 9)])))
+        transport.set("discussions/1", .respond(JSON.discussions("a")))
+        await refreshAndWait()
+        await waitUntil { self.isLoaded(1) }
+        let before = board.notesState(for: 1)
+
+        transport.set("discussions/1", .fail(URLError(.cannotConnectToHost)))
+        await refreshAndWait()
+        await waitUntil { self.transport.requestCount("discussions/1") == 2 }
+        await settle()
+        XCTAssertEqual(board.notesState(for: 1), before, "背景重讀失敗不蓋掉已讀好的留言")
     }
 
     func testLateNotesForPreviousSelectionAreDropped() async {
