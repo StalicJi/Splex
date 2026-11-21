@@ -195,7 +195,12 @@ final class IssueComposerView: NSView, NSTextViewDelegate {
         let minimum = lineHeight * Self.minimumLines + inset
         let maximum = lineHeight * Self.maximumLines + inset
         let height = min(max(content + inset, minimum), maximum)
-        if abs(heightConstraint.constant - height) > 0.5 { heightConstraint.constant = height }
+        if abs(heightConstraint.constant - height) > 0.5 {
+            heightConstraint.constant = height
+            // 限制式改動不保證已掛進視窗的版面立刻失效，明確標記，讓下一次 layoutSubtreeIfNeeded 一定套用新高度
+            needsLayout = true
+            invalidateIntrinsicContentSize()
+        }
     }
 
     private func refresh() {
