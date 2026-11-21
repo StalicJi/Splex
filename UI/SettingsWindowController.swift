@@ -68,7 +68,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         appearanceControl.setAccessibilityLabel("外觀")
         let label = NSTextField(labelWithString: "外觀：")
         label.font = Typography.text
-        let note = NSTextField(wrappingLabelWithString: "外框與終端機一起切換；Ghostty 設定檔有淺色／深色主題時會換成對應的主題。")
+        let note = NSTextField(wrappingLabelWithString: "外框和終端機一起換。")
+        note.toolTip = "Ghostty 設定檔有淺色／深色主題時，終端機會換成對應的主題。"
         note.font = Typography.text
         note.textColor = .secondaryLabelColor
 
@@ -78,8 +79,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         usageBoxes.orientation = .vertical
         usageBoxes.alignment = .leading
         usageBoxes.spacing = Spacing.tight
-        let usageNote = NSTextField(wrappingLabelWithString:
-            "顯示 5 小時與每週用量。Claude Code 用量由 Splex 接上的 statusline 提供；Codex 讀 ~/.codex/sessions 的紀錄。")
+        let usageNote = NSTextField(wrappingLabelWithString: "在狀態列顯示 5 小時與每週用量。")
+        usageNote.toolTip = "Claude Code 用量由 Splex 接上的 statusline 提供；Codex 讀 ~/.codex/sessions 的紀錄。"
         usageNote.font = Typography.text
         usageNote.textColor = .secondaryLabelColor
         usageNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
@@ -92,16 +93,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let finishLabel = NSTextField(labelWithString: "長指令：")
         finishLabel.font = Typography.text
         let finishControls = makeFinishControls()
-        let finishNote = NSTextField(wrappingLabelWithString:
-            "背景窗格的指令跑超過設定秒數、結束時標成需要注意：成功 WAIT、失敗 FAIL。不含互動式 ssh；需要 shell integration；不讀 Ghostty 的 notify-on-command-finish 設定。")
+        let finishNote = NSTextField(wrappingLabelWithString: "背景的指令跑很久，結束時提醒你。")
+        finishNote.toolTip = "背景窗格的指令跑超過設定秒數、結束時標成需要注意：成功 WAIT、失敗 FAIL。"
+            + "不含互動式 ssh；需要 shell integration；不讀 Ghostty 的 notify-on-command-finish 設定。"
         finishNote.font = Typography.text
         finishNote.textColor = .secondaryLabelColor
         finishNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
         let notificationLabel = NSTextField(labelWithString: "系統通知：")
         notificationLabel.font = Typography.text
-        let notificationNote = NSTextField(wrappingLabelWithString:
-            "終端機需要注意時（例如 Claude Code 等你授權或回覆、回答完成、子代理失敗、長指令結束、響鈴）跳出 macOS 通知，點通知切到那個終端機。")
+        let notificationNote = NSTextField(wrappingLabelWithString: "終端機需要你時跳出通知，點一下就切過去。")
+        notificationNote.toolTip = "例如 Claude Code 等你授權或回覆、回答完成、子代理失敗、長指令結束、響鈴。"
         notificationNote.font = Typography.text
         notificationNote.textColor = .secondaryLabelColor
         notificationNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
@@ -324,7 +326,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         reloadClaudeConnection()
         let codexSelected = usageCheckboxes.contains { $0.0 == .codex && $0.1.state == .on }
         let showCodexNote = codexSelected && usageReader(.codex) == nil
-        usageEmptyNote.stringValue = "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"
+        usageEmptyNote.stringValue = "還沒有 Codex 的用量紀錄。"
+        usageEmptyNote.toolTip = "~/.codex/sessions 沒有紀錄；用過 Codex 後就會出現。"
         usageEmptyNoteRow?.isHidden = !showCodexNote
     }
 
@@ -350,7 +353,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let state = claudeConnection.state(hasUsageData: usageReader(.claude) != nil)
         let (note, buttonTitle): (String, String?) = switch state {
         case .claudeMissing: ("沒有偵測到 Claude Code", nil)
-        case .notConnected: ("還沒接上 Claude Code，按右邊的按鈕讓 Splex 設定 statusline", "接上 Claude Code")
+        case .notConnected: ("還沒接上 Claude Code。", "接上 Claude Code")
         case .connected(hasData: false): (ClaudeUsageConnectionPrompt.connectedWaitingNotice, "中斷連接")
         case .connected(hasData: true): ("已接上", "中斷連接")
         case .overridden: ("statusline 已被改掉，用量不會再更新", "重新接上")
@@ -359,6 +362,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         claudeConnectionNote.stringValue = note
         claudeConnectionButton.title = buttonTitle ?? ""
         claudeConnectionButton.isHidden = buttonTitle == nil
+        claudeConnectionButton.toolTip = buttonTitle == "接上 Claude Code"
+            ? "讓 Splex 設定 Claude Code 的 statusline，用量才會出現在狀態列。" : nil
     }
 
     @objc private func claudeConnectionPressed() {

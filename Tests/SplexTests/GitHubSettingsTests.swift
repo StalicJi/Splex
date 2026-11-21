@@ -109,6 +109,7 @@ final class GitHubSettingsTests: XCTestCase {
         row.reload()
         XCTAssertEqual(reader.callCount, 0)
         XCTAssertEqual(row.checkbox.state, .on)
+        XCTAssertEqual(row.statusLine.stringValue, "還沒檢查 gh 的登入。", "沒執行 gh 也要說還沒檢查，不留空白")
     }
 
     func testCheckingRunsGhOnce() async {
@@ -130,6 +131,7 @@ final class GitHubSettingsTests: XCTestCase {
             let row = makeRow()
             await check(row)
             XCTAssertEqual(row.statusLine.stringValue, text)
+            XCTAssertTrue(row.statusLine.isSelectable, "指令要能選取拷貝")
         }
 
         reader.holdNextRead()
@@ -145,8 +147,10 @@ final class GitHubSettingsTests: XCTestCase {
         let row = makeRow()
         row.reload()
         XCTAssertFalse(row.recheckButton.isEnabled)
+        XCTAssertTrue(row.recheckButton.isHidden, "停用的文字按鈕看起來像能按，直接收起來")
         await check(row)
         XCTAssertTrue(row.recheckButton.isEnabled)
+        XCTAssertFalse(row.recheckButton.isHidden)
         XCTAssertEqual(row.recheckButton.title, "重新檢查")
 
         await row.recheck()

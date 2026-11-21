@@ -152,7 +152,7 @@ final class CommandFinishSettingsTests: XCTestCase {
         let controller = makeSettings()
         let root = controller.window?.contentView
         let warning = try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.stringValue == "macOS 尚未允許 Splex 發出通知" })
-        let usageNote = try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.stringValue.hasPrefix("目前讀不到 Codex 用量") })
+        let usageNote = try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.stringValue == "還沒有 Codex 的用量紀錄。" })
         XCTAssertFalse(warning.isHiddenOrHasHiddenAncestor)
         XCTAssertFalse(usageNote.isHiddenOrHasHiddenAncestor)
         let notification = try XCTUnwrap(descendants(of: NSButton.self, in: root).first { $0.title == "App 不在前景時發出通知" })
@@ -161,9 +161,24 @@ final class CommandFinishSettingsTests: XCTestCase {
         XCTAssertFalse(usageNote.isHiddenOrHasHiddenAncestor)
     }
 
+    /// 說明只留一句白話，細節（例如通知包含長指令結束）放在 tooltip。
     func testNotificationNoteMentionsLongCommands() {
-        let texts = descendants(of: NSTextField.self, in: makeSettings().window?.contentView).map(\.stringValue)
-        XCTAssertTrue(texts.contains { $0.contains("長指令結束") })
+        let fields = descendants(of: NSTextField.self, in: makeSettings().window?.contentView)
+        XCTAssertTrue(fields.contains { $0.stringValue == "終端機需要你時跳出通知，點一下就切過去。" && ($0.toolTip ?? "").contains("長指令結束") })
+    }
+
+    func testNotesAreOnePlainSentenceWithDetailsInTooltip() throws {
+        let fields = descendants(of: NSTextField.self, in: makeSettings().window?.contentView)
+        let notes: [(String, String)] = [
+            ("外框和終端機一起換。", "Ghostty"),
+            ("在狀態列顯示 5 小時與每週用量。", "~/.codex/sessions"),
+            ("背景的指令跑很久，結束時提醒你。", "shell integration"),
+        ]
+        for (text, detail) in notes {
+            let note = try XCTUnwrap(fields.first { $0.stringValue == text }, text)
+            XCTAssertTrue((note.toolTip ?? "").contains(detail), text)
+        }
+        XCTAssertFalse(fields.contains { $0.stringValue.contains("notify-on-command-finish") }, "技術細節不放在畫面上")
     }
 
     private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {

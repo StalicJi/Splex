@@ -289,7 +289,7 @@ final class AgentUsageTests: XCTestCase {
             usageReader: { _ in nil }, claudeConnection: try makeConnection(),
             gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         defer { settings.close() }
-        let codexText = "目前讀不到 Codex 用量：~/.codex/sessions 沒有紀錄"
+        let codexText = "還沒有 Codex 的用量紀錄。"
 
         settings.showWindow(nil)
         var texts = visibleLabelTexts(in: settings.window?.contentView)

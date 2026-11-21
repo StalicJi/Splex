@@ -34,6 +34,8 @@ final class GitHubSettingsRow: NSObject {
         checkbox.action = #selector(checkboxPressed)
         statusLine.font = Typography.text
         statusLine.textColor = .secondaryLabelColor
+        // 失敗時狀態行會寫要執行的指令，要能選取拷貝。
+        statusLine.isSelectable = true
         recheckButton.isBordered = false
         recheckButton.font = Typography.text
         recheckButton.contentTintColor = .controlAccentColor
@@ -96,11 +98,13 @@ final class GitHubSettingsRow: NSObject {
     }
 
     private func updateStatus() {
+        // 不能按的時候直接收起來：無框的文字按鈕停用時看起來和可按的一樣。
         recheckButton.isEnabled = preferences.isEnabled
+        recheckButton.isHidden = !preferences.isEnabled
         switch status {
         case .unchecked:
             statusLine.stringValue = preferences.isEnabled
-                ? "" : "勾選後，GitHub 專案的 Workspace 會顯示指派給你或你開的 issue。"
+                ? "還沒檢查 gh 的登入。" : "勾選後，GitHub 專案的 Workspace 會顯示指派給你或你開的 issue。"
         case .checking: statusLine.stringValue = "檢查 gh 的登入…"
         case .succeeded: statusLine.stringValue = "已取得 gh 的登入。"
         case .failed(.ghNotLoggedIn): statusLine.stringValue = "gh 尚未登入：在終端機執行 gh auth login。"

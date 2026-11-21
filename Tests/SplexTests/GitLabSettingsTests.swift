@@ -80,7 +80,7 @@ final class GitLabSettingsTests: XCTestCase {
         XCTAssertEqual(gitHubRow.topPadding, Spacing.gutter)
     }
 
-    /// 第一次使用：沒勾、網址空白、網址欄和「重新檢查」都不能用。
+    /// 第一次使用：沒勾、網址空白、網址欄不能用，「重新檢查」收起來。
     func testNewUserSeesUncheckedEmptyRow() {
         let row = makeRow(reader: GitLabFakeTokenReader(counter: counter))
         XCTAssertEqual(row.checkbox.title, "使用 GitLab（沿用 Keychain 的 gitlab-token）")
@@ -88,6 +88,7 @@ final class GitLabSettingsTests: XCTestCase {
         XCTAssertEqual(row.field.stringValue, "")
         XCTAssertFalse(row.field.isEnabled)
         XCTAssertFalse(row.recheckButton.isEnabled)
+        XCTAssertTrue(row.recheckButton.isHidden, "停用的文字按鈕看起來像能按，直接收起來")
         XCTAssertEqual(row.statusLine.stringValue, "勾選並填入網址後，GitLab 專案的 Workspace 會顯示指派給你或你開的單。")
         XCTAssertEqual(counter.count, 0)
     }
@@ -99,6 +100,7 @@ final class GitLabSettingsTests: XCTestCase {
         XCTAssertTrue(preferences.isEnabled)
         XCTAssertTrue(row.field.isEnabled)
         XCTAssertFalse(row.recheckButton.isEnabled)
+        XCTAssertTrue(row.recheckButton.isHidden)
         XCTAssertEqual(row.statusLine.stringValue, "填入網址後，標題列會出現「我的單」按鈕。")
         XCTAssertNil(row.pendingCheck)
         XCTAssertEqual(counter.count, 0)
@@ -112,6 +114,8 @@ final class GitLabSettingsTests: XCTestCase {
         XCTAssertTrue(row.field.isEnabled)
         XCTAssertEqual(row.field.stringValue, "https://gitlab.example.com")
         XCTAssertTrue(row.recheckButton.isEnabled)
+        XCTAssertFalse(row.recheckButton.isHidden)
+        XCTAssertEqual(row.statusLine.stringValue, "Keychain 的 gitlab-token：還沒檢查", "打開視窗不讀 token，但要說還沒檢查，不留空白")
     }
 
     func testUncheckingKeepsURLAndCheckingAgainReadsToken() async {
@@ -173,7 +177,11 @@ final class GitLabSettingsTests: XCTestCase {
 
         let missing = GitLabSettingsRow(preferences: preferences, tokenReader: GitLabFailingTokenReader(error: .tokenNotFound))
         await missing.recheck()
-        XCTAssertEqual(missing.statusLine.stringValue, "Keychain 的 gitlab-token：讀不到（找不到這筆）")
+        let missingLines = missing.statusLine.stringValue.components(separatedBy: "\n")
+        XCTAssertEqual(missingLines.first, "Keychain 的 gitlab-token：讀不到（找不到這筆）")
+        XCTAssertEqual(missingLines.count, 3, "接著教怎麼建立，指令自成一行")
+        XCTAssertEqual(missingLines.last, #"security add-generic-password -a "$USER" -s gitlab-token -w"#)
+        XCTAssertTrue(missing.statusLine.isSelectable, "指令要能選取拷貝")
         let locked = GitLabSettingsRow(preferences: preferences, tokenReader: GitLabFailingTokenReader(error: .keychainUnavailable))
         await locked.recheck()
         XCTAssertEqual(locked.statusLine.stringValue, "Keychain 的 gitlab-token：讀不到（鑰匙圈可能已鎖定）")
@@ -234,6 +242,7 @@ final class GitLabSettingsTests: XCTestCase {
         row.commit()
         let staleCheck = try XCTUnwrap(row.pendingCheck)
         await fulfillment(of: [reader.firstCallStarted], timeout: 5)
+        XCTAssertEqual(row.statusLine.stringValue, "Keychain 的 gitlab-token：檢查中…")
 
         // 第二個網址的檢查立刻回「找不到」；之後才放行第一次（過期）的「讀得到」。
         row.field.stringValue = "https://b.example.com"
@@ -243,7 +252,7 @@ final class GitLabSettingsTests: XCTestCase {
         await staleCheck.value
 
         XCTAssertFalse(row.statusLine.stringValue.contains("讀得到"))
-        XCTAssertEqual(row.statusLine.stringValue, "Keychain 的 gitlab-token：讀不到（找不到這筆）")
+        XCTAssertTrue(row.statusLine.stringValue.hasPrefix("Keychain 的 gitlab-token：讀不到（找不到這筆）"))
     }
 }
 

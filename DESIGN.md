@@ -279,7 +279,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### 說明面板與設定視窗的提示
 - **說明面板**（說明 › 狀態與數字說明…，`StatusLegendWindowController`）：非強制回應的小面板，分「終端機」「檢查」「數字」三段（「檢查」列出四類符號，過期是修飾不是第五類，另起一行說明），用真的 `StatusBadge` 畫，內容由 `SessionStatus.allCases` 與 `StatusIndicator` 產生，新增狀態時不會漏。「說明」選單只放這一個項目。
-- **設定視窗的用量提示：** 用量選項下固定一行說明「顯示 5 小時與每週用量。Claude Code 用量由 Splex 接上的 statusline 提供；Codex 讀 ~/.codex/sessions 的紀錄。」，勾選 Claude 時再依狀態顯示一行與按鈕：沒有偵測到 Claude Code（`~/.claude` 不存在）、已接上（「中斷連接」；還沒資料時說明 claude 下一次回應後就會出現）、statusline 已被改掉（「重新接上」）、目前由你自己的 statusline 提供（可選「接上 Claude Code」）、還沒接上（「接上 Claude Code」）。Codex 沒有紀錄時另寫一行 `~/.codex/sessions` 沒有紀錄。
+- **設定視窗的說明文字：** 每組下面只放一句白話（外觀「外框和終端機一起換。」、用量「在狀態列顯示 5 小時與每週用量。」、長指令「背景的指令跑很久，結束時提醒你。」、系統通知「終端機需要你時跳出通知，點一下就切過去。」），技術細節（statusline、`~/.codex/sessions`、shell integration、Ghostty 設定）放在那句的 tooltip（使用者 2026-11-21 決定）。
+- **設定視窗的用量提示：** 用量選項下固定一行說明，勾選 Claude 時再依狀態顯示一行與按鈕：沒有偵測到 Claude Code（`~/.claude` 不存在）、已接上（「中斷連接」；還沒資料時說明 claude 下一次回應後就會出現）、statusline 已被改掉（「重新接上」）、目前由你自己的 statusline 提供（可選「接上 Claude Code」）、還沒接上（「還沒接上 Claude Code。」＋「接上 Claude Code」，按鈕 tooltip 說明會設定 statusline）。Codex 沒有紀錄時另寫一行「還沒有 Codex 的用量紀錄。」，路徑放 tooltip。
 
 ### 任務列與審閱畫面（職責分工）
 - **任務列**（內容區頂端）：任務走到哪、下一步做什麼、生命週期動作。進行中是「審閱變更」；審閱中是「繼續修改」＋「合併…」；清理未完成是「重試清理」；⋯ 選單放「丟棄任務…」「只移除紀錄…」。有未貼上的意見時顯示「意見 N」。Focus Mode 只收終端機外框，審閱中任務列保留。`branch ← 基底 · {agent}` 的最後一段是任務的 agent（claude 或 codex），中段截斷，`· {agent}` 保得住。
@@ -302,7 +303,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **範圍的說明：** 範圍不是專案時，清單與詳細內容的位置換成置中說明（Text，`secondaryLabelColor`；`host/路徑`、原文、stderr 用 Data 字型），依情況為：沒有 Workspace、SSH 窗格、不是 git repository、沒有 origin、找不到 git、origin 不是 GitHub 也不是設定的 GitLab（附「打開設定」）、GitHub 尚未開啟（附「打開設定」）、看不懂 origin、讀 git 失敗（附「重試」，等同 ⌘R）。篩選後沒有單時寫「這個專案沒有指派給你或你開的單。」，來源有截斷時加一行提醒。
 - **待定期間：** 範圍判斷中沿用舊畫面，超過 300ms 才換成「讀取中…」，避免切換時閃爍；待定期間單的動作（選單與詳細內容的三顆按鈕）停用，清單仍可捲動。
 - **錯誤狀態：** 從沒成功過時，清單與詳細內容的位置換成置中的說明與動作按鈕，工具列摘要寫「讀取失敗」。之前成功過、這次失敗時保留舊清單與選取，工具列摘要換成 FAIL 符號（`xmark.circle.fill`，經 `StatusBadge` 取主題紅）加「更新失敗：…（顯示 10:42 的資料）」，tooltip 是完整說明。留言抓不到只影響「最近留言」段（一行說明加「重試」）。錯誤說明不含 token。
-- **設定視窗：** 「系統通知」下面一組「GitLab」：網址輸入框（寬約 300pt）與下方一行 `secondaryLabelColor` 狀態，旁邊文字動作「重新檢查」；說明「填入網址後，標題列會出現「我的單」按鈕。」；token 只在網址改變後與按「重新檢查」時才讀，打開視窗時不讀 Keychain。再下面一組「GitHub」：勾選框「使用 GitHub（沿用 gh 的登入）」與一行 `secondaryLabelColor` 狀態（沒勾選、檢查中、成功、gh 尚未登入、找不到 gh、無法執行 gh 五種），旁邊文字動作「重新檢查」（只在勾選時可按）；只有勾選的當下與按「重新檢查」時才執行 gh。
+- **設定視窗：** 「系統通知」下面一組「GitLab」：勾選框「使用 GitLab（沿用 Keychain 的 gitlab-token）」、下一列網址輸入框（寬約 300pt，沒勾選時不能編輯），再下面一行 `secondaryLabelColor` 狀態與文字動作「重新檢查」。狀態：沒勾選時說明勾選並填網址的用途；勾了沒網址時「填入網址後，標題列會出現「我的單」按鈕。」；有網址時寫 token 的狀態（還沒檢查、檢查中…、讀得到、讀不到），找不到這筆時接著寫「在終端機執行下面的指令，再貼上 token：」，建立指令 `security add-generic-password -a "$USER" -s gitlab-token -w` 自成一行；明文 http 另加一行警告。token 只在勾選或網址改變後與按「重新檢查」時才讀，打開視窗時不讀 Keychain，所以打開時寫「還沒檢查」而不是留白。再下面一組「GitHub」：勾選框「使用 GitHub（沿用 gh 的登入）」與一行 `secondaryLabelColor` 狀態（沒勾選、還沒檢查、檢查中、成功、gh 尚未登入、找不到 gh、無法執行 gh），旁邊文字動作「重新檢查」；只有勾選的當下與按「重新檢查」時才執行 gh。兩組的「重新檢查」不能按時直接隱藏（無框文字按鈕停用時看起來和可按的一樣）；狀態行可選取，方便拷貝裡面的指令。
 
 ### Section Header
 `Typography.sectionHeader`：12pt semibold、全大寫、字距 0.4、`secondaryLabelColor`；右側可放 `+` 工具按鈕或數量。

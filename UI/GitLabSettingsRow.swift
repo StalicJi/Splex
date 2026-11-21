@@ -8,6 +8,7 @@ import AppKit
 final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
     private enum TokenStatus {
         case unchecked
+        case checking
         case readable
         case failed(GitLabError)
     }
@@ -44,6 +45,8 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
         field.widthAnchor.constraint(equalToConstant: 300).isActive = true
         statusLine.font = Typography.text
         statusLine.textColor = .secondaryLabelColor
+        // 讀不到 token 時狀態行會寫建立指令，要能選取拷貝。
+        statusLine.isSelectable = true
         recheckButton.isBordered = false
         recheckButton.font = Typography.text
         recheckButton.contentTintColor = .controlAccentColor
@@ -75,10 +78,16 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
         updateStatus()
         guard isOn else { return }
         if preferences.activeBaseURL != nil {
-            pendingCheck = Task { await recheck() }
+            startCheck()
         } else {
             field.window?.makeFirstResponder(field)
         }
+    }
+
+    private func startCheck() {
+        tokenStatus = .checking
+        updateStatus()
+        pendingCheck = Task { await recheck() }
     }
 
     private func invalidatePendingCheck() {
@@ -106,7 +115,7 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
             tokenStatus = .unchecked
             updateStatus()
             guard preferences.activeBaseURL != nil else { return }
-            pendingCheck = Task { await recheck() }
+            startCheck()
         }
     }
 
@@ -135,7 +144,7 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
 
     @objc private func recheckPressed() {
         invalidatePendingCheck()
-        pendingCheck = Task { await recheck() }
+        startCheck()
     }
 
     private func updateStatus() {
@@ -143,7 +152,10 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
         let baseURL = preferences.activeBaseURL
         checkbox.state = isEnabled ? .on : .off
         field.isEnabled = isEnabled
-        recheckButton.isEnabled = !formatError && baseURL != nil
+        // 不能按的時候直接收起來：無框的文字按鈕停用時看起來和可按的一樣。
+        let canRecheck = !formatError && baseURL != nil
+        recheckButton.isEnabled = canRecheck
+        recheckButton.isHidden = !canRecheck
         if !isEnabled {
             statusLine.stringValue = "勾選並填入網址後，GitLab 專案的 Workspace 會顯示指派給你或你開的單。"
             return
@@ -161,10 +173,18 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
             lines.append("明文 http 只支援區域網路位址，請改用 https。")
         }
         switch tokenStatus {
-        case .unchecked: break
+        case .unchecked: lines.append("Keychain 的 gitlab-token：還沒檢查")
+        case .checking: lines.append("Keychain 的 gitlab-token：檢查中…")
         case .readable: lines.append("Keychain 的 gitlab-token：讀得到")
-        case .failed(.tokenNotFound): lines.append("Keychain 的 gitlab-token：讀不到（找不到這筆）")
-        case .failed: lines.append("Keychain 的 gitlab-token：讀不到（鑰匙圈可能已鎖定）")
+        case .failed(let error):
+            if let hint = error.tokenHint {
+                lines.append("Keychain 的 gitlab-token：讀不到（找不到這筆）")
+                // 指令自成一行，換行只會發生在指令裡，不會和說明攪在一起。
+                lines.append("在終端機執行下面的指令，再貼上 token：")
+                lines.append(hint.command)
+            } else {
+                lines.append("Keychain 的 gitlab-token：讀不到（鑰匙圈可能已鎖定）")
+            }
         }
         statusLine.stringValue = lines.joined(separator: "\n")
     }
