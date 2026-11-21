@@ -66,6 +66,18 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         var isData = false
     }
 
+    /// 兩個來源的單 id 可能相同，所以草稿與展開狀態要連來源一起記。
+    private struct IssueItemKey: Hashable {
+        let source: IssueSource
+        let itemID: Int
+    }
+
+    /// 草稿依「來源＋單＋送出目標」分開保存（spec 5.5）。
+    private struct IssueDraftKey: Hashable {
+        let item: IssueItemKey
+        let target: IssueReplyTarget
+    }
+
     var onClose: (() -> Void)?
 
     private let gitLabBoard: GitLabBoard
@@ -104,6 +116,10 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private let closeButton = ContentHeaderButtons.close(
         label: "關閉", target: nil, action: #selector(GitLabActions.toggleGitLab(_:)))
     private var shownMessage: Message?
+    /// 草稿只在記憶體；換單、換 Workspace、關掉再打開、留言重新讀取都留著，送出成功才清掉那一筆。
+    private var drafts: [IssueDraftKey: String] = [:]
+    /// 每張單展開回覆框的討論串；同一張單一次只展開一個。
+    private var expandedThreads: [IssueItemKey: String] = [:]
 
     init(
         gitLabBoard: GitLabBoard, gitHubBoard: GitLabBoard, resolver: IssueScopeResolver,
@@ -219,6 +235,10 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         listView.onToggleClosed = { [weak self] kind in self?.toggleClosedCollapsed(for: kind) }
         listView.onSearchChange = { [weak self] in self?.render() }
         detailView.onRetryNotes = { [weak self] in self?.currentBoard?.retryNotes() }
+        detailView.onPost = { [weak self] target, body in self?.post(body, to: target) }
+        detailView.onExpandThread = { [weak self] id in self?.setExpandedThread(id) }
+        detailView.onDraftChange = { [weak self] target, text in self?.storeDraft(text, for: target) }
+        detailView.onComposerCancel = { [weak self] target in self?.composerDidCancel(target) }
     }
 
     override func viewWillAppear() {
@@ -245,6 +265,9 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     var selectedItem: GitLabItem? { isScopePending ? nil : currentBoard?.selectedItem }
 
     var canRefresh: Bool { isOpen && !(currentBoard?.isLoading ?? false) }
+
+    /// 選單「新增留言…」：我的單開著、有選取中的單時才可按。
+    var canAddComment: Bool { isOpen && selectedItem != nil }
 
     func isClosedCollapsed(for kind: GitLabItemKind) -> Bool {
         let byKind = defaults.dictionary(forKey: Self.closedCollapsedByKindKey) as? [String: Bool]
@@ -321,6 +344,11 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     func focusList() {
         view.window?.makeFirstResponder(listView.table)
+    }
+
+    func focusNewComment() {
+        guard canAddComment else { return }
+        detailView.focusNewComment()
     }
 
     /// ⌘F：清單開著時把焦點移到搜尋框（清單位置顯示說明時沒有搜尋框，不做事）。
@@ -517,6 +545,74 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         let item = board.selectedItem
         detailView.show(item: item, me: board.me, notes: item.flatMap { board.notesState(for: $0.id) },
                         baseURL: board.webBaseURL, now: now)
+        showReplies()
+    }
+
+    // MARK: - 留言與回覆
+
+    /// 詳細內容顯示的就是目前 board 選取的單（待定期間也是）。
+    private var shownItemKey: IssueItemKey? {
+        guard let board = currentBoard, let item = board.selectedItem else { return nil }
+        return IssueItemKey(source: board.source, itemID: item.id)
+    }
+
+    /// 依目前的單算出輸入框要顯示的草稿、送出狀態與展開的討論串，交給詳細內容（不重建留言卡片）。
+    /// 展開中的討論串在讀到的留言裡不見了就收起；草稿留著。
+    private func showReplies() {
+        guard let board = currentBoard, let key = shownItemKey else { return }
+        let notes = board.notesState(for: key.itemID)
+        if case .loaded(let loaded)? = notes, let expanded = expandedThreads[key],
+           !loaded.threads.contains(where: { $0.id == expanded }) {
+            expandedThreads[key] = nil
+        }
+        let expanded = expandedThreads[key]
+        var context = IssueReplyContext.empty
+        context.expandedThreadID = expanded
+        for target in [IssueReplyTarget.newComment] + (expanded.map { [.thread($0)] } ?? []) {
+            context.drafts[target] = drafts[IssueDraftKey(item: key, target: target)]
+            context.states[target] = board.postState(for: IssueReplyKey(itemID: key.itemID, target: target))
+        }
+        // 留言還在讀取或讀取失敗時不知道討論串的狀態，送出後也沒地方顯示，所以不能送出（spec 5.3）。
+        if case .loaded? = notes { context.canPost = !isScopePending }
+        detailView.applyReplies(context)
+    }
+
+    private func setExpandedThread(_ id: String?) {
+        guard let key = shownItemKey else { return }
+        expandedThreads[key] = id
+        showReplies()
+    }
+
+    private func storeDraft(_ text: String, for target: IssueReplyTarget) {
+        guard let key = shownItemKey else { return }
+        drafts[IssueDraftKey(item: key, target: target)] = text.isEmpty ? nil : text
+    }
+
+    /// 新增留言框的 Esc 讓焦點回到清單（再按一次才關閉我的單）；回覆框的 Esc 或「取消」收起回覆框。
+    /// 送出中不理會，結果回來前畫面要留在原處。
+    private func composerDidCancel(_ target: IssueReplyTarget) {
+        guard let board = currentBoard, let key = shownItemKey,
+              board.postState(for: IssueReplyKey(itemID: key.itemID, target: target)) != .sending else { return }
+        switch target {
+        case .newComment:
+            focusList()
+        case .thread:
+            setExpandedThread(nil)
+        }
+    }
+
+    /// 送出目前選取的單；成功才清掉草稿並收起回覆框。失敗與不確定的提示由 board 的送出狀態顯示。
+    private func post(_ body: String, to target: IssueReplyTarget) {
+        guard !isScopePending, let board = currentBoard, let key = shownItemKey else { return }
+        Task { [weak self] in
+            // board 送出的是「當下選取」的單；排程期間換了單就不送，免得送到另一張。
+            guard board.selectedItem?.id == key.itemID else { return }
+            let succeeded = await board.post(body, to: target)
+            guard succeeded, let self else { return }
+            drafts[IssueDraftKey(item: key, target: target)] = nil
+            if case .thread(let id) = target, expandedThreads[key] == id { expandedThreads[key] = nil }
+            render()
+        }
     }
 
     /// 選取只能是清單上看得到的單：被搜尋篩掉、或收在收合的「已關閉」裡時，改選第一張看得到的開著的單，

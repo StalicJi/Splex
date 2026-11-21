@@ -1,6 +1,7 @@
 import AppKit
 
-/// 文字動作按鈕（留言的「重試」「在瀏覽器看全部留言」）：無外框、`controlAccentColor` 文字。
+/// 文字動作按鈕（留言的「重試」「在瀏覽器看全部留言」「回覆」）：無外框、預設 `controlAccentColor` 文字；
+/// 「還有 N 則較早的回覆」這類次要的連結用灰字。
 @MainActor
 final class GitLabTextButton: NSButton {
     override var isEnabled: Bool {
@@ -8,9 +9,11 @@ final class GitLabTextButton: NSButton {
     }
 
     private let label: String
+    private let color: NSColor
 
-    init(title: String, action: Selector?, target: AnyObject? = nil) {
+    init(title: String, action: Selector?, target: AnyObject? = nil, color: NSColor = .controlAccentColor) {
         label = title
+        self.color = color
         super.init(frame: .zero)
         self.title = title
         self.action = action
@@ -29,14 +32,26 @@ final class GitLabTextButton: NSButton {
     private func applyTitleColor() {
         attributedTitle = NSAttributedString(string: label, attributes: [
             .font: Typography.text,
-            .foregroundColor: isEnabled ? NSColor.controlAccentColor : NSColor.tertiaryLabelColor,
+            .foregroundColor: isEnabled ? color : NSColor.tertiaryLabelColor,
         ])
     }
+}
+
+/// 輸入框要顯示的東西（草稿、送出狀態、展開哪個討論串），由 `GitLabViewController` 依目前的單算好交來。
+struct IssueReplyContext: Equatable {
+    var expandedThreadID: String?
+    var drafts: [IssueReplyTarget: String]
+    var states: [IssueReplyTarget: IssuePostState]
+    var canPost: Bool
+
+    static let empty = IssueReplyContext(expandedThreadID: nil, drafts: [:], states: [:], canPost: false)
 }
 
 /// 詳細內容：由上到下是單號與類型、標題、byline、小標、三顆按鈕、描述、最近留言，整個在右欄內捲動。
 /// 內容寬度上限 `GitLabLayout.detailContentMaximumWidth`、靠左；標題與內文用閱讀字級（`ReadingType`）。
 /// 換選取時重建上半部並捲回頂端；只有留言狀態或相對時間變動時，只重建留言段，不動捲動位置。
+/// 新增留言框與回覆框各只有一個、一直留著，重建留言時把同一個物件放回對的位置，打字中才不會被換掉；
+/// 只有換來源時重建（輸入框建立時就決定來源）。
 @MainActor
 final class GitLabDetailView: NSView, NSTextViewDelegate {
     enum CopyKind { case prompt, link }
@@ -49,6 +64,10 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
 
     let scrollView = NSScrollView()
     var onRetryNotes: (() -> Void)?
+    var onPost: ((IssueReplyTarget, String) -> Void)?
+    var onExpandThread: ((String?) -> Void)?
+    var onDraftChange: ((IssueReplyTarget, String) -> Void)?
+    var onComposerCancel: ((IssueReplyTarget) -> Void)?
     var copiedFeedbackDuration = GitLabDetailView.defaultCopiedFeedbackDuration
 
     private let openURL: (URL) -> Void
@@ -70,6 +89,14 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private var shownBaseURL: URL?
     private var shownByline: String?
     private var shownNotes: NotesRenderKey?
+
+    private var newCommentComposer: IssueComposerView?
+    private var replyComposer: IssueComposerView?
+    private var composerSource: IssueSource?
+    private var threadCards: [IssueThreadCard] = []
+    private var replies = IssueReplyContext.empty
+    /// 回覆框有焦點時，留言重新讀取讓它暫時離開畫面；放回來時把焦點還給它（期間焦點沒有被別人拿走才還）。
+    private var restoresReplyFocus = false
 
     /// 留言的內容加上「現在」所在的分鐘；時間過了一分鐘，相對時間要重算。
     private struct NotesRenderKey: Equatable {
@@ -156,11 +183,15 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
             shownItem = nil
             return
         }
+        prepareComposers(for: item.source)
         let byline = GitLabDisplayText.byline(for: item, me: me, now: now)
-        let isNewSelection = item.id != shownItem?.id
+        let isNewSelection = item.id != shownItem?.id || item.source != shownItem?.source
         let itemChanged = isNewSelection || item != shownItem || me != shownMe
             || baseURL != shownBaseURL || byline != shownByline
-        if isNewSelection { resetCopyFeedback() }
+        if isNewSelection {
+            resetCopyFeedback()
+            restoresReplyFocus = false
+        }
         if itemChanged {
             rebuildItem(item, byline: byline, baseURL: baseURL)
             shownItem = item
@@ -305,6 +336,8 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         var shownCount: Int?
         var footerViews: [NSView] = []
         var bodyViews: [NSView] = []
+        let replyHadFocus = replyComposer.map(isFocused) ?? false
+        threadCards = []
 
         switch state {
         case .loading:
@@ -317,11 +350,12 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
             let retry = GitLabTextButton(title: "重試", action: #selector(retryNotes(_:)), target: self)
             bodyViews = [message, retry]
         case .loaded(let notes):
-            if notes.notes.isEmpty {
+            if notes.threads.isEmpty {
                 bodyViews = [Self.secondaryLabel(notes.hasMore ? "最近 100 筆動態裡沒有留言。" : "還沒有留言。")]
             } else {
-                shownCount = notes.notes.count
-                bodyViews = noteViews(notes.notes, item: item, me: me, baseURL: baseURL, now: now)
+                shownCount = notes.threads.count
+                threadCards = makeThreadCards(notes.threads, item: item, me: me, baseURL: baseURL, now: now)
+                bodyViews = threadCards.map(\.view)
             }
             if notes.hasMore {
                 footerViews = [GitLabTextButton(title: "在瀏覽器看全部留言", action: #selector(openAllNotes(_:)), target: self)]
@@ -330,7 +364,8 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
 
         views.append(notesHeader(count: shownCount))
         views += bodyViews + footerViews
-        setViews(views, in: notesStack)
+        setNotesViews(views)
+        placeReplyComposer(hadFocus: replyHadFocus)
     }
 
     private func notesHeader(count: Int?) -> NSView {
@@ -343,29 +378,17 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         return header
     }
 
-    /// 每則留言一張卡片（比照 GitLab）：作者粗體、時間灰字，下面是內文。
-    /// 卡片沿用 Inspector 分組卡片的無彩底色與圓角，是 DESIGN.md「內容區不用圓角容器」的例外。
-    private func noteViews(_ notes: [GitLabNote], item: GitLabItem, me: GitLabUser?, baseURL: URL?, now: Date) -> [NSView] {
-        notes.map { note in
-            let meta = NSMutableAttributedString(
-                string: GitLabDisplayText.person(note.author, me: me),
-                attributes: [.font: Typography.textEmphasized, .foregroundColor: NSColor.labelColor])
-            meta.append(NSAttributedString(
-                string: " · " + GitLabDisplayText.timeAgo(note.createdAt, now: now),
-                attributes: [.font: Typography.text, .foregroundColor: NSColor.secondaryLabelColor]))
-            let metaLabel = NSTextField(labelWithAttributedString: meta)
-            let body = makeMarkdownView(note.body, item: item, baseURL: baseURL)
-            let content = NSStackView(views: [metaLabel, body])
-            content.orientation = .vertical
-            content.alignment = .leading
-            content.spacing = Spacing.small
-            // 卡片本身留 8pt，這裡再加 4pt，內文離卡片邊緣 12pt，和 GitLab 的留言框差不多寬鬆。
-            content.edgeInsets = NSEdgeInsets(top: Spacing.tight, left: Spacing.tight, bottom: Spacing.tight, right: Spacing.tight)
-            body.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -2 * Spacing.tight).isActive = true
-            let card = InspectorGroupView(content: content)
-            card.setAccessibilityElement(true)
-            card.setAccessibilityRole(.group)
-            card.setAccessibilityLabel("\(meta.string) 的留言")
+    /// 一個討論串一張卡片（比照 GitLab）；GitHub 每則留言是一個不能回覆的討論串，所以也是一則一張。
+    private func makeThreadCards(
+        _ threads: [IssueThread], item: GitLabItem, me: GitLabUser?, baseURL: URL?, now: Date
+    ) -> [IssueThreadCard] {
+        let style = IssueThreadCard.Style(me: me, now: now) { [unowned self] markdown in
+            makeMarkdownView(markdown, item: item, baseURL: baseURL)
+        }
+        return threads.compactMap { thread in
+            guard let card = IssueThreadCard(thread: thread, style: style) else { return nil }
+            card.onReply = { [weak self] in self?.expandThread(thread.id) }
+            card.onOpenHiddenReplies = { [weak self] in self?.openAllNotes(nil) }
             return card
         }
     }
@@ -377,6 +400,113 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     @objc private func openAllNotes(_ sender: Any?) {
         guard let url = shownItem.flatMap({ URL(string: $0.webURL) }) else { return }
         openURL(url)
+    }
+
+    // MARK: - 輸入框
+
+    /// 只更新輸入框（文字、狀態、回覆框放在哪張卡片），不重建留言卡片。
+    func applyReplies(_ context: IssueReplyContext) {
+        replies = context
+        if let newCommentComposer {
+            newCommentComposer.text = context.drafts[.newComment] ?? ""
+            newCommentComposer.apply(context.states[.newComment] ?? .idle, canPost: context.canPost)
+        }
+        if let replyComposer, let id = context.expandedThreadID {
+            replyComposer.text = context.drafts[.thread(id)] ?? ""
+            replyComposer.apply(context.states[.thread(id)] ?? .idle, canPost: context.canPost)
+        }
+        placeReplyComposer(hadFocus: false)
+    }
+
+    /// 選單「新增留言…」：捲到留言區最下面，焦點放進新增留言框。
+    func focusNewComment() {
+        guard let composer = newCommentComposer, composer.window != nil else { return }
+        layoutSubtreeIfNeeded()
+        composer.scrollToVisible(composer.bounds)
+        composer.focus()
+    }
+
+    private func prepareComposers(for source: IssueSource) {
+        guard source != composerSource else { return }
+        newCommentComposer?.removeFromSuperview()
+        replyComposer?.removeFromSuperview()
+        composerSource = source
+
+        let newComment = IssueComposerView(kind: .newComment, source: source)
+        newComment.onSend = { [weak self] in self?.onPost?(.newComment, $0) }
+        newComment.onTextChange = { [weak self] in self?.onDraftChange?(.newComment, $0) }
+        newComment.onCancel = { [weak self] in self?.onComposerCancel?(.newComment) }
+        newCommentComposer = newComment
+
+        let reply = IssueComposerView(kind: .reply, source: source)
+        reply.onSend = { [weak self] text in self?.withExpandedThread { self?.onPost?(.thread($0), text) } }
+        reply.onTextChange = { [weak self] text in self?.withExpandedThread { self?.onDraftChange?(.thread($0), text) } }
+        reply.onCancel = { [weak self] in self?.withExpandedThread { self?.onComposerCancel?(.thread($0)) } }
+        replyComposer = reply
+        // 換來源一定換單，接著會重建留言段，新的輸入框在那時放進畫面。
+        shownNotes = nil
+    }
+
+    private func withExpandedThread(_ body: (String) -> Void) {
+        if let id = replies.expandedThreadID { body(id) }
+    }
+
+    /// 「回覆」：交給控制器記下展開哪一串（它會接著呼叫 `applyReplies`），再把焦點放進回覆框。
+    private func expandThread(_ id: String?) {
+        onExpandThread?(id)
+        guard let replyComposer, replyComposer.window != nil else { return }
+        layoutSubtreeIfNeeded()
+        replyComposer.scrollToVisible(replyComposer.bounds)
+        replyComposer.focus()
+    }
+
+    /// 回覆框放進展開中的討論串卡片（取代「回覆」），其餘卡片換回按鈕；展開中的討論串不在畫面上就先拿掉。
+    private func placeReplyComposer(hadFocus: Bool) {
+        guard let replyComposer else { return }
+        let expanded = replies.expandedThreadID.flatMap { id in threadCards.first { $0.threadID == id } }
+        if let expanded {
+            expanded.showReplyComposer(replyComposer)
+            replyComposer.textView.setAccessibilityLabel("回覆 \(expanded.openingAuthor) 開頭的討論串")
+        }
+        for card in threadCards where card !== expanded { card.showReplyComposer(nil) }
+        if expanded == nil { replyComposer.removeFromSuperview() }
+
+        let wantsFocus = hadFocus || restoresReplyFocus
+        if expanded != nil {
+            if wantsFocus, isFocusFree { replyComposer.focus() }
+            restoresReplyFocus = false
+        } else {
+            restoresReplyFocus = wantsFocus && replies.expandedThreadID != nil
+        }
+    }
+
+    private func isFocused(_ composer: IssueComposerView) -> Bool {
+        window != nil && window?.firstResponder === composer.textView
+    }
+
+    /// 焦點沒有在畫面上的其他 View（被移走的 View 交出焦點後，視窗自己或已離開視窗的 View 會留著當 first responder）。
+    private var isFocusFree: Bool {
+        guard let window else { return false }
+        guard let responder = window.firstResponder else { return true }
+        return responder === window || (responder as? NSView)?.window !== window
+    }
+
+    /// 留言段的內容換掉，但新增留言框一直留在最下面（同一個物件，不拿下來）。
+    private func setNotesViews(_ views: [NSView]) {
+        for view in notesStack.arrangedSubviews where view !== newCommentComposer {
+            notesStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        for (index, view) in views.enumerated() {
+            notesStack.insertArrangedSubview(view, at: index)
+            view.widthAnchor.constraint(equalTo: notesStack.widthAnchor).isActive = true
+        }
+        guard let composer = newCommentComposer else { return }
+        if composer.superview !== notesStack {
+            notesStack.addArrangedSubview(composer)
+            composer.widthAnchor.constraint(equalTo: notesStack.widthAnchor).isActive = true
+        }
+        if let last = views.last { notesStack.setCustomSpacing(Spacing.gutter, after: last) }
     }
 
     // MARK: - 共用零件

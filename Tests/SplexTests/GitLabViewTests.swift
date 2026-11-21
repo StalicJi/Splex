@@ -1723,6 +1723,358 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue(searchFieldCommand(#selector(NSResponder.moveDown(_:))))
         XCTAssertTrue(window.firstResponder === controller.listView.table)
     }
+
+    // MARK: 討論串、回覆與草稿
+
+    private let base = URL(string: "http://gitlab.internal")!
+
+    /// 單獨的詳細內容放進離屏視窗，才量得到位置、也能設焦點。
+    private func hostDetail(width: CGFloat = 600) -> GitLabDetailView {
+        let detail = GitLabDetailView(openURL: { [unowned self] in opened.append($0) })
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 900),
+                          styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = detail
+        return detail
+    }
+
+    private func note(_ id: Int, _ author: GitLabUser, _ body: String, minutesAgo: Double, now: Date) -> GitLabNote {
+        GitLabNote(id: id, author: author, body: body, createdAt: now.addingTimeInterval(-minutesAgo * 60), isSystem: false)
+    }
+
+    private func label(_ text: String, in root: NSView?, line: UInt = #line) throws -> NSTextField {
+        try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.stringValue == text },
+                      "找不到「\(text)」", line: line)
+    }
+
+    private func shownComposers(in root: NSView?) -> [IssueComposerView] {
+        descendants(of: IssueComposerView.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    /// 回覆框有「取消」，新增留言框沒有。
+    private func replyComposers(in root: NSView?) -> [IssueComposerView] {
+        shownComposers(in: root).filter { $0.cancelButton != nil }
+    }
+
+    private func newCommentComposer(in root: NSView?, line: UInt = #line) throws -> IssueComposerView {
+        let found = shownComposers(in: root).filter { $0.cancelButton == nil }
+        XCTAssertEqual(found.count, 1, "新增留言框只有一個", line: line)
+        return try XCTUnwrap(found.first, line: line)
+    }
+
+    private func card(containing text: String, in root: NSView?, line: UInt = #line) throws -> InspectorGroupView {
+        try XCTUnwrap(descendants(of: InspectorGroupView.self, in: root).first { card in
+            descendants(of: NSTextView.self, in: card).contains { $0.string == text }
+        }, "找不到內容是「\(text)」的卡片", line: line)
+    }
+
+    private func replyButton(in card: NSView, line: UInt = #line) throws -> GitLabTextButton {
+        try XCTUnwrap(replyButtons(in: card).first, "卡片沒有「回覆」", line: line)
+    }
+
+    private func replyButtons(in root: NSView?) -> [GitLabTextButton] {
+        descendants(of: GitLabTextButton.self, in: root).filter { $0.title == "回覆" && !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    /// 模擬使用者打字（會觸發 `onTextChange`，和程式設定 `text` 不同）。
+    private func typeText(_ text: String, into composer: IssueComposerView) {
+        window.makeFirstResponder(composer.textView)
+        composer.textView.insertText(text, replacementRange: composer.textView.selectedRange())
+    }
+
+    private func discussions(_ threads: [(id: String, bodies: [String])]) -> String {
+        var noteID = 0
+        let objects = threads.map { thread in
+            GitLabJSON.thread(id: thread.id, notes: thread.bodies.map { body in
+                noteID += 1
+                return GitLabJSON.note(id: noteID, body: body)
+            })
+        }
+        return "[" + objects.joined(separator: ",") + "]"
+    }
+
+    private func loadedThreadIDs(_ itemID: Int, on board: GitLabBoard? = nil) -> [String?]? {
+        guard case .loaded(let notes) = (board ?? self.board).notesState(for: itemID) else { return nil }
+        return notes.threads.map(\.id)
+    }
+
+    /// 一張單（id 1），留言是指定的討論串；打開清單並等留言讀完。
+    private func showItemWithThreads(_ threads: [(id: String, bodies: [String])]) async {
+        serve([issueJSON(id: 1, ref: "web#1", title: "第一張")])
+        transport.set("discussions/1", .respond(discussions(threads)))
+        await makeController()
+        await refreshAndWait()
+        await waitUntil { self.loadedThreadIDs(1) == threads.map(\.id) }
+        layOut()
+    }
+
+    /// 重新整理清單（背景更新也是這條路）：留言快取被丟掉、重新讀取。
+    private func refreshAndWaitForThreads(_ ids: [String]) async {
+        await refreshAndWait()
+        await waitUntil { self.loadedThreadIDs(1) == ids }
+        layOut()
+    }
+
+    func testGitLabThreadCardShowsRepliesIndented() throws {
+        let detail = hostDetail()
+        let now = Date()
+        let thread = IssueThread(id: "d1", notes: [
+            note(1, GitLabTestFixtures.alice, "開頭", minutesAgo: 10, now: now),
+            note(2, GitLabTestFixtures.bob, "回覆一", minutesAgo: 5, now: now),
+            note(3, GitLabTestFixtures.alice, "回覆二", minutesAgo: 2, now: now),
+        ], hiddenReplyCount: 0)
+        detail.show(item: GitLabTestFixtures.item(), me: nil,
+                    notes: .loaded(GitLabNotes(threads: [thread], hasMore: false)), baseURL: base, now: now)
+        detail.layoutSubtreeIfNeeded()
+
+        let cards = descendants(of: InspectorGroupView.self, in: detail)
+        XCTAssertEqual(cards.count, 1, "一個討論串一張卡片")
+        let card = try XCTUnwrap(cards.first)
+        let opening = frameInWindow(try label("小明 · 10 分鐘前", in: card))
+        let first = frameInWindow(try label("小華 · 5 分鐘前", in: card))
+        let second = frameInWindow(try label("小明 · 2 分鐘前", in: card))
+        XCTAssertEqual(first.minX - opening.minX, 12, accuracy: 0.5, "回覆內縮 12pt")
+        XCTAssertEqual(second.minX, first.minX, accuracy: 0.5)
+        XCTAssertGreaterThan(opening.minY, first.maxY, "開頭在上")
+        XCTAssertGreaterThan(first.minY, second.maxY, "回覆由舊到新")
+        let separators = descendants(of: NSBox.self, in: card).filter { $0.boxType == .separator }
+        XCTAssertTrue(separators.contains { separator in
+            let y = frameInWindow(separator).midY
+            return y < first.minY && y > second.maxY
+        }, "回覆之間有分隔線")
+        XCTAssertEqual(replyButtons(in: card).count, 1, "卡片有「回覆」")
+    }
+
+    func testHiddenRepliesLineOpensBrowser() throws {
+        let detail = hostDetail()
+        let now = Date()
+        let item = GitLabTestFixtures.item()
+        let thread = IssueThread(id: "d1", notes: [
+            note(1, GitLabTestFixtures.alice, "開頭", minutesAgo: 10, now: now),
+            note(2, GitLabTestFixtures.bob, "最新的回覆", minutesAgo: 1, now: now),
+        ], hiddenReplyCount: 3)
+        detail.show(item: item, me: nil, notes: .loaded(GitLabNotes(threads: [thread], hasMore: false)), baseURL: base, now: now)
+
+        try button("還有 3 則較早的回覆", in: detail).performClick(nil)
+        XCTAssertEqual(opened, [URL(string: item.webURL)!])
+    }
+
+    func testGitHubCardsHaveNoReplyButton() throws {
+        let detail = hostDetail()
+        let now = Date()
+        let notes = [note(1, GitLabTestFixtures.alice, "甲", minutesAgo: 3, now: now),
+                     note(2, GitLabTestFixtures.bob, "乙", minutesAgo: 2, now: now)]
+        detail.show(item: GitLabTestFixtures.item(source: .gitHub), me: nil,
+                    notes: .loaded(GitLabNotes(notes: notes, hasMore: false)), baseURL: URL(string: "https://github.com")!, now: now)
+
+        XCTAssertEqual(descendants(of: InspectorGroupView.self, in: detail).count, 2, "一則一張卡片")
+        XCTAssertTrue(replyButtons(in: detail).isEmpty)
+        _ = try newCommentComposer(in: detail)
+    }
+
+    func testHeaderCountsThreadsAndReplyBoxIsLabelled() throws {
+        let detail = hostDetail()
+        let now = Date()
+        let alice = GitLabTestFixtures.alice, bob = GitLabTestFixtures.bob
+        let threads = [
+            IssueThread(id: "d1", notes: [note(1, alice, "甲", minutesAgo: 9, now: now), note(2, bob, "乙", minutesAgo: 8, now: now),
+                                          note(3, alice, "丙", minutesAgo: 7, now: now)], hiddenReplyCount: 0),
+            IssueThread(id: "d2", notes: [note(4, bob, "丁", minutesAgo: 6, now: now), note(5, alice, "戊", minutesAgo: 5, now: now)],
+                        hiddenReplyCount: 0),
+            IssueThread(id: "d3", notes: [note(6, bob, "己", minutesAgo: 4, now: now), note(7, alice, "庚", minutesAgo: 3, now: now)],
+                        hiddenReplyCount: 0),
+        ]
+        detail.show(item: GitLabTestFixtures.item(), me: nil,
+                    notes: .loaded(GitLabNotes(threads: threads, hasMore: false)), baseURL: base, now: now)
+        let texts = visibleTexts(in: detail)
+        XCTAssertTrue(texts.contains("3"), "右側是討論串數")
+        XCTAssertFalse(texts.contains("7"), "不是留言則數")
+
+        XCTAssertTrue(replyComposers(in: detail).isEmpty, "預設沒有展開")
+        detail.applyReplies(IssueReplyContext(expandedThreadID: "d1", drafts: [:], states: [:], canPost: true))
+        let reply = try XCTUnwrap(replyComposers(in: detail).first)
+        XCTAssertTrue(reply.isDescendant(of: try card(containing: "甲", in: detail)))
+        XCTAssertEqual(reply.textView.accessibilityLabel(), "回覆 小明 開頭的討論串")
+        XCTAssertTrue(replyButtons(in: try card(containing: "甲", in: detail)).isEmpty, "回覆框取代「回覆」按鈕")
+    }
+
+    func testOnlyOneReplyBoxExpanded() async throws {
+        await showItemWithThreads([("dA", ["甲串"]), ("dB", ["乙串"])])
+        let detail = controller.detailView
+
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        layOut()
+        let reply = try XCTUnwrap(replyComposers(in: detail).first)
+        XCTAssertTrue(window.firstResponder === reply.textView, "按下「回覆」後焦點進到輸入框")
+        typeText("甲的草稿", into: reply)
+
+        try replyButton(in: card(containing: "乙串", in: detail)).performClick(nil)
+        layOut()
+        let shown = replyComposers(in: detail)
+        XCTAssertEqual(shown.count, 1, "同一時間只展開一個")
+        XCTAssertTrue(try XCTUnwrap(shown.first).isDescendant(of: try card(containing: "乙串", in: detail)))
+        XCTAssertEqual(shown.first?.text, "")
+        XCTAssertEqual(replyButtons(in: try card(containing: "甲串", in: detail)).count, 1, "前一個收起、換回按鈕")
+
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        layOut()
+        XCTAssertEqual(replyComposers(in: detail).first?.text, "甲的草稿", "收起時草稿保留")
+    }
+
+    func testNewCommentBoxAtBottomForBothSources() async throws {
+        serve([issueJSON(id: 1, ref: "web#1", title: "第一張")])
+        transport.set("discussions/1", .hold)
+        await makeController()
+        await refreshAndWait()
+        await waitUntil { self.transport.heldCount("discussions/1") == 1 }
+        layOut()
+        let loading = try newCommentComposer(in: controller.detailView)
+        XCTAssertTrue((loading.superview as? NSStackView)?.arrangedSubviews.last === loading, "固定在留言區最下面")
+        XCTAssertTrue(loading.textView.isEditable, "讀取中可以打字")
+        typeText("先寫著", into: loading)
+        XCTAssertFalse(loading.sendButton.isEnabled, "讀取中不能送出")
+
+        transport.release("discussions/1", json: discussions([("d1", ["甲串"])]))
+        await waitUntil { self.loadedThreadIDs(1) == ["d1"] }
+        layOut()
+        let gitLabComposer = try newCommentComposer(in: controller.detailView)
+        XCTAssertTrue(gitLabComposer === loading, "同一個輸入框")
+        XCTAssertTrue((gitLabComposer.superview as? NSStackView)?.arrangedSubviews.last === gitLabComposer)
+        XCTAssertLessThan(frameInWindow(gitLabComposer).maxY,
+                          frameInWindow(try card(containing: "甲串", in: controller.detailView)).minY, "在卡片下面")
+        XCTAssertTrue(gitLabComposer.sendButton.isEnabled, "讀完就能送出")
+
+        gitHubIssues([GitHubJSON.issue(id: 101, number: 12)])
+        gitHubTransport.set("/repos/octo/demo/issues/12/comments", .respond(GitHubJSON.list([GitHubJSON.comment(id: 1)])))
+        await show(Self.demoLocation)
+        await waitUntil { self.loadedThreadIDs(101, on: self.gitHubBoard) != nil }
+        layOut()
+        let gitHubComposer = try newCommentComposer(in: controller.detailView)
+        XCTAssertTrue((gitHubComposer.superview as? NSStackView)?.arrangedSubviews.last === gitHubComposer)
+        XCTAssertLessThan(frameInWindow(gitHubComposer).maxY,
+                          frameInWindow(try card(containing: "留言1", in: controller.detailView)).minY)
+        XCTAssertTrue(replyButtons(in: controller.detailView).isEmpty, "GitHub 沒有「回覆」")
+    }
+
+    func testDraftsAreKeptPerSourceItemAndTarget() async throws {
+        serve([issueJSON(id: 5, ref: "web#5", title: "GitLab 的單")])
+        transport.set("discussions/5", .respond("[]"))
+        gitHubIssues([GitHubJSON.issue(id: 5, number: 5)])
+        gitHubTransport.set("/repos/octo/demo/issues/5/comments", .respond("[]"))
+        await makeController()
+        await refreshAndWait()
+        typeText("GitLab 的草稿", into: try newCommentComposer(in: controller.detailView))
+
+        await show(Self.demoLocation)
+        await waitUntil { self.gitHubBoard.selectedItem?.id == 5 }
+        layOut()
+        let gitHubComposer = try newCommentComposer(in: controller.detailView)
+        XCTAssertEqual(gitHubComposer.text, "", "GitLab 的草稿不會跑到 GitHub 同號的單")
+        typeText("GitHub 的草稿", into: gitHubComposer)
+
+        await show(Self.webLocation)
+        await waitUntil { self.board.selectedItem?.id == 5 }
+        layOut()
+        XCTAssertEqual(try newCommentComposer(in: controller.detailView).text, "GitLab 的草稿")
+
+        await show(Self.demoLocation)
+        await waitUntil { self.gitHubBoard.selectedItem?.id == 5 }
+        layOut()
+        XCTAssertEqual(try newCommentComposer(in: controller.detailView).text, "GitHub 的草稿")
+    }
+
+    func testExpandedThreadThatDisappearsCollapses() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        let detail = controller.detailView
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        typeText("甲的草稿", into: try XCTUnwrap(replyComposers(in: detail).first))
+
+        transport.set("discussions/1", .respond(discussions([("dB", ["乙串"])])))
+        await refreshAndWaitForThreads(["dB"])
+        XCTAssertTrue(replyComposers(in: detail).isEmpty, "討論串不見了就收起")
+
+        transport.set("discussions/1", .respond(discussions([("dA", ["甲串"]), ("dB", ["乙串"])])))
+        await refreshAndWaitForThreads(["dA", "dB"])
+        XCTAssertTrue(replyComposers(in: detail).isEmpty, "回來時不會自己展開")
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        XCTAssertEqual(replyComposers(in: detail).first?.text, "甲的草稿", "草稿還在控制器裡")
+    }
+
+    func testSuccessClearsDraft() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        let detail = controller.detailView
+        transport.set("discussions/1/dA/notes", .status(201))
+        transport.set("notes/1", .status(201))
+
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        let reply = try XCTUnwrap(replyComposers(in: detail).first)
+        typeText("收到", into: reply)
+        reply.sendButton.performClick(nil)
+        await waitUntil { self.replyComposers(in: detail).isEmpty }
+        XCTAssertEqual(transport.postCount("discussions/1/dA/notes"), 1)
+        await waitUntil { self.loadedThreadIDs(1) == ["dA"] }
+        layOut()
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        XCTAssertEqual(replyComposers(in: detail).first?.text, "", "成功後草稿清空")
+
+        let composer = try newCommentComposer(in: detail)
+        typeText("新留言", into: composer)
+        composer.sendButton.performClick(nil)
+        await waitUntil { self.transport.postCount("notes/1") == 1 && composer.text.isEmpty }
+        XCTAssertEqual(composer.text, "")
+    }
+
+    func testEscapeIgnoredWhileSending() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        let detail = controller.detailView
+        transport.set("discussions/1/dA/notes", .hold)
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        let reply = try XCTUnwrap(replyComposers(in: detail).first)
+        typeText("收到", into: reply)
+        reply.sendButton.performClick(nil)
+        await waitUntil { self.transport.heldCount("discussions/1/dA/notes") == 1 }
+        reply.textView.cancelOperation(nil)
+        XCTAssertEqual(replyComposers(in: detail).count, 1, "送出中按 Esc 不收起")
+        transport.release("discussions/1/dA/notes", json: "{}")
+        await waitUntil { reply.textView.isEditable }
+    }
+
+    func testNewCommentEscapeReturnsFocusToList() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        XCTAssertTrue(controller.canAddComment)
+        controller.focusNewComment()
+        let composer = try newCommentComposer(in: controller.detailView)
+        XCTAssertTrue(window.firstResponder === composer.textView, "選單的「新增留言…」把焦點放進輸入框")
+        typeText("還沒寫完", into: composer)
+
+        composer.textView.cancelOperation(nil)
+        XCTAssertTrue(window.firstResponder === controller.listView.table, "Esc 讓焦點回到清單")
+        XCTAssertEqual(composer.text, "還沒寫完")
+        XCTAssertEqual(closeCount, 0)
+        controller.listView.table.keyDown(with: try keyEvent(53, characters: "\u{1b}"))
+        XCTAssertEqual(closeCount, 1, "再按一次 Esc 照舊關閉我的單")
+    }
+
+    func testTypingSurvivesBoardRefresh() async throws {
+        await showItemWithThreads([("dA", ["甲串"])])
+        let detail = controller.detailView
+        let composer = try newCommentComposer(in: detail)
+        let textView = composer.textView
+        typeText("打字中", into: composer)
+        await refreshAndWaitForThreads(["dA"])
+        XCTAssertTrue(try newCommentComposer(in: detail).textView === textView, "同一個輸入框")
+        XCTAssertEqual(textView.string, "打字中")
+        XCTAssertTrue(window.firstResponder === textView, "焦點不變")
+
+        try replyButton(in: card(containing: "甲串", in: detail)).performClick(nil)
+        let reply = try XCTUnwrap(replyComposers(in: detail).first)
+        typeText("回覆打字中", into: reply)
+        await refreshAndWaitForThreads(["dA"])
+        let afterRefresh = try XCTUnwrap(replyComposers(in: detail).first)
+        XCTAssertTrue(afterRefresh.textView === reply.textView, "討論串重建後放回同一個回覆框")
+        XCTAssertEqual(afterRefresh.text, "回覆打字中")
+        XCTAssertTrue(window.firstResponder === reply.textView, "回覆框的焦點也不變")
+    }
 }
 
 private extension CGFloat {
