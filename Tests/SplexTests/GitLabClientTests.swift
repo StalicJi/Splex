@@ -230,10 +230,23 @@ final class GitLabClientTests: XCTestCase {
     }
 
     func testPicksFiveMostRecentlyActiveThreads() async throws {
-        let threads = (1...7).map { Self.humanThread("t\($0)", day: $0) }
+        func at(_ day: Int) -> String { "2026-01-\(String(format: "%02d", day))T00:00:00Z" }
+        // 刻意打亂 API 順序：舊討論串有新回覆要排第一；最後一則是系統留言的不能因此往前。
+        let revived = GitLabJSON.thread(id: "revived", notes: [
+            GitLabJSON.note(id: 1, body: "開頭", created: at(1)),
+            GitLabJSON.note(id: 2, body: "新回覆", created: at(20)),
+        ])
+        let systemLast = GitLabJSON.thread(id: "systemLast", notes: [
+            GitLabJSON.note(id: 3, body: "人", created: at(2)),
+            GitLabJSON.note(id: 4, body: "改標籤", system: true, created: at(30)),
+        ])
+        let threads = [
+            Self.humanThread("t10", day: 10), systemLast, Self.humanThread("t6", day: 6), revived,
+            Self.humanThread("t12", day: 12), Self.humanThread("t8", day: 8), Self.humanThread("t9", day: 9),
+        ]
         let (client, _) = client { _ in Fixture.ok(Self.discussionsPage(threads)) }
         let result = try await client.recentNotes(for: try sampleItem())
-        XCTAssertEqual(result.threads.map(\.id), ["t7", "t6", "t5", "t4", "t3"])
+        XCTAssertEqual(result.threads.map(\.id), ["revived", "t12", "t10", "t9", "t8"])
         XCTAssertTrue(result.hasMore)
     }
 
