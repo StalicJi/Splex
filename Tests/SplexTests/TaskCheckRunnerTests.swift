@@ -138,7 +138,22 @@ final class TaskCheckRunnerTests: XCTestCase {
     }
 
     func testTimeoutKillsChildThatOutlivesMain() async throws {
-        let run = await runChecks([Self.mainExitsOnTermButChildIgnoresIt], timeout: 1) { $0.terminateGrace = 0.5 }
+        // 逾時從啟動就開始算：負載高時 perl 還沒設好忽略 TERM、寫出 child.pid，就收到逾時的 TERM 而整組結束，
+        // 測不到「主程序結束、子程序還活著」（負載下實測 12 輪失敗 3 輪）。取消版的測試會先等 child.pid 才取消；
+        // 這裡讓訊號先等 child.pid 寫好（最多 10 秒）才真的送出，逾時本身照樣 1 秒觸發。
+        let childPIDPath = worktree.appendingPathComponent("child.pid").path
+        let signals = ProcessGroupSignals(
+            send: { group, signal in
+                let deadline = Date().addingTimeInterval(10)
+                while Date() < deadline,
+                      ((try? FileManager.default.attributesOfItem(atPath: childPIDPath)[.size] as? Int) ?? 0) == 0 {
+                    usleep(10_000)
+                }
+                _ = killpg(group, signal)
+            },
+            hasLiveMembers: ProcessGroupSignals.system.hasLiveMembers)
+        let checks = plan([Self.mainExitsOnTermButChildIgnoresIt], timeout: 1) { $0.terminateGrace = 0.5 }
+        let run = await TaskCheckRunner(groupSignals: signals).run(checks, startFingerprint: nil) { _ in }
 
         XCTAssertEqual(run.steps.map(\.state), [.timedOut])
         let child = try XCTUnwrap(readPID("child.pid"))
