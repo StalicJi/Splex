@@ -60,6 +60,10 @@ final class PaneHeaderView: NSView {
     static let splitSymbolName = "rectangle.righthalf.inset.filled"
 
     var onAction: ((PaneHeaderAction) -> Void)?
+    /// 彈出「…」選單（選單、按鈕座標系裡的位置、按鈕）；測試換成記錄用，不真的開選單。
+    var presentMoreMenu: (NSMenu, NSPoint, NSView) -> Void = { menu, location, view in
+        menu.popUp(positioning: nil, at: location, in: view)
+    }
 
     private let badge = StatusBadge(style: .glyph)
     private let agentIcon = NSImageView()
@@ -229,7 +233,13 @@ final class PaneHeaderView: NSView {
         switch sender {
         case moreButton:
             // 選單出現在按鈕正下方，與工具列的下拉選單一致。
-            moreMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + Spacing.hairline), in: sender)
+            // 等這次點擊處理完才彈出：macOS 26 的按鈕經手勢辨識送出 action，當場彈出的選單會把同一下點擊
+            // 當成點在選單外（NSMenuTrackingSession 的 down 事件處理），一開就關（2026-11-22 lldb 實測）。
+            let location = NSPoint(x: 0, y: sender.bounds.maxY + Spacing.hairline)
+            DispatchQueue.main.async { [weak self, weak sender] in
+                guard let self, let sender, sender.window != nil else { return }
+                presentMoreMenu(moreMenu, location, sender)
+            }
         case zoomButton:
             onAction?(.toggleZoom)
         case splitButton:

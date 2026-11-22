@@ -97,6 +97,24 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.layout.paneIDs.count, 2)
     }
 
+    /// 按下「…」時不在按鈕的 action 裡當場彈出選單，等這次點擊處理完才彈。
+    /// macOS 26 的按鈕經手勢辨識送出 action，當場彈出的選單會把同一下點擊當成點在選單外而立刻關掉（2026-11-22 lldb 實測）。
+    func testMoreMenuPopsUpAfterTheClickFinishes() throws {
+        let (manager, _, firstPane) = try makeWorkspace()
+        let window = try openWindow(manager)
+        let header = try XCTUnwrap(header(of: firstPane, in: window))
+        let more = try button("更多窗格動作", of: firstPane, in: window)
+        var presented: [(NSMenu, NSView)] = []
+        header.presentMoreMenu = { menu, _, view in presented.append((menu, view)) }
+
+        more.performClick(nil)
+        XCTAssertTrue(presented.isEmpty, "action 裡不當場彈出")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(presented.count, 1, "點擊處理完後彈出")
+        XCTAssertTrue(presented.first?.0 === more.menu)
+        XCTAssertTrue(presented.first?.1 === more, "貼在按鈕下方")
+    }
+
     func testFocusModeHidesPaneHeaders() throws {
         let (manager, _, firstPane) = try makeWorkspace()
         let issueList = makeIssueListDoubles()
@@ -179,10 +197,6 @@ final class PaneHeaderTests: XCTestCase {
             XCTAssertEqual(frame.origin.y, frame.origin.y.rounded(), "\(name) 的 y 在整數點上")
         }
         XCTAssertEqual(Set(frames.map(\.minY)).count, 1, "四顆按鈕同一高度")
-        for button in buttons {
-            // 自訂 cell 會讓 macOS 26 改走手勢辨識的點擊追蹤，「…」的選單一開就被同一下點擊關掉（2026-11-22 lldb 實測）。
-            XCTAssertTrue(type(of: try XCTUnwrap(button.cell)) == NSButtonCell.self, "用系統的 NSButtonCell")
-        }
     }
 
     func testHeaderShowsIconOfRunningCodingAgent() throws {
