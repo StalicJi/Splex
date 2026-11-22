@@ -19,7 +19,7 @@ enum GitLabMarkdown {
     static let headingLevelKey = NSAttributedString.Key("SplexMarkdownHeadingLevel")
 
     static func render(
-        _ markdown: String, projectURL: URL?, baseURL: URL, source: IssueSource = .gitLab
+        _ markdown: String, projectURL: URL?, baseURL: URL, projectID: Int? = nil, source: IssueSource = .gitLab
     ) -> NSAttributedString {
         let text = removingImageAttributes(from: markdown.replacingOccurrences(of: "\r\n", with: "\n"))
         var options = AttributedString.MarkdownParsingOptions(
@@ -35,6 +35,7 @@ enum GitLabMarkdown {
             sourceLines: text.components(separatedBy: "\n"),
             projectURL: projectURL,
             baseURL: baseURL,
+            projectID: projectID,
             source: source
         )
         let output = NSMutableAttributedString()
@@ -128,18 +129,29 @@ enum GitLabMarkdown {
     }
 
     /// 根相對連結以網頁根網址為基準，其他相對連結以專案網址為基準。
-    /// `/uploads/` 是 GitLab 專案附件的寫法（掛在專案底下），GitHub 沒有這條規則。
-    /// GitLab 19 已移除舊路由 `<專案>/uploads/...`（404），改走 `<專案>/-/uploads/...`。
-    static func resolve(_ reference: String, projectURL: URL?, baseURL: URL, source: IssueSource = .gitLab) -> URL? {
+    /// `/uploads/` 是 GitLab 專案附件的寫法，GitHub 沒有這條規則。知道專案 id 時照 GitLab 自己渲染的網址
+    /// `<網站>/-/project/<id>/uploads/...`（GitLab 19.5 的 `/api/v4/markdown` 實測；`<專案>/-/uploads/...` 在網頁上是錯誤連結）；
+    /// 不知道時退回 `<專案>/-/uploads/...`（舊路由 `<專案>/uploads/...` 在 GitLab 19 已移除）。
+    static func resolve(
+        _ reference: String, projectURL: URL?, baseURL: URL, projectID: Int? = nil, source: IssueSource = .gitLab
+    ) -> URL? {
         guard !reference.isEmpty else { return nil }
         if let absolute = url(from: reference), absolute.scheme != nil { return absolute }
         let isUpload = source == .gitLab && reference.hasPrefix("/uploads/")
         let isRootRelative = reference.hasPrefix("/")
+        if isUpload, let projectID {
+            return url(from: trimmingTrailingSlashes(baseURL) + "/-/project/\(projectID)" + reference)
+        }
         let anchor = (isRootRelative && !isUpload) ? baseURL : (projectURL ?? baseURL)
-        var prefix = anchor.absoluteString
-        while prefix.hasSuffix("/") { prefix.removeLast() }
+        let prefix = trimmingTrailingSlashes(anchor)
         if isUpload { return url(from: prefix + "/-" + reference) }
         return url(from: isRootRelative ? prefix + reference : prefix + "/" + reference)
+    }
+
+    private static func trimmingTrailingSlashes(_ url: URL) -> String {
+        var text = url.absoluteString
+        while text.hasSuffix("/") { text.removeLast() }
+        return text
     }
 
     private static func url(from text: String) -> URL? {
@@ -157,6 +169,7 @@ enum GitLabMarkdown {
         let sourceLines: [String]
         let projectURL: URL?
         let baseURL: URL
+        let projectID: Int?
         let source: IssueSource
     }
 
@@ -358,7 +371,7 @@ enum GitLabMarkdown {
         if structure.isCodeBlock {
             attributes[.backgroundColor] = subtleBackground
         }
-        if let link = run.link, let url = resolve(link, projectURL: context.projectURL, baseURL: context.baseURL, source: context.source) {
+        if let link = run.link, let url = resolve(link, projectURL: context.projectURL, baseURL: context.baseURL, projectID: context.projectID, source: context.source) {
             attributes[.link] = url
         }
         return NSAttributedString(string: isBreak ? "\n" : run.text, attributes: attributes)
@@ -381,7 +394,7 @@ enum GitLabMarkdown {
         color: NSColor,
         context: RenderContext
     ) -> NSAttributedString {
-        let url = resolve(reference, projectURL: context.projectURL, baseURL: context.baseURL, source: context.source)
+        let url = resolve(reference, projectURL: context.projectURL, baseURL: context.baseURL, projectID: context.projectID, source: context.source)
         let trimmedAlt = altText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasAlt = !trimmedAlt.isEmpty && trimmedAlt != "\u{FFFC}"
         let name = hasAlt ? trimmedAlt : (url?.lastPathComponent ?? reference)

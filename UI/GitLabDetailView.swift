@@ -541,7 +541,8 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private func makeMarkdownView(_ markdown: String, item: GitLabItem, baseURL: URL?) -> NSView {
         let textView = GitLabTextView()
         textView.delegate = self
-        let attributed = baseURL.map { GitLabMarkdown.render(markdown, projectURL: item.projectURL, baseURL: $0, source: item.source) }
+        let attributed = baseURL.map { GitLabMarkdown.render(
+            markdown, projectURL: item.projectURL, baseURL: $0, projectID: item.projectID, source: item.source) }
             ?? NSAttributedString(string: markdown, attributes: [.font: Typography.text])
         textView.textStorage?.setAttributedString(Self.readingStyled(attributed))
         return textView

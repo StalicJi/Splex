@@ -273,6 +273,26 @@ final class GitLabMarkdownTests: XCTestCase {
                        URL(string: "https://github.com/uploads/abc/f.png"), "GitHub 沒有 /uploads/ 規則，照根相對連結解析")
     }
 
+    /// 知道專案 id 時，附件照 GitLab 自己渲染的網址：`<網站>/-/project/<id>/uploads/...`。
+    /// GitLab 19.5 的 `/api/v4/markdown` 對 `/uploads/<hash>/<檔名>` 產生的就是這個；`<專案>/-/uploads/...` 在網頁上是錯誤連結。
+    func testUploadsUseProjectIDRouteWhenKnown() {
+        XCTAssertEqual(
+            GitLabMarkdown.resolve("/uploads/abc/a.md", projectURL: projectURL, baseURL: baseURL, projectID: 4, source: .gitLab),
+            URL(string: "http://h/gitlab/-/project/4/uploads/abc/a.md"), "網站有路徑前綴時接在前綴後面")
+        let text = GitLabMarkdown.render(
+            "[交接文件](/uploads/abc/2026-11-18-pcs-bms-checkpoint.md)", projectURL: projectURL, baseURL: baseURL,
+            projectID: 4, source: .gitLab)
+        XCTAssertEqual(text.attribute(.link, at: 0, effectiveRange: nil) as? URL,
+                       URL(string: "http://h/gitlab/-/project/4/uploads/abc/2026-11-18-pcs-bms-checkpoint.md"))
+        XCTAssertEqual(
+            GitLabMarkdown.resolve("/grp/other/-/issues/1", projectURL: projectURL, baseURL: baseURL, projectID: 4, source: .gitLab),
+            URL(string: "http://h/gitlab/grp/other/-/issues/1"), "其他根相對連結不受影響")
+        XCTAssertEqual(
+            GitLabMarkdown.resolve("/uploads/abc/f.png", projectURL: URL(string: "https://github.com/octo/demo"),
+                                   baseURL: URL(string: "https://github.com")!, projectID: 4, source: .gitHub),
+            URL(string: "https://github.com/uploads/abc/f.png"), "GitHub 沒有這條規則")
+    }
+
     func testUploadsWithSubgroupAndPathPrefixBase() {
         let base = URL(string: "https://h.test/prefix")!
         let project = URL(string: "https://h.test/prefix/grp/sub/proj")!

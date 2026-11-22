@@ -1397,6 +1397,16 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertNil(findButton("打開隱私權與安全性設定", in: controller.view))
     }
 
+    func testGitLabUploadLinksUseProjectIDRoute() async throws {
+        serve([issueJSON(id: 1, description: "[a.md](/uploads/abc/a.md)")])
+        await makeController()
+        await waitUntil { self.board.selectedItem != nil }
+        layOut()
+        let textView = try XCTUnwrap(descendants(of: NSTextView.self, in: controller.detailView).first { $0.string == "a.md" })
+        let link = textView.textStorage?.attribute(.link, at: 0, effectiveRange: nil) as? URL
+        XCTAssertEqual(link, URL(string: "http://gitlab.internal/-/project/42/uploads/abc/a.md"), "照 GitLab 自己的附件網址")
+    }
+
     func testGitHubMarkdownUsesGitHubBase() async throws {
         gitHubIssues([GitHubJSON.issue(id: 101, number: 1, body: "[x](/octo/demo/blob/main/a.md)")])
         await makeController(location: Self.demoLocation)
