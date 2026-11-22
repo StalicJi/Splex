@@ -95,7 +95,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private(set) lazy var detailView = GitLabDetailView(openURL: openURL)
     private let messageView = NSView()
     private let titleLabel = Typography.sectionHeader("GITLAB")
-    /// 知道來源時取代標題文字；顏色跟區段標題一樣用次要文字色。
+    /// 知道來源時取代標題文字；顏色由 `setSource` 依來源決定。
     private let sourceIcon = NSImageView()
     private let summaryLabel = NSTextField(labelWithString: "")
     private let failBadge = StatusBadge(style: .glyph)
@@ -148,7 +148,6 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         sourceIcon.identifier = NSUserInterfaceItemIdentifier("issueSourceIcon")
         sourceIcon.imageScaling = .scaleProportionallyUpOrDown
-        sourceIcon.contentTintColor = .secondaryLabelColor
         sourceIcon.setAccessibilityElement(true)
         sourceIcon.setAccessibilityRole(.image)
         sourceIcon.isHidden = true
@@ -788,9 +787,13 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 
     /// 來源用官方標誌表示，名稱放在 tooltip 與語音名稱。
+    /// GitLab 用官方品牌橘（Simple Icons 標註的 #FC6D26）；GitHub 的官方標誌是單色，跟區段標題一樣用次要文字色。
     private func setSource(_ source: IssueSource) {
         let name = source.displayName
         sourceIcon.image = NSImage(named: source == .gitHub ? "SourceGitHub" : "SourceGitLab")
+        sourceIcon.contentTintColor = source == .gitHub
+            ? .secondaryLabelColor
+            : NSColor(srgbRed: 0xFC / 255, green: 0x6D / 255, blue: 0x26 / 255, alpha: 1)
         sourceIcon.toolTip = name
         sourceIcon.setAccessibilityLabel(name)
         sourceIcon.isHidden = false

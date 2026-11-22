@@ -138,9 +138,12 @@ final class GitLabViewTests: XCTestCase {
 
     /// 標題列上看得到的來源標誌的語音名稱；沒有標誌時為 nil。
     private func toolbarSourceIcon() -> String? {
+        toolbarSourceIconView()?.accessibilityLabel()
+    }
+
+    private func toolbarSourceIconView() -> NSImageView? {
         descendants(of: NSImageView.self, in: controller.toolbarView)
-            .first { $0.identifier?.rawValue == "issueSourceIcon" && !$0.isHiddenOrHasHiddenAncestor && $0.image != nil }?
-            .accessibilityLabel()
+            .first { $0.identifier?.rawValue == "issueSourceIcon" && !$0.isHiddenOrHasHiddenAncestor && $0.image != nil }
     }
 
     /// 詳細內容的三顆動作按鈕（不論是否隱藏）。
@@ -299,6 +302,8 @@ final class GitLabViewTests: XCTestCase {
         await makeController()
         let toolbarTexts = { self.visibleTexts(in: self.controller.toolbarView) }
         XCTAssertEqual(toolbarSourceIcon(), "GitLab", "來源用標誌表示")
+        XCTAssertEqual(toolbarSourceIconView()?.contentTintColor, NSColor(srgbRed: 0xFC / 255, green: 0x6D / 255, blue: 0x26 / 255, alpha: 1),
+                       "GitLab 標誌用官方橘色")
         XCTAssertFalse(toolbarTexts().contains("GITLAB"), "有標誌就不再寫來源名稱")
         XCTAssertFalse(toolbarTexts().contains("GitLab · 我的單"))
 
@@ -1144,6 +1149,7 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(controller.listView.table.numberOfRows, 3, "ISSUE 段＋2 張")
         XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["ISSUE", "2"])
         XCTAssertEqual(toolbarSourceIcon(), "GitHub")
+        XCTAssertEqual(toolbarSourceIconView()?.contentTintColor, .secondaryLabelColor, "GitHub 標誌維持單色")
         XCTAssertFalse(toolbarTexts().contains("GITHUB"))
         XCTAssertTrue(toolbarTexts().contains("demo · Issue 2 · 10:42 更新"))
     }
