@@ -224,6 +224,18 @@ final class PaneHeaderTests: XCTestCase {
         }
     }
 
+    /// 名稱比照 BridgeMind：不粗體、灰色、等寬字；不再隨作用中與否改變（作用中靠非作用中窗格的變暗覆蓋層區分）。
+    func testTitleIsRegularGrayMonospaced() throws {
+        let header = PaneHeaderView(pane: PaneID())
+        header.update(PaneHeader(title: "claude-main", status: .running, codingAgent: nil, agentBadge: nil,
+                                 directory: "~/w", isZoomed: false, canZoom: false))
+        let title = try XCTUnwrap(descendants(of: NSTextField.self, in: header).first { $0.stringValue == "claude-main" })
+        XCTAssertEqual(title.font, Typography.data)
+        XCTAssertTrue(title.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) == true)
+        XCTAssertFalse(title.font?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+        XCTAssertEqual(title.textColor, .secondaryLabelColor)
+    }
+
     /// 四顆按鈕的實際外框都是同樣的 20×20、落在整數點上。NSButton 預設的 alignment 內距跟著各符號的
     /// 原始尺寸走（有 0.5pt 的零頭），外框會變成 20.5×18、20×25 等；Retina 上看不出來，
     /// 1x 外接螢幕上每顆圖示被糊開、偏移的量不同，比例就跑掉。
@@ -293,7 +305,7 @@ final class PaneHeaderTests: XCTestCase {
     func testWaitingPaneHeaderShowsExactlyOneWaitPlate() throws {
         let header = PaneHeaderView(pane: PaneID())
         header.update(PaneHeader(title: "claude", status: .waiting, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
-                                 directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
+                                 directory: "~/w", isZoomed: false, canZoom: false))
         let visible = visibleTexts(in: header)
 
         XCTAssertEqual(visible.filter { $0 == "WAIT" }.count, 1, "\(visible)")
@@ -305,7 +317,7 @@ final class PaneHeaderTests: XCTestCase {
     func testRunningPaneHeaderStaysGlyphOnly() throws {
         let header = PaneHeaderView(pane: PaneID())
         header.update(PaneHeader(title: "claude", status: .running, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
-                                 directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
+                                 directory: "~/w", isZoomed: false, canZoom: false))
 
         XCTAssertFalse(visibleTexts(in: header).contains("RUN"), "執行中只有符號")
         let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: header).first)
@@ -364,7 +376,7 @@ final class PaneHeaderTests: XCTestCase {
 
     func testSSHHeaderShowsTokenAndDestination() {
         let view = PaneHeaderView(pane: PaneID())
-        view.update(sshHeader(sshDestination: "u@host"), isActive: true)
+        view.update(sshHeader(sshDestination: "u@host"))
 
         XCTAssertFalse(sshLabel(in: view).isHidden)
         XCTAssertEqual(sshLabel(in: view).stringValue, "SSH")
@@ -374,7 +386,7 @@ final class PaneHeaderTests: XCTestCase {
 
     func testNonSSHHeaderHidesToken() {
         let view = PaneHeaderView(pane: PaneID())
-        view.update(sshHeader(sshDestination: nil), isActive: true)
+        view.update(sshHeader(sshDestination: nil))
 
         XCTAssertTrue(sshLabel(in: view).isHidden)
         XCTAssertEqual(directoryLabel(in: view).stringValue, "~/p")
@@ -383,12 +395,12 @@ final class PaneHeaderTests: XCTestCase {
 
     func testHeaderRefreshesWhenOnlySSHDestinationChanges() {
         let view = PaneHeaderView(pane: PaneID())
-        view.update(sshHeader(sshDestination: nil), isActive: true)
-        view.update(sshHeader(sshDestination: "u@host"), isActive: true)
+        view.update(sshHeader(sshDestination: nil))
+        view.update(sshHeader(sshDestination: "u@host"))
         XCTAssertEqual(directoryLabel(in: view).stringValue, "u@host")
         XCTAssertFalse(sshLabel(in: view).isHidden)
 
-        view.update(sshHeader(sshDestination: nil), isActive: true)
+        view.update(sshHeader(sshDestination: nil))
         XCTAssertEqual(directoryLabel(in: view).stringValue, "~/p")
         XCTAssertTrue(sshLabel(in: view).isHidden)
     }

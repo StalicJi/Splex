@@ -106,7 +106,10 @@ final class PaneHeaderView: NSView {
         roundCorners(top: true, bottom: false)
         applyBackground()
 
-        titleLabel.font = Typography.text
+        // 名稱比照 BridgeMind：不粗體、灰色、等寬字，作用中與否都一樣（使用者 2026-11-22 決定），
+        // 作用中靠非作用中窗格的變暗覆蓋層區分。
+        titleLabel.font = Typography.data
+        titleLabel.textColor = .secondaryLabelColor
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         directoryLabel.lineBreakMode = .byTruncatingHead
@@ -178,9 +181,7 @@ final class PaneHeaderView: NSView {
         header = nil
     }
 
-    func update(_ newHeader: PaneHeader, isActive: Bool) {
-        titleLabel.font = isActive ? Typography.textEmphasized : Typography.text
-        titleLabel.textColor = isActive ? .labelColor : .secondaryLabelColor
+    func update(_ newHeader: PaneHeader) {
         guard newHeader != header else { return }
         header = newHeader
 

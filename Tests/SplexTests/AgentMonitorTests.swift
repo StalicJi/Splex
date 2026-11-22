@@ -486,7 +486,7 @@ final class AgentMonitorTests: XCTestCase {
         let header = PaneHeaderView(pane: PaneID())
         func show(_ badge: AgentBadge?) -> [String] {
             header.update(PaneHeader(title: "claude", status: .running, codingAgent: .claude, agentBadge: badge,
-                                     directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
+                                     directory: "~/w", isZoomed: false, canZoom: false))
             return visibleTexts(in: header)
         }
 

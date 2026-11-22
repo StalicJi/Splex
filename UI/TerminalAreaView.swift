@@ -118,7 +118,7 @@ final class TerminalAreaView: NSView {
         displayed = (current.layout, current.panes, headers, current.activePane)
         for (pane, view) in headerViews {
             guard let header = headers[pane] else { continue }
-            view.update(header, isActive: pane == activePane)
+            view.update(header)
         }
     }
 
@@ -276,7 +276,7 @@ final class TerminalAreaView: NSView {
         for (pane, paneFrame) in frames {
             guard let header = headers[pane] else { continue }
             let view = headerViews[pane] ?? takeHeaderView(for: pane)
-            view.update(header, isActive: pane == activePane)
+            view.update(header)
             view.frame = CGRect(
                 x: paneFrame.minX, y: paneFrame.minY,
                 width: paneFrame.width, height: min(PaneHeaderView.height, paneFrame.height))
