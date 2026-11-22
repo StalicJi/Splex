@@ -291,8 +291,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Git 歷史（`GitHistoryViewController`）
 唯讀的 commit 歷史，排成三張跟終端機窗格同樣子的卡片（`GitPaneCard`），不用 Fork 式的版型（使用者 2026-11-22 決定）。
 - **卡片：** 32pt 標題列（`PaneHeaderView.height`），標題是 Data Emphasized 的灰色等寬字（`git log`、`commit <短 SHA>`）；8pt 圓角、1pt `separatorColor` 外框；卡片之間與邊緣留 `PaneCard.gap` 8pt。背景是 `textBackgroundColor`，不用終端機主題色：diff 與語法上色照系統外觀設計，主題與系統外觀不一致時會看不清楚。標題列按鈕是 24×24 的純圖示（12pt regular）或 11pt 文字按鈕。
-- **排列：** 左邊 `git log`（預設 360pt，拖曳中間的 8pt 間隙調整，最小 240pt）；右上 `commit`，高度跟著內容；右下是「變更／檔案樹」。⌥⌘B 收合日誌卡片，收合按鈕放在 commit 卡片標題列的最左邊，收合後仍看得到。
-- **git log 卡片：** 標題後面是分支按鈕（Data 字型、連結色，`⎇ main ▾`）、看別的分支時的「回到 HEAD」、repo 路徑；右側重新整理（⌘R）。每筆 commit 一行 26pt：分支圖、短 SHA（灰）、refs（Data 字型、連結色，本機分支 `⎇ name`、遠端 `origin/name`、tag `tag: name`，可以點）、標題（conventional commit 前綴粗體）、時間；作者在 tooltip 與語音。日期分組是 24pt 列、11pt 粗體灰字。分支圖第一條線用強調色，其他線用 `tertiaryLabelColor`，不做彩色線圖。
+- **排列：** 左邊 `git log`（偏好 440pt，優先權低於 Sidebar 的保持優先權，視窗窄時先縮；拖曳中間的 8pt 間隙調整，最小 240pt）；右上 `commit`，高度跟著內容；右下是「變更／檔案樹」。⌥⌘B 收合日誌卡片，收合按鈕放在 commit 卡片標題列的最左邊，收合後仍看得到。
+- **git log 卡片：** 標題後面是分支按鈕（Data 字型、連結色，`⎇ main ▾`）、看別的分支時的「回到 HEAD」、repo 路徑；右側重新整理（⌘R）。每筆 commit 一行 26pt：分支圖、短 SHA（灰）、refs（Data 字型、連結色，本機分支 `⎇ name`、遠端 `origin/name`、tag `tag: name`，可以點）、標題（conventional commit 前綴粗體）、作者（80pt 固定欄寬，Data 字型灰字，太長截尾，tooltip 有完整名字與 email）、24 小時制時間（`23:12`）。日期分組是 24pt 列、11pt 粗體灰字。分支圖第一條線用強調色，支線輪流用 teal、purple、pink、orange、indigo、brown、cyan，避開黃綠紅（使用者 2026-11-22 決定支線要有顏色）。
 - **commit 卡片：** 標題寫 `commit <短 SHA>`，標題列右側是「複製 hash」（複製後短暫改成「已複製」）、「翻譯」（連結色）、回到終端機（Esc）。內容是標題、一行狀態列式資訊（作者 │ 時間 │ parent │ refs │ N 個檔案，Data 字型、12pt 細分隔線；email 在作者的 tooltip），以及內文。不放作者頭像。
 - **變更卡片：** 標題列左邊是「變更 N／檔案樹」分頁（同 Tab 樣式），右邊是「逐檔／全部」文字切換（選取中粗體加底線）與並排／單欄圖示按鈕（選取中 `labelColor`、另一個 `tertiaryLabelColor`），不用系統分段控制；審閱畫面共用同一組。檔案清單是狀態字母＋等寬檔名，資料夾寫灰色的「名稱/」，不放檔案類型圖示。
 - **分支面板**（`GitBranchPicker`，浮出面板，340pt 寬）：入口有四個——分支按鈕、日誌有焦點時按 `b`、點 commit 上的 ref（HEAD 所在分支等於回到 HEAD）、「回到 HEAD」。上方搜尋框即時過濾（不分大小寫，符合的字加粗）；清單分「目前」「最近檢視」「本機分支」「遠端分支」四段，右側寫「正在檢視」或最後 commit 的相對時間；最近檢視每個 repo 記 5 個、HEAD 不記，出現在最近檢視的分支不在下面重複。底部固定寫「只切換檢視，不會 checkout」與 `↑↓ 選擇 · ↵ 檢視 · esc`。用浮出面板不用選單：分支多時能搜尋，也避開外接 1x 螢幕上按鈕彈出的選單一開就關的問題。

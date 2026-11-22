@@ -89,10 +89,14 @@ enum GitStyle {
         }
     }
 
-    /// 分支圖的 lane 顏色：第一條（主線）用強調色，其他都是灰色，不做 Fork 式的彩色線圖；
-    /// 黃、綠、紅在 Splex 代表 WAIT／RUN／FAIL（Color Means State Rule），本來就不能用。
+    /// 分支圖的 lane 顏色：第一條（主線）用強調色，支線輪流用其他顏色，一眼分得出是哪條線（使用者 2026-11-22 決定）。
+    /// 避開黃、綠、紅：在 Splex 代表 WAIT／RUN／FAIL（Color Means State Rule）。系統色在淺色／深色外觀下都清楚。
+    private static let branchLanePalette: [NSColor] = [
+        .systemTeal, .systemPurple, .systemPink, .systemOrange, .systemIndigo, .systemBrown, .systemCyan,
+    ]
+
     static func laneColor(_ index: Int) -> NSColor {
-        index == 0 ? .controlAccentColor : .tertiaryLabelColor
+        index == 0 ? .controlAccentColor : branchLanePalette[(index - 1) % branchLanePalette.count]
     }
 
     /// 錯誤的說明文字；整頁錯誤與區塊錯誤共用。
@@ -166,7 +170,8 @@ final class GitRefButton: NSButton {
         lineBreakMode = .byTruncatingMiddle
         widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
         setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        // 分支名稱不讓標題擠成「or…ain」；最長 200pt，再長才中段截斷。
+        setContentCompressionResistancePriority(.required, for: .horizontal)
         toolTip = decoration.kind == .detachedHead ? "HEAD" : "檢視 \(decoration.name)"
         setAccessibilityLabel(decoration.name)
     }

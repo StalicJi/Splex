@@ -1,7 +1,7 @@
 import AppKit
 
 /// Commit 日誌：依日期分組（今天／昨天／日期），每筆 commit 一列一行，像終端機的 `git log --oneline --graph`：
-/// 分支圖、短 SHA、refs、標題、時間。refs 可以點，切到那個分支檢視；清單有焦點時按 `b` 打開分支面板。
+/// 分支圖、短 SHA、refs、標題、作者、時間。refs 可以點，切到那個分支檢視；清單有焦點時按 `b` 打開分支面板。
 /// 捲到接近底部時呼叫 `onNeedsMore` 分頁載入。
 @MainActor
 final class GitCommitListView: NSObject, NSTableViewDataSource, NSTableViewDelegate {
@@ -31,6 +31,8 @@ final class GitCommitListView: NSObject, NSTableViewDataSource, NSTableViewDeleg
     private static let prefetchDistance = 50
     static let commitRowHeight: CGFloat = 26
     static let dayRowHeight: CGFloat = 24
+    /// 作者欄寬：約 11 個英文字或 6 個中文字。
+    static let authorColumnWidth: CGFloat = 80
 
     private enum Row {
         case day(String, firstCommit: Int)
@@ -45,10 +47,10 @@ final class GitCommitListView: NSObject, NSTableViewDataSource, NSTableViewDeleg
         return formatter
     }()
 
+    /// 24 小時制（`23:12`）：比「晚上11:12」短，標題多一點空間；日期在分組標題上。
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
+        formatter.dateFormat = "HH:mm"
         return formatter
     }()
 
@@ -198,8 +200,8 @@ final class GitCommitTableView: NSTableView {
     }
 }
 
-/// 一筆 commit 一行：分支圖、短 SHA（等寬灰字）、refs（等寬連結色，可以點）、標題（conventional commit 前綴粗體）、時間。
-/// 作者不在列上（在 commit 卡片與語音名稱裡）。
+/// 一筆 commit 一行：分支圖、短 SHA（等寬灰字）、refs（等寬連結色，可以點）、標題（conventional commit 前綴粗體）、
+/// 作者（固定欄寬，一眼看出是誰；使用者 2026-11-22 決定）、時間。
 @MainActor
 private final class GitCommitRowView: NSTableCellView {
     var onSelectRef: ((GitDecoration) -> Void)?
@@ -216,12 +218,23 @@ private final class GitCommitRowView: NSTableCellView {
 
         let sha = Typography.dataLabel(commit.shortSHA)
         let date = Typography.dataLabel(time)
+        // 作者欄偏好固定寬度（最多 80pt），名字長短不同時時間仍上下對齊；標題幾乎都比空間長，
+        // 作者的抗壓縮要比標題高，否則永遠被擠到 0。太長從尾端截斷，完整名字在 tooltip。
+        let author = Typography.dataLabel(commit.authorName)
+        author.lineBreakMode = .byTruncatingTail
+        author.toolTip = "\(commit.authorName) <\(commit.authorEmail)>"
+        author.setContentCompressionResistancePriority(.defaultLow + 1, for: .horizontal)
+        author.setContentHuggingPriority(.defaultLow - 3, for: .horizontal)
+        author.widthAnchor.constraint(lessThanOrEqualToConstant: GitCommitListView.authorColumnWidth).isActive = true
+        let authorWidth = author.widthAnchor.constraint(equalToConstant: GitCommitListView.authorColumnWidth)
+        authorWidth.priority = .defaultLow - 2
+        authorWidth.isActive = true
         let refs = commit.decorations.map { decoration -> NSView in
             let button = GitRefButton(decoration)
             button.onSelect = { [weak self] decoration in self?.onSelectRef?(decoration) }
             return button
         }
-        let line = NSStackView(views: [sha] + refs + [subject, date])
+        let line = NSStackView(views: [sha] + refs + [subject, author, date])
         line.spacing = Spacing.small
         line.setHuggingPriority(.defaultLow, for: .horizontal)
         for view in [sha, date] {
@@ -248,7 +261,7 @@ private final class GitCommitRowView: NSTableCellView {
         let refNames = commit.decorations.map(\.name).joined(separator: "、")
         let summary = "\(commit.subject)，\(commit.authorName)，\(time)，\(commit.shortSHA)"
         setAccessibilityLabel(refNames.isEmpty ? summary : "\(refNames)：\(summary)")
-        toolTip = "\(commit.subject)\n\(commit.authorName) · \(commit.shortSHA)"
+        toolTip = "\(commit.subject)\n\(commit.shortSHA)"
     }
 
     @available(*, unavailable)

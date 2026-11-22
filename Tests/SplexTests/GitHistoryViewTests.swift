@@ -110,6 +110,8 @@ final class GitHistoryViewTests: XCTestCase {
         let texts = visibleTexts(in: window)
         let headRef = descendants(of: GitRefButton.self, in: window.contentView).first { $0.title == "⎇ main" }
         XCTAssertNotNil(headRef, "HEAD 所在分支的標籤是等寬的「⎇ main」，不是膠囊")
+        let rowTexts = descendants(of: NSTextField.self, in: try commitTable(in: window)).map(\.stringValue)
+        XCTAssertEqual(rowTexts.filter { $0 == "W" }.count, 2, "每筆 commit 都看得到作者")
         XCTAssertTrue(texts.contains("Feat: 第一個"))
     }
 

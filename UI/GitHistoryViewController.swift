@@ -15,9 +15,8 @@ final class GitHistoryViewController: NSViewController {
     static let pageSize = 500
     /// 點擊 parent 但它還沒載入時，最多再往下載入這麼多筆。
     static let parentSearchLimit = 2_000
-    /// 加上三個 8pt 間隙與右側最小寬度後，不能比改版前（380＋5pt 分隔線）更寬：
-    /// 這條寬度的優先權（490）高於 Sidebar 的保持優先權，Git 畫面沒顯示時也會擠到 Sidebar。
-    static let defaultLogWidth: CGFloat = 360
+    /// 偏好的寬度；這條 constraint 的優先權低於 Sidebar 的保持優先權（見 `loadView`），視窗窄時日誌先讓位。
+    static let defaultLogWidth: CGFloat = 440
     private static let minimumLogWidth: CGFloat = 240
     private static let minimumReviewWidth: CGFloat = 320
     private static let logCollapsedDefaultsKey = "SplexGitLogCollapsed"
@@ -119,9 +118,10 @@ final class GitHistoryViewController: NSViewController {
             content.addSubview(subview)
         }
         // 寬度相關的優先權都低於視窗維持大小的 500，Git 畫面不會把主視窗撐大（曾經多撐出 16pt）。
-        // 視窗太窄時日誌欄先讓位（490），審閱區的最小寬度（495）優先保留。
+        // 偏好寬度只有 260，低於 Sidebar 的保持優先權（270）：Git 畫面沒顯示時也在排版，曾把 Sidebar 從 240 擠成 226。
+        // 視窗太窄時日誌欄先縮（最小寬度 495），審閱區的最小寬度（495）一樣保留。
         let logWidth = logCard.widthAnchor.constraint(equalToConstant: Self.defaultLogWidth)
-        logWidth.priority = .windowSizeStayPut - 10
+        logWidth.priority = .defaultLow + 10
         logWidthConstraint = logWidth
         logCollapsedConstraint = logCard.widthAnchor.constraint(equalToConstant: 0)
         let dividerWidth = divider.widthAnchor.constraint(equalToConstant: GitDividerView.thickness)
