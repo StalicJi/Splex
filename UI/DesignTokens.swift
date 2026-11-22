@@ -22,6 +22,8 @@ enum Typography {
     static let textEmphasized = NSFont.systemFont(ofSize: 12, weight: .semibold)
     /// branch、路徑、數量、編號。
     static let data = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+    /// 作用中窗格標題列的名稱：等寬字加粗。
+    static let dataEmphasized = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
     /// 狀態字（WAIT／RUN／EXIT／FAIL）。
     static let token = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
 

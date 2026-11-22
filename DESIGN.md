@@ -168,7 +168,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Hierarchy
 - **Text**（400，12pt）：Workspace／Tab／終端機名稱、Inspector 卡片的標題與最後回答、狀態列標題、WAIT 通知摘要。
-- **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab）、Inspector 作用中窗格卡片的標題、Sidebar 群組列的 Project 名稱。
+- **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab；作用中終端機的名稱是等寬字的粗體，見 Pane Card）、Inspector 作用中窗格卡片的標題、Sidebar 群組列的 Project 名稱。
 - **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES，以及 Inspector 分組卡片外的標題（「AI 窗格」這種中文標題不必大寫）。用 SF Pro 而不是等寬字，因為標題不是資料。
 - **Subsection Title**（400，12pt，`secondaryLabelColor`，不全大寫，`Typography.subsectionTitle`）：卡片內的 L2 小標（Inspector 的「子代理」）。比 Section Header 低一階，靠字重與大小寫區分，不換字級；右側可放數量。
 - **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號、SSH 列的連線目標（`user@host` 或 Host 別名）。
@@ -251,7 +251,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Pane Card（終端機窗格，`TerminalAreaView`）
 - **結構：** 窗格標題列（`PaneHeaderView`，32pt）在上、終端機在下，拼成一張 8pt 圓角卡片；卡片背景是終端機主題的背景色，沒有設定時用 `windowBackgroundColor`。
-- **名稱：** Data 字型（11pt SF Mono regular）、`secondaryLabelColor`，和後面的目錄同樣式；作用中也不加粗、不變色（使用者 2026-11-22 比照 BridgeMind 決定），作用中窗格靠強調外框與非作用中的變暗覆蓋層區分。
+- **名稱：** Data 字型（11pt SF Mono）、`secondaryLabelColor`（使用者 2026-11-22 比照 BridgeMind 決定）；作用中窗格的名稱加粗（semibold，`Typography.dataEmphasized`），其他和後面的目錄同樣式。
 - **外框：** 每張卡片都有 1pt `separatorColor` 外框，圓角與卡片一致，蓋在終端機與變暗覆蓋層上面。
 - **作用中窗格：** 有兩個以上窗格時，作用中那張的外框改成 2pt `controlAccentColor`（0.8 不透明度），非作用中的終端機蓋上 Ghostty `unfocused-split-opacity` 的半透明顏色；只有一個窗格時不強調。
 - **外觀：** 整個終端機區域的淺色／深色跟著卡片背景的亮度，不跟系統外觀；深色主題配淺色系統時，標題列文字才看得清楚。

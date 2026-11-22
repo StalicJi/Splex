@@ -224,16 +224,18 @@ final class PaneHeaderTests: XCTestCase {
         }
     }
 
-    /// 名稱比照 BridgeMind：不粗體、灰色、等寬字；不再隨作用中與否改變（作用中靠非作用中窗格的變暗覆蓋層區分）。
-    func testTitleIsRegularGrayMonospaced() throws {
+    /// 名稱比照 BridgeMind 用灰色等寬字；作用中窗格的名稱加粗，其他不加粗。
+    func testTitleIsGrayMonospacedAndBoldOnlyWhenActive() throws {
         let header = PaneHeaderView(pane: PaneID())
-        header.update(PaneHeader(title: "claude-main", status: .running, codingAgent: nil, agentBadge: nil,
-                                 directory: "~/w", isZoomed: false, canZoom: false))
-        let title = try XCTUnwrap(descendants(of: NSTextField.self, in: header).first { $0.stringValue == "claude-main" })
-        XCTAssertEqual(title.font, Typography.data)
-        XCTAssertTrue(title.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) == true)
-        XCTAssertFalse(title.font?.fontDescriptor.symbolicTraits.contains(.bold) == true)
-        XCTAssertEqual(title.textColor, .secondaryLabelColor)
+        for isActive in [true, false] {
+            header.update(PaneHeader(title: "claude-main", status: .running, codingAgent: nil, agentBadge: nil,
+                                     directory: "~/w", isZoomed: false, canZoom: false), isActive: isActive)
+            let title = try XCTUnwrap(descendants(of: NSTextField.self, in: header).first { $0.stringValue == "claude-main" })
+            XCTAssertEqual(title.font, isActive ? Typography.dataEmphasized : Typography.data, "isActive=\(isActive)")
+            XCTAssertTrue(title.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) == true)
+            XCTAssertEqual(title.font?.fontDescriptor.symbolicTraits.contains(.bold) == true, isActive, "isActive=\(isActive)")
+            XCTAssertEqual(title.textColor, .secondaryLabelColor, "isActive=\(isActive)")
+        }
     }
 
     /// 四顆按鈕的實際外框都是同樣的 20×20、落在整數點上。NSButton 預設的 alignment 內距跟著各符號的
@@ -305,7 +307,7 @@ final class PaneHeaderTests: XCTestCase {
     func testWaitingPaneHeaderShowsExactlyOneWaitPlate() throws {
         let header = PaneHeaderView(pane: PaneID())
         header.update(PaneHeader(title: "claude", status: .waiting, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
-                                 directory: "~/w", isZoomed: false, canZoom: false))
+                                 directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
         let visible = visibleTexts(in: header)
 
         XCTAssertEqual(visible.filter { $0 == "WAIT" }.count, 1, "\(visible)")
@@ -317,7 +319,7 @@ final class PaneHeaderTests: XCTestCase {
     func testRunningPaneHeaderStaysGlyphOnly() throws {
         let header = PaneHeaderView(pane: PaneID())
         header.update(PaneHeader(title: "claude", status: .running, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
-                                 directory: "~/w", isZoomed: false, canZoom: false))
+                                 directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
 
         XCTAssertFalse(visibleTexts(in: header).contains("RUN"), "執行中只有符號")
         let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: header).first)
@@ -376,7 +378,7 @@ final class PaneHeaderTests: XCTestCase {
 
     func testSSHHeaderShowsTokenAndDestination() {
         let view = PaneHeaderView(pane: PaneID())
-        view.update(sshHeader(sshDestination: "u@host"))
+        view.update(sshHeader(sshDestination: "u@host"), isActive: true)
 
         XCTAssertFalse(sshLabel(in: view).isHidden)
         XCTAssertEqual(sshLabel(in: view).stringValue, "SSH")
@@ -386,7 +388,7 @@ final class PaneHeaderTests: XCTestCase {
 
     func testNonSSHHeaderHidesToken() {
         let view = PaneHeaderView(pane: PaneID())
-        view.update(sshHeader(sshDestination: nil))
+        view.update(sshHeader(sshDestination: nil), isActive: true)
 
         XCTAssertTrue(sshLabel(in: view).isHidden)
         XCTAssertEqual(directoryLabel(in: view).stringValue, "~/p")
@@ -395,12 +397,12 @@ final class PaneHeaderTests: XCTestCase {
 
     func testHeaderRefreshesWhenOnlySSHDestinationChanges() {
         let view = PaneHeaderView(pane: PaneID())
-        view.update(sshHeader(sshDestination: nil))
-        view.update(sshHeader(sshDestination: "u@host"))
+        view.update(sshHeader(sshDestination: nil), isActive: true)
+        view.update(sshHeader(sshDestination: "u@host"), isActive: true)
         XCTAssertEqual(directoryLabel(in: view).stringValue, "u@host")
         XCTAssertFalse(sshLabel(in: view).isHidden)
 
-        view.update(sshHeader(sshDestination: nil))
+        view.update(sshHeader(sshDestination: nil), isActive: true)
         XCTAssertEqual(directoryLabel(in: view).stringValue, "~/p")
         XCTAssertTrue(sshLabel(in: view).isHidden)
     }
