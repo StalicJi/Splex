@@ -398,6 +398,7 @@ final class TaskManager {
             }
             throw error
         }
+        update(id) { $0.mergeCommitted = true }
         await runCleanUp(id, from: .deleteWorkspace)
     }
 
@@ -452,6 +453,10 @@ final class TaskManager {
                 case .deleteWorkspace:
                     if workspaces.workspace(task.workspaceID) != nil { workspaces.deleteWorkspace(task.workspaceID) }
                 case .removeWorktree:
+                    if try await savedLateChanges(of: task) {
+                        update(id) { $0.state = .cleanupFailed(step: .removeWorktree, message: Self.lateChangesNotice(task)) }
+                        return
+                    }
                     try await git.removeWorktree(repository: task.repositoryRoot, path: task.worktreePath)
                 case .deleteBranch:
                     try await git.deleteBranch(task.branch, repository: task.repositoryRoot)
@@ -463,6 +468,21 @@ final class TaskManager {
         }
         tasks.removeAll { $0.id == id }
         commit()
+    }
+
+    static let lateChangesCommitMessage = "Splex: 合併之後才寫入、沒有收進合併的修改"
+
+    /// 合併的 commit 之後 agent 又寫了檔案（commit 訊息 sheet 開著時），`worktree remove --force` 會把它們刪掉。
+    /// 已合併的任務先把這些修改 commit 到任務 branch；有另存時回傳 true，清理停下來讓使用者決定。
+    /// 此時 Workspace 已刪、終端機已結束，不會再有新的修改，所以重試時這裡會回傳 false 並繼續清理。
+    private func savedLateChanges(of task: TaskModel) async throws -> Bool {
+        guard self.task(task.id)?.mergeCommitted == true else { return false }
+        return try await git.commitAll(worktree: task.worktreePath, message: Self.lateChangesCommitMessage)
+    }
+
+    private static func lateChangesNotice(_ task: TaskModel) -> String {
+        "合併之後任務資料夾又有新的修改，沒有收進這次的合併。已另存成 branch \(task.branch) 上的 commit，"
+            + "任務資料夾與 branch 都先保留；需要時從那裡取回（例如 git cherry-pick），確認不需要後再重試清理。"
     }
 
     // MARK: - 輔助

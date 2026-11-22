@@ -514,12 +514,81 @@ final class TaskManagerTests: XCTestCase {
         try await manager.finishMerge(id, message: "修登入（調整）")
 
         XCTAssertEqual(Array(git.calls.dropFirst(before)), [
-            "commit 修登入（調整）", "removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login",
+            "commit 修登入（調整）", "commitAll \(TaskManager.lateChangesCommitMessage)",
+            "removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login",
         ])
         XCTAssertNil(workspaces.workspace(workspaceID))
         XCTAssertTrue(manager.tasks.isEmpty)
         XCTAssertEqual(saved.last?.tasks, [])
         XCTAssertTrue(engine.createdSessions.allSatisfy(\.isClosed), "任務的終端機都結束")
+    }
+
+    /// commit 訊息 sheet 開著時 agent 又寫了檔案：這些修改沒進合併，不能被 `worktree remove --force` 刪掉。
+    /// 先另存成任務 branch 上的 commit，資料夾與 branch 都保留，停在清理未完成；使用者確認後按重試才刪。
+    func testChangesWrittenAfterMergeAreSavedInsteadOfDeleted() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        let workspaceID = try XCTUnwrap(manager.task(id)?.workspaceID)
+        _ = try await manager.beginMerge(id)
+        git.hasLeftovers = true  // commit 訊息 sheet 開著時 agent 又寫了檔案
+        let before = git.calls.count
+
+        try await manager.finishMerge(id, message: "m")
+
+        XCTAssertEqual(Array(git.callNames().dropFirst(before)), ["commit", "commitAll"])
+        guard case .cleanupFailed(.removeWorktree, let message) = manager.task(id)?.state else {
+            return XCTFail("應停在移除 worktree 之前")
+        }
+        XCTAssertTrue(message.contains("task/fix-login"), "說明另存在哪個 branch：\(message)")
+        XCTAssertNil(workspaces.workspace(workspaceID), "終端機已結束，之後不會再有新修改")
+
+        let beforeRetry = git.calls.count
+        await manager.retryCleanup(id)
+
+        XCTAssertEqual(Array(git.callNames().dropFirst(beforeRetry)), ["commitAll", "removeWorktree", "deleteBranch"])
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
+    /// 另存失敗時停在移除 worktree；重試仍要先另存（合併過的記號要存進紀錄，重開 App 後也一樣）。
+    func testRetryAfterFailedSaveStillSavesLateChanges() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        _ = try await manager.beginMerge(id)
+        git.hasLeftovers = true
+        git.fail("commitAll", with: GitError.commandFailed(stderr: "fatal: index.lock"))
+
+        try await manager.finishMerge(id, message: "m")
+
+        XCTAssertEqual(manager.task(id)?.state, .cleanupFailed(step: .removeWorktree, message: "fatal: index.lock"))
+        XCTAssertEqual(saved.last?.tasks.first?.mergeCommitted, true)
+        XCTAssertFalse(git.callNames().contains("removeWorktree"))
+
+        await manager.retryCleanup(id)
+
+        guard case .cleanupFailed(.removeWorktree, let message) = manager.task(id)?.state else {
+            return XCTFail("重試時另存成功，仍停下來讓使用者確認")
+        }
+        XCTAssertTrue(message.contains("task/fix-login"))
+        XCTAssertFalse(git.callNames().contains("removeWorktree"))
+    }
+
+    func testDiscardDoesNotSaveUncommittedChanges() async throws {
+        let (manager, id) = try await makeReviewingTask()
+
+        await manager.discard(id)
+
+        XCTAssertFalse(git.callNames().contains("commitAll"), "丟棄就是不要這些修改")
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
+    func testMergeCommittedFlagDecodesFromOldRecordsAsFalse() throws {
+        var task = Self.task(state: .reviewing, path: "/w/a")
+        task.mergeCommitted = true
+        let data = try JSONEncoder().encode(task)
+        XCTAssertEqual(try JSONDecoder().decode(TaskModel.self, from: data).mergeCommitted, true)
+
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json.removeValue(forKey: "mergeCommitted")
+        let old = try JSONSerialization.data(withJSONObject: json)
+        XCTAssertEqual(try JSONDecoder().decode(TaskModel.self, from: old).mergeCommitted, false)
     }
 
     func testCommitFailureResetsMerge() async throws {

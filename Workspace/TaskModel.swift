@@ -53,13 +53,15 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     var confirmedCriteria: Set<Int> = []
     /// 最近一次檢查；從沒跑過時為 nil。
     var lastCheck: TaskCheckRun? = nil
+    /// 合併的 commit 已經進了基底：之後的清理在移除 worktree 前要先收好殘留的修改，丟棄時不用。
+    var mergeCommitted = false
 }
 
 extension TaskModel {
     private enum CodingKeys: String, CodingKey {
         case id, name, prompt, repositoryRoot, baseBranch, baseCommit, branch, worktreePath
         case workspaceID, state, createdAt, origin, agentType
-        case acceptanceCriteria, confirmedCriteria, lastCheck
+        case acceptanceCriteria, confirmedCriteria, lastCheck, mergeCommitted
     }
 
     /// `agentType` 缺少或不認得時都讀成 claude：單一欄位的錯誤不能讓整份 `tasks.json` 解碼失敗，
@@ -85,6 +87,7 @@ extension TaskModel {
         let confirmed = (try? container.decodeIfPresent(Set<Int>.self, forKey: .confirmedCriteria)) ?? []
         confirmedCriteria = confirmed.filter { acceptanceCriteria.indices.contains($0) }
         lastCheck = (try? container.decodeIfPresent(TaskCheckRun.self, forKey: .lastCheck)) ?? nil
+        mergeCommitted = (try? container.decodeIfPresent(Bool.self, forKey: .mergeCommitted)) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -105,6 +108,7 @@ extension TaskModel {
         try container.encode(acceptanceCriteria, forKey: .acceptanceCriteria)
         try container.encode(confirmedCriteria.sorted(), forKey: .confirmedCriteria)
         try container.encodeIfPresent(lastCheck, forKey: .lastCheck)
+        if mergeCommitted { try container.encode(true, forKey: .mergeCommitted) }
     }
 }
 

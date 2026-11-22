@@ -214,8 +214,10 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         return uncommittedCountValue
     }
 
+    /// 跟真的 git 一樣：commit 之後就沒有殘留，下一次回傳 false，直到測試再設 `hasLeftovers = true`。
     func commitAll(worktree: String, message: String) async throws -> Bool {
         try record("commitAll", message)
+        defer { hasLeftovers = false }
         return hasLeftovers
     }
 
