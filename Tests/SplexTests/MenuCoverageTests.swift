@@ -75,11 +75,11 @@ final class MenuCoverageTests: XCTestCase {
         }
         // 點「已關閉 N」子標題展開／收合，和選單是同一個開關。
         onScreen["我的單檢視 已關閉子標題"] = #selector(MainWindowController.toggleClosedIssues(_:))
-        for item in window.toolbar?.items ?? [] {
+        for item in window.toolbar?.flattenedItems ?? [] {
             item.action.map { onScreen["工具列 \(item.itemIdentifier.rawValue)"] = $0 }
         }
-        XCTAssertFalse((window.toolbar?.items ?? []).compactMap(\.action).isEmpty, "工具列應該有帶 action 的項目")
-        XCTAssertNotNil(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.gitLabToolbarItem },
+        XCTAssertFalse((window.toolbar?.flattenedItems ?? []).compactMap(\.action).isEmpty, "工具列應該有帶 action 的項目")
+        XCTAssertNotNil(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.gitLabToolbarItem },
                         "前提：工具列有「我的單」按鈕")
 
         let menuActions = Self.allActions(in: MainMenu.make())

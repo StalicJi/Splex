@@ -158,7 +158,7 @@ final class GitLabCoverTests: XCTestCase {
     }
 
     private func toolbarItem(_ identifier: NSToolbarItem.Identifier, in window: NSWindow) -> NSToolbarItem? {
-        window.toolbar?.items.first { $0.itemIdentifier == identifier }
+        window.toolbar?.flattenedItems.first { $0.itemIdentifier == identifier }
     }
 
     private func menuItem(_ action: Selector) -> NSMenuItem {
@@ -215,7 +215,7 @@ final class GitLabCoverTests: XCTestCase {
 
         preferences.save(Self.gitLabURL)
 
-        let identifiers = try XCTUnwrap(window.toolbar?.items).map(\.itemIdentifier)
+        let identifiers = try XCTUnwrap(window.toolbar?.flattenedItems).map(\.itemIdentifier)
         let gitIndex = try XCTUnwrap(identifiers.firstIndex(of: MainWindowController.gitHistoryToolbarItem))
         XCTAssertEqual(identifiers[gitIndex - 1], MainWindowController.gitLabToolbarItem, "在 Git 歷史左邊")
         let item = try XCTUnwrap(toolbarItem(MainWindowController.gitLabToolbarItem, in: window))

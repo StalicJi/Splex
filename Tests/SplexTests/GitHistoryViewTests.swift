@@ -276,7 +276,7 @@ final class GitHistoryViewTests: XCTestCase {
     /// 工具列只有 icon：不帶背景，也沒有外觀按鈕（已移到設定視窗）。
     func testToolbarItemsHaveNoBackgroundAndNoAppearanceButton() throws {
         let (_, window) = try makeController(makeManager())
-        let items = try XCTUnwrap(window.toolbar?.items)
+        let items = try XCTUnwrap(window.toolbar?.flattenedItems)
         XCTAssertFalse(items.contains { $0.label == "外觀" })
         let iconItems = [MainWindowController.sidebarToolbarItem, MainWindowController.gitHistoryToolbarItem]
         XCTAssertEqual(items.filter { iconItems.contains($0.itemIdentifier) || $0.label == "Inspector" }.count, 3)
@@ -563,7 +563,7 @@ final class GitHistoryViewTests: XCTestCase {
     }
 
     private func gitHistoryItem(in window: NSWindow) -> NSToolbarItem? {
-        window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.gitHistoryToolbarItem }
+        window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.gitHistoryToolbarItem }
     }
 
     private func visibleTexts(in window: NSWindow) -> [String] {

@@ -22,6 +22,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     static let gitHistoryToolbarItem = NSToolbarItem.Identifier("Splex.gitHistory")
     static let notificationsToolbarItem = NSToolbarItem.Identifier("Splex.notifications")
     static let gitLabToolbarItem = NSToolbarItem.Identifier("Splex.gitLab")
+    /// 右側四顆（我的單、Git 歷史、需要注意、Inspector）包成一組：系統替每個工具列項目至少留 36pt，
+    /// 放在同一組裡才排得到中心相距 28pt（使用者 2026-11-22 決定收緊）。四顆仍各自是 `CompactToolbarItem`。
+    static let trailingButtonsToolbarItem = NSToolbarItem.Identifier("Splex.trailingButtons")
+    private static let trailingButtonIdentifiers = [
+        gitLabToolbarItem, gitHistoryToolbarItem, notificationsToolbarItem, inspectorToolbarItem,
+    ]
 
     private let manager: WorkspaceManager
     /// 任務流程（新任務、審閱、合併）；同一個 Workspace 清單的任務紀錄。
@@ -60,6 +66,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let gitHubBoard: GitLabBoard
     /// 「我的單」的工具列項目；有啟用的來源才在工具列上，開啟中時 icon 換成強調色。
     private(set) var gitLabItem: NSToolbarItem?
+    private var trailingButtons: NSToolbarItemGroup?
     /// 上次處理過的 GitLab 網址、GitLab 與 GitHub 是否啟用；通知是全域的，值真的變了才處理。
     private var handledGitLabURL: URL?
     private var handledGitLabEnabled: Bool
@@ -761,16 +768,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         updateGitHistoryButton()
     }
 
-    /// GitLab 有網址或 GitHub 有勾選才放上工具列，位置在 Git 歷史左邊。部署目標低於 macOS 15，
-    /// 沒有 `NSToolbarItem.isHidden`，所以和 `updateBrandVisibility` 一樣用移除與插入。
+    /// GitLab 有網址或 GitHub 有勾選才放上工具列，位置在右側那組的最前面（Git 歷史左邊）。部署目標低於 macOS 15，
+    /// 沒有 `NSToolbarItem.isHidden`，所以改那組的 subitems。
     private func updateGitLabItemPresence() {
-        guard let toolbar = window?.toolbar else { return }
-        let gitLabIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.gitLabToolbarItem }
-        if !content.gitLab.isAnySourceEnabled {
-            gitLabIndex.map(toolbar.removeItem(at:))
-        } else if gitLabIndex == nil,
-                  let gitHistoryIndex = toolbar.items.firstIndex(where: { $0.itemIdentifier == Self.gitHistoryToolbarItem }) {
-            toolbar.insertItem(withItemIdentifier: Self.gitLabToolbarItem, at: gitHistoryIndex)
+        guard let toolbar = window?.toolbar, let group = trailingButtons else { return }
+        let isPresent = group.subitems.contains { $0.itemIdentifier == Self.gitLabToolbarItem }
+        if !content.gitLab.isAnySourceEnabled, isPresent {
+            group.subitems.removeAll { $0.itemIdentifier == Self.gitLabToolbarItem }
+        } else if content.gitLab.isAnySourceEnabled, !isPresent,
+                  let item = gitLabItem ?? self.toolbar(toolbar, itemForItemIdentifier: Self.gitLabToolbarItem,
+                                                        willBeInsertedIntoToolbar: true) {
+            group.subitems.insert(item, at: 0)
         }
     }
 
@@ -818,7 +826,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [Self.brandToolbarItem, Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.tabsToolbarItem,
-         Self.gitLabToolbarItem, Self.gitHistoryToolbarItem, Self.notificationsToolbarItem, Self.inspectorToolbarItem]
+         Self.trailingButtonsToolbarItem]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -830,6 +838,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
         switch identifier {
+        case Self.trailingButtonsToolbarItem:
+            // 我的單要有啟用的來源才放進來（見 `updateGitLabItemPresence`）。
+            let group = NSToolbarItemGroup(itemIdentifier: identifier)
+            group.subitems = Self.trailingButtonIdentifiers
+                .filter { $0 != Self.gitLabToolbarItem || content.gitLab.isAnySourceEnabled }
+                .compactMap { self.toolbar(toolbar, itemForItemIdentifier: $0, willBeInsertedIntoToolbar: flag) }
+            group.isBordered = false
+            trailingButtons = group
+            return group
         case Self.brandToolbarItem:
             // 放在 sidebarTrackingSeparator 之前、Sidebar 切換鈕左邊，就是 Sidebar 上方標題列原本空著的地方，不占 Tab 的空間。
             // 不加邊框，macOS 26 才不會替它畫膠囊形的 glass 背景。
@@ -853,8 +870,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.visibilityPriority = .high
             return item
         case Self.gitHistoryToolbarItem:
-            // 跟 Inspector 一樣用系統的工具列項目，icon 大小與間距由系統決定，兩顆才會一致。
-            let item = NSToolbarItem(itemIdentifier: identifier)
+            // 右側四顆都用 `CompactToolbarItem`，一顆 28pt，icon 大小與間距才一致。
+            let item = CompactToolbarItem(itemIdentifier: identifier)
             item.label = "Git 歷史"
             item.toolTip = "Git 歷史（⌥⌘G）"
             item.action = #selector(toggleGitHistory(_:))
@@ -865,7 +882,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             updateGitHistoryButton()
             return item
         case Self.gitLabToolbarItem:
-            let item = NSToolbarItem(itemIdentifier: identifier)
+            let item = CompactToolbarItem(itemIdentifier: identifier)
             item.label = "我的單"
             item.toolTip = "我的單（⌃⌘G）"
             // 按下先彈出依 repo 列出未讀的選單（使用者 2026-11-16 選方案 A）；⌃⌘G 仍直接開關清單。
@@ -877,9 +894,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             updateGitLabButton()
             return item
         case Self.notificationsToolbarItem:
-            // 跟 Git、Inspector 一樣用一般的工具列項目，icon 大小才一致（NSMenuToolbarItem 的 icon 會畫得比較小）；
+            // 跟 Git、Inspector 一樣用 `CompactToolbarItem`，icon 大小才一致（NSMenuToolbarItem 的 icon 會畫得比較小）；
             // 按下去自己彈出需要注意清單，清單在打開時才依目前的提示重建。
-            let item = NSToolbarItem(itemIdentifier: identifier)
+            let item = CompactToolbarItem(itemIdentifier: identifier)
             item.label = "需要注意"
             item.action = #selector(showAttentionMenu(_:))
             item.isBordered = false
@@ -895,7 +912,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.isBordered = false
             return item
         case Self.inspectorToolbarItem:
-            let item = NSToolbarItem(itemIdentifier: identifier)
+            let item = CompactToolbarItem(itemIdentifier: identifier)
             item.image = Self.toolbarImage(symbol: "sidebar.right", description: "Inspector")
             item.label = "Inspector"
             item.toolTip = "顯示或隱藏 Inspector（⌃⌘I）"

@@ -45,12 +45,12 @@ final class MainWindowLayoutTests: XCTestCase {
 
         XCTAssertEqual(window.title, "Microgrid", "視窗標題是目前的 Workspace，給「視窗」選單與 Mission Control 使用")
         XCTAssertEqual(window.titleVisibility, .hidden, "標題列不畫系統標題，位置留給 Tab")
-        let toolbarItems = try XCTUnwrap(window.toolbar).items.map(\.itemIdentifier.rawValue)
+        let toolbarItems = try XCTUnwrap(window.toolbar).flattenedItems.map(\.itemIdentifier.rawValue)
         let separatorIndex = try XCTUnwrap(toolbarItems.firstIndex(of: NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue))
         XCTAssertEqual(toolbarItems[separatorIndex + 1], "Splex.tabs", "Tab 在內容欄起點，即系統標題原本的位置")
         XCTAssertLessThan(try XCTUnwrap(toolbarItems.firstIndex(of: "Splex.brand")), separatorIndex,
                           "App 圖示與名稱在 Sidebar 上方，不占 Tab 的空間")
-        let tabsItem = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        let tabsItem = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
         XCTAssertFalse(tabsItem.isBordered, "不加邊框，macOS 26 才不會畫膠囊形背景")
         XCTAssertEqual(window.toolbarStyle, .unifiedCompact, "精簡標題列，高度留給終端機")
         XCTAssertTrue(toolbarItems.contains("Splex.inspector"))
@@ -72,7 +72,7 @@ final class MainWindowLayoutTests: XCTestCase {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
         let (controller, window) = try makeController(manager)
-        let items = try XCTUnwrap(window.toolbar).items
+        let items = try XCTUnwrap(window.toolbar).flattenedItems
 
         func expectedSize(_ symbol: String) throws -> NSSize {
             let base = try XCTUnwrap(NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
@@ -95,6 +95,37 @@ final class MainWindowLayoutTests: XCTestCase {
         let highlighted = try image("Splex.gitHistory")
         XCTAssertFalse(highlighted.isTemplate, "開啟中仍是強調色")
         XCTAssertEqual(highlighted.size, try expectedSize("arrow.triangle.branch"), "強調時大小不變")
+    }
+
+    /// 右側按鈕的中心相距 28pt（使用者 2026-11-22 決定；系統工具列項目一顆固定 36pt，排在一起太鬆）。
+    /// 按下時仍以 toolbar item 當 sender，「從工具列點的」才會在游標處彈出選單。
+    func testRightToolbarButtonsAreCompact() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.orderFront(nil)
+        waitForLayout()
+        let items = try XCTUnwrap(window.toolbar).flattenedItems
+        let identifiers = ["Splex.gitHistory", "Splex.notifications", "Splex.inspector"]
+        let frames = try identifiers.map { identifier -> NSRect in
+            let view = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == identifier }?.view, identifier)
+            return view.convert(view.bounds, to: nil)
+        }
+        for (identifier, frame) in zip(identifiers, frames) {
+            XCTAssertEqual(frame.width, CompactToolbarItem.buttonWidth, "\(identifier) 的寬度一致、沒有零頭")
+        }
+        for (left, right) in zip(frames, frames.dropFirst()) {
+            XCTAssertEqual(right.midX - left.midX, 28, accuracy: 0.5, "相鄰按鈕中心相距 28pt")
+        }
+
+        var presentedIn: [NSView?] = []
+        controller.presentAttentionMenu = { _, _, view in presentedIn.append(view) }
+        let bell = try XCTUnwrap(items.first { $0.itemIdentifier.rawValue == "Splex.notifications" }?.view as? NSButton)
+        bell.performClick(nil)
+        XCTAssertEqual(presentedIn.count, 1, "按下就彈出需要注意清單")
+        XCTAssertNil(presentedIn.first ?? nil, "sender 是 toolbar item，彈在游標處")
+        window.orderOut(nil)
     }
 
     /// 視窗窄到終端機區放不下時自動收起 Inspector，變寬後再打開；使用者自己收起的不會被自動打開。
@@ -385,11 +416,11 @@ final class MainWindowLayoutTests: XCTestCase {
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
         let (controller, window) = try makeController(manager)
         let toolbar = try XCTUnwrap(window.toolbar)
-        func identifiers() -> [String] { toolbar.items.map(\.itemIdentifier.rawValue) }
+        func identifiers() -> [String] { toolbar.flattenedItems.map(\.itemIdentifier.rawValue) }
         let separator = NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue
 
         XCTAssertEqual(Array(identifiers().prefix(3)), ["Splex.brand", "Splex.toggleSidebar", separator])
-        let brand = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == MainWindowController.brandToolbarItem })
+        let brand = try XCTUnwrap(toolbar.flattenedItems.first { $0.itemIdentifier == MainWindowController.brandToolbarItem })
         XCTAssertFalse(brand.isBordered, "不加邊框，macOS 26 才不會畫膠囊形背景")
         XCTAssertEqual(brand.view?.accessibilityLabel(), "Splex")
         XCTAssertTrue(descendants(of: NSTextField.self, in: brand.view).contains { $0.stringValue == "Splex" }, "只有文字")
@@ -428,7 +459,7 @@ final class MainWindowLayoutTests: XCTestCase {
         window.setContentSize(NSSize(width: 1180, height: 600))
         waitForLayout()
 
-        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        let item = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
         let strip = try XCTUnwrap(item.view.flatMap { [$0] + descendants(of: TabStripView.self, in: $0) }?
             .compactMap { $0 as? TabStripView }.first)
         XCTAssertGreaterThan(strip.frame.width, 500, "Tab 列撐滿 Sidebar 與右側按鈕之間")
@@ -470,7 +501,7 @@ final class MainWindowLayoutTests: XCTestCase {
         waitForLayout()
 
         let bar = content.searchBar
-        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        let item = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
         let itemView = try XCTUnwrap(item.view)
         XCTAssertTrue(bar.isDescendant(of: itemView), "搜尋列在 Tab 那個工具列項目裡")
         XCTAssertTrue(bar.isHidden, "沒在搜尋時不出現")
@@ -700,7 +731,7 @@ final class MainWindowLayoutTests: XCTestCase {
         let dataSource = try XCTUnwrap(table.dataSource)
         let header = try XCTUnwrap(descendants(of: PaneHeaderView.self, in: window.contentView).first { !$0.isHidden })
         XCTAssertTrue(header is NSDraggingSource, "窗格標題列可以拖曳")
-        let tabsItem = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        let tabsItem = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
         XCTAssertTrue(descendants(of: NSButton.self, in: tabsItem.view)
             .contains { $0.accessibilityRole() == .radioButton && $0 is NSDraggingSource }, "標題列裡的 Tab 可以拖曳")
 
@@ -773,7 +804,7 @@ final class MainWindowLayoutTests: XCTestCase {
         manager.newTab(in: app)
         let secondTab = try XCTUnwrap(manager.workspace(app)?.selectedTab)
         let (_, window) = try makeController(manager)
-        let tabsItem = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
+        let tabsItem = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
         let strip = try XCTUnwrap(descendants(of: TabStripView.self, in: tabsItem.view).first)
         strip.layoutSubtreeIfNeeded()
         let tabButtons = descendants(of: NSButton.self, in: strip).filter { $0.accessibilityRole() == .radioButton }
@@ -819,11 +850,11 @@ final class MainWindowLayoutTests: XCTestCase {
         _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
         let (controller, window) = try makeController(manager)
 
-        let identifiers = try XCTUnwrap(window.toolbar?.items).map(\.itemIdentifier)
+        let identifiers = try XCTUnwrap(window.toolbar?.flattenedItems).map(\.itemIdentifier)
         let gitIndex = try XCTUnwrap(identifiers.firstIndex(of: MainWindowController.gitHistoryToolbarItem))
         XCTAssertEqual(identifiers[gitIndex + 1], MainWindowController.notificationsToolbarItem)
         XCTAssertEqual(identifiers[gitIndex + 2].rawValue, "Splex.inspector")
-        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
+        let item = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
         XCTAssertFalse(item.isBordered, "跟其他工具列 icon 一樣沒有背景")
         XCTAssertFalse(item is NSMenuToolbarItem, "下拉選單型的項目 icon 會被畫得比較小，跟 Git、Inspector 不一致")
         XCTAssertNotNil(item.action, "點下去彈出通知列表")
@@ -852,7 +883,7 @@ final class MainWindowLayoutTests: XCTestCase {
         let appSession = try XCTUnwrap(engine.createdSessions.last)
         let other = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
         let (_, window) = try makeController(manager)
-        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
+        let item = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
         XCTAssertEqual(item.label, "需要注意")
         XCTAssertEqual(item.toolTip, "需要注意")
 
@@ -886,7 +917,7 @@ final class MainWindowLayoutTests: XCTestCase {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let (controller, window) = try makeController(manager)
-        let item = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
+        let item = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.notificationsToolbarItem })
         var presented: (point: NSPoint, view: NSView?)?
         controller.presentAttentionMenu = { _, point, view in presented = (point, view) }
 

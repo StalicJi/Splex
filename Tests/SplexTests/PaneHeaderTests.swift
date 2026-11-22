@@ -184,14 +184,14 @@ final class PaneHeaderTests: XCTestCase {
     func testHeaderIconIsCenteredOnThePixelGrid() {
         let bounds = NSRect(x: 0, y: 0, width: 20, height: 20)
         // 「更多」的 ellipsis 是 12×5：正中央在 y = 7.5，1x 時要落到整數像素上，2x 時 7.5pt 剛好是整數像素。
-        let atOneX = PaneHeaderIconButton.imageRect(for: NSSize(width: 12, height: 5), in: bounds, scale: 1)
+        let atOneX = PixelAlignedIconButton.imageRect(for: NSSize(width: 12, height: 5), in: bounds, scale: 1)
         XCTAssertEqual(atOneX.size, NSSize(width: 12, height: 5), "不縮放符號")
         XCTAssertEqual(atOneX.minX, 4)
         XCTAssertEqual(atOneX.minY, atOneX.minY.rounded(), "1x：對齊整數像素")
         XCTAssertEqual(atOneX.midY, 10, accuracy: 0.5, "仍在正中央附近")
-        XCTAssertEqual(PaneHeaderIconButton.imageRect(for: NSSize(width: 12, height: 5), in: bounds, scale: 2),
+        XCTAssertEqual(PixelAlignedIconButton.imageRect(for: NSSize(width: 12, height: 5), in: bounds, scale: 2),
                        NSRect(x: 4, y: 7.5, width: 12, height: 5), "2x：半點就是一個像素，照原本置中")
-        XCTAssertEqual(PaneHeaderIconButton.imageRect(for: NSSize(width: 11, height: 11), in: bounds, scale: 1).origin,
+        XCTAssertEqual(PixelAlignedIconButton.imageRect(for: NSSize(width: 11, height: 11), in: bounds, scale: 1).origin,
                        NSPoint(x: 5, y: 5), "11×11 的 xmark：4.5 進位到 5")
     }
 
