@@ -238,11 +238,13 @@ final class PaneHeaderView: NSView {
     @objc private func buttonPressed(_ sender: NSButton) {
         switch sender {
         case moreButton:
-            // 只有鍵盤或 VoiceOver 會走到這裡（滑鼠點擊在 mouseDown 就彈出了，見 `configureMoreMenu`）。
+            // 點在按鈕裡面的滑鼠點擊在 mouseDown 就彈出了（見 `configureMoreMenu`）。會走到這裡的是鍵盤、VoiceOver，
+            // 以及點在外框邊緣外一點、系統仍算按到按鈕的點擊（不經 mouseDown）；後者照樣用滑鼠事件走內容選單。
             // 等 action 處理完才彈出，不在 action 當下開選單。
+            let event = Self.contextMenuEvent(for: NSApp.currentEvent)
             DispatchQueue.main.async { [weak self, weak sender] in
                 guard let self, let sender, sender.window != nil else { return }
-                presentMoreMenu(moreMenu, nil, sender)
+                presentMoreMenu(moreMenu, event, sender)
             }
         case zoomButton:
             onAction?(.toggleZoom)
@@ -251,6 +253,15 @@ final class PaneHeaderView: NSView {
         default:
             onAction?(.close)
         }
+    }
+
+    /// action 當下的事件若是滑鼠點擊，做出同位置、同視窗的左鍵 mouseDown 給內容選單用；鍵盤或沒有事件時為 nil。
+    static func contextMenuEvent(for event: NSEvent?) -> NSEvent? {
+        guard let event, [.leftMouseDown, .leftMouseUp].contains(event.type) else { return nil }
+        return NSEvent.mouseEvent(
+            with: .leftMouseDown, location: event.locationInWindow, modifierFlags: event.modifierFlags,
+            timestamp: event.timestamp, windowNumber: event.windowNumber, context: nil,
+            eventNumber: event.eventNumber, clickCount: 1, pressure: 1)
     }
 
     @objc private func menuItemChosen(_ sender: NSMenuItem) {

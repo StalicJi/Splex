@@ -118,6 +118,23 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertTrue(presented.first?.2 === more)
     }
 
+    /// 點在按鈕外框邊緣外一點時，系統仍算按到按鈕，但只送 action、不經 mouseDown（2026-11-22 實機：點「…」最左邊仍一開就關）。
+    /// 這時用 action 當下的滑鼠事件做出同位置的 mouseDown，走跟右鍵同一條內容選單路徑。
+    func testMouseTriggeredActionUsesMouseDownAtSameLocation() throws {
+        let up = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: NSPoint(x: 120, y: 30), modifierFlags: [], timestamp: 12,
+            windowNumber: 7, context: nil, eventNumber: 3, clickCount: 1, pressure: 0))
+        let down = try XCTUnwrap(PaneHeaderView.contextMenuEvent(for: up))
+        XCTAssertEqual(down.type, .leftMouseDown)
+        XCTAssertEqual(down.locationInWindow, NSPoint(x: 120, y: 30))
+        XCTAssertEqual(down.windowNumber, 7)
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 7, context: nil,
+            characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+        XCTAssertNil(PaneHeaderView.contextMenuEvent(for: key), "鍵盤觸發不算滑鼠")
+        XCTAssertNil(PaneHeaderView.contextMenuEvent(for: nil))
+    }
+
     /// 鍵盤或 VoiceOver 觸發（沒有滑鼠事件）時，等 action 處理完才彈出，貼在按鈕下方。
     func testMoreActionWithoutMousePopsUpAfterwards() throws {
         let (manager, _, firstPane) = try makeWorkspace()
