@@ -97,22 +97,42 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.layout.paneIDs.count, 2)
     }
 
-    /// 按下「…」時不在按鈕的 action 裡當場彈出選單，等這次點擊處理完才彈。
-    /// macOS 26 的按鈕經手勢辨識送出 action，當場彈出的選單會把同一下點擊當成點在選單外而立刻關掉（2026-11-22 lldb 實測）。
-    func testMoreMenuPopsUpAfterTheClickFinishes() throws {
+    /// 滑鼠左鍵按下「…」就在 mouseDown 裡用那次的事件彈出選單，跟右鍵的系統內容選單走同一條路。
+    /// 經按鈕 action 彈出時，外接 1x 螢幕上選單一開就被關掉（2026-11-22 實機：右鍵正常、左鍵不行）。
+    func testLeftMouseDownOnMorePopsUpMenuWithThatEvent() throws {
         let (manager, _, firstPane) = try makeWorkspace()
         let window = try openWindow(manager)
         let header = try XCTUnwrap(header(of: firstPane, in: window))
         let more = try button("更多窗格動作", of: firstPane, in: window)
-        var presented: [(NSMenu, NSView)] = []
-        header.presentMoreMenu = { menu, _, view in presented.append((menu, view)) }
+        var presented: [(NSMenu, NSEvent?, NSView)] = []
+        header.presentMoreMenu = { menu, event, view in presented.append((menu, event, view)) }
+
+        let point = more.convert(NSPoint(x: more.bounds.midX, y: more.bounds.midY), to: nil)
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        more.mouseDown(with: down)
+        XCTAssertEqual(presented.count, 1, "按下當下就彈出，不等 action")
+        XCTAssertTrue(presented.first?.0 === more.menu)
+        XCTAssertTrue(presented.first?.1 === down, "帶著這次 mouseDown 事件")
+        XCTAssertTrue(presented.first?.2 === more)
+    }
+
+    /// 鍵盤或 VoiceOver 觸發（沒有滑鼠事件）時，等 action 處理完才彈出，貼在按鈕下方。
+    func testMoreActionWithoutMousePopsUpAfterwards() throws {
+        let (manager, _, firstPane) = try makeWorkspace()
+        let window = try openWindow(manager)
+        let header = try XCTUnwrap(header(of: firstPane, in: window))
+        let more = try button("更多窗格動作", of: firstPane, in: window)
+        var presented: [(NSMenu, NSEvent?, NSView)] = []
+        header.presentMoreMenu = { menu, event, view in presented.append((menu, event, view)) }
 
         more.performClick(nil)
         XCTAssertTrue(presented.isEmpty, "action 裡不當場彈出")
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertEqual(presented.count, 1, "點擊處理完後彈出")
-        XCTAssertTrue(presented.first?.0 === more.menu)
-        XCTAssertTrue(presented.first?.1 === more, "貼在按鈕下方")
+        XCTAssertEqual(presented.count, 1)
+        XCTAssertNil(presented.first?.1, "沒有滑鼠事件")
+        XCTAssertTrue(presented.first?.2 === more)
     }
 
     func testFocusModeHidesPaneHeaders() throws {

@@ -60,9 +60,15 @@ final class PaneHeaderView: NSView {
     static let splitSymbolName = "rectangle.righthalf.inset.filled"
 
     var onAction: ((PaneHeaderAction) -> Void)?
-    /// 彈出「…」選單（選單、按鈕座標系裡的位置、按鈕）；測試換成記錄用，不真的開選單。
-    var presentMoreMenu: (NSMenu, NSPoint, NSView) -> Void = { menu, location, view in
-        menu.popUp(positioning: nil, at: location, in: view)
+    /// 彈出「…」選單（選單、滑鼠按下的事件、按鈕）；測試換成記錄用，不真的開選單。
+    /// 滑鼠點擊時用那次的事件走系統內容選單（跟右鍵同一條路，出現在游標處）；
+    /// 鍵盤或 VoiceOver 觸發時沒有事件，貼在按鈕正下方。
+    var presentMoreMenu: (NSMenu, NSEvent?, NSView) -> Void = { menu, event, view in
+        if let event {
+            NSMenu.popUpContextMenu(menu, with: event, for: view)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY + Spacing.hairline), in: view)
+        }
     }
 
     private let badge = StatusBadge(style: .glyph)
@@ -232,13 +238,11 @@ final class PaneHeaderView: NSView {
     @objc private func buttonPressed(_ sender: NSButton) {
         switch sender {
         case moreButton:
-            // 選單出現在按鈕正下方，與工具列的下拉選單一致。
-            // 等這次點擊處理完才彈出：macOS 26 的按鈕經手勢辨識送出 action，當場彈出的選單會把同一下點擊
-            // 當成點在選單外（NSMenuTrackingSession 的 down 事件處理），一開就關（2026-11-22 lldb 實測）。
-            let location = NSPoint(x: 0, y: sender.bounds.maxY + Spacing.hairline)
+            // 只有鍵盤或 VoiceOver 會走到這裡（滑鼠點擊在 mouseDown 就彈出了，見 `configureMoreMenu`）。
+            // 等 action 處理完才彈出，不在 action 當下開選單。
             DispatchQueue.main.async { [weak self, weak sender] in
                 guard let self, let sender, sender.window != nil else { return }
-                presentMoreMenu(moreMenu, location, sender)
+                presentMoreMenu(moreMenu, nil, sender)
             }
         case zoomButton:
             onAction?(.toggleZoom)
@@ -295,6 +299,12 @@ final class PaneHeaderView: NSView {
             moreMenu.addItem(item)
         }
         moreButton.menu = moreMenu
+        // 左鍵也在 mouseDown 用那次事件彈出系統內容選單（跟右鍵同一條路）。經按鈕 action 彈出時，
+        // 外接 1x 螢幕上選單一開就被關掉（2026-11-22 實機：右鍵正常、左鍵不行，內建螢幕兩者都正常）。
+        (moreButton as? PixelAlignedIconButton)?.onMouseDown = { [weak self] event in
+            guard let self else { return }
+            presentMoreMenu(moreMenu, event, moreButton)
+        }
     }
 
     private func applyBackground() {
