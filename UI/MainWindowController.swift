@@ -806,7 +806,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         #selector(splitRight(_:)), #selector(splitDown(_:)), #selector(focusNextPane(_:)),
         #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)), #selector(resizePane(_:)),
         #selector(equalizePanes(_:)), #selector(togglePaneZoom(_:)), #selector(closePane(_:)),
-        #selector(selectTabByNumber(_:)),
+        #selector(selectTabByNumber(_:)), #selector(renameTab(_:)),
     ]
 
     @objc func toggleFocusMode(_ sender: Any?) {
@@ -1465,6 +1465,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         WorkspaceActions.closeTab(tabID, manager: manager, window: window)
     }
 
+    @objc func renameTab(_ sender: Any?) {
+        guard !content.isTerminalCovered else { return }
+        guard let window, let tabID = manager.selectedWorkspace?.selectedTab?.id else { return }
+        WorkspaceActions.renameTab(tabID, manager: manager, window: window)
+    }
+
     @objc func selectNextTab(_ sender: Any?) {
         guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id else { return }
@@ -1654,7 +1660,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(togglePaneZoom(_:)):
             menuItem.state = tab?.zoomedPaneID != nil ? .on : .off
             return (tab?.layout.paneIDs.count ?? 0) > 1
-        case #selector(closeTab(_:)), #selector(closePane(_:)):
+        case #selector(closeTab(_:)), #selector(closePane(_:)), #selector(renameTab(_:)):
             return tab != nil
         case #selector(splitRight(_:)), #selector(splitDown(_:)):
             return tab.flatMap { $0.paneSessions[$0.activePaneID] }.map { manager.liveSession($0) != nil } ?? false

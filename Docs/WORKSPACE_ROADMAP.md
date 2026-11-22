@@ -18,7 +18,7 @@
 ## 下一步（建議順序）
 
 1. **補齊人工驗收項目**（見 `KNOWN_ISSUES.md`）：快捷鍵、右鍵選單、拖曳分隔線、Tab 列與新版主畫面的實際操作。
-2. **Sidebar 拖曳排序、Tab 改名**。
+2. ~~**Sidebar 拖曳排序、Tab 改名**~~：已完成。Tab 改名可從選單列「終端機 > 重新命名 Tab…」、Tab 右鍵選單或雙擊 Tab 進入，清空名稱恢復顯示終端機標題。
 3. **Inspector 擴充**：Claude Code 等 Agent 狀態偵測、Git diff 摘要。
 4. ~~**Git Worktree 建立**~~：已由任務完成（見 `Docs/specs/2026-10-18-task-pipeline-design.md`）。
 

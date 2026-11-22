@@ -17,6 +17,8 @@ final class TabStripView: NSView {
 
     var onSelect: ((TabID) -> Void)?
     var onClose: ((TabID) -> Void)?
+    /// 右鍵選單「重新命名…」或雙擊 Tab。
+    var onRename: ((TabID) -> Void)?
     var onNewTab: (() -> Void)?
     /// 把窗格或 Tab 拖到 Tab 列上時，交給它變成新 Tab（或重新排序）。
     weak var dropHandler: TerminalDropHandling?
@@ -114,6 +116,9 @@ final class TabStripView: NSView {
         }
         for (index, (tab, item)) in zip(tabViews, items).enumerated() {
             tab.configure(item: item, number: index + 1, isSelected: item.id == selectedID)
+            // 掛在整個 Tab 上，右鍵點到文字以外的內距也有選單。
+            tab.menu = contextMenu(for: item.id)
+            tab.selectButton.menu = tab.menu
         }
         layoutSubtreeIfNeeded()
         if let selected = tabViews.first(where: \.isSelected) {
@@ -127,7 +132,33 @@ final class TabStripView: NSView {
         tab.selectButton.action = #selector(selectTab(_:))
         tab.closeButton.target = self
         tab.closeButton.action = #selector(closeTab(_:))
+        tab.selectButton.onDoubleClick = { [weak self] id in self?.onRename?(id) }
         return tab
+    }
+
+    private func contextMenu(for id: TabID) -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(menuItem("重新命名…", #selector(renameTabFromMenu(_:)), for: id))
+        menu.addItem(.separator())
+        menu.addItem(menuItem("關閉 Tab", #selector(closeTabFromMenu(_:)), for: id))
+        return menu
+    }
+
+    private func menuItem(_ title: String, _ action: Selector, for id: TabID) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.representedObject = id
+        return item
+    }
+
+    @objc private func renameTabFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? TabID else { return }
+        onRename?(id)
+    }
+
+    @objc private func closeTabFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? TabID else { return }
+        onClose?(id)
     }
 
     private func tabID(of sender: Any?) -> TabID? {
@@ -419,8 +450,14 @@ private final class TabSelectButton: NSButton, NSDraggingSource {
     var tabID: TabID?
     /// 拖曳圖使用的 View：整個 Tab（含底色），而不只是文字。
     weak var dragImageView: NSView?
+    var onDoubleClick: ((TabID) -> Void)?
 
     override func mouseDown(with event: NSEvent) {
+        // 第一下已經選取了這個 Tab，第二下改成重新命名。
+        if event.clickCount == 2, let tabID {
+            onDoubleClick?(tabID)
+            return
+        }
         guard let window, let tabID else {
             super.mouseDown(with: event)
             return

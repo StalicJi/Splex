@@ -112,6 +112,8 @@ struct TerminalTabModel: Codable, Equatable, Identifiable, Sendable {
     /// 放大顯示的 Pane（Ghostty 的 `toggle_split_zoom`）；nil 表示顯示完整版面。
     /// 舊版設定檔沒有這個欄位，解碼時視為 nil。
     var zoomedPaneID: PaneID? = nil
+    /// 使用者取的名稱；nil 表示顯示作用中窗格的終端機標題。舊版設定檔沒有這個欄位，解碼時視為 nil。
+    var customName: String? = nil
 
     /// 畫面上實際要顯示的版面：放大時只有被放大的 Pane。
     var visibleLayout: SplitTree {

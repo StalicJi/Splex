@@ -45,6 +45,26 @@ enum WorkspaceActions {
         }
     }
 
+    /// 輸入框預設填目前顯示的名稱：自訂名稱，沒有時是作用中窗格的終端機標題。
+    static func renameTab(_ tabID: TabID, manager: WorkspaceManager, window: NSWindow) {
+        guard let workspaceID = manager.selectedWorkspace?.id,
+              let tab = manager.selectedWorkspace?.tabs.first(where: { $0.id == tabID }) else { return }
+        let currentName = tab.customName ?? tab.paneSessions[tab.activePaneID].map(manager.title(ofSession:)) ?? ""
+        let field = NSTextField(string: currentName)
+        field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
+        let alert = NSAlert()
+        alert.messageText = "重新命名 Tab"
+        alert.informativeText = "清空可恢復自動名稱（目前執行的程式）。"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "重新命名")
+        alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            manager.renameTab(tabID, in: workspaceID, to: field.stringValue)
+        }
+    }
+
     static func editSettings(_ id: WorkspaceID, manager: WorkspaceManager, window: NSWindow) {
         WorkspaceSettingsSheet.present(for: id, manager: manager, window: window)
     }

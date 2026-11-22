@@ -263,6 +263,10 @@ final class WorkspaceContentViewController: NSViewController {
             guard let self, let window = self.view.window else { return }
             WorkspaceActions.closeTab(tabID, manager: self.manager, window: window)
         }
+        tabStrip.onRename = { [weak self] tabID in
+            guard let self, let window = self.view.window else { return }
+            WorkspaceActions.renameTab(tabID, manager: self.manager, window: window)
+        }
         tabStrip.onNewTab = { [weak self] in
             guard let self, let workspaceID = self.manager.selectedWorkspace?.id else { return }
             self.manager.newTab(in: workspaceID)
@@ -651,6 +655,7 @@ final class WorkspaceContentViewController: NSViewController {
     }
 
     private func title(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> String {
+        if let customName = tab.customName { return customName }
         guard let sessionID = tab.paneSessions[tab.activePaneID] else { return "終端機" }
         return manager.liveSession(sessionID)?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機"
     }

@@ -147,6 +147,7 @@ enum MainMenu {
             switchItem.tag = number
             menu.addItem(switchItem)
         }
+        menu.addItem(item("重新命名 Tab…", #selector(MainWindowController.renameTab(_:)), ""))
         menu.addItem(item("關閉 Tab", #selector(MainWindowController.closeTab(_:)), "w", [.command, .option]))
         menu.addItem(.separator())
         menu.addItem(item("向右分割", #selector(MainWindowController.splitRight(_:)), "d"))

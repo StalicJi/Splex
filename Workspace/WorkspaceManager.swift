@@ -759,6 +759,14 @@ final class WorkspaceManager {
         selectTab(workspace.tabs[(index + offset + count) % count].id, in: workspaceID)
     }
 
+    /// 只改顯示名稱；空白或空字串清掉自訂名稱，恢復顯示終端機標題（與 Workspace 改名忽略空白不同）。
+    func renameTab(_ tabID: TabID, in workspaceID: WorkspaceID, to newName: String) {
+        guard let index = workspace(workspaceID)?.tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        mutateWorkspace(workspaceID) { $0.tabs[index].customName = name.isEmpty ? nil : name }
+        commit([.content(workspaceID)])
+    }
+
     /// 關閉 Tab 並結束其中所有 Session。
     func closeTab(_ tabID: TabID, in workspaceID: WorkspaceID) {
         guard let workspace = workspace(workspaceID),
