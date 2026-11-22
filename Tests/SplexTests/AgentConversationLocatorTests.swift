@@ -37,6 +37,28 @@ final class AgentConversationLocatorTests: XCTestCase {
         XCTAssertNil(locator.conversation(of: .claude, in: other), "別的 pid 不能借用這段對話")
     }
 
+    /// 2.1.319 把對話停放成背景 job：前景登記檔多了 parkedJobId，對話 fork 成新 session 交給背景程序繼續。
+    /// 接回要用 fork 出來的新 session，否則會回到停放前的舊對話，後面的進度看不到。
+    func testClaudeFollowsParkedJobToForkedSession() throws {
+        try write(#"{"pid":4242,"sessionId":"front","parkedJobId":"job1"}"#, to: ".claude/sessions/4242.json")
+        try write(#"{"pid":5353,"sessionId":"forked","kind":"bg","jobId":"job1"}"#, to: ".claude/sessions/5353.json")
+        // daemon 預先開好的備用程序也是 bg，但 jobId 不同，不能被認成這個窗格的 job。
+        try write(#"{"pid":6464,"sessionId":"spare","kind":"bg","jobId":"spare1"}"#, to: ".claude/sessions/6464.json")
+        try write("{}", to: ".claude/projects/-work-app/front.jsonl")
+        try write("{}", to: ".claude/projects/-work-app/forked.jsonl")
+        try write("{}", to: ".claude/projects/-work-app/spare.jsonl")
+
+        XCTAssertEqual(locator.conversation(of: .claude, in: process), AgentConversation(agent: .claude, id: "forked"))
+    }
+
+    func testClaudeFallsBackToOwnSessionWhenParkedJobIsGone() throws {
+        try write(#"{"pid":4242,"sessionId":"front","parkedJobId":"job1"}"#, to: ".claude/sessions/4242.json")
+        try write("{}", to: ".claude/projects/-work-app/front.jsonl")
+
+        XCTAssertEqual(locator.conversation(of: .claude, in: process), AgentConversation(agent: .claude, id: "front"),
+                       "背景 job 已結束時用前景自己的對話")
+    }
+
     // MARK: - Copilot
 
     func testCopilotUsesSessionHeldByPid() throws {

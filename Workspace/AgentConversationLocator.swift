@@ -36,17 +36,44 @@ struct AgentConversationLocator: Sendable {
 
     // MARK: - Claude Code
 
+    /// 前景程序把對話停放成背景 job 時（2.1.319，見 `ClaudeActivityReader`），接回 fork 出來、仍在進行的那段；
+    /// 找不到背景 job 或它還沒有對話內容時，退回前景自己的對話。
     private func claudeConversation(pid: Int32) -> String? {
-        struct Registration: Decodable { let sessionId: String }
-        let file = home(".claude/sessions/\(pid).json")
-        guard let data = try? Data(contentsOf: file),
-              let id = (try? JSONDecoder().decode(Registration.self, from: data))?.sessionId else { return nil }
+        guard let own = claudeRegistration(pid: pid) else { return nil }
+        if let jobId = own.parkedJobId,
+           let job = claudeRegisteredPids().lazy.compactMap(claudeRegistration(pid:)).first(where: { $0.jobId == jobId }),
+           hasClaudeTranscript(job.sessionId) {
+            return job.sessionId
+        }
+        return hasClaudeTranscript(own.sessionId) ? own.sessionId : nil
+    }
+
+    private struct ClaudeRegistration: Decodable {
+        let sessionId: String
+        let parkedJobId: String?
+        let jobId: String?
+    }
+
+    private func claudeRegistration(pid: Int32) -> ClaudeRegistration? {
+        guard let data = try? Data(contentsOf: home(".claude/sessions/\(pid).json")) else { return nil }
+        return try? JSONDecoder().decode(ClaudeRegistration.self, from: data)
+    }
+
+    private func claudeRegisteredPids() -> [Int32] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: home(".claude/sessions").path)) ?? []
+        return names.compactMap { name in
+            guard name.hasSuffix(".json") else { return nil }
+            return Int32(name.dropLast(".json".count))
+        }
+    }
+
+    private func hasClaudeTranscript(_ sessionId: String) -> Bool {
         let projects = home(".claude/projects")
         let folders = (try? FileManager.default.contentsOfDirectory(atPath: projects.path)) ?? []
-        let hasTranscript = folders.contains { folder in
-            FileManager.default.fileExists(atPath: projects.appendingPathComponent(folder).appendingPathComponent("\(id).jsonl").path)
+        return folders.contains { folder in
+            FileManager.default.fileExists(
+                atPath: projects.appendingPathComponent(folder).appendingPathComponent("\(sessionId).jsonl").path)
         }
-        return hasTranscript ? id : nil
     }
 
     // MARK: - Copilot
