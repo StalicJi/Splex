@@ -11,17 +11,23 @@ final class GitHistoryViewTests: XCTestCase {
     /// 日誌欄收合狀態記在 UserDefaults，測試與 Debug App 共用；每個測試都從展開開始，結束後還原使用者的設定。
     private static let logCollapsedKey = "SplexGitLogCollapsed"
     private var savedLogCollapsed: Any?
+    /// 「最近檢視」的分支也記在 UserDefaults，同樣先清空、結束後還原。
+    private static let recentRefsKey = "SplexGitRecentRefs"
+    private var savedRecentRefs: Any?
 
     override func setUp() async throws {
         try await super.setUp()
         savedLogCollapsed = UserDefaults.standard.object(forKey: Self.logCollapsedKey)
         UserDefaults.standard.set(false, forKey: Self.logCollapsedKey)
+        savedRecentRefs = UserDefaults.standard.object(forKey: Self.recentRefsKey)
+        UserDefaults.standard.removeObject(forKey: Self.recentRefsKey)
     }
 
     override func tearDown() async throws {
         controller?.window?.orderOut(nil)
         controller = nil
         UserDefaults.standard.set(savedLogCollapsed, forKey: Self.logCollapsedKey)
+        UserDefaults.standard.set(savedRecentRefs, forKey: Self.recentRefsKey)
         try await super.tearDown()
     }
 
@@ -102,11 +108,8 @@ final class GitHistoryViewTests: XCTestCase {
         // 表格的儲存格在下一輪排版才建立，等清單文字出現再檢查。
         waitUntil("commit 清單顯示") { visibleTexts(in: window).contains("Feat: 第一個") }
         let texts = visibleTexts(in: window)
-        let headBadge = descendants(of: GitBadgeView.self, in: window.contentView).first { badge in
-            descendants(of: NSTextField.self, in: badge).contains { $0.stringValue == "main" }
-        }
-        XCTAssertNotNil(headBadge, "HEAD 所在分支的標籤")
-        XCTAssertFalse(descendants(of: NSImageView.self, in: headBadge).isEmpty, "目前分支的標籤帶 ✓ 圖示")
+        let headRef = descendants(of: GitRefButton.self, in: window.contentView).first { $0.title == "⎇ main" }
+        XCTAssertNotNil(headRef, "HEAD 所在分支的標籤是等寬的「⎇ main」，不是膠囊")
         XCTAssertTrue(texts.contains("Feat: 第一個"))
     }
 
@@ -387,8 +390,8 @@ final class GitHistoryViewTests: XCTestCase {
             .first { $0.title == "aaaaaaa" && !$0.isHiddenOrHasHiddenAncestor })
         parent.performClick(nil)
         XCTAssertEqual(try commitTable(in: window).selectedRow, 3, "選取 parent 那一列")
-        waitUntil("摘要換成 parent") {
-            descendants(of: NSButton.self, in: window.contentView).contains { $0.title == String(repeating: "a", count: 12) }
+        waitUntil("commit 卡片換成 parent") {
+            descendants(of: GitPaneCard.self, in: window.contentView).contains { $0.title == "commit aaaaaaa" }
         }
     }
 
@@ -427,6 +430,99 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertFalse(logScroll.isHidden)
         XCTAssertTrue(logScroll.hasVerticalScroller, "展開後捲軸回來")
         XCTAssertEqual(logScroll.frame.width, expandedWidth, "回到收合前的寬度")
+    }
+
+    // MARK: - 卡片與分支
+
+    /// 三張卡片（git log、commit、變更），彼此與邊緣留 8pt；commit 卡片標題寫短 SHA。
+    func testHistoryIsThreePaneCardsWithGaps() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setContentSize(NSSize(width: 1100, height: 700))
+        controller.toggleGitHistory(nil)
+        waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let cards = descendants(of: GitPaneCard.self, in: window.contentView).filter { !$0.isHiddenOrHasHiddenAncestor }
+        XCTAssertEqual(cards.map(\.title), ["git log", "commit bbbbbbb", ""])
+        let log = cards[0], commit = cards[1], changes = cards[2]
+        let frame = { (card: GitPaneCard) in card.convert(card.bounds, to: nil) }
+        XCTAssertEqual(frame(commit).minX - frame(log).maxX, PaneCard.gap, accuracy: 0.5, "日誌與右側卡片之間 8pt")
+        XCTAssertEqual(frame(commit).minY - frame(changes).maxY, PaneCard.gap, accuracy: 0.5, "commit 與變更卡片之間 8pt")
+        XCTAssertEqual(frame(log).height, frame(commit).maxY - frame(changes).minY, accuracy: 0.5, "左右兩欄一樣高")
+        XCTAssertEqual(changes.accessibilityLabel(), "變更")
+        XCTAssertFalse(descendants(of: NSSegmentedControl.self, in: window.contentView)
+            .contains { !$0.isHiddenOrHasHiddenAncestor }, "不用系統分段控制")
+    }
+
+    /// 分支按鈕打開分支面板，選了分支只切換檢視；「回到 HEAD」出現，按了回來。
+    func testBranchButtonOpensPickerAndBackToHeadReturns() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        controller.toggleGitHistory(nil)
+        waitUntil("顯示假 repo 的 commit") { visibleTexts(in: window).contains("Feat: 第二個") }
+        let history = try gitHistory(in: window)
+        var presented: [GitBranchPicker] = []
+        history.presentBranchPicker = { picker, _ in presented.append(picker) }
+
+        let branchButton = try XCTUnwrap(visibleButtons(in: window).first { $0.accessibilityLabel() == "檢視的分支：main" })
+        XCTAssertEqual(branchButton.title, "⎇ main ▾")
+        XCTAssertNil(visibleButtons(in: window).first { $0.title == "回到 HEAD" }, "看 HEAD 時沒有「回到 HEAD」")
+        branchButton.performClick(nil)
+        let picker = try XCTUnwrap(presented.last)
+        _ = picker.view
+        XCTAssertEqual(picker.model.items.map(\.refName), ["HEAD", "refs/heads/main", "refs/heads/feature/cards", "refs/remotes/origin/main"])
+        XCTAssertEqual(picker.selectedItem?.refName, "HEAD", "一開始選到正在檢視的那一列")
+
+        picker.searchField.stringValue = "card"
+        picker.filterChanged()
+        XCTAssertEqual(picker.model.items.map(\.refName), ["refs/heads/feature/cards"])
+        picker.chooseSelected()
+        XCTAssertEqual(history.selectedRef, "refs/heads/feature/cards")
+        waitUntil("日誌換成 feature/cards") {
+            !visibleTexts(in: window).contains("Feat: 第二個") && visibleTexts(in: window).contains("Feat: 第一個")
+        }
+        XCTAssertNotNil(visibleButtons(in: window).first { $0.accessibilityLabel() == "檢視的分支：feature/cards" })
+
+        let back = try XCTUnwrap(visibleButtons(in: window).first { $0.title == "回到 HEAD" })
+        back.performClick(nil)
+        XCTAssertEqual(history.selectedRef, "HEAD")
+        waitUntil("日誌回到 HEAD") { visibleTexts(in: window).contains("Feat: 第二個") }
+    }
+
+    /// 點 commit 上的分支名稱就切過去；點 HEAD 所在分支等於回到 HEAD。清單裡按 b 打開分支面板。
+    func testClickingRefOnCommitSwitchesAndBKeyOpensPicker() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        controller.toggleGitHistory(nil)
+        waitUntil("顯示 origin/main 標籤") {
+            descendants(of: GitRefButton.self, in: window.contentView).contains { $0.title == "origin/main" }
+        }
+        let history = try gitHistory(in: window)
+        var presented = 0
+        history.presentBranchPicker = { _, _ in presented += 1 }
+
+        let remote = try XCTUnwrap(descendants(of: GitRefButton.self, in: window.contentView).first { $0.title == "origin/main" })
+        remote.performClick(nil)
+        XCTAssertEqual(history.selectedRef, "refs/remotes/origin/main")
+        XCTAssertEqual(GitRecentRefs().refs(in: "/work/app").first, "refs/remotes/origin/main", "記到最近檢視")
+
+        history.viewRef("HEAD")
+        waitUntil("回到 HEAD 的日誌") { visibleTexts(in: window).contains("Feat: 第二個") }
+        let main = try XCTUnwrap(descendants(of: GitRefButton.self, in: window.contentView).first { $0.title == "⎇ main" })
+        main.performClick(nil)
+        XCTAssertEqual(history.selectedRef, "HEAD", "HEAD 所在的分支就是 HEAD")
+
+        let table = try commitTable(in: window)
+        window.makeFirstResponder(table)
+        let b = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "b", charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11))
+        table.keyDown(with: b)
+        XCTAssertEqual(presented, 1, "清單有焦點時按 b 打開分支面板")
     }
 
     // MARK: - 「全部」範圍的 Tab 循環
@@ -545,6 +641,19 @@ final class GitHistoryViewTests: XCTestCase {
         XCTAssertTrue(messages.contains(empty.emptyMessage), "\(messages)")
     }
 
+    private func gitHistory(in window: NSWindow) throws -> GitHistoryViewController {
+        func find(_ controller: NSViewController?) -> GitHistoryViewController? {
+            guard let controller else { return nil }
+            if let history = controller as? GitHistoryViewController { return history }
+            return controller.children.lazy.compactMap(find).first
+        }
+        return try XCTUnwrap(find(window.contentViewController))
+    }
+
+    private func visibleButtons(in window: NSWindow) -> [NSButton] {
+        descendants(of: NSButton.self, in: window.contentView).filter { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
     private func commitTable(in window: NSWindow) throws -> NSTableView {
         try XCTUnwrap(descendants(of: NSTableView.self, in: window.contentView)
             .first { $0.accessibilityLabel() == "Commit 清單" })
@@ -552,10 +661,9 @@ final class GitHistoryViewTests: XCTestCase {
 
     /// 「變更」分頁的範圍記在 UserDefaults（測試與 Debug App 共用），需要特定範圍的測試要先切好。
     private func selectScope(_ scope: GitChangesPane.Scope, in window: NSWindow) throws {
-        let control = try XCTUnwrap(descendants(of: NSSegmentedControl.self, in: window.contentView)
-            .first { $0.accessibilityLabel() == "顯示範圍" })
-        control.selectedSegment = scope == .singleFile ? 0 : 1
-        control.sendAction(control.action, to: control.target)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView)
+            .first { $0.identifier?.rawValue == "changesScope.\(scope.rawValue)" })
+        button.performClick(nil)
     }
 
     private func menuItem(_ action: Selector) -> NSMenuItem {
@@ -591,7 +699,8 @@ private struct FakeGitRepository: GitRepository {
                   subject: "Feat: 第二個"),
         GitCommit(sha: String(repeating: "a", count: 40), parents: [],
                   authorName: "W", authorEmail: "w@x", authorDate: Date(timeIntervalSince1970: 1_759_000_000),
-                  decorations: [], subject: "Feat: 第一個"),
+                  decorations: [GitDecoration(name: "origin/main", kind: .remoteBranch, isHead: false)],
+                  subject: "Feat: 第一個"),
     ]
 
     private func requireRepository() throws {
@@ -600,13 +709,18 @@ private struct FakeGitRepository: GitRepository {
 
     func refs() async throws -> GitRefs {
         try requireRepository()
-        return GitRefs(topLevel: directory, head: .branch("main"),
-                       branches: [GitBranch(refName: "refs/heads/main", kind: .local)])
+        return GitRefs(topLevel: directory, head: .branch("main"), branches: [
+            GitBranch(refName: "refs/heads/main", kind: .local),
+            GitBranch(refName: "refs/heads/feature/cards", kind: .local),
+            GitBranch(refName: "refs/remotes/origin/main", kind: .remote),
+        ])
     }
 
+    /// HEAD 與 main 有兩個 commit；其他分支（feature/cards、origin/main）只有第一個。
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] {
         try requireRepository()
-        return Array(Self.commits.dropFirst(skip).prefix(limit))
+        let commits = ["HEAD", "refs/heads/main"].contains(ref) ? Self.commits : Array(Self.commits.suffix(1))
+        return Array(commits.dropFirst(skip).prefix(limit))
     }
 
     func commitDetail(sha: String) async throws -> GitCommitDetail {

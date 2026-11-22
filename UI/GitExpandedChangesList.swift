@@ -295,8 +295,6 @@ final class GitCommitFileSection: NSObject {
     private func makeHeader() -> NSView {
         disclosure.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         disclosure.contentTintColor = .secondaryLabelColor
-        let icon = NSImageView(image: gitFileIcon(forPath: change.path, isFolder: false) ?? NSImage())
-        icon.contentTintColor = .secondaryLabelColor
         let path = NSTextField(labelWithString: change.oldPath.map { "\($0) → \(change.path)" } ?? change.path)
         path.font = Typography.text
         path.lineBreakMode = .byTruncatingMiddle
@@ -306,7 +304,7 @@ final class GitCommitFileSection: NSObject {
             target: self, action: #selector(openInChanges))
         open.isBordered = false
         open.toolTip = "逐檔檢視"
-        let header = ClickableStack(views: [disclosure, GitStatusBadge(change.status), icon, path, NSView(), open])
+        let header = ClickableStack(views: [disclosure, GitStatusBadge(change.status), path, NSView(), open])
         header.spacing = Spacing.small
         header.setHuggingPriority(.defaultLow, for: .horizontal)
         header.onClick = { [weak self] in

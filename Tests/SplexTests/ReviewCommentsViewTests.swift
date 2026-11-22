@@ -392,10 +392,9 @@ final class ReviewCommentsViewTests: XCTestCase {
 
     func testAllScopeJudgesLoadedFilesForMovedComments() throws {
         let (review, window, task) = try makeReview(files: 2)
-        let scopeControl = try XCTUnwrap(descendants(of: NSSegmentedControl.self, in: window.contentView)
-            .first { $0.segmentCount == 2 && $0.label(forSegment: 1) == "全部" })
-        scopeControl.selectedSegment = 1
-        scopeControl.sendAction(scopeControl.action, to: scopeControl.target)
+        let allScope = try XCTUnwrap(descendants(of: NSButton.self, in: window.contentView)
+            .first { $0.identifier?.rawValue == "changesScope.all" })
+        allScope.performClick(nil)
         book.save(try comment(path: "f1.txt", line: 11, body: "b 要改"), for: task.id)
         try button("意見 (1)", in: window).performClick(nil)
         let list = try XCTUnwrap(review.commentList)

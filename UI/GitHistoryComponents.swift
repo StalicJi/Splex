@@ -1,6 +1,6 @@
 import AppKit
 
-/// Git 歷史檢視共用的小元件：只保留最新結果的請求、唯讀文字面板、ref 標籤與 diff 上色。
+/// Git 歷史檢視共用的小元件：只保留最新結果的請求、唯讀文字面板、ref 按鈕與 diff 上色。
 
 /// 同一個區塊一次只有一個進行中的查詢：開始新的查詢就取消舊的，舊的結果回來也不會套用。
 /// 快速連按上下鍵換 commit 時，畫面只會顯示最後選取的那一筆。
@@ -78,12 +78,6 @@ enum GitStyle {
         }
     }
 
-    /// 分支圖的 lane 顏色。避開黃、綠、紅：在 Splex 裡它們代表 WAIT／RUN／FAIL 狀態（Color Means State Rule）。
-    /// 系統色在淺色／深色外觀下都清楚。
-    private static let lanePalette: [NSColor] = [
-        .systemTeal, .systemPurple, .systemBlue, .systemPink, .systemIndigo, .systemOrange, .systemBrown, .systemCyan,
-    ]
-
     /// 語法上色的顏色，接近 Xcode 預設主題；系統色在淺色／深色外觀下都清楚。
     static func syntaxColor(_ kind: GitSyntaxToken.Kind) -> NSColor {
         switch kind {
@@ -95,8 +89,10 @@ enum GitStyle {
         }
     }
 
+    /// 分支圖的 lane 顏色：第一條（主線）用強調色，其他都是灰色，不做 Fork 式的彩色線圖；
+    /// 黃、綠、紅在 Splex 代表 WAIT／RUN／FAIL（Color Means State Rule），本來就不能用。
     static func laneColor(_ index: Int) -> NSColor {
-        lanePalette[index % lanePalette.count]
+        index == 0 ? .controlAccentColor : .tertiaryLabelColor
     }
 
     /// 錯誤的說明文字；整頁錯誤與區塊錯誤共用。
@@ -151,62 +147,46 @@ final class GitTextPane {
     }
 }
 
-/// commit 上的分支／tag 標籤：無彩的細外框加等寬字（One Plate Rule：有色色塊只留給 WAIT）。
-/// 目前分支前面加 ✓，遠端分支加雲朵，tag 加標籤圖示。外框色在 `updateLayer` 時解析，會跟著淺色／深色外觀更新。
+/// commit 上的分支／tag 標籤：等寬字、連結色，不畫外框或底色（像終端機 `git log --decorate` 的樣子）。
+/// 本機分支前面加 `⎇`，tag 寫 `tag:`；點一下交給 `onSelect`，切到那個 ref 檢視。
 @MainActor
-final class GitBadgeView: NSView {
+final class GitRefButton: NSButton {
+    let decoration: GitDecoration
+    var onSelect: ((GitDecoration) -> Void)?
+
     init(_ decoration: GitDecoration) {
+        self.decoration = decoration
         super.init(frame: .zero)
-        let symbol: String? = switch (decoration.kind, decoration.isHead) {
-        case (.localBranch, true), (.detachedHead, _): "checkmark"
-        case (.remoteBranch, _): "cloud"
-        case (.tag, _): "tag"
-        case (.localBranch, false): nil
-        }
-        let label = NSTextField(labelWithString: decoration.name)
-        label.font = Typography.token
-        label.textColor = .labelColor
-        label.lineBreakMode = .byTruncatingMiddle
-        label.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
-        var views: [NSView] = [label]
-        if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
-            let icon = NSImageView(image: image)
-            icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8, weight: .bold)
-            icon.contentTintColor = .secondaryLabelColor
-            views.insert(icon, at: 0)
-        }
-        let stack = NSStackView(views: views)
-        stack.spacing = 3
-        stack.edgeInsets = NSEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)
-        // 外層是沒有固有尺寸的 NSView，自己的 hugging 不會生效；由內部 stack 撐住寬度，多的空間才會留給訊息文字。
-        stack.setHuggingPriority(.required, for: .horizontal)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        isBordered = false
+        target = self
+        action = #selector(pressed)
+        attributedTitle = NSAttributedString(string: Self.text(for: decoration), attributes: [
+            .font: Typography.data, .foregroundColor: NSColor.linkColor,
         ])
-        wantsLayer = true
-        layer?.cornerRadius = 3
-        layer?.borderWidth = 1
+        lineBreakMode = .byTruncatingMiddle
+        widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        setAccessibilityElement(false)
+        toolTip = decoration.kind == .detachedHead ? "HEAD" : "檢視 \(decoration.name)"
+        setAccessibilityLabel(decoration.name)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
-        fatalError("GitBadgeView 不支援從 Interface Builder 建立")
+        fatalError("GitRefButton 不支援從 Interface Builder 建立")
     }
 
-    override var wantsUpdateLayer: Bool { true }
-
-    override func updateLayer() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = NSColor.tertiaryLabelColor.cgColor
+    static func text(for decoration: GitDecoration) -> String {
+        switch decoration.kind {
+        case .localBranch: "⎇ \(decoration.name)"
+        case .remoteBranch: decoration.name
+        case .tag: "tag: \(decoration.name)"
+        case .detachedHead: "HEAD"
         }
+    }
+
+    @objc private func pressed() {
+        onSelect?(decoration)
     }
 }
 
@@ -329,18 +309,14 @@ func gitFileChangeTitle(_ change: GitFileChange) -> NSAttributedString {
     return title
 }
 
-/// 日誌欄與審閱區之間可拖曳的垂直分隔線。拖曳時回報水平位移（往右為正），由呼叫端調整日誌欄寬度。
+/// 日誌卡片與右側卡片之間的間隙，可以左右拖曳（像終端機窗格之間的間隙）。不畫線，間隙本身就是分隔。
+/// 拖曳時回報水平位移（往右為正），由呼叫端調整日誌欄寬度。
 /// 不用 NSSplitView：它在 Auto Layout 中會自動轉換子 View 的排版方式，巢狀時位置與實際內容對不上。
 @MainActor
 final class GitDividerView: NSView {
-    static let thickness: CGFloat = 5
+    static let thickness: CGFloat = PaneCard.gap
 
     var onDrag: ((CGFloat) -> Void)?
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.separatorColor.setFill()
-        NSRect(x: (bounds.width - 1) / 2, y: 0, width: 1, height: bounds.height).fill()
-    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .resizeLeftRight)
@@ -379,43 +355,6 @@ func layoutSideBySide(in container: NSView, leading: NSView, trailing: NSView, l
     ])
 }
 
-/// 作者頭像：姓名第一個字加圓形底色。顏色依姓名決定，同一個人每次都一樣（不用 hashValue，它每次執行都不同）。
-@MainActor
-final class GitAvatarView: NSView {
-    private static let palette: [NSColor] = [
-        .systemBlue, .systemTeal, .systemGreen, .systemOrange, .systemPink, .systemPurple, .systemIndigo, .systemBrown,
-    ]
-
-    private let fill: NSColor
-    private let initial: String
-
-    init(name: String, diameter: CGFloat) {
-        let scalarSum = name.unicodeScalars.reduce(0) { $0 + Int($1.value) }
-        fill = Self.palette[scalarSum % Self.palette.count]
-        initial = name.first.map { String($0).uppercased() } ?? "?"
-        super.init(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
-        translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: diameter).isActive = true
-        heightAnchor.constraint(equalToConstant: diameter).isActive = true
-        setAccessibilityElement(false)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("GitAvatarView 不支援從 Interface Builder 建立")
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        fill.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: bounds.width * 0.22, yRadius: bounds.height * 0.22).fill()
-        let text = NSAttributedString(string: initial, attributes: [
-            .font: NSFont.systemFont(ofSize: bounds.height * 0.55, weight: .semibold), .foregroundColor: NSColor.white,
-        ])
-        let size = text.size()
-        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
-    }
-}
-
 /// 檔案狀態字母（M／A／D／R）：狀態色的等寬粗體字，不畫底色（One Plate Rule）。固定寬度讓檔名上下對齊。
 @MainActor
 final class GitStatusBadge: NSView {
@@ -442,23 +381,6 @@ final class GitStatusBadge: NSView {
         let size = text.size()
         text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
     }
-}
-
-/// 依副檔名挑檔案圖示；資料夾一律用資料夾圖示。
-@MainActor
-func gitFileIcon(forPath path: String, isFolder: Bool) -> NSImage? {
-    if isFolder { return NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil) }
-    let symbol = switch (path as NSString).pathExtension.lowercased() {
-    case "swift": "swift"
-    case "ts", "tsx", "js", "jsx", "mjs", "cjs", "json": "curlybraces"
-    case "md", "txt", "rst": "doc.text"
-    case "png", "jpg", "jpeg", "gif", "svg", "webp", "icns": "photo"
-    case "sh", "zsh", "bash": "terminal"
-    case "yml", "yaml", "toml", "plist", "xml": "list.bullet.indent"
-    case "css", "scss", "html": "paintbrush"
-    default: "doc"
-    }
-    return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
 }
 
 /// 審閱區的「變更／檔案樹」分頁：和 Splex Tab 列同一套語法——依內容寬度、選取時無彩淺灰底與 6pt 圓角、

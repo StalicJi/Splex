@@ -56,7 +56,7 @@ final class PaneHeaderView: NSView {
     static let height: CGFloat = 32
     private static let agentIconSize: CGFloat = 14
     /// 右側按鈕的點擊範圍，正方形。
-    private static let iconButtonSize: CGFloat = 24
+    static let iconButtonSize: CGFloat = 24
     /// 分割專用圖示；`plus` 已用在新增 Workspace 與 Tab，`rectangle.split.2x1` 是 diff 並排。
     static let splitSymbolName = "rectangle.righthalf.inset.filled"
 

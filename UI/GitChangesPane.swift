@@ -4,7 +4,8 @@ import AppKit
 /// - 逐檔：左邊是搜尋框與變更檔案的資料夾樹，右邊是工具列（路徑、上一個／下一個修改）與 diff 檢視器。
 /// - 全部：所有變更檔案排成一條可以展開 diff 的長清單（`GitExpandedChangesList`）。
 ///
-/// 範圍與並排／單欄的切換放在 `accessoryView`，由外層放到分頁列右側；範圍記在 UserDefaults。
+/// 範圍（「逐檔／全部」文字切換）與並排／單欄（圖示按鈕）放在 `accessoryView`，由外層放到分頁列或卡片標題列右側；
+/// 範圍記在 UserDefaults。不用系統的分段控制，跟 Splex 的 Tab 一樣用文字與粗體底線表示選取。
 @MainActor
 final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
     /// 並排檢視的圖示；窗格分割用另一個圖示（`PaneHeaderView.splitSymbolName`），避免同一個符號代表兩件事。
@@ -37,8 +38,12 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     private let expandedList = GitExpandedChangesList()
     /// 「全部」清單只在顯示時才依目前的 commit 重建；大型 commit 有幾百個檔案，隱藏時不必建。
     private var expandedListNeedsReload = true
-    private let scopeControl = NSSegmentedControl(
-        labels: ["逐檔", "全部"], trackingMode: .selectOne, target: nil, action: nil)
+    private lazy var singleFileButton = scopeButton("逐檔", scope: .singleFile, toolTip: "一次看一個檔案")
+    private lazy var allButton = scopeButton("全部", scope: .all, toolTip: "所有檔案排成一條清單")
+    private lazy var sideBySideButton = GitPaneCard.iconButton(
+        Self.sideBySideSymbolName, label: "左右並排", shortcut: nil, target: self, action: #selector(showSideBySide))
+    private lazy var unifiedButton = GitPaneCard.iconButton(
+        "rectangle", label: "單欄", shortcut: nil, target: self, action: #selector(showUnified))
     private let searchField = KeyViewLoopSearchField()
     private let outline = KeyViewLoopOutlineView()
     private let diffView = GitDiffView()
@@ -46,7 +51,6 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     /// 外層可以用 `trailingViews` 把自己的控制項接在 diff 後面（審閱畫面的簡報面板）。
     private(set) var keyViewLoop: KeyViewLoop?
     private let pathLabel = Typography.dataLabel()
-    private let modeControl = NSSegmentedControl()
     private let diffRequest = LatestRequest()
     private var source: GitChangeSource?
     private var items: [TreeItem] = []
@@ -134,16 +138,14 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         }
         expandedList.onDiffLoad = { [weak self] in self?.onDiffLoad?() }
 
-        scopeControl.target = self
-        scopeControl.action = #selector(scopeChanged)
-        scopeControl.controlSize = .small
-        scopeControl.font = Typography.text
-        scopeControl.setAccessibilityLabel("顯示範圍")
-        scopeControl.setToolTip("一次看一個檔案", forSegment: 0)
-        scopeControl.setToolTip("所有檔案排成一條清單", forSegment: 1)
-        accessoryView.addArrangedSubview(scopeControl)
-        accessoryView.addArrangedSubview(modeControl)
-        accessoryView.spacing = Spacing.small
+        for view in [singleFileButton, allButton, GitInlineSeparator(), sideBySideButton, unifiedButton] as [NSView] {
+            accessoryView.addArrangedSubview(view)
+        }
+        accessoryView.spacing = Spacing.gutter
+        accessoryView.setCustomSpacing(Spacing.tight, after: sideBySideButton)
+        accessoryView.setAccessibilityElement(true)
+        accessoryView.setAccessibilityRole(.group)
+        accessoryView.setAccessibilityLabel("顯示範圍")
         // 審閱區很窄時裁掉控制項，不要把整個視窗撐大。
         accessoryView.setClippingResistancePriority(.defaultLow, for: .horizontal)
         let loop = KeyViewLoop(members: { [weak self] in self?.keyViewMembers ?? [] })
@@ -176,7 +178,10 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
     }
 
     private func applyScope() {
-        scopeControl.selectedSegment = scope == .singleFile ? 0 : 1
+        GitPaneCard.setTextButtonTitle(singleFileButton, "逐檔", isSelected: scope == .singleFile)
+        GitPaneCard.setTextButtonTitle(allButton, "全部", isSelected: scope == .all)
+        singleFileButton.setAccessibilityValue(scope == .singleFile)
+        allButton.setAccessibilityValue(scope == .all)
         singleFileView.isHidden = scope != .singleFile
         expandedList.view.isHidden = scope != .all
         if scope == .all {
@@ -197,8 +202,16 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         }
     }
 
-    @objc private func scopeChanged() {
-        setScope(scopeControl.selectedSegment == 0 ? .singleFile : .all)
+    /// 範圍的文字按鈕；identifier 是 `changesScope.<範圍>`，測試用它找按鈕。
+    private func scopeButton(_ title: String, scope: Scope, toolTip: String) -> NSButton {
+        let button = GitPaneCard.textButton(title, target: self, action: #selector(scopeButtonPressed(_:)))
+        button.identifier = NSUserInterfaceItemIdentifier("changesScope.\(scope.rawValue)")
+        button.toolTip = toolTip
+        return button
+    }
+
+    @objc private func scopeButtonPressed(_ sender: NSButton) {
+        setScope(sender === allButton ? .all : .singleFile)
     }
 
     func show(_ source: GitChangeSource?) {
@@ -346,18 +359,8 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         let previous = toolbarButton("chevron.up", "上一個修改（⌥⌘↑）", #selector(previousChange), NSUpArrowFunctionKey)
         let next = toolbarButton("chevron.down", "下一個修改（⌥⌘↓）", #selector(nextChange), NSDownArrowFunctionKey)
 
-        modeControl.segmentCount = 2
-        modeControl.trackingMode = .selectOne
-        modeControl.setImage(NSImage(systemSymbolName: Self.sideBySideSymbolName, accessibilityDescription: "並排"), forSegment: 0)
-        modeControl.setImage(NSImage(systemSymbolName: "rectangle", accessibilityDescription: "單欄"), forSegment: 1)
-        modeControl.setToolTip("左右並排", forSegment: 0)
-        modeControl.setToolTip("單欄", forSegment: 1)
-        modeControl.target = self
-        modeControl.action = #selector(modeChanged)
-        modeControl.controlSize = .small
-        modeControl.setAccessibilityLabel("Diff 模式")
-        modeControl.selectedSegment = diffView.mode == .sideBySide ? 0 : 1
-        diffView.onModeChange = { [weak self] mode in self?.modeControl.selectedSegment = mode == .sideBySide ? 0 : 1 }
+        applyModeButtons(diffView.mode)
+        diffView.onModeChange = { [weak self] mode in self?.applyModeButtons(mode) }
 
         let bar = NSStackView(views: [pathLabel, NSView(), previous, next])
         bar.spacing = Spacing.small
@@ -406,10 +409,26 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         diffView.goToNextChange()
     }
 
-    @objc private func modeChanged() {
-        let mode: GitDiffView.Mode = modeControl.selectedSegment == 0 ? .sideBySide : .unified
+    @objc private func showSideBySide() {
+        setDiffMode(.sideBySide)
+    }
+
+    @objc private func showUnified() {
+        setDiffMode(.unified)
+    }
+
+    private func setDiffMode(_ mode: GitDiffView.Mode) {
         diffView.mode = mode
         expandedList.setDiffMode(mode)
+        applyModeButtons(mode)
+    }
+
+    /// 選取中的模式用主要文字色，另一個用次要色。
+    private func applyModeButtons(_ mode: GitDiffView.Mode) {
+        sideBySideButton.contentTintColor = mode == .sideBySide ? .labelColor : .tertiaryLabelColor
+        unifiedButton.contentTintColor = mode == .unified ? .labelColor : .tertiaryLabelColor
+        sideBySideButton.setAccessibilityValue(mode == .sideBySide)
+        unifiedButton.setAccessibilityValue(mode == .unified)
     }
 
     // MARK: - NSOutlineViewDataSource / NSOutlineViewDelegate
@@ -426,17 +445,14 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         (item as? TreeItem)?.node.isFolder ?? false
     }
 
-    /// 資料夾：藍色資料夾圖示＋名稱；檔案：狀態方塊＋檔案圖示＋名稱（太長從中間截斷）。
+    /// 資料夾：灰色等寬的「名稱/」；檔案：狀態字母＋等寬檔名（太長從中間截斷）。不放檔案類型圖示。
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = (item as? TreeItem)?.node else { return nil }
         var views: [NSView] = []
         if let change = node.change { views.append(GitStatusBadge(change.status)) }
-        let icon = NSImageView(image: gitFileIcon(forPath: node.path, isFolder: node.isFolder) ?? NSImage())
-        icon.contentTintColor = node.isFolder ? .controlAccentColor : .secondaryLabelColor
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
-        views.append(icon)
-        let name = NSTextField(labelWithString: node.name)
-        name.font = Typography.text
+        let name = NSTextField(labelWithString: node.isFolder ? "\(node.name)/" : node.name)
+        name.font = Typography.data
+        name.textColor = node.isFolder ? .secondaryLabelColor : .labelColor
         name.lineBreakMode = .byTruncatingMiddle
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         views.append(name)

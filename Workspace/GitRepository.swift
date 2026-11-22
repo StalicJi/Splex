@@ -35,7 +35,8 @@ struct GitCLIRepository: GitRepository {
         } else {
             head = .detached(sha: headSHA ?? "")
         }
-        let refList = try await text(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"])
+        let refList = try await text(
+            ["for-each-ref", "--format=%(refname)%09%(committerdate:unix)", "refs/heads", "refs/remotes"])
         return GitRefs(topLevel: topLevel, head: head, branches: GitOutputParser.branches(fromRefList: refList))
     }
 

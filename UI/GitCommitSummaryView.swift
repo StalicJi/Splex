@@ -1,10 +1,9 @@
 import AppKit
 
-/// 審閱區頂部的 commit 摘要：標題、一行狀態列式的資訊（頭像、作者、email、時間、SHA、parent、refs）與內文。
+/// commit 卡片的內容：標題、一行狀態列式的資訊（作者、時間、parent、refs、檔案數）與內文。
 ///
-/// 取代原本獨立的 Commit 分頁：資訊固定在變更檔案上方，不用切分頁。內文超過 `collapsedBodyLines` 行時先收合，
-/// 可以展開看完整訊息。SHA 點一下複製完整 SHA；parent 是連結，點了交給 `onSelectParent`。
-/// 有翻譯器時多一個「翻譯」按鈕，把標題與內文翻成系統語言，可以切回原文。
+/// 內文超過 `collapsedBodyLines` 行時先收合，可以展開看完整訊息。parent 是連結，點了交給 `onSelectParent`。
+/// 「複製 hash」與「翻譯」由外層放到卡片標題列（`headerButtons`）；翻譯把標題與內文翻成系統語言，可以切回原文。
 @MainActor
 final class GitCommitSummaryView: NSObject {
     static let collapsedBodyLines = 6
@@ -17,6 +16,8 @@ final class GitCommitSummaryView: NSObject {
 
     let view = NSStackView()
     var onSelectParent: ((String) -> Void)?
+    /// 點了資訊列上的分支或 tag。
+    var onSelectRef: ((GitDecoration) -> Void)?
     /// 複製 SHA 寫入的剪貼簿；測試時換成獨立的剪貼簿，不影響使用者的系統剪貼簿。
     var pasteboard = NSPasteboard.general
 
@@ -25,8 +26,8 @@ final class GitCommitSummaryView: NSObject {
     private let metaRow = NSStackView()
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var bodyToggle = NSButton(title: "", target: self, action: #selector(toggleBody))
-    private lazy var shaButton = NSButton(title: "", target: self, action: #selector(copySHA))
-    private lazy var translateButton = NSButton(title: "翻譯", target: self, action: #selector(toggleTranslation))
+    private lazy var copyButton = GitPaneCard.textButton("複製 hash", target: self, action: #selector(copySHA))
+    private lazy var translateButton = GitPaneCard.textButton("翻譯", isLink: true, target: self, action: #selector(toggleTranslation))
     private let actionsRow = NSStackView()
     private let translationErrorLabel = NSTextField(wrappingLabelWithString: "")
     private let translator: GitTextTranslator?
@@ -39,6 +40,11 @@ final class GitCommitSummaryView: NSObject {
 
     private var displayed: MessageText {
         isShowingTranslation ? translation ?? original : original
+    }
+
+    /// 放在卡片標題列右側的按鈕：複製 hash，有翻譯器時再加翻譯。
+    var headerButtons: [NSView] {
+        translator == nil ? [copyButton] : [copyButton, translateButton]
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -54,8 +60,9 @@ final class GitCommitSummaryView: NSObject {
         view.orientation = .vertical
         view.alignment = .leading
         view.spacing = Spacing.small
+        // 放在 commit 卡片的標題列下面：上方只留一點距離，左右和卡片標題列的內距一樣。
         view.edgeInsets = NSEdgeInsets(
-            top: Spacing.gutter + 2, left: Spacing.section, bottom: Spacing.gutter, right: Spacing.section)
+            top: Spacing.tight, left: Spacing.gutter, bottom: Spacing.gutter, right: Spacing.gutter)
         // 左右貼齊畫面時，hugging 要比視窗維持大小的 500 低，否則會把整個視窗縮成摘要的寬度。
         view.setHuggingPriority(.defaultLow, for: .horizontal)
         view.setAccessibilityElement(true)
@@ -85,10 +92,6 @@ final class GitCommitSummaryView: NSObject {
         bodyToggle.contentTintColor = .linkColor
         bodyToggle.font = Typography.text
 
-        translateButton.isBordered = false
-        translateButton.setContentHuggingPriority(.required, for: .horizontal)
-        translateButton.contentTintColor = .linkColor
-        translateButton.font = Typography.text
         translateButton.toolTip = "用系統的翻譯功能在本機翻成系統語言"
         actionsRow.spacing = Spacing.gutter
         translationErrorLabel.font = Typography.text
@@ -99,11 +102,7 @@ final class GitCommitSummaryView: NSObject {
             view.addSubview(hostView)
         }
 
-        shaButton.isBordered = false
-        shaButton.setContentHuggingPriority(.required, for: .horizontal)
-        shaButton.imagePosition = .imageTrailing
-        shaButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .regular)
-        shaButton.contentTintColor = .secondaryLabelColor
+        copyButton.setAccessibilityLabel("複製完整 SHA")
         showMessage("")
     }
 
@@ -113,13 +112,17 @@ final class GitCommitSummaryView: NSObject {
         pendingTranslation = nil
         sha = ""
         messageLabel.stringValue = message
+        copyButton.isEnabled = false
+        translateButton.isEnabled = false
         setRows([messageLabel])
     }
 
     func show(_ detail: GitCommitDetail) {
         let commit = detail.commit
         sha = commit.sha
-        reloadMetaRow(commit)
+        copyButton.isEnabled = true
+        copyButton.toolTip = "複製完整 SHA（\(commit.sha)）"
+        reloadMetaRow(commit, fileCount: detail.changes.count)
 
         let parts = detail.message.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         let body = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -143,7 +146,6 @@ final class GitCommitSummaryView: NSObject {
         updateBody()
         let isLong = text.body.components(separatedBy: "\n").count > Self.collapsedBodyLines
         actionsRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if translator != nil { actionsRow.addArrangedSubview(translateButton) }
         if isLong { actionsRow.addArrangedSubview(bodyToggle) }
         updateTranslateButton()
 
@@ -158,53 +160,45 @@ final class GitCommitSummaryView: NSObject {
         view.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for row in rows {
             view.addArrangedSubview(row)
-            // 標題與內文撐滿寬度才會截斷或換行；資訊列依內容寬度，太長時 email 先被壓縮。
+            // 標題與內文撐滿寬度才會截斷或換行；資訊列依內容寬度，放不下時裁掉尾端。
             if row === subjectLabel || row === bodyLabel || row === metaRow || row === translationErrorLabel {
-                row.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -Spacing.section * 2).isActive = true
+                row.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -Spacing.gutter * 2).isActive = true
             }
         }
     }
 
     // MARK: - 資訊列
 
-    /// 狀態列式的一行：區段之間用 12pt 高的細分隔線隔開，和底部狀態列同一個語法。
-    private func reloadMetaRow(_ commit: GitCommit) {
+    /// 狀態列式的一行：作者 │ 時間 │ parent │ refs │ 檔案數，區段之間用 12pt 高的細分隔線隔開，和底部狀態列同一個語法。
+    /// email 放在作者的 tooltip；SHA 在卡片標題，複製在標題列。
+    private func reloadMetaRow(_ commit: GitCommit, fileCount: Int) {
         metaRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let name = NSTextField(labelWithString: commit.authorName)
-        name.font = Typography.text
-        let email = NSTextField(labelWithString: commit.authorEmail)
-        email.font = Typography.text
-        email.textColor = .secondaryLabelColor
-        email.isSelectable = true
-        email.lineBreakMode = .byTruncatingTail
-        email.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let name = Typography.dataLabel(commit.authorName)
+        name.toolTip = commit.authorEmail
         let date = Typography.dataLabel(Self.dateFormatter.string(from: commit.authorDate))
 
-        shaButton.attributedTitle = NSAttributedString(string: String(commit.sha.prefix(12)), attributes: [
-            .font: Typography.data, .foregroundColor: NSColor.labelColor,
-        ])
-        shaButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
-        shaButton.toolTip = "複製完整 SHA（\(commit.sha)）"
-        shaButton.setAccessibilityLabel("複製完整 SHA")
-
-        var views: [NSView] = [GitAvatarView(name: commit.authorName, diameter: 18), name, email,
-                               GitInlineSeparator(), date, GitInlineSeparator(), shaButton]
+        var segments: [[NSView]] = [[name], [date]]
         if !commit.parents.isEmpty {
-            let caption = NSTextField(labelWithString: commit.parents.count > 1 ? "parents" : "parent")
-            caption.font = Typography.text
-            caption.textColor = .secondaryLabelColor
-            views.append(caption)
-            views += commit.parents.map(parentLink)
+            let caption = Typography.dataLabel(commit.parents.count > 1 ? "parents" : "parent")
+            segments.append([caption] + commit.parents.map(parentLink))
         }
-        views += commit.decorations.map { GitBadgeView($0) as NSView }
-        // 列被外層拉寬時，多出的空間由尾端的空白吸收，不會塞進中間的按鈕把複製圖示推遠。
+        let refs = commit.decorations.map { decoration -> NSView in
+            let button = GitRefButton(decoration)
+            button.onSelect = { [weak self] decoration in self?.onSelectRef?(decoration) }
+            return button
+        }
+        if !refs.isEmpty { segments.append(refs) }
+        segments.append([Typography.dataLabel("\(fileCount) 個檔案")])
+
+        for (index, segment) in segments.enumerated() {
+            if index > 0 { metaRow.addArrangedSubview(GitInlineSeparator()) }
+            for view in segment { metaRow.addArrangedSubview(view) }
+            for view in segment.dropLast() { metaRow.setCustomSpacing(Spacing.tight, after: view) }
+        }
+        // 列被外層拉寬時，多出的空間由尾端的空白吸收。
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        for view in views + [spacer] { metaRow.addArrangedSubview(view) }
-        metaRow.setCustomSpacing(Spacing.tight + 2, after: views[0])
-        if let caption = views.first(where: { ($0 as? NSTextField)?.stringValue.hasPrefix("parent") == true }) {
-            metaRow.setCustomSpacing(Spacing.tight, after: caption)
-        }
+        metaRow.addArrangedSubview(spacer)
     }
 
     private func parentLink(_ parent: String) -> NSView {
@@ -223,15 +217,18 @@ final class GitCommitSummaryView: NSObject {
         onSelectParent?(sha)
     }
 
-    /// 複製後圖示短暫換成勾勾，確認有複製到。
+    /// 複製後按鈕短暫改成「已複製」，確認有複製到。
     @objc private func copySHA() {
+        guard !sha.isEmpty else { return }
         pasteboard.clearContents()
         pasteboard.setString(sha, forType: .string)
-        shaButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
+        GitPaneCard.setTextButtonTitle(copyButton, "已複製", isSelected: false)
+        copyButton.setAccessibilityLabel("複製完整 SHA")
         let copied = sha
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             guard let self, self.sha == copied else { return }
-            self.shaButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+            GitPaneCard.setTextButtonTitle(self.copyButton, "複製 hash", isSelected: false)
+            self.copyButton.setAccessibilityLabel("複製完整 SHA")
         }
     }
 
@@ -298,8 +295,9 @@ final class GitCommitSummaryView: NSObject {
 
     private func updateTranslateButton() {
         let isTranslating = pendingTranslation != nil
-        translateButton.isEnabled = !isTranslating
-        translateButton.title = isTranslating ? "翻譯中…" : isShowingTranslation ? "顯示原文" : "翻譯"
+        translateButton.isEnabled = !isTranslating && !sha.isEmpty
+        GitPaneCard.setTextButtonTitle(
+            translateButton, isTranslating ? "翻譯中…" : isShowingTranslation ? "顯示原文" : "翻譯", isLink: true, isSelected: false)
     }
 
     /// 要翻譯的一段：標題（`line` 為 nil）或內文的某一行。

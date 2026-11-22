@@ -17,6 +17,8 @@ struct GitBranch: Hashable, Sendable {
     /// 完整名稱，例如 `refs/heads/main`、`refs/remotes/origin/main`，直接給 `git log` 使用。
     let refName: String
     let kind: Kind
+    /// 分支最後一個 commit 的時間（分支面板依它顯示「3 小時前」）；讀不到時為 nil。
+    var lastCommitDate: Date? = nil
 
     /// 顯示用名稱，例如 `main`、`origin/main`。
     var name: String {
@@ -42,6 +44,16 @@ struct GitDecoration: Hashable, Sendable {
     let kind: Kind
     /// HEAD 指向這個分支。
     let isHead: Bool
+
+    /// 給 `git log` 的 ref：點 commit 上的標籤時切到它。
+    var refName: String {
+        switch kind {
+        case .localBranch: "refs/heads/\(name)"
+        case .remoteBranch: "refs/remotes/\(name)"
+        case .tag: "refs/tags/\(name)"
+        case .detachedHead: "HEAD"
+        }
+    }
 }
 
 struct GitCommit: Hashable, Sendable {

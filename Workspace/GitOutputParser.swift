@@ -76,14 +76,18 @@ enum GitOutputParser {
 
     // MARK: - refs
 
-    /// 解析 `git for-each-ref --format=%(refname) refs/heads refs/remotes`：本機分支在前，遠端的 `HEAD` 指標略過。
+    /// 解析 `git for-each-ref --format=%(refname)%09%(committerdate:unix) refs/heads refs/remotes`：
+    /// 本機分支在前，遠端的 `HEAD` 指標略過。沒有 tab 與時間的舊格式（只有 refname）也接受。
     static func branches(fromRefList output: String) -> [GitBranch] {
-        let all = output.split(separator: "\n").map(String.init).compactMap { refName -> GitBranch? in
+        let all = output.split(separator: "\n").map(String.init).compactMap { line -> GitBranch? in
+            let fields = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            let refName = String(fields[0])
+            let date = fields.count > 1 ? TimeInterval(fields[1].trimmingCharacters(in: .whitespaces)).map(Date.init(timeIntervalSince1970:)) : nil
             if refName.hasPrefix("refs/heads/") {
-                return GitBranch(refName: refName, kind: .local)
+                return GitBranch(refName: refName, kind: .local, lastCommitDate: date)
             }
             if refName.hasPrefix("refs/remotes/"), !refName.hasSuffix("/HEAD") {
-                return GitBranch(refName: refName, kind: .remote)
+                return GitBranch(refName: refName, kind: .remote, lastCommitDate: date)
             }
             return nil
         }

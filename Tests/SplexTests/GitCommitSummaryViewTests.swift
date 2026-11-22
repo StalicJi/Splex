@@ -65,7 +65,8 @@ final class GitCommitSummaryViewTests: XCTestCase {
     // MARK: - 輔助
 
     private func button(titled title: String, in summary: GitCommitSummaryView) -> NSButton? {
-        descendants(of: NSButton.self, in: summary.view).first { $0.title == title }
+        (descendants(of: NSButton.self, in: summary.view) + summary.headerButtons.compactMap { $0 as? NSButton })
+            .first { $0.title == title }
     }
 
     private func texts(in summary: GitCommitSummaryView) -> [String] {

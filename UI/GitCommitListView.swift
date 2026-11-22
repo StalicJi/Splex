@@ -1,14 +1,22 @@
 import AppKit
 
-/// Commit 日誌：依日期分組（今天／昨天／日期），每筆 commit 一列兩行——分支圖＋標題，下面是短 SHA、作者、時間與 refs。
-/// 沒有欄位標題，列的語法和 Sidebar 的 Workspace 列一致。捲到接近底部時呼叫 `onNeedsMore` 分頁載入。
+/// Commit 日誌：依日期分組（今天／昨天／日期），每筆 commit 一列一行，像終端機的 `git log --oneline --graph`：
+/// 分支圖、短 SHA、refs、標題、時間。refs 可以點，切到那個分支檢視；清單有焦點時按 `b` 打開分支面板。
+/// 捲到接近底部時呼叫 `onNeedsMore` 分頁載入。
 @MainActor
 final class GitCommitListView: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     let scrollView = NSScrollView()
-    let table = NSTableView()
+    let table = GitCommitTableView()
 
     var onSelect: ((GitCommit?) -> Void)?
     var onNeedsMore: (() -> Void)?
+    /// 點了 commit 上的分支或 tag。
+    var onSelectRef: ((GitDecoration) -> Void)?
+    /// 清單有焦點時按 `b`。
+    var onOpenBranchPicker: (() -> Void)? {
+        get { table.onOpenBranchPicker }
+        set { table.onOpenBranchPicker = newValue }
+    }
 
     private(set) var commits: [GitCommit] = []
     /// 每筆 commit 的分支圖；layout 保留 lane 狀態，分頁載入時接著算。
@@ -21,8 +29,8 @@ final class GitCommitListView: NSObject, NSTableViewDataSource, NSTableViewDeleg
     private static let maximumVisibleLanes = 12
     /// 剩下這麼多列還沒顯示時就先載入下一批，捲動時不會停頓。
     private static let prefetchDistance = 50
-    static let commitRowHeight: CGFloat = 44
-    static let dayRowHeight: CGFloat = 28
+    static let commitRowHeight: CGFloat = 26
+    static let dayRowHeight: CGFloat = 24
 
     private enum Row {
         case day(String, firstCommit: Int)
@@ -153,8 +161,10 @@ final class GitCommitListView: NSObject, NSTableViewDataSource, NSTableViewDeleg
         case .commit(let index):
             let commit = commits[index]
             let graph = GitGraphCellView(row: graphRows[index], isHead: commit.decorations.contains { $0.isHead })
-            return GitCommitRowView(
+            let rowView = GitCommitRowView(
                 commit: commit, time: Self.timeFormatter.string(from: commit.authorDate), graph: graph, graphWidth: graphWidth)
+            rowView.onSelectRef = { [weak self] decoration in self?.onSelectRef?(decoration) }
+            return rowView
         }
     }
 
@@ -173,9 +183,27 @@ private final class GitCommitTableRowView: NSTableRowView {
     }
 }
 
-/// 一筆 commit：第一行是標題（conventional commit 前綴粗體），第二行是短 SHA、作者、時間，refs 靠右。
+/// commit 清單的表格：清單有焦點時按 `b`（不帶修飾鍵）打開分支面板，跟 tig 的習慣一樣。
+@MainActor
+final class GitCommitTableView: NSTableView {
+    var onOpenBranchPicker: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
+        if modifiers.isEmpty, event.charactersIgnoringModifiers == "b", let onOpenBranchPicker {
+            onOpenBranchPicker()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
+/// 一筆 commit 一行：分支圖、短 SHA（等寬灰字）、refs（等寬連結色，可以點）、標題（conventional commit 前綴粗體）、時間。
+/// 作者不在列上（在 commit 卡片與語音名稱裡）。
 @MainActor
 private final class GitCommitRowView: NSTableCellView {
+    var onSelectRef: ((GitDecoration) -> Void)?
+
     init(commit: GitCommit, time: String, graph: GitGraphCellView, graphWidth: CGFloat) {
         super.init(frame: .zero)
         // merge commit 的標題用次要文字色，一般 commit 才是主要內容。
@@ -183,33 +211,25 @@ private final class GitCommitRowView: NSTableCellView {
             commit.subject, color: commit.parents.count > 1 ? .secondaryLabelColor : .labelColor))
         subject.lineBreakMode = .byTruncatingTail
         subject.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        subject.setContentHuggingPriority(.defaultLow, for: .horizontal)
         textField = subject
 
         let sha = Typography.dataLabel(commit.shortSHA)
-        let author = NSTextField(labelWithString: commit.authorName)
-        author.font = Typography.text
-        author.textColor = .secondaryLabelColor
-        author.lineBreakMode = .byTruncatingTail
-        author.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let date = NSTextField(labelWithString: time)
-        date.font = Typography.text
-        date.textColor = .secondaryLabelColor
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
-        let badges = commit.decorations.map { GitBadgeView($0) as NSView }
-        let meta = NSStackView(views: [sha, author, date, spacer] + badges)
-        meta.spacing = Spacing.small
-        meta.setCustomSpacing(Spacing.tight, after: spacer)
-        for badge in badges { meta.setCustomSpacing(Spacing.tight, after: badge) }
-        meta.setHuggingPriority(.defaultLow, for: .horizontal)
+        let date = Typography.dataLabel(time)
+        let refs = commit.decorations.map { decoration -> NSView in
+            let button = GitRefButton(decoration)
+            button.onSelect = { [weak self] decoration in self?.onSelectRef?(decoration) }
+            return button
+        }
+        let line = NSStackView(views: [sha] + refs + [subject, date])
+        line.spacing = Spacing.small
+        line.setHuggingPriority(.defaultLow, for: .horizontal)
+        for view in [sha, date] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
 
-        let lines = NSStackView(views: [subject, meta])
-        lines.orientation = .vertical
-        lines.alignment = .leading
-        lines.spacing = 3
-        meta.widthAnchor.constraint(equalTo: lines.widthAnchor).isActive = true
-
-        for subview in [graph, lines] as [NSView] {
+        for subview in [graph, line] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             addSubview(subview)
         }
@@ -218,16 +238,17 @@ private final class GitCommitRowView: NSTableCellView {
             graph.topAnchor.constraint(equalTo: topAnchor),
             graph.bottomAnchor.constraint(equalTo: bottomAnchor),
             graph.widthAnchor.constraint(equalToConstant: graphWidth),
-            lines.leadingAnchor.constraint(equalTo: graph.trailingAnchor, constant: Spacing.tight),
-            lines.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.small),
-            lines.centerYAnchor.constraint(equalTo: centerYAnchor),
+            line.leadingAnchor.constraint(equalTo: graph.trailingAnchor, constant: Spacing.tight),
+            line.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.small),
+            line.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
 
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        let refs = commit.decorations.map(\.name).joined(separator: "、")
+        let refNames = commit.decorations.map(\.name).joined(separator: "、")
         let summary = "\(commit.subject)，\(commit.authorName)，\(time)，\(commit.shortSHA)"
-        setAccessibilityLabel(refs.isEmpty ? summary : "\(refs)：\(summary)")
+        setAccessibilityLabel(refNames.isEmpty ? summary : "\(refNames)：\(summary)")
+        toolTip = "\(commit.subject)\n\(commit.authorName) · \(commit.shortSHA)"
     }
 
     @available(*, unavailable)
@@ -236,12 +257,14 @@ private final class GitCommitRowView: NSTableCellView {
     }
 }
 
-/// 日期分組標題：區段標題字型，文字和下面 commit 的標題對齊；分支圖照常穿過。
+/// 日期分組標題：11pt 粗體灰字（比區段標題小一階），文字和下面 commit 的 SHA 對齊；分支圖照常穿過。
 @MainActor
 private final class GitCommitDayRowView: NSTableCellView {
     init(title: String, graph: GitGraphCellView, graphWidth: CGFloat) {
         super.init(frame: .zero)
-        let label = Typography.sectionHeader(title)
+        let label = NSTextField(labelWithString: title)
+        label.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .secondaryLabelColor
         textField = label
         for subview in [graph, label] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
@@ -254,7 +277,7 @@ private final class GitCommitDayRowView: NSTableCellView {
             graph.widthAnchor.constraint(equalToConstant: graphWidth),
             label.leadingAnchor.constraint(equalTo: graph.trailingAnchor, constant: Spacing.tight),
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Spacing.small),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Spacing.tight - 2),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Spacing.tight),
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)

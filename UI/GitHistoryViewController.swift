@@ -1,11 +1,13 @@
 import AppKit
 
-/// 唯讀的 Git 歷史檢視：左邊是依日期分組的 commit 日誌，右邊是審閱區——commit 摘要固定在上方，
-/// 下面是「變更」（逐檔或全部）與「檔案樹」分頁。日誌與審閱區之間的分隔線可以左右拖曳；
-/// 日誌欄可以整欄收合（⌥⌘B），讓審閱區佔滿寬度，收合狀態記在 UserDefaults。
+/// 唯讀的 Git 歷史檢視，排成三張跟終端機窗格同樣子的卡片（`GitPaneCard`），彼此與邊緣留 8pt 間隙：
+/// 左邊 `git log` 是依日期分組的 commit 日誌，右上 `commit <hash>` 是摘要，右下是「變更／檔案樹」分頁。
+/// 日誌卡片與右側之間的間隙可以左右拖曳；日誌欄可以整欄收合（⌥⌘B），收合狀態記在 UserDefaults。
 ///
-/// 只讀不寫：不 checkout、不 commit。切換分支選單只改變檢視的歷史。每次 `show(directory:)` 都重新讀取，
-/// 不做自動輪詢，避免在背景跟 agent 搶 git 資源；要更新就按重新整理（⌘R）。按 Esc 交給 `onClose` 回到終端機。
+/// 只讀不寫：不 checkout、不 commit。分支面板（`GitBranchPicker`）只改變檢視的歷史，入口有四個：
+/// 日誌卡片標題列的分支按鈕、清單有焦點時按 `b`、點 commit 上的分支名稱、「回到 HEAD」。
+/// 每次 `show(directory:)` 都重新讀取，不做自動輪詢，避免在背景跟 agent 搶 git 資源；要更新就按重新整理（⌘R）。
+/// 按 Esc 交給 `onClose` 回到終端機。
 @MainActor
 final class GitHistoryViewController: NSViewController {
     var onClose: (() -> Void)?
@@ -13,11 +15,11 @@ final class GitHistoryViewController: NSViewController {
     static let pageSize = 500
     /// 點擊 parent 但它還沒載入時，最多再往下載入這麼多筆。
     static let parentSearchLimit = 2_000
-    static let defaultLogWidth: CGFloat = 380
+    /// 加上三個 8pt 間隙與右側最小寬度後，不能比改版前（380＋5pt 分隔線）更寬：
+    /// 這條寬度的優先權（490）高於 Sidebar 的保持優先權，Git 畫面沒顯示時也會擠到 Sidebar。
+    static let defaultLogWidth: CGFloat = 360
     private static let minimumLogWidth: CGFloat = 240
     private static let minimumReviewWidth: CGFloat = 320
-    private static let headerHeight: CGFloat = 36
-    private static let tabStripHeight: CGFloat = 32
     private static let logCollapsedDefaultsKey = "SplexGitLogCollapsed"
 
     private let makeRepository: (String) -> GitRepository
@@ -25,17 +27,32 @@ final class GitHistoryViewController: NSViewController {
     private var repository: GitRepository?
     private var refs: GitRefs?
     /// 目前檢視的 ref，給 `git log` 使用；預設 HEAD。
-    private var selectedRef = "HEAD"
+    private(set) var selectedRef = "HEAD"
     private var hasMoreCommits = false
     private var isLoadingMore = false
+    private let recentRefs: GitRecentRefs
 
-    private let branchPopup = NSPopUpButton()
+    /// 打開分支面板；預設是貼在分支按鈕下方的浮出面板，測試換成記錄呼叫。
+    var presentBranchPicker: @MainActor (GitBranchPicker, NSView) -> Void = { picker, anchor in
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = picker
+        picker.onClose = { [weak popover] in popover?.performClose(nil) }
+        // NSButton 是 flipped 座標，maxY 是下緣。
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+    /// 測試用：最近一次打開的分支面板。
+    private(set) var branchPicker: GitBranchPicker?
+
+    private lazy var branchButton = NSButton(title: "", target: self, action: #selector(showBranchPicker))
+    private lazy var backToHeadButton = GitPaneCard.textButton("回到 HEAD", isLink: true, target: self, action: #selector(backToHead))
     private let pathLabel = Typography.dataLabel()
-    private lazy var refreshButton = ContentHeaderButtons.refresh(target: self, action: #selector(refresh))
-    private lazy var closeButton = ContentHeaderButtons.close(label: "回到終端機", target: self, action: #selector(close))
-    private lazy var logToggleButton = NSButton(
-        image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "收合日誌欄")!,
-        target: self, action: #selector(toggleLogCollapsed))
+    private lazy var refreshButton = GitPaneCard.iconButton(
+        "arrow.clockwise", label: "重新整理", shortcut: "⌘R", target: self, action: #selector(refresh))
+    private lazy var closeButton = GitPaneCard.iconButton(
+        "xmark", label: "回到終端機", shortcut: "Esc", target: self, action: #selector(close))
+    private lazy var logToggleButton = GitPaneCard.iconButton(
+        "sidebar.left", label: "收合日誌欄", shortcut: "⌥⌘B", target: self, action: #selector(toggleLogCollapsed))
     private let commitList = GitCommitListView()
     private let listMessage = NSTextField(labelWithString: "")
     private let summary = GitCommitSummaryView()
@@ -43,7 +60,9 @@ final class GitHistoryViewController: NSViewController {
     private let detailContainer = NSView()
     private let changes = GitChangesPane()
     private let fileTree = GitFileTreePane()
-    /// 日誌欄與審閱區之間可拖曳的分隔線；日誌欄寬度由 `logWidthConstraint` 控制。
+    private var logCard: GitPaneCard?
+    private var commitCard: GitPaneCard?
+    /// 日誌卡片與右側卡片之間可拖曳的間隙；日誌欄寬度由 `logWidthConstraint` 控制。
     private let divider = GitDividerView()
     private var logWidthConstraint: NSLayoutConstraint?
     /// 收合時啟用：日誌欄寬度為 0（required，蓋過其他寬度 constraint）。
@@ -60,8 +79,12 @@ final class GitHistoryViewController: NSViewController {
     private let logRequest = LatestRequest()
     private let detailRequest = LatestRequest()
 
-    init(makeRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) }) {
+    init(
+        makeRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
+        recentRefs: GitRecentRefs = GitRecentRefs()
+    ) {
         self.makeRepository = makeRepository
+        self.recentRefs = recentRefs
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -71,54 +94,60 @@ final class GitHistoryViewController: NSViewController {
     }
 
     override func loadView() {
-        let header = makeHeader()
-
+        configureHeaderControls()
         listMessage.textColor = .secondaryLabelColor
         listMessage.alignment = .center
         listMessage.translatesAutoresizingMaskIntoConstraints = false
         commitList.scrollView.addSubview(listMessage)
 
-        divider.onDrag = { [weak self] deltaX in self?.moveDivider(by: deltaX) }
-        let review = makeReviewArea()
+        let logCard = GitPaneCard(
+            title: "git log", leading: [branchButton, backToHeadButton, pathLabel], trailing: [refreshButton],
+            content: commitList.scrollView)
+        let commitCard = GitPaneCard(
+            title: "commit", prefix: [logToggleButton], trailing: summary.headerButtons + [closeButton], content: summary.view)
+        let changesCard = GitPaneCard(
+            title: "", leading: [detailTabs], trailing: [changes.accessoryView], content: makeDetailContainer())
+        changesCard.setAccessibilityLabel("變更")
+        self.logCard = logCard
+        self.commitCard = commitCard
 
+        divider.onDrag = { [weak self] deltaX in self?.moveDivider(by: deltaX) }
+        let gap = PaneCard.gap
         // 大區塊都用明確的 constraint 排版：NSStackView 的對齊不會把內容拉滿，巢狀分割時會被壓成一小條。
-        let headerSeparator = Self.separator()
-        for subview in [header, headerSeparator, commitList.scrollView, divider, review] as [NSView] {
+        for subview in [logCard, divider, commitCard, changesCard] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(subview)
         }
         // 寬度相關的優先權都低於視窗維持大小的 500，Git 畫面不會把主視窗撐大（曾經多撐出 16pt）。
         // 視窗太窄時日誌欄先讓位（490），審閱區的最小寬度（495）優先保留。
-        let logWidth = commitList.scrollView.widthAnchor.constraint(equalToConstant: Self.defaultLogWidth)
+        let logWidth = logCard.widthAnchor.constraint(equalToConstant: Self.defaultLogWidth)
         logWidth.priority = .windowSizeStayPut - 10
         logWidthConstraint = logWidth
-        logCollapsedConstraint = commitList.scrollView.widthAnchor.constraint(equalToConstant: 0)
+        logCollapsedConstraint = logCard.widthAnchor.constraint(equalToConstant: 0)
         let dividerWidth = divider.widthAnchor.constraint(equalToConstant: GitDividerView.thickness)
         dividerWidthConstraint = dividerWidth
+        // 卡片內容的高度由內容決定（commit 摘要）；被拉高時不能用高 hugging 把視窗縮矮。
+        summary.view.setHuggingPriority(.defaultHigh, for: .vertical)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: content.topAnchor),
-            header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: Self.headerHeight),
-            headerSeparator.topAnchor.constraint(equalTo: header.bottomAnchor),
-            headerSeparator.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            headerSeparator.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            commitList.scrollView.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor),
-            commitList.scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            commitList.scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            commitList.scrollView.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumLogWidth)
+            logCard.topAnchor.constraint(equalTo: content.topAnchor, constant: gap),
+            logCard.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: gap),
+            logCard.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -gap),
+            logCard.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumLogWidth)
                 .withPriority(.windowSizeStayPut - 5),
             logWidth,
-            divider.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor),
-            divider.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            divider.leadingAnchor.constraint(equalTo: commitList.scrollView.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: content.topAnchor, constant: gap),
+            divider.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -gap),
+            divider.leadingAnchor.constraint(equalTo: logCard.trailingAnchor),
             dividerWidth,
-            review.topAnchor.constraint(equalTo: headerSeparator.bottomAnchor),
-            review.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            review.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
-            review.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            review.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumReviewWidth)
+            commitCard.topAnchor.constraint(equalTo: content.topAnchor, constant: gap),
+            commitCard.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            commitCard.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -gap),
+            commitCard.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumReviewWidth)
                 .withPriority(.windowSizeStayPut - 5),
+            changesCard.topAnchor.constraint(equalTo: commitCard.bottomAnchor, constant: gap),
+            changesCard.leadingAnchor.constraint(equalTo: commitCard.leadingAnchor),
+            changesCard.trailingAnchor.constraint(equalTo: commitCard.trailingAnchor),
+            changesCard.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -gap),
         ])
 
         emptyStateLabel.alignment = .center
@@ -149,39 +178,34 @@ final class GitHistoryViewController: NSViewController {
 
         commitList.onSelect = { [weak self] commit in self?.loadDetail(of: commit) }
         commitList.onNeedsMore = { [weak self] in self?.loadMoreCommits() }
+        commitList.onSelectRef = { [weak self] decoration in self?.viewRef(decoration) }
+        commitList.onOpenBranchPicker = { [weak self] in self?.showBranchPicker() }
         summary.onSelectParent = { [weak self] sha in self?.jump(toCommit: sha) }
+        summary.onSelectRef = { [weak self] decoration in self?.viewRef(decoration) }
         applyLogCollapsed()
+        updateBranchControls()
     }
 
-    // MARK: - 收合日誌欄
-
-    @objc func toggleLogCollapsed() {
-        isLogCollapsed.toggle()
-        UserDefaults.standard.set(isLogCollapsed, forKey: Self.logCollapsedDefaultsKey)
-        applyLogCollapsed()
-        if !isLogCollapsed { focusCommitList() }
+    private func configureHeaderControls() {
+        branchButton.isBordered = false
+        branchButton.setContentHuggingPriority(.required, for: .horizontal)
+        branchButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        branchButton.lineBreakMode = .byTruncatingMiddle
+        branchButton.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        branchButton.toolTip = "切換檢視的分支（b）"
+        backToHeadButton.toolTip = "回到目前 checkout 的分支"
+        pathLabel.lineBreakMode = .byTruncatingHead
+        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        refreshButton.keyEquivalent = "r"
+        refreshButton.keyEquivalentModifierMask = .command
+        logToggleButton.keyEquivalent = "b"
+        logToggleButton.keyEquivalentModifierMask = [.command, .option]
     }
 
-    /// 收合時日誌欄與分隔線寬度歸零並隱藏；展開時回到收合前的寬度（寬度 constraint 一直保留著）。
-    private func applyLogCollapsed() {
-        // 傳統捲軸（系統「顯示捲軸」為自動又接著滑鼠、或設成永遠）會在 clip view 右側保留捲軸寬度，
-        // 這條 autoresizing constraint 是 required，日誌欄寬度壓不到 0（曾留下 17pt 空白）；收合時先拿掉捲軸。
-        commitList.scrollView.hasVerticalScroller = !isLogCollapsed
-        logCollapsedConstraint?.isActive = isLogCollapsed
-        dividerWidthConstraint?.constant = isLogCollapsed ? 0 : GitDividerView.thickness
-        commitList.scrollView.isHidden = isLogCollapsed
-        divider.isHidden = isLogCollapsed
-        logToggleButton.state = isLogCollapsed ? .off : .on
-        let title = isLogCollapsed ? "展開日誌欄（⌥⌘B）" : "收合日誌欄（⌥⌘B）"
-        logToggleButton.toolTip = title
-        logToggleButton.setAccessibilityLabel(title)
-    }
-
-    /// 審閱區：commit 摘要、分頁列（左邊「變更／檔案樹」，右邊是變更分頁的範圍與 diff 模式切換）、分頁內容。
-    private func makeReviewArea() -> NSView {
+    /// 「變更」與「檔案樹」兩個分頁都貼滿容器，切換時只改 isHidden；不用 NSTabView，它的 autoresizing 會和外層的排版衝突。
+    private func makeDetailContainer() -> NSView {
         detailTabs.onSelect = { [weak self] index in self?.selectDetailTab(index) }
         detailTabs.setAccessibilityLabel("Commit 詳情分頁")
-        // 兩個分頁都貼滿容器，切換時只改 isHidden；不用 NSTabView，它的 autoresizing 會和外層的排版衝突。
         for (index, pane) in detailPanes.enumerated() {
             pane.translatesAutoresizingMaskIntoConstraints = false
             pane.isHidden = index != 0
@@ -193,44 +217,56 @@ final class GitHistoryViewController: NSViewController {
                 pane.bottomAnchor.constraint(equalTo: detailContainer.bottomAnchor),
             ])
         }
-
-        let review = NSView()
-        let summarySeparator = Self.separator()
-        let tabSeparator = Self.separator()
-        let accessory = changes.accessoryView
-        for subview in [summary.view, summarySeparator, detailTabs, accessory, tabSeparator, detailContainer] as [NSView] {
+        let separator = Self.separator()
+        let wrapper = NSView()
+        for subview in [separator, detailContainer] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
-            review.addSubview(subview)
+            wrapper.addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            summary.view.topAnchor.constraint(equalTo: review.topAnchor),
-            summary.view.leadingAnchor.constraint(equalTo: review.leadingAnchor),
-            summary.view.trailingAnchor.constraint(equalTo: review.trailingAnchor),
-            summarySeparator.topAnchor.constraint(equalTo: summary.view.bottomAnchor),
-            summarySeparator.leadingAnchor.constraint(equalTo: review.leadingAnchor),
-            summarySeparator.trailingAnchor.constraint(equalTo: review.trailingAnchor),
-            detailTabs.leadingAnchor.constraint(equalTo: review.leadingAnchor, constant: Spacing.small),
-            detailTabs.centerYAnchor.constraint(equalTo: summarySeparator.bottomAnchor, constant: Self.tabStripHeight / 2),
-            accessory.trailingAnchor.constraint(equalTo: review.trailingAnchor, constant: -Spacing.gutter),
-            accessory.centerYAnchor.constraint(equalTo: detailTabs.centerYAnchor),
-            accessory.leadingAnchor.constraint(greaterThanOrEqualTo: detailTabs.trailingAnchor, constant: Spacing.small),
-            tabSeparator.topAnchor.constraint(equalTo: summarySeparator.bottomAnchor, constant: Self.tabStripHeight),
-            tabSeparator.leadingAnchor.constraint(equalTo: review.leadingAnchor),
-            tabSeparator.trailingAnchor.constraint(equalTo: review.trailingAnchor),
-            detailContainer.topAnchor.constraint(equalTo: tabSeparator.bottomAnchor),
-            detailContainer.leadingAnchor.constraint(equalTo: review.leadingAnchor),
-            detailContainer.trailingAnchor.constraint(equalTo: review.trailingAnchor),
-            detailContainer.bottomAnchor.constraint(equalTo: review.bottomAnchor),
+            separator.topAnchor.constraint(equalTo: wrapper.topAnchor),
+            separator.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            detailContainer.topAnchor.constraint(equalTo: separator.bottomAnchor),
+            detailContainer.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            detailContainer.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            detailContainer.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
         ])
-        return review
+        return wrapper
     }
 
-    /// 拖曳分隔線調整日誌欄寬度，限制在兩邊的最小寬度之間。
+    // MARK: - 收合日誌欄
+
+    @objc func toggleLogCollapsed() {
+        isLogCollapsed.toggle()
+        UserDefaults.standard.set(isLogCollapsed, forKey: Self.logCollapsedDefaultsKey)
+        applyLogCollapsed()
+        if !isLogCollapsed { focusCommitList() }
+    }
+
+    /// 收合時日誌卡片與間隙寬度歸零並隱藏；展開時回到收合前的寬度（寬度 constraint 一直保留著）。
+    /// 收合按鈕在 commit 卡片標題列的最左邊，收合後仍然看得到。
+    private func applyLogCollapsed() {
+        // 傳統捲軸（系統「顯示捲軸」為自動又接著滑鼠、或設成永遠）會在 clip view 右側保留捲軸寬度，
+        // 這條 autoresizing constraint 是 required，日誌欄寬度壓不到 0（曾留下 17pt 空白）；收合時先拿掉捲軸。
+        commitList.scrollView.hasVerticalScroller = !isLogCollapsed
+        logCollapsedConstraint?.isActive = isLogCollapsed
+        dividerWidthConstraint?.constant = isLogCollapsed ? 0 : GitDividerView.thickness
+        commitList.scrollView.isHidden = isLogCollapsed
+        logCard?.isHidden = isLogCollapsed
+        divider.isHidden = isLogCollapsed
+        logToggleButton.contentTintColor = isLogCollapsed ? .secondaryLabelColor : .labelColor
+        let title = isLogCollapsed ? "展開日誌欄（⌥⌘B）" : "收合日誌欄（⌥⌘B）"
+        logToggleButton.toolTip = title
+        logToggleButton.setAccessibilityLabel(title)
+    }
+
+    /// 拖曳間隙調整日誌欄寬度，限制在兩邊的最小寬度之間。
     private func moveDivider(by deltaX: CGFloat) {
-        guard let logWidthConstraint else { return }
-        let total = content.bounds.width - GitDividerView.thickness
+        guard let logWidthConstraint, let logCard else { return }
+        let total = content.bounds.width - GitDividerView.thickness - PaneCard.gap * 2
         guard total > Self.minimumLogWidth + Self.minimumReviewWidth else { return }
-        logWidthConstraint.constant = min(max(commitList.scrollView.frame.width + deltaX, Self.minimumLogWidth),
+        logWidthConstraint.constant = min(max(logCard.frame.width + deltaX, Self.minimumLogWidth),
                                           total - Self.minimumReviewWidth)
     }
 
@@ -240,6 +276,7 @@ final class GitHistoryViewController: NSViewController {
         repository = makeRepository(directory)
         selectedRef = "HEAD"
         refs = nil
+        updateBranchControls()
         pathLabel.stringValue = (directory as NSString).abbreviatingWithTildeInPath
         pathLabel.toolTip = directory
         reload(keepingSelection: nil)
@@ -275,12 +312,13 @@ final class GitHistoryViewController: NSViewController {
             switch result {
             case .success(let refs):
                 self.refs = refs
-                // 重新整理時保留原本檢視的分支；分支已被刪除就回到 HEAD。
-                if self.selectedRef != "HEAD", !refs.branches.contains(where: { $0.refName == self.selectedRef }) {
+                // 重新整理時保留原本檢視的分支或 tag；分支已被刪除就回到 HEAD。
+                if self.selectedRef != "HEAD", !self.selectedRef.hasPrefix("refs/tags/"),
+                   !refs.branches.contains(where: { $0.refName == self.selectedRef }) {
                     self.selectedRef = "HEAD"
                 }
                 self.pathLabel.stringValue = (refs.topLevel as NSString).abbreviatingWithTildeInPath
-                self.reloadBranchPopup()
+                self.updateBranchControls()
                 self.loadCommits(keepingSelection: sha)
             case .failure(let error):
                 self.showEmptyState(GitStyle.message(for: error))
@@ -370,6 +408,7 @@ final class GitHistoryViewController: NSViewController {
         }
         summary.showMessage("讀取中…")
         changes.showMessage("讀取中…")
+        commitCard?.title = "commit \(commit.shortSHA)"
         detailTabs.setCount(nil, at: 0)
         fileTree.show(sha: commit.sha, repository: repository)
         if detailTabs.selectedIndex == 1 { fileTree.loadIfNeeded() }
@@ -388,74 +427,69 @@ final class GitHistoryViewController: NSViewController {
         }
     }
 
-    // MARK: - 標頭與分支選單
+    // MARK: - 分支
 
-    private func makeHeader() -> NSView {
-        branchPopup.target = self
-        branchPopup.action = #selector(branchChanged)
-        branchPopup.font = Typography.text
-        branchPopup.setAccessibilityLabel("檢視的分支")
-        pathLabel.lineBreakMode = .byTruncatingHead
-        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        refreshButton.keyEquivalent = "r"
-        refreshButton.keyEquivalentModifierMask = .command
-        logToggleButton.isBordered = false
-        logToggleButton.contentTintColor = .secondaryLabelColor
-        logToggleButton.keyEquivalent = "b"
-        logToggleButton.keyEquivalentModifierMask = [.command, .option]
-        let title = Typography.sectionHeader("GIT 歷史")
-        let header = NSStackView(views: [
-            logToggleButton, title, branchPopup, GitInlineSeparator(), pathLabel, NSView(), refreshButton, closeButton,
+    /// 日誌卡片標題列：分支按鈕寫目前檢視的分支，看別的分支時多一個「回到 HEAD」。
+    private func updateBranchControls() {
+        let name = displayName(of: selectedRef)
+        branchButton.attributedTitle = NSAttributedString(string: "⎇ \(name) ▾", attributes: [
+            .font: Typography.data, .foregroundColor: NSColor.linkColor,
         ])
-        header.spacing = Spacing.gutter
-        header.setCustomSpacing(Spacing.small, after: title)
-        header.setClippingResistancePriority(.defaultLow, for: .horizontal)
-        header.setCustomSpacing(Spacing.small, after: logToggleButton)
-        header.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.gutter)
-        // NSStackView 預設的 hugging 比視窗維持大小的優先權高；左右貼齊畫面時會把整個視窗縮成標頭內容的寬度。
-        header.setHuggingPriority(.defaultLow, for: .horizontal)
-        return header
+        branchButton.setAccessibilityLabel("檢視的分支：\(name)")
+        backToHeadButton.isHidden = selectedRef == "HEAD"
     }
 
-    /// HEAD 在最上面（顯示目前分支或 detached 的 SHA），接著是本機分支、遠端分支。只切換檢視，不會 checkout。
-    private func reloadBranchPopup() {
-        let menu = NSMenu()
-        let headTitle: String = switch refs?.head {
-        case .branch(let name): "HEAD（\(name)）"
-        case .unborn(let name): "HEAD（\(name)，尚無 commit）"
-        case .detached(let sha): "HEAD（detached, \(sha.prefix(7))）"
-        case nil: "HEAD"
-        }
-        menu.addItem(popupItem(headTitle, ref: "HEAD"))
-        let branches = refs?.branches ?? []
-        for (title, kind) in [("本機分支", GitBranch.Kind.local), ("遠端分支", .remote)] {
-            let group = branches.filter { $0.kind == kind }
-            guard !group.isEmpty else { continue }
-            menu.addItem(.separator())
-            let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
-            for branch in group {
-                let item = popupItem(branch.name, ref: branch.refName)
-                item.indentationLevel = 1
-                menu.addItem(item)
+    /// 顯示用的名稱：HEAD 寫目前 checkout 的分支（detached 時寫短 SHA），其他去掉 `refs/...` 前綴。
+    private func displayName(of ref: String) -> String {
+        if ref == "HEAD" {
+            return switch refs?.head {
+            case .branch(let name), .unborn(let name): name
+            case .detached(let sha): "detached \(sha.prefix(7))"
+            case nil: "HEAD"
             }
         }
-        branchPopup.menu = menu
-        branchPopup.autoenablesItems = false
-        let selected = menu.items.first { $0.representedObject as? String == selectedRef }
-        branchPopup.select(selected)
+        for prefix in ["refs/heads/", "refs/remotes/"] where ref.hasPrefix(prefix) {
+            return String(ref.dropFirst(prefix.count))
+        }
+        if ref.hasPrefix("refs/tags/") { return "tag: \(ref.dropFirst("refs/tags/".count))" }
+        return ref
     }
 
-    private func popupItem(_ title: String, ref: String) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.representedObject = ref
-        return item
+    /// 打開分支面板（分支按鈕、清單裡按 `b`）。還沒讀到 refs 時不開。
+    @objc func showBranchPicker() {
+        guard let refs else { return }
+        let topLevel = refs.topLevel
+        let picker = GitBranchPicker { [weak self] filter in
+            GitBranchPickerModel(
+                refs: self?.refs, selectedRef: self?.selectedRef ?? "HEAD",
+                recent: self?.recentRefs.refs(in: topLevel) ?? [], filter: filter)
+        }
+        picker.onChoose = { [weak self] ref in self?.viewRef(ref) }
+        branchPicker = picker
+        presentBranchPicker(picker, branchButton)
     }
 
-    @objc private func branchChanged() {
-        guard let ref = branchPopup.selectedItem?.representedObject as? String, ref != selectedRef else { return }
+    @objc private func backToHead() {
+        viewRef("HEAD")
+    }
+
+    /// 點了 commit 上的分支或 tag：HEAD 所在的分支就是回到 HEAD，其他切到那個 ref。
+    private func viewRef(_ decoration: GitDecoration) {
+        if decoration.isHead || decoration.kind == .detachedHead {
+            viewRef("HEAD")
+        } else if decoration.kind == .localBranch, case .branch(decoration.name) = refs?.head {
+            viewRef("HEAD")
+        } else {
+            viewRef(decoration.refName)
+        }
+    }
+
+    /// 切換檢視的 ref，記到「最近檢視」，重新讀日誌。
+    func viewRef(_ ref: String) {
+        guard ref != selectedRef else { return }
         selectedRef = ref
+        if let topLevel = refs?.topLevel { recentRefs.record(ref, in: topLevel) }
+        updateBranchControls()
         commitList.setCommits([])
         setListMessage("讀取中…")
         loadCommits(keepingSelection: nil)
@@ -478,6 +512,7 @@ final class GitHistoryViewController: NSViewController {
 
     private func showDetailMessage(_ message: String) {
         summary.showMessage(message)
+        commitCard?.title = "commit"
         changes.showMessage(message)
         detailTabs.setCount(nil, at: 0)
         fileTree.show(sha: nil, repository: nil)
@@ -504,12 +539,12 @@ final class GitHistoryViewController: NSViewController {
         onClose?()
     }
 
-    /// Esc 回到終端機。分支選單展開時 Esc 由選單自己處理，不會走到這裡。
+    /// Esc 回到終端機。分支面板開著時 Esc 由面板自己處理，不會走到這裡。
     override func cancelOperation(_ sender: Any?) {
         onClose?()
     }
 
-    /// 左右貼齊的分隔線；hugging 要調低，理由同標頭。
+    /// 左右貼齊的分隔線；hugging 要調低，否則會把整個視窗縮成內容的寬度。
     private static func separator() -> NSBox {
         let box = NSBox()
         box.boxType = .separator

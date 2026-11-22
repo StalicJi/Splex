@@ -64,6 +64,16 @@ final class GitOutputParserTests: XCTestCase {
         let branches = GitOutputParser.branches(fromRefList: output)
         XCTAssertEqual(branches.map(\.name), ["main", "feat/ui", "origin/main"])
         XCTAssertEqual(branches.map(\.kind), [.local, .local, .remote])
+        XCTAssertEqual(branches.map(\.lastCommitDate), [nil, nil, nil], "舊格式沒有時間")
+    }
+
+    func testBranchesReadLastCommitDate() {
+        let output = "refs/heads/main\t1795300000\nrefs/remotes/origin/HEAD\t1795300000\nrefs/remotes/origin/dev\t1700000000\n"
+        let branches = GitOutputParser.branches(fromRefList: output)
+        XCTAssertEqual(branches.map(\.name), ["main", "origin/dev"])
+        XCTAssertEqual(branches.map(\.lastCommitDate), [
+            Date(timeIntervalSince1970: 1_795_300_000), Date(timeIntervalSince1970: 1_700_000_000),
+        ])
     }
 
     // MARK: - 變更檔案
