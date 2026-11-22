@@ -95,6 +95,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private(set) lazy var detailView = GitLabDetailView(openURL: openURL)
     private let messageView = NSView()
     private let titleLabel = Typography.sectionHeader("GITLAB")
+    /// 知道來源時取代標題文字；顏色跟區段標題一樣用次要文字色。
+    private let sourceIcon = NSImageView()
     private let summaryLabel = NSTextField(labelWithString: "")
     private let failBadge = StatusBadge(style: .glyph)
     // target 為 nil：沿 responder chain 送到 `GitLabActions`；⌘R 由選單處理，按鈕不設快捷鍵。
@@ -144,6 +146,16 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     private func buildToolbar() {
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sourceIcon.identifier = NSUserInterfaceItemIdentifier("issueSourceIcon")
+        sourceIcon.imageScaling = .scaleProportionallyUpOrDown
+        sourceIcon.contentTintColor = .secondaryLabelColor
+        sourceIcon.setAccessibilityElement(true)
+        sourceIcon.setAccessibilityRole(.image)
+        sourceIcon.isHidden = true
+        NSLayoutConstraint.activate([
+            sourceIcon.widthAnchor.constraint(equalToConstant: 16),
+            sourceIcon.heightAnchor.constraint(equalToConstant: 16),
+        ])
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         failBadge.status = .failed
@@ -153,10 +165,11 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         for button in [refreshButton, closeButton] {
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        let stack = NSStackView(views: [titleLabel, failBadge, summaryLabel, spacer, refreshButton, closeButton])
+        let stack = NSStackView(views: [sourceIcon, titleLabel, failBadge, summaryLabel, spacer, refreshButton, closeButton])
         // 間距照 Git 歷史的標題列：按鈕之間 12pt，標題與摘要之間 8pt。
         stack.spacing = Spacing.gutter
         stack.setCustomSpacing(Spacing.small, after: titleLabel)
+        stack.setCustomSpacing(Spacing.small, after: sourceIcon)
         stack.setCustomSpacing(Spacing.tight, after: failBadge)
         stack.translatesAutoresizingMaskIntoConstraints = false
         toolbarView.addSubview(stack)
@@ -470,7 +483,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             }
             return
         }
-        setTitle(source == .gitHub ? "GITHUB" : "GITLAB")
+        setSource(source)
         let projectName = Self.lastPathComponent(board.visibleItems.first?.projectPath ?? path)
         switch board.state {
         case .idle, .loading(previous: nil):
@@ -770,6 +783,18 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     private func setTitle(_ title: String) {
         titleLabel.attributedStringValue = Typography.sectionHeaderText(title)
+        titleLabel.isHidden = false
+        sourceIcon.isHidden = true
+    }
+
+    /// 來源用官方標誌表示，名稱放在 tooltip 與語音名稱。
+    private func setSource(_ source: IssueSource) {
+        let name = source.displayName
+        sourceIcon.image = NSImage(named: source == .gitHub ? "SourceGitHub" : "SourceGitLab")
+        sourceIcon.toolTip = name
+        sourceIcon.setAccessibilityLabel(name)
+        sourceIcon.isHidden = false
+        titleLabel.isHidden = true
     }
 
     private func setSummary(_ text: String, projectName: String? = nil) {

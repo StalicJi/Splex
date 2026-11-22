@@ -136,6 +136,13 @@ final class GitLabViewTests: XCTestCase {
         visibleTexts(in: controller.toolbarView).filter { !$0.isEmpty }
     }
 
+    /// 標題列上看得到的來源標誌的語音名稱；沒有標誌時為 nil。
+    private func toolbarSourceIcon() -> String? {
+        descendants(of: NSImageView.self, in: controller.toolbarView)
+            .first { $0.identifier?.rawValue == "issueSourceIcon" && !$0.isHiddenOrHasHiddenAncestor && $0.image != nil }?
+            .accessibilityLabel()
+    }
+
     /// 詳細內容的三顆動作按鈕（不論是否隱藏）。
     private func actionButtons(line: UInt = #line) -> [NSButton] {
         let buttons = descendants(of: NSButton.self, in: controller.detailView)
@@ -291,7 +298,8 @@ final class GitLabViewTests: XCTestCase {
         transport.set("issues", .hold)
         await makeController()
         let toolbarTexts = { self.visibleTexts(in: self.controller.toolbarView) }
-        XCTAssertTrue(toolbarTexts().contains("GITLAB"), "和「GIT 歷史」同樣是 Section Header")
+        XCTAssertEqual(toolbarSourceIcon(), "GitLab", "來源用標誌表示")
+        XCTAssertFalse(toolbarTexts().contains("GITLAB"), "有標誌就不再寫來源名稱")
         XCTAssertFalse(toolbarTexts().contains("GitLab · 我的單"))
 
         layOut()
@@ -1135,7 +1143,8 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(board.visibility, .hidden, "另一個來源一張都不看")
         XCTAssertEqual(controller.listView.table.numberOfRows, 3, "ISSUE 段＋2 張")
         XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["ISSUE", "2"])
-        XCTAssertTrue(toolbarTexts().contains("GITHUB"))
+        XCTAssertEqual(toolbarSourceIcon(), "GitHub")
+        XCTAssertFalse(toolbarTexts().contains("GITHUB"))
         XCTAssertTrue(toolbarTexts().contains("demo · Issue 2 · 10:42 更新"))
     }
 
@@ -1213,6 +1222,7 @@ final class GitLabViewTests: XCTestCase {
             XCTAssertEqual(controller.scope, scope)
             XCTAssertTrue(visibleTexts(in: controller.view).contains(message), "\(scope) 的說明")
             XCTAssertEqual(toolbarTexts(), ["我的單"], "\(scope)：標題是「我的單」、摘要空白")
+            XCTAssertNil(toolbarSourceIcon(), "\(scope)：還不知道來源，不顯示標誌")
             XCTAssertTrue(controller.splitView.isHidden)
             XCTAssertNil(controller.currentBoard)
             for title in ["打開設定", "重試"] {
@@ -1287,7 +1297,7 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertFalse(controller.isScopePending)
         XCTAssertEqual(gitHubBoard.visibility, .hidden)
         XCTAssertEqual(gitHubTransport.requestCount("issues"), 0, "沒有替舊位置抓 GitHub")
-        XCTAssertTrue(toolbarTexts().contains("GITLAB"))
+        XCTAssertEqual(toolbarSourceIcon(), "GitLab")
     }
 
     func testPendingScopeDisablesActions() async throws {
@@ -1363,7 +1373,8 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue(texts.contains("連不上 GitHub（api.github.com）。"))
         XCTAssertFalse(texts.contains("› 區域網路"))
         XCTAssertNil(findButton("打開隱私權與安全性設定", in: controller.view))
-        XCTAssertTrue(toolbarTexts().contains("GITHUB"))
+        XCTAssertEqual(toolbarSourceIcon(), "GitHub")
+        XCTAssertFalse(toolbarTexts().contains("GITHUB"))
     }
 
     func testGhNotLoggedInShowsCommand() async throws {

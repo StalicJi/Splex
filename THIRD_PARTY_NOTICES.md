@@ -53,7 +53,8 @@ cmux 以 GPL-3.0-or-later 授權，**Splex 未複製任何 cmux 程式碼**，�
 
 ## AI CLI 標誌
 
-`UI/AgentIcons.xcassets` 中的 Claude、OpenAI（Codex）與 GitHub Copilot 標誌 SVG 取自
+`UI/AgentIcons.xcassets` 中的 Claude、OpenAI（Codex）、GitHub Copilot、GitHub 與 GitLab 標誌 SVG 取自
 [Simple Icons](https://simpleicons.org) 13.21.0，以 CC0 1.0 釋出。標誌本身為各公司的商標：
-Claude 屬於 Anthropic，OpenAI 屬於 OpenAI，GitHub Copilot 屬於 GitHub。
-Splex 只用它們在窗格標題列上標示正在執行的 CLI，不代表與這些公司有任何關聯或背書。
+Claude 屬於 Anthropic，OpenAI 屬於 OpenAI，GitHub Copilot 與 GitHub 屬於 GitHub，GitLab 屬於 GitLab。
+Splex 只用它們在窗格標題列上標示正在執行的 CLI，以及在「我的單」標題列上標示單的來源，
+不代表與這些公司有任何關聯或背書。
