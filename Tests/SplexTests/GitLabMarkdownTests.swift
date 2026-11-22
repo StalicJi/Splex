@@ -286,6 +286,33 @@ final class GitLabMarkdownTests: XCTestCase {
                        URL(string: "http://h/gitlab/grp/proj/-/uploads/def/a.pdf"))
     }
 
+    /// 中文裡直接貼的網址：自動連結停在全形標點或中文字之前（比照 GitLab），後面的字不算進連結。
+    func testBareURLStopsBeforeFullWidthPunctuationAndCJK() throws {
+        let mr = "http://h/gitlab/grp/proj/-/merge_requests/7"
+        let text = render("MR：\(mr)。合併等使用者確認。")
+        XCTAssertEqual(text.string, "MR：\(mr)。合併等使用者確認。")
+        let start = (text.string as NSString).range(of: mr).location
+        var range = NSRange()
+        let link = text.attribute(.link, at: start, effectiveRange: &range) as? URL
+        XCTAssertEqual(link, URL(string: mr))
+        XCTAssertEqual(range, NSRange(location: start, length: (mr as NSString).length), "連結只涵蓋網址本身")
+        XCTAssertNil(text.attribute(.link, at: start + (mr as NSString).length, effectiveRange: nil), "「。」不是連結")
+
+        let cjk = render("見 https://example.com/a/b說明")
+        let cjkStart = (cjk.string as NSString).range(of: "https").location
+        XCTAssertEqual(cjk.attribute(.link, at: cjkStart, effectiveRange: nil) as? URL, URL(string: "https://example.com/a/b"))
+        XCTAssertNil(cjk.attribute(.link, at: (cjk.string as NSString).range(of: "說").location, effectiveRange: nil))
+    }
+
+    /// 自己寫的 [文字](網址) 不受影響：連結文字是中文也整段都是連結。
+    func testExplicitLinkWithChineseTextStaysWhole() {
+        let text = render("[合併請求](http://h/gitlab/grp/proj/-/merge_requests/7)")
+        var range = NSRange()
+        XCTAssertEqual(text.attribute(.link, at: 0, effectiveRange: &range) as? URL,
+                       URL(string: "http://h/gitlab/grp/proj/-/merge_requests/7"))
+        XCTAssertEqual(range, NSRange(location: 0, length: 4))
+    }
+
     func testListContinuationLinesAlignWithItemText() {
         let text = render("- 甲\n  乙")
         XCTAssertEqual(text.string, "• 甲\n乙")

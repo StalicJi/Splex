@@ -199,16 +199,45 @@ enum GitLabMarkdown {
                 }
                 blocks.append(Block(key: key, components: components.map(\.kind), listItemIdentities: listItems))
             }
-            blocks[blocks.count - 1].runs.append(InlineRun(
+            let whole = InlineRun(
                 text: String(text[run.range].characters),
                 intent: run.inlinePresentationIntent ?? [],
                 link: run.link?.absoluteString,
                 imageReference: run.imageURL?.absoluteString,
                 sourcePosition: run.markdownSourcePosition,
                 tableCell: tableCellPosition(in: components)
-            ))
+            )
+            blocks[blocks.count - 1].runs.append(contentsOf: splittingAutolink(whole))
         }
         return blocks
+    }
+
+    /// 中文裡直接貼的網址，解析器會把後面緊接的「。合併等使用者確認。」一起算進連結（GFM 只在空白處斷開）。
+    /// 比照 GitLab，自動連結（顯示的字就是網址本身）停在第一個全形標點或中日韓文字之前，後面當一般文字。
+    /// 自己寫的 `[文字](網址)` 顯示的字跟網址不同，不受影響。
+    private static func splittingAutolink(_ run: InlineRun) -> [InlineRun] {
+        guard let link = run.link, run.imageReference == nil,
+              (link.removingPercentEncoding ?? link) == run.text,
+              let cut = run.text.firstIndex(where: endsAutolink), cut > run.text.startIndex
+        else { return [run] }
+        let url = String(run.text[..<cut])
+        let rest = String(run.text[cut...])
+        return [
+            InlineRun(text: url, intent: run.intent, link: url, imageReference: nil,
+                      sourcePosition: run.sourcePosition, tableCell: run.tableCell),
+            InlineRun(text: rest, intent: run.intent, link: nil, imageReference: nil,
+                      sourcePosition: run.sourcePosition, tableCell: run.tableCell),
+        ]
+    }
+
+    /// 全形標點與符號（U+3000–303F、U+FF00–FFEF）、中日韓文字（漢字、假名、諺文）。
+    private static func endsAutolink(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            let value = scalar.value
+            return scalar.properties.isIdeographic
+                || (0x3000...0x303F).contains(value) || (0xFF00...0xFFEF).contains(value)
+                || (0x3040...0x30FF).contains(value) || (0xAC00...0xD7AF).contains(value)
+        }
     }
 
     /// `components` 由內往外排：先遇到儲存格，再遇到它所在的列。
