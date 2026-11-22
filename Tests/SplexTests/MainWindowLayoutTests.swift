@@ -378,8 +378,8 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(frame.maxY, content.safeAreaRect.maxY, accuracy: 0.5, "上方不再留 Tab 列的高度")
     }
 
-    /// App 圖示與名稱放在 Sidebar 上方的標題列（紅綠燈右邊、Sidebar 切換鈕左邊）；Sidebar 收起時拿掉，空間留給 Tab，展開再放回。
-    /// 圖示放大到 `brandIconSize`，但不能把標題列撐高。
+    /// App 名稱放在 Sidebar 上方的標題列（紅綠燈右邊、Sidebar 切換鈕左邊）；Sidebar 收起時拿掉，空間留給 Tab，展開再放回。
+    /// 使用者 2026-11-22 決定拿掉 App 圖示，只留「Splex」文字。
     func testBrandSitsAboveSidebarAndHidesWhenSidebarCollapses() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
@@ -392,21 +392,20 @@ final class MainWindowLayoutTests: XCTestCase {
         let brand = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == MainWindowController.brandToolbarItem })
         XCTAssertFalse(brand.isBordered, "不加邊框，macOS 26 才不會畫膠囊形背景")
         XCTAssertEqual(brand.view?.accessibilityLabel(), "Splex")
-        XCTAssertTrue(descendants(of: NSTextField.self, in: brand.view).contains { $0.stringValue == "Splex" }, "icon 加文字")
+        XCTAssertTrue(descendants(of: NSTextField.self, in: brand.view).contains { $0.stringValue == "Splex" }, "只有文字")
+        XCTAssertTrue(descendants(of: NSImageView.self, in: brand.view).isEmpty, "不顯示 App 圖示")
 
         // 標題列裡的工具列項目要視窗在畫面上才會排版。
         window.setFrameAutosaveName("")
         window.orderFront(nil)
         waitForLayout()
-        let icon = try XCTUnwrap(descendants(of: NSImageView.self, in: brand.view).first)
-        XCTAssertEqual(icon.frame.size, NSSize(width: 28, height: 28), "icon 比原本的 20pt 大")
         let titlebarWithBrand = try XCTUnwrap(window.contentView).safeAreaInsets.top
 
         let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
         split.splitViewItems[0].isCollapsed = true
         waitForLayout()
         XCTAssertFalse(identifiers().contains("Splex.brand"), "Sidebar 收起時拿掉")
-        XCTAssertEqual(try XCTUnwrap(window.contentView).safeAreaInsets.top, titlebarWithBrand, "放大的 icon 不撐高標題列")
+        XCTAssertEqual(try XCTUnwrap(window.contentView).safeAreaInsets.top, titlebarWithBrand, "拿掉品牌不改變標題列高度")
 
         split.splitViewItems[0].isCollapsed = false
         waitForLayout()

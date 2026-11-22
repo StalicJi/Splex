@@ -907,30 +907,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
-    /// App 圖示加名稱。圖示取自執行中的 App，Debug 版會自動顯示帶 DEV 標籤的圖示；
-    /// 名稱用系統標題列字型，跟原本系統畫的視窗標題一樣大。整組只是識別，不可點選，也沒有背景。
-    /// 品牌 icon 的邊長。App icon 本身四周留白，28pt 看起來約與標題文字等高，仍在 40pt 的標題列內，不會撐高它。
-    private static let brandIconSize: CGFloat = 28
-
+    /// App 名稱，用系統標題列字型，跟原本系統畫的視窗標題一樣大。只是識別，不可點選，也沒有背景。
+    /// 使用者 2026-11-22 決定拿掉 App 圖示，只留文字。
     private static func makeBrandView() -> NSView {
-        let icon = NSImageView(image: NSApp.applicationIconImage)
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            icon.widthAnchor.constraint(equalToConstant: Self.brandIconSize),
-            icon.heightAnchor.constraint(equalToConstant: Self.brandIconSize),
-        ])
-
         let name = NSTextField(labelWithString: "Splex")
         name.font = NSFont.titleBarFont(ofSize: 0)
         name.textColor = .labelColor
         name.setAccessibilityElement(false)
 
-        let brand = NSStackView(views: [icon, name])
+        let brand = NSStackView(views: [name])
         brand.orientation = .horizontal
         brand.alignment = .centerY
-        brand.spacing = Spacing.small
         brand.setAccessibilityElement(true)
         brand.setAccessibilityRole(.staticText)
         brand.setAccessibilityLabel("Splex")
