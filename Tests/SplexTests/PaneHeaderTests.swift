@@ -213,6 +213,17 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertNotNil(splitButton.image)
     }
 
+    /// 比照 BridgeMind 的比例加高（使用者 2026-11-22 決定）：32pt 高，圖示 12pt。
+    func testHeaderIsTallerWithLargerIcons() throws {
+        XCTAssertEqual(PaneHeaderView.height, 32)
+        let header = PaneHeaderView(pane: PaneID())
+        let buttons = descendants(of: NSButton.self, in: header)
+        XCTAssertFalse(buttons.isEmpty)
+        for button in buttons {
+            XCTAssertEqual(button.symbolConfiguration, NSImage.SymbolConfiguration(pointSize: 12, weight: .regular))
+        }
+    }
+
     /// 四顆按鈕的實際外框都是同樣的 20×20、落在整數點上。NSButton 預設的 alignment 內距跟著各符號的
     /// 原始尺寸走（有 0.5pt 的零頭），外框會變成 20.5×18、20×25 等；Retina 上看不出來，
     /// 1x 外接螢幕上每顆圖示被糊開、偏移的量不同，比例就跑掉。
@@ -229,11 +240,15 @@ final class PaneHeaderTests: XCTestCase {
         let frames = buttons.map { $0.convert($0.bounds, to: header) }
         for (button, frame) in zip(buttons, frames) {
             let name = button.accessibilityLabel() ?? "?"
-            XCTAssertEqual(frame.size, NSSize(width: 20, height: 20), "\(name) 的外框")
+            XCTAssertEqual(frame.size, NSSize(width: 24, height: 24), "\(name) 的外框")
             XCTAssertEqual(frame.origin.x, frame.origin.x.rounded(), "\(name) 的 x 在整數點上")
             XCTAssertEqual(frame.origin.y, frame.origin.y.rounded(), "\(name) 的 y 在整數點上")
         }
         XCTAssertEqual(Set(frames.map(\.minY)).count, 1, "四顆按鈕同一高度")
+        for (left, right) in zip(frames, frames.dropFirst()) {
+            XCTAssertEqual(right.midX - left.midX, 28, "相鄰按鈕中心相距 28pt")
+        }
+        XCTAssertEqual(frames[0].midY, PaneHeaderView.height / 2, accuracy: 0.5, "垂直置中")
     }
 
     func testHeaderShowsIconOfRunningCodingAgent() throws {

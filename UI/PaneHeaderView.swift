@@ -52,10 +52,11 @@ extension CodingAgent {
 /// 按鈕直接作用在這個窗格，不必先點選它；點標題列的空白處則是切換到這個窗格。
 @MainActor
 final class PaneHeaderView: NSView {
-    static let height: CGFloat = 24
-    private static let agentIconSize: CGFloat = 12
+    /// 比照 BridgeMind 的比例（使用者 2026-11-22 決定從 24 加高）。
+    static let height: CGFloat = 32
+    private static let agentIconSize: CGFloat = 14
     /// 右側按鈕的點擊範圍，正方形。
-    private static let iconButtonSize: CGFloat = 20
+    private static let iconButtonSize: CGFloat = 24
     /// 分割專用圖示；`plus` 已用在新增 Workspace 與 Tab，`rectangle.split.2x1` 是 diff 並排。
     static let splitSymbolName = "rectangle.righthalf.inset.filled"
 
@@ -121,7 +122,7 @@ final class PaneHeaderView: NSView {
             agentIcon.heightAnchor.constraint(equalToConstant: Self.agentIconSize),
         ])
 
-        // agentIcon 固定 12×12 放不下文字，所以 SSH 標記是獨立的標籤。
+        // agentIcon 固定 14×14 放不下文字，所以 SSH 標記是獨立的標籤。
         sshLabel.identifier = NSUserInterfaceItemIdentifier("sshToken")
         sshLabel.font = Typography.token
         sshLabel.textColor = .secondaryLabelColor
@@ -136,11 +137,11 @@ final class PaneHeaderView: NSView {
         let texts = NSStackView(views: [badge, agentIcon, sshLabel, subagentCount, titleLabel, directoryLabel])
         texts.spacing = Spacing.tight
         let buttons = NSStackView(views: [moreButton, zoomButton, splitButton, closeButton])
-        buttons.spacing = Spacing.hairline
+        buttons.spacing = Spacing.tight
         buttons.setHuggingPriority(.required, for: .horizontal)
         let row = NSStackView(views: [texts, NSView(), buttons])
         row.spacing = Spacing.small
-        row.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.small, bottom: 0, right: Spacing.tight)
+        row.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.small)
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
 
@@ -337,7 +338,7 @@ final class PaneHeaderView: NSView {
         // 符號照設定的字級與原本的長寬比畫在中央；按鈕高度若跟著各符號的內建尺寸走，
         // 縮放後四顆按鈕的大小與比例會不一致（放大箭頭被壓進 12pt 高的框）。
         button.imageScaling = .scaleNone
-        button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
         button.contentTintColor = .secondaryLabelColor
         NSLayoutConstraint.activate([
             button.widthAnchor.constraint(equalToConstant: iconButtonSize),
