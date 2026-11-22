@@ -787,13 +787,11 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 
     /// 來源用官方標誌表示，名稱放在 tooltip 與語音名稱。
-    /// GitLab 用官方品牌橘（Simple Icons 標註的 #FC6D26）；GitHub 的官方標誌是單色，跟區段標題一樣用次要文字色。
+    /// GitLab 用官方三色標誌（圖檔本身帶色，不染色）；GitHub 的官方標誌是單色 template 圖，跟區段標題一樣用次要文字色。
     private func setSource(_ source: IssueSource) {
         let name = source.displayName
         sourceIcon.image = NSImage(named: source == .gitHub ? "SourceGitHub" : "SourceGitLab")
-        sourceIcon.contentTintColor = source == .gitHub
-            ? .secondaryLabelColor
-            : NSColor(srgbRed: 0xFC / 255, green: 0x6D / 255, blue: 0x26 / 255, alpha: 1)
+        sourceIcon.contentTintColor = source == .gitHub ? .secondaryLabelColor : nil
         sourceIcon.toolTip = name
         sourceIcon.setAccessibilityLabel(name)
         sourceIcon.isHidden = false

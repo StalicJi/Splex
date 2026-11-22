@@ -302,8 +302,8 @@ final class GitLabViewTests: XCTestCase {
         await makeController()
         let toolbarTexts = { self.visibleTexts(in: self.controller.toolbarView) }
         XCTAssertEqual(toolbarSourceIcon(), "GitLab", "來源用標誌表示")
-        XCTAssertEqual(toolbarSourceIconView()?.contentTintColor, NSColor(srgbRed: 0xFC / 255, green: 0x6D / 255, blue: 0x26 / 255, alpha: 1),
-                       "GitLab 標誌用官方橘色")
+        XCTAssertEqual(toolbarSourceIconView()?.image?.isTemplate, false, "GitLab 標誌是官方三色版，保留原色")
+        XCTAssertNil(toolbarSourceIconView()?.contentTintColor, "不再整個染成一種顏色")
         XCTAssertFalse(toolbarTexts().contains("GITLAB"), "有標誌就不再寫來源名稱")
         XCTAssertFalse(toolbarTexts().contains("GitLab · 我的單"))
 
@@ -1149,6 +1149,7 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(controller.listView.table.numberOfRows, 3, "ISSUE 段＋2 張")
         XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["ISSUE", "2"])
         XCTAssertEqual(toolbarSourceIcon(), "GitHub")
+        XCTAssertEqual(toolbarSourceIconView()?.image?.isTemplate, true)
         XCTAssertEqual(toolbarSourceIconView()?.contentTintColor, .secondaryLabelColor, "GitHub 標誌維持單色")
         XCTAssertFalse(toolbarTexts().contains("GITHUB"))
         XCTAssertTrue(toolbarTexts().contains("demo · Issue 2 · 10:42 更新"))
