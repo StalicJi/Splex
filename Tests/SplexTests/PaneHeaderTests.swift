@@ -304,27 +304,19 @@ final class PaneHeaderTests: XCTestCase {
         XCTAssertNil(agentIcon(of: firstPane, in: window), "離開 AI 回到 Shell 後 icon 消失")
     }
 
-    func testWaitingPaneHeaderShowsExactlyOneWaitPlate() throws {
+    /// 標題列的狀態只有一顆符號，不寫 WAIT／RUN（使用者 2026-11-22 決定）。
+    func testPaneHeaderStatusIsSymbolOnly() throws {
         let header = PaneHeaderView(pane: PaneID())
-        header.update(PaneHeader(title: "claude", status: .waiting, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
-                                 directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
-        let visible = visibleTexts(in: header)
-
-        XCTAssertEqual(visible.filter { $0 == "WAIT" }.count, 1, "\(visible)")
-        XCTAssertTrue(visible.contains("子代理 2"), "等你時子代理數也顯示")
-        let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: header).first)
-        XCTAssertTrue(badge.isShowingPlate)
-    }
-
-    func testRunningPaneHeaderStaysGlyphOnly() throws {
-        let header = PaneHeaderView(pane: PaneID())
-        header.update(PaneHeader(title: "claude", status: .running, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
-                                 directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
-
-        XCTAssertFalse(visibleTexts(in: header).contains("RUN"), "執行中只有符號")
-        let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: header).first)
-        XCTAssertEqual(badge.style, .glyph)
-        XCTAssertFalse(badge.isShowingPlate)
+        for status in [SessionStatus.waiting, .running] {
+            header.update(PaneHeader(title: "claude", status: status, codingAgent: .claude, agentBadge: AgentBadge(running: 2),
+                                     directory: "~/w", isZoomed: false, canZoom: false), isActive: true)
+            let visible = visibleTexts(in: header)
+            XCTAssertFalse(visible.contains("WAIT") || visible.contains("RUN"), "\(visible)")
+            XCTAssertTrue(visible.contains("子代理 2"), "子代理數照常顯示")
+            let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: header).first)
+            XCTAssertEqual(badge.status, status)
+            XCTAssertEqual(badge.frame.width, StatusBadge.size)
+        }
     }
 
     func testSubagentCountOpensInspectorOnThatPane() throws {

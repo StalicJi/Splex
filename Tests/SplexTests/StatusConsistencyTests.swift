@@ -111,21 +111,12 @@ final class StatusConsistencyTests: XCTestCase {
         XCTAssertNil(NSApp.dockTile.badgeLabel, "Dock 只算還沒看過的提示")
     }
 
-    /// Sidebar 只在「同一個 Workspace 由非 WAIT 變成 WAIT」時閃（`setStatus(_:previous:)`）。
-    /// 鎖住交給 Sidebar 的狀態：看過之後每一次重繪都維持 WAIT，沒有掉成 RUN 再回到 WAIT 的轉換，
-    /// 所以每輪 refresh 都不會重閃。
-    /// 一開始由 RUN 變 WAIT 那次本來就該閃；測試視窗沒有實際繪製，動畫結束後也不會從 layer 移除，
-    /// 所以 refresh 前就在閃的狀態欄位不算，只檢查 refresh 後才開始閃的。
-    func testSeenStillWaitingDoesNotFlashAgain() throws {
-        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
+    /// 鎖住交給 Sidebar 的狀態：看過之後每一次重繪都維持 WAIT，沒有掉成 RUN 再回到 WAIT。
+    func testSeenStillWaitingStaysWaiting() throws {
         let scene = try makeScene()
         try startWaitingAndSeeIt(scene)
         workspaces.selectWorkspace(scene.b)
         scene.window.contentView?.layoutSubtreeIfNeeded()
-        func flashingBadges() -> Set<ObjectIdentifier> {
-            Set(descendants(of: StatusBadge.self, in: scene.window.contentView).filter(\.isFlashing).map(ObjectIdentifier.init))
-        }
-        let flashingBeforeRefresh = flashingBadges()
 
         var statusesGivenToSidebar: [SessionStatus?] = []
         let showChange = workspaces.onChange
@@ -133,19 +124,16 @@ final class StatusConsistencyTests: XCTestCase {
             showChange?(change)
             statusesGivenToSidebar.append(workspaces.status(ofWorkspace: scene.a))
         }
-        var startedFlashingOnRefresh: Set<ObjectIdentifier> = []
         for _ in 0..<2 {
             refreshAgents(scene.window) {
                 // 在同一輪讀完、還沒回到 RunLoop 時就排版並檢查。
                 scene.window.contentView?.layoutSubtreeIfNeeded()
                 statusesGivenToSidebar.append(self.workspaces.status(ofWorkspace: scene.a))
-                startedFlashingOnRefresh.formUnion(flashingBadges().subtracting(flashingBeforeRefresh))
             }
         }
 
         XCTAssertFalse(statusesGivenToSidebar.isEmpty)
         XCTAssertTrue(statusesGivenToSidebar.allSatisfy { $0 == .waiting }, "看過之後一直是 WAIT：\(statusesGivenToSidebar)")
-        XCTAssertTrue(startedFlashingOnRefresh.isEmpty, "refresh 後沒有狀態欄位開始閃")
         XCTAssertEqual(try sidebarBadge(of: scene.a).status, .waiting)
     }
 

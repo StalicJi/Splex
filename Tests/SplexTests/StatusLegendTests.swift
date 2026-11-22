@@ -46,7 +46,7 @@ final class StatusLegendTests: XCTestCase {
         XCTAssertEqual(texts.filter { $0.contains("過期") }.count, 1, "只有獨立那一行提到過期：\(texts)")
         let staleLabel = try XCTUnwrap(allSubviews(of: contentView).compactMap { $0 as? NSTextField }
             .first { $0.stringValue == "（過期）" })
-        XCTAssertLessThanOrEqual(staleLabel.intrinsicContentSize.width, StatusBadge.fullWidth, "和符號同一欄，不被截掉")
+        XCTAssertLessThanOrEqual(staleLabel.intrinsicContentSize.width, StatusLegendWindowController.sampleWidth, "和符號同一欄，不被截掉")
     }
 
     func testLegendExplainsGroupRowAndSSHRow() throws {
@@ -89,6 +89,6 @@ final class StatusLegendTests: XCTestCase {
         let texts = allSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
 
         XCTAssertTrue(texts.contains { $0.hasPrefix("輪到你") && $0.contains("長指令結束") }, "\(texts)")
-        XCTAssertTrue(texts.contains { $0.hasPrefix("啟動失敗") && $0.contains("長指令失敗") }, "\(texts)")
+        XCTAssertTrue(texts.contains { $0.hasPrefix("失敗：啟動失敗") && $0.contains("長指令失敗") }, "\(texts)")
     }
 }

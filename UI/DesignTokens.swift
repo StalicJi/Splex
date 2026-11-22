@@ -13,7 +13,7 @@ enum Spacing {
 
 /// 外框只用一個字級（12pt），層次只靠字重、大寫、反白與分隔線，跟終端機狀態列的做法一樣。
 ///
-/// 等寬字只用在資料上（狀態字、branch、路徑、編號、數量）：11pt 的 SF Mono 在視覺上與 12pt 的 SF Pro 等高。
+/// 等寬字只用在資料上（代號、branch、路徑、編號、數量）：11pt 的 SF Mono 在視覺上與 12pt 的 SF Pro 等高。
 @MainActor
 enum Typography {
     /// 名稱與一般文字。
@@ -24,7 +24,7 @@ enum Typography {
     static let data = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     /// 作用中窗格標題列的名稱：等寬字加粗。
     static let dataEmphasized = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
-    /// 狀態字（WAIT／RUN／EXIT／FAIL）。
+    /// 短代號（SSH、子代理數、Git 變更狀態、用量百分比）。
     static let token = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
 
     /// 區段標題（WORKSPACES）：同一個字級，靠大寫、字重與字距區分層次。
@@ -94,7 +94,7 @@ enum PaneCard {
 
 /// Inspector 的分組卡片（`InspectorGroupView`）：無彩淺底、圓角、無陰影，把同一件事的資訊收在一起。
 ///
-/// 底色是無彩的灰，不是狀態色，所以不違反 One Plate Rule（WAIT 仍是唯一的有色色塊）。
+/// 底色是無彩的灰，不是狀態色。
 @MainActor
 enum InspectorGroup {
     static let cornerRadius: CGFloat = 8

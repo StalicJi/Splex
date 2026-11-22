@@ -99,13 +99,12 @@ final class StatusTallyView: NSView {
         return (glyph, count)
     }
 
-    /// 和狀態欄位的彩色文字同一套顏色（對比不足時自動調整），但不畫 WAIT 色塊：色塊只留給狀態欄位。
+    /// 符號和狀態欄位同色；數字是文字，對比不足時一律調整。
     private func applyColors() {
         for (item, views) in zip(displayedItems, itemViews) {
-            let color = StatusColors.resolve(
-                item.status, palette: StatusBadge.palette, appearance: effectiveAppearance, isPlate: false).foreground
-            views.glyph.contentTintColor = color
-            views.count.textColor = color
+            let appearance = effectiveAppearance
+            views.glyph.contentTintColor = StatusColors.symbolColor(for: item.status, palette: StatusBadge.palette, appearance: appearance)
+            views.count.textColor = StatusColors.color(for: item.status, palette: StatusBadge.palette, appearance: appearance)
         }
     }
 }

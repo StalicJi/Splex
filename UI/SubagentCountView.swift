@@ -2,7 +2,7 @@ import AppKit
 
 /// 窗格標題列 AI icon 旁的子代理計數：`子代理 2` 表示兩個子代理執行中，0 個時隱藏。
 ///
-/// 只是文字，不畫色塊（色塊只給 WAIT，由標題列的 `StatusBadge` 負責）；點一下打開 Inspector。
+/// 只是文字，不畫色塊；點一下打開 Inspector。
 @MainActor
 final class SubagentCountView: NSView {
     private static let height: CGFloat = 16
@@ -71,8 +71,7 @@ final class SubagentCountView: NSView {
         toolTip = spokenText
         guard let badge else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let running = StatusColors.resolve(
-                .running, palette: StatusBadge.palette, appearance: effectiveAppearance, isPlate: false).foreground
+            let running = StatusColors.color(for: .running, palette: StatusBadge.palette, appearance: effectiveAppearance)
             label.attributedStringValue = NSAttributedString(
                 string: "子代理 \(badge.running)", attributes: [.foregroundColor: running, .font: Typography.token])
         }

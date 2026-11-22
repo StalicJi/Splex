@@ -3,8 +3,8 @@ import AppKit
 /// Inspector「AI 窗格」裡的一張卡片：一個執行 Claude Code 或 Codex 的窗格。
 /// 標題列是主對話（AI icon、標題、狀態），第二行是 `Tab N · 說明`，下面是最後一則回答與執行中、失敗的子代理。
 ///
-/// 資料來自 `AgentPaneSummary`；狀態一律用 `StatusBadge`，與 Sidebar 同一套符號、狀態字與顏色，
-/// 在等你是唯一的色塊（One Plate Rule）。作用中的窗格只用標題字重區分，不加底色。
+/// 資料來自 `AgentPaneSummary`；狀態一律用 `StatusBadge`，與 Sidebar 同一套符號與顏色。
+///作用中的窗格只用標題字重區分，不加底色。
 ///
 /// 整張卡片是一個按鈕：點擊切換到這個終端機；子代理列仍各自是輔助功能元素。
 @MainActor
@@ -17,7 +17,6 @@ final class AgentPaneCardView: NSView {
         didSet {
             guard isCompact != oldValue else { return }
             group.isCompact = isCompact
-            header.isCompact = isCompact
             subagentTree.isCompact = isCompact
             redraw()
         }
@@ -155,10 +154,6 @@ private extension AgentPaneSummary.Detail {
 @MainActor
 private final class MainConversationHeaderView: NSView {
     private static let iconSize: CGFloat = 12
-
-    var isCompact = false {
-        didSet { badge.style = isCompact ? .glyph : .full }
-    }
 
     let titleLabel = NSTextField(labelWithString: "")
     private let icon = NSImageView()
@@ -364,7 +359,7 @@ private final class SubagentRowView: NSView {
     init(subagent: Subagent, now: Date, isCompact: Bool, branch: TreeBranchView) {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("subagentRow")
-        let badge = StatusBadge(style: isCompact ? .glyph : .full)
+        let badge = StatusBadge()
         badge.indicator = subagent.state.indicator
 
         let name = NSTextField(labelWithString: subagent.name)

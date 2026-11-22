@@ -17,7 +17,7 @@ final class StatusBadgeTests: XCTestCase {
 
     func testSubagentStates() {
         XCTAssertEqual(Subagent.State.running.indicator,
-                       StatusIndicator(token: "RUN", symbolName: "circle.lefthalf.filled", spokenName: "執行中", tone: .running))
+                       StatusIndicator(token: "RUN", symbolName: "circle.fill", spokenName: "執行中", tone: .running))
         XCTAssertEqual(Subagent.State.completed.indicator,
                        StatusIndicator(token: "DONE", symbolName: "checkmark.circle", spokenName: "完成", tone: .exited))
         XCTAssertEqual(Subagent.State.failed("原因").indicator,
@@ -26,56 +26,65 @@ final class StatusBadgeTests: XCTestCase {
                        StatusIndicator(token: "STOP", symbolName: "stop.circle", spokenName: "停止", tone: .exited))
     }
 
-    func testBadgeShowsDoneAndStop() {
-        let badge = StatusBadge()
-        badge.indicator = Subagent.State.completed.indicator
-        XCTAssertEqual(tokenTexts(in: badge), ["DONE"])
-        XCTAssertEqual(badge.toolTip, "完成")
-        XCTAssertNil(badge.status, "子代理狀態不是終端機狀態")
-        XCTAssertFalse(badge.isShowingPlate)
-        badge.indicator = Subagent.State.stopped.indicator
-        XCTAssertEqual(tokenTexts(in: badge), ["STOP"])
-        XCTAssertEqual(badge.fittingSize.width, StatusBadge.fullWidth, accuracy: 0.5, "寬度與 Sidebar 的狀態欄位一致")
+    /// 使用者 2026-11-22 決定：只留圓點，綠色實心＝RUN、空心＝IDLE、黃色實心＝WAIT；EXIT、FAIL 保留原本的符號。
+    func testTerminalStatusSymbols() {
+        XCTAssertEqual(SessionStatus.running.symbolName, "circle.fill")
+        XCTAssertEqual(SessionStatus.waiting.symbolName, "circle.fill")
+        XCTAssertEqual(SessionStatus.idle.symbolName, "circle")
+        XCTAssertEqual(SessionStatus.exited.symbolName, "circle.slash")
+        XCTAssertEqual(SessionStatus.failed.symbolName, "xmark.circle.fill")
     }
 
-    /// 終端機狀態仍可直接設定與讀回；WAIT 是色塊。
-    func testSessionStatusRoundTripsAndWaitIsPlate() {
+    /// RUN 和 WAIT 同一個符號，只靠顏色區分：兩者的顏色在深淺外觀下都不能一樣。
+    func testRunAndWaitDifferOnlyByColor() throws {
+        for name in [NSAppearance.Name.darkAqua, .aqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: name))
+            let run = StatusColors.color(for: .running, palette: nil, appearance: appearance)
+            let wait = StatusColors.color(for: .waiting, palette: nil, appearance: appearance)
+            XCTAssertNotEqual(run, wait, "\(name)")
+            XCTAssertGreaterThan(run.greenComponent, run.redComponent, "RUN 是綠色（\(name)）")
+            XCTAssertGreaterThan(wait.redComponent, wait.blueComponent, "WAIT 是黃色（\(name)）")
+        }
+    }
+
+    /// WAIT 的實心圓用主題原本的黃，淺色外觀下也不調成橄欖色；計數數字（文字）仍調到 4.5:1。
+    func testWaitSymbolKeepsThemeYellow() throws {
+        let yellow = NSColor(srgbRed: 0xB5 / 255.0, green: 0x89 / 255.0, blue: 0, alpha: 1)
+        let palette = ANSIPalette(red: .red, green: .green, yellow: yellow, brightBlack: .gray)
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        let symbol = StatusColors.symbolColor(for: .waiting, palette: palette, appearance: light)
+        XCTAssertEqual(symbol.contrastRatio(with: yellow), 1, accuracy: 0.01)
+        var background = NSColor.white
+        light.performAsCurrentDrawingAppearance { background = NSColor.windowBackgroundColor.resolvedSRGB }
+        let text = StatusColors.color(for: .waiting, palette: palette, appearance: light)
+        XCTAssertGreaterThanOrEqual(text.contrastRatio(with: background), StatusColors.minimumTextContrast)
+    }
+
+    /// 每個狀態都只有一顆符號、不寫狀態字，寬度固定；名稱在 tooltip。
+    func testBadgeShowsOnlyTheSymbol() {
+        let badge = StatusBadge()
+        for indicator in SessionStatus.allCases.map(\.indicator) + [Subagent.State.completed.indicator, Subagent.State.stopped.indicator] {
+            badge.indicator = indicator
+            XCTAssertTrue(texts(in: badge).isEmpty, "\(indicator.token) 不寫狀態字")
+            XCTAssertEqual(badge.symbolName, indicator.symbolName)
+            XCTAssertEqual(badge.toolTip, indicator.spokenName)
+            XCTAssertEqual(badge.fittingSize.width, StatusBadge.size, accuracy: 0.5)
+        }
+        badge.indicator = Subagent.State.completed.indicator
+        XCTAssertNil(badge.status, "子代理狀態不是終端機狀態")
+    }
+
+    /// 終端機狀態可直接設定與讀回；沒有底色色塊。
+    func testSessionStatusRoundTripsWithoutPlate() {
         let badge = StatusBadge()
         badge.status = .waiting
         XCTAssertEqual(badge.status, .waiting)
         XCTAssertEqual(badge.indicator, SessionStatus.waiting.indicator)
-        XCTAssertTrue(badge.isShowingPlate)
-        badge.status = .running
-        XCTAssertFalse(badge.isShowingPlate)
+        XCTAssertNil(badge.layer?.backgroundColor)
+        XCTAssertTrue(badge.layer?.sublayers?.allSatisfy { $0.backgroundColor == nil } ?? true)
     }
 
-    /// 清單剛建立的 cell 還沒放進視窗就設定狀態；變成 WAIT 的閃爍要等放進視窗才播放。
-    func testFlashRequestedBeforeWindowPlaysOnceInWindow() throws {
-        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 40), styleMask: [], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.orderOut(nil) }
-
-        let badge = StatusBadge()
-        badge.setStatus(.waiting, previous: .running)
-        XCTAssertFalse(badge.isFlashing, "還沒放進視窗，先不播放")
-        window.contentView?.addSubview(badge)
-        XCTAssertTrue(badge.isFlashing, "放進視窗時補播")
-
-        let firstShown = StatusBadge()
-        firstShown.setStatus(.waiting, previous: nil)
-        window.contentView?.addSubview(firstShown)
-        XCTAssertFalse(firstShown.isFlashing, "第一次顯示就是 WAIT 不閃")
-
-        let resolved = StatusBadge()
-        resolved.setStatus(.waiting, previous: .running)
-        resolved.setStatus(.running, previous: .waiting)
-        window.contentView?.addSubview(resolved)
-        XCTAssertFalse(resolved.isFlashing, "放進視窗前已經不是 WAIT，就不播放")
-    }
-
-    /// 直接 addSubview（沒經過 NSStackView）時，frame 換算出的約束要和自己的寬高一致，
-    /// 否則 Auto Layout 會打破寬高約束、色塊縮成 0×0。
+    /// 直接 addSubview（沒經過 NSStackView）時，frame 換算出的約束要和自己的寬高一致，不能有約束衝突。
     func testBadgeAddedWithoutStackKeepsItsSize() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 40), styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -83,34 +92,17 @@ final class StatusBadgeTests: XCTestCase {
         let container = try XCTUnwrap(window.contentView)
 
         let badge = StatusBadge()
+        badge.status = .running
         container.addSubview(badge)
         container.layoutSubtreeIfNeeded()
-        XCTAssertEqual(badge.frame.size, NSSize(width: StatusBadge.fullWidth, height: 16))
-
-        badge.style = .glyph
-        container.layoutSubtreeIfNeeded()
-        XCTAssertEqual(badge.frame.size, NSSize(width: 16, height: 16), "切換樣式後 frame 跟著改")
-        XCTAssertEqual(layoutConflicts, [], "放進畫面與切換樣式都不應該有約束衝突")
+        XCTAssertEqual(badge.frame.size, NSSize(width: StatusBadge.size, height: StatusBadge.size))
+        XCTAssertEqual(layoutConflicts, [], "放進畫面不應該有約束衝突")
     }
 
-    /// 精簡樣式只有符號，WAIT 也不畫色塊（與 Tab 列相同）；可以在執行中切換。
-    func testStyleCanSwitchToGlyph() {
-        let badge = StatusBadge()
-        badge.status = .waiting
-        badge.style = .glyph
-        XCTAssertEqual(badge.fittingSize.width, 16, accuracy: 0.5)
-        XCTAssertFalse(badge.isShowingPlate)
-        XCTAssertTrue(tokenTexts(in: badge).isEmpty)
-        badge.style = .full
-        XCTAssertEqual(badge.fittingSize.width, StatusBadge.fullWidth, accuracy: 0.5)
-        XCTAssertTrue(badge.isShowingPlate)
-        XCTAssertEqual(tokenTexts(in: badge), ["WAIT"])
-    }
-
-    private func tokenTexts(in root: NSView) -> [String] {
+    private func texts(in root: NSView) -> [String] {
         root.subviews.flatMap { subview -> [String] in
             guard !subview.isHidden else { return [] }
-            return ((subview as? NSTextField).map { [$0.stringValue] } ?? []) + tokenTexts(in: subview)
+            return ((subview as? NSTextField).map { [$0.stringValue] } ?? []) + texts(in: subview)
         }
     }
 }

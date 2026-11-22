@@ -87,13 +87,12 @@ final class AgentWorkbenchViewTests: XCTestCase {
         XCTAssertEqual(countEntries(in: group), [.init(status: .running, number: "1"), .init(status: .idle, number: "2")])
     }
 
-    func testHeaderOrdersWaitFailRunIdleAndShowsGlyphOnlyBadges() throws {
+    func testHeaderOrdersWaitFailRunIdle() throws {
         let workbench = laidOut(AgentWorkbenchView())
         workbench.show([.idle, .running, .failed, .waiting].map { summary(status: $0) }, now: now)
 
         let group = try countGroup(in: workbench)
         XCTAssertEqual(countEntries(in: group).map(\.status), [.waiting, .failed, .running, .idle])
-        XCTAssertTrue(descendants(of: StatusBadge.self, in: group).allSatisfy { $0.style == .glyph })
     }
 
     func testHeaderHidesZeroKindsAndFailOnlyWhenPresent() throws {
@@ -136,7 +135,6 @@ final class AgentWorkbenchViewTests: XCTestCase {
         workbench.layoutSubtreeIfNeeded()
 
         let group = try countGroup(in: workbench)
-        XCTAssertTrue(descendants(of: StatusBadge.self, in: group).allSatisfy { $0.style == .glyph })
         XCTAssertLessThanOrEqual(group.convert(group.bounds, to: workbench).maxX, workbench.bounds.width)
         XCTAssertLessThan(group.frame.height, 24, "同一行")
     }

@@ -117,17 +117,17 @@ components:
 
 **Creative North Star: "The Status Line"**
 
-Splex 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。它拒絕 macOS source list 常見的「彩色圓點＋說明文字」，改成一欄可以由上而下一眼掃完的狀態字（WAIT／RUN／IDLE／EXIT／FAIL），讓「哪個 agent 在等我」成為整個畫面唯一大聲的東西。
+Splex 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。狀態欄位是一欄可以由上而下一眼掃完的狀態圓點：綠色實心＝RUN、空心＝IDLE、黃色實心＝WAIT（使用者 2026-11-22 決定拿掉 WAIT／RUN／IDLE 狀態字），讓「哪個 agent 在等我」一眼看得出來。
 
 外框是系統原生的：半透明側欄材質、系統語意色、SF Pro 與 SF Mono、SF Symbols，自動跟隨淺色／深色外觀與輔助功能設定。狀態色不是 App 自己挑的，而是直接取自使用者 Ghostty 主題的 ANSI 色盤，所以外框與任何終端機配色都屬於同一個世界；沒有主題時退回系統色。外框整體只用一個字級（12pt），層次只靠字重、大寫、反白與細分隔線。
 
-密度高而安靜：開著（RUN、IDLE）是預設狀態，不需要被強調；顏色只出現在狀態與可操作元素上；唯一的有色色塊是 WAIT。
+密度高而安靜：開著（RUN、IDLE）是預設狀態，不需要被強調；顏色只出現在狀態與可操作元素上；狀態不畫色塊。
 
 **Key Characteristics:**
-- 單一字級（12pt SF Pro），等寬字（11pt SF Mono）只用於狀態字與資料。
-- 全 App 共用同一個狀態欄位元件：SF Symbol＋等寬狀態字，固定寬度上下對齊。
+- 單一字級（12pt SF Pro），等寬字（11pt SF Mono）只用於代號與資料。
+- 全 App 共用同一個狀態欄位元件：一顆 SF Symbol，固定寬度上下對齊。
 - 狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、紅＝FAIL、亮黑＝IDLE／EXIT）；RUN 例外，固定用亮綠。
-- WAIT 是唯一的有色反白色塊；選取中的 Tab 與 Sidebar 選取卡片同樣是無彩的淺灰底。
+- 狀態不畫色塊；選取中的 Tab 與 Sidebar 選取卡片是無彩的淺灰底。
 - 原生材質與系統語意色，無自訂陰影、無漸層。
 
 ## Colors
@@ -135,12 +135,12 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 色盤是借來的：狀態色屬於使用者的終端機主題，其餘全部是 macOS 系統語意色。frontmatter 的數值是淺色外觀下的系統退回值，實際顏色在執行時由主題與外觀解析。
 
 ### Primary
-- **Prompt Yellow**（WAIT，主題 ANSI yellow，退回 `systemYellow`）：只用於 WAIT 色塊。直接使用主題原色、不做對比調整，色塊上的文字在黑與白之中選對背景較高者。色塊不需要對視窗背景達到 3:1，因為狀態同時由狀態字與 SF Symbol 表達；保留主題原色才認得出是同一個黃。
+- **Prompt Yellow**（WAIT，主題 ANSI yellow，退回 `systemYellow`）：WAIT 的實心圓直接用主題原色、不做對比調整（淺色外觀下調到 4.5:1 會變成橄欖色，認不出是黃；使用者 2026-11-22 要「黃全滿」），跟原本的 WAIT 色塊同一個顏色；計數數字是文字，照 Legible Text Rule 調整。
 
 ### Secondary
-- **Running Green**（RUN，固定色：深色外觀 `#4CD964`、淺色外觀 `#18773A`，不取主題 ANSI green）：Sidebar、Tab 列、窗格標題列、狀態列、Inspector 的 RUN 狀態字與符號，以及子代理計數與「檢查通過」符號。理由：常見主題（例如 Ghostty 預設）的綠偏橄欖色，小符號看起來接近灰白，認不出在跑。兩個值本身都對 `windowBackgroundColor` 達到 4.5:1。
-- **Failure Red**（FAIL，主題 ANSI red，退回 `systemRed`）：啟動失敗與長指令失敗的狀態字與符號，以及我的單檢視「更新失敗」的符號。
-- **Exited Gray**（IDLE／EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：閒置與已結束的狀態字與符號。
+- **Running Green**（RUN，固定色：深色外觀 `#4CD964`、淺色外觀 `#18773A`，不取主題 ANSI green）：Sidebar、Tab 列、窗格標題列、狀態列、Inspector 的 RUN 符號，以及子代理計數與「檢查通過」符號。理由：常見主題（例如 Ghostty 預設）的綠偏橄欖色，小符號看起來接近灰白，認不出在跑。兩個值本身都對 `windowBackgroundColor` 達到 4.5:1。
+- **Failure Red**（FAIL，主題 ANSI red，退回 `systemRed`）：啟動失敗與長指令失敗的符號，以及我的單檢視「更新失敗」的符號。
+- **Exited Gray**（IDLE／EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：閒置與已結束的符號。
 
 ### Neutral
 - **Label**（`labelColor`）：名稱與主要文字；選取中 Tab 的底色（0.88 不透明度）。
@@ -153,9 +153,9 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Named Rules
 **The Borrowed Palette Rule.** 狀態色一律從 `ANSIPalette` 解析（`StatusColors.resolve`），沒有主題時退回對應的系統色。不要為狀態寫死自訂色值。
 
-**The Legible Text Rule.** 非色塊的狀態字（RUN／IDLE／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。
+**The Legible Text Rule.** 狀態符號與計數（WAIT／RUN／IDLE／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。
 
-**The One Plate Rule.** WAIT 是唯一的有色色塊。其他狀態只有彩色文字，選取中的 Tab 與 Sidebar 選取卡片是無彩的淺灰底；新增狀態或元件不得再引入第二種有色色塊。
+**The One Plate Rule.** 狀態一律只用彩色符號，不畫有色色塊（WAIT 原本是唯一的黃色色塊，使用者 2026-11-22 決定拿掉，改成黃色實心圓）。選取中的 Tab 與 Sidebar 選取卡片是無彩的淺灰底；新增狀態或元件不得引入有色色塊（我的單的藍點與 Closed 膠囊是下面寫明的例外）。
 
 **The Color Means State Rule.** 顏色只用在狀態與可操作元素上；名稱、標題、資料一律使用系統語意灰階。
 
@@ -172,12 +172,12 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES，以及 Inspector 分組卡片外的標題（「AI 窗格」這種中文標題不必大寫）。用 SF Pro 而不是等寬字，因為標題不是資料。
 - **Subsection Title**（400，12pt，`secondaryLabelColor`，不全大寫，`Typography.subsectionTitle`）：卡片內的 L2 小標（Inspector 的「子代理」）。比 Section Header 低一階，靠字重與大小寫區分，不換字級；右側可放數量。
 - **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號、SSH 列的連線目標（`user@host` 或 Host 別名）。
-- **Token**（SF Mono 600，11pt）：狀態字 WAIT／RUN／EXIT／FAIL。
+- **Token**（SF Mono 600，11pt）：短代號（`SSH`、子代理數、Git 變更狀態、用量百分比）。
 
 ### Named Rules
 **The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。唯一例外是閱讀區（`ReadingType`）：我的單詳細內容的單標題 15pt semibold、描述與留言內文 13pt（等寬 12pt，行距 1.35 倍）、Markdown 標題依層級 `#` 20pt、`##` 17pt、`###` 15pt（`ReadingType.headingSize`，比照 GitLab，使用者 2026-11-21 決定），因為那裡是讀長文的地方，不是外框；同一區的單號、byline、小標、按鈕仍是 12pt。
 
-**The Mono Is Data Rule.** 等寬字只用在狀態字與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro。SSH 列的名稱是連線目標，算資料，所以用等寬字。
+**The Mono Is Data Rule.** 等寬字只用在代號與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro。SSH 列的名稱是連線目標，算資料，所以用等寬字。
 
 ## Layout
 
@@ -187,13 +187,13 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 - **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是「Splex」文字（系統標題列字型；使用者 2026-11-22 決定拿掉 App 圖示），不加邊框、沒有膠囊背景；右側由左至右是四顆按鈕（包成一個 `NSToolbarItemGroup`，每顆是 20pt 寬的 `CompactToolbarItem`，相鄰中心相距 28pt；系統單獨的工具列項目一顆至少 36pt，使用者 2026-11-22 決定收緊）：我的單（`list.bullet.rectangle`，tooltip「我的單（⌃⌘G）」，有未讀時接著分 repo 寫「：l1-ems 2、go-device-simulator 1」；按下一律彈出分 repo 的未讀選單（見「我的單檢視」的「分 repo 未讀選單」，使用者 2026-11-16 決定），⌃⌘G 仍直接開關清單；選單「顯示方式 › 我的單 › 全部標為已讀」（無快捷鍵，未讀總數大於 0 才可按）可清掉兩個來源全部未讀，包含沒有對應 Workspace 的專案；設定了 GitLab 網址或勾選了 GitHub 才出現在工具列上，兩個都沒有時不顯示，開著時呈開啟狀態；右上角紅圈顯示全部專案的未讀總數（新單＋未讀留言），0 時不顯示；背景每 5 分鐘更新；這是使用者 2026-11-13 改變的決定，取代 GitLab spec 的「標題列按鈕不帶數字」）、Git 歷史、需要注意（「輪到你」的終端機清單，tooltip 寫新的與仍在等的數量，⌥⌘U 也能叫出）、Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
 - **Sidebar：** 內容左起點 20pt（列內容比 source list 的 16pt 再內縮 4pt，標題跟著對齊）；Workspace 清單的捲軸只在超出版面時顯示；每個 Workspace 一列 60pt（通知一行放不下、要換兩行時 74pt；一行放得下維持 60pt，Sidebar 拖寬拖窄時重新判斷）、兩行；選取列是自繪的卡片（`SidebarTableRowView`，選取的 Workspace 有 SSH 列時連 SSH 列一起包住，見下一段）：`quaternaryLabelColor` 底、1pt `tertiaryLabelColor` 細框（Sidebar 取得鍵盤焦點時改 `controlAccentColor`）、10pt 圓角、無陰影，離 Sidebar 左右邊緣 4pt、上下內縮 4pt（卡片高 52pt，相鄰兩列留 8pt），卡片內左右留白約 16pt、兩行文字上下置中；第一行為狀態欄位＋名稱＋狀態計數（見 Sidebar Row）＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。列上狀態取彙總，第二行是最新一筆提示，兩者可能不同級（例如 WAIT 色塊配上指令失敗的說明）。
-- **Sidebar 群組列與 SSH 列：** 同一個 Project 有 2 個以上 Workspace 時，成員收在一條群組列底下。任務 Workspace（工作目錄在 `<repo>.worktrees/` 裡）也收進它的專案群組、算在成員數裡，新任務排在群組最後；任務不佔 `⌘` 編號（列上不寫 `⌘N`，編號只給一般 Workspace，開任務、結束任務都不會推動其他 Workspace 的編號），上一個／下一個 Workspace 照文件順序仍會走到任務（使用者 2026-11-16 決定，取代 spec D3「任務不併入群組」）。群組、成員、SSH 三層要一眼分得出來，群組列的樣式參考 Orca 的專案列。群組列高 32pt、一行：`folder.fill` 資料夾圖示（11pt、`secondaryLabelColor`）從狀態欄左緣開始（和 Workspace 列狀態符號的左緣、`WORKSPACES` 標題同一條線），粗體（Text Emphasized）的 Project 名稱緊接在圖示後面，所以群組名稱在成員名稱的左邊（父層在左、子層在右）；右側由左到右是收合時的整組狀態、收合時的狀態計數、Data 字型的成員數（`5 個`）、列尾 chevron。狀態計數和 Workspace 列同一套規則（`StatusTally`，見 Sidebar Row），算的是全部成員的終端機，和成員數之間留 `Spacing.small`；展開時成員各自有計數，群組列不顯示；語音標籤寫「終端機 2 個輪到你、3 個執行中」，加上「終端機」和數 Workspace 的「N 個在等你」區分（使用者 2026-11-16 決定）。整組狀態是全部成員的彙總（`SessionStatus.summary`，WAIT 優先）：WAIT 或 FAIL 用完整樣式（WAIT 是色塊、FAIL 是狀態字），其他狀態只有符號；展開時成員各自有狀態，這裡不顯示也不留寬；成員由非 WAIT 變成 WAIT 時，群組列的 WAIT 色塊照既有規則閃一下。名稱放不下時才截斷名稱尾端，圖示、狀態、成員數、chevron 不壓縮。群組列點一下只展開或收合，不切換 Workspace，不是選取列。收合時整組收起：成員和它們的 SSH 列都不顯示，選取中、WAIT、FAIL 的成員也一樣。群組之間不畫線，靠留白分開：群組列上方、群組最後一列（展開時是最後一個成員或它的最後一條 SSH 列，收合時是群組列本身）下方各留 10pt；兩組相鄰時只留一次（不疊成 20pt），清單第一列是群組列時上方不留。留白算在列高裡，由列框（`SidebarTableRowView`）把 cell 放在留白以外，cell 裡的內容和沒有留白的列相同，選取卡片也不包到留白。成員列沿用 60／74pt，名稱內縮 8pt、中段截斷。Workspace 底下的 SSH 列高 24pt、一行：狀態欄（照留 52pt 的寬，不放狀態符號）、連線圖示、Token 字型的 `SSH` 文字（一律 `secondaryLabelColor`，無框無底色）、名稱（Data 字型、頭部截斷）；`SSH` 與名稱比成員名稱再內縮 12pt（比未分組的名稱多 20pt）。連線圖示是 12pt 的 SF Symbol，在 `SSH` 前 4pt、和 `SSH` 垂直置中：連線中（含未保存的手打 ssh）是 `network`、`labelColor`；未連線是 `network.slash`、`secondaryLabelColor`，名稱也轉灰；遠端響鈴（連線中且狀態是 WAIT，讀 `status(of:)`）時圖示轉成 WAIT 的顏色，和 `StatusBadge` 同一個來源（終端機主題的黃色）。選取卡片包住選取的 Workspace 和它的 SSH 列：各列的列框各畫一段（上、中、下段），接起來是一張卡片，圓角只在整張卡片的上下兩端，段與段之間不畫橫線，焦點外框也照分段畫；沒有 SSH 列時是完整的一張；有 SSH 列時，卡片的下段貼齊最後一條 SSH 列的底。選取的 Workspace 在收合的群組裡時（`⌘` 數字、上一個／下一個 Workspace、`⇧⌘U`、通知、Inspector 卡片都不展開群組），卡片畫在群組列上（上下內縮 2pt），這只是畫面標示：表格沒有選取列，群組列仍然不是選取列，語音標籤加上「含目前的 Workspace」；這時 `↑`／`↓` 從群組列的位置移到上方或下方最近的 Workspace，`→` 展開群組、卡片回到該成員，`←` 不做事。換選取只更新受影響的列框，不重載表格。展開與收合不做動畫。
+- **Sidebar 群組列與 SSH 列：** 同一個 Project 有 2 個以上 Workspace 時，成員收在一條群組列底下。任務 Workspace（工作目錄在 `<repo>.worktrees/` 裡）也收進它的專案群組、算在成員數裡，新任務排在群組最後；任務不佔 `⌘` 編號（列上不寫 `⌘N`，編號只給一般 Workspace，開任務、結束任務都不會推動其他 Workspace 的編號），上一個／下一個 Workspace 照文件順序仍會走到任務（使用者 2026-11-16 決定，取代 spec D3「任務不併入群組」）。群組、成員、SSH 三層要一眼分得出來，群組列的樣式參考 Orca 的專案列。群組列高 32pt、一行：`folder.fill` 資料夾圖示（11pt、`secondaryLabelColor`）從狀態欄左緣開始（和 Workspace 列狀態符號的左緣、`WORKSPACES` 標題同一條線），粗體（Text Emphasized）的 Project 名稱緊接在圖示後面，所以群組名稱在成員名稱的左邊（父層在左、子層在右）；右側由左到右是收合時的整組狀態、收合時的狀態計數、Data 字型的成員數（`5 個`）、列尾 chevron。狀態計數和 Workspace 列同一套規則（`StatusTally`，見 Sidebar Row），算的是全部成員的終端機，和成員數之間留 `Spacing.small`；展開時成員各自有計數，群組列不顯示；語音標籤寫「終端機 2 個輪到你、3 個執行中」，加上「終端機」和數 Workspace 的「N 個在等你」區分（使用者 2026-11-16 決定）。整組狀態是全部成員的彙總（`SessionStatus.summary`，WAIT 優先）：顯示最優先的一顆狀態符號，右側接全部成員終端機的計數（規則同 Workspace 列的狀態計數）；展開時成員各自有狀態，這裡不顯示也不留寬。名稱放不下時才截斷名稱尾端，圖示、狀態、成員數、chevron 不壓縮。群組列點一下只展開或收合，不切換 Workspace，不是選取列。收合時整組收起：成員和它們的 SSH 列都不顯示，選取中、WAIT、FAIL 的成員也一樣。群組之間不畫線，靠留白分開：群組列上方、群組最後一列（展開時是最後一個成員或它的最後一條 SSH 列，收合時是群組列本身）下方各留 10pt；兩組相鄰時只留一次（不疊成 20pt），清單第一列是群組列時上方不留。留白算在列高裡，由列框（`SidebarTableRowView`）把 cell 放在留白以外，cell 裡的內容和沒有留白的列相同，選取卡片也不包到留白。成員列沿用 60／74pt，名稱內縮 8pt、中段截斷。Workspace 底下的 SSH 列高 24pt、一行：狀態欄（照留 52pt 的寬，不放狀態符號）、連線圖示、Token 字型的 `SSH` 文字（一律 `secondaryLabelColor`，無框無底色）、名稱（Data 字型、頭部截斷）；`SSH` 與名稱比成員名稱再內縮 12pt（比未分組的名稱多 20pt）。連線圖示是 12pt 的 SF Symbol，在 `SSH` 前 4pt、和 `SSH` 垂直置中：連線中（含未保存的手打 ssh）是 `network`、`labelColor`；未連線是 `network.slash`、`secondaryLabelColor`，名稱也轉灰；遠端響鈴（連線中且狀態是 WAIT，讀 `status(of:)`）時圖示轉成 WAIT 的顏色，和 `StatusBadge` 同一個來源（終端機主題的黃色）。選取卡片包住選取的 Workspace 和它的 SSH 列：各列的列框各畫一段（上、中、下段），接起來是一張卡片，圓角只在整張卡片的上下兩端，段與段之間不畫橫線，焦點外框也照分段畫；沒有 SSH 列時是完整的一張；有 SSH 列時，卡片的下段貼齊最後一條 SSH 列的底。選取的 Workspace 在收合的群組裡時（`⌘` 數字、上一個／下一個 Workspace、`⇧⌘U`、通知、Inspector 卡片都不展開群組），卡片畫在群組列上（上下內縮 2pt），這只是畫面標示：表格沒有選取列，群組列仍然不是選取列，語音標籤加上「含目前的 Workspace」；這時 `↑`／`↓` 從群組列的位置移到上方或下方最近的 Workspace，`→` 展開群組、卡片回到該成員，`←` 不做事。換選取只更新受影響的列框，不重載表格。展開與收合不做動畫。
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
 - **終端機區域：** 每個窗格是一張卡片：上方 32pt 窗格標題列（使用者 2026-11-22 比照 BridgeMind 從 24pt 加高；右側按鈕 24×24、圖示 12pt regular、中心相距 28pt，AI icon 14pt）＋下方終端機。卡片之間、卡片與終端機區域四邊都留 `PaneCard.gap` 8pt 間隙，間隙就是可拖曳的分隔，拖曳範圍再往兩側各多 3pt。Focus Mode 沒有標題列，不畫卡片：終端機滿版貼齊邊緣，窗格之間只留 1pt `separatorColor` 分隔線。
 - **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜目錄｜動作，區段之間以 12pt 高的細分隔線隔開。
 - **Inspector：** 視窗窄到終端機區剩不到 480pt（扣掉 Sidebar 與 Inspector 最小寬度）時自動收起，不動使用者的開關，變寬後再打開；使用者自己按開關時照開，Focus Mode 期間不管（使用者 2026-11-21 決定）。四周 12pt 內距，只有「AI 窗格」一個區段，卡片之間 12pt；卡片內距 8pt（精簡版面 4pt）。寬度窄於 260pt 時改用精簡版面（見 Inspector 分組卡片）。
 
-**The Fixed Column Rule.** 狀態欄位固定寬 52pt（只有符號時 16pt）；沒有終端機時保留寬度但隱藏，同一欄的名稱永遠上下對齊。例外：SSH 列的狀態欄照留 52pt 的寬但不放符號，連線狀態改用 `SSH` 前的圖示（`network`／`network.slash`）；群組列是標題，不佔狀態欄，資料夾圖示從狀態欄左緣開始，收合時的整組狀態放在右側。
+**The Fixed Column Rule.** 狀態欄位固定寬 16pt；沒有終端機時保留寬度但隱藏，同一欄的名稱永遠上下對齊。例外：SSH 列的狀態欄照留 16pt 的寬但不放符號，連線狀態改用 `SSH` 前的圖示（`network`／`network.slash`）；群組列是標題，不佔狀態欄，資料夾圖示從狀態欄左緣開始，收合時的整組狀態放在右側。
 
 ## Elevation & Depth
 
@@ -205,7 +205,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ## Shapes
 
-近乎直角的小圓角，只出現在有底色的元素上：WAIT 色塊 3pt，Tab 6pt（選取與滑過時才看得到），Sidebar 選取卡片 10pt。其餘文字列無外框、無圓角容器。Increase Contrast 開啟時 WAIT 色塊加 1pt `labelColor` 描邊。
+近乎直角的小圓角，只出現在有底色的元素上：Tab 6pt（選取與滑過時才看得到），Sidebar 選取卡片 10pt。其餘文字列無外框、無圓角容器。
 
 圓角容器只有三種：
 
@@ -219,21 +219,19 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Status Column（招牌元件，`StatusBadge`）
 終端機狀態列式的狀態欄位，Sidebar、Tab 列、狀態列、Inspector 共用同一個元件，狀態在全 App 長得一樣。
-- **結構：** SF Symbol（9pt semibold）＋3pt 間距＋Token 狀態字；高 16pt，左右內距 4pt。
-- **符號：** WAIT `circle.fill`、RUN `circle.lefthalf.filled`、IDLE `circle`、EXIT `circle.slash`、FAIL `xmark.circle.fill`。狀態永遠由符號＋文字表達，不只靠顏色。
+- **結構：** 只有一顆 SF Symbol（9pt semibold），16×16pt，符號左內距 4pt；不寫狀態字（使用者 2026-11-22 決定），狀態名稱在 tooltip 與所在列的語音。
+- **符號：** WAIT `circle.fill`（黃）、RUN `circle.fill`（綠）、IDLE `circle`、EXIT `circle.slash`、FAIL `xmark.circle.fill`（紅）；子代理的 DONE `checkmark.circle`、STOP `stop.circle`。**例外：** RUN 和 WAIT 同一個符號，只靠顏色區分（使用者 2026-11-22 決定），色盲或暗螢幕可能不易分辨；tooltip 與語音仍說「執行中／輪到你」。
 - **RUN 與 IDLE：** 終端機開著時，前景有指令在跑、或 AI CLI 主對話在忙是 RUN；Shell 停在提示字元（前景程序是 Shell 本身、不是 `-c` 執行指令）、或 AI CLI 主對話閒置是 IDLE。
 - **Agent 狀態**（Inspector）：卡片的主對話狀態欄位與其他層一樣讀 `WorkspaceManager.status(of:)`，不另外推算（只有子代理在跑時可能是 IDLE，子代理樹裡仍看得到 RUN）；子代理只列 RUN／FAIL（`StatusIndicator`），沿用上面的符號與顏色。
-- **樣式：** 完整版（符號＋狀態字，52pt）與只有符號版（16pt，WAIT 不畫色塊）；同一個元件可在執行中切換（Inspector 變窄時）。窗格標題列平時用只有符號版，WAIT 時切成完整版（色塊＋狀態字），所以標題列上只有這一個 WAIT。
-- **WAIT：** 主題黃色色塊（3pt 圓角，貼合內容寬度），文字黑或白取對比較高者。語音名稱與 tooltip 是「輪到你」（畫面上仍是 WAIT）。
+- **WAIT：** 主題黃色的實心圓，不畫色塊、不閃爍（原本的黃色色塊與變成 WAIT 時閃一次，使用者 2026-11-22 決定拿掉）。語音名稱與 tooltip 是「輪到你」。
 - **檢查符號**（`TaskCheckSummary`，任務列、Sidebar、合併 sheet 共用，畫法沿用只有符號的樣式，9pt semibold，**不畫色塊**）：進行中 `hourglass` 灰、通過 `checkmark.circle` 綠、失敗 `xmark.circle.fill` 紅（與 FAIL 同色）、未完成 `minus.circle` 灰。通過與失敗在檢查之後內容又變了（過期）時，符號改灰、短句加後綴「（過期）」。顏色在顯示它的 view 的外觀下取，符號之外一定有短句或語音名稱，不只靠顏色。
-- **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出狀態字與數量的意思（子代理的 RUN／FAIL 與終端機共用同一套說明），並有一段「檢查」列出四類符號，最後獨立一行說明「（過期）」：過期是通過與失敗的修飾（符號改灰、短句加後綴），不是第五類。
-- **RUN／IDLE／EXIT／FAIL：** 彩色文字，依 Legible Text Rule 調整到 4.5:1。
-- **放在有色底上**（選取中 Tab）：非色塊狀態改用 `foregroundOverride`；WAIT 色塊不受影響。
-- **閃爍：** 同一個對象的狀態真的從非 WAIT 變成 WAIT 時，色塊以 `labelColor` 起始反白閃一次（120ms，ease-out）。cell 重用換對象時不閃；系統「減少動態效果」開啟時不播放。
+- **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出各狀態符號（說明前寫狀態名稱，例如「輪到你：…」）與數量的意思（子代理的 RUN／FAIL 與終端機共用同一套說明），並有一段「檢查」列出四類符號，最後獨立一行說明「（過期）」：過期是通過與失敗的修飾（符號改灰、短句加後綴），不是第五類。
+- **顏色：** 依 Legible Text Rule 調整到 4.5:1。
+- **放在有色底上**（選取中 Tab）：改用 `foregroundOverride`。
 - **輔助功能：** 元件本身不是無障礙元素，狀態的語音名稱併入所在列的 accessibility label；tooltip 為語音名稱。
 
 ### Subagent Count（`SubagentCountView`）
-窗格標題列 AI icon 旁的子代理計數，只有文字「子代理 N」（Token 字型，N 是執行中的子代理數），0 個時隱藏。它不畫色塊（色塊只給 WAIT），WAIT 時照樣顯示；點一下打開 Inspector 並把這個窗格設為作用中。
+窗格標題列 AI icon 旁的子代理計數，只有文字「子代理 N」（Token 字型，N 是執行中的子代理數），0 個時隱藏。它不畫色塊，WAIT 時照樣顯示；點一下打開 Inspector 並把這個窗格設為作用中。
 
 ### Tab（tmux window list）
 - **內容：** Data 字型的編號＋名稱，不是 RUN、IDLE 時加只有符號的狀態旗標；關閉鈕僅在選取或滑過時顯示（以透明度切換，不影響排版與鍵盤操作）。
@@ -243,7 +241,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Sidebar Row（prompt 式列）
 - **第一行：** 狀態欄位、名稱（選取或 WAIT 時 600）、狀態計數、⌘N 快捷鍵（Data）。
-- **狀態計數：** 狀態欄位只顯示彙總後最優先的一個（例如 1 RUN＋2 WAIT 只看得到 WAIT），所以 ⌘N 前面另外列出 WAIT、FAIL、RUN 各有幾個（`● 2  ◐ 1`）：符號與顏色和狀態欄位的彩色文字同一套（`StatusColors`，不畫色塊，色塊仍只有狀態欄位的 WAIT），數字用 Data 字型，和 ⌘N 之間留 `Spacing.small`；數量是 0 的狀態不列，IDLE、EXIT 不算；三種加起來只有 1 個時狀態欄位已經說清楚，整組不顯示。規則只有一個定義（`StatusTally`），tooltip 與 accessibility label 寫「2 個輪到你、1 個執行中」。第二行的數量欄維持原樣（使用者 2026-11-16 決定）。名稱至少留 80pt（名稱本身更短時以名稱為準，`StatusTallyView.minimumNameWidth`），放不下時計數先收起來、不擠名稱（例如 Sidebar 最窄 220pt、名稱又長的列），語音照樣念出計數；判斷只看各欄位要的寬度，收起後重新排版不會來回切換。收合的群組列用同一套規則，見 Layout 的群組列。
+- **狀態計數：** 狀態欄位只顯示彙總後最優先的一個（例如 1 RUN＋2 WAIT 只看得到 WAIT），所以 ⌘N 前面另外列出 WAIT、FAIL、RUN 各有幾個（黃 `● 2`、綠 `● 1`）：符號與顏色和狀態欄位同一套（`StatusColors`），數字用 Data 字型，和 ⌘N 之間留 `Spacing.small`；數量是 0 的狀態不列，IDLE、EXIT 不算；三種加起來只有 1 個時狀態欄位已經說清楚，整組不顯示。規則只有一個定義（`StatusTally`），tooltip 與 accessibility label 寫「2 個輪到你、1 個執行中」。第二行的數量欄維持原樣（使用者 2026-11-16 決定）。名稱至少留 80pt（名稱本身更短時以名稱為準，`StatusTallyView.minimumNameWidth`），放不下時計數先收起來、不擠名稱（例如 Sidebar 最窄 220pt、名稱又長的列），語音照樣念出計數；判斷只看各欄位要的寬度，收起後重新排版不會來回切換。收合的群組列用同一套規則，見 Layout 的群組列。
 - **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。Workspace 有兩個以上窗格（跨 Tab 合計）時，摘要前面加「窗格名稱 · 」（`WorkspaceManager.attentionLine(in:)`，名稱與 Inspector 卡片同一個來源 `paneName(of:)`，拿掉 AI CLI 的狀態符號），被放大窗格蓋住的窗格在等時也分得出是哪一個；只有一個窗格時不加。同一個 Workspace 有同名窗格（例如兩個都叫 zsh）時，依 Tab 與版面順序加編號（「zsh 2 · 」）。
 - **數量欄：** `還開著/全部`（還開著＝程序活著，RUN 或 IDLE 都算）；全部開著時只顯示總數（`2`），否則顯示 `1/2`。格式只有一個定義（`RunningCount`），只顯示在 Sidebar，不在別處自己拼字串。有 tooltip「還開著／全部終端機」，並寫入該列的 accessibility label。
 - **檢查狀態：** 任務 Workspace 的第二行在任務那一層時，依序是「前段文字（任務狀態＋與任務列相同的短句，例如 `任務 · 審閱中 · 測試失敗`，短句用類別顏色）→ 檢查符號 → 終端機數量」：前段文字太長時在前段裡結尾截斷，符號**不壓縮**、和數量之間留 `Spacing.small`。符號不像任務列那樣放在短句前面，是為了比照提示層、讓 220pt 的 Sidebar 也看得到結果；完整短句寫進 tooltip（文字與符號都有）與語音名稱。第二行在提示那一層（例如 WAIT 的「回答完成」）時，畫面上不寫短句，只放同一個不壓縮的檢查符號；提示層不顯示數量，所以符號在第二行的最尾端，短句只在 tooltip 與語音名稱，WAIT 期間也看得到結果。只顯示進行中、通過、失敗三類；未完成與過期不上 Sidebar。
@@ -269,9 +267,9 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### Inspector AI 工作台
 只有一個「AI 窗格」區段（`AgentWorkbenchView`）：目前 Workspace 每個 Claude Code／Codex 窗格一張卡片（`AgentPaneCardView`）；一般 shell 窗格與其他 Workspace 的窗格不列。
-- **區段：** 卡片外的 Section Header「AI 窗格」，右側是各狀態的窗格數：狀態符號（`StatusBadge` 符號樣式，無 WAIT 色塊）加數字（Data），依 WAIT、FAIL、RUN、IDLE 排列，數量為 0 的不顯示；整組一個 tooltip 與語音說明（「3 個 AI 窗格：1 個在等你、1 個執行中、1 個閒置」）；標題與卡片內文字從同一條線開始。卡片之間 12pt，沿用分組卡片的圓角、底色與內距。區段跟內容一樣高，下方留白；卡片多時整個區段在 Inspector 內捲動，不撐高視窗。
+- **區段：** 卡片外的 Section Header「AI 窗格」，右側是各狀態的窗格數：狀態符號（`StatusBadge`）加數字（Data），依 WAIT、FAIL、RUN、IDLE 排列，數量為 0 的不顯示；整組一個 tooltip 與語音說明（「3 個 AI 窗格：1 個在等你、1 個執行中、1 個閒置」）；標題與卡片內文字從同一條線開始。卡片之間 12pt，沿用分組卡片的圓角、底色與內距。區段跟內容一樣高，下方留白；卡片多時整個區段在 Inspector 內捲動，不撐高視窗。
 - **順序與更新：** 照 Tab 順序（同一 Tab 內照窗格版面順序）固定排列，狀態變化時不跳動。卡片依終端機保留，每秒更新、組成不變時只換內容不重建，畫面不閃爍；窗格關閉或 AI CLI 結束時，下一次更新就移除那張卡片。作用中窗格改變時（切 Tab、切窗格、點窗格標題列的「子代理 N」）把它的卡片捲到可見範圍；沒變時保留使用者自己捲到的位置。
-- **第一行：** AI icon（12pt，tint 同窗格標題列）＋標題（拿掉 AI CLI 加在前面的狀態符號；作用中 Text Emphasized，其他 Text）＋右側完整版狀態欄位（在等你是 WAIT 色塊，在忙 RUN、閒置 IDLE 為文字）。
+- **第一行：** AI icon（12pt，tint 同窗格標題列）＋標題（拿掉 AI CLI 加在前面的狀態符號；作用中 Text Emphasized，其他 Text）＋右側狀態欄位（只有符號）。
 - **第二行：** `Tab N · 說明`，一行、結尾截斷，tooltip 為完整文字。說明依序取第一個成立的：有提示時寫提示摘要（「回答完成」只寫這四個字，回答已在下一行）；claude 仍在等你時寫「在等你：…」，兩者都是 `labelColor`；讀得到狀態時寫「N 前有動作／閒置 N／剛剛有動作」（`secondaryLabelColor`）；都沒有時只寫 `Tab N`。
 - **最後回答：** Text、`labelColor`，最多 3 行、結尾截斷，tooltip 為完整預覽；沒有回答時整段隱藏。第二行與回答都跟標題文字對齊，icon 像懸掛標點。
 - **子代理：** 以分隔線隔開，L2 小標「子代理」＋右側「N 執行中/M」（M 含已完成、停止）。只列 RUN 與 FAIL，執行中在前、失敗的由新到舊；每列一個 1pt `separatorColor` 樹狀分支（最後一列 └），狀態欄位＋名稱＋右側經過時間，執行中的第二行是目前動作、失敗的是原因。沒有 RUN 也沒有 FAIL 時整段不顯示。每列的 tooltip 與語音名稱是「名稱，狀態，經過時間」，已結束的再加「HH:mm 結束」。
@@ -312,7 +310,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 `Typography.sectionHeader`：12pt semibold、全大寫、字距 0.4、`secondaryLabelColor`；右側可放 `+` 工具按鈕或數量。
 
 ### 未驗證行為
-以下行為存在於程式碼，但淺色／深色驗證截圖未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時選取卡片的強調色細框；120ms WAIT 閃爍；提高對比時的 1pt 描邊與 Inspector 分組卡片外框（外框有單元測試，但沒有截圖）。
+以下行為存在於程式碼，但淺色／深色驗證截圖未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時選取卡片的強調色細框；提高對比時的 Inspector 分組卡片外框（外框有單元測試，但沒有截圖）。
 
 ## Behavior Rules
 
@@ -343,18 +341,17 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Do:
 - **Do** 所有狀態顯示都使用 `StatusBadge`，不要另做圓點或彩色標籤（例外：我的單的藍色新動態點、未讀留言紅圈與 Closed 膠囊，見「我的單檢視」）。
 - **Do** 狀態色從 `StatusBadge.palette`（主題 ANSI 色盤）解析，退回系統色。
-- **Do** 非色塊狀態字對 `windowBackgroundColor` 維持 ≥4.5:1。
+- **Do** 狀態符號與計數對 `windowBackgroundColor` 維持 ≥4.5:1。
 - **Do** 讓 RUN、IDLE 保持安靜：Tab 列不為它們顯示旗標。
 - **Do** 層次只用字重、大寫、反白與細分隔線，字級固定 12pt（等寬 11pt）。
 - **Do** 每個狀態都搭配 SF Symbol 與文字，並把語音名稱寫進所在列的 accessibility label。
-- **Do** 遵守「減少動態效果」與「提高對比」：前者停用閃爍，後者為 WAIT 色塊加 1pt `labelColor` 描邊、為 Inspector 分組卡片加 1pt `separatorColor` 外框。
+- **Do** 遵守「減少動態效果」與「提高對比」：前者停用動畫，後者為 Inspector 分組卡片加 1pt `separatorColor` 外框。
 
 ### Don't:
-- **Don't** 在 WAIT 以外引入任何有色色塊或有色選取底（Sidebar 選取卡片是無彩灰底，焦點只改細框顏色）。
+- **Don't** 為狀態引入有色色塊或有色選取底（Sidebar 選取卡片是無彩灰底，焦點只改細框顏色）。
 - **Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 最上層的標題就是區段標題「AI 窗格」。卡片內的 L2 小標（Subsection Title）是區段的標題，不是 eyebrow。
 - **Don't** 把 Inspector 分組卡片的無彩底換成有色底，或在 Inspector 以外的地方套用分組卡片。
 - **Don't** 把等寬字用在標題、名稱或說明文字上。
 - **Don't** 用字級大小製造層次。
 - **Don't** 覆寫終端機區的字型或配色；外框必須與任意主題相容。
-- **Don't** 為 cell 重用或首次顯示播放 WAIT 閃爍；只有同一對象的真實狀態變化才閃。
 - **Don't** 加入自訂陰影或漸層。

@@ -34,9 +34,11 @@ final class AgentPaneCardViewTests: XCTestCase {
         let card = AgentPaneCardView()
         card.show(summary(activity: activity(answer: "已把寬度改成 320")), now: now)
         let texts = visibleTexts(in: card)
-        for expected in ["介面大小", "IDLE", "Tab 2 · 閒置 30 秒", "已把寬度改成 320"] {
+        for expected in ["介面大小", "Tab 2 · 閒置 30 秒", "已把寬度改成 320"] {
             XCTAssertTrue(texts.contains(expected), "缺少「\(expected)」")
         }
+        XCTAssertFalse(texts.contains("IDLE"), "狀態只有符號")
+        XCTAssertEqual(try? mainBadge(in: card).indicator, StatusIndicator.idle)
         XCTAssertFalse(texts.contains { $0.contains("作用中窗格") })
     }
 
@@ -45,7 +47,6 @@ final class AgentPaneCardViewTests: XCTestCase {
         card.show(summary(status: .waiting, activity: activity(.idle)), now: now)
         let badge = try mainBadge(in: card)
         XCTAssertEqual(badge.indicator?.token, "WAIT")
-        XCTAssertTrue(badge.isShowingPlate)
     }
 
     func testActiveTitleIsEmphasizedWithoutBackground() throws {
@@ -242,13 +243,11 @@ final class AgentPaneCardViewTests: XCTestCase {
         XCTAssertFalse(card.isAccessibilitySelected())
     }
 
-    func testCompactCardUsesGlyphsAndHidesElapsed() {
+    func testCompactCardHidesElapsed() {
         let card = AgentPaneCardView()
         card.isCompact = true
         card.show(summary(activity: activity(.busy, subagents: [subagent("跑", .running), subagent("壞", .failed("x"))])), now: now)
-        let badges = descendants(of: StatusBadge.self, in: card).filter { !$0.isHiddenOrHasHiddenAncestor }
-        XCTAssertFalse(badges.isEmpty)
-        XCTAssertTrue(badges.allSatisfy { $0.style == .glyph })
+        XCTAssertFalse(descendants(of: StatusBadge.self, in: card).filter { !$0.isHiddenOrHasHiddenAncestor }.isEmpty)
         XCTAssertFalse(visibleTexts(in: card).contains(where: isElapsedTime))
     }
 

@@ -152,8 +152,7 @@ final class SidebarGroupRowTests: XCTestCase {
 
         let badge = try badge(row: row)
         XCTAssertEqual(badge.status, .waiting)
-        XCTAssertEqual(badge.style, .full)
-        XCTAssertTrue(badge.isShowingPlate, "WAIT 是色塊")
+        XCTAssertEqual(badge.symbolName, "circle.fill", "WAIT 是黃色實心圓")
         XCTAssertFalse(badge.isHiddenOrHasHiddenAncestor)
         let cell = try cell(row: row)
         let badgeFrame = badge.convert(badge.bounds, to: cell)
@@ -165,7 +164,7 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(textsOutsideBadge(row: row), ["l1-ems", "5 個"], "WAIT 色塊佔了寬度，計數先收起來讓名稱放得下")
     }
 
-    /// FAIL 和 WAIT 一樣用完整樣式（狀態字），其他狀態只有符號；展開時不顯示狀態，也不留寬。
+    /// 收合時顯示整組最優先的狀態（只有符號）；展開時不顯示狀態，也不留寬。
     func testGroupStatusStyleFollowsSummary() throws {
         try makeSidebar(
             workspaces: [("站場模擬器", nil)] + members.map { (name: $0, project: Optional(project)) },
@@ -175,9 +174,7 @@ final class SidebarGroupRowTests: XCTestCase {
         layoutWindow()
 
         XCTAssertEqual(try badge(row: row).status, .failed)
-        XCTAssertEqual(try badge(row: row).style, .full)
-        XCTAssertTrue(visibleTexts(row: row).contains("FAIL"), "FAIL 寫出狀態字：\(visibleTexts(row: row))")
-        XCTAssertFalse(try badge(row: row).isShowingPlate, "只有 WAIT 是色塊")
+        XCTAssertFalse(visibleTexts(row: row).contains("FAIL"), "只有符號：\(visibleTexts(row: row))")
 
         manager.setGroupCollapsed(project.id, false)
         layoutWindow()
@@ -199,7 +196,6 @@ final class SidebarGroupRowTests: XCTestCase {
 
         let badge = try badge(row: groupRow)
         XCTAssertEqual(badge.status, .idle)
-        XCTAssertEqual(badge.style, .glyph)
         XCTAssertFalse(badge.isHiddenOrHasHiddenAncestor)
         XCTAssertFalse(visibleTexts(row: groupRow).contains("IDLE"), "\(visibleTexts(row: groupRow))")
         XCTAssertEqual(visibleTexts(row: groupRow), ["l1-ems", "5 個"])
@@ -386,7 +382,7 @@ final class SidebarGroupRowTests: XCTestCase {
         }
 
         XCTAssertEqual(Set(frames.map(\.minX)).count, 1, "\(frames)")
-        XCTAssertEqual(frames.map(\.width), [StatusBadge.fullWidth, StatusBadge.fullWidth])
+        XCTAssertEqual(frames.map(\.width), [StatusBadge.size, StatusBadge.size])
     }
 
     // MARK: - 成員的名稱
@@ -598,40 +594,6 @@ final class SidebarGroupRowTests: XCTestCase {
 
         XCTAssertEqual(manager.selectedWorkspace?.id, selected)
         XCTAssertEqual(table.selectedRow, 3)
-    }
-
-    /// 收合時成員由非 WAIT 變 WAIT：群組列的 WAIT 色塊閃一次。重載會換成新的 cell，轉變前的狀態要以群組為單位記；
-    /// 收合當下已經有成員在等你，不是轉變，不閃。
-    func testGroupRowFlashesWhenHiddenMemberTurnsWait() throws {
-        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
-        try makeDefaultSidebar()
-        manager.setGroupCollapsed(project.id, true)
-        layoutWindow()
-        XCTAssertFalse((0..<table.numberOfRows).contains { visibleTexts(row: $0).contains("茂林案") }, "收合時藏起來")
-        XCTAssertNotEqual(try badge(row: groupRow).status, .waiting, "前提：還沒有人在等你")
-
-        try XCTUnwrap(fakes[ids["茂林案"]!]).simulateAttention(.bell)
-        sidebar.reload()
-        // 閃爍動畫只有 0.12 秒，不能等版面動畫結束再檢查。
-        window?.contentView?.layoutSubtreeIfNeeded()
-
-        XCTAssertEqual(try badge(row: groupRow).status, .waiting)
-        XCTAssertTrue(try badge(row: groupRow).isShowingPlate)
-        XCTAssertTrue(try badge(row: groupRow).isFlashing, "群組由非 WAIT 變 WAIT 要閃一次")
-    }
-
-    /// 收合當下就已經有成員在等你：群組列的狀態是從「不顯示」變成 WAIT，不是成員的轉變，不閃。
-    func testCollapsingGroupWithWaitingMemberDoesNotFlash() throws {
-        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
-        try makeDefaultSidebar()
-        try XCTUnwrap(fakes[ids["茂林案"]!]).simulateAttention(.bell)
-        sidebar.reload()
-
-        manager.setGroupCollapsed(project.id, true)
-        window?.contentView?.layoutSubtreeIfNeeded()
-
-        XCTAssertEqual(try badge(row: groupRow).status, .waiting)
-        XCTAssertFalse(try badge(row: groupRow).isFlashing)
     }
 
     func testReloadWithSameRowsDoesNotReloadTable() throws {

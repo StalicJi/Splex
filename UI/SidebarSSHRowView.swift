@@ -17,7 +17,7 @@ struct SidebarSSHRow: Equatable {
 /// （含未保存的手打 ssh），未連線是 `network.slash` 並轉灰，遠端響鈴時圖示轉成 WAIT 的顏色。
 /// 狀態欄照留 52pt 的寬，`SSH` 與名稱的位置不變；圖示不排進同一行，換圖示也不會推動文字。
 /// 畫面上不寫「連線中」「未連線」，這些放在 tooltip 與語音。
-/// `SSH` 是無框無底色的灰字，WAIT 仍是唯一的有色色塊（One Plate Rule）。
+/// `SSH` 是無框無底色的灰字。
 /// `SSH` 和名稱比群組成員的名稱再內縮 12pt（`sshTextIndent`），名稱是等寬小字，看得出是上面那個 Workspace 底下的一層。
 final class SidebarSSHRowView: NSTableCellView {
     /// 按下保存按鈕。
@@ -68,7 +68,7 @@ final class SidebarSSHRowView: NSTableCellView {
 
         // 狀態欄照留固定寬度（不放符號），`SSH` 與名稱才和其他列的欄位對齊、位置不變。
         let statusColumn = NSView()
-        statusColumn.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth).isActive = true
+        statusColumn.widthAnchor.constraint(equalToConstant: StatusBadge.size).isActive = true
         let line = NSStackView(views: [statusColumn, tokenLabel, nameLabel, NSView(), saveButton])
         line.spacing = Spacing.tight
         line.setCustomSpacing(Spacing.tight + WorkspaceSidebarViewController.sshTextIndent, after: statusColumn)
@@ -141,7 +141,7 @@ final class SidebarSSHRowView: NSTableCellView {
         case .connected: .labelColor
         case .disconnected: .secondaryLabelColor
         case .ringing:
-            StatusColors.resolve(.waiting, palette: StatusBadge.palette, appearance: effectiveAppearance, isPlate: false).foreground
+            StatusColors.symbolColor(for: .waiting, palette: StatusBadge.palette, appearance: effectiveAppearance)
         }
     }
 

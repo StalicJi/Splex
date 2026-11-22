@@ -87,7 +87,7 @@ final class SidebarSSHRowTests: XCTestCase {
         XCTAssertEqual(try alignmentFrame(name, row: row).minX - (try alignmentFrame(token, row: row).maxX), Spacing.tight, accuracy: 0.5)
         let icon = try connectionIcon(row: row)
         XCTAssertGreaterThanOrEqual(
-            try alignmentFrame(icon, row: row).minX, StatusBadge.fullWidth + WorkspaceSidebarViewController.rowContentIndent - Spacing.tight,
+            try alignmentFrame(icon, row: row).minX, StatusBadge.size + WorkspaceSidebarViewController.rowContentIndent - Spacing.tight,
             "圖示在狀態欄右邊，不佔狀態欄")
     }
 
@@ -172,8 +172,7 @@ final class SidebarSSHRowTests: XCTestCase {
 
         let icon = try connectionIcon(row: try rowIndex(of: "autoserver"))
         XCTAssertTrue(try isShowing("network", in: icon), "還是連線中的圖示")
-        let waitColor = StatusColors.resolve(
-            .waiting, palette: StatusBadge.palette, appearance: icon.effectiveAppearance, isPlate: false).foreground
+        let waitColor = StatusColors.symbolColor(for: .waiting, palette: StatusBadge.palette, appearance: icon.effectiveAppearance)
         XCTAssertEqual(try XCTUnwrap(icon.contentTintColor).resolvedSRGB, waitColor.resolvedSRGB)
         icon.effectiveAppearance.performAsCurrentDrawingAppearance {
             XCTAssertNotEqual(icon.contentTintColor?.resolvedSRGB, NSColor.systemYellow.resolvedSRGB, "不是系統黃")
@@ -196,8 +195,7 @@ final class SidebarSSHRowTests: XCTestCase {
         StatusBadge.palette = palette(yellow: NSColor(srgbRed: 0.95, green: 0.85, blue: 0.1, alpha: 1))
 
         let icon = try connectionIcon(row: row)
-        let expected = StatusColors.resolve(
-            .waiting, palette: StatusBadge.palette, appearance: icon.effectiveAppearance, isPlate: false).foreground
+        let expected = StatusColors.symbolColor(for: .waiting, palette: StatusBadge.palette, appearance: icon.effectiveAppearance)
         XCTAssertEqual(try XCTUnwrap(icon.contentTintColor).resolvedSRGB, expected.resolvedSRGB)
         XCTAssertNotEqual(expected.resolvedSRGB, before, "前提：兩個主題的黃色不同")
     }

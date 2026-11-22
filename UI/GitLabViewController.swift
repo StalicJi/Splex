@@ -98,7 +98,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 知道來源時取代標題文字；顏色由 `setSource` 依來源決定。
     private let sourceIcon = NSImageView()
     private let summaryLabel = NSTextField(labelWithString: "")
-    private let failBadge = StatusBadge(style: .glyph)
+    private let failBadge = StatusBadge()
     // target 為 nil：沿 responder chain 送到 `GitLabActions`；⌘R 由選單處理，按鈕不設快捷鍵。
     private let refreshButton = ContentHeaderButtons.refresh(
         target: nil, action: #selector(GitLabActions.refreshGitLab(_:)))

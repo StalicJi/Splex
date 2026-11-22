@@ -124,7 +124,7 @@ final class SessionStatusTests: XCTestCase {
 
     // MARK: - 對比
 
-    /// 低對比的主題（Solarized 的黃、綠在淺色背景上不到 3:1）也要讓狀態字達到 4.5:1。
+    /// 低對比的主題（Solarized 的黃、綠在淺色背景上不到 3:1）也要讓狀態符號達到 4.5:1。
     func testStatusTextKeepsContrastWithLowContrastThemes() throws {
         let solarized = ANSIPalette(
             red: color(0xDC322F), green: color(0x859900), yellow: color(0xB58900), brightBlack: color(0x93A1A1))
@@ -133,16 +133,11 @@ final class SessionStatusTests: XCTestCase {
             var background = NSColor.black
             appearance.performAsCurrentDrawingAppearance { background = NSColor.windowBackgroundColor.resolvedSRGB }
             for status in SessionStatus.allCases {
-                let text = StatusColors.resolve(status, palette: solarized, appearance: appearance, isPlate: false)
+                let symbol = StatusColors.color(for: status, palette: solarized, appearance: appearance)
                 XCTAssertGreaterThanOrEqual(
-                    text.foreground.contrastRatio(with: background), StatusColors.minimumTextContrast,
+                    symbol.contrastRatio(with: background), StatusColors.minimumTextContrast,
                     "\(status) 在 \(appearanceName.rawValue)")
             }
-            let plate = StatusColors.resolve(.waiting, palette: solarized, appearance: appearance, isPlate: true)
-            let plateColor = try XCTUnwrap(plate.plate)
-            XCTAssertEqual(plateColor.contrastRatio(with: solarized.yellow), 1, accuracy: 0.01, "WAIT 色塊沿用主題原色")
-            XCTAssertGreaterThanOrEqual(plate.foreground.contrastRatio(with: plateColor), StatusColors.minimumTextContrast,
-                                        "WAIT 色塊上的字")
         }
     }
 
@@ -150,8 +145,8 @@ final class SessionStatusTests: XCTestCase {
         let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
         let red = color(0xF38BA8)
         let palette = ANSIPalette(red: red, green: color(0xA6E3A1), yellow: color(0xF9E2AF), brightBlack: color(0x9399B2))
-        let resolved = StatusColors.resolve(.failed, palette: palette, appearance: appearance, isPlate: false)
-        XCTAssertEqual(resolved.foreground.contrastRatio(with: red), 1, accuracy: 0.01, "對比足夠時沿用主題原色")
+        let resolved = StatusColors.color(for: .failed, palette: palette, appearance: appearance)
+        XCTAssertEqual(resolved.contrastRatio(with: red), 1, accuracy: 0.01, "對比足夠時沿用主題原色")
     }
 
     /// RUN 不跟終端機主題的綠：深色外觀用亮綠 #4CD964，淺色外觀用深綠 #18773A，所有顯示 RUN 的地方同一個顏色。
@@ -162,8 +157,8 @@ final class SessionStatusTests: XCTestCase {
         for (appearanceName, hex) in expected {
             let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
             for palette in [olive, nil] {
-                let resolved = StatusColors.resolve(.running, palette: palette, appearance: appearance, isPlate: false)
-                XCTAssertEqual(resolved.foreground.contrastRatio(with: color(hex)), 1, accuracy: 0.01,
+                let resolved = StatusColors.color(for: .running, palette: palette, appearance: appearance)
+                XCTAssertEqual(resolved.contrastRatio(with: color(hex)), 1, accuracy: 0.01,
                                "\(appearanceName.rawValue)，色盤 \(palette == nil ? "無" : "橄欖綠")")
             }
         }

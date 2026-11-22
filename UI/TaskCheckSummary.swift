@@ -153,7 +153,7 @@ extension TaskCheckSummary {
 
     static func color(for category: Category, isStale: Bool, in appearance: NSAppearance) -> NSColor {
         let tone: SessionStatus = isStale ? .exited : category.tone
-        return StatusColors.resolve(tone, palette: StatusBadge.palette, appearance: appearance, isPlate: false).foreground
+        return StatusColors.color(for: tone, palette: StatusBadge.palette, appearance: appearance)
     }
 
     static func symbolImage(for category: Category, accessibilityDescription: String? = nil) -> NSImage {

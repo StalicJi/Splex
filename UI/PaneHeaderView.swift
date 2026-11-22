@@ -72,7 +72,7 @@ final class PaneHeaderView: NSView {
         }
     }
 
-    private let badge = StatusBadge(style: .glyph)
+    private let badge = StatusBadge()
     private let agentIcon = NSImageView()
     private let sshLabel = NSTextField(labelWithString: "SSH")
     private let subagentCount = SubagentCountView()
@@ -186,8 +186,6 @@ final class PaneHeaderView: NSView {
         header = newHeader
 
         badge.status = newHeader.status
-        // 標題列只有 WAIT 有色塊（One Plate Rule），其他狀態維持只有符號。
-        badge.style = newHeader.status == .waiting ? .full : .glyph
         agentIcon.image = newHeader.codingAgent?.icon
         agentIcon.contentTintColor = newHeader.codingAgent?.iconTint
         agentIcon.toolTip = newHeader.codingAgent?.displayName

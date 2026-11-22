@@ -5,7 +5,7 @@ import AppKit
 /// - 點選或方向鍵切換 Workspace，按 Return 把焦點交回終端機。
 /// - 右鍵選單：重新命名、關閉（結束終端機）、刪除。
 /// - 清單順序固定，不因狀態改變重新排序，⌘1~9 的對應才不會跑掉。
-/// - 每列像一行終端機 prompt：固定欄位的狀態字（WAIT／RUN／EXIT／FAIL）、名稱、⌘N；
+/// - 每列像一行終端機 prompt：固定欄位的狀態符號（黃色實心＝WAIT、綠色實心＝RUN、空心＝IDLE）、名稱、⌘N；
 ///   第二行是 branch（不在 Git repository 時是目錄），需要注意或 claude 仍在等你時改為通知內容，順序見 `detail(for:)`。
 /// - 同一個 Project 有 2 個以上成員時自動成群（`SidebarLayout`）：群組列點一下展開或收合，不是選取列；
 ///   收合時整組收起，群組列顯示整組的狀態。群組前後靠留白分開（算在列高裡，`SidebarTableRowView`）。
@@ -31,10 +31,6 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var cardSegments: [SidebarCardSegment?] = []
     /// 正在拖的項目；用識別值記，拖曳途中列會變動，列號會失效。拖曳結束就清掉。
     private var draggingItem: SidebarDrag?
-    /// 所有 Workspace 的狀態歷程，包含收合時沒有列的成員：展開後列才出現，只看可見列會比不出轉變前的狀態。
-    private var workspaceStatuses = StatusHistory<WorkspaceID>()
-    /// 群組列（收合時的整組狀態）的狀態歷程，成員由非 WAIT 變 WAIT 時群組列才閃得出來。
-    private var groupStatuses = StatusHistory<ProjectID>()
     private var isApplyingSelection = false
     /// 這次滑鼠按下時點到的列；用識別值記，點擊過程中列可能變動。連點的第二下以後是 nil。
     private var pressedRowID: RowID?
@@ -238,7 +234,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     }
 
     func reload() {
-        // sessionStatuses(ofWorkspace:) 每次都會讀程序 argv，一輪只算一次，狀態欄位、計數和閃爍比對共用這一份。
+        // sessionStatuses(ofWorkspace:) 每次都會讀程序 argv，一輪只算一次，狀態欄位和計數共用這一份。
         // workspaces.json 被手動編輯或合併出重複的 WorkspaceID 時取第一筆，不能在啟動時當掉。
         let sessionStatuses = Dictionary(
             manager.workspaces.map { ($0.id, manager.sessionStatuses(ofWorkspace: $0.id)) },
@@ -251,8 +247,6 @@ final class WorkspaceSidebarViewController: NSViewController {
         cardSegments = SidebarLayout.cardSegments(for: entries, selected: manager.selectedWorkspace?.id)
         let newRows = makeRows(entries: entries, sessionStatuses: sessionStatuses)
         let isReloading = newRows != rows
-        workspaceStatuses.advance(to: statuses, isReloading: isReloading)
-        groupStatuses.advance(to: Self.groupStatuses(in: entries), isReloading: isReloading)
         if isReloading {
             rows = newRows
             // 列變動時表格留著舊的選取列號，可能發出選取事件；這不是使用者切換 Workspace。
@@ -269,12 +263,6 @@ final class WorkspaceSidebarViewController: NSViewController {
             workspaces: manager.workspaces, projects: manager.document.projects,
             collapsed: manager.document.collapsedProjectIDs ?? [],
             status: { statuses[$0] ?? nil }, sshEntries: { manager.sshEntries(in: $0) })
-    }
-
-    private static func groupStatuses(in entries: [SidebarEntry]) -> [ProjectID: SessionStatus?] {
-        var result: [ProjectID: SessionStatus?] = [:]
-        for case .group(let group) in entries { result[group.projectID] = .some(group.collapsedStatus) }
-        return result
     }
 
     private func makeRows(entries: [SidebarEntry], sessionStatuses: [WorkspaceID: [SessionStatus]]) -> [Row] {
@@ -836,9 +824,7 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
             let identifier = NSUserInterfaceItemIdentifier("SidebarGroupRow")
             let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? SidebarGroupRowView
                 ?? SidebarGroupRowView(identifier: identifier)
-            cell.configure(
-                group, tally: tally,
-                previousStatus: groupStatuses.previousStatus(of: group.projectID, current: group.collapsedStatus))
+            cell.configure(group, tally: tally)
             cell.containsSelectedWorkspace = cardSegment(atRow: row) != nil
             let rowID = rows[row].id
             cell.onPress = { [weak self] in self?.activateRow(withID: rowID) ?? false }
@@ -860,7 +846,7 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
             let identifier = NSUserInterfaceItemIdentifier("WorkspaceRow")
             let cell = tableView.makeView(withIdentifier: identifier, owner: self) as? WorkspaceRowView
                 ?? WorkspaceRowView(identifier: identifier)
-            cell.configure(current, previousStatus: workspaceStatuses.previousStatus(of: current.id, current: current.status))
+            cell.configure(current)
             cell.isSelectedRow = row == tableView.selectedRow
             return cell
         }
@@ -1038,40 +1024,16 @@ private final class SidebarTableView: NSTableView {
     }
 }
 
-/// 狀態的前後比較：重載會換成新的 cell，cell 自己記得的狀態不可靠，所以由清單記住上一輪的狀態，
-/// 建立 cell 時交給狀態欄位判斷要不要閃（`StatusBadge.setStatus(_:previous:)`，只有由非 WAIT 變 WAIT 才閃）。
-private struct StatusHistory<Key: Hashable> {
-    /// 上一輪所有對象的狀態，包含這一輪沒有列的對象（例如收合時的成員）。
-    private var last: [Key: SessionStatus?] = [:]
-    /// 最近一次重載前狀態有改變的對象原本的狀態；建立 cell 時取用一次就拿掉。
-    private var changed: [Key: SessionStatus?] = [:]
-
-    /// 每一輪呼叫一次。`isReloading`（表格要重建 cell）時，記下這一輪狀態改變的對象原本的狀態。
-    mutating func advance(to current: [Key: SessionStatus?], isReloading: Bool) {
-        if isReloading {
-            changed = current.reduce(into: [:]) { changes, entry in
-                if let old = last[entry.key], old != entry.value { changes[entry.key] = old }
-            }
-        }
-        last = current
-    }
-
-    /// 這個對象轉變前的狀態；這一輪沒有改變時就是現在的狀態（不閃）。
-    mutating func previousStatus(of key: Key, current: SessionStatus?) -> SessionStatus? {
-        changed.removeValue(forKey: key) ?? current
-    }
-}
-
 /// Sidebar 的一列，像一行終端機 prompt：
 ///
-///     [RUN ] Splex                    ⌘3        [WAIT] splex · agent       ⌘1
-///            ⎇ main                     3         💬 Claude 需要你的許可才能執行
-///                                                    git push
+///     ● Splex                    ⌘3        ● splex · agent       ⌘1
+///       ⎇ main                     3         💬 Claude 需要你的許可才能執行
+///                                              git push
 ///
 /// 狀態欄位固定寬度，名稱與第二行從同一條線開始，視線可以由上往下掃過所有狀態。
-/// 同時有好幾個終端機在等或在跑時，⌘ 編號前面多一組計數（例如「● 2  ◐ 1」，見 `StatusTally`）。
+/// 同時有好幾個終端機在等或在跑時，⌘ 編號前面多一組計數（例如黃「● 2」綠「● 1」，見 `StatusTally`）。
 /// 需要注意時第二行改為通知內容，從狀態欄位的左緣開始、用滿整列寬度、最多兩行，不顯示數量。
-/// 狀態欄位的符號對齊 Sidebar 的內容起點，色塊往左突出（像懸掛標點），文字線才不會被推開。
+/// 狀態欄位的符號對齊 Sidebar 的內容起點。
 /// 選取列是淺灰卡片（`WorkspaceTableRowView`），文字顏色不變。
 private final class WorkspaceRowView: NSTableCellView {
     private let badge = StatusBadge()
@@ -1175,9 +1137,8 @@ private final class WorkspaceRowView: NSTableCellView {
         }
     }
 
-    /// previousStatus：這個 Workspace 上一輪的狀態（由清單提供，不看 cell 自己顯示過什麼）。
-    fileprivate func configure(_ row: WorkspaceSidebarViewController.WorkspaceRow, previousStatus: SessionStatus?) {
-        badge.setStatus(row.status, previous: previousStatus)
+    fileprivate func configure(_ row: WorkspaceSidebarViewController.WorkspaceRow) {
+        badge.status = row.status
         detail = row.detail
         nameLabel.stringValue = row.name
         // 成員的名稱常常前綴相同（案號、Project 名），改中段截斷才看得到尾端的差異；被截斷時 tooltip 看完整名稱。

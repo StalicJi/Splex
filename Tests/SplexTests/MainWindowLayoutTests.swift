@@ -60,7 +60,7 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertTrue(texts.contains("/work/app"), "狀態列右側顯示目錄")
         XCTAssertFalse(texts.contains { $0.contains("No Git") }, "不在 Git repository 時不顯示 branch")
         XCTAssertFalse(texts.contains { $0.contains("個終端機") }, "終端機數量只在 Sidebar 與 Inspector")
-        XCTAssertTrue(texts.contains("RUN"), "狀態列左側以狀態欄位顯示作用中終端機的狀態")
+        XCTAssertFalse(texts.contains("RUN"), "狀態欄位只有符號，不寫狀態字")
 
         let addTabButton = descendants(of: NSButton.self, in: tabsItem.view)
             .first { $0.toolTip == "新增 Tab（⌘T）" }
@@ -1234,9 +1234,8 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(manager.attentionCount, 0)
     }
 
-    /// 背景 Workspace 的回答完成：Sidebar 列變成 WAIT 色塊，而且從 RUN 變過來時閃一次。
-    func testAnsweredNoticeShowsWaitPlateAndFlashes() throws {
-        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
+    /// 背景 Workspace 的回答完成：Sidebar 列變成 WAIT（黃色實心圓）。
+    func testAnsweredNoticeShowsWaitInSidebar() throws {
         let manager = makeManager()
         let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         _ = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
@@ -1248,39 +1247,10 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertFalse(sidebarBadges().contains { $0.status == .waiting }, "還沒有提示時沒有 WAIT")
 
         XCTAssertTrue(manager.raiseAgentAlert(.answered("改好了", at: Date()), for: try sessionID(of: app, in: manager)))
-        // 閃爍動畫只有 0.12 秒，不能等版面動畫結束再檢查；提示改變時 Sidebar 已同步重畫。
         window.contentView?.layoutSubtreeIfNeeded()
 
         let badge = try XCTUnwrap(sidebarBadges().first { $0.status == .waiting }, "背景列顯示 WAIT")
-        XCTAssertTrue(badge.isShowingPlate)
-        // Sidebar 重載時會換成新的 cell，閃爍要看這個 Workspace 上一輪的狀態，不能看 cell 自己的。
-        XCTAssertTrue(badge.isFlashing, "同一個 Workspace 由 RUN 變 WAIT 時閃一次")
-    }
-
-    /// 只有「這個 Workspace 由非 WAIT 變成 WAIT」才閃：別列改變造成的重載、已經是 WAIT 的列都不重閃。
-    func testSidebarFlashesOnlyOnTransitionToWait() throws {
-        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "系統開著減少動態效果，不播放閃爍")
-        let manager = makeManager()
-        let app = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
-        let other = try manager.createWorkspace(name: "Other", workingDirectory: "/work/other", linkToProject: false)
-        let (_, window) = try makeController(manager)
-        waitForLayout()
-        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
-        let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController.view)
-        func flashingBadges() -> Set<ObjectIdentifier> {
-            Set(descendants(of: StatusBadge.self, in: sidebar).filter(\.isFlashing).map(ObjectIdentifier.init))
-        }
-        XCTAssertTrue(flashingBadges().isEmpty, "一開始顯示時不閃")
-
-        XCTAssertTrue(manager.raiseAgentAlert(.answered("改好了", at: Date()), for: try sessionID(of: app, in: manager)))
-        window.contentView?.layoutSubtreeIfNeeded()
-        let flashingAfterNotice = flashingBadges()
-        XCTAssertEqual(flashingAfterNotice.count, 1, "只有變成 WAIT 的那一列閃")
-
-        // 別列改名造成整個 Sidebar 重載：App 仍是 WAIT，不能再閃一次。
-        manager.renameWorkspace(other, to: "Other 2")
-        window.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertTrue(flashingBadges().subtracting(flashingAfterNotice).isEmpty, "已經是 WAIT 的列重載後不重閃")
+        XCTAssertEqual(badge.symbolName, "circle.fill")
     }
 
     /// Dock 數字只算還沒看過的提示；點開一個就少一個。

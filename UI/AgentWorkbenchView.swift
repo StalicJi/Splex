@@ -130,7 +130,7 @@ final class AgentWorkbenchView: NSView {
     }
 
     private func makeCountEntry(_ statusCount: AgentPaneSummary.StatusCount) -> NSStackView {
-        let badge = StatusBadge(style: .glyph)
+        let badge = StatusBadge()
         badge.status = statusCount.status
         // 提示與語音由整組統一說明，個別符號不再各念一次。
         badge.toolTip = nil

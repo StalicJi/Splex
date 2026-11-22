@@ -1005,7 +1005,6 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(summary.stringValue, "web · 更新失敗：連不上 GitLab（顯示 10:42 的資料）", "前面仍有專案名稱")
         XCTAssertEqual(summary.toolTip, GitLabError.unreachable(host: "gitlab.internal").message)
         let badge = try XCTUnwrap(descendants(of: StatusBadge.self, in: controller.toolbarView).first { !$0.isHiddenOrHasHiddenAncestor })
-        XCTAssertEqual(badge.style, .glyph)
         XCTAssertEqual(badge.status, .failed)
     }
 

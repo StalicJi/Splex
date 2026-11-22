@@ -1,6 +1,6 @@
 import AppKit
 
-/// 說明 › 狀態與數字說明…：用真的 `StatusBadge` 畫出狀態字與數字的圖例。
+/// 說明 › 狀態與數字說明…：用真的 `StatusBadge` 畫出狀態符號與數字的圖例。
 /// 非 modal 的小面板，只有一個，關掉後再開沿用同一個。
 @MainActor
 final class StatusLegendWindowController: NSWindowController {
@@ -17,6 +17,8 @@ final class StatusLegendWindowController: NSWindowController {
     private(set) var sectionTitles: [String] = []
 
     private static let panelWidth: CGFloat = 460
+    /// 狀態與檢查符號那一欄的寬度，放得下「（過期）」。
+    static let sampleWidth: CGFloat = 52
 
     init() {
         let panel = NSPanel(
@@ -56,11 +58,11 @@ final class StatusLegendWindowController: NSWindowController {
     private static let terminalMeaning: [SessionStatus: String] = Dictionary(
         uniqueKeysWithValues: SessionStatus.allCases.map { status in
             switch status {
-            case .waiting: (status, "輪到你：claude 等你授權或回覆、回答完成、長指令結束、響鈴或送出通知")
+            case .waiting: (status, "claude 等你授權或回覆、回答完成、長指令結束、響鈴或送出通知")
             case .failed: (status, "啟動失敗、子代理失敗或長指令失敗")
             case .running: (status, "前景有指令在跑，或 claude 在忙")
             case .idle: (status, "開著但沒在做事：Shell 停在提示字元，或 claude 閒置")
-            case .exited: (status, "已結束，可以重新啟動")
+            case .exited: (status, "可以重新啟動")
             }
         })
 
@@ -69,13 +71,13 @@ final class StatusLegendWindowController: NSWindowController {
             checkSymbolNames.append(category.symbolName)
             let symbol = CheckSymbolView(category: category)
             checkSymbolViews.append(symbol)
-            symbol.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth).isActive = true
+            symbol.widthAnchor.constraint(equalToConstant: Self.sampleWidth).isActive = true
             return row(symbol, Self.checkMeaning(category))
         }
         // 過期是通過與失敗的修飾、不是第五類，所以獨立一行，不掛在任何一類底下。
         let staleLabel = NSTextField(labelWithString: "（過期）")
         staleLabel.font = Typography.text
-        staleLabel.widthAnchor.constraint(equalToConstant: StatusBadge.fullWidth).isActive = true
+        staleLabel.widthAnchor.constraint(equalToConstant: Self.sampleWidth).isActive = true
         return categoryRows + [row(staleLabel, "通過或失敗之後內容又變了，符號改灰")]
     }
 
@@ -94,7 +96,7 @@ final class StatusLegendWindowController: NSWindowController {
             dataRow(
                 "5 個",
                 "群組列：同一個 Project 的 Workspace 收在一起，右側是成員數；點一下展開或收合。"
-                    + "收合時整組收起，成員數前面是整組的狀態，有人在等你就是 WAIT 色塊"),
+                    + "收合時整組收起，成員數前面是整組的狀態，有人在等你就是黃色實心圓"),
             sshRow(
                 symbol: "network", color: .labelColor,
                 "Workspace 底下的 SSH 連線，連線中；點一下跳到該窗格，遠端響鈴時圖示轉成 WAIT 的顏色"),
@@ -127,11 +129,22 @@ final class StatusLegendWindowController: NSWindowController {
         ]
     }
 
+    /// 狀態欄位只有符號，說明前面寫出狀態名稱（例如「輪到你：…」）。
     private func badgeRow(_ indicator: StatusIndicator, _ meaning: String) -> NSView {
         let badge = StatusBadge()
         badge.indicator = indicator
         badges.append(badge)
-        return row(badge, meaning)
+        let column = NSView()
+        column.translatesAutoresizingMaskIntoConstraints = false
+        column.addSubview(badge)
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            column.widthAnchor.constraint(equalToConstant: Self.sampleWidth),
+            column.heightAnchor.constraint(equalTo: badge.heightAnchor),
+            badge.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            badge.centerYAnchor.constraint(equalTo: column.centerYAnchor),
+        ])
+        return row(column, "\(indicator.spokenName)：\(meaning)")
     }
 
     private func dataRow(_ value: String, _ meaning: String) -> NSView {

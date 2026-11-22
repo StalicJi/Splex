@@ -105,7 +105,7 @@ final class InspectorViewControllerTests: XCTestCase {
     }
 
     /// Inspector 窄於 260pt 時：狀態欄位只有符號，子代理的經過時間移到 tooltip。
-    func testCompactInspectorShowsGlyphBadgesWithoutElapsedTime() throws {
+    func testCompactInspectorHidesElapsedTime() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
@@ -114,14 +114,9 @@ final class InspectorViewControllerTests: XCTestCase {
         layOut(inspector, width: 200, height: 700)
         let badges = descendants(of: StatusBadge.self, in: inspector.view).filter { !$0.isHiddenOrHasHiddenAncestor }
         XCTAssertFalse(badges.isEmpty)
-        XCTAssertTrue(badges.allSatisfy { $0.style == .glyph }, "窄的時候狀態欄位只有符號")
         XCTAssertFalse(visibleTexts(in: inspector.view).contains(where: isElapsedTime), "經過時間移到 tooltip")
 
         layOut(inspector, width: 320, height: 700)
-        // 標題列的狀態數量永遠只有符號，不在「變寬換回完整」的範圍內。
-        let wideBadges = descendants(of: StatusBadge.self, in: inspector.view)
-            .filter { !$0.isHiddenOrHasHiddenAncestor && $0.superview?.superview?.identifier?.rawValue != "agentPaneCount" }
-        XCTAssertTrue(wideBadges.allSatisfy { $0.style == .full }, "變寬後換回完整的狀態欄位")
         XCTAssertTrue(visibleTexts(in: inspector.view).contains(where: isElapsedTime))
     }
 

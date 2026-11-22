@@ -169,11 +169,11 @@ final class WorkspaceTableRowView: SidebarTableRowView {
 
 /// Sidebar 的群組列，像 Orca 的專案列：資料夾圖示、粗體的 Project 名稱，右側是收合時的整組狀態、成員數、列尾 chevron。
 ///
-///     <folder.fill> l1-ems               [WAIT] 5 個 ›
+///     <folder.fill> l1-ems               ● 5 個 ›
 ///
 /// 父層在左、子層在右：資料夾圖示從狀態欄左緣開始（和 Workspace 列狀態符號的左緣、WORKSPACES 標題同一條線），
 /// 名稱緊接在後面，所以群組名稱在成員名稱的左邊。群組列是標題，不佔狀態欄（The Fixed Column Rule 的例外）。
-/// 收合時成員全部收起，誰在等你要看這裡的整組狀態：WAIT、FAIL 用完整樣式（WAIT 是色塊），其他狀態只有符號；
+/// 收合時成員全部收起，誰在等你要看這裡的整組狀態（一顆最優先的狀態符號）；
 /// 展開時成員各自有狀態，這裡不顯示也不留寬。
 /// 右側只寫成員數、不寫成員的 ⌘ 編號範圍：「5 個 · ⌘2–6」的 6 會被看成數量，範圍也會把 220pt 下限的名稱擠掉。
 final class SidebarGroupRowView: NSTableCellView {
@@ -243,16 +243,12 @@ final class SidebarGroupRowView: NSTableCellView {
         if let line { tallyView.fit(alongside: nameLabel, in: line) }
     }
 
-    /// previousStatus：這個群組上一輪的狀態（由清單提供，重載會換成新的 cell，不能看 cell 自己顯示過什麼）。
-    func configure(_ group: SidebarGroup, tally: StatusTally, previousStatus: SessionStatus?) {
+    func configure(_ group: SidebarGroup, tally: StatusTally) {
         self.group = group
         self.tally = tally
         tallyView.show(tally)
         let status = group.collapsedStatus
-        // WAIT、FAIL 需要使用者處理，用完整樣式（WAIT 是色塊、FAIL 寫出狀態字）；其他狀態只放符號，名稱才有空間。
-        // 先設樣式：閃爍只在完整樣式下播放。
-        badge.style = status == .waiting || status == .failed ? .full : .glyph
-        badge.setStatus(status, previous: previousStatus)
+        badge.status = status
         // StatusBadge 設定狀態時會取消隱藏，所以在 setStatus 之後才隱藏；隱藏的欄位由 NSStackView 收掉，不留寬。
         badge.isHidden = status == nil
         // cell 會重用，不留舊狀態的 tooltip，滑過去看到的是群組列自己的。

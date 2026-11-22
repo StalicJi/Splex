@@ -282,7 +282,7 @@ private final class TabItemView: NSStackView {
     private var item: Item?
     private var number = 0
     private var isHovering = false
-    private let badge = StatusBadge(style: .glyph)
+    private let badge = StatusBadge()
     /// 選取與滑過時的底色；陰影要畫在獨立的 View 上，才不會連文字一起加上陰影。
     private let background = NSView()
 
