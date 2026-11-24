@@ -86,6 +86,8 @@ final class TaskManager {
     var onWillReleaseWorktree: ((TaskID) async -> Void)?
     /// 合併進行中的任務（squash 已放進暫存區、還沒 commit 或取消）；期間拒絕丟棄、清理與再次合併。不寫進紀錄。
     private var busyTaskIDs: Set<TaskID> = []
+    /// commit 訊息 sheet 開著的任務放進主工作目錄的 squash。
+    private var stagedSquashes: [TaskID: StagedSquash] = [:]
 
     private let workspaces: WorkspaceManager
     private let git: TaskGit
@@ -369,7 +371,7 @@ final class TaskManager {
         await onWillReleaseWorktree?(id)
         do {
             _ = try await git.commitAll(worktree: task.worktreePath, message: "Splex: 合併前收齊 \(task.name) 的修改")
-            try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
+            stagedSquashes[id] = try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
         } catch {
             busyTaskIDs.remove(id)
             throw error
@@ -379,26 +381,29 @@ final class TaskManager {
 
     /// 取消 commit 訊息 sheet：還原 squash，任務留在審閱中。
     func cancelMerge(_ id: TaskID) async throws {
-        guard let task = task(id) else { return }
+        guard let task = task(id), let squash = stagedSquashes.removeValue(forKey: id) else { return }
         defer { busyTaskIDs.remove(id) }
-        try await git.resetMerge(repository: task.repositoryRoot)
+        try await git.resetMerge(squash, repository: task.repositoryRoot)
     }
 
     /// commit 後清理；commit 失敗（例如 pre-commit hook 拒絕）時還原 squash 並拋出錯誤，任務留在審閱中。
     func finishMerge(_ id: TaskID, message: String) async throws {
-        guard let task = task(id) else { return }
+        guard let task = task(id), let squash = stagedSquashes.removeValue(forKey: id) else { return }
         defer { busyTaskIDs.remove(id) }
         do {
             try await git.commit(repository: task.repositoryRoot, message: message)
         } catch {
             do {
-                try await git.resetMerge(repository: task.repositoryRoot)
+                try await git.resetMerge(squash, repository: task.repositoryRoot)
             } catch let resetError {
                 throw TaskManagerError.mergeNotReverted("\(Self.describe(error))\n\(Self.describe(resetError))")
             }
             throw error
         }
-        update(id) { $0.mergeCommitted = true }
+        update(id) {
+            $0.mergeCommitted = true
+            $0.settledCommits = [squash.commit]
+        }
         await runCleanUp(id, from: .deleteWorkspace)
     }
 
@@ -453,7 +458,7 @@ final class TaskManager {
                 case .deleteWorkspace:
                     if workspaces.workspace(task.workspaceID) != nil { workspaces.deleteWorkspace(task.workspaceID) }
                 case .removeWorktree:
-                    if try await savedLateChanges(of: task) {
+                    if try await hasLateChanges(task) {
                         update(id) { $0.state = .cleanupFailed(step: .removeWorktree, message: Self.lateChangesNotice(task)) }
                         return
                     }
@@ -472,16 +477,27 @@ final class TaskManager {
 
     static let lateChangesCommitMessage = "Splex: 合併之後才寫入、沒有收進合併的修改"
 
-    /// 合併的 commit 之後 agent 又寫了檔案（commit 訊息 sheet 開著時），`worktree remove --force` 會把它們刪掉。
-    /// 已合併的任務先把這些修改 commit 到任務 branch；有另存時回傳 true，清理停下來讓使用者決定。
-    /// 此時 Workspace 已刪、終端機已結束，不會再有新的修改，所以重試時這裡會回傳 false 並繼續清理。
-    private func savedLateChanges(of task: TaskModel) async throws -> Bool {
-        guard self.task(task.id)?.mergeCommitted == true else { return false }
-        return try await git.commitAll(worktree: task.worktreePath, message: Self.lateChangesCommitMessage)
+    /// commit 訊息 sheet 開著時 agent 又寫了檔案或自己 commit：都沒收進合併，移除 worktree、刪 branch 會把它們弄丟。
+    /// 已合併的任務先把殘留的檔案 commit 起來，再看任務停在哪個 commit；有沒收進去的就回傳 true，清理停下來讓使用者決定。
+    /// 說明過的 commit 記進 `settledCommits`，重試時不再停。
+    private func hasLateChanges(_ task: TaskModel) async throws -> Bool {
+        guard let current = self.task(task.id), current.mergeCommitted else { return false }
+        let savedLeftovers = try await git.commitAll(worktree: task.worktreePath, message: Self.lateChangesCommitMessage)
+        // 舊版紀錄的任務不知道合併到哪個 commit，只能看有沒有殘留的檔案。
+        guard !current.settledCommits.isEmpty else { return savedLeftovers }
+
+        // worktree 可能不在任務 branch 上（agent 切走或 detached HEAD），兩邊都要看。
+        var tips: Set<String> = [try await git.commit(of: "HEAD", repository: task.worktreePath)]
+        if try await git.branchExists(task.branch, repository: task.repositoryRoot) {
+            tips.insert(try await git.commit(of: "refs/heads/\(task.branch)", repository: task.repositoryRoot))
+        }
+        let unsettled = tips.subtracting(current.settledCommits)
+        update(task.id) { $0.settledCommits += unsettled.sorted() }
+        return savedLeftovers || !unsettled.isEmpty
     }
 
     private static func lateChangesNotice(_ task: TaskModel) -> String {
-        "合併之後任務資料夾又有新的修改，沒有收進這次的合併。已另存成 branch \(task.branch) 上的 commit，"
+        "合併之後任務又有新的修改，沒有收進這次的合併。修改都在 branch \(task.branch) 或任務資料夾目前的 commit 上，"
             + "任務資料夾與 branch 都先保留；需要時從那裡取回（例如 git cherry-pick），確認不需要後再重試清理。"
     }
 
@@ -517,7 +533,11 @@ final class TaskManager {
         case TaskManagerError.notFound: "找不到這個任務。"
         case TaskManagerError.busy: "這個任務正在處理中，請稍候。"
         case TaskManagerError.mergeNotReverted(let detail):
-            "主工作目錄仍留著 squash 的暫存內容，請手動執行 git reset --merge 或自行處理。\n\(detail)"
+            "主工作目錄仍留著 squash 的暫存內容，請自行處理。暫存區可能有其他人的修改，不要直接執行 git reset --merge。\n\(detail)"
+        case TaskGitError.stagedChanges(let paths):
+            "主工作目錄有已暫存的修改，會被混進合併的 commit：\(list(paths))。請先 commit 或取消暫存。"
+        case TaskGitError.squashModified(let paths):
+            "這些檔案在合併放進來之後又被改過，為了不蓋掉那些修改，沒有還原：\(list(paths))。"
         default: error.localizedDescription
         }
     }

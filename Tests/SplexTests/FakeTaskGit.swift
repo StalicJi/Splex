@@ -221,11 +221,14 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         return hasLeftovers
     }
 
-    func squashMerge(branch: String, repository: String) async throws {
+    func squashMerge(branch: String, repository: String) async throws -> StagedSquash {
         try record("squashMerge", branch)
+        return StagedSquash(
+            commit: commits["refs/heads/\(branch)"] ?? String(repeating: "f", count: 40),
+            tree: String(repeating: "e", count: 40), paths: ["a.txt"])
     }
 
-    func resetMerge(repository: String) async throws {
+    func resetMerge(_ squash: StagedSquash, repository: String) async throws {
         try record("resetMerge")
     }
 

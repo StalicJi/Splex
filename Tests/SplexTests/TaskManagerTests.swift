@@ -513,7 +513,7 @@ final class TaskManagerTests: XCTestCase {
 
         try await manager.finishMerge(id, message: "修登入（調整）")
 
-        XCTAssertEqual(Array(git.calls.dropFirst(before)), [
+        XCTAssertEqual(writes(after: before), [
             "commit 修登入（調整）", "commitAll \(TaskManager.lateChangesCommitMessage)",
             "removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login",
         ])
@@ -534,7 +534,7 @@ final class TaskManagerTests: XCTestCase {
 
         try await manager.finishMerge(id, message: "m")
 
-        XCTAssertEqual(Array(git.callNames().dropFirst(before)), ["commit", "commitAll"])
+        XCTAssertEqual(writes(after: before), ["commit m", "commitAll \(TaskManager.lateChangesCommitMessage)"])
         guard case .cleanupFailed(.removeWorktree, let message) = manager.task(id)?.state else {
             return XCTFail("應停在移除 worktree 之前")
         }
@@ -544,7 +544,10 @@ final class TaskManagerTests: XCTestCase {
         let beforeRetry = git.calls.count
         await manager.retryCleanup(id)
 
-        XCTAssertEqual(Array(git.callNames().dropFirst(beforeRetry)), ["commitAll", "removeWorktree", "deleteBranch"])
+        XCTAssertEqual(writes(after: beforeRetry), [
+            "commitAll \(TaskManager.lateChangesCommitMessage)", "removeWorktree \(Self.worktreePath)",
+            "deleteBranch task/fix-login",
+        ])
         XCTAssertTrue(manager.tasks.isEmpty)
     }
 
@@ -570,6 +573,19 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertFalse(git.callNames().contains("removeWorktree"))
     }
 
+    /// 舊版存下的合併紀錄不知道合併到哪個 commit：沒有殘留的檔案就照舊清理，不能永遠停在「有新的修改」。
+    func testOldMergedRecordWithoutSettledCommitsStillCleansUp() async throws {
+        var task = Self.task(state: .cleanupFailed(step: .removeWorktree, message: "x"), path: Self.worktreePath)
+        task.mergeCommitted = true
+        git.hasLeftovers = false
+        git.existingBranches.insert(task.branch)
+        let manager = makeManager(document: TaskDocument(tasks: [task]))
+
+        await manager.retryCleanup(task.id)
+
+        XCTAssertTrue(manager.tasks.isEmpty)
+    }
+
     func testDiscardDoesNotSaveUncommittedChanges() async throws {
         let (manager, id) = try await makeReviewingTask()
 
@@ -589,6 +605,11 @@ final class TaskManagerTests: XCTestCase {
         json.removeValue(forKey: "mergeCommitted")
         let old = try JSONSerialization.data(withJSONObject: json)
         XCTAssertEqual(try JSONDecoder().decode(TaskModel.self, from: old).mergeCommitted, false)
+    }
+
+    /// `before` 之後會改動 repo 的 git 呼叫；唯讀查詢的次數與順序不重要。
+    private func writes(after before: Int) -> [String] {
+        git.calls.dropFirst(before).filter { !$0.hasPrefix("commitOf ") && !$0.hasPrefix("branchExists ") }
     }
 
     func testCommitFailureResetsMerge() async throws {

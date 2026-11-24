@@ -25,10 +25,12 @@ protocol TaskGit: Sendable {
     func uncommittedCount(worktree: String) async throws -> Int
     /// 有未 commit 或未追蹤的檔案時全部加入並 commit；沒有時回傳 false。
     func commitAll(worktree: String, message: String) async throws -> Bool
-    /// 在主工作目錄 `git merge --squash`；衝突時先 `git reset --merge` 還原，再拋 `TaskGitError.conflicts`。
-    func squashMerge(branch: String, repository: String) async throws
-    /// 還原尚未 commit 的 squash；不影響和合併無關的未暫存修改。
-    func resetMerge(repository: String) async throws
+    /// 在主工作目錄 `git merge --squash`，暫存區必須是空的（否則拋 `TaskGitError.stagedChanges`）；
+    /// 衝突時先還原，再拋 `TaskGitError.conflicts`。
+    func squashMerge(branch: String, repository: String) async throws -> StagedSquash
+    /// 還原尚未 commit 的 squash，只動它改到的路徑；別人在這之後暫存或修改的其他檔案不受影響。
+    /// 別人又改了同一個檔案時什麼都不動，拋 `TaskGitError.squashModified`。
+    func resetMerge(_ squash: StagedSquash, repository: String) async throws
     func commit(repository: String, message: String) async throws
 
     /// 整個 worktree 內容（含未追蹤、遵守 `.gitignore`）的 tree hash，不動任務自己的 index。
@@ -55,7 +57,21 @@ struct MainTreeStatus: Equatable, Sendable {
     let unstagedOrUntrackedPaths: [String]
 }
 
+/// 已放進主工作目錄暫存區、還沒 commit 的 squash；還原時用來分辨哪些是合併放進去的、哪些是別人的。
+struct StagedSquash: Equatable, Sendable {
+    /// 這次合併收進來的任務 commit。
+    let commit: String
+    /// squash 完成當下整個暫存區的 tree。
+    let tree: String
+    /// squash 改到的路徑（新增、修改、刪除）。
+    let paths: Set<String>
+}
+
 enum TaskGitError: Error, Equatable {
+    /// 主工作目錄有別人暫存的修改，squash 會和它們混在一起；附上路徑，什麼都沒做。
+    case stagedChanges([String])
+    /// squash 改到的檔案之後又被改過，還原會蓋掉那些修改；附上路徑，什麼都沒做。
+    case squashModified([String])
     /// squash 合併有衝突（已還原），附上衝突的檔案。
     case conflicts([String])
     /// `git worktree add` 回報 branch 或路徑已存在（被 Splex 以外的程序搶先建立），這次沒有留下任何東西；附上 git 的 stderr。
@@ -213,20 +229,62 @@ struct TaskGitCLI: TaskGit {
         return true
     }
 
-    func squashMerge(branch: String, repository: String) async throws {
+    func squashMerge(branch: String, repository: String) async throws -> StagedSquash {
+        // 快轉的 squash 不會因為暫存區有別的修改而失敗，要自己擋，之後才分得出哪些是 squash 放進去的。
+        let staged = try await statusEntries(in: repository).filter(\.isStaged).map(\.path)
+        guard staged.isEmpty else { throw TaskGitError.stagedChanges(staged) }
+        // 先定下 commit 再合併它：branch 可能在這期間又往前。
+        let commit = try await commit(of: "refs/heads/\(branch)", repository: repository)
         do {
-            _ = try await runner.run(["merge", "--squash", branch], in: repository, isReadOnly: false)
+            _ = try await runner.run(["merge", "--squash", commit], in: repository, isReadOnly: false)
         } catch {
             let conflicts = try await text(["diff", "--name-only", "--diff-filter=U"], in: repository)
                 .split(separator: "\n").map(String.init)
             guard !conflicts.isEmpty else { throw error }
-            try await resetMerge(repository: repository)
+            try await resetAll(repository: repository)
             throw TaskGitError.conflicts(conflicts)
+        }
+        do {
+            let tree = try await runner.run(["write-tree"], in: repository, isReadOnly: false).text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let paths = try await paths(
+                ["diff-index", "--cached", "--name-only", "--no-renames", "-z", "HEAD"], in: repository)
+            return StagedSquash(commit: commit, tree: tree, paths: paths)
+        } catch {
+            try await resetAll(repository: repository)
+            throw error
         }
     }
 
-    func resetMerge(repository: String) async throws {
+    /// 只用在剛 squash 完、確定暫存區裡沒有別人修改的時候：`reset --merge` 會清掉整個暫存區。
+    private func resetAll(repository: String) async throws {
         _ = try await runner.run(["reset", "--merge"], in: repository, isReadOnly: false)
+    }
+
+    func resetMerge(_ squash: StagedSquash, repository: String) async throws {
+        let stagedSince = try await paths(
+            ["diff-index", "--cached", "--name-only", "--no-renames", "-z", squash.tree], in: repository)
+        // squash 不會更新 submodule 的工作目錄，那個差異不是別人改的。
+        let editedSince = try await paths(
+            ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=all", "-z"], in: repository)
+        let modified = squash.paths.intersection(stagedSince.union(editedSince))
+        guard modified.isEmpty else { throw TaskGitError.squashModified(modified.sorted()) }
+
+        if !squash.paths.isEmpty {
+            // 路徑可能很多，超過命令列長度上限，改用檔案傳；檔名裡的 `[`、`*` 不當成 pathspec。
+            let pathFile = FileManager.default.temporaryDirectory
+                .appendingPathComponent("splex-paths-\(UUID().uuidString)")
+            try Data(squash.paths.joined(separator: "\0").utf8).write(to: pathFile)
+            defer { try? FileManager.default.removeItem(at: pathFile) }
+            _ = try await runner.run(
+                ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree",
+                 "--pathspec-from-file=\(pathFile.path)", "--pathspec-file-nul"],
+                in: repository, isReadOnly: false)
+        }
+        // 留著的話，會變成下一次 git commit 預填的訊息。
+        let messagePath = try await text(
+            ["rev-parse", "--path-format=absolute", "--git-path", "SQUASH_MSG"], in: repository)
+        try? FileManager.default.removeItem(atPath: messagePath)
     }
 
     func commit(repository: String, message: String) async throws {
@@ -283,6 +341,11 @@ struct TaskGitCLI: TaskGit {
             entries.append(entry)
         }
         return entries
+    }
+
+    /// 以 NUL 分隔路徑的指令（`-z`）輸出。
+    private func paths(_ arguments: [String], in directory: String) async throws -> Set<String> {
+        Set(try await runner.run(arguments, in: directory).text.split(separator: "\0").map(String.init))
     }
 
     private func untrackedFiles(worktree: String) async throws -> [String] {

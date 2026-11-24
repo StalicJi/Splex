@@ -216,7 +216,7 @@ final class TaskGitTests: XCTestCase {
 
         let committed = try await git.commitAll(worktree: worktree.path, message: "收齊")
         XCTAssertTrue(committed)
-        try await git.squashMerge(branch: "task/a", repository: repository.path)
+        _ = try await git.squashMerge(branch: "task/a", repository: repository.path)
         try await git.commit(repository: repository.path, message: "任務\n\n說明")
 
         XCTAssertEqual(try output("log", "-1", "--format=%B").trimmingCharacters(in: .whitespacesAndNewlines), "任務\n\n說明")
@@ -235,7 +235,7 @@ final class TaskGitTests: XCTestCase {
         _ = try await git.commitAll(worktree: worktree.path, message: "收齊")
 
         do {
-            try await git.squashMerge(branch: "task/a", repository: repository.path)
+            _ = try await git.squashMerge(branch: "task/a", repository: repository.path)
             XCTFail("應該回報衝突")
         } catch let error as TaskGitError {
             XCTAssertEqual(error, .conflicts(["a.txt"]))
@@ -246,9 +246,9 @@ final class TaskGitTests: XCTestCase {
     func testResetMergeUndoesStagedSquash() async throws {
         let worktree = try await makeTaskInProgress()
         _ = try await git.commitAll(worktree: worktree.path, message: "收齊")
-        try await git.squashMerge(branch: "task/a", repository: repository.path)
+        let squash = try await git.squashMerge(branch: "task/a", repository: repository.path)
 
-        try await git.resetMerge(repository: repository.path)
+        try await git.resetMerge(squash, repository: repository.path)
 
         XCTAssertEqual(try output("status", "--porcelain"), "")
     }
