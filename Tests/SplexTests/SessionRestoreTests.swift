@@ -5,6 +5,8 @@ import XCTest
 @MainActor
 final class SessionRestoreTests: XCTestCase {
     private var engine = FakeTerminalEngine()
+    /// false 模擬 AI CLI 在前景但讀不到它的對話（狀態檔還沒寫好，或對話還沒有內容）。
+    private var locatesConversations = true
 
     /// 前景有 AI CLI 時回傳固定的對話 ID，模擬 CLI 狀態檔裡的紀錄。
     private func makeManager(document: WorkspaceDocument = WorkspaceDocument()) -> WorkspaceManager {
@@ -13,8 +15,9 @@ final class SessionRestoreTests: XCTestCase {
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
             directoryExists: { ["/work/a", "/work/a/src"].contains($0) },
-            locateConversation: { session in
-                session.codingAgent.map { AgentConversation(agent: $0, id: "conversation-\($0.rawValue)") }
+            locateConversation: { [unowned self] session in
+                guard locatesConversations else { return nil }
+                return session.codingAgent.map { AgentConversation(agent: $0, id: "conversation-\($0.rawValue)") }
             })
     }
 
@@ -83,6 +86,87 @@ final class SessionRestoreTests: XCTestCase {
         restored.restoreSessionsFromLastRun()
 
         XCTAssertNil(try XCTUnwrap(engine.createdSessions.first).configuration.command, "結束前已回到 Shell，不接回對話")
+    }
+
+    // MARK: - 接回中就結束
+
+    /// 有一段 claude 對話、已重新開啟並開始接回的 App；claude 還沒上線。
+    private func makeResumingManager() throws -> (manager: WorkspaceManager, session: FakeTerminalSession) {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        engine.createdSessions[0].codingAgent = .claude
+        let restored = relaunch(manager)
+        restored.restoreSessionsFromLastRun()
+        return (restored, try XCTUnwrap(engine.createdSessions.first))
+    }
+
+    private func conversationResumedAfterRelaunch(_ manager: WorkspaceManager) throws -> String? {
+        let restored = relaunch(manager)
+        restored.restoreSessionsFromLastRun()
+        return try XCTUnwrap(engine.createdSessions.first)
+            .configuration.environment[AgentConversation.resumeEnvironmentKey]
+    }
+
+    func testQuitBeforeAgentStartsKeepsConversation() throws {
+        let (manager, _) = try makeResumingManager()
+
+        XCTAssertEqual(try conversationResumedAfterRelaunch(manager), "conversation-claude")
+    }
+
+    /// 啟動途中 shell 會改標題；這時查不到對話是因為 agent 還沒上線，App 當掉也要接得回。
+    func testTitleChangeBeforeAgentStartsKeepsConversation() throws {
+        let (manager, session) = try makeResumingManager()
+
+        session.simulateTitleChange("~/a")
+
+        XCTAssertEqual(manager.workspaces.first?.sessions.values.first?.agentConversation?.id, "conversation-claude")
+    }
+
+    /// agent 已上線，但還沒寫好自己的狀態檔。
+    func testQuitBeforeAgentRegistersKeepsConversation() throws {
+        let (manager, session) = try makeResumingManager()
+        session.codingAgent = .claude
+        locatesConversations = false
+
+        XCTAssertEqual(try conversationResumedAfterRelaunch(manager), "conversation-claude")
+    }
+
+    /// 接回失敗（例如對話已刪除）會留在 shell：停在提示字元就不再接回。
+    func testResumeThatFellBackToShellIsForgotten() throws {
+        let (manager, session) = try makeResumingManager()
+        session.isAtShellPrompt = true
+
+        XCTAssertNil(try conversationResumedAfterRelaunch(manager))
+    }
+
+    /// agent 上線過又離開，即使現在在跑別的程式，也不再接回。
+    func testAgentThatStartedAndLeftIsForgotten() throws {
+        let (manager, session) = try makeResumingManager()
+        session.codingAgent = .claude
+        locatesConversations = false
+        session.simulateTitleChange("claude")
+        session.codingAgent = nil
+
+        XCTAssertNil(try conversationResumedAfterRelaunch(manager))
+    }
+
+    /// 換成另一個 agent，原本那段不再接回。
+    func testDifferentAgentReplacesPendingConversation() throws {
+        let (manager, session) = try makeResumingManager()
+        session.codingAgent = .codex
+        locatesConversations = false
+
+        XCTAssertNil(try conversationResumedAfterRelaunch(manager))
+    }
+
+    /// 接回成功之後恢復原本的規則：查不到對話（例如 /clear 之後還沒有內容）就不接回。
+    func testConversationClearedAfterResumeIsForgotten() throws {
+        let (manager, session) = try makeResumingManager()
+        session.codingAgent = .claude
+        session.simulateTitleChange("claude")
+        locatesConversations = false
+
+        XCTAssertNil(try conversationResumedAfterRelaunch(manager))
     }
 
     func testSessionsEndedBeforeQuitStayStopped() throws {

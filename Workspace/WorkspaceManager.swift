@@ -124,6 +124,8 @@ final class WorkspaceManager {
     var afterStatusRefresh: (() -> Void)?
     /// 每個 Session 上次查對話的時間：標題變動很頻繁（AI CLI 工作中會一直更新），不必每次都讀狀態檔。
     private var conversationCheckedAt: [SessionID: Date] = [:]
+    /// 重開 App 後正在接回對話、還沒查到新對話的 Session，值是 AI CLI 上線過沒有。
+    private var resumesInProgress: [SessionID: Bool] = [:]
     static let conversationCheckInterval: TimeInterval = 10
 
     init(
@@ -1002,6 +1004,7 @@ final class WorkspaceManager {
             workspace.sessions[newSessionID]?.agentConversation = conversation
             workspace.sessions[newSessionID]?.sshConnectionID = sshConnectionID
         }
+        if conversation != nil { resumesInProgress[newSessionID] = false }
         let firstLaunch = launch ?? conversation?.resumeLaunch
         // 重開後是全新的本機 Shell，還沒按過鍵，點 SSH 項目時可以在同一個區塊連線。
         // 會跑指令的不是閒置的 Shell（接回的 AI 對話、窗格自己的指令、defaultCommand）；SSH 連線由 `markLaunched` 接手。
@@ -1482,6 +1485,7 @@ final class WorkspaceManager {
         let launchedCount = launchedSSH.count
         launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
         reconnectableSessions = reconnectableSessions.filter(sessions.isLive)
+        resumesInProgress = resumesInProgress.filter { sessions.isLive($0.key) }
         commandTracker.retain { sessions.isLive($0) }
         return removedNotices || agentWaitingBySession.count != waitingCount || launchedSSH.count != launchedCount
     }
@@ -1625,9 +1629,25 @@ final class WorkspaceManager {
         guard let session = sessions.session(for: sessionID) else { return false }
         conversationCheckedAt[sessionID] = Date()
         let conversation = locateConversation(session)
-        guard workspace(workspaceID)?.sessions[sessionID]?.agentConversation != conversation else { return false }
+        let recorded = workspace(workspaceID)?.sessions[sessionID]?.agentConversation
+        if conversation == nil, isStillResuming(recorded, in: session, sessionID) { return false }
+        resumesInProgress[sessionID] = nil
+        guard recorded != conversation else { return false }
         mutateSession(sessionID, in: workspaceID) { $0.agentConversation = conversation }
         return true
+    }
+
+    /// 接回中查不到對話，可能只是 AI CLI 還在啟動或還沒寫好狀態檔，這時保留原本那段。
+    /// 確定不會接回才放棄：換成別的 AI CLI、上線過又離開，或已經停在 Shell。
+    private func isStillResuming(
+        _ conversation: AgentConversation?, in session: TerminalSession, _ sessionID: SessionID
+    ) -> Bool {
+        guard let conversation, let hasStarted = resumesInProgress[sessionID] else { return false }
+        if let agent = session.codingAgent {
+            resumesInProgress[sessionID] = true
+            return agent == conversation.agent
+        }
+        return !hasStarted && !session.isForegroundIdle
     }
 
     /// 正式版的對話查詢：前景是 AI CLI 時，用它的 pid 讀 CLI 自己的狀態檔。
