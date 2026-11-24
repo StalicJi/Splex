@@ -242,7 +242,7 @@ final class PaneHeaderView: NSView {
             // 以及點在外框邊緣外一點、系統仍算按到按鈕的點擊（不經 mouseDown）；後者照樣用滑鼠事件走內容選單。
             // 等 action 處理完才彈出，不在 action 當下開選單。
             let event = Self.contextMenuEvent(for: NSApp.currentEvent)
-            DispatchQueue.main.async { [weak self, weak sender] in
+            RunLoop.afterCurrentEvent { [weak self, weak sender] in
                 guard let self, let sender, sender.window != nil else { return }
                 presentMoreMenu(moreMenu, event, sender)
             }

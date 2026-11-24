@@ -437,22 +437,29 @@ final class WorkspaceSidebarViewController: NSViewController {
         Task.detached(priority: .userInitiated) { [weak self] in
             let worktrees = GitWorktree.list(at: directory)
             await MainActor.run {
-                guard let self else { return }
-                self.presentAtWindowCenter(self.makeWorktreesMenu(worktrees))
+                RunLoop.afterCurrentEvent {
+                    guard let self else { return }
+                    self.presentAtWindowCenter(self.makeWorktreesMenu(worktrees))
+                }
             }
         }
+    }
+
+    /// 彈出選單；測試換成記錄用，不真的開選單。
+    var popUpMenu: (NSMenu, NSPoint, NSView) -> Void = { menu, location, view in
+        menu.popUp(positioning: nil, at: location, in: view)
     }
 
     private func presentAtWindowCenter(_ menu: NSMenu) {
         guard let contentView = view.window?.contentView else { return }
         let center = NSPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
-        menu.popUp(positioning: nil, at: center, in: contentView)
+        popUpMenu(menu, center, contentView)
     }
 
     /// SSH 選單：Sidebar 顯示時貼在選取卡片下方；收起（例如 Focus Mode）或卡片不在畫面上時在視窗中央。
     func presentSSHMenu(_ menu: NSMenu) {
         if let anchor = sshMenuAnchor {
-            menu.popUp(positioning: nil, at: anchor, in: tableView)
+            popUpMenu(menu, anchor, tableView)
         } else {
             presentAtWindowCenter(menu)
         }

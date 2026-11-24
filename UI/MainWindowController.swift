@@ -321,7 +321,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 彈出需要注意清單；測試換成記錄用，不真的開選單。參數是選單、位置、位置所屬的 View（nil 代表螢幕座標）。
     var presentAttentionMenu: @MainActor (NSMenu, NSPoint, NSView?) -> Void = { menu, location, view in
         // 等這次點擊處理完才彈出，原因見 `PaneHeaderView.presentMoreMenu` 的呼叫處。
-        DispatchQueue.main.async { menu.popUp(positioning: nil, at: location, in: view) }
+        RunLoop.afterCurrentEvent { menu.popUp(positioning: nil, at: location, in: view) }
     }
 
     /// 工具列的「需要注意」：點擊時在滑鼠位置彈出；從選單（⌥⌘U）叫出時，工具列項目不一定看得到，
@@ -618,7 +618,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 彈出分 repo 的未讀選單；測試換成記錄用，不真的開選單。參數同 `presentAttentionMenu`。
     var presentIssueProjectsMenu: @MainActor (NSMenu, NSPoint, NSView?) -> Void = { menu, location, view in
         // 等這次點擊處理完才彈出，原因見 `PaneHeaderView.presentMoreMenu` 的呼叫處。
-        DispatchQueue.main.async { menu.popUp(positioning: nil, at: location, in: view) }
+        RunLoop.afterCurrentEvent { menu.popUp(positioning: nil, at: location, in: view) }
     }
 
     /// 標題列「我的單」按鈕與選單「有未讀的專案…」。選單只用快取的範圍同步建好，不等 git，所以不會卡住、
