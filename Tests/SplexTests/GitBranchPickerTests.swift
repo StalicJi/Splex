@@ -23,12 +23,38 @@ final class GitBranchPickerTests: XCTestCase {
             refs: refs, selectedRef: "HEAD", recent: ["refs/heads/feature/cards", "refs/heads/gone"], filter: "", now: now)
         XCTAssertEqual(sections(model), ["目前", "最近檢視", "本機分支", "遠端分支"])
         XCTAssertEqual(model.items.map(\.title), [
-            "HEAD · main", "⎇ feature/cards", "⎇ main", "⎇ fix/menu", "origin/main", "origin/feature/cards",
-        ], "最近檢視的分支不在下面重複；已不存在的分支略過")
+            "HEAD · main", "⎇ feature/cards",
+            "⎇ main", "⎇ feature/cards", "⎇ fix/menu", "origin/main", "origin/feature/cards",
+        ], "最近檢視的分支仍留在原本的區段與位置；已不存在的分支略過")
         XCTAssertEqual(model.items[0].detail, "正在檢視")
         XCTAssertTrue(model.items[0].isViewing)
         XCTAssertNotNil(model.items[1].detail, "其他分支顯示最後 commit 的相對時間")
-        XCTAssertNil(model.items[3].detail, "讀不到時間就不寫")
+        XCTAssertNil(model.items[4].detail, "讀不到時間就不寫")
+    }
+
+    /// 點過的分支只是多列一份捷徑：原本區段的內容與順序都不變，唯一的遠端分支被點過也不會讓整段消失。
+    func testViewingBranchesDoesNotChangeLocalAndRemoteSections() {
+        func rowsFromLocal(_ recent: [String]) -> [GitBranchPickerModel.Row] {
+            let model = GitBranchPickerModel(refs: refs, selectedRef: "HEAD", recent: recent, filter: "", now: now)
+            return Array(model.rows.drop { $0 != .section("本機分支") })
+        }
+        let untouched = rowsFromLocal([])
+        XCTAssertFalse(untouched.isEmpty)
+        XCTAssertEqual(rowsFromLocal(refs.branches.map(\.refName)), untouched)
+    }
+
+    /// 正在檢視的分支同時在「最近檢視」與原本的區段，兩列都標示；打開面板時選到上面那列。
+    func testViewingBranchIsMarkedInBothSectionsAndUpperOneIsSelected() {
+        let ref = "refs/heads/fix/menu"
+        let picker = GitBranchPicker { [refs, now] filter in
+            GitBranchPickerModel(refs: refs, selectedRef: ref, recent: [ref], filter: filter, now: now)
+        }
+        _ = picker.view
+        XCTAssertEqual(picker.model.items.filter(\.isViewing).map(\.refName), [ref, ref])
+        XCTAssertEqual(picker.selectedItem?.refName, ref)
+        XCTAssertEqual(picker.table.selectedRow, 3, "目前、HEAD、最近檢視之後那列")
+        picker.moveSelection(by: 1)
+        XCTAssertEqual(picker.selectedItem?.refName, "refs/heads/main", "往下進到本機分支，不會卡在重複的列")
     }
 
     func testViewingBranchIsMarked() {

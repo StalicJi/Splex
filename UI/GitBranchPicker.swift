@@ -26,7 +26,8 @@ struct GitBranchPickerModel: Equatable {
         rows.compactMap { if case .item(let item) = $0 { item } else { nil } }
     }
 
-    /// `recent` 是這個 repo 最近檢視的 ref（新到舊），已不存在的分支略過；出現在「最近檢視」的分支不再重複列在下面。
+    /// `recent` 是這個 repo 最近檢視的 ref（新到舊），已不存在的分支略過。「最近檢視」只是捷徑，
+    /// 列在裡面的分支仍留在原本的區段與位置，點過之後不會從原處消失。
     init(refs: GitRefs?, selectedRef: String, recent: [String], filter: String, now: Date = Date()) {
         let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
         // 每次過濾才建一個；formatter 不是 Sendable，不能放成共用的 static。
@@ -63,9 +64,8 @@ struct GitBranchPickerModel: Equatable {
         let branches = refs?.branches ?? []
         let recentBranches = recent.compactMap { ref in branches.first { $0.refName == ref } }
         appendSection("最近檢視", recentBranches.filter { matches($0.name) }.map(item))
-        let listed = Set(recentBranches.map(\.refName))
         for (title, kind) in [("本機分支", GitBranch.Kind.local), ("遠端分支", .remote)] {
-            appendSection(title, branches.filter { $0.kind == kind && !listed.contains($0.refName) && matches($0.name) }.map(item))
+            appendSection(title, branches.filter { $0.kind == kind && matches($0.name) }.map(item))
         }
         self.rows = rows
     }
