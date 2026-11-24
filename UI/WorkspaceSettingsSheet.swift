@@ -264,7 +264,11 @@ private final class EnvironmentEditor {
 
     var text: String {
         get { textView.string }
-        set { textView.string = newValue }
+        set {
+            textView.string = newValue
+            // 還原紀錄記的是舊內容的位置，照著還原會超出範圍而當掉。
+            textView.undoManager?.removeAllActions()
+        }
     }
 
     var isEnabled: Bool {

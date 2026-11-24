@@ -116,6 +116,11 @@ enum MainMenu {
         // 「尋找」項目由終端機的容器 View 處理，沒有搜尋可導覽時項目會停用；
         // 「我的單」開著時「尋找…」（⌘F）改由主視窗接，焦點移到清單的搜尋框。
         let menu = NSMenu(title: "編輯")
+        // `undo:`／`redo:` 由 AppKit 的文字欄與視窗實作，沒有公開宣告可以用 #selector。
+        menu.addItem(item("還原", Selector(("undo:")), "z"))
+        menu.addItem(item("重做", Selector(("redo:")), "z", [.command, .shift]))
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "剪下", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         menu.addItem(withTitle: "拷貝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         menu.addItem(withTitle: "貼上", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         menu.addItem(withTitle: "全選", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")

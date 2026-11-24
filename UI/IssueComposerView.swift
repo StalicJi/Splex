@@ -64,6 +64,8 @@ final class IssueComposerView: NSView, NSTextViewDelegate {
                 if committed == newValue { return }
             }
             textView.string = newValue
+            // 還原紀錄記的是舊內容的位置，照著還原會超出範圍而當掉。
+            undoHistory.removeAllActions()
             textView.setSelectedRange(NSRange(location: (newValue as NSString).length, length: 0))
             textDidChangeInternally()
         }
@@ -71,6 +73,8 @@ final class IssueComposerView: NSView, NSTextViewDelegate {
 
     private let kind: Kind
     private let source: IssueSource
+    /// 留言框自己的還原紀錄：不和視窗共用，焦點在別處時按 ⌘Z 才不會改到寫到一半的留言。
+    private let undoHistory = UndoManager()
     private let heightConstraint: NSLayoutConstraint
     private var state = IssuePostState.idle
     private var canPost = true
@@ -103,6 +107,8 @@ final class IssueComposerView: NSView, NSTextViewDelegate {
     func focus() {
         window?.makeFirstResponder(textView)
     }
+
+    func undoManager(for view: NSTextView) -> UndoManager? { undoHistory }
 
     func textDidChange(_ notification: Notification) {
         textDidChangeInternally()

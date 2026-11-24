@@ -374,9 +374,13 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         guard event.type == .keyDown, window?.firstResponder === self else { return false }
 
         // Ctrl+Return 與 Ctrl+/ 預設會被 AppKit 攔截（顯示選單或發出警告音），直接送進終端機。
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        switch event.charactersIgnoringModifiers {
-        case "\r" where flags == .control, "/" where flags == .control:
+        // ⌘Z、⇧⌘Z、⌘X 在終端機裡沒有對應的選單動作，但停用的選單項目仍會吃掉按鍵，所以也直接送進終端機。
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // 和選單一樣看按著 Command 的字元：注音鍵盤不帶修飾鍵時 Z 鍵是「ㄈ」。
+        let character = flags.contains(.command) ? event.characters : event.charactersIgnoringModifiers
+        switch character?.lowercased() {
+        case "\r" where flags == .control, "/" where flags == .control,
+             "z" where flags == .command || flags == [.command, .shift], "x" where flags == .command:
             keyDown(with: event)
             return true
         default:
@@ -484,6 +488,11 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         performBindingAction("select_all")
     }
 
+    /// 終端機沒有還原／重做。不接的話 action 會往上到 NSWindow，去還原同一個視窗裡別的文字欄。
+    @objc func undo(_ sender: Any?) {}
+
+    @objc func redo(_ sender: Any?) {}
+
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)):
@@ -492,6 +501,8 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
             return surface != nil && NSPasteboard.general.string(forType: .string) != nil
         case #selector(selectAll(_:)):
             return surface != nil
+        case #selector(undo(_:)), #selector(redo(_:)):
+            return false
         default:
             return item.action.map(responds(to:)) ?? false
         }

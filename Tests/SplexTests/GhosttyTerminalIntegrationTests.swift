@@ -56,6 +56,25 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         XCTAssertEqual(opened, [])
     }
 
+    /// ⌘Z、⇧⌘Z、⌘X 在選單之前攔下後，真的要走一般的按鍵路徑送進終端機。
+    func testUndoAndCutKeysReachTheTerminal() throws {
+        let session = try startSession(Self.isolatedShell)
+        let surface = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
+        session.view.window?.makeFirstResponder(surface)
+        var inputs = 0
+        surface.onUserInput = { inputs += 1 }
+
+        for (character, code, flags) in [("z", 6, .command), ("Z", 6, [.command, .shift]), ("x", 7, .command)]
+            as [(String, UInt16, NSEvent.ModifierFlags)] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code))
+            _ = surface.performKeyEquivalent(with: event)
+        }
+
+        XCTAssertEqual(inputs, 3)
+    }
+
     private func openLink(_ bytes: [UInt8], in session: GhosttyTerminalSession) -> Bool {
         bytes.withUnsafeBufferPointer { buffer in
             buffer.withMemoryRebound(to: CChar.self) { text in
