@@ -135,6 +135,20 @@ final class GitCommitListView: NSObject, NSTableViewDataSource, NSTableViewDeleg
         return true
     }
 
+    /// 把選取的 commit 捲到清單最上面；下面的內容不夠、捲不到時回傳 false（已捲到底）。
+    @discardableResult
+    func scrollSelectionToTop() -> Bool {
+        guard table.selectedRow >= 0 else { return false }
+        // 剛插入的列還沒排版時，表格高度不對，會捲不到位。
+        scrollView.layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+        let top = table.rect(ofRow: table.selectedRow).minY
+        let wanted = NSRect(origin: NSPoint(x: clip.bounds.minX, y: top), size: clip.bounds.size)
+        clip.scroll(to: clip.constrainBoundsRect(wanted).origin)
+        scrollView.reflectScrolledClipView(clip)
+        return abs(table.rect(ofRow: table.selectedRow).minY - clip.bounds.minY) < 1
+    }
+
     // MARK: - NSTableViewDataSource / NSTableViewDelegate
 
     func numberOfRows(in tableView: NSTableView) -> Int {

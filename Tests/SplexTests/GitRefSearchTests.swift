@@ -222,6 +222,32 @@ final class GitRefSearchTests: XCTestCase {
         XCTAssertEqual(history.refField.title, "⎇ main")
     }
 
+    /// 跳過去的 commit 停在日誌最上面，不是捲到剛好看得見的最底下；本來就看得見的也移上去。
+    func testJumpedCommitIsAtTopOfLog() throws {
+        open()
+        // 499 是第一頁的最後一筆：下面還沒有內容可以捲，要等下一頁載入。5900 要往下讀好幾頁。
+        for index in [300, 7, 499, 5_900] {
+            jump(toSHA: SearchableGitRepository.mainSHA(index))
+            waitUntil("跳到 main \(index)") { self.selectedSubject == "main \(index)" }
+            waitUntil("main \(index) 在最上面") { self.selectedRowOffset.map { abs($0) < 1 } ?? false }
+        }
+
+        jump(toSHA: SearchableGitRepository.sideSHA(0))
+        waitUntil("換分支") { self.selectedSubject == "side 0" }
+        XCTAssertEqual(try XCTUnwrap(selectedRowOffset), 0, accuracy: 60, "分支的第一筆：上面只有日期標題")
+    }
+
+    /// 接近歷史的盡頭時，下面的內容不夠就捲到底，選取的列仍看得見。
+    func testJumpNearEndOfHistoryScrollsAsFarAsPossible() throws {
+        open()
+        jump(toSHA: SearchableGitRepository.mainSHA(5_998))
+        waitUntil("跳到倒數第二筆") { self.selectedSubject == "main 5998" }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let table = try logTable()
+        XCTAssertTrue(table.visibleRect.intersects(table.rect(ofRow: table.selectedRow)))
+        XCTAssertEqual(table.visibleRect.maxY, table.bounds.maxY, accuracy: 12, "捲到底")
+    }
+
     func testEscCancelsLongJumpBeforeClosing() {
         open()
         var closed = 0
@@ -288,6 +314,22 @@ final class GitRefSearchTests: XCTestCase {
     }
 
     // MARK: - 輔助
+
+    private func jump(toSHA sha: String) {
+        history.beginSearch()
+        type(String(sha.prefix(8)))
+        press(#selector(NSResponder.insertNewline(_:)))
+    }
+
+    private func logTable() throws -> NSTableView {
+        try XCTUnwrap(descendants(of: NSTableView.self, in: history.view).first { $0.accessibilityLabel() == "Commit 清單" })
+    }
+
+    /// 選取列的上緣離日誌可見範圍上緣多遠；0 是最上面。
+    private var selectedRowOffset: CGFloat? {
+        guard let table = try? logTable(), table.selectedRow >= 0 else { return nil }
+        return table.rect(ofRow: table.selectedRow).minY - table.visibleRect.minY
+    }
 
     private var selectedSubject: String? { history.selectedCommit?.subject }
 

@@ -44,6 +44,8 @@ final class GitHistoryViewController: NSViewController {
     private var jumpsWhenFound = false
     /// 正在往下載入、要找的 commit。
     private var pendingJump: String?
+    /// 已經選到、但下面還沒載入足夠內容可以捲到最上面的 commit；下一批載入後再捲一次。
+    private var pendingTop: String?
     private lazy var refreshButton = GitPaneCard.iconButton(
         "arrow.clockwise", label: "重新整理", shortcut: "⌘R", target: self, action: #selector(refresh))
     private lazy var closeButton = GitPaneCard.iconButton(
@@ -303,6 +305,7 @@ final class GitHistoryViewController: NSViewController {
         searchRequest.cancel()
         isLoadingMore = false
         pendingJump = nil
+        pendingTop = nil
         updateBranchControls()
     }
 
@@ -399,6 +402,7 @@ final class GitHistoryViewController: NSViewController {
                 self.hasMoreCommits = commits.count == limit
                 self.commitList.appendCommits(commits)
                 completion?(!commits.isEmpty)
+                if let sha = self.pendingTop, self.commitList.selectedCommit?.sha == sha { self.showSelectionAtTop() }
                 self.continuePendingJump()
             case .failure:
                 self.hasMoreCommits = false
@@ -568,7 +572,11 @@ final class GitHistoryViewController: NSViewController {
     /// 不在就切到包含它的分支（HEAD、本機、遠端的順序），沒有分支包含就從它自己往回檢視。
     private func jump(to match: GitCommitMatch) {
         let sha = match.commit.sha
-        if commitList.select(sha: sha) { return }
+        pendingTop = nil
+        if commitList.select(sha: sha) {
+            showSelectionAtTop()
+            return
+        }
         if match.containingRefs.contains(selectedRef) {
             pendingJump = sha
             continuePendingJump()
@@ -585,6 +593,7 @@ final class GitHistoryViewController: NSViewController {
         guard let sha = pendingJump else { return false }
         if commitList.select(sha: sha) {
             cancelPendingJump()
+            showSelectionAtTop()
             return true
         }
         if hasMoreCommits {
@@ -595,6 +604,16 @@ final class GitHistoryViewController: NSViewController {
             cancelPendingJump()
         }
         return false
+    }
+
+    /// 跳過去的 commit 放在日誌最上面，往下看就是它之前的歷史（使用者 2026-11-24 決定）。
+    /// 它剛好在已載入的最後面時，先載入下一批再捲。
+    private func showSelectionAtTop() {
+        pendingTop = nil
+        if !commitList.scrollSelectionToTop(), hasMoreCommits {
+            pendingTop = commitList.selectedCommit?.sha
+            loadMoreCommits()
+        }
     }
 
     private func cancelPendingJump() {
@@ -618,6 +637,7 @@ final class GitHistoryViewController: NSViewController {
         guard ref != selectedRef else { return }
         selectedRef = ref
         pendingJump = sha
+        pendingTop = nil
         if let topLevel = refs?.topLevel, !isViewingCommit { recentRefs.record(ref, in: topLevel) }
         updateBranchControls()
         commitList.setCommits([])
