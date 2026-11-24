@@ -408,6 +408,13 @@ final class WorkspaceContentViewController: NSViewController {
         setGitHistoryVisible(!isShowingGitHistory)
     }
 
+    /// Git 歷史看得到（沒有被我的單蓋住），⌘F 由它的輸入框接。
+    var canSearchGitHistory: Bool { isShowingGitHistory && !isShowingGitLab }
+
+    func searchGitHistory() {
+        gitHistory.beginSearch()
+    }
+
     /// 開啟時每次都重新讀取 repo；關閉時取消進行中的查詢並把焦點還給終端機。
     func setGitHistoryVisible(_ visible: Bool) {
         guard let workspaceID = manager.selectedWorkspace?.id, visible != isShowingGitHistory else { return }

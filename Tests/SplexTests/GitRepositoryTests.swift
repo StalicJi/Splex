@@ -63,6 +63,83 @@ final class GitRepositoryTests: XCTestCase {
         XCTAssertEqual(featOnly.map(\.subject), ["feature", "second", "first"])
     }
 
+    // MARK: - 用編號找 commit
+
+    func testFindsCommitByShortSHAWithContainingRefsHeadFirst() async throws {
+        let repository = try makeHistory()
+        try git("update-ref", "refs/remotes/origin/main", "main")
+        let commits = try await repository.log(ref: "HEAD", skip: 0, limit: 10)
+        let second = try XCTUnwrap(commits.first { $0.subject == "second" })
+
+        let matches = try await repository.commits(matching: String(second.sha.prefix(7)).uppercased())
+
+        XCTAssertEqual(matches.map(\.commit.sha), [second.sha], "不分大小寫")
+        XCTAssertEqual(matches.first?.commit.subject, "second")
+        XCTAssertEqual(matches.first?.containingRefs, [
+            "HEAD", "refs/heads/feat", "refs/heads/main", "refs/remotes/origin/main", "refs/tags/v1",
+        ])
+        let full = try await repository.commits(matching: second.sha)
+        XCTAssertEqual(full.map(\.commit.sha), [second.sha], "完整 SHA 也行")
+    }
+
+    func testCommitOutsideHeadListsOnlyItsBranch() async throws {
+        let repository = try makeHistory()
+        try git("checkout", "-qb", "side", "main")
+        try write("side.txt", "s\n")
+        try git("add", "-A")
+        try git("commit", "-qm", "side work")
+        try git("checkout", "-q", "main")
+        let side = try await repository.log(ref: "refs/heads/side", skip: 0, limit: 1)[0]
+
+        let match = try await repository.commits(matching: side.shortSHA).first
+
+        XCTAssertEqual(match?.containingRefs, ["refs/heads/side"])
+    }
+
+    /// amend 前的 commit 還在物件庫裡，但沒有任何 ref 走得到。
+    func testUnreachableCommitHasNoContainingRefs() async throws {
+        let repository = try makeHistory()
+        try write("c.txt", "amended\n")
+        try git("commit", "-qam", "before amend")
+        let old = try await repository.log(ref: "HEAD", skip: 0, limit: 1)[0]
+        try git("commit", "-q", "--amend", "-m", "after amend")
+
+        let matches = try await repository.commits(matching: old.shortSHA)
+
+        XCTAssertEqual(matches.map(\.commit.sha), [old.sha])
+        XCTAssertEqual(matches.first?.containingRefs, [])
+    }
+
+    /// 編號撞到多個物件時只列 commit：檔案與資料夾（blob、tree）的編號不算。
+    func testAmbiguousPrefixListsEveryCommitAndSkipsOtherObjects() async throws {
+        try git("init", "-q", "-b", "main")
+        // 4 碼共 65536 種，1500 個 commit 一定有撞號的；時間與內容固定，SHA 每次都一樣。fast-import 一次建完。
+        let stream = (0..<1_500).map { index in
+            let message = "commit \(index)"
+            return "commit refs/heads/main\ncommitter T <t@example.com> \(1_700_000_000 + index) +0000\n"
+                + "data \(message.utf8.count)\n\(message)\n"
+        }.joined()
+        try output("fast-import", "--quiet", input: stream)
+        let repository = GitCLIRepository(directory: directory.path)
+        let all = try output("log", "--format=%H", "main").split(separator: "\n").map(String.init)
+        let collided = try XCTUnwrap(Dictionary(grouping: all) { $0.prefix(4) }.values.first { $0.count > 1 })
+        let tree = try output("rev-parse", "main^{tree}")
+
+        let matches = try await repository.commits(matching: String(collided[0].prefix(4)))
+        XCTAssertEqual(Set(matches.map(\.commit.sha)), Set(collided))
+
+        let treeMatches = try await repository.commits(matching: String(tree.prefix(12)))
+        XCTAssertEqual(treeMatches, [], "tree 不是 commit")
+    }
+
+    func testInvalidOrUnknownNumbersFindNothing() async throws {
+        let repository = try makeHistory()
+        for text in ["", "abc", "main", "--all", "HEAD", "zzzz", "0000000", String(repeating: "a", count: 41)] {
+            let matches = try await repository.commits(matching: text)
+            XCTAssertEqual(matches, [], "「\(text)」不是找得到的編號")
+        }
+    }
+
     /// feature 分支的 commit 時間比 parent 還早（時鐘偏差）：預設排序會把 parent A 排在 F 之前，分支圖會錯亂。
     func testLogKeepsChildrenBeforeParentsWhenClocksAreSkewed() async throws {
         try git("init", "-q", "-b", "main")
@@ -212,6 +289,26 @@ final class GitRepositoryTests: XCTestCase {
         let url = directory.appendingPathComponent(path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try content.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// 執行 git 並回傳去掉換行的輸出。
+    @discardableResult
+    private func output(_ arguments: String..., input: String? = nil) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", directory.path, "-c", "user.name=Test", "-c", "user.email=test@example.com"] + arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        if let input {
+            let file = directory.appendingPathComponent("stdin-\(UUID().uuidString)")
+            try input.write(to: file, atomically: true, encoding: .utf8)
+            process.standardInput = try FileHandle(forReadingFrom: file)
+        }
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "git \(arguments.joined(separator: " ")) 失敗")
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func git(_ arguments: String...) throws {

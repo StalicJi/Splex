@@ -200,7 +200,7 @@ final class GitCommitTableView: NSTableView {
     }
 }
 
-/// 一筆 commit 一行：分支圖、短 SHA（等寬灰字）、refs（等寬連結色，可以點）、標題（conventional commit 前綴粗體）、
+/// 一筆 commit 一行：分支圖、短 SHA（等寬灰字）、第一個 ref（等寬連結色，可以點；其餘寫 +N）、標題（conventional commit 前綴粗體）、
 /// 作者（固定欄寬，一眼看出是誰；使用者 2026-11-22 決定）、時間。
 @MainActor
 private final class GitCommitRowView: NSTableCellView {
@@ -218,8 +218,8 @@ private final class GitCommitRowView: NSTableCellView {
 
         let sha = Typography.dataLabel(commit.shortSHA)
         let date = Typography.dataLabel(time)
-        // 作者欄偏好固定寬度（最多 80pt），名字長短不同時時間仍上下對齊；標題幾乎都比空間長，
-        // 作者的抗壓縮要比標題高，否則永遠被擠到 0。太長從尾端截斷，完整名字在 tooltip。
+        // 作者欄固定 80pt，每一列上下對齊；偏好寬度的優先權要比標題的抗壓縮高，否則標題太長時會被壓成文字寬度。
+        // 整列放不下（日誌欄最窄時）才縮。太長從尾端截斷，完整名字在 tooltip。
         let author = Typography.dataLabel(commit.authorName)
         author.lineBreakMode = .byTruncatingTail
         author.toolTip = "\(commit.authorName) <\(commit.authorEmail)>"
@@ -227,12 +227,23 @@ private final class GitCommitRowView: NSTableCellView {
         author.setContentHuggingPriority(.defaultLow - 3, for: .horizontal)
         author.widthAnchor.constraint(lessThanOrEqualToConstant: GitCommitListView.authorColumnWidth).isActive = true
         let authorWidth = author.widthAnchor.constraint(equalToConstant: GitCommitListView.authorColumnWidth)
-        authorWidth.priority = .defaultLow - 2
+        authorWidth.priority = .defaultLow + 2
         authorWidth.isActive = true
-        let refs = commit.decorations.map { decoration -> NSView in
+        // 只顯示第一個 ref（HEAD 所在分支排最前面），其餘寫成 +N，標題才有空間；完整清單在 tooltip 與 commit 卡片。
+        var refs: [NSView] = commit.decorations.prefix(1).map { decoration in
             let button = GitRefButton(decoration)
             button.onSelect = { [weak self] decoration in self?.onSelectRef?(decoration) }
+            // 最窄時先截短 ref，SHA 與時間留著。
+            button.setContentCompressionResistancePriority(.required - 1, for: .horizontal)
             return button
+        }
+        let hiddenRefs = commit.decorations.dropFirst()
+        if !hiddenRefs.isEmpty {
+            let more = Typography.dataLabel("+\(hiddenRefs.count)")
+            more.toolTip = hiddenRefs.map(GitRefButton.text).joined(separator: "\n")
+            more.setContentHuggingPriority(.required, for: .horizontal)
+            more.setContentCompressionResistancePriority(.required, for: .horizontal)
+            refs.append(more)
         }
         let line = NSStackView(views: [sha] + refs + [subject, author, date])
         line.spacing = Spacing.small

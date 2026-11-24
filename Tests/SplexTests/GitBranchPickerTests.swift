@@ -46,10 +46,8 @@ final class GitBranchPickerTests: XCTestCase {
     /// 正在檢視的分支同時在「最近檢視」與原本的區段，兩列都標示；打開面板時選到上面那列。
     func testViewingBranchIsMarkedInBothSectionsAndUpperOneIsSelected() {
         let ref = "refs/heads/fix/menu"
-        let picker = GitBranchPicker { [refs, now] filter in
-            GitBranchPickerModel(refs: refs, selectedRef: ref, recent: [ref], filter: filter, now: now)
-        }
-        _ = picker.view
+        let picker = GitBranchPicker()
+        picker.show(GitBranchPickerModel(refs: refs, selectedRef: ref, recent: [ref], filter: "", now: now), query: "")
         XCTAssertEqual(picker.model.items.filter(\.isViewing).map(\.refName), [ref, ref])
         XCTAssertEqual(picker.selectedItem?.refName, ref)
         XCTAssertEqual(picker.table.selectedRow, 3, "目前、HEAD、最近檢視之後那列")
@@ -82,33 +80,65 @@ final class GitBranchPickerTests: XCTestCase {
         XCTAssertEqual(recent.refs(in: "/other"), [], "每個 repo 各自記")
     }
 
+    /// 打字後不列「最近檢視」，同一個分支不會出現兩次。
+    func testRecentSectionIsHiddenWhileFiltering() {
+        let model = GitBranchPickerModel(
+            refs: refs, selectedRef: "HEAD", recent: ["refs/heads/feature/cards"], filter: "cards", now: now)
+        XCTAssertEqual(sections(model), ["本機分支", "遠端分支"])
+    }
+
+    func testFoundCommitsComeFirst() {
+        let commit = GitCommit(sha: "0de287f" + String(repeating: "0", count: 33), parents: [], authorName: "Cary",
+                               authorEmail: "c@x", authorDate: now, decorations: [], subject: "Merge")
+        let match = GitCommitMatch(commit: commit, containingRefs: ["HEAD"])
+        let withBranch = GitRefs(topLevel: "/r", head: .branch("main"), branches: [GitBranch(refName: "refs/heads/fix/0de2", kind: .local)])
+        let model = GitBranchPickerModel(
+            refs: withBranch, selectedRef: "HEAD", recent: [], filter: "0de2", commits: .found([match]), now: now)
+        XCTAssertEqual(sections(model), ["Commit", "本機分支"])
+        XCTAssertEqual(model.items[0].title, "0de287f Merge")
+        XCTAssertEqual(model.items[0].detail, "Cary")
+        XCTAssertEqual(model.items[0].commit, match)
+        XCTAssertEqual(model.items[1].refName, "refs/heads/fix/0de2", "名稱裡有編號的分支照樣列出")
+    }
+
     func testKeyboardSkipsSectionsAndChooses() {
-        let picker = GitBranchPicker { [refs, now] filter in
-            GitBranchPickerModel(refs: refs, selectedRef: "HEAD", recent: [], filter: filter, now: now)
-        }
+        let picker = GitBranchPicker()
         var chosen: [String] = []
-        var closed = 0
-        picker.onChoose = { chosen.append($0) }
-        picker.onClose = { closed += 1 }
-        _ = picker.view
+        picker.onChoose = { chosen.append($0.refName) }
+        picker.show(GitBranchPickerModel(refs: refs, selectedRef: "HEAD", recent: [], filter: "", now: now), query: "")
         XCTAssertEqual(picker.selectedItem?.refName, "HEAD")
 
-        let textView = NSTextView()
-        XCTAssertTrue(picker.control(picker.searchField, textView: textView, doCommandBy: #selector(NSResponder.moveDown(_:))))
+        picker.moveSelection(by: 1)
         XCTAssertEqual(picker.selectedItem?.refName, "refs/heads/main", "跳過「本機分支」標題")
         picker.moveSelection(by: -1)
-        XCTAssertEqual(picker.selectedItem?.refName, "HEAD")
         picker.moveSelection(by: -1)
         XCTAssertEqual(picker.selectedItem?.refName, "HEAD", "最上面再往上不動")
-
-        XCTAssertTrue(picker.control(picker.searchField, textView: textView, doCommandBy: #selector(NSResponder.moveDown(_:))))
-        XCTAssertTrue(picker.control(picker.searchField, textView: textView, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        picker.moveSelection(by: 1)
+        XCTAssertTrue(picker.chooseSelected())
         XCTAssertEqual(chosen, ["refs/heads/main"])
-        XCTAssertEqual(closed, 1, "選完關掉面板")
 
-        XCTAssertTrue(picker.control(picker.searchField, textView: textView, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
-        XCTAssertEqual(closed, 2, "esc 關掉面板")
-        XCTAssertEqual(chosen.count, 1)
+        picker.show(GitBranchPickerModel(refs: refs, selectedRef: "HEAD", recent: [], filter: "zzz", now: now), query: "zzz")
+        XCTAssertFalse(picker.chooseSelected(), "沒有東西可以選")
+    }
+
+    /// 查到 commit 時清單會多出一段：已經用方向鍵選過就留在原本那一列，沒有就選第一個。
+    func testLateCommitResultsKeepUserSelection() {
+        let commit = GitCommit(sha: String(repeating: "f", count: 40), parents: [], authorName: "W", authorEmail: "w@x",
+                               authorDate: now, decorations: [], subject: "x")
+        let found = GitCommitSearch.found([GitCommitMatch(commit: commit, containingRefs: [])])
+        func model(_ search: GitCommitSearch) -> GitBranchPickerModel {
+            GitBranchPickerModel(refs: refs, selectedRef: "HEAD", recent: [], filter: "f", commits: search, now: now)
+        }
+        let picker = GitBranchPicker()
+        picker.show(model(.searching), query: "f")
+        picker.show(model(found), query: "f")
+        XCTAssertEqual(picker.selectedItem?.commit?.commit, commit, "沒動過就選第一個")
+
+        picker.show(model(.searching), query: "f ")
+        picker.moveSelection(by: 1)
+        let moved = picker.selectedItem?.refName
+        picker.show(model(found), query: "f ")
+        XCTAssertEqual(picker.selectedItem?.refName, moved)
     }
 
     func testMatchedTextIsBold() {

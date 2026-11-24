@@ -4,6 +4,8 @@ import Foundation
 protocol GitRepository: Sendable {
     func refs() async throws -> GitRefs
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit]
+    /// 用 SHA 或它的前幾碼（至少 4 碼）找 commit；撞號時全部回傳，不是編號或找不到時回傳空陣列。
+    func commits(matching abbreviatedSHA: String) async throws -> [GitCommitMatch]
     func commitDetail(sha: String) async throws -> GitCommitDetail
     /// 單一檔案在這個 commit 的變更；merge commit 和第一個 parent 比較。
     func diff(of change: GitFileChange, in commit: GitCommit) async throws -> GitDiff
@@ -47,6 +49,33 @@ struct GitCLIRepository: GitRepository {
             "--format=\(GitOutputParser.commitFormat)", "--skip=\(skip)", "-n", "\(limit)", ref, "--",
         ])
         return GitOutputParser.commits(fromLog: output)
+    }
+
+    private static let maximumMatches = 20
+
+    func commits(matching abbreviatedSHA: String) async throws -> [GitCommitMatch] {
+        let prefix = abbreviatedSHA.lowercased()
+        guard GitCommitMatch.looksLikeSHA(prefix) else { return [] }
+        // 同一個前綴也可能是檔案、資料夾或附註 tag 的編號；能解成 commit 而且就是它自己的才算。
+        let objects = try await text(["rev-parse", "--disambiguate=\(prefix)"]).split(separator: "\n").map(String.init)
+        var matches: [GitCommitMatch] = []
+        for object in objects where matches.count < Self.maximumMatches {
+            try Task.checkCancellation()
+            guard let sha = try? await text(["rev-parse", "--verify", "--quiet", "\(object)^{commit}"])
+                .trimmingCharacters(in: .whitespacesAndNewlines), sha == object,
+                let commit = try await log(ref: sha, skip: 0, limit: 1).first else { continue }
+            matches.append(GitCommitMatch(commit: commit, containingRefs: try await refs(containing: sha)))
+        }
+        return matches
+    }
+
+    private func refs(containing sha: String) async throws -> [String] {
+        // 還沒有 commit 的 repo 沒有 HEAD；不是祖先時 exit code 是 1。兩種都當作 HEAD 走不到。
+        let isInHead = (try? await text(["merge-base", "--is-ancestor", sha, "HEAD"])) != nil
+        let refNames = try await text(
+            ["for-each-ref", "--contains", sha, "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"])
+            .split(separator: "\n").map(String.init).filter { !$0.hasSuffix("/HEAD") }
+        return (isInHead ? ["HEAD"] : []) + refNames
     }
 
     func commitDetail(sha: String) async throws -> GitCommitDetail {

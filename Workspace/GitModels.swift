@@ -68,6 +68,18 @@ struct GitCommit: Hashable, Sendable {
     var shortSHA: String { String(sha.prefix(7)) }
 }
 
+/// 用編號找到的 commit，以及走得到它的 ref。
+struct GitCommitMatch: Equatable, Sendable {
+    let commit: GitCommit
+    /// 依序是 `HEAD`（走得到時）、本機分支、遠端分支、tag；amend 或 rebase 前的舊 commit 可能一個都沒有。
+    let containingRefs: [String]
+
+    /// 看起來像 commit 編號：4～40 碼十六進位（git 自己的短 SHA 也是最少 4 碼）。
+    static func looksLikeSHA(_ text: String) -> Bool {
+        (4...40).contains(text.count) && text.allSatisfy { $0.isASCII && $0.isHexDigit }
+    }
+}
+
 struct GitCommitDetail: Equatable, Sendable {
     let commit: GitCommit
     /// 完整訊息（含標題與內文）。

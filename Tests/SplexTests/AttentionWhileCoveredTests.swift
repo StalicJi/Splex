@@ -162,6 +162,7 @@ private final class FocusableView: NSView {
 private struct NotARepository: GitRepository {
     func refs() async throws -> GitRefs { throw GitError.notARepository }
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] { throw GitError.notARepository }
+    func commits(matching abbreviatedSHA: String) async throws -> [GitCommitMatch] { throw GitError.notARepository }
     func commitDetail(sha: String) async throws -> GitCommitDetail { throw GitError.notARepository }
     func diff(of change: GitFileChange, in commit: GitCommit) async throws -> GitDiff { throw GitError.notARepository }
     func tree(sha: String, directory: String) async throws -> [GitTreeEntry] { throw GitError.notARepository }

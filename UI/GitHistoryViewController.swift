@@ -4,8 +4,8 @@ import AppKit
 /// 左邊 `git log` 是依日期分組的 commit 日誌，右上 `commit <hash>` 是摘要，右下是「變更／檔案樹」分頁。
 /// 日誌卡片與右側之間的間隙可以左右拖曳；日誌欄可以整欄收合（⌥⌘B），收合狀態記在 UserDefaults。
 ///
-/// 只讀不寫：不 checkout、不 commit。分支面板（`GitBranchPicker`）只改變檢視的歷史，入口有四個：
-/// 日誌卡片標題列的分支按鈕、清單有焦點時按 `b`、點 commit 上的分支名稱、「回到 HEAD」。
+/// 只讀不寫：不 checkout、不 commit。日誌卡片的標題列就是輸入框（`GitRefField`），打分支名稱或 commit 編號直接跳過去，
+/// 下方展開 `GitBranchPicker`；入口有點標題列、清單有焦點時按 `b`、⌘F，點 commit 上的分支名稱也能切換。
 /// 每次 `show(directory:)` 都重新讀取，不做自動輪詢，避免在背景跟 agent 搶 git 資源；要更新就按重新整理（⌘R）。
 /// 按 Esc 交給 `onClose` 回到終端機。
 @MainActor
@@ -15,6 +15,10 @@ final class GitHistoryViewController: NSViewController {
     static let pageSize = 500
     /// 點擊 parent 但它還沒載入時，最多再往下載入這麼多筆。
     static let parentSearchLimit = 2_000
+    /// 跳到還沒載入的 commit 時每次多讀一點；已經知道它在這個分支裡，不設上限。
+    private static let jumpPageSize = 5_000
+    /// 打字停這麼久才查 commit 編號。
+    private static let searchDelay: UInt64 = 120_000_000
     /// 偏好的寬度；這條 constraint 的優先權低於 Sidebar 的保持優先權（見 `loadView`），視窗窄時日誌先讓位。
     static let defaultLogWidth: CGFloat = 440
     private static let minimumLogWidth: CGFloat = 240
@@ -31,21 +35,15 @@ final class GitHistoryViewController: NSViewController {
     private var isLoadingMore = false
     private let recentRefs: GitRecentRefs
 
-    /// 打開分支面板；預設是貼在分支按鈕下方的浮出面板，測試換成記錄呼叫。
-    var presentBranchPicker: @MainActor (GitBranchPicker, NSView) -> Void = { picker, anchor in
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = picker
-        picker.onClose = { [weak popover] in popover?.performClose(nil) }
-        // NSButton 是 flipped 座標，maxY 是下緣。
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
-    }
-    /// 測試用：最近一次打開的分支面板。
-    private(set) var branchPicker: GitBranchPicker?
-
-    private lazy var branchButton = NSButton(title: "", target: self, action: #selector(showBranchPicker))
-    private lazy var backToHeadButton = GitPaneCard.textButton("回到 HEAD", isLink: true, target: self, action: #selector(backToHead))
-    private let pathLabel = Typography.dataLabel()
+    /// 標題列的輸入框與它下方的清單。
+    let refField = GitRefField()
+    let branchPicker = GitBranchPicker()
+    private var directory = ""
+    private var commitSearch = GitCommitSearch.none
+    /// 查詢還沒回來就按了 Return：找到第一個 commit 就跳過去。
+    private var jumpsWhenFound = false
+    /// 正在往下載入、要找的 commit。
+    private var pendingJump: String?
     private lazy var refreshButton = GitPaneCard.iconButton(
         "arrow.clockwise", label: "重新整理", shortcut: "⌘R", target: self, action: #selector(refresh))
     private lazy var closeButton = GitPaneCard.iconButton(
@@ -76,6 +74,7 @@ final class GitHistoryViewController: NSViewController {
 
     private let refsRequest = LatestRequest()
     private let logRequest = LatestRequest()
+    private let searchRequest = LatestRequest()
     private let detailRequest = LatestRequest()
 
     init(
@@ -100,8 +99,8 @@ final class GitHistoryViewController: NSViewController {
         commitList.scrollView.addSubview(listMessage)
 
         let logCard = GitPaneCard(
-            title: "git log", leading: [branchButton, backToHeadButton, pathLabel], trailing: [refreshButton],
-            content: commitList.scrollView)
+            title: "", leading: [refField], trailing: [refreshButton], content: commitList.scrollView)
+        logCard.setAccessibilityLabel("git log")
         let commitCard = GitPaneCard(
             title: "commit", prefix: [logToggleButton], trailing: summary.headerButtons + [closeButton], content: summary.view)
         let changesCard = GitPaneCard(
@@ -112,6 +111,19 @@ final class GitHistoryViewController: NSViewController {
 
         divider.onDrag = { [weak self] deltaX in self?.moveDivider(by: deltaX) }
         let gap = PaneCard.gap
+        addChild(branchPicker)
+        branchPicker.view.isHidden = true
+        branchPicker.view.translatesAutoresizingMaskIntoConstraints = false
+        logCard.addSubview(branchPicker.view)
+        NSLayoutConstraint.activate([
+            // 輸入框佔滿標題列剩下的寬度；中間的 spacer 兩側各有一個 stack 間距。
+            refField.trailingAnchor.constraint(equalTo: refreshButton.leadingAnchor, constant: -Spacing.small * 2),
+            refField.heightAnchor.constraint(equalToConstant: GitPaneCard.headerHeight),
+            branchPicker.view.topAnchor.constraint(equalTo: logCard.header.bottomAnchor),
+            branchPicker.view.leadingAnchor.constraint(equalTo: logCard.leadingAnchor),
+            branchPicker.view.trailingAnchor.constraint(equalTo: logCard.trailingAnchor),
+            branchPicker.view.bottomAnchor.constraint(lessThanOrEqualTo: logCard.bottomAnchor),
+        ])
         // 大區塊都用明確的 constraint 排版：NSStackView 的對齊不會把內容拉滿，巢狀分割時會被壓成一小條。
         for subview in [logCard, divider, commitCard, changesCard] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
@@ -179,7 +191,7 @@ final class GitHistoryViewController: NSViewController {
         commitList.onSelect = { [weak self] commit in self?.loadDetail(of: commit) }
         commitList.onNeedsMore = { [weak self] in self?.loadMoreCommits() }
         commitList.onSelectRef = { [weak self] decoration in self?.viewRef(decoration) }
-        commitList.onOpenBranchPicker = { [weak self] in self?.showBranchPicker() }
+        commitList.onOpenBranchPicker = { [weak self] in self?.beginSearch() }
         summary.onSelectParent = { [weak self] sha in self?.jump(toCommit: sha) }
         summary.onSelectRef = { [weak self] decoration in self?.viewRef(decoration) }
         applyLogCollapsed()
@@ -187,15 +199,16 @@ final class GitHistoryViewController: NSViewController {
     }
 
     private func configureHeaderControls() {
-        branchButton.isBordered = false
-        branchButton.setContentHuggingPriority(.required, for: .horizontal)
-        branchButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        branchButton.lineBreakMode = .byTruncatingMiddle
-        branchButton.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
-        branchButton.toolTip = "切換檢視的分支（b）"
-        backToHeadButton.toolTip = "回到目前 checkout 的分支"
-        pathLabel.lineBreakMode = .byTruncatingHead
-        pathLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        refField.onBegin = { [weak self] in self?.beginSearch() }
+        refField.onChange = { [weak self] _ in self?.searchTextChanged() }
+        refField.onMove = { [weak self] step in self?.branchPicker.moveSelection(by: step) }
+        refField.onSubmit = { [weak self] in self?.submitSearch() }
+        refField.onCancel = { [weak self] in
+            self?.endSearch()
+            self?.focusCommitList()
+        }
+        refField.onLoseFocus = { [weak self] in self?.endSearch() }
+        branchPicker.onChoose = { [weak self] item in self?.choose(item) }
         refreshButton.keyEquivalent = "r"
         refreshButton.keyEquivalentModifierMask = .command
         logToggleButton.keyEquivalent = "b"
@@ -273,12 +286,12 @@ final class GitHistoryViewController: NSViewController {
     /// 進入 Git 模式或切換到另一個 Workspace 時呼叫：重新讀取 repo、回到 HEAD 的歷史。
     func show(directory: String) {
         _ = view  // loadViewIfNeeded() 需要 macOS 14。
+        endSearch()
         repository = makeRepository(directory)
         selectedRef = "HEAD"
         refs = nil
+        self.directory = directory
         updateBranchControls()
-        pathLabel.stringValue = (directory as NSString).abbreviatingWithTildeInPath
-        pathLabel.toolTip = directory
         reload(keepingSelection: nil)
     }
 
@@ -287,8 +300,14 @@ final class GitHistoryViewController: NSViewController {
         refsRequest.cancel()
         logRequest.cancel()
         detailRequest.cancel()
+        searchRequest.cancel()
         isLoadingMore = false
+        pendingJump = nil
+        updateBranchControls()
     }
+
+    /// 測試用：目前選取的 commit。
+    var selectedCommit: GitCommit? { commitList.selectedCommit }
 
     /// 讓 commit 清單取得鍵盤焦點，進入 Git 模式後可以直接用上下鍵瀏覽。
     func focusCommitList() {
@@ -312,13 +331,14 @@ final class GitHistoryViewController: NSViewController {
             switch result {
             case .success(let refs):
                 self.refs = refs
-                // 重新整理時保留原本檢視的分支或 tag；分支已被刪除就回到 HEAD。
-                if self.selectedRef != "HEAD", !self.selectedRef.hasPrefix("refs/tags/"),
+                // 重新整理時保留原本檢視的分支、tag 或 commit；分支已被刪除就回到 HEAD。
+                if self.selectedRef.hasPrefix("refs/"), !self.selectedRef.hasPrefix("refs/tags/"),
                    !refs.branches.contains(where: { $0.refName == self.selectedRef }) {
                     self.selectedRef = "HEAD"
                 }
-                self.pathLabel.stringValue = (refs.topLevel as NSString).abbreviatingWithTildeInPath
+                self.directory = refs.topLevel
                 self.updateBranchControls()
+                if self.refField.isEditing { self.searchTextChanged() }
                 self.loadCommits(keepingSelection: sha)
             case .failure(let error):
                 self.showEmptyState(GitStyle.message(for: error))
@@ -336,6 +356,8 @@ final class GitHistoryViewController: NSViewController {
         }
         let ref = selectedRef
         hasMoreCommits = false
+        // 換掉進行中的分頁請求，它的完成通知不會再來。
+        isLoadingMore = false
         logRequest.start({ try await repository.log(ref: ref, skip: 0, limit: Self.pageSize) }) { [weak self] result in
             guard let self else { return }
             switch result {
@@ -343,6 +365,7 @@ final class GitHistoryViewController: NSViewController {
                 self.hasMoreCommits = commits.count == Self.pageSize
                 self.commitList.setCommits(commits)
                 self.setListMessage(commits.isEmpty ? "這個分支還沒有 commit。" : nil)
+                if self.continuePendingJump() { return }
                 if let sha, self.commitList.select(sha: sha) { return }
                 if commits.isEmpty {
                     self.showDetailMessage("")
@@ -353,6 +376,7 @@ final class GitHistoryViewController: NSViewController {
                 self.commitList.setCommits([])
                 self.setListMessage(GitStyle.message(for: error))
                 self.showDetailMessage("")
+                self.cancelPendingJump()
             }
         }
     }
@@ -366,17 +390,21 @@ final class GitHistoryViewController: NSViewController {
         isLoadingMore = true
         let ref = selectedRef
         let skip = commitList.commits.count
-        logRequest.start({ try await repository.log(ref: ref, skip: skip, limit: Self.pageSize) }) { [weak self] result in
+        let limit = pendingJump == nil ? Self.pageSize : Self.jumpPageSize
+        logRequest.start({ try await repository.log(ref: ref, skip: skip, limit: limit) }) { [weak self] result in
             guard let self else { return }
             self.isLoadingMore = false
             switch result {
             case .success(let commits):
-                self.hasMoreCommits = commits.count == Self.pageSize
+                self.hasMoreCommits = commits.count == limit
                 self.commitList.appendCommits(commits)
                 completion?(!commits.isEmpty)
+                self.continuePendingJump()
             case .failure:
                 self.hasMoreCommits = false
                 completion?(false)
+                if self.pendingJump != nil { NSSound.beep() }
+                self.cancelPendingJump()
             }
         }
     }
@@ -429,14 +457,18 @@ final class GitHistoryViewController: NSViewController {
 
     // MARK: - 分支
 
-    /// 日誌卡片標題列：分支按鈕寫目前檢視的分支，看別的分支時多一個「回到 HEAD」。
+    /// 日誌卡片標題列：平時寫目前檢視的分支（沒有分支包含的 commit 寫 `commit <短 SHA>`），往下找 commit 時加上進度。
     private func updateBranchControls() {
         let name = displayName(of: selectedRef)
-        branchButton.attributedTitle = NSAttributedString(string: "⎇ \(name) ▾", attributes: [
-            .font: Typography.data, .foregroundColor: NSColor.linkColor,
-        ])
-        branchButton.setAccessibilityLabel("檢視的分支：\(name)")
-        backToHeadButton.isHidden = selectedRef == "HEAD"
+        let title = isViewingCommit ? name : "⎇ \(name)"
+        let progress = pendingJump.map { " · 正在找 \($0.prefix(7))…（Esc 取消）" } ?? ""
+        refField.setTitle(title + progress, spokenName: "檢視的分支：\(name)\(progress)")
+        refField.toolTip = "切換分支或跳到 commit（b、⌘F）\n\((directory as NSString).abbreviatingWithTildeInPath)"
+    }
+
+    /// 檢視的是單獨一個 commit（沒有分支包含它），`selectedRef` 是完整 SHA。
+    private var isViewingCommit: Bool {
+        selectedRef != "HEAD" && !selectedRef.hasPrefix("refs/")
     }
 
     /// 顯示用的名稱：HEAD 寫目前 checkout 的分支（detached 時寫短 SHA），其他去掉 `refs/...` 前綴。
@@ -452,25 +484,122 @@ final class GitHistoryViewController: NSViewController {
             return String(ref.dropFirst(prefix.count))
         }
         if ref.hasPrefix("refs/tags/") { return "tag: \(ref.dropFirst("refs/tags/".count))" }
-        return ref
+        return "commit \(ref.prefix(7))"
     }
 
-    /// 打開分支面板（分支按鈕、清單裡按 `b`）。還沒讀到 refs 時不開。
-    @objc func showBranchPicker() {
-        guard let refs else { return }
-        let topLevel = refs.topLevel
-        let picker = GitBranchPicker { [weak self] filter in
-            GitBranchPickerModel(
-                refs: self?.refs, selectedRef: self?.selectedRef ?? "HEAD",
-                recent: self?.recentRefs.refs(in: topLevel) ?? [], filter: filter)
+    // MARK: - 搜尋分支與 commit
+
+    /// 標題列變成輸入框並展開清單。還沒讀到 refs 時不開；日誌欄收合時先展開。
+    func beginSearch() {
+        guard refs != nil else { return }
+        if isLogCollapsed { toggleLogCollapsed() }
+        guard !refField.isEditing else {
+            refField.beginEditing()
+            return
         }
-        picker.onChoose = { [weak self] ref in self?.viewRef(ref) }
-        branchPicker = picker
-        presentBranchPicker(picker, branchButton)
+        refField.beginEditing()
+        branchPicker.resetSelection()
+        branchPicker.view.isHidden = false
+        searchTextChanged()
     }
 
-    @objc private func backToHead() {
-        viewRef("HEAD")
+    private func endSearch() {
+        searchRequest.cancel()
+        commitSearch = .none
+        jumpsWhenFound = false
+        branchPicker.view.isHidden = true
+        refField.endEditing()
+    }
+
+    private func searchTextChanged() {
+        jumpsWhenFound = false
+        let text = refField.textField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let repository, GitCommitMatch.looksLikeSHA(text) else {
+            searchRequest.cancel()
+            commitSearch = .none
+            updateSearchList()
+            return
+        }
+        commitSearch = .searching
+        updateSearchList()
+        searchRequest.start({
+            try await Task.sleep(nanoseconds: Self.searchDelay)
+            return try await repository.commits(matching: text)
+        }) { [weak self] result in
+            guard let self else { return }
+            let matches = (try? result.get()) ?? []
+            self.commitSearch = .found(matches)
+            self.updateSearchList()
+            if self.jumpsWhenFound {
+                self.jumpsWhenFound = false
+                self.submitSearch()
+            }
+        }
+    }
+
+    private func updateSearchList() {
+        let text = refField.textField.stringValue
+        branchPicker.show(GitBranchPickerModel(
+            refs: refs, selectedRef: selectedRef, recent: refs.map { recentRefs.refs(in: $0.topLevel) } ?? [],
+            filter: text, commits: commitSearch), query: text)
+    }
+
+    /// Return：選清單上的列；還在查編號、清單也沒有別的可選時，記下來等結果。
+    private func submitSearch() {
+        if branchPicker.chooseSelected() { return }
+        if commitSearch == .searching {
+            jumpsWhenFound = true
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    private func choose(_ item: GitBranchPickerModel.Item) {
+        endSearch()
+        if let match = item.commit {
+            jump(to: match)
+        } else {
+            viewRef(item.refName)
+        }
+        focusCommitList()
+    }
+
+    /// 跳到用編號找到的 commit：在目前檢視的歷史裡就留在原地選取（還沒載入就往下讀），
+    /// 不在就切到包含它的分支（HEAD、本機、遠端的順序），沒有分支包含就從它自己往回檢視。
+    private func jump(to match: GitCommitMatch) {
+        let sha = match.commit.sha
+        if commitList.select(sha: sha) { return }
+        if match.containingRefs.contains(selectedRef) {
+            pendingJump = sha
+            continuePendingJump()
+            updateBranchControls()
+            return
+        }
+        let target = match.containingRefs.first { !$0.hasPrefix("refs/tags/") }
+        viewRef(target ?? sha, selecting: sha)
+    }
+
+    /// 要找的 commit 已載入就選取；還沒就載入下一批，載入完會再呼叫一次。找到時回傳 true。
+    @discardableResult
+    private func continuePendingJump() -> Bool {
+        guard let sha = pendingJump else { return false }
+        if commitList.select(sha: sha) {
+            cancelPendingJump()
+            return true
+        }
+        if hasMoreCommits {
+            // 已經在載入時不會重複發出，等那一批回來。
+            loadMoreCommits()
+        } else {
+            NSSound.beep()
+            cancelPendingJump()
+        }
+        return false
+    }
+
+    private func cancelPendingJump() {
+        pendingJump = nil
+        updateBranchControls()
     }
 
     /// 點了 commit 上的分支或 tag：HEAD 所在的分支就是回到 HEAD，其他切到那個 ref。
@@ -484,11 +613,12 @@ final class GitHistoryViewController: NSViewController {
         }
     }
 
-    /// 切換檢視的 ref，記到「最近檢視」，重新讀日誌。
-    func viewRef(_ ref: String) {
+    /// 切換檢視的 ref，記到「最近檢視」（單獨的 commit 不記），重新讀日誌；`sha` 是讀到後要選取的 commit。
+    func viewRef(_ ref: String, selecting sha: String? = nil) {
         guard ref != selectedRef else { return }
         selectedRef = ref
-        if let topLevel = refs?.topLevel { recentRefs.record(ref, in: topLevel) }
+        pendingJump = sha
+        if let topLevel = refs?.topLevel, !isViewingCommit { recentRefs.record(ref, in: topLevel) }
         updateBranchControls()
         commitList.setCommits([])
         setListMessage("讀取中…")
@@ -539,8 +669,12 @@ final class GitHistoryViewController: NSViewController {
         onClose?()
     }
 
-    /// Esc 回到終端機。分支面板開著時 Esc 由面板自己處理，不會走到這裡。
+    /// Esc 回到終端機；正在往下找 commit 時先取消尋找。輸入框有焦點時 Esc 由它處理，不會走到這裡。
     override func cancelOperation(_ sender: Any?) {
+        if pendingJump != nil {
+            cancelPendingJump()
+            return
+        }
         onClose?()
     }
 

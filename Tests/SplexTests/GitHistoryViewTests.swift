@@ -447,7 +447,7 @@ final class GitHistoryViewTests: XCTestCase {
         window.contentView?.layoutSubtreeIfNeeded()
 
         let cards = descendants(of: GitPaneCard.self, in: window.contentView).filter { !$0.isHiddenOrHasHiddenAncestor }
-        XCTAssertEqual(cards.map(\.title), ["git log", "commit bbbbbbb", ""])
+        XCTAssertEqual(cards.map(\.title), ["", "commit bbbbbbb", ""])
         let log = cards[0], commit = cards[1], changes = cards[2]
         let frame = { (card: GitPaneCard) in card.convert(card.bounds, to: nil) }
         XCTAssertEqual(frame(commit).minX - frame(log).maxX, PaneCard.gap, accuracy: 0.5, "日誌與右側卡片之間 8pt")
@@ -458,43 +458,40 @@ final class GitHistoryViewTests: XCTestCase {
             .contains { !$0.isHiddenOrHasHiddenAncestor }, "不用系統分段控制")
     }
 
-    /// 分支按鈕打開分支面板，選了分支只切換檢視；「回到 HEAD」出現，按了回來。
-    func testBranchButtonOpensPickerAndBackToHeadReturns() throws {
+    /// 清單有焦點時按 b、選單的「尋找…」（⌘F）都進到標題列的輸入框；選了分支只切換檢視，選 HEAD 回來。
+    func testSearchFieldSwitchesBranchAndBack() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let (controller, window) = try makeController(manager)
+        let find = menuItem(#selector(MainWindowController.startSearch(_:)))
+        XCTAssertFalse(controller.validateMenuItem(find), "沒開 Git 歷史時由終端機處理")
         controller.toggleGitHistory(nil)
         waitUntil("顯示假 repo 的 commit") { visibleTexts(in: window).contains("Feat: 第二個") }
         let history = try gitHistory(in: window)
-        var presented: [GitBranchPicker] = []
-        history.presentBranchPicker = { picker, _ in presented.append(picker) }
+        XCTAssertTrue(controller.validateMenuItem(find))
+        controller.startSearch(nil)
+        XCTAssertTrue(history.refField.isEditing)
 
-        let branchButton = try XCTUnwrap(visibleButtons(in: window).first { $0.accessibilityLabel() == "檢視的分支：main" })
-        XCTAssertEqual(branchButton.title, "⎇ main ▾")
-        XCTAssertNil(visibleButtons(in: window).first { $0.title == "回到 HEAD" }, "看 HEAD 時沒有「回到 HEAD」")
-        branchButton.performClick(nil)
-        let picker = try XCTUnwrap(presented.last)
-        _ = picker.view
-        XCTAssertEqual(picker.model.items.map(\.refName), ["HEAD", "refs/heads/main", "refs/heads/feature/cards", "refs/remotes/origin/main"])
-        XCTAssertEqual(picker.selectedItem?.refName, "HEAD", "一開始選到正在檢視的那一列")
-
-        picker.searchField.stringValue = "card"
-        picker.filterChanged()
-        XCTAssertEqual(picker.model.items.map(\.refName), ["refs/heads/feature/cards"])
-        picker.chooseSelected()
+        XCTAssertEqual(history.branchPicker.model.items.map(\.refName),
+                       ["HEAD", "refs/heads/main", "refs/heads/feature/cards", "refs/remotes/origin/main"])
+        history.refField.textField.stringValue = "card"
+        history.refField.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        XCTAssertEqual(history.branchPicker.model.items.map(\.refName), ["refs/heads/feature/cards"])
+        XCTAssertTrue(history.branchPicker.chooseSelected())
         XCTAssertEqual(history.selectedRef, "refs/heads/feature/cards")
         waitUntil("日誌換成 feature/cards") {
             !visibleTexts(in: window).contains("Feat: 第二個") && visibleTexts(in: window).contains("Feat: 第一個")
         }
         XCTAssertNotNil(visibleButtons(in: window).first { $0.accessibilityLabel() == "檢視的分支：feature/cards" })
 
-        let back = try XCTUnwrap(visibleButtons(in: window).first { $0.title == "回到 HEAD" })
-        back.performClick(nil)
+        history.beginSearch()
+        while history.branchPicker.selectedItem?.refName != "HEAD" { history.branchPicker.moveSelection(by: -1) }
+        XCTAssertTrue(history.branchPicker.chooseSelected())
         XCTAssertEqual(history.selectedRef, "HEAD")
         waitUntil("日誌回到 HEAD") { visibleTexts(in: window).contains("Feat: 第二個") }
     }
 
-    /// 點 commit 上的分支名稱就切過去；點 HEAD 所在分支等於回到 HEAD。清單裡按 b 打開分支面板。
+    /// 點 commit 上的分支名稱就切過去；點 HEAD 所在分支等於回到 HEAD。清單裡按 b 打開標題列的輸入框。
     func testClickingRefOnCommitSwitchesAndBKeyOpensPicker() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
@@ -504,8 +501,6 @@ final class GitHistoryViewTests: XCTestCase {
             descendants(of: GitRefButton.self, in: window.contentView).contains { $0.title == "origin/main" }
         }
         let history = try gitHistory(in: window)
-        var presented = 0
-        history.presentBranchPicker = { _, _ in presented += 1 }
 
         let remote = try XCTUnwrap(descendants(of: GitRefButton.self, in: window.contentView).first { $0.title == "origin/main" })
         remote.performClick(nil)
@@ -524,7 +519,7 @@ final class GitHistoryViewTests: XCTestCase {
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: "b", charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11))
         table.keyDown(with: b)
-        XCTAssertEqual(presented, 1, "清單有焦點時按 b 打開分支面板")
+        XCTAssertTrue(history.refField.isEditing, "清單有焦點時按 b 打開輸入框")
     }
 
     // MARK: - 「全部」範圍的 Tab 循環
@@ -723,6 +718,10 @@ private struct FakeGitRepository: GitRepository {
         try requireRepository()
         let commits = ["HEAD", "refs/heads/main"].contains(ref) ? Self.commits : Array(Self.commits.suffix(1))
         return Array(commits.dropFirst(skip).prefix(limit))
+    }
+
+    func commits(matching abbreviatedSHA: String) async throws -> [GitCommitMatch] {
+        []
     }
 
     func commitDetail(sha: String) async throws -> GitCommitDetail {

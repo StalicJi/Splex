@@ -721,11 +721,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.gitLab.toggleAllClosedCollapsed()
     }
 
-    /// 清單開著時接下 ⌘F（編輯 › 尋找…），焦點移到清單的搜尋框。主視窗在 responder chain 的最後，
+    /// 清單或 Git 歷史開著時接下 ⌘F（編輯 › 尋找…），焦點移到它們的搜尋框。主視窗在 responder chain 的最後，
     /// 清單關著、焦點在終端機時由終端機先接，這裡也停用，終端機搜尋的行為不變。
     @objc func startSearch(_ sender: Any?) {
-        guard content.isShowingGitLab else { return }
-        content.gitLab.focusSearchField()
+        if content.isShowingGitLab {
+            content.gitLab.focusSearchField()
+        } else if content.canSearchGitHistory {
+            content.searchGitHistory()
+        }
     }
 
     /// GitLab 網址或兩個來源的勾選改變（spec 7）：網址變了 GitLab 整個重設（含已讀紀錄）；取消勾選只清掉
@@ -1651,7 +1654,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(addIssueComment(_:)):
             return content.isShowingGitLab && content.gitLab.canAddComment
         case #selector(startSearch(_:)):
-            return content.isShowingGitLab
+            return content.isShowingGitLab || content.canSearchGitHistory
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
             return content.isShowingGitLab && content.gitLab.selectedItem != nil
         case #selector(toggleFocusMode(_:)):

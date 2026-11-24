@@ -1,10 +1,19 @@
 import AppKit
 
-/// 分支面板要列出的內容：「目前」（HEAD）、「最近檢視」、「本機分支」、「遠端分支」四段，可以用文字過濾。
+/// 用編號找 commit 的進度。
+enum GitCommitSearch: Equatable {
+    /// 打的字不像編號，不找。
+    case none
+    case searching
+    case found([GitCommitMatch])
+}
+
+/// 搜尋清單要列出的內容：「Commit」（打了編號才有）、「目前」（HEAD）、「最近檢視」、「本機分支」、「遠端分支」，
+/// 可以用文字過濾；過濾時不列「最近檢視」，同一個分支不會出現兩次。
 /// 和 View 分開，規則可以單獨測試。
 struct GitBranchPickerModel: Equatable {
     struct Item: Equatable {
-        /// 給 `git log` 的 ref：`HEAD` 或完整名稱（`refs/heads/main`）。
+        /// 給 `git log` 的 ref：`HEAD`、完整名稱（`refs/heads/main`），commit 則是完整 SHA。
         let refName: String
         /// 顯示的文字，例如「HEAD · main」「⎇ feature/x」「origin/main」。
         let title: String
@@ -13,11 +22,15 @@ struct GitBranchPickerModel: Equatable {
         /// 右側的說明：「正在檢視」或最後 commit 的相對時間。
         let detail: String?
         let isViewing: Bool
+        /// 用編號找到的 commit；分支為 nil。
+        var commit: GitCommitMatch? = nil
     }
 
     enum Row: Equatable {
         case section(String)
         case item(Item)
+        /// 沒有東西可選時的說明。
+        case message(String)
     }
 
     let rows: [Row]
@@ -28,7 +41,10 @@ struct GitBranchPickerModel: Equatable {
 
     /// `recent` 是這個 repo 最近檢視的 ref（新到舊），已不存在的分支略過。「最近檢視」只是捷徑，
     /// 列在裡面的分支仍留在原本的區段與位置，點過之後不會從原處消失。
-    init(refs: GitRefs?, selectedRef: String, recent: [String], filter: String, now: Date = Date()) {
+    init(
+        refs: GitRefs?, selectedRef: String, recent: [String], filter: String,
+        commits: GitCommitSearch = .none, now: Date = Date()
+    ) {
         let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
         // 每次過濾才建一個；formatter 不是 Sendable，不能放成共用的 static。
         let relativeFormatter = RelativeDateTimeFormatter()
@@ -51,6 +67,14 @@ struct GitBranchPickerModel: Equatable {
             rows += items.map(Row.item)
         }
 
+        if case .found(let matches) = commits {
+            appendSection("Commit", matches.map { match in
+                let commit = match.commit
+                return Item(refName: commit.sha, title: "\(commit.shortSHA) \(commit.subject)", matchText: commit.shortSHA,
+                            detail: commit.authorName, isViewing: false, commit: match)
+            })
+        }
+
         let headName: String = switch refs?.head {
         case .branch(let name), .unborn(let name): name
         case .detached(let sha): "detached \(sha.prefix(7))"
@@ -63,9 +87,12 @@ struct GitBranchPickerModel: Equatable {
 
         let branches = refs?.branches ?? []
         let recentBranches = recent.compactMap { ref in branches.first { $0.refName == ref } }
-        appendSection("最近檢視", recentBranches.filter { matches($0.name) }.map(item))
+        if query.isEmpty { appendSection("最近檢視", recentBranches.map(item)) }
         for (title, kind) in [("本機分支", GitBranch.Kind.local), ("遠端分支", .remote)] {
             appendSection(title, branches.filter { $0.kind == kind && matches($0.name) }.map(item))
+        }
+        if rows.isEmpty {
+            rows = [.message(commits == .searching ? "正在找 commit…" : "找不到符合的分支或 commit")]
         }
         self.rows = rows
     }
@@ -90,47 +117,24 @@ struct GitRecentRefs {
     }
 }
 
-/// 切換檢視分支的浮出面板：上方搜尋框（打字即時過濾，符合的字加粗），下面是分段的分支清單，底部提醒只切換檢視。
-/// 鍵盤：↑↓ 選擇、↵ 檢視、esc 關閉；點一下分支直接檢視。只切換 Git 歷史看的分支，不會 checkout。
+/// 標題列輸入框下方的搜尋清單：分段列出 commit 與分支，底部提醒只切換檢視。
+/// 打字與按鍵都在輸入框（`GitRefField`），清單從不取得焦點；點一列直接選。只切換 Git 歷史看的內容，不會 checkout。
 @MainActor
-final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
-    static let width: CGFloat = 340
+final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private static let itemHeight: CGFloat = 26
     private static let sectionHeight: CGFloat = 24
     private static let maximumListHeight: CGFloat = 360
 
-    /// 選了某個 ref（`HEAD` 或完整名稱）。
-    var onChoose: ((String) -> Void)?
-    /// esc 或選完之後關掉面板。
-    var onClose: (() -> Void)?
+    var onChoose: ((GitBranchPickerModel.Item) -> Void)?
 
-    let searchField = NSSearchField()
-    let table = NSTableView()
-    private(set) var model: GitBranchPickerModel
-    private let makeModel: (String) -> GitBranchPickerModel
+    let table: NSTableView = UnfocusableTableView()
+    private(set) var model = GitBranchPickerModel(refs: nil, selectedRef: "HEAD", recent: [], filter: "")
+    private var query = ""
+    /// 使用者用方向鍵選過；同一段文字的結果晚到時留在原本那一列。
+    private var hasMovedSelection = false
     private var listHeight: NSLayoutConstraint?
 
-    /// `makeModel` 依過濾文字產生清單內容。
-    init(makeModel: @escaping (String) -> GitBranchPickerModel) {
-        self.makeModel = makeModel
-        model = makeModel("")
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("GitBranchPicker 不支援從 Interface Builder 建立")
-    }
-
     override func loadView() {
-        searchField.placeholderString = "過濾分支"
-        searchField.font = Typography.data
-        searchField.sendsSearchStringImmediately = true
-        searchField.delegate = self
-        searchField.target = self
-        searchField.action = #selector(filterChanged)
-        searchField.setAccessibilityLabel("過濾分支")
-
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("branch"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -142,8 +146,9 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
         table.delegate = self
         table.target = self
         table.action = #selector(rowClicked)
-        table.setAccessibilityLabel("分支")
+        table.setAccessibilityLabel("分支與 commit")
         let scroll = NSScrollView()
+        scroll.automaticallyAdjustsContentInsets = false
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
@@ -153,106 +158,120 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
         note.font = NSFont.systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
         let keys = Typography.dataLabel("↑↓ 選擇 · ↵ 檢視 · esc")
+        for label in [note, keys] {
+            label.lineBreakMode = .byTruncatingTail
+        }
+        // 放不下時先截按鍵提示，「不會 checkout」盡量留著；都不能把日誌欄撐寬。
+        note.setContentCompressionResistancePriority(.init(2), for: .horizontal)
+        keys.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         let footer = NSStackView(views: [note, NSView(), keys])
         footer.edgeInsets = NSEdgeInsets(top: Spacing.small, left: Spacing.gutter, bottom: Spacing.small, right: Spacing.gutter)
-        let separator = NSBox()
-        separator.boxType = .separator
+        // 窄欄放不下時截斷文字，不把日誌欄撐寬。
+        footer.setHuggingPriority(.defaultLow, for: .horizontal)
+        footer.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        let separators = [NSBox(), NSBox(), NSBox()]
+        separators.forEach {
+            $0.boxType = .separator
+            $0.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        }
 
-        let root = NSView()
-        for subview in [searchField, scroll, separator, footer] as [NSView] {
+        let root = GitPickerBackgroundView()
+        for subview in [scroll, footer] + separators as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
+        // 優先權低於視窗維持大小的 500：卡片太矮時清單自己縮短，不把視窗撐高。
         let listHeight = scroll.heightAnchor.constraint(equalToConstant: 100)
+        listHeight.priority = .init(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 5)
         self.listHeight = listHeight
+        NSLayoutConstraint.activate(separators.flatMap {
+            [$0.leadingAnchor.constraint(equalTo: root.leadingAnchor), $0.trailingAnchor.constraint(equalTo: root.trailingAnchor)]
+        })
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: Self.width),
-            searchField.topAnchor.constraint(equalTo: root.topAnchor, constant: Spacing.small + 2),
-            searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Spacing.small + 2),
-            searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -(Spacing.small + 2)),
-            scroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: Spacing.tight + 2),
+            separators[0].topAnchor.constraint(equalTo: root.topAnchor),
+            scroll.topAnchor.constraint(equalTo: separators[0].bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             listHeight,
-            separator.topAnchor.constraint(equalTo: scroll.bottomAnchor),
-            separator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            footer.topAnchor.constraint(equalTo: separator.bottomAnchor),
+            separators[1].topAnchor.constraint(equalTo: scroll.bottomAnchor),
+            footer.topAnchor.constraint(equalTo: separators[1].bottomAnchor),
             footer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            separators[2].topAnchor.constraint(equalTo: footer.bottomAnchor),
+            separators[2].bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         view = root
-        reload(selectingViewing: true)
     }
 
-    override func viewDidAppear() {
-        super.viewDidAppear()
-        view.window?.makeFirstResponder(searchField)
-    }
-
-    /// 測試與鍵盤用：目前選到的分支。
+    /// 測試與鍵盤用：目前選到的列。
     var selectedItem: GitBranchPickerModel.Item? {
         guard model.rows.indices.contains(table.selectedRow), case .item(let item) = model.rows[table.selectedRow] else { return nil }
         return item
     }
 
-    @objc func filterChanged() {
-        model = makeModel(searchField.stringValue)
-        reload(selectingViewing: searchField.stringValue.isEmpty)
-    }
-
-    /// 重建清單；沒有過濾時選到正在檢視的那一列，有過濾時選第一個符合的。
-    private func reload(selectingViewing: Bool) {
+    /// 換一份內容。沒有過濾文字時選到正在檢視的那一列，有過濾時選第一個符合的。
+    func show(_ model: GitBranchPickerModel, query: String) {
+        _ = view
+        let kept = query == self.query && hasMovedSelection ? selectedItem : nil
+        if query != self.query { hasMovedSelection = false }
+        self.query = query
+        self.model = model
         table.reloadData()
         let rows = model.rows
-        let height = rows.reduce(CGFloat(0)) { total, row in
-            if case .section = row { total + Self.sectionHeight } else { total + Self.itemHeight }
+        // inset 樣式的表格上下有內距，用實際的列位置算才不會差一截。
+        let height = rows.isEmpty ? 0 : table.rect(ofRow: rows.count - 1).maxY + table.rect(ofRow: 0).minY
+        listHeight?.constant = min(max(height, Self.itemHeight), Self.maximumListHeight)
+        table.scroll(.zero)
+        func firstRow(where matches: (GitBranchPickerModel.Item) -> Bool) -> Int? {
+            rows.firstIndex { if case .item(let item) = $0 { matches(item) } else { false } }
         }
-        listHeight?.constant = min(max(height + Spacing.tight, Self.itemHeight), Self.maximumListHeight)
-        let preferred = selectingViewing ? rows.firstIndex { if case .item(let item) = $0 { item.isViewing } else { false } } : nil
-        if let row = preferred ?? rows.firstIndex(where: { if case .item = $0 { true } else { false } }) {
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            table.scrollRowToVisible(row)
-        }
+        let preferred = kept.flatMap { kept in firstRow { $0 == kept } }
+            ?? (query.isEmpty ? firstRow(where: \.isViewing) : nil) ?? firstRow { _ in true }
+        if let preferred { select(preferred) } else { table.deselectAll(nil) }
     }
 
-    /// 往上或往下移到下一個分支列，跳過分段標題。
+    /// 重新打開時從頭開始，不沿用上次方向鍵選過的列。
+    func resetSelection() {
+        hasMovedSelection = false
+    }
+
+    /// 往上或往下移到下一個可選的列，跳過分段標題。
     func moveSelection(by step: Int) {
         let rows = model.rows
         var row = table.selectedRow
         repeat {
             row += step
-        } while rows.indices.contains(row) && { if case .section = rows[row] { true } else { false } }()
+        } while rows.indices.contains(row) && !Self.isItem(rows[row])
         guard rows.indices.contains(row) else { return }
+        hasMovedSelection = true
+        select(row)
+    }
+
+    /// 沒有東西可選時回傳 false。
+    @discardableResult
+    func chooseSelected() -> Bool {
+        guard let item = selectedItem else { return false }
+        onChoose?(item)
+        return true
+    }
+
+    private func select(_ row: Int) {
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         table.scrollRowToVisible(row)
     }
 
-    func chooseSelected() {
-        guard let item = selectedItem else { return }
-        onChoose?(item.refName)
-        onClose?()
-    }
-
     @objc private func rowClicked() {
-        guard table.clickedRow >= 0, model.rows.indices.contains(table.clickedRow),
-              case .item = model.rows[table.clickedRow] else { return }
-        table.selectRowIndexes(IndexSet(integer: table.clickedRow), byExtendingSelection: false)
+        guard model.rows.indices.contains(table.clickedRow), Self.isItem(model.rows[table.clickedRow]) else { return }
+        select(table.clickedRow)
         chooseSelected()
     }
 
-    // MARK: - NSSearchFieldDelegate
+    private static func isItem(_ row: GitBranchPickerModel.Row) -> Bool {
+        if case .item = row { true } else { false }
+    }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        switch commandSelector {
-        case #selector(NSResponder.moveDown(_:)): moveSelection(by: 1)
-        case #selector(NSResponder.moveUp(_:)): moveSelection(by: -1)
-        case #selector(NSResponder.insertNewline(_:)): chooseSelected()
-        case #selector(NSResponder.cancelOperation(_:)): onClose?()
-        default: return false
-        }
-        return true
+    private static func height(of row: GitBranchPickerModel.Row) -> CGFloat {
+        if case .section = row { sectionHeight } else { itemHeight }
     }
 
     // MARK: - NSTableViewDataSource / NSTableViewDelegate
@@ -262,11 +281,11 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        if case .section = model.rows[row] { Self.sectionHeight } else { Self.itemHeight }
+        Self.height(of: model.rows[row])
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        if case .item = model.rows[row] { true } else { false }
+        Self.isItem(model.rows[row])
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -274,6 +293,11 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
         case .section(let title):
             let label = NSTextField(labelWithString: title)
             label.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            label.textColor = .secondaryLabelColor
+            return Self.cell(views: [label], label: label, inset: Spacing.tight)
+        case .message(let message):
+            let label = NSTextField(labelWithString: message)
+            label.font = Typography.text
             label.textColor = .secondaryLabelColor
             return Self.cell(views: [label], label: label, inset: Spacing.tight)
         case .item(let item):
@@ -284,8 +308,8 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
             NSLayoutConstraint.activate([
                 dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8),
             ])
-            let title = NSTextField(labelWithAttributedString: Self.highlighted(item, query: searchField.stringValue))
-            title.lineBreakMode = .byTruncatingMiddle
+            let title = NSTextField(labelWithAttributedString: Self.highlighted(item, query: query))
+            title.maximumNumberOfLines = 1
             title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             var views: [NSView] = [dot, title, NSView()]
             if let detail = item.detail { views.append(Typography.dataLabel(detail)) }
@@ -312,8 +336,11 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
 
     /// 分支名稱用等寬字，符合過濾文字的部分加粗。
     static func highlighted(_ item: GitBranchPickerModel.Item, query: String) -> NSAttributedString {
+        // 截斷方式要寫在段落樣式裡，attributed 文字才不會換行。
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = item.commit == nil ? .byTruncatingMiddle : .byTruncatingTail
         let text = NSMutableAttributedString(string: item.title, attributes: [
-            .font: Typography.data, .foregroundColor: NSColor.labelColor,
+            .font: Typography.data, .foregroundColor: NSColor.labelColor, .paragraphStyle: style,
         ])
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         if !trimmed.isEmpty, let range = item.title.range(of: trimmed, options: .caseInsensitive) {
@@ -321,4 +348,33 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
         }
         return text
     }
+}
+
+/// 點列不取得焦點，輸入框才不會因為失去焦點而先關掉清單。
+private final class UnfocusableTableView: NSTableView {
+    override var acceptsFirstResponder: Bool { false }
+}
+
+/// 清單蓋在日誌上，要不透明；底色和卡片相同。用 layer 底色：View 不裁切繪製，`draw` 填滿 dirtyRect 會蓋掉標題列。
+private final class GitPickerBackgroundView: NSView {
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitPickerBackgroundView 不支援從 Interface Builder 建立")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+        }
+    }
+
+    /// 點到清單的空白處或底部說明時吃掉事件，不會落到下面的日誌。
+    override func mouseDown(with event: NSEvent) {}
 }
