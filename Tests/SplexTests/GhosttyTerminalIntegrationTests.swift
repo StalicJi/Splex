@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 import XCTest
 @testable import Splex
 
@@ -37,6 +38,34 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
 
         run("git --version", in: session)
         waitForLine(in: session, description: "git 版本") { $0.hasPrefix("git version ") }
+    }
+
+    /// 回傳 false 的話，libghostty 會改用它自己不設限的開啟方式，所以擋下時也要回報已處理。
+    func testLinksGoThroughLinkOpenerAndAreAlwaysHandled() throws {
+        let session = try startSession(Self.isolatedShell)
+        var opened: [URL] = []
+        var blocked: [String] = []
+        session.linkOpener = TerminalLinkOpener(
+            open: { opened.append($0) }, confirm: { _, _, _ in }, block: { _, target in blocked.append(target) })
+        let missing = "/splex-不存在-\(UUID().uuidString).command"
+
+        XCTAssertTrue(openLink(Array(URL(fileURLWithPath: missing).absoluteString.utf8), in: session))
+        XCTAssertEqual(blocked, [missing])
+
+        XCTAssertTrue(openLink([0xFF, 0xFE], in: session), "不是 UTF-8 的目標也不能交回 libghostty 開啟")
+        XCTAssertEqual(opened, [])
+    }
+
+    private func openLink(_ bytes: [UInt8], in session: GhosttyTerminalSession) -> Bool {
+        bytes.withUnsafeBufferPointer { buffer in
+            buffer.withMemoryRebound(to: CChar.self) { text in
+                var action = ghostty_action_s()
+                action.tag = GHOSTTY_ACTION_OPEN_URL
+                action.action.open_url = ghostty_action_open_url_s(
+                    kind: GHOSTTY_ACTION_OPEN_URL_KIND_OSC8, url: text.baseAddress, len: UInt(text.count))
+                return session.handle(action: action)
+            }
+        }
     }
 
     func testWindowResizeUpdatesTerminalGrid() throws {

@@ -432,13 +432,12 @@ final class GhosttyTerminalSession: TerminalSession {
         }
     }
 
-    private func openURL(_ openURL: ghostty_action_open_url_s) -> Bool {
-        guard let rawURL = openURL.url else { return false }
-        let bytes = UnsafeRawBufferPointer(start: rawURL, count: Int(openURL.len))
-        guard let string = String(bytes: bytes, encoding: .utf8) else { return false }
-        let url = URL(string: string).flatMap { $0.scheme == nil ? nil : $0 }
-            ?? URL(fileURLWithPath: (string as NSString).expandingTildeInPath)
-        NSWorkspace.shared.open(url)
+    /// 開啟 ⌘ 點的連結；測試換成記錄用，不真的開啟。
+    lazy var linkOpener = TerminalLinkOpener.system { [weak self] in self?.surfaceView.window }
+
+    /// 一律回報已處理：回傳 false 的話，libghostty 會改用它自己不設限的開啟方式。
+    private func openURL(_ action: ghostty_action_open_url_s) -> Bool {
+        if let link = TerminalLink(action) { linkOpener.handle(link) }
         return true
     }
 
