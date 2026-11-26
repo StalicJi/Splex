@@ -76,22 +76,39 @@ enum GitOutputParser {
 
     // MARK: - refs
 
-    /// 解析 `git for-each-ref --format=%(refname)%09%(committerdate:unix) refs/heads refs/remotes`：
-    /// 本機分支在前，遠端的 `HEAD` 指標略過。沒有 tab 與時間的舊格式（只有 refname）也接受。
+    /// `git for-each-ref` 列分支用的格式：名稱、最後 commit 的時間、和上游的差距、指向的 commit，以 tab 分隔。
+    static let branchFormat = "%(refname)%09%(committerdate:unix)%09%(upstream:track,nobracket)%09%(objectname)"
+
+    /// 解析 `git for-each-ref --format=<branchFormat> refs/heads refs/remotes`：
+    /// 本機分支在前，遠端的 `HEAD` 指標略過。後面的欄位缺了也接受（只有 refname 的舊格式）。
     static func branches(fromRefList output: String) -> [GitBranch] {
         let all = output.split(separator: "\n").map(String.init).compactMap { line -> GitBranch? in
-            let fields = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
-            let refName = String(fields[0])
-            let date = fields.count > 1 ? TimeInterval(fields[1].trimmingCharacters(in: .whitespaces)).map(Date.init(timeIntervalSince1970:)) : nil
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            let refName = fields[0]
+            let kind: GitBranch.Kind
             if refName.hasPrefix("refs/heads/") {
-                return GitBranch(refName: refName, kind: .local, lastCommitDate: date)
+                kind = .local
+            } else if refName.hasPrefix("refs/remotes/"), !refName.hasSuffix("/HEAD") {
+                kind = .remote
+            } else {
+                return nil
             }
-            if refName.hasPrefix("refs/remotes/"), !refName.hasSuffix("/HEAD") {
-                return GitBranch(refName: refName, kind: .remote, lastCommitDate: date)
-            }
-            return nil
+            let date = fields.count > 1 ? TimeInterval(fields[1].trimmingCharacters(in: .whitespaces)).map(Date.init(timeIntervalSince1970:)) : nil
+            let tip = fields.count > 3 && !fields[3].isEmpty ? fields[3] : nil
+            return GitBranch(
+                refName: refName, kind: kind, lastCommitDate: date,
+                behindUpstream: fields.count > 2 ? behindCount(fromTrack: fields[2]) : 0, tip: tip)
         }
         return all.filter { $0.kind == .local } + all.filter { $0.kind == .remote }
+    }
+
+    /// `%(upstream:track,nobracket)` 的內容是 `behind 3`、`ahead 2, behind 12`、`ahead 1`、`gone` 或空字串。
+    private static func behindCount(fromTrack track: String) -> Int {
+        for part in track.split(separator: ",") {
+            let words = part.split(separator: " ")
+            if words.count == 2, words[0] == "behind", let count = Int(words[1]) { return count }
+        }
+        return 0
     }
 
     // MARK: - 變更檔案

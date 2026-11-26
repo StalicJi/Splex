@@ -76,6 +76,22 @@ final class GitOutputParserTests: XCTestCase {
         ])
     }
 
+    /// 第三欄是 `%(upstream:track,nobracket)`，第四欄是分支指向的 commit。
+    func testBranchesReadBehindCountAndTip() {
+        let output = [
+            "refs/heads/main\t1795300000\tbehind 3\t\(String(repeating: "a", count: 40))",
+            "refs/heads/feat\t1795300000\tahead 2, behind 12\t\(String(repeating: "b", count: 40))",
+            "refs/heads/pushed\t1795300000\tahead 1\t\(String(repeating: "c", count: 40))",
+            "refs/heads/orphaned\t1795300000\tgone\t\(String(repeating: "d", count: 40))",
+            "refs/remotes/origin/main\t1795300000\t\t\(String(repeating: "e", count: 40))",
+        ].joined(separator: "\n") + "\n"
+        let branches = GitOutputParser.branches(fromRefList: output)
+        XCTAssertEqual(branches.map(\.name), ["main", "feat", "pushed", "orphaned", "origin/main"])
+        XCTAssertEqual(branches.map(\.behindUpstream), [3, 12, 0, 0, 0])
+        XCTAssertEqual(branches.map(\.tip), ["a", "b", "c", "d", "e"].map { String(repeating: $0, count: 40) })
+        XCTAssertEqual(branches[4].lastCommitDate, Date(timeIntervalSince1970: 1_795_300_000))
+    }
+
     // MARK: - 變更檔案
 
     func testFileChangesHandleRenamesSpacesAndChinesePaths() {

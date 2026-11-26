@@ -19,6 +19,11 @@ struct GitBranch: Hashable, Sendable {
     let kind: Kind
     /// 分支最後一個 commit 的時間（分支面板依它顯示「3 小時前」）；讀不到時為 nil。
     var lastCommitDate: Date? = nil
+    /// 落後上游（`git pull` 會拉的那個遠端分支）幾個 commit；沒有設定上游、上游已刪除或沒有落後時為 0。
+    /// 依本機記得的遠端分支計算，要先 `fetch` 才是遠端現況。
+    var behindUpstream = 0
+    /// 分支指向的 commit；同步前後比對它才知道分支有沒有動。
+    var tip: String? = nil
 
     /// 顯示用名稱，例如 `main`、`origin/main`。
     var name: String {

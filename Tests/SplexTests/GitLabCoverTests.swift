@@ -894,6 +894,7 @@ private final class FocusableView: NSView {
 /// 不是 repo 的目錄：Git 歷史只顯示空狀態，不跑真的 git。
 private struct NotARepository: GitRepository {
     func refs() async throws -> GitRefs { throw GitError.notARepository }
+    func fetch() async throws { throw GitError.notARepository }
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] { throw GitError.notARepository }
     func commits(matching abbreviatedSHA: String) async throws -> [GitCommitMatch] { throw GitError.notARepository }
     func commitDetail(sha: String) async throws -> GitCommitDetail { throw GitError.notARepository }

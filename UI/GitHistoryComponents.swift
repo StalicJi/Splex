@@ -110,6 +110,65 @@ enum GitStyle {
     }
 }
 
+/// Git 歷史日誌上方的一列提示：背景 `git fetch` 失敗時出現，說明畫面是上次同步的狀態；原因放在 tooltip。
+/// 隱藏時高度為 0，不佔位置。
+@MainActor
+final class GitSyncNoticeView: NSView {
+    static let message = "連不上遠端，顯示的是上次同步的狀態"
+    private static let height: CGFloat = 24
+
+    private let label = NSTextField(labelWithString: GitSyncNoticeView.message)
+    private var heightConstraint: NSLayoutConstraint?
+
+    init() {
+        super.init(frame: .zero)
+        let icon = NSImageView(image: NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)!)
+        icon.contentTintColor = .systemOrange
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        label.font = NSFont.systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        label.lineBreakMode = .byTruncatingTail
+        // 窄欄放不下時截斷文字，不把日誌欄撐寬。
+        label.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let separator = NSBox()
+        separator.boxType = .separator
+        for subview in [icon, label, separator] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(subview)
+        }
+        let height = heightAnchor.constraint(equalToConstant: 0)
+        heightConstraint = height
+        NSLayoutConstraint.activate([
+            height,
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.gutter),
+            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Spacing.small),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Spacing.gutter),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            separator.leadingAnchor.constraint(equalTo: leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: trailingAnchor),
+            separator.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        isHidden = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(Self.message)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitSyncNoticeView 不支援從 Interface Builder 建立")
+    }
+
+    /// `reason` 是 git 的錯誤訊息；nil 表示已經同步，收起提示。
+    func show(_ reason: String?) {
+        isHidden = reason == nil
+        heightConstraint?.constant = reason == nil ? 0 : Self.height
+        label.toolTip = reason
+        toolTip = reason
+    }
+}
+
 /// 唯讀、可選取文字的捲動面板。`wraps` 為 false 時不換行，用於 diff 與程式碼。
 @MainActor
 final class GitTextPane {

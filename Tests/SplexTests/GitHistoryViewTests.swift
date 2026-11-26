@@ -713,6 +713,10 @@ private struct FakeGitRepository: GitRepository {
         ])
     }
 
+    func fetch() async throws {
+        try requireRepository()
+    }
+
     /// HEAD 與 main 有兩個 commit；其他分支（feature/cards、origin/main）只有第一個。
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] {
         try requireRepository()

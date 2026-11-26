@@ -1,8 +1,11 @@
 import Foundation
 
-/// 唯讀的 Git 查詢介面，Git 歷史檢視只透過它取得資料。所有方法都會執行子程序，請在背景呼叫。
+/// Git 歷史檢視取得資料的介面。除了 `fetch` 都是唯讀查詢。所有方法都會執行子程序，請在背景呼叫。
 protocol GitRepository: Sendable {
     func refs() async throws -> GitRefs
+    /// 跟所有遠端同步（`git fetch --all --prune`）：只更新本機記得的遠端分支，不動本機分支、index 與工作目錄。
+    /// 連不上、需要輸入密碼或太久沒回應都會拋出錯誤；沒有設定遠端時什麼都不做。
+    func fetch() async throws
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit]
     /// 用 SHA 或它的前幾碼（至少 4 碼）找 commit；撞號時全部回傳，不是編號或找不到時回傳空陣列。
     func commits(matching abbreviatedSHA: String) async throws -> [GitCommitMatch]
@@ -24,6 +27,8 @@ struct GitCLIRepository: GitRepository {
 
     let directory: String
     var runner = GitCommandRunner()
+    /// `fetch` 最多等這麼久；VPN 沒開時連線要一分多鐘才會自己放棄。
+    var fetchTimeout: TimeInterval = 30
 
     func refs() async throws -> GitRefs {
         let topLevel = try await text(["rev-parse", "--show-toplevel"]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -38,8 +43,25 @@ struct GitCLIRepository: GitRepository {
             head = .detached(sha: headSHA ?? "")
         }
         let refList = try await text(
-            ["for-each-ref", "--format=%(refname)%09%(committerdate:unix)", "refs/heads", "refs/remotes"])
+            ["for-each-ref", "--format=\(GitOutputParser.branchFormat)", "refs/heads", "refs/remotes"])
         return GitRefs(topLevel: topLevel, head: head, branches: GitOutputParser.branches(fromRefList: refList))
+    }
+
+    func fetch() async throws {
+        let timeout = fetchTimeout
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                // 會寫入 refs/remotes 與 FETCH_HEAD，要正常取得鎖。
+                _ = try await runner.run(["fetch", "--all", "--prune", "--quiet"], in: directory, isReadOnly: false)
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                throw GitError.commandFailed(stderr: "git fetch 超過 \(Int(timeout.rounded(.up))) 秒沒有回應")
+            }
+            // 先結束的那個決定結果；離開時取消另一個（逾時就結束 git）。
+            defer { group.cancelAll() }
+            try await group.next()
+        }
     }
 
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] {

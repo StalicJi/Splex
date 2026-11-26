@@ -65,6 +65,7 @@ final class MenuKeyEquivalentHarnessTests: XCTestCase {
 /// 每個操作都回報「不是 repo」：只需要 Git 歷史畫面打開，不需要內容，也不執行 git。
 private struct NotARepository: GitRepository {
     func refs() async throws -> GitRefs { throw GitError.notARepository }
+    func fetch() async throws { throw GitError.notARepository }
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] { throw GitError.notARepository }
     func commits(matching abbreviatedSHA: String) async throws -> [GitCommitMatch] { throw GitError.notARepository }
     func commitDetail(sha: String) async throws -> GitCommitDetail { throw GitError.notARepository }

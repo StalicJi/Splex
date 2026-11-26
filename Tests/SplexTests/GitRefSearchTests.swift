@@ -291,7 +291,7 @@ final class GitRefSearchTests: XCTestCase {
 
         let refresh = try XCTUnwrap(descendants(of: NSButton.self, in: history.view).first { $0.accessibilityLabel() == "重新整理" })
         refresh.performClick(nil)
-        waitUntil("重新整理後仍在那個 commit") { self.repository.refsCount == 2 && self.selectedSubject == "orphan" }
+        waitUntil("重新整理後仍在那個 commit") { self.repository.refsCount >= 3 && self.selectedSubject == "orphan" }
         XCTAssertEqual(history.selectedRef, sha)
     }
 
@@ -406,6 +406,8 @@ private final class SearchableGitRepository: GitRepository, @unchecked Sendable 
             GitBranch(refName: "refs/remotes/origin/main", kind: .remote),
         ])
     }
+
+    func fetch() async throws {}
 
     func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] {
         while skip > 0, holdsPagesAfterFirst { try await Task.sleep(nanoseconds: 10_000_000) }

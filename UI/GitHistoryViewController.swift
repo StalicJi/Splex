@@ -4,9 +4,10 @@ import AppKit
 /// 左邊 `git log` 是依日期分組的 commit 日誌，右上 `commit <hash>` 是摘要，右下是「變更／檔案樹」分頁。
 /// 日誌卡片與右側之間的間隙可以左右拖曳；日誌欄可以整欄收合（⌥⌘B），收合狀態記在 UserDefaults。
 ///
-/// 只讀不寫：不 checkout、不 commit。日誌卡片的標題列就是輸入框（`GitRefField`），打分支名稱或 commit 編號直接跳過去，
+/// 不 checkout、不 commit，本機分支與工作目錄都不動。日誌卡片的標題列就是輸入框（`GitRefField`），打分支名稱或 commit 編號直接跳過去，
 /// 下方展開 `GitBranchPicker`；入口有點標題列、清單有焦點時按 `b`、⌘F，點 commit 上的分支名稱也能切換。
-/// 每次 `show(directory:)` 都重新讀取，不做自動輪詢，避免在背景跟 agent 搶 git 資源；要更新就按重新整理（⌘R）。
+/// 每次 `show(directory:)` 與按重新整理（⌘R）都重新讀取：先顯示本機現況，同時在背景 `git fetch` 跟遠端同步，
+/// 同步完分支有變才再讀一次；連不上時留著本機資料，在日誌上方提示。不做自動輪詢，避免在背景跟 agent 搶 git 資源。
 /// 按 Esc 交給 `onClose` 回到終端機。
 @MainActor
 final class GitHistoryViewController: NSViewController {
@@ -78,6 +79,11 @@ final class GitHistoryViewController: NSViewController {
     private let logRequest = LatestRequest()
     private let searchRequest = LatestRequest()
     private let detailRequest = LatestRequest()
+    private let fetchRequest = LatestRequest()
+    /// 背景同步還在跑；這時按重新整理只重讀本機，不重複發出。
+    private var isFetching = false
+    /// 日誌上方的一列提示：連不上遠端時才出現。
+    private let syncNotice = GitSyncNoticeView()
 
     init(
         makeRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
@@ -101,7 +107,7 @@ final class GitHistoryViewController: NSViewController {
         commitList.scrollView.addSubview(listMessage)
 
         let logCard = GitPaneCard(
-            title: "", leading: [refField], trailing: [refreshButton], content: commitList.scrollView)
+            title: "", leading: [refField], trailing: [refreshButton], content: makeLogContent())
         logCard.setAccessibilityLabel("git log")
         let commitCard = GitPaneCard(
             title: "commit", prefix: [logToggleButton], trailing: summary.headerButtons + [closeButton], content: summary.view)
@@ -217,6 +223,26 @@ final class GitHistoryViewController: NSViewController {
         logToggleButton.keyEquivalentModifierMask = [.command, .option]
     }
 
+    /// 日誌卡片的內容：同步提示在上（平時隱藏、不佔高度），commit 清單佔滿其餘空間。
+    private func makeLogContent() -> NSView {
+        let scroll = commitList.scrollView
+        let wrapper = NSView()
+        for subview in [syncNotice, scroll] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            wrapper.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            syncNotice.topAnchor.constraint(equalTo: wrapper.topAnchor),
+            syncNotice.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            syncNotice.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: syncNotice.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+        ])
+        return wrapper
+    }
+
     /// 「變更」與「檔案樹」兩個分頁都貼滿容器，切換時只改 isHidden；不用 NSTabView，它的 autoresizing 會和外層的排版衝突。
     private func makeDetailContainer() -> NSView {
         detailTabs.onSelect = { [weak self] index in self?.selectDetailTab(index) }
@@ -295,10 +321,25 @@ final class GitHistoryViewController: NSViewController {
         self.directory = directory
         updateBranchControls()
         reload(keepingSelection: nil)
+        // 換了 repo：上一個 repo 的同步與提示都作廢。
+        cancelFetch()
+        syncNotice.show(nil)
+        fetchRemotes()
     }
 
-    /// 離開 Git 模式時取消所有進行中的查詢。
+    /// 離開 Git 模式時取消所有進行中的查詢與背景同步。
     func cancelRequests() {
+        cancelQueries()
+        cancelFetch()
+    }
+
+    private func cancelFetch() {
+        fetchRequest.cancel()
+        isFetching = false
+    }
+
+    /// 取消讀取本機資料的查詢；背景同步不受影響。
+    private func cancelQueries() {
         refsRequest.cancel()
         logRequest.cancel()
         detailRequest.cancel()
@@ -322,11 +363,40 @@ final class GitHistoryViewController: NSViewController {
 
     @objc private func refresh() {
         reload(keepingSelection: commitList.selectedCommit?.sha)
+        fetchRemotes()
+    }
+
+    /// 在背景跟遠端同步，完成後分支有變（遠端分支前進、新增、刪除，或本機分支落後數不同）才重讀；
+    /// 沒變就不動畫面，不打斷正在看的內容。失敗時留著本機資料，只顯示提示。
+    private func fetchRemotes() {
+        guard let repository, !isFetching else { return }
+        isFetching = true
+        fetchRequest.start({
+            try await repository.fetch()
+            return try await repository.refs()
+        }) { [weak self] result in
+            guard let self else { return }
+            self.isFetching = false
+            switch result {
+            case .success(let refs):
+                self.syncNotice.show(nil)
+                guard refs != self.refs else { return }
+                // 重讀會取消進行中的查詢；正在往下找的 commit 留著，讀完接著找。
+                let jump = self.pendingJump
+                self.reload(keepingSelection: self.commitList.selectedCommit?.sha)
+                self.pendingJump = jump
+                self.updateBranchControls()
+            case .failure(let error):
+                // 不是 repo、找不到 git 時整頁已經顯示原因。
+                guard case .commandFailed(let stderr) = error as? GitError else { return }
+                self.syncNotice.show(stderr)
+            }
+        }
     }
 
     private func reload(keepingSelection sha: String?) {
         guard let repository else { return }
-        cancelRequests()
+        cancelQueries()
         showContent()
         setListMessage("讀取中…")
         refsRequest.start({ try await repository.refs() }) { [weak self] result in

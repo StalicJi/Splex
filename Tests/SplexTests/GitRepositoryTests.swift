@@ -240,6 +240,82 @@ final class GitRepositoryTests: XCTestCase {
         XCTAssertEqual(sha.count, 40)
     }
 
+    // MARK: - 跟遠端同步
+
+    /// 遠端放在 repo 裡的 `remote.git`；本機的 `origin/main` 停在舊的位置，遠端已經多一個 commit、少一個分支。
+    private func makeStaleClone() throws -> GitCLIRepository {
+        let repository = try makeHistory()
+        let remote = directory.appendingPathComponent("remote.git").path
+        try git("clone", "-q", "--bare", ".", remote)
+        try git("remote", "add", "origin", remote)
+        try git("fetch", "-q", "origin")
+        try git("branch", "-q", "-u", "origin/main", "main")
+        let staleTip = try output("rev-parse", "main")
+        try git("checkout", "-qb", "upstream-work")
+        try write("c.txt", "a\ny\nz\n")
+        try git("commit", "-qam", "pushed by someone else")
+        try git("push", "-q", "origin", "upstream-work:main")
+        try git("checkout", "-q", "main")
+        try git("branch", "-qD", "upstream-work")
+        try git("update-ref", "refs/remotes/origin/main", staleTip)
+        try git("--git-dir", remote, "update-ref", "-d", "refs/heads/feat")
+        return repository
+    }
+
+    func testFetchUpdatesRemoteBranchesAndCountsCommitsBehind() async throws {
+        let repository = try makeStaleClone()
+        let before = try await repository.refs()
+        XCTAssertEqual(before.branches.map(\.name), ["feat", "main", "origin/feat", "origin/main"])
+        XCTAssertEqual(before.branches.map(\.behindUpstream), [0, 0, 0, 0])
+        let localTip = try output("rev-parse", "main")
+
+        try await repository.fetch()
+
+        let after = try await repository.refs()
+        XCTAssertEqual(after.branches.map(\.name), ["feat", "main", "origin/main"], "遠端已刪除的分支跟著移除，本機分支留著")
+        XCTAssertEqual(after.branches.map(\.behindUpstream), [0, 1, 0])
+        XCTAssertEqual(after.branches[1].tip, localTip, "本機分支不動")
+        XCTAssertNotEqual(after.branches[2].tip, before.branches[3].tip, "遠端分支更新了")
+        XCTAssertNotEqual(after, before)
+        let remoteLog = try await repository.log(ref: "refs/remotes/origin/main", skip: 0, limit: 1)
+        XCTAssertEqual(remoteLog.map(\.subject), ["pushed by someone else"])
+    }
+
+    func testFetchWithoutRemotesSucceeds() async throws {
+        let repository = try makeHistory()
+        try await repository.fetch()
+    }
+
+    func testFetchFailureThrowsAndLeavesLocalRefsReadable() async throws {
+        let repository = try makeHistory()
+        try git("remote", "add", "origin", directory.appendingPathComponent("missing.git").path)
+        do {
+            try await repository.fetch()
+            XCTFail("應該拋出錯誤")
+        } catch {
+            guard case .commandFailed = error as? GitError else { return XCTFail("應為 commandFailed，實際為 \(error)") }
+        }
+        let refs = try await repository.refs()
+        XCTAssertEqual(refs.branches.map(\.name), ["feat", "main"])
+    }
+
+    func testFetchGivesUpAfterTimeout() async throws {
+        let fakeGit = directory.appendingPathComponent("slow-git")
+        try "#!/bin/sh\nexec sleep 30\n".write(to: fakeGit, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeGit.path)
+        var repository = GitCLIRepository(directory: directory.path)
+        repository.runner.executable = fakeGit
+        repository.fetchTimeout = 0.2
+        let start = Date()
+        do {
+            try await repository.fetch()
+            XCTFail("應該逾時")
+        } catch {
+            guard case .commandFailed = error as? GitError else { return XCTFail("應為 commandFailed，實際為 \(error)") }
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5, "逾時後結束 git，不會等到它自己結束")
+    }
+
     func testDirectoryOutsideRepositoryThrowsNotARepository() async {
         let repository = GitCLIRepository(directory: directory.path)
         do {
