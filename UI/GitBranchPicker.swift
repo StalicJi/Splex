@@ -24,6 +24,13 @@ struct GitBranchPickerModel: Equatable {
         let isViewing: Bool
         /// 用編號找到的 commit；分支為 nil。
         var commit: GitCommitMatch? = nil
+        /// 本機分支落後遠端幾個 commit（還沒 pull）；0 就不標。
+        var behind = 0
+
+        /// 給語音與 tooltip 的說明。
+        var behindDescription: String? {
+            behind > 0 ? "落後遠端 \(behind) 個 commit，還沒 pull" : nil
+        }
     }
 
     enum Row: Equatable {
@@ -57,7 +64,7 @@ struct GitBranchPickerModel: Equatable {
         func item(_ branch: GitBranch) -> Item {
             Item(refName: branch.refName, title: branch.kind == .local ? "⎇ \(branch.name)" : branch.name,
                  matchText: branch.name, detail: detail(branch.refName, date: branch.lastCommitDate),
-                 isViewing: branch.refName == selectedRef)
+                 isViewing: branch.refName == selectedRef, behind: branch.behindUpstream)
         }
 
         var rows: [Row] = []
@@ -80,12 +87,16 @@ struct GitBranchPickerModel: Equatable {
         case .detached(let sha): "detached \(sha.prefix(7))"
         case nil: ""
         }
+        let branches = refs?.branches ?? []
+        var headBehind = 0
+        if case .branch(let name) = refs?.head {
+            headBehind = branches.first { $0.kind == .local && $0.name == name }?.behindUpstream ?? 0
+        }
         let head = Item(
             refName: "HEAD", title: headName.isEmpty ? "HEAD" : "HEAD · \(headName)", matchText: headName,
-            detail: selectedRef == "HEAD" ? "正在檢視" : nil, isViewing: selectedRef == "HEAD")
+            detail: selectedRef == "HEAD" ? "正在檢視" : nil, isViewing: selectedRef == "HEAD", behind: headBehind)
         appendSection("目前", matches("HEAD") || matches(headName) ? [head] : [])
 
-        let branches = refs?.branches ?? []
         let recentBranches = recent.compactMap { ref in branches.first { $0.refName == ref } }
         if query.isEmpty { appendSection("最近檢視", recentBranches.map(item)) }
         for (title, kind) in [("本機分支", GitBranch.Kind.local), ("遠端分支", .remote)] {
@@ -311,10 +322,16 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
             let title = NSTextField(labelWithAttributedString: Self.highlighted(item, query: query))
             title.maximumNumberOfLines = 1
             title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            var views: [NSView] = [dot, title, NSView()]
+            var views: [NSView] = [dot, title]
+            if let description = item.behindDescription {
+                let behind = Typography.dataLabel("↓\(item.behind)", color: .systemOrange)
+                behind.toolTip = description
+                views.append(behind)
+            }
+            views.append(NSView())
             if let detail = item.detail { views.append(Typography.dataLabel(detail)) }
             let cell = Self.cell(views: views, label: title, inset: Spacing.tight)
-            cell.setAccessibilityLabel([item.title, item.detail].compactMap { $0 }.joined(separator: "，"))
+            cell.setAccessibilityLabel([item.title, item.behindDescription, item.detail].compactMap { $0 }.joined(separator: "，"))
             return cell
         }
     }

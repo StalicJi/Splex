@@ -101,6 +101,36 @@ final class GitBranchPickerTests: XCTestCase {
         XCTAssertEqual(model.items[1].refName, "refs/heads/fix/0de2", "名稱裡有編號的分支照樣列出")
     }
 
+    /// 落後遠端的本機分支標出數量；HEAD 那一列跟著目前 checkout 的分支。
+    func testBranchesBehindUpstreamShowTheCount() throws {
+        let behind = GitRefs(topLevel: "/work/app", head: .branch("develop"), branches: [
+            GitBranch(refName: "refs/heads/develop", kind: .local, behindUpstream: 3),
+            GitBranch(refName: "refs/heads/master", kind: .local),
+            GitBranch(refName: "refs/remotes/origin/develop", kind: .remote),
+        ])
+        let model = GitBranchPickerModel(
+            refs: behind, selectedRef: "HEAD", recent: ["refs/heads/develop"], filter: "", now: now)
+        XCTAssertEqual(model.items.map(\.title), ["HEAD · develop", "⎇ develop", "⎇ develop", "⎇ master", "origin/develop"])
+        XCTAssertEqual(model.items.map(\.behind), [3, 3, 3, 0, 0])
+
+        let picker = GitBranchPicker()
+        picker.show(model, query: "")
+        let labels = (0..<picker.table.numberOfRows).map { row -> [String] in
+            let cell = picker.tableView(picker.table, viewFor: nil, row: row)
+            return descendants(of: NSTextField.self, in: cell).map(\.stringValue)
+        }
+        XCTAssertEqual(labels.filter { $0.contains("↓3") }.count, 3)
+        XCTAssertFalse(labels.joined().contains("↓0"), "沒有落後就不標")
+        let developRow = try XCTUnwrap(model.rows.firstIndex { if case .item(let item) = $0 { item.refName == "refs/heads/develop" } else { false } })
+        let cell = try XCTUnwrap(picker.tableView(picker.table, viewFor: nil, row: developRow))
+        XCTAssertEqual(cell.accessibilityLabel()?.contains("落後遠端 3 個 commit"), true)
+    }
+
+    private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { [$0 as? View].compactMap { $0 } + descendants(of: type, in: $0) }
+    }
+
     func testKeyboardSkipsSectionsAndChooses() {
         let picker = GitBranchPicker()
         var chosen: [String] = []
