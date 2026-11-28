@@ -40,6 +40,36 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitForLine(in: session, description: "git 版本") { $0.hasPrefix("git version ") }
     }
 
+    /// 終端機裡的程式要求滑鼠回報（全螢幕的 TUI，例如 Claude Code 的按鈕）時，點擊要送進程式，不能被 Splex 吃掉。
+    func testClicksReachProgramsThatAskForMouseReports() throws {
+        let session = try startSession(Self.isolatedShell)
+        let surface = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
+        let window = try XCTUnwrap(surface.window)
+        // 開啟按鍵回報（1000）與 SGR 格式（1006），之後收到什麼就原樣印出來；`cat -v` 把 ESC 印成 `^[`。
+        run("printf '\\033[?1000h\\033[?1006h'; echo ready; cat -v", in: session)
+        waitForLine(in: session, description: "程式已要求滑鼠回報") { $0 == "ready" }
+
+        let point = NSPoint(x: surface.bounds.midX, y: surface.bounds.midY)
+        func mouseEvent(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: surface.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        surface.mouseMoved(with: try mouseEvent(.mouseMoved))
+        surface.mouseDown(with: try mouseEvent(.leftMouseDown))
+        surface.mouseUp(with: try mouseEvent(.leftMouseUp))
+
+        waitUntil("程式收到按下與放開") {
+            let text = session.visibleText()
+            return text.contains("^[[<0;") && text.contains("M") && text.contains("m")
+        } onTimeout: {
+            "目前畫面內容：\n\(session.visibleText())"
+        }
+        let text = session.visibleText()
+        XCTAssertNotNil(text.range(of: #"\^\[\[<0;\d+;\d+M"#, options: .regularExpression), "按下：\(text)")
+        XCTAssertNotNil(text.range(of: #"\^\[\[<0;\d+;\d+m"#, options: .regularExpression), "放開：\(text)")
+    }
+
     /// 回傳 false 的話，libghostty 會改用它自己不設限的開啟方式，所以擋下時也要回報已處理。
     func testLinksGoThroughLinkOpenerAndAreAlwaysHandled() throws {
         let session = try startSession(Self.isolatedShell)
