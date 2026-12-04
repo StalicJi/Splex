@@ -1285,6 +1285,69 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertTrue(texts.contains(truncationNote))
     }
 
+    func testSwitchingBackRechecksOriginAndFollowsNewRemote() async throws {
+        serve([issueJSON(id: 1, ref: "web#1"), issueJSON(id: 11, ref: "api-v2#11")])
+        gitHubIssues([GitHubJSON.issue(id: 101, number: 1)])
+        await makeController()
+        await show(Self.apiLocation)
+        // 人在別的 Workspace 時，/repo/web 的 origin 改指到 GitHub。
+        probe.set("/repo/web", .url("https://github.com/octo/demo.git"))
+
+        controller.setLocation(Self.webLocation)
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/web"), "先用快取顯示，畫面不閃")
+        XCTAssertFalse(controller.isScopePending)
+
+        await waitUntil { self.controller.scope == .project(.gitHub, path: "octo/demo") }
+        await waitUntil { !self.gitHubBoard.isLoading && self.gitHubBoard.state != .idle }
+        layOut()
+        XCTAssertEqual(board.visibility, .hidden)
+        XCTAssertEqual(gitHubBoard.visibility, .project("octo/demo"))
+        XCTAssertEqual(toolbarSourceIcon(), "GitHub")
+    }
+
+    func testOpeningRechecksOriginOfCachedLocation() async throws {
+        serve([issueJSON(id: 1, ref: "web#1")])
+        gitHubIssues([GitHubJSON.issue(id: 101, number: 1)])
+        await makeController()
+        controller.close()
+        probe.set("/repo/web", .url("https://github.com/octo/demo.git"))
+
+        controller.open()
+
+        await waitUntil { self.controller.scope == .project(.gitHub, path: "octo/demo") }
+        XCTAssertEqual(probe.startedCount("/repo/web"), 2)
+    }
+
+    func testRecheckWithUnchangedOriginDoesNotRefetch() async throws {
+        serve([issueJSON(id: 1, ref: "web#1"), issueJSON(id: 11, ref: "api-v2#11")])
+        await makeController()
+        await waitUntil { !self.board.isLoading }
+        await show(Self.apiLocation)
+        let requests = transport.requestCount("issues")
+
+        controller.setLocation(Self.webLocation)
+        await waitUntil { self.probe.finishedCount("/repo/web") == 2 }
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/web"))
+        XCTAssertEqual(transport.requestCount("issues"), requests, "origin 沒變就不重抓單")
+    }
+
+    func testStaleRecheckIsNotApplied() async throws {
+        serve([issueJSON(id: 1, ref: "web#1"), issueJSON(id: 11, ref: "api-v2#11")])
+        await makeController()
+        await show(Self.apiLocation)
+        probe.set("/repo/web", .url("https://github.com/octo/demo.git"), delay: .milliseconds(150))
+
+        controller.setLocation(Self.webLocation)
+        controller.setLocation(Self.apiLocation)
+        await waitUntil { self.probe.finishedCount("/repo/web") == 2 }
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertEqual(controller.scope, .project(.gitLab, path: "group/api-v2"), "已經切走，晚到的結果不改畫面")
+        XCTAssertEqual(gitHubBoard.visibility, .hidden)
+    }
+
     func testStaleScopeResultIsNotApplied() async throws {
         let slowLocation = IssueLocation(directory: "/slow", isSSHPane: false)
         probe.set("/slow", .url("https://github.com/octo/demo.git"), delay: .milliseconds(200))

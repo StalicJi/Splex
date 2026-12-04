@@ -296,7 +296,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 打開清單：判斷目前位置的範圍，範圍是專案時重新整理該來源（只限目前來源）。
     func open() {
         isOpen = true
-        resolveScope(refreshesSource: true)
+        resolveScope(refreshesSource: true, rechecksOrigin: true)
     }
 
     func close() {
@@ -329,7 +329,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         guard location != self.location else { return }
         self.location = location
         guard isOpen else { return }
-        resolveScope(refreshesSource: false)
+        resolveScope(refreshesSource: false, rechecksOrigin: true)
     }
 
     /// GitLab 網址或 GitHub 勾選改變後重算範圍：先用快取的 remote（不重跑 git），沒有快取才完整判斷。
@@ -406,13 +406,22 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     /// 快取夠用就直接套用；不夠就等判斷結果：`pendingDelay` 內先沿用目前畫面（動作停用），
     /// 超過才改顯示「讀取中…」，避免切 Workspace 時畫面閃一下（spec 5.4 D7）。
-    private func resolveScope(refreshesSource: Bool) {
+    ///
+    /// `rechecksOrigin`：快取可能是舊的（Splex 開著時 remote 被改掉），所以切到 Workspace 或打開清單時，
+    /// 先用快取顯示，同時在背景重新問一次 git，結果不同才換畫面。
+    private func resolveScope(refreshesSource: Bool, rechecksOrigin: Bool = false) {
         cancelScopeResolution()
         let generation = scopeGeneration
         let location = location
         let settings = settings()
         if let cached = resolver.cachedScope(for: location, settings: settings) {
             apply(cached, refreshesSource: refreshesSource)
+            guard rechecksOrigin else { return }
+            Task { [weak self, resolver] in
+                let rechecked = await resolver.recheckedScope(for: location, settings: settings)
+                guard let self, generation == self.scopeGeneration, rechecked != self.scope else { return }
+                self.apply(rechecked, refreshesSource: refreshesSource)
+            }
             return
         }
         isScopePending = true

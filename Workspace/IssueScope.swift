@@ -130,9 +130,21 @@ final class IssueScopeResolver {
     }
 
     func scope(for location: IssueLocation, settings: IssueScopeSettings) async -> IssueScope {
+        await scope(for: location, settings: settings, usesOriginCache: true)
+    }
+
+    /// 不看快取，重新問一次 git 這個目錄的 origin 並更新快取（使用者可能在 Splex 開著時改了 remote）。
+    /// 問不到（逾時、git 失敗）時沿用原本快取的結果，不讓一次失敗蓋掉正常的畫面。
+    func recheckedScope(for location: IssueLocation, settings: IssueScopeSettings) async -> IssueScope {
+        await scope(for: location, settings: settings, usesOriginCache: false)
+    }
+
+    private func scope(
+        for location: IssueLocation, settings: IssueScopeSettings, usesOriginCache: Bool
+    ) async -> IssueScope {
         if let early = Self.scopeWithoutDirectory(location) { return early }
         guard let directory = location.directory else { return .noWorkspace }
-        let lookup = await originLookup(for: directory)
+        let lookup = await originLookup(for: directory, usesCache: usesOriginCache)
         guard case .url(let url) = lookup else { return Self.scope(for: lookup) }
         guard let remote = GitRemote.parse(url) else { return .unparsableOrigin(url) }
         let host = await resolvedHost(for: remote)
@@ -195,8 +207,8 @@ final class IssueScopeResolver {
         }
     }
 
-    private func originLookup(for directory: String) async -> OriginLookup {
-        if let cached = originCache[directory] { return cached }
+    private func originLookup(for directory: String, usesCache: Bool) async -> OriginLookup {
+        if usesCache, let cached = originCache[directory] { return cached }
         let task: Task<OriginLookup, Never>
         if let running = inFlight[directory] {
             task = running
@@ -209,7 +221,7 @@ final class IssueScopeResolver {
         inFlight[directory] = nil
         switch lookup {
         case .url, .notRepository, .noOrigin: originCache[directory] = lookup
-        case .gitUnavailable, .failed: break
+        case .gitUnavailable, .failed: return originCache[directory] ?? lookup
         }
         return lookup
     }

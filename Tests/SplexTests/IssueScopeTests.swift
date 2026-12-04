@@ -173,6 +173,49 @@ final class IssueScopeTests: XCTestCase {
         XCTAssertEqual(probe.originCalls, 2)
     }
 
+    func testRecheckReadsOriginAgainAndUpdatesCache() async {
+        let probe = FakeProbe()
+        probe.originResult = .url("http://192.168.105.217/group/app.git")
+        let resolver = makeResolver(probe)
+        let first = await resolver.scope(for: location, settings: gitHubOn)
+        XCTAssertEqual(first, .unsupportedHost(host: "192.168.105.217", path: "group/app"))
+
+        probe.originResult = .url("https://github.com/o/r.git")
+        let cachedOnly = await resolver.scope(for: location, settings: gitHubOn)
+        XCTAssertEqual(cachedOnly, first, "前提：一般判斷仍用快取")
+        let rechecked = await resolver.recheckedScope(for: location, settings: gitHubOn)
+
+        XCTAssertEqual(rechecked, .project(.gitHub, path: "o/r"))
+        XCTAssertEqual(probe.originCalls, 2)
+        XCTAssertEqual(resolver.cachedScope(for: location, settings: gitHubOn), .project(.gitHub, path: "o/r"))
+    }
+
+    func testRecheckKeepsCachedResultWhenGitFails() async {
+        let probe = FakeProbe()
+        probe.originResult = .url("https://github.com/o/r.git")
+        let resolver = makeResolver(probe)
+        _ = await resolver.scope(for: location, settings: gitHubOn)
+
+        probe.originResult = .failed("逾時")
+        let rechecked = await resolver.recheckedScope(for: location, settings: gitHubOn)
+
+        XCTAssertEqual(rechecked, .project(.gitHub, path: "o/r"), "問不到就沿用原本的結果")
+        XCTAssertEqual(probe.originCalls, 2)
+        XCTAssertEqual(resolver.cachedScope(for: location, settings: gitHubOn), .project(.gitHub, path: "o/r"))
+    }
+
+    func testRecheckRunsNothingWithoutDirectoryOrInSSHPane() async {
+        let probe = FakeProbe()
+        let resolver = makeResolver(probe)
+        let none = await resolver.recheckedScope(
+            for: IssueLocation(directory: nil, isSSHPane: false), settings: gitHubOn)
+        let ssh = await resolver.recheckedScope(
+            for: IssueLocation(directory: "/tmp/repo", isSSHPane: true), settings: gitHubOn)
+        XCTAssertEqual(none, .noWorkspace)
+        XCTAssertEqual(ssh, .sshPane)
+        XCTAssertEqual(probe.originCalls, 0)
+    }
+
     func testFailedIsNotCached() async {
         let probe = FakeProbe()
         probe.originResult = .failed("逾時")
