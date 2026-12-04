@@ -84,10 +84,14 @@ final class GitHubClientTests: XCTestCase {
     }
 
     private func issuesTransport(
-        assigned: String, created: String, headers: [String: String] = [:]
+        assigned: String, created: String, subscribed: String = "[]", headers: [String: String] = [:]
     ) -> GitHubFakeTransport {
         GitHubFakeTransport { url in
-            response(query(url, "filter") == "assigned" ? assigned : created, headers: headers)
+            switch query(url, "filter") {
+            case "assigned": response(assigned, headers: headers)
+            case "subscribed": response(subscribed, headers: headers)
+            default: response(created, headers: headers)
+            }
         }
     }
 
@@ -99,8 +103,10 @@ final class GitHubClientTests: XCTestCase {
         let list = try await client(transport).openItems()
 
         XCTAssertEqual(list.items.map(\.id), [1, 3])
-        XCTAssertEqual(transport.urls.count, 4)
-        XCTAssertEqual(transport.urls.compactMap { query($0, "filter") }, ["assigned", "assigned", "created", "created"])
+        XCTAssertEqual(transport.urls.count, 6)
+        XCTAssertEqual(
+            transport.urls.compactMap { query($0, "filter") },
+            ["assigned", "assigned", "created", "created", "subscribed", "subscribed"])
         for url in transport.urls where query(url, "state") == "open" {
             XCTAssertEqual(url.host, "api.github.com")
             XCTAssertEqual(url.path, "/issues")
@@ -109,6 +115,20 @@ final class GitHubClientTests: XCTestCase {
             XCTAssertEqual(query(url, "direction"), "desc")
             XCTAssertEqual(query(url, "per_page"), "100")
         }
+    }
+
+    /// 留過言的單 GitHub 會自動訂閱：別人開、指派給別人的單，只要有訂閱也要列出來。
+    func testListIncludesSubscribedIssuesOnce() async throws {
+        let transport = issuesTransport(
+            assigned: GitHubJSON.list([GitHubJSON.issue(id: 1)]),
+            created: GitHubJSON.list([]),
+            subscribed: GitHubJSON.list([
+                GitHubJSON.issue(id: 1), GitHubJSON.issue(id: 30), GitHubJSON.issue(id: 31, pullRequest: true),
+            ]))
+
+        let list = try await client(transport).openItems()
+
+        XCTAssertEqual(list.items.map(\.id), [1, 30])
     }
 
     func testFetchesRecentlyClosedIssues() async throws {
@@ -134,8 +154,11 @@ final class GitHubClientTests: XCTestCase {
 
         let list = try await GitHubClient(token: token, transport: transport, now: { now }).openItems()
 
-        XCTAssertEqual(transport.urls.compactMap { query($0, "filter") }, ["assigned", "assigned", "created", "created"])
-        XCTAssertEqual(transport.urls.compactMap { query($0, "state") }, ["open", "closed", "open", "closed"])
+        XCTAssertEqual(
+            transport.urls.compactMap { query($0, "filter") },
+            ["assigned", "assigned", "created", "created", "subscribed", "subscribed"])
+        XCTAssertEqual(
+            transport.urls.compactMap { query($0, "state") }, ["open", "closed", "open", "closed", "open", "closed"])
         for url in transport.urls where query(url, "state") == "closed" {
             XCTAssertEqual(url.path, "/issues")
             XCTAssertEqual(query(url, "since"), "2026-10-14T00:00:00Z")

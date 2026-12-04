@@ -21,7 +21,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 任務（⇧⌘N）：填名稱與描述，自動建立 `task/` branch 與 worktree，開一個 Workspace 並以描述啟動 claude 或 codex（建立時選）；完成後在 Splex 內審閱 diff（含未 commit 的修改），squash 合併回基底 branch 或丟棄，worktree、branch 與 Workspace 一併清除；審閱時可以在 diff 上雙擊或右鍵留意見，按「貼到 {agent}」（claude 或 codex）把所有意見整理成一段貼進該任務 agent 的輸入框（不會自動送出，確認後自己按 Return）
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
 - 「需要注意」提示：背景終端機響鈴（BEL）或送出桌面通知（OSC 9 / 777，例如 Claude Code 等待回覆）時，Sidebar 與 Tab 標示 ●、Sidebar 顯示通知內容、Dock 顯示數量；背景窗格的長指令（跑超過門檻，預設 10 秒，可在設定調整）結束時也會標示，成功 WAIT、失敗 FAIL，需要 shell integration；⌘⇧U 依新到舊跳到需要注意的終端機
-- 我的單（⌃⌘G，需先設定 GitLab 網址或勾選 GitHub）：蓋住內容區，只列目前 Workspace 專案的單（依 git origin 篩選，來源是 GitHub 或設定的 GitLab），指派給你或你開的 Task 與 Issue（只列還開著的單，每個來源（指派給我、我開的）最多 100 張，GitHub 的 100 筆含 PR），依類型分段；origin 對不到或不支援時（例如 SSH 窗格）顯示說明；右側顯示描述與最近 5 則留言，可拷貝成 prompt（貼給 agent）、在瀏覽器開啟或拷貝連結；有新動態的單標灰色圓點。資料在打開檢視與按重新整理（⌘R）時更新，背景每 5 分鐘也會更新，標題列按鈕右上角的紅圈顯示全部專案的未讀總數（新單加未讀留言）；Esc 或 ⌃⌘G 關閉
+- 我的單（⌃⌘G，需先設定 GitLab 網址或勾選 GitHub）：蓋住內容區，只列目前 Workspace 專案的單（依 git origin 篩選，來源是 GitHub 或設定的 GitLab），指派給你或你開的 Task 與 Issue（只列還開著的單，每個來源（指派給我、我開的）最多 100 張，GitHub 的 100 筆含 PR；GitHub 另外列出你有訂閱的單，留過言就會自動訂閱），依類型分段；origin 對不到或不支援時（例如 SSH 窗格）顯示說明；右側顯示描述與最近 5 則留言，可拷貝成 prompt（貼給 agent）、在瀏覽器開啟或拷貝連結；有新動態的單標灰色圓點。資料在打開檢視與按重新整理（⌘R）時更新，背景每 5 分鐘也會更新，標題列按鈕右上角的紅圈顯示全部專案的未讀總數（新單加未讀留言）；Esc 或 ⌃⌘G 關閉
 
 **Claude 用量**
 
@@ -50,7 +50,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 **設定 GitHub 來源**
 
-需要先安裝 `gh`（`brew install gh`，支援 Homebrew 與 MacPorts 路徑）並執行 `gh auth login`。在設定視窗的「GitHub」勾選「使用 GitHub（沿用 gh 的登入）」，之後 GitHub 專案的 Workspace 會顯示指派給你或你開的 issue。Splex 只在勾選與按「重新檢查」時執行 `gh auth token`，不支援 GitHub Enterprise。
+需要先安裝 `gh`（`brew install gh`，支援 Homebrew 與 MacPorts 路徑）並執行 `gh auth login`。在設定視窗的「GitHub」勾選「使用 GitHub（沿用 gh 的登入）」，之後 GitHub 專案的 Workspace 會顯示指派給你、你開的或你留過言的 issue。Splex 只在勾選與按「重新檢查」時執行 `gh auth token`，不支援 GitHub Enterprise。
 
 **終端機**
 

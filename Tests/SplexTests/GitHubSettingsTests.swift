@@ -70,7 +70,7 @@ final class GitHubSettingsTests: XCTestCase {
     private var preferences: GitHubPreferences!
     private var reader: GitHubFakeTokenReader!
 
-    private let uncheckedText = "勾選後，GitHub 專案的 Workspace 會顯示指派給你或你開的 issue。"
+    private let uncheckedText = "勾選後，GitHub 專案的 Workspace 會顯示指派給你、你開的或你留過言的 issue。"
 
     override func setUp() async throws {
         try await super.setUp()

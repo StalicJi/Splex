@@ -70,6 +70,7 @@
 - 我的單：repo 改名或搬家後，origin 還是舊路徑時對不上（請更新 origin）。
 - 我的單：fork 工作流程（issue 在 upstream）不會顯示 upstream 的單。
 - 我的單（GitHub）：gh 只支援 Homebrew 與 MacPorts 的安裝路徑；`GH_CONFIG_DIR`、`XDG_CONFIG_HOME` 自訂設定位置不支援；不支援 GitHub Enterprise。
+- 我的單（GitHub）：「留過言的單」是靠 GitHub 的訂閱判斷的：手動取消訂閱的單不會出現，沒留言但按了訂閱的單會出現；GitLab 來源沒有這一類，只列指派給你或你開的單。
 - 我的單（GitHub）：組織開了 OAuth App 存取限制又沒核准 GitHub CLI 時，該組織的單可能不會出現（未證實）。
 - 單元測試以 Test Host 方式執行，測試期間 Splex.app 會啟動但不開視窗；整合測試會建立不顯示的視窗。
 

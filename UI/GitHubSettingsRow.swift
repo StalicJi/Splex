@@ -104,7 +104,7 @@ final class GitHubSettingsRow: NSObject {
         switch status {
         case .unchecked:
             statusLine.stringValue = preferences.isEnabled
-                ? "還沒檢查 gh 的登入。" : "勾選後，GitHub 專案的 Workspace 會顯示指派給你或你開的 issue。"
+                ? "還沒檢查 gh 的登入。" : "勾選後，GitHub 專案的 Workspace 會顯示指派給你、你開的或你留過言的 issue。"
         case .checking: statusLine.stringValue = "檢查 gh 的登入…"
         case .succeeded: statusLine.stringValue = "已取得 gh 的登入。"
         case .failed(.ghNotLoggedIn): statusLine.stringValue = "gh 尚未登入：在終端機執行 gh auth login。"

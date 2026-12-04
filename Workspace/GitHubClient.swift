@@ -26,7 +26,9 @@ struct GitHubClient: IssueProvider {
         var items: [GitLabItem] = []
         var isTruncated = false
         let closedSince = now().addingTimeInterval(-IssueListWindow.recentlyClosed)
-        for filter in ["assigned", "created"] {
+        // subscribed：留過言的單 GitHub 會自動訂閱，別人開、指派給別人的單也因此列得出來；
+        // 不用搜尋 API 的 `commenter:`，它的流量限制太緊，不適合每 5 分鐘更新一次的清單。
+        for filter in ["assigned", "created", "subscribed"] {
             let queries = [
                 Self.listQuery(filter: filter, state: "open", since: nil),
                 Self.listQuery(filter: filter, state: "closed", since: closedSince),
