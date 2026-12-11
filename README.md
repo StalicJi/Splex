@@ -112,6 +112,7 @@ codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它�
 | `splex tab list` | 列出所有 Tab agent 與狀態（含 Workspace 與 Tab 編號） |
 | `splex tab status <ID>` | 查一個 Tab agent |
 | `splex tab wait <ID>… [--timeout <秒>]` | 等 Tab agent 停下來（閒置、在等你、已結束）才返回；已不在的 ID 列為 `gone` |
+| `splex tab close <ID>` | 關掉自己開的、已經停下來的 Tab agent，釋出名額 |
 
 輸出格式、`--json` 與結束碼和 `splex task` 相同。`tab new` 的描述同樣建議用 heredoc 傳入：
 
@@ -128,7 +129,7 @@ EOF
 
 - 描述裡寫清楚分工（哪些檔案歸誰改）；建議由發起的 claude 統一 commit，子 agent 不要 commit、`git stash`、`git checkout`、`git reset`，也不要全專案格式化；build 與測試避免兩邊同時跑，會搶 DerivedData 等鎖。
 - 子 agent 的回覆只顯示在它自己的 Tab，CLI 讀不到。需要結果時，請在描述裡指定放在 repo 外的結果檔（例如 `$TMPDIR/<名稱>.md`），不要放在 repo 裡，以免被 `git add -A` 一起 commit，`wait` 返回後再讀。
-- Tab 只能由你在畫面上關閉，CLI 不能關；關閉後才會釋出名額。由 CLI 開啟的 Tab agent 最多 5 個，和任務分開算，用完請關掉。
+- 由 CLI 開啟的 Tab agent 最多 5 個，和任務分開算，關掉才會釋出名額。驗收完後由開它的 agent 執行 `splex tab close <ID>`，你也可以在畫面上關。`tab close` 只能關自己（同一個終端機）開的，而且 agent 要是 `idle` 或 `exited`；還在工作、在等你或讀不到狀態時一律拒絕，沒有強制關閉的選項。Tab 裡你另外分割的窗格會留著。
 - 在任務的 worktree 裡開 Tab agent 時，任務的檢查會等它停下來才自動跑；合併前請確認它已經做完。
 - 任務 ID 與 Tab agent ID 不能混用：`task` 指令只認任務 ID，`tab` 指令只認 Tab agent ID。
 - `tab wait` 的背景執行與前景 `--timeout` 寫法和 `task wait` 相同（見「等待任務」）；`tab new` 被中斷時 Tab 可能已經開了，先 `splex tab list` 確認再決定要不要重開。
@@ -136,7 +137,7 @@ EOF
 
 **等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，代表它在等你到 Splex 處理，claude 會告訴你是哪個任務與原因，不會馬上再 wait（會立刻返回）。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
 
-**允許清單**：建議只把這六條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行）：
+**允許清單**：建議只把這七條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent：
 
 ```
 Bash(splex task list:*)
@@ -145,6 +146,7 @@ Bash(splex task wait:*)
 Bash(splex tab list:*)
 Bash(splex tab status:*)
 Bash(splex tab wait:*)
+Bash(splex tab close:*)
 ```
 
 注意 `"$SPLEX_CLI"`（`PATH` 被 shell 設定蓋掉時的備援，值是 Helpers 裡 `splex` 的完整路徑）不符合 `Bash(splex task:*)`、`Bash(splex tab:*)` 這類規則，會重新詢問。`SPLEX_SESSION_TOKEN` 是這個終端機的憑證，不要印出或寫下。

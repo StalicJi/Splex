@@ -153,12 +153,12 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 
 ### Control 層與 `splex` 指令
 
-讓 Splex 終端機裡的 claude 呼叫 `splex` 開任務（`splex task`）或開 Tab agent（`splex tab`），並查詢與等待它們。設計與決定見 `Docs/specs/2026-10-23-agent-cli-design.md`（任務）與 `Docs/specs/2026-11-17-tab-agent-cli-design.md`（Tab agent）。
+讓 Splex 終端機裡的 claude 呼叫 `splex` 開任務（`splex task`）或開 Tab agent（`splex tab`），並查詢、等待與關閉它們（只有 Tab agent 能由 CLI 關）。設計與決定見 `Docs/specs/2026-10-23-agent-cli-design.md`（任務）與 `Docs/specs/2026-11-17-tab-agent-cli-design.md`（Tab agent）。
 
 ```
 splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─► Control/（只屬於 Splex）
  argv → 一行 JSON 請求 → 一行 JSON 回應 → 輸出與結束碼            ControlServer → ControlCommandHandler
-                                                                  → TaskManager／TabAgentLauncher／AgentWaitCoordinator
+                                                                  → TaskManager／TabAgentLauncher／TabAgentCloser／AgentWaitCoordinator
 ```
 
 | 檔案 | 職責 |
@@ -167,10 +167,11 @@ splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─�
 | `Tools/SplexCLI/main.swift` | `splex` 主程式：讀環境變數與描述，串起上面三者；只依賴 Foundation，不連結 GhosttyKit 與 AppKit |
 | `Control/ControlEndpoint.swift` | 啟動時準備 `~/Library/Application Support/<bundle id>/control/control.sock`（0700 目錄、flock、殘留 socket、bind／listen）；服務不了時回 `.unavailable`，終端機就不注入憑證 |
 | `Control/ControlServer.swift` | accept、uid 檢查、同時連線與讀取逾時、解碼請求交給 handler；`task.wait` 與 `tab.wait` 都走登記＋斷線偵測，等待期間監看連線，斷線就取消 |
-| `Control/ControlCommandHandler.swift` | `@MainActor` 轉換層：token → 請求者的 Workspace 與窗格 → 呼叫 `TaskManager`、`TabAgentLauncher` 或 `AgentWaitCoordinator` → 回應；稽核記錄 |
+| `Control/ControlCommandHandler.swift` | `@MainActor` 轉換層：token → 請求者的 Workspace 與窗格 → 呼叫 `TaskManager`、`TabAgentLauncher`、`TabAgentCloser` 或 `AgentWaitCoordinator` → 回應；稽核記錄 |
 | `Control/SessionTokenRegistry.swift` | 每個終端機 session 一把 token（只在記憶體）；終端機結束後立即失效 |
 | `Control/ControlEnvironment.swift`、`ControlServiceAssembly.swift` | 注入終端機的 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`、`SPLEX_CLI` 與 `PATH`；組裝端點、registry、handler 與 server，並提供 `stop()`／`closeSocket()` 給結束流程 |
 | `Control/TabAgentLauncher.swift` | `tab.new` 的規則：Tab agent 名額上限、codex 同目錄檢查、背景開 Tab（不搶焦點）、建立 Tab agent 紀錄 |
+| `Control/TabAgentCloser.swift` | `tab.close` 的規則：只能關同一個窗格開的、agent 要確定停下來、只關 agent 那一格 |
 | `Control/AgentSummaries.swift` | 組任務與 Tab agent 的摘要（含 `reason` 提示）；handler 與兩個 `AgentWaitCoordinator` 共用 |
 | `Control/AgentStopState.swift` | 依窗格狀態（與 Sidebar 同一個來源）算出任務與 Tab agent 的 agent 狀態與是否停下來（含 `starting`／`unknown`／`exited` 的時間規則） |
 | `Control/AgentWaitCoordinator.swift` | 泛型的等待登記（任務與 Tab agent 各一個實例）；登記 `wait` 的等待；每輪 Agent 狀態刷新後判斷、處理逾時與取消，保證只回應一次 |

@@ -32,6 +32,8 @@ final class ControlCommandHandlerTests: XCTestCase {
     /// `TabAgentLauncher` 建立紀錄時用的時間。
     private var launchTime = now
     private var refreshCount = 0
+    /// `AgentMonitor` 重讀狀態時發生的事。
+    private var onRefresh: (() -> Void)?
     private let audit = RecordingAuditLog()
     private let activity = FakeActivity()
     private var workspaces: WorkspaceManager!
@@ -92,9 +94,10 @@ final class ControlCommandHandlerTests: XCTestCase {
             workspaces: workspaces, inspectProcess: { _ in nil }, now: { [unowned self] in launchTime })
         handler = ControlCommandHandler(
             registry: registry, workspaces: workspaces, tasks: tasks, summaries: summaries, taskWaits: taskWaits,
-            tabWaits: tabWaits, launcher: launcher,
+            tabWaits: tabWaits, launcher: launcher, closer: TabAgentCloser(workspaces: workspaces, agentState: agentState),
             refreshAgents: { [unowned self] completion in
                 refreshCount += 1
+                onRefresh?()
                 completion()
             },
             log: audit, activity: activity)
@@ -507,7 +510,7 @@ final class ControlCommandHandlerTests: XCTestCase {
         assertFailure(response, .limitReached)
         XCTAssertEqual(
             failureMessage(response),
-            (["已有 5 個由 CLI 開啟的 Tab agent："] + lines + ["請使用者關掉不用的 Tab 後再開"]).joined(separator: "\n"))
+            (["已有 5 個由 CLI 開啟的 Tab agent："] + lines + ["請先用 splex tab close <ID> 關掉你開的、已經用完的 Tab，其他的請使用者關掉後再開"]).joined(separator: "\n"))
         XCTAssertEqual(workspaces.tabAgents.count, TabAgentLauncher.limit)
     }
 
@@ -562,6 +565,89 @@ final class ControlCommandHandlerTests: XCTestCase {
         assertFailure(
             await handler.handle(request(.tabStatus(id: "not-a-uuid"))), .badRequest,
             containing: "Tab agent ID 必須是完整的 UUID：not-a-uuid")
+    }
+
+    // MARK: - tab.close（spec 4.8）
+
+    /// 開一個 Tab agent，讓它忙過再停下來（剛啟動就 idle 的不算停下來）。
+    private func finishedTab() async throws -> ControlTabAgentSummary {
+        let tab = try createdTab(await handler.handle(newTab())).tab
+        tabAgentStatus = .busy
+        _ = await handler.handle(request(.tabStatus(id: tab.id)))
+        tabAgentStatus = .idle
+        return tab
+    }
+
+    func testTabCloseClosesOwnIdleTab() async throws {
+        let tab = try await finishedTab()
+
+        let response = await handler.handle(request(.tabClose(id: tab.id.lowercased())))
+
+        XCTAssertEqual(response, .tabClosed(ControlTabClosed(id: tab.id, name: "write-tests", workspaceName: "主控")))
+        XCTAssertEqual(refreshCount, 1, "關之前先讓 AgentMonitor 讀一次，不用舊狀態")
+        XCTAssertTrue(workspaces.tabAgents.isEmpty)
+        XCTAssertEqual(workspaces.workspace(requesterWorkspace)?.tabs.count, 1)
+        let entry = try XCTUnwrap(audit.entries.last)
+        XCTAssertEqual(entry.kind, .tabClose)
+        XCTAssertEqual(entry.name, "write-tests")
+        XCTAssertEqual(entry.outcome, "closed \(tab.id)")
+        XCTAssertNotNil(entry.paneID)
+    }
+
+    func testTabCloseRejectsBusyTab() async throws {
+        let tab = try createdTab(await handler.handle(newTab())).tab
+        tabAgentStatus = .waiting("等你授權")
+
+        let response = await handler.handle(request(.tabClose(id: tab.id)))
+
+        assertFailure(response, .agentNotStopped)
+        XCTAssertEqual(
+            failureMessage(response),
+            "沒有關閉「write-tests」（主控 第 2 個 Tab）：agent 是 waiting（等你授權），確定停下來（idle 或 exited）才能關。還在工作就用 splex tab wait \(tab.id) 等它停下來；在等使用者或讀不到狀態時，請使用者到 Splex 查看。")
+        XCTAssertEqual(workspaces.tabAgents.count, 1)
+        XCTAssertEqual(audit.entries.last?.kind, .tabClose)
+        XCTAssertEqual(audit.entries.last?.outcome.hasPrefix("rejected agent_not_stopped"), true, "被拒也記稽核")
+    }
+
+    /// 重讀狀態期間 agent 又開始工作：以重讀後的狀態為準。
+    func testTabCloseUsesStatusReadByRefresh() async throws {
+        let tab = try await finishedTab()
+        onRefresh = { [unowned self] in tabAgentStatus = .busy }
+
+        assertFailure(await handler.handle(request(.tabClose(id: tab.id))), .agentNotStopped, containing: "agent 是 running")
+        XCTAssertEqual(workspaces.tabAgents.count, 1)
+    }
+
+    /// 重讀狀態期間使用者自己關掉了。
+    func testTabCloseReportsTabClosedDuringRefresh() async throws {
+        let tab = try createdTab(await handler.handle(newTab())).tab
+        onRefresh = { [unowned self] in try? closeTab(of: tab.id) }
+
+        assertFailure(await handler.handle(request(.tabClose(id: tab.id))), .notFound, containing: "找不到 Tab agent \(tab.id)")
+    }
+
+    func testTabCloseRejectsTabOpenedByAnotherTerminal() async throws {
+        let tab = try await finishedTab()
+        let sessions = try XCTUnwrap(workspaces.workspace(requesterWorkspace)?.tabs.first?.paneSessions)
+        let otherSession = try XCTUnwrap(sessions.first { $0.key != requesterPane }?.value)
+        let otherToken = try XCTUnwrap(registry.issue(for: otherSession))
+
+        let response = await handler.handle(request(.tabClose(id: tab.id), token: otherToken))
+
+        assertFailure(response, .forbidden)
+        XCTAssertEqual(
+            failureMessage(response),
+            "「write-tests」（主控 第 2 個 Tab）不是這個終端機開的，不能關；請開它的 agent 關，或請使用者在畫面上關。")
+        XCTAssertEqual(workspaces.tabAgents.count, 1)
+    }
+
+    func testTabCloseRejectsBadIDs() async throws {
+        let task = try createdSummary(await handler.handle(newTask())).id
+
+        assertFailure(await handler.handle(request(.tabClose(id: "bad"))), .badRequest, containing: "必須是完整的 UUID：bad")
+        assertFailure(await handler.handle(request(.tabClose(id: task))), .badRequest, containing: "是任務 ID")
+        assertFailure(await handler.handle(request(.tabClose(id: TabAgentID().description))), .notFound)
+        XCTAssertEqual(tasks.tasks.count, 1)
     }
 
     // MARK: - ID 種類（spec 4.6）

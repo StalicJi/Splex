@@ -87,6 +87,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
     case tabNew(TabNewArguments)
     case tabList
     case tabStatus(id: String)
+    case tabClose(id: String)
     case tabWait(ids: [String], timeout: Int)
 
     private enum CodingKeys: String, CodingKey {
@@ -106,6 +107,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
         case .tabNew: "tab.new"
         case .tabList: "tab.list"
         case .tabStatus: "tab.status"
+        case .tabClose: "tab.close"
         case .tabWait: "tab.wait"
         }
     }
@@ -129,7 +131,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
             self = .tabList
             return
         }
-        guard ["task.new", "task.status", "task.wait", "tab.new", "tab.status", "tab.wait"].contains(name) else {
+        guard ["task.new", "task.status", "task.wait", "tab.new", "tab.status", "tab.close", "tab.wait"].contains(name) else {
             throw ControlDecodingError.unsupportedCommand(name)
         }
         let arguments = try container.nestedContainer(keyedBy: ArgumentKeys.self, forKey: .arguments)
@@ -162,6 +164,8 @@ enum ControlCommand: Codable, Sendable, Equatable {
             self = .taskStatus(id: try arguments.decode(String.self, forKey: .id))
         case "tab.status":
             self = .tabStatus(id: try arguments.decode(String.self, forKey: .id))
+        case "tab.close":
+            self = .tabClose(id: try arguments.decode(String.self, forKey: .id))
         case "task.wait":
             self = .taskWait(
                 ids: try arguments.decode([String].self, forKey: .ids),
@@ -188,7 +192,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
             try arguments.encode(newTask.agentType.rawValue, forKey: .agentType)
         case .taskList, .tabList:
             break
-        case .taskStatus(let id), .tabStatus(let id):
+        case .taskStatus(let id), .tabStatus(let id), .tabClose(let id):
             try arguments.encode(id, forKey: .id)
         case .taskWait(let ids, let timeout), .tabWait(let ids, let timeout):
             try arguments.encode(ids, forKey: .ids)
@@ -412,6 +416,13 @@ struct ControlTabCreated: Codable, Sendable, Equatable {
     }
 }
 
+/// `tab.close` 的結果：關掉的是哪一個 Tab agent（位置是關閉前的 Workspace）。
+struct ControlTabClosed: Codable, Sendable, Equatable {
+    var id: String
+    var name: String
+    var workspaceName: String
+}
+
 struct ControlTabWaitResult: Codable, Sendable, Equatable {
     var tabs: [ControlTabAgentSummary]
     var gone: [String]
@@ -435,6 +446,10 @@ enum ControlErrorCode: String, Codable, Sendable, Equatable {
     case invalidDraft = "invalid_draft"
     case gitFailed = "git_failed"
     case notFound = "not_found"
+    /// `tab.close`：不是這個終端機開的。
+    case forbidden
+    /// `tab.close`：agent 還在工作、在等使用者，或看不出是否停下來。
+    case agentNotStopped = "agent_not_stopped"
     case `internal`
     /// 以下兩個只由 CLI 自己產生，App 不會回：本機參數錯誤（結束碼 2）與連不到 Splex（結束碼 3）。
     case usageError = "usage_error"
@@ -451,6 +466,7 @@ enum ControlResponse: Encodable, Sendable, Equatable {
     case tabAgent(ControlTabAgentSummary)
     case tabAgents([ControlTabAgentSummary])
     case tabWait(ControlTabWaitResult)
+    case tabClosed(ControlTabClosed)
     case failure(ControlErrorCode, String)
 
     private enum CodingKeys: String, CodingKey {
@@ -489,6 +505,8 @@ enum ControlResponse: Encodable, Sendable, Equatable {
             return .tabCreated(try decoder.decode(Success<ControlTabCreated>.self, from: line).result)
         case .tabStatus:
             return .tabAgent(try decoder.decode(Success<ControlTabAgentSummary>.self, from: line).result)
+        case .tabClose:
+            return .tabClosed(try decoder.decode(Success<ControlTabClosed>.self, from: line).result)
         case .tabList:
             return .tabAgents(try decoder.decode(Success<TabList>.self, from: line).result.tabs)
         case .tabWait:
@@ -536,6 +554,9 @@ enum ControlResponse: Encodable, Sendable, Equatable {
         case .tabWait(let result):
             try container.encode(true, forKey: .ok)
             try container.encode(result, forKey: .result)
+        case .tabClosed(let closed):
+            try container.encode(true, forKey: .ok)
+            try container.encode(closed, forKey: .result)
         case .failure(let code, let message):
             try container.encode(false, forKey: .ok)
             var error = container.nestedContainer(keyedBy: ErrorKeys.self, forKey: .error)

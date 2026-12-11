@@ -45,6 +45,12 @@ enum ControlCommandLine {
 
         var promptTarget: String { self == .task ? "任務描述" : " Tab agent 的描述" }
 
+        /// 任務只能由使用者合併或丟棄，所以沒有 `task close`。
+        var subcommands: [String] {
+            let shared = ["new", "list", "status", "wait"]
+            return self == .task ? shared : shared + ["close"]
+        }
+
         var nameExample: String { self == .task ? "fix-login" : "write-tests" }
 
         var heredocExample: String {
@@ -70,7 +76,6 @@ enum ControlCommandLine {
     private static let valueOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent", "--timeout"]
     private static let newOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent"]
     private static let tabNewOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--agent"]
-    private static let subcommands = ["new", "list", "status", "wait"]
     private static let maxNameLength = 100
 
     static func parse(arguments: [String], cwd: String, readPrompt: (PromptSource) throws -> Data) -> ParseOutcome {
@@ -167,10 +172,10 @@ enum ControlCommandLine {
             throw UsageError(message: "不認得的指令：\(first)。用法見 splex --help")
         }
         guard parsed.words.count >= 2 else {
-            throw UsageError(message: "缺少子指令（new、list、status、wait）。用法見 splex --help")
+            throw UsageError(message: "缺少子指令（\(group.subcommands.joined(separator: "、"))）。用法見 splex --help")
         }
         let subcommand = parsed.words[1]
-        guard subcommands.contains(subcommand) else {
+        guard group.subcommands.contains(subcommand) else {
             throw UsageError(message: "不認得的子指令：\(group.rawValue) \(subcommand)。用法見 splex --help")
         }
         let operands = Array(parsed.words.dropFirst(2))
@@ -195,6 +200,9 @@ enum ControlCommandLine {
         case "status":
             guard operands.count == 1 else { throw usage("\(group.rawValue) status 要給剛好一個\(idNoun(group))", group: group, command: "status") }
             return group == .task ? .taskStatus(id: operands[0]) : .tabStatus(id: operands[0])
+        case "close":
+            guard operands.count == 1 else { throw usage("tab close 要給剛好一個\(idNoun(group))", group: group, command: "close") }
+            return .tabClose(id: operands[0])
         default:
             return try makeWaitCommand(group: group, ids: operands, timeoutText: parsed.options["--timeout"])
         }
@@ -346,7 +354,7 @@ enum ControlCommandLine {
     static func tabAgentHints(id: String, agentType: TaskAgent, workspaceName: String, tabNumber: Int) -> (next: String?, note: String) {
         let sameDirectory = "新 Tab 和你在同一個目錄、沒有隔離；要隔離請用 splex task new。"
         let resultFile = "它的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下），wait 返回後再讀。"
-        let reporting = "回報時請告訴使用者是 \(workspaceName) 的第 \(tabNumber) 個 Tab；用完後請提醒使用者關掉那個 Tab，才會釋出名額。"
+        let reporting = "回報時請告訴使用者是 \(workspaceName) 的第 \(tabNumber) 個 Tab；驗收完、不會再要它修改時，請執行 splex tab close \(id) 關掉它，才會釋出名額。"
         guard agentType.reportsWaitingForApproval else {
             let codexLimit = "codex 在等授權時 Splex 看不出來，wait 可能等到逾時；需要時用 splex tab status \(id) 查詢。"
             return (nil, sameDirectory + resultFile + reporting + codexLimit)
@@ -391,6 +399,8 @@ enum ControlCommandLine {
                 ? "splex: 等待逾時，上面是每個 Tab agent 當下的狀態；要繼續等就再執行一次同樣的 wait。\n"
                 : ""
             return (table(result.tabs) + goneLines, stderr, exitCode)
+        case .tabClosed(let closed):
+            return (lines([("closed", closed.id), ("name", closed.name), ("workspace", closed.workspaceName)]), "", exitCode)
         case .failure(_, let message):
             return ("", "splex: \(message)\n", exitCode)
         }
@@ -398,7 +408,7 @@ enum ControlCommandLine {
 
     private static func exitCode(for response: ControlResponse) -> Int32 {
         switch response {
-        case .task, .tasks, .tabCreated, .tabAgent, .tabAgents: 0
+        case .task, .tasks, .tabCreated, .tabAgent, .tabAgents, .tabClosed: 0
         case .wait(let result): result.timedOut ? 4 : 0
         case .tabWait(let result): result.timedOut ? 4 : 0
         case .failure(.usageError, _): 2
@@ -529,6 +539,8 @@ enum ControlCommandLine {
 
         \(tabWaitSection)
 
+        \(tabCloseSection)
+
         \(outputSection)
 
         \(exitCodeSection)
@@ -550,6 +562,7 @@ enum ControlCommandLine {
         case "tab list": (section, notice) = (tabListSection, tabReviewNotice)
         case "tab status": (section, notice) = (tabStatusSection, tabReviewNotice)
         case "tab wait": (section, notice) = (tabWaitSection, tabReviewNotice)
+        case "tab close": (section, notice) = (tabCloseSection, tabReviewNotice)
         default: return nil
         }
         return """
@@ -566,7 +579,7 @@ enum ControlCommandLine {
 
     private static let reviewNotice = "審閱與合併（以及丟棄任務）由使用者在 Splex 畫面上操作，CLI 做不到。"
 
-    private static let tabReviewNotice = "Tab agent 的 Tab 由使用者在 Splex 畫面上關閉，CLI 做不到。"
+    private static let tabReviewNotice = "Tab agent 用完後，由開它的 agent 執行 splex tab close <ID> 關閉；使用者也可以在 Splex 畫面上關。"
 
     private static let usageLines = """
           splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex] [--base <branch>] [--repo <路徑>]
@@ -577,6 +590,7 @@ enum ControlCommandLine {
           splex tab list
           splex tab status <ID>
           splex tab wait <ID>… [--timeout <秒>]
+          splex tab close <ID>
           splex usage record-claude
         """
 
@@ -648,7 +662,7 @@ enum ControlCommandLine {
           名稱不會變成 branch，用中文或英文都可以；去掉前後空白後 1–100 個字元，不能含換行、tab 等控制字元。
           codex 卡在授權畫面時，Splex 看到的是忙碌中，wait 可能等到逾時（結束碼 4）；需要時用 splex tab status <ID> 查詢。
           回報時請告訴使用者是「<Workspace> 第 N 個 Tab」（成功輸出的 workspace 與 tab 欄；Tab 編號之後關 Tab 或拖動 Tab 都會改變）。
-          Tab agent 的 Tab 只能由使用者在畫面上關閉，CLI 不能關；關閉後才會釋出名額（最多 5 個），用完請提醒使用者關掉那個 Tab。
+          Tab agent 最多 5 個，關掉才會釋出名額；驗收完、不會再要它修改時，請執行 splex tab close <ID>。
           在任務的 worktree 裡開 Tab agent 時，任務的檢查會等它停下來才自動跑；合併前請確認它已經做完。
           任務 ID 與 Tab agent ID 不能混用。
           tab new 中途被中斷（例如 Bash 工具逾時或使用者中斷）時，Tab 可能已經開了；
@@ -683,9 +697,18 @@ enum ControlCommandLine {
           回報時請告訴使用者是「<Workspace> 第 N 個 Tab」。
         """
 
+    private static let tabCloseSection = """
+        關閉 Tab agent：splex tab close <ID>
+          關掉 Tab agent 的終端機並釋出名額。使用者在同一個 Tab 另外分割的窗格會留著，其餘情況 Tab 一併關閉。
+          只能關你自己（這個終端機）用 splex tab new 開的；別的終端機或使用者開的關不了。
+          agent 是 idle 或 exited 才能關，其他狀態一律拒絕，沒有強制關閉的選項；被拒時訊息會說明原因。
+          停下來不等於做完：請先讀過結果檔、驗收完，確定不會再要它修改才關。關掉後畫面內容就看不到了。
+          成功時印出 closed（ID）、name、workspace。
+        """
+
     private static let outputSection = #"""
         輸出：
-          預設是固定欄位文字：list 與 wait 為 tab 分隔、第一列是欄名；new 與 status 一行一個 key<TAB>value。
+          預設是固定欄位文字：list 與 wait 為 tab 分隔、第一列是欄名；new、status 與 close 一行一個 key<TAB>value。
           欄位裡的 \、tab、換行、CR 與其他控制字元會寫成 \\、\t、\n、\r、\u{XX} 這種字面字串，不做寬度對齊。
           需要程式化處理時請加 --json：stdout 是一行 JSON（失敗時也是），stderr 不另外輸出。
           文字模式的錯誤寫到 stderr，第一行以「splex: 」開頭。
@@ -715,8 +738,10 @@ enum ControlCommandLine {
             Bash(splex tab list:*)
             Bash(splex tab status:*)
             Bash(splex tab wait:*)
+            Bash(splex tab close:*)
           task new 請保留詢問，因為新任務會把描述交給一個新的 agent（claude 或 codex）執行。
           tab new 請保留詢問，因為它會把描述交給一個新的 agent 執行。
+          tab close 可以放行，因為 Splex 只讓你關自己開的、已經停下來的 Tab agent。
         不要印出或寫下 SPLEX_SESSION_TOKEN（這個終端機連到 Splex 的憑證）。
         """
 }

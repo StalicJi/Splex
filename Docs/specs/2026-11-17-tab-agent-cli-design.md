@@ -1,7 +1,7 @@
 # Tab Agent CLI（`splex tab` 指令）設計
 
 日期：2026-11-17
-狀態：2026-11-17 經兩隊對抗審查修訂（裁決見第 12 節），待使用者審閱
+狀態：2026-11-17 經兩隊對抗審查修訂（裁決見第 12 節），2026-11-18 完成；2026-12-11 加上 `tab close`（4.8）
 
 ## 1. 目的
 
@@ -37,7 +37,6 @@ Agent CLI（`Docs/specs/2026-10-23-agent-cli-design.md`）讓 Splex 終端機裡
 - 在 Tab 上顯示 `--name`（Tab 標題照終端機標題）；Tab 自訂名稱另案處理。
 - 分割窗格（`--split`）、指定工作目錄（`--dir`）、跑任意指令（`--command`）。
 - 送文字或按鍵到已存在的窗格、讀取終端機畫面內容；回傳子 agent 的回覆內容（例如 `lastAnswer`）。結果由描述指定的結果檔交回（4.7）。
-- 關閉 Tab agent 的指令（由使用者在畫面上關）。
 - 用同一個 `wait` 混等任務 ID 與 Tab agent ID（需要時開兩個 wait 在背景跑）。
 - 改變 `task wait` 的「停下來」規則：worktree 裡還有 Tab agent 在跑時，任務照樣依自己的 agent 判斷停下來，只在 `reason` 提示（第 12 節 Ruling 3）。
 
@@ -65,6 +64,7 @@ Agent CLI（`Docs/specs/2026-10-23-agent-cli-design.md`）讓 Splex 終端機裡
 | `splex tab list` | | 每個 Tab agent 一列 |
 | `splex tab status <ID>` | 一個 Tab agent ID（完整 UUID） | 一個 Tab agent 的詳細狀態（不印 `next`／`note`） |
 | `splex tab wait <ID>… [--timeout <秒>]` | 1～32 個 ID（重複的去掉）；`--timeout` 預設 1800，範圍 0–86400，0 表示立刻檢查一次 | 每個 Tab agent 最後的狀態 |
+| `splex tab close <ID>` | 一個 Tab agent ID（完整 UUID） | `closed`（ID）、`name`、`workspace`（4.8） |
 
 所有指令都接受 `--json`。`tab new` 不接受 `--base`、`--repo`；`tab` 的其他子指令不接受任何選項（`wait` 的 `--timeout` 除外），規則和 `task` 的解析相同。
 
@@ -119,7 +119,7 @@ Session 重啟（例如使用者在窗格裡重新啟動終端機）會換新的
   1. 「新 Tab 和你在同一個目錄、沒有隔離；要隔離請用 splex task new。」
   2. 「它的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下），wait 返回後再讀。」
   3. 背景執行 `wait` 的提醒（與 `task` 相同的內容，把「任務」換成「Tab agent」）。
-  4. 「回報時請告訴使用者是 <Workspace> 的第 <N> 個 Tab；用完後請提醒使用者關掉那個 Tab，才會釋出名額。」
+  4. 「回報時請告訴使用者是 <Workspace> 的第 <N> 個 Tab；驗收完、不會再要它修改時，請執行 splex tab close <ID> 關掉它，才會釋出名額。」
 - codex：沒有 `next`；`note` 是上面 1、2、4，加上「codex 在等授權時 Splex 看不出來，wait 可能等到逾時；需要時用 splex tab status <ID> 查詢。」
 
 ```
@@ -151,10 +151,10 @@ id	name	agent	reason	workspace	tab	openedBy	agentType
 
 ### 4.5 傳輸格式
 
-- 請求：`command` 為 `tab.new`、`tab.list`、`tab.status`、`tab.wait`。`arguments`：
+- 請求：`command` 為 `tab.new`、`tab.list`、`tab.status`、`tab.wait`、`tab.close`。`arguments`：
   - `tab.new`：`{"name":"…","prompt":"…","agentType":"claude"}`（`agentType` 必填，缺少或不認得時整個請求解碼失敗，和 `task.new` 相同）
   - `tab.list`：`{}`
-  - `tab.status`：`{"id":"…"}`
+  - `tab.status`、`tab.close`：`{"id":"…"}`
   - `tab.wait`：`{"ids":["…"],"timeout":1800}`
 - Tab agent 的 JSON（`agent`、`reason`、`openedBy`、`tabNumber` 沒有值時明確寫 `null`；`createdAt` 精確到秒）：
 
@@ -165,13 +165,13 @@ id	name	agent	reason	workspace	tab	openedBy	agentType
   ```
 
   `workspaceName`／`tabNumber` 是窗格**目前**的位置（窗格被拖走會跟著變）；`openedBy.workspaceName` 是開啟當下請求者的 Workspace 名稱（不變）。
-- `tab.new` 的結果是 `{"tab":{…},"next":"…"|null,"note":"…"}`，`--json` 時 claude 也拿得到 `note`。`tab.status` 的結果是單一 Tab agent 物件；`tab.list` 是 `{"tabs":[…]}`；`tab.wait` 是 `{"tabs":[…],"gone":["<ID>"],"timedOut":false}`。
+- `tab.new` 的結果是 `{"tab":{…},"next":"…"|null,"note":"…"}`，`--json` 時 claude 也拿得到 `note`。`tab.status` 的結果是單一 Tab agent 物件；`tab.list` 是 `{"tabs":[…]}`；`tab.wait` 是 `{"tabs":[…],"gone":["<ID>"],"timedOut":false}`；`tab.close` 是 `{"id":"…","name":"…","workspaceName":"…"}`。
 - **回應一律依送出的指令解碼**：`ControlClient` 以 `ControlResponse.decode(_:for:)` 依指令種類選擇解碼方式。現有 `ControlResponse.init(from:)` 靠猜鍵名決定種類（`Shared/ControlProtocol.swift:296-313`），遇到 tab 回應會解錯，所以移除，只留一條解碼路徑；測試輔助（例如 `ControlSocketTestSupport`）跟著改用 `decode(_:for:)`。既有 `task` 回應的 JSON 不變。
 - **版本**：既有請求與回應的 JSON 都沒有變，`ControlProtocol.version` 維持 2；`cliVersion` 升到 `0.3.0`。新版 CLI 對舊版 App 送 `tab.*`，舊版 App 回 `unsupported`（現有機制），訊息附雙方協定版本與「請重開 Splex」。
 
 ### 4.6 錯誤碼
 
-沿用既有錯誤碼，不新增：
+沿用既有錯誤碼；`tab close`（4.8）另外新增 `forbidden` 與 `agent_not_stopped`：
 
 | code | 情況 |
 |---|---|
@@ -179,9 +179,11 @@ id	name	agent	reason	workspace	tab	openedBy	agentType
 | `unsupported` | 舊版 App 不認得 `tab.*`（現有機制） |
 | `unauthorized` | token 查不到或終端機已不在（現有機制） |
 | `too_large` | 描述超過 64 KiB |
-| `limit_reached` | 已有 5 個由 CLI 開、窗格還在的 Tab agent。訊息：「已有 5 個由 CLI 開啟的 Tab agent：」後面每個一行「<name>：<workspace> 第 <N> 個 Tab（<agent>）」，最後一行「請使用者關掉不用的 Tab 後再開」 |
+| `limit_reached` | 已有 5 個由 CLI 開、窗格還在的 Tab agent。訊息：「已有 5 個由 CLI 開啟的 Tab agent：」後面每個一行「<name>：<workspace> 第 <N> 個 Tab（<agent>）」，最後一行「請先用 splex tab close <ID> 關掉你開的、已經用完的 Tab，其他的請使用者關掉後再開」 |
 | `invalid_draft` | 名稱不合規則；codex 同目錄（4.2）：「這個目錄已經有 codex 在跑（<路徑>），Splex 分不出同一個目錄裡兩個 codex 的狀態；請改用 splex task new（另開 worktree）或 --agent claude。」 |
-| `not_found` | `tab.status` 的 ID 不存在（含窗格已關閉），訊息附「用 splex tab list 查」 |
+| `forbidden` | `tab.close` 的 Tab agent 不是發出請求的終端機開的 |
+| `agent_not_stopped` | `tab.close` 的 agent 還在工作、在等使用者、讀不到狀態，或終端機裡還有別的程式；訊息附目前狀態與原因 |
+| `not_found` | `tab.status`／`tab.close` 的 ID 不存在（含窗格已關閉），訊息附「用 splex tab list 查」 |
 | `internal` | 新 Tab 的終端機啟動失敗（訊息帶 `failureReason`，已回滾）；請求者的 Workspace 已不存在；其他未預期的錯誤 |
 
 ID 種類檢查對 `task.*` 是新增的拒絕，但只影響「拿 Tab agent ID 問 task」這種過去不存在的情況，既有用法不受影響。
@@ -195,17 +197,40 @@ ID 種類檢查對 `task.*` 是新增的拒絕，但只影響「拿 Tab agent ID
   - 需要結果時，指定 repo 外的結果檔（例如 `$TMPDIR/<名稱>.md`），不要放在 repo 裡，以免被 `git add -A` 一起 commit。
 - 子 agent 的回覆只顯示在它的 Tab，CLI 讀不到。
 - `wait` 的背景執行與前景 `--timeout` 寫法、`waiting`／`unknown`／`starting` 時要告訴使用者原因，和 `task wait` 的說明相同；回報時說出「<Workspace> 第 N 個 Tab」。
-- Tab agent 的 Tab 由使用者在畫面上關閉，CLI 不能關；關閉後名額才釋出，用完請提醒使用者關掉。
+- 關掉 Tab agent 才會釋出名額；驗收完、不會再要它修改時，由開它的 agent 執行 `splex tab close <ID>`，使用者也可以在畫面上關。
 - 在任務的 worktree 裡開 Tab agent 時，任務的檢查會等它停下來才自動跑；合併前請確認它已經做完。
 - 任務 ID 與 Tab agent ID 不能混用。
-- 建議只把 `Bash(splex tab list:*)`、`Bash(splex tab status:*)`、`Bash(splex tab wait:*)` 加進允許清單；`tab new` 保留詢問，因為它會把描述交給一個新的 agent 執行。
+- 建議只把 `Bash(splex tab list:*)`、`Bash(splex tab status:*)`、`Bash(splex tab wait:*)`、`Bash(splex tab close:*)` 加進允許清單；`tab new` 保留詢問，因為它會把描述交給一個新的 agent 執行。
 - `splex --help` 的開頭改成同時說明任務與 Tab agent 兩種分工，並各附一行「什麼時候用哪一種」。
+
+### 4.8 關閉 Tab agent（2026-12-11 新增）
+
+`splex tab close <ID>` 讓開 Tab 的 agent 驗收完自己關，不必每次請使用者動手。原本的設計把關閉留給使用者，沒有記錄理由。**不做**「agent 停下來就自動關」：停下來不等於做完，可能在等使用者，也可能馬上要下一輪修正，只有派工的 agent 知道驗收過了沒。
+
+規則（`TabAgentCloser`）：
+
+1. **只能關自己開的**：請求者窗格的 PaneID 要等於紀錄的 `origin.paneID`，否則回 `forbidden`。看 PaneID 而不是 Workspace，所以同一個 Workspace 的別的 agent、Tab agent 自己都關不了；Session 重啟或 App 重開後 PaneID 不變，仍然關得了。
+2. **agent 要確定停下來**，否則回 `agent_not_stopped`，沒有強制關閉的選項。關閉會直接結束窗格裡的程式，所以比 `wait` 的「停下來」嚴格：
+
+   | `agent` | 可以關？ |
+   |---|---|
+   | `idle` | 可以；剛啟動的 30 秒寬限內（4.3）不行，描述可能還沒送出 |
+   | `exited` | 終端機停在提示字元、PTY 上沒有別的程序（例如 `npm run dev &`）才可以。要另外檢查，是因為響鈴或通知會讓終端機狀態變成 WAIT／FAIL，`AgentStopState` 就看不出前景還有程式在跑 |
+   | `running`、`waiting`、`unknown`、`starting` | 不行 |
+
+3. **只關 agent 那一格**（`WorkspaceManager.closePane`）：Tab 裡有使用者另外分割的窗格時 Tab 留著，沒有時 Tab 一併關閉。
+
+處理順序：檢查 ID → 讓 `AgentMonitor` 重讀一次（不用上一輪的狀態，以免關掉剛開始工作的 agent）→ 重新找一次紀錄（重讀期間使用者可能已經關掉）→ 檢查規則並關閉。最後一步整段沒有 `await`。
+
+稽核：找得到 Tab agent 的 `tab.close`（成功或被拒）記一行 `tab.close requester=<SessionID> opener=<Workspace 名稱> peer=<pid> name=<名稱> agentType=<…> pane=<PaneID> outcome=<…>`。
+
+實機驗收（2026-12-11，Debug 版複製成 `dev.splex.Splex.acceptance`）：別的終端機開的、還有背景工作的、前景是別的程式的、剛啟動的 claude、工作中的 codex 都被拒；停下來的 claude、codex 與回到 shell 的 Tab 都能關，程序沒有殘留；滿 5 個時關掉一個後 `tab list` 少一筆、可以再開；App 重開後還原的 Tab agent 也關得了。
 
 ## 5. 身分、安全與上限
 
 **威脅模型**沿用 Agent CLI spec 第 5 節：防的是 Splex 以外的程序不小心呼叫，以及事後查得到是誰開的。有 Bash 的 claude 本來就能直接跑 `claude -p`，`tab new` 不會讓它多出能力；多出的是「使用者看得到的新 Tab」與「同目錄同時被兩個 agent 修改」，由 4.7 的說明、描述後的說明段落與允許清單建議處理。
 
-- **授權**：沿用 token 與 `ControlCommandHandler.authorize`，四個 `tab.*` 指令都需要 token。新 Tab 的終端機和其他終端機一樣在 `startSession` 拿到自己的 token，所以 Tab agent 也能再開 Tab agent 或任務。
+- **授權**：沿用 token 與 `ControlCommandHandler.authorize`，五個 `tab.*` 指令都需要 token。新 Tab 的終端機和其他終端機一樣在 `startSession` 拿到自己的 token，所以 Tab agent 也能再開 Tab agent 或任務。
 - **上限**：`tabAgents` 裡的紀錄數（窗格還在才有紀錄，見 6.6）。滿 5 個時拒絕；手動開的 Tab 沒有紀錄，不算。`tab.new` 從檢查到新增紀錄之間沒有 `await`，整段在 MainActor 上一次做完，不會有別的請求插進來，不需要另外排隊。實作不得在這段加入 `await`（例如等 `refreshAgents`），否則要改成排隊。
 - **稽核**：每次通過授權的 `tab.new`（成功或被拒）以 `Logger`（category `Control`）記一行：`tab.new requester=<SessionID> opener=<Workspace 名稱> peer=<pid> name=<名稱> agentType=<…> pane=<PaneID 或 -> outcome=<…> prompt=<private>`。`ControlAuditEntry` 加 `kind`（task／tab）與選填的 `paneID`，`branch` 本來就是選填；`LoggerControlAuditLog` 依 `kind` 決定前綴。
 - **環境變數**：不新增。`SPLEX_TASK_PROMPT` 已在「繼承來的 `SPLEX_*`」清除清單裡（`App/InheritedSessionEnvironment.swift`）。
@@ -218,6 +243,7 @@ ID 種類檢查對 `task.*` 是新增的拒絕，但只影響「拿 Tab agent ID
 |---|---|---|
 | `TabAgentID`、`TabAgentModel` | `Workspace/TabAgentModel.swift` | `id`、`paneID`、`name`、`agentType`、`workingDirectory`（已標準化）、`origin: TaskOrigin`、`createdAt`。不存描述。`agentType` 解不出來時整筆丟棄（由 `LossyArray` 處理） |
 | `TabAgentBrief` | `Workspace/TabAgentBrief.swift` | 純函式 `launchPrompt(description:name:)`，組出 4.2 的描述＋說明段落 |
+| `TabAgentCloser` | `Control/TabAgentCloser.swift`（`@MainActor`） | `tab.close` 的商業規則（4.8），對外只有 `close(_ tab: TabAgentModel, by requesterPane: PaneID)` |
 | `TabAgentLauncher` | `Control/TabAgentLauncher.swift`（`@MainActor`） | `tab.new` 的商業規則，對外只有 `launch(_ request: TabAgentRequest, by origin: TaskOrigin) throws -> TabAgentModel`：上限、codex 同目錄檢查、呼叫 `WorkspaceManager.openBackgroundTab`、新增紀錄 |
 | `AgentStopState`（由 `TaskAgentState` 改名） | `Control/AgentStopState.swift` | 原本的時間規則抽成 private 方法；對外 `evaluate(_ task: TaskModel)` 與 `evaluate(_ tab: TabAgentModel)` 兩個 overload；三份記憶（看過忙碌、unknown 起算、starting 起算）改以 private 的 `enum Key { case task(TaskID), tab(TabAgentID) }` 為鍵。建構時多注入兩個 closure：Tab 的 `AgentPaneStatus`、依 PaneID 取得的窗格狀態 |
 | `AgentWaitCoordinator<Key, Summary>`（由 `TaskWaitCoordinator` 泛型化） | `Control/AgentWaitCoordinator.swift` | 只注入一個 `poll: (Key) -> (summary: Summary, hasStopped: Bool)?`（同一次評估同時產生摘要與是否停下，`nil` 表示已不在），回傳 `WaitOutcome<Summary>`（`summaries`、`gone`、`timedOut`）；由 handler 轉成 `ControlWaitResult` 或 `ControlTabWaitResult`。任務與 Tab 各一個實例 |
@@ -310,6 +336,7 @@ Tab agent 不在任務的 worktree 裡時，這一節完全不影響任務。「
 | `TabAgentBriefTests` | 說明段落接在描述後、帶名稱 |
 | `TabAgentLauncherTests` | 上限第 6 個被拒、訊息含 Workspace 與 Tab 編號、關掉一個後可再開、手動 Tab 不算、巢狀算在內；codex 同目錄兩種來源都擋得到（注入假的程序檢查）、已回到 shell 的不擋、claude 不檢查；啟動失敗不留紀錄、名額沒被佔 |
 | `ControlCommandHandlerTests` | `tab.*` 分派；名稱、描述、工作目錄的錯誤碼；ID 種類雙向拒絕（`wait` 混一個就整個拒絕）；稽核欄位；`status` 的 `not_found`；`startWait` 依指令分到對應 coordinator；`cancelWait` 讓 Tab 的 coordinator 收到取消；任務 `reason` 的 6.7 提示 |
+| `TabAgentCloserTests` | 只能關自己開的（別的終端機、Tab agent 自己都不行）；`idle`／`exited` 能關，其他狀態、剛啟動的 `idle`、終端機裡還有別的程式都拒絕；使用者分割的窗格留著 |
 | `AgentStopStateTests`（由 `TaskAgentStateTests` 改名延伸） | 既有任務情境全部通過；Tab 的 `starting`／`exited` 依窗格狀態分辨、Tab 的 `starting` reason 文字；任務與 Tab 的記憶互不影響；任務的「啟動指令還在跑」不受 Tab agent 窗格影響（Tab agent RUN 時任務是 `exited`；Tab agent WAIT 時任務仍是 `starting`） |
 | `AgentWaitCoordinatorTests`（由 `TaskWaitCoordinatorTests` 延伸） | 既有等待情境全部通過；Tab 的 `gone`、逾時、取消、全部 `gone` 回成功 |
 | `WorkspaceManagerTests` | 背景 `openBackgroundTab` 不改選取、只 commit 一次、啟動失敗時 Tab 被移除；Session 重啟換 SessionID 後 `agentPane(ofTabAgent:)` 仍找得到；關窗格、關 Tab、刪 Workspace 後紀錄被清，而且存檔複本已清；`normalizedForLaunch` 清孤兒紀錄；拖到別的 Workspace 紀錄保留、位置更新；舊文件沒有 `tabAgents` 能解碼；一筆壞紀錄只丟該筆、其他 Workspace 完好；`agentPane(running:in:)` 跳過 Tab agent 窗格；`tabAgents(under:)` 的路徑規則（相同、子目錄、symlink、只是名稱前綴相同的兄弟目錄不算） |
@@ -358,7 +385,7 @@ Tab agent 不在任務的 worktree 裡時，這一節完全不影響任務。「
 - **同目錄同時修改**：沒有鎖或隔離，兩個 agent 可能改到同一個檔案、同時 build、或一邊 commit 吃進另一邊的改動；靠描述分工、說明段落與 `--help` 提醒，需要隔離時用 `task new`。
 - **結果交回**：CLI 不回傳子 agent 的回覆；要靠描述指定的結果檔。發起者忘了指定時，只能請使用者到那個 Tab 看。
 - **codex 狀態**：只擋得到 Splex 看得到的 codex。Splex 以外的終端機、背景或 tmux 裡的 codex 擋不到；codex 中途結束後那一輪可能還在 app-server daemon 裡寫（`CodexActivityReader.swift:66-67`），之後同目錄新開的 codex 可能讀成 `unknown`。
-- **名額不會因 agent 結束而釋出**：要使用者關 Tab；`limit_reached` 與 `note` 會說明。
+- **名額不會因 agent 結束而釋出**：要開它的 agent 執行 `tab close`，或使用者關 Tab；`limit_reached` 與 `note` 會說明。
 - **Tab 編號會變**：`tab` 是查詢當下的值，關 Tab 或拖動後會變，輸出一定附 Workspace 名稱。
 - **發起者在背景等待時是閒置的**：發起的 claude 用背景 `wait` 等 Tab agent 時，Splex 看到的是它閒置（現有 `task wait` 巢狀時也一樣）；6.7 已讓任務檢查等 worktree 裡的 Tab agent，但其他依閒置判斷的提示仍可能提早出現。待確認：Claude Code 有背景 Bash 時 `sessions/<pid>.json` 寫的是 idle 還是 busy。
 - **合併仍可能遺失 Tab agent 的改動**：合併 sheet 只警告、不阻擋；`git worktree remove --force`（`Workspace/TaskGit.swift:136`）會刪掉 worktree。

@@ -236,13 +236,14 @@ final class ControlProtocolTests: XCTestCase {
             .tabNew(TabNewArguments(name: "review", prompt: "看一下", agentType: .codex)),
             .tabList,
             .tabStatus(id: "X"),
+            .tabClose(id: "X"),
             .tabWait(ids: ["A", "B"], timeout: 540),
         ]
         for command in commands {
             try roundTrip(request(command))
         }
-        XCTAssertEqual(commands.map(\.wireName), ["tab.new", "tab.list", "tab.status", "tab.wait"])
-        XCTAssertEqual(commands.map(\.isWait), [false, false, false, true])
+        XCTAssertEqual(commands.map(\.wireName), ["tab.new", "tab.list", "tab.status", "tab.close", "tab.wait"])
+        XCTAssertEqual(commands.map(\.isWait), [false, false, false, false, true])
         XCTAssertTrue(ControlCommand.taskWait(ids: ["A"], timeout: 1).isWait)
         XCTAssertFalse(ControlCommand.taskList.isWait)
 
@@ -259,9 +260,9 @@ final class ControlProtocolTests: XCTestCase {
     }
 
     func testUnknownTabCommandIsUnsupported() {
-        let json = #"{"version":2,"token":"t","cwd":"/","command":"tab.close","arguments":{}}"#
+        let json = #"{"version":2,"token":"t","cwd":"/","command":"tab.rename","arguments":{}}"#
         XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8))) { error in
-            XCTAssertEqual(error as? ControlDecodingError, .unsupportedCommand("tab.close"))
+            XCTAssertEqual(error as? ControlDecodingError, .unsupportedCommand("tab.rename"))
         }
     }
 
@@ -270,6 +271,7 @@ final class ControlProtocolTests: XCTestCase {
             (.tabCreated(ControlTabCreated(tab: tabSummary, next: "splex tab wait X", note: "n")),
              .tabNew(TabNewArguments(name: "n", prompt: "p", agentType: .claude))),
             (.tabAgent(tabSummary), .tabStatus(id: "X")),
+            (.tabClosed(ControlTabClosed(id: "X", name: "review", workspaceName: "app")), .tabClose(id: "X")),
             (.tabAgents([tabSummary]), .tabList),
             (.tabAgents([]), .tabList),
             (.tabWait(ControlTabWaitResult(tabs: [tabSummary], gone: ["G"], timedOut: true)), .tabWait(ids: ["X"], timeout: 1)),

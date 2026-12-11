@@ -1,10 +1,10 @@
 import Foundation
 import os
 
-/// 一次 `task.new` 或 `tab.new` 的稽核紀錄（Agent CLI spec 5「上限與開啟者」、Tab agent CLI spec 5「稽核」）。
+/// 一次 `task.new`、`tab.new` 或 `tab.close` 的稽核紀錄（Agent CLI spec 5「上限與開啟者」、Tab agent CLI spec 5「稽核」）。
 struct ControlAuditEntry: Equatable {
     enum Kind: String {
-        case task, tab
+        case task, tab, tabClose
     }
 
     let kind: Kind
@@ -19,7 +19,7 @@ struct ControlAuditEntry: Equatable {
     /// 只有建立成功的任務有 branch。
     let branch: String?
     let outcome: String
-    /// 成功開啟的 Tab agent 窗格；任務與被拒絕的請求沒有。
+    /// 成功開啟，或要求關閉的 Tab agent 窗格；任務與被拒絕的 `tab.new` 沒有。
     var paneID: PaneID? = nil
 }
 
@@ -49,6 +49,14 @@ struct LoggerControlAuditLog: ControlAuditLog {
                 opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
                 name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) pane=\(pane, privacy: .public) \
                 outcome=\(entry.outcome, privacy: .public) prompt=\(entry.prompt, privacy: .private)
+                """)
+        case .tabClose:
+            let pane = entry.paneID?.description ?? "-"
+            logger.notice("""
+                tab.close requester=\(entry.requester.description, privacy: .public) \
+                opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
+                name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) pane=\(pane, privacy: .public) \
+                outcome=\(entry.outcome, privacy: .public)
                 """)
         }
     }
@@ -130,6 +138,7 @@ final class ControlCommandHandler {
     private let taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>
     private let tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>
     private let launcher: TabAgentLauncher
+    private let closer: TabAgentCloser
     private let refreshAgents: (@escaping () -> Void) -> Void
     private let log: ControlAuditLog
     private let activity: ActivityHolding
@@ -138,7 +147,7 @@ final class ControlCommandHandler {
     init(
         registry: SessionTokenRegistry, workspaces: WorkspaceManager, tasks: TaskManager, summaries: AgentSummaries,
         taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>,
-        tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>, launcher: TabAgentLauncher,
+        tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>, launcher: TabAgentLauncher, closer: TabAgentCloser,
         refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog, activity: ActivityHolding
     ) {
         self.registry = registry
@@ -148,6 +157,7 @@ final class ControlCommandHandler {
         self.taskWaits = taskWaits
         self.tabWaits = tabWaits
         self.launcher = launcher
+        self.closer = closer
         self.refreshAgents = refreshAgents
         self.log = log
         self.activity = activity
@@ -173,6 +183,8 @@ final class ControlCommandHandler {
             return .tabAgents(workspaces.tabAgents.sorted { $0.createdAt < $1.createdAt }.compactMap { summaries.tab($0)?.summary })
         case .tabStatus(let id):
             return tabStatus(id)
+        case .tabClose(let id):
+            return await closeTab(id, peerPID: request.peerPID, by: requester)
         case .taskWait, .tabWait:
             return await startWait(request).1.value
         }
@@ -366,7 +378,7 @@ final class ControlCommandHandler {
     private func launchRejection(for error: TabAgentLaunchError) -> Rejection {
         switch error {
         case .limitReached(let tabs):
-            let lines = ["已有 \(tabs.count) 個由 CLI 開啟的 Tab agent："] + tabs.map(summaries.limitLine) + ["請使用者關掉不用的 Tab 後再開"]
+            let lines = ["已有 \(tabs.count) 個由 CLI 開啟的 Tab agent："] + tabs.map(summaries.limitLine) + ["請先用 splex tab close <ID> 關掉你開的、已經用完的 Tab，其他的請使用者關掉後再開"]
             return Rejection(code: .limitReached, message: lines.joined(separator: "\n"))
         case .codexAlreadyRunning(let directory):
             return Rejection(
@@ -394,13 +406,66 @@ final class ControlCommandHandler {
     /// 找不到紀錄，或紀錄的窗格已不在（對帳之前的瞬間）都是 `not_found`（spec 6.4）。
     private func tabStatus(_ id: String) -> ControlResponse {
         do {
-            let tabID = TabAgentID(try validatedID(id, kind: .tab))
-            guard let tab = workspaces.tabAgent(tabID), let summary = summaries.tab(tab)?.summary else {
-                throw Rejection(code: .notFound, message: "找不到 Tab agent \(id)（窗格可能已關閉）；用 splex tab list 查")
-            }
-            return .tabAgent(summary)
+            return .tabAgent(try existingTab(id).summary)
         } catch {
             return Self.rejection(for: error).response
+        }
+    }
+
+    private func existingTab(_ id: String) throws -> (tab: TabAgentModel, summary: ControlTabAgentSummary) {
+        let tabID = TabAgentID(try validatedID(id, kind: .tab))
+        guard let tab = workspaces.tabAgent(tabID), let summary = summaries.tab(tab)?.summary else {
+            throw Rejection(code: .notFound, message: "找不到 Tab agent \(id)（窗格可能已關閉）；用 splex tab list 查")
+        }
+        return (tab, summary)
+    }
+
+    // MARK: - tab.close
+
+    /// 先讓 `AgentMonitor` 重讀一次再判斷：用上一輪的狀態會關掉剛開始工作的 agent。
+    /// 重讀期間 Tab 可能已被使用者關掉，所以讀完要重新找一次。
+    private func closeTab(_ id: String, peerPID: Int32?, by requester: Requester) async -> ControlResponse {
+        do {
+            _ = try existingTab(id)
+            await refreshAgentStatuses()
+            let (tab, summary) = try existingTab(id)
+            return closeTab(tab, summary: summary, peerPID: peerPID, by: requester)
+        } catch {
+            return Self.rejection(for: error).response
+        }
+    }
+
+    private func closeTab(
+        _ tab: TabAgentModel, summary: ControlTabAgentSummary, peerPID: Int32?, by requester: Requester
+    ) -> ControlResponse {
+        let response: ControlResponse
+        let outcome: String
+        do throws(TabAgentCloseError) {
+            try closer.close(tab, by: requester.paneID)
+            response = .tabClosed(ControlTabClosed(id: summary.id, name: summary.name, workspaceName: summary.workspaceName))
+            outcome = "closed \(tab.id)"
+        } catch {
+            let rejection = closeRejection(for: error, tab: summary)
+            response = rejection.response
+            outcome = "rejected \(rejection.code.rawValue): \(rejection.message)"
+        }
+        log.record(ControlAuditEntry(
+            kind: .tabClose, requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: peerPID,
+            name: tab.name, prompt: "", agentType: tab.agentType, branch: nil, outcome: outcome, paneID: tab.paneID))
+        return response
+    }
+
+    private func closeRejection(for error: TabAgentCloseError, tab: ControlTabAgentSummary) -> Rejection {
+        let number = tab.tabNumber.map(String.init) ?? "?"
+        let place = "「\(tab.name)」（\(tab.workspaceName) 第 \(number) 個 Tab）"
+        switch error {
+        case .notOpener:
+            return Rejection(code: .forbidden, message: "\(place)不是這個終端機開的，不能關；請開它的 agent 關，或請使用者在畫面上關。")
+        case .agentNotStopped(let agent, let reason):
+            let detail = reason.map { "（\($0)）" } ?? ""
+            return Rejection(
+                code: .agentNotStopped,
+                message: "沒有關閉\(place)：agent 是 \(agent)\(detail)，確定停下來（idle 或 exited）才能關。還在工作就用 splex tab wait \(tab.id) 等它停下來；在等使用者或讀不到狀態時，請使用者到 Splex 查看。")
         }
     }
 
@@ -414,8 +479,7 @@ final class ControlCommandHandler {
         _ ids: [Key], spelledAs rawIDs: [String], timeout: TimeInterval, in coordinator: AgentWaitCoordinator<Key, Summary>,
         response: @escaping @Sendable (WaitOutcome<Summary>) -> ControlResponse
     ) async -> (UUID?, Task<ControlResponse, Never>) {
-        let refresh = refreshAgents
-        await withCheckedContinuation { continuation in refresh { continuation.resume() } }
+        await refreshAgentStatuses()
         let (waiterID, result) = coordinator.register(ids: ids, timeout: timeout)
         let spellings = Self.firstSpellings(of: rawIDs)
         return (waiterID, Task {
@@ -424,6 +488,12 @@ final class ControlCommandHandler {
             outcome.gone = outcome.gone.map { spellings[$0] ?? $0 }
             return response(outcome)
         })
+    }
+
+    /// 讓 `AgentMonitor` 立刻讀一次，讀完才返回。
+    private func refreshAgentStatuses() async {
+        let refresh = refreshAgents
+        await withCheckedContinuation { continuation in refresh { continuation.resume() } }
     }
 
     private static func validatedTimeout(_ seconds: Int) throws -> TimeInterval {

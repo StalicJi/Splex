@@ -586,7 +586,8 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(claude.next, "splex tab wait ID --timeout 540")
         XCTAssertTrue(claude.note.contains("若 wait 返回時有 Tab agent 是 waiting"))
         XCTAssertFalse(claude.note.contains("任務"))
-        XCTAssertTrue(claude.note.hasSuffix("回報時請告訴使用者是 app 的第 3 個 Tab；用完後請提醒使用者關掉那個 Tab，才會釋出名額。"))
+        XCTAssertTrue(claude.note.hasSuffix("回報時請告訴使用者是 app 的第 3 個 Tab；驗收完、不會再要它修改時，請執行 splex tab close ID 關掉它，才會釋出名額。"))
+        XCTAssertTrue(codex.note.contains("splex tab close ID"))
         XCTAssertNil(codex.next)
         XCTAssertFalse(codex.note.contains("run_in_background") || codex.note.contains("600000"))
         XCTAssertEqual(
@@ -611,6 +612,7 @@ final class ControlCommandLineTests: XCTestCase {
                        .request(.tabNew(TabNewArguments(name: "n", prompt: "p", agentType: .codex)), json: false))
         XCTAssertEqual(parse(["tab", "list"]), .request(.tabList, json: false))
         XCTAssertEqual(parse(["tab", "status", "X"]), .request(.tabStatus(id: "X"), json: false))
+        XCTAssertEqual(parse(["tab", "close", "X"]), .request(.tabClose(id: "X"), json: false))
         XCTAssertEqual(parse(["tab", "wait", "A", "B", "A", "--timeout", "0"]),
                        .request(.tabWait(ids: ["A", "B"], timeout: 0), json: false))
     }
@@ -678,6 +680,48 @@ final class ControlCommandLineTests: XCTestCase {
     func testTabStatusHelpExplainsStarting() throws {
         let help = try XCTUnwrap(ControlCommandLine.commandHelp("tab status"))
         XCTAssertTrue(help.contains("前景不是該 agent：還在啟動，或已改跑別的程式，60 秒後算停下來"))
+    }
+
+    func testTabCloseRejectsWrongArguments() {
+        for arguments in [["tab", "close"], ["tab", "close", "A", "B"]] {
+            let message = usageMessage(arguments)
+            XCTAssertTrue(message.contains("tab close 要給剛好一個 Tab agent ID"), message)
+            XCTAssertTrue(message.contains("用法見 splex tab close --help"), message)
+        }
+        let force = usageMessage(["tab", "close", "A", "--timeout", "5"])
+        XCTAssertTrue(force.contains("tab close 不接受 --timeout"), force)
+    }
+
+    /// 任務只能由使用者丟棄或合併，CLI 沒有 `task close`。
+    func testTaskHasNoCloseCommand() {
+        let message = usageMessage(["task", "close", "A"])
+        XCTAssertTrue(message.contains("不認得的子指令：task close"), message)
+        let missing = usageMessage(["task"])
+        XCTAssertTrue(missing.contains("（new、list、status、wait）"), missing)
+        let tab = usageMessage(["tab"])
+        XCTAssertTrue(tab.contains("（new、list、status、wait、close）"), tab)
+    }
+
+    func testTabCloseHelp() throws {
+        let help = try XCTUnwrap(ControlCommandLine.commandHelp("tab close"))
+        for phrase in ["splex tab close <ID>", "自己", "idle", "exited", "結果檔", "名額"] {
+            XCTAssertTrue(help.contains(phrase), "tab close 說明缺少：\(phrase)")
+        }
+        XCTAssertNil(ControlCommandLine.commandHelp("task close"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("splex tab close <ID>"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("Bash(splex tab close:*)"))
+        XCTAssertFalse(ControlCommandLine.helpText.contains("CLI 不能關"), "舊說明要拿掉")
+    }
+
+    func testRenderTabClosed() {
+        let response = ControlResponse.tabClosed(ControlTabClosed(id: "X", name: "寫\t測試", workspaceName: "總窗口"))
+
+        let output = ControlCommandLine.render(response, json: false)
+
+        XCTAssertEqual(output.stdout, "closed\tX\nname\t寫\\t測試\nworkspace\t總窗口\n")
+        XCTAssertEqual(output.stderr, "")
+        XCTAssertEqual(output.exitCode, 0)
+        XCTAssertEqual(ControlCommandLine.render(.failure(.agentNotStopped, "m"), json: false).exitCode, 1)
     }
 
     func testTabNewHelpCoversSpec47() throws {
