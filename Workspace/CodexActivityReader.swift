@@ -3,7 +3,7 @@ import Foundation
 /// 用 Codex 程序的啟動時間與目錄找出它的對話，讀 Codex 自己寫的檔案組成 `AgentActivity`。
 ///
 /// Codex 沒有像 Claude Code 那樣以 pid 命名的狀態檔，只能從 `~/.codex/state_N.sqlite`（`CodexStateDatabase`）
-/// 找同目錄、程序啟動後有更新的對話；剛好一筆才算對上，好幾筆時分不出來就不回傳，避免顯示別人的狀態。
+/// 找同目錄、程序啟動後有更新的主對話，採用最近更新的那一筆；同目錄有好幾個 Codex 程序時不回傳。
 /// Codex 的紀錄沒有「等授權」事件，所以 `AgentActivity.status` 只會是 busy、idle 或 nil。
 actor CodexActivityReader {
     private let database: CodexStateDatabase
@@ -17,7 +17,7 @@ actor CodexActivityReader {
         self.now = now
     }
 
-    /// 只回傳對得上唯一一段對話的程序。同一個目錄有好幾個 Codex 程序時全部不回傳：
+    /// 回傳同目錄唯一 Codex 程序最近更新的主對話。同一個目錄有好幾個 Codex 程序時全部不回傳：
     /// 後開的那個還沒寫出自己的對話前，候選只剩先開的那個的，會顯示別人的狀態。
     func activities(for processes: [AgentProcess]) -> [Int32: AgentActivity] {
         var activities: [Int32: AgentActivity] = [:]
@@ -25,7 +25,10 @@ actor CodexActivityReader {
         let processesPerDirectory = Dictionary(grouping: processes, by: \.workingDirectory)
         for process in processes where processesPerDirectory[process.workingDirectory]?.count == 1 {
             let candidates = database.candidateThreads(for: process)
-            guard candidates.count == 1, let thread = candidates.first else { continue }
+            // 同一個程序裡 /new、/resume 會留下好幾段對話，最近更新的是正在用的；
+            // Claude 外掛、旁聊、子代理與 exec 已在查詢時排除。
+            // Splex 以外的終端機若在同目錄另開 Codex TUI，仍可能顯示到那邊的狀態。
+            guard let thread = candidates.first else { continue }
             let main = updatedRollout(at: thread.rolloutPath)
             usedPaths.insert(thread.rolloutPath)
             let subagents = database.childThreads(of: thread.id).map { child in

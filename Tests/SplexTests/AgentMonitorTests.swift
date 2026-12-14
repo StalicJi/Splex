@@ -427,16 +427,17 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertNil(manager.stillWaiting(in: a))
     }
 
-    func testAmbiguousCodexPaneHasNoActivity() throws {
+    func testSeveralCodexThreadsUseMostRecentlyUpdatedActivity() throws {
         let manager = makeManager()
         let (_, sessionID, monitor) = try makeBackgroundCodex(in: manager)
-        for id in ["th1", "th2"] {
-            let rollout = try codexFixture.addThread(id: id, cwd: "/work/a", createdAt: codexStart + 1, updatedAt: codexStart + 2)
+        for (index, id) in ["th1", "th2"].enumerated() {
+            let rollout = try codexFixture.addThread(id: id, cwd: "/work/a", createdAt: codexStart + 1,
+                                                    updatedAt: codexStart + Double(index + 2))
             try codexFixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
         }
         refresh(monitor)
-        XCTAssertNil(monitor.activity(for: sessionID), "同目錄兩個 Codex 對話時不猜")
-        XCTAssertNil(monitor.badge(for: sessionID))
+        XCTAssertEqual(monitor.activity(for: sessionID)?.sessionId, "th2")
+        XCTAssertEqual(monitor.activity(for: sessionID)?.status, .busy)
     }
 
     /// A 的終端機跑著 Codex（pid 4343，在 /work/a 啟動），畫面停在 B，使用者沒在看 A。

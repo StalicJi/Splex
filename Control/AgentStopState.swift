@@ -122,12 +122,12 @@ final class AgentStopState {
         return Evaluation(agent: stateName, reason: reason, hasStopped: agentHasStopped)
     }
 
-    /// 讀不到狀態時，能回報「在等授權」的 agent 就提示可能在等確認；否則提示可能是剛啟動或多段對話。
+    /// 讀不到狀態時，能回報「在等授權」的 agent 就提示可能在等確認；否則提示可能是剛啟動或同目錄有好幾個程序。
     private static func unknownReason(for agentType: TaskAgent) -> String {
         let name = agentType.rawValue
         if agentType.reportsWaitingForApproval {
             return "讀不到 \(name) 的狀態，可能在等你確認（例如信任資料夾），請到 Splex 查看"
         }
-        return "讀不到 \(name) 的狀態（剛啟動、在等你確認，或同一個目錄有多段 \(name) 對話），請到 Splex 查看"
+        return "讀不到 \(name) 的狀態（剛啟動、在等你確認，或同一個目錄有好幾個 \(name) 程序），請到 Splex 查看"
     }
 }

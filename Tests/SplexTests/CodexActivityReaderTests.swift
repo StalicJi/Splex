@@ -72,11 +72,89 @@ final class CodexActivityReaderTests: XCTestCase {
         XCTAssertEqual(activities[4242]?.status, .busy)
     }
 
-    func testSeveralCandidateThreadsMatchNothing() async throws {
-        try fixture.addThread(id: "th1", cwd: "/w", createdAt: start + 1, updatedAt: start + 2)
+    func testSeveralCandidateThreadsUseMostRecentlyUpdated() async throws {
+        try fixture.addThread(id: "th1", cwd: "/w", createdAt: start + 1, updatedAt: start + 5)
         try fixture.addThread(id: "th2", cwd: "/w", createdAt: start + 3, updatedAt: start + 4)
         let activities = await reader().activities(for: [process])
-        XCTAssertNil(activities[4242], "同目錄有好幾個 Codex 對話時分不出來，不猜")
+        XCTAssertEqual(activities[4242]?.sessionId, "th1", "依最後更新時間選擇，不是建立時間或插入順序")
+    }
+
+    func testNewThreadInSameProcessUsesNewRollout() async throws {
+        let original = try fixture.addThread(id: "original", cwd: "/w", createdAt: start + 1, updatedAt: start + 2)
+        let new = try fixture.addThread(id: "new", cwd: "/w", createdAt: start + 3, updatedAt: start + 4)
+        try fixture.appendRollout(original, [
+            CodexHomeFixture.taskComplete(at: "2026-10-20T10:00:00.000Z", lastMessage: "上一段的回答"),
+        ])
+        try fixture.appendRollout(new, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:01:00.000Z")])
+        let activities = await reader().activities(for: [process])
+        let activity = try XCTUnwrap(activities[4242])
+        XCTAssertEqual(activity.sessionId, "new")
+        XCTAssertEqual(activity.status, .busy)
+        XCTAssertNil(activity.lastAnswer)
+    }
+
+    func testResumeInSameProcessUsesOldThreadUpdatedMostRecently() async throws {
+        let initial = try fixture.addThread(id: "initial", cwd: "/w", createdAt: start + 1, updatedAt: start + 2)
+        let resumed = try fixture.addThread(id: "resumed", cwd: "/w", createdAt: start - 86_400, updatedAt: start + 5)
+        try fixture.appendRollout(initial, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        try fixture.appendRollout(resumed, [
+            CodexHomeFixture.taskComplete(at: "2026-10-20T10:01:00.000Z", lastMessage: "接回後的回答"),
+        ])
+        let activities = await reader().activities(for: [process])
+        let activity = try XCTUnwrap(activities[4242])
+        XCTAssertEqual(activity.sessionId, "resumed")
+        XCTAssertEqual(activity.status, .idle)
+        XCTAssertEqual(activity.lastAnswer, "接回後的回答")
+    }
+
+    func testClaudeCodeOriginatorIsIgnored() async throws {
+        try fixture.addThread(id: "plugin", cwd: "/w", source: "vscode", threadSource: "", originator: "Claude Code",
+                              createdAt: start + 3, updatedAt: start + 4)
+        XCTAssertTrue(CodexStateDatabase(home: fixture.home).candidateThreads(for: process).isEmpty,
+                      "新格式查無候選時不能退回不含 originator 條件的查詢")
+        try fixture.addThread(id: "tui", cwd: "/w", source: "vscode", createdAt: start + 1, updatedAt: start + 2)
+        let activities = await reader().activities(for: [process])
+        XCTAssertEqual(activities[4242]?.sessionId, "tui", "經 daemon 的 TUI 主對話也可能是 vscode，不能用 source 區分外掛")
+        XCTAssertEqual(CodexStateDatabase(home: fixture.home).candidateThreads(for: process).map(\.id), ["tui"])
+    }
+
+    func testTuiSideChatIsIgnored() async throws {
+        try fixture.addThread(id: "main", cwd: "/w", createdAt: start + 1, updatedAt: start + 2)
+        try fixture.addThread(id: "side", cwd: "/w", threadSource: "tui_side_chat", createdAt: start + 3, updatedAt: start + 4)
+        let activities = await reader().activities(for: [process])
+        XCTAssertEqual(activities[4242]?.sessionId, "main")
+        XCTAssertEqual(CodexStateDatabase(home: fixture.home).candidateThreads(for: process).map(\.id), ["main"])
+    }
+
+    func testNullOriginatorRemainsCandidate() async throws {
+        try fixture.addThread(id: "legacy", cwd: "/w", originator: nil, createdAt: start + 1, updatedAt: start + 2)
+        let activities = await reader().activities(for: [process])
+        XCTAssertEqual(activities[4242]?.sessionId, "legacy")
+    }
+
+    func testUpdatedAtSecondsAreUsedWhenMillisecondsAreNull() async throws {
+        try fixture.addThread(id: "seconds", cwd: "/w", createdAt: start + 1, updatedAt: start + 6)
+        try fixture.addThread(id: "milliseconds", cwd: "/w", createdAt: start + 2, updatedAt: start + 5)
+        try fixture.sqlite("UPDATE threads SET updated_at_ms = NULL WHERE id = 'seconds';")
+        let activities = await reader().activities(for: [process])
+        XCTAssertEqual(activities[4242]?.sessionId, "seconds")
+    }
+
+    func testDatabaseWithoutOriginatorStillMatches() async throws {
+        let rollout = try fixture.addThread(id: "legacy", cwd: "/w", createdAt: start + 1, updatedAt: start + 4)
+        try fixture.addThread(id: "earlier", cwd: "/w", createdAt: start + 2, updatedAt: start + 3)
+        try fixture.addThread(id: "side", cwd: "/w", threadSource: "tui_side_chat", createdAt: start + 5, updatedAt: start + 6)
+        try fixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z")])
+        try fixture.sqlite("""
+            ATTACH DATABASE '\(fixture.home.appendingPathComponent(".codex/state_5.sqlite").path)' AS previous;
+            CREATE TABLE threads AS
+              SELECT id, rollout_path, cwd, archived, updated_at, updated_at_ms, source, thread_source FROM previous.threads;
+            """, version: 6)
+        let activities = await reader().activities(for: [process])
+        let activity = try XCTUnwrap(activities[4242])
+        XCTAssertEqual(activity.sessionId, "legacy")
+        XCTAssertEqual(activity.status, .busy)
+        XCTAssertEqual(CodexStateDatabase(home: fixture.home).candidateThreads(for: process).map(\.id), ["legacy", "earlier"])
     }
 
     func testResumedThreadUpdatedAfterStartMatches() async throws {

@@ -31,17 +31,20 @@ struct CodexStateDatabase: Sendable {
         self.home = home
     }
 
-    /// 這個 Codex 程序可能正在用的對話：同目錄、程序啟動後有更新、不是 `codex exec` 或子代理，對話紀錄檔存在。
+    /// 這個 Codex 程序可能正在用的主對話：同目錄、程序啟動後有更新、對話紀錄檔存在，依最後更新時間由新到舊排序。
     func candidateThreads(for process: AgentProcess) -> [CodexThread] {
         let since = Int64((process.startedAt.timeIntervalSince1970 - Self.clockTolerance) * 1000)
-        // exec 是非互動的 `codex exec`，subagent 是子代理；都不是使用者在終端機裡的對話。
+        // exec、子代理、旁聊與 Claude Code 外掛都不是使用者在終端機裡的主對話。
         // 只選用得到的欄位：暱稱與角色只有子代理需要，少依賴一些欄位，Codex 改結構時比較不會整個查不到。
-        let query = """
+        let baseQuery = """
             SELECT id, rollout_path, NULL, NULL FROM threads
             WHERE cwd = ?1 AND archived = 0 AND COALESCE(updated_at_ms, updated_at * 1000) >= ?2
-              AND source <> 'exec' AND source NOT LIKE '{%' AND COALESCE(thread_source, '') <> 'subagent'
+              AND source <> 'exec' AND source NOT LIKE '{%' AND COALESCE(thread_source, '') NOT IN ('subagent', 'tui_side_chat')
             """
-        return threads(query: query, bindings: [.text(process.workingDirectory), .integer(since)])
+        let order = " ORDER BY COALESCE(updated_at_ms, updated_at * 1000) DESC"
+        let query = baseQuery + " AND (originator = 'codex-tui' OR originator IS NULL)" + order
+        // 舊版資料庫沒有 originator 欄位；prepare 失敗才退回，不把查無候選誤當成舊格式。
+        return threads(query: query, bindings: [.text(process.workingDirectory), .integer(since)], fallbackQuery: baseQuery + order)
     }
 
     /// 這段對話派出的子代理，依建立時間排序。
@@ -61,7 +64,7 @@ struct CodexStateDatabase: Sendable {
         case integer(Int64)
     }
 
-    private func threads(query: String, bindings: [Binding]) -> [CodexThread] {
+    private func threads(query: String, bindings: [Binding], fallbackQuery: String? = nil) -> [CodexThread] {
         guard let database = newestDatabase() else { return [] }
         var handle: OpaquePointer?
         guard sqlite3_open_v2(database.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
@@ -71,7 +74,12 @@ struct CodexStateDatabase: Sendable {
         defer { sqlite3_close(handle) }
         sqlite3_busy_timeout(handle, 200)
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, query, -1, &statement, nil) == SQLITE_OK else { return [] }
+        if sqlite3_prepare_v2(handle, query, -1, &statement, nil) != SQLITE_OK {
+            sqlite3_finalize(statement)
+            statement = nil
+            guard let fallbackQuery,
+                  sqlite3_prepare_v2(handle, fallbackQuery, -1, &statement, nil) == SQLITE_OK else { return [] }
+        }
         defer { sqlite3_finalize(statement) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         for (index, binding) in bindings.enumerated() {

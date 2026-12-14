@@ -200,7 +200,7 @@ final class AgentStopStateTests: XCTestCase {
         paneStatus = .unknown
         XCTAssertEqual(
             makeState().evaluate(task).reason,
-            "讀不到 codex 的狀態（剛啟動、在等你確認，或同一個目錄有多段 codex 對話），請到 Splex 查看")
+            "讀不到 codex 的狀態（剛啟動、在等你確認，或同一個目錄有好幾個 codex 程序），請到 Splex 查看")
         paneStatus = .none
         workspace = .running
         XCTAssertEqual(makeState().evaluate(task).reason, "codex 尚未啟動")

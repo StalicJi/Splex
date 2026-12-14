@@ -12,22 +12,25 @@ struct CodexHomeFixture {
         try sqlite("""
             CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at_ms INTEGER,
               updated_at INTEGER NOT NULL, updated_at_ms INTEGER, source TEXT NOT NULL, cwd TEXT NOT NULL,
-              archived INTEGER NOT NULL DEFAULT 0, thread_source TEXT, agent_nickname TEXT, agent_role TEXT);
+              archived INTEGER NOT NULL DEFAULT 0, thread_source TEXT, agent_nickname TEXT, agent_role TEXT, originator TEXT);
             CREATE TABLE thread_spawn_edges (parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL, status TEXT NOT NULL);
             """)
     }
 
     /// 回傳這個 thread 的 rollout 路徑（已建立空檔）。
     @discardableResult
-    func addThread(id: String, cwd: String, source: String = "cli", threadSource: String? = "user",
+    func addThread(id: String, cwd: String, source: String = "cli", threadSource: String? = "user", originator: String? = "codex-tui",
                    createdAt: Date, updatedAt: Date, nickname: String? = nil, role: String? = nil) throws -> URL {
         let rollout = sessionsFolder.appendingPathComponent("rollout-\(id).jsonl")
         FileManager.default.createFile(atPath: rollout.path, contents: nil)
         let created = Int64(createdAt.timeIntervalSince1970 * 1000)
         let updated = Int64(updatedAt.timeIntervalSince1970 * 1000)
         try sqlite("""
-            INSERT INTO threads VALUES ('\(id)', '\(rollout.path)', \(created), \(updated / 1000), \(updated), '\(source)',
-              '\(cwd)', 0, \(Self.literal(threadSource)), \(Self.literal(nickname)), \(Self.literal(role)));
+            INSERT INTO threads
+              (id, rollout_path, created_at_ms, updated_at, updated_at_ms, source, cwd, archived, thread_source,
+               agent_nickname, agent_role, originator)
+            VALUES ('\(id)', '\(rollout.path)', \(created), \(updated / 1000), \(updated), '\(source)',
+              '\(cwd)', 0, \(Self.literal(threadSource)), \(Self.literal(nickname)), \(Self.literal(role)), \(Self.literal(originator)));
             """)
         return rollout
     }
