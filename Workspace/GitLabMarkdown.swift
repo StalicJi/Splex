@@ -21,7 +21,7 @@ enum GitLabMarkdown {
     static func render(
         _ markdown: String, projectURL: URL?, baseURL: URL, projectID: Int? = nil, source: IssueSource = .gitLab
     ) -> NSAttributedString {
-        let text = removingImageAttributes(from: markdown.replacingOccurrences(of: "\r\n", with: "\n"))
+        let text = removingImageAttributes(from: convertingHTMLImages(in: markdown.replacingOccurrences(of: "\r\n", with: "\n")))
         var options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
             interpretedSyntax: .full,
@@ -126,6 +126,124 @@ enum GitLabMarkdown {
         source.replacingOccurrences(
             of: #"(!\[[^\]\n]*\]\([^)\n]*\))\{\s*[A-Za-z_-]+=[^\s}=]+(?:\s+[A-Za-z_-]+=[^\s}=]+)*\s*\}"#,
             with: "$1", options: .regularExpression)
+    }
+
+    // MARK: - HTML 的 <img>
+
+    /// GitHub 拖圖進 issue 會寫成 `<img width="900" alt="說明" src="網址" />`，解析器把它當文字原樣顯示。
+    /// 先改寫成 Markdown 圖片，跟 `![說明](網址)` 一樣變成「[圖片] 說明」連結。
+    /// 程式碼區塊與行內程式碼裡的原樣保留；只處理寫在同一行的標籤，沒有 `src` 的不動。
+    private static func convertingHTMLImages(in source: String) -> String {
+        guard source.range(of: "<img", options: .caseInsensitive) != nil else { return source }
+        var openFence: CodeFence?
+        return source.components(separatedBy: "\n").map { line in
+            let fence = CodeFence(line: line)
+            if let opened = openFence {
+                if let fence, fence.closes(opened) { openFence = nil }
+                return line
+            }
+            if let fence {
+                openFence = fence
+                return line
+            }
+            return convertingHTMLImagesOutsideCodeSpans(in: line)
+        }.joined(separator: "\n")
+    }
+
+    /// ``` 或 ~~~ 開頭的程式碼區塊圍欄（最多縮排 3 格）。
+    private struct CodeFence {
+        let marker: Character
+        let length: Int
+        let isBare: Bool
+
+        init?(line: String) {
+            let indent = line.prefix { $0 == " " }
+            guard indent.count <= 3, let marker = line.dropFirst(indent.count).first, marker == "`" || marker == "~" else { return nil }
+            let rest = line.dropFirst(indent.count)
+            let length = rest.prefix { $0 == marker }.count
+            guard length >= 3 else { return nil }
+            self.marker = marker
+            self.length = length
+            isBare = rest.dropFirst(length).allSatisfy(\.isWhitespace)
+        }
+
+        func closes(_ opened: CodeFence) -> Bool {
+            marker == opened.marker && length >= opened.length && isBare
+        }
+    }
+
+    /// 行內程式碼是一串反引號到下一串一樣長的反引號為止；找不到收尾的反引號當一般文字。
+    private static func convertingHTMLImagesOutsideCodeSpans(in line: String) -> String {
+        var output = ""
+        var plain = ""
+        var index = line.startIndex
+        while index < line.endIndex {
+            guard line[index] == "`" else {
+                plain.append(line[index])
+                index = line.index(after: index)
+                continue
+            }
+            let openingEnd = line[index...].firstIndex { $0 != "`" } ?? line.endIndex
+            let openingLength = line.distance(from: index, to: openingEnd)
+            var search = openingEnd
+            var closingEnd: String.Index?
+            while let start = line[search...].firstIndex(of: "`") {
+                let end = line[start...].firstIndex { $0 != "`" } ?? line.endIndex
+                if line.distance(from: start, to: end) == openingLength {
+                    closingEnd = end
+                    break
+                }
+                search = end
+            }
+            if let closingEnd {
+                output += replacingHTMLImages(in: plain) + line[index..<closingEnd]
+                plain = ""
+                index = closingEnd
+            } else {
+                plain += line[index..<openingEnd]
+                index = openingEnd
+            }
+        }
+        return output + replacingHTMLImages(in: plain)
+    }
+
+    private static let htmlImageTag = try! NSRegularExpression(pattern: #"<img\b[^<>]*>"#, options: .caseInsensitive)
+    private static let htmlAttribute = try! NSRegularExpression(
+        pattern: #"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
+
+    private static func replacingHTMLImages(in text: String) -> String {
+        let source = text as NSString
+        let output = NSMutableString(string: text)
+        // 從後面往前換，前面標籤的位置才不會跑掉。
+        for match in htmlImageTag.matches(in: text, range: NSRange(location: 0, length: source.length)).reversed() {
+            let attributes = htmlAttributes(in: source.substring(with: match.range))
+            guard let src = attributes["src"]?.trimmingCharacters(in: .whitespaces), !src.isEmpty else { continue }
+            output.replaceCharacters(in: match.range, with: "![\(markdownEscaped(attributes["alt"] ?? ""))](<\(src)>)")
+        }
+        return output as String
+    }
+
+    private static func htmlAttributes(in tag: String) -> [String: String] {
+        let source = tag as NSString
+        var attributes: [String: String] = [:]
+        for match in htmlAttribute.matches(in: tag, range: NSRange(location: 0, length: source.length)) {
+            let name = source.substring(with: match.range(at: 1)).lowercased()
+            let value = (2...4).lazy.map { match.range(at: $0) }.first { $0.location != NSNotFound }.map(source.substring) ?? ""
+            if attributes[name] == nil { attributes[name] = value }
+        }
+        return attributes
+    }
+
+    /// 說明文字裡的標點加反斜線，避免 `]`、`*` 之類被當成語法；`&`、`#`、`;` 不動，`&amp;` 這類實體交給解析器還原。
+    private static func markdownEscaped(_ text: String) -> String {
+        var output = ""
+        for character in text {
+            if character.isASCII, character.isPunctuation || character.isSymbol, !"&#;".contains(character) {
+                output.append("\\")
+            }
+            output.append(character)
+        }
+        return output
     }
 
     /// 根相對連結以網頁根網址為基準，其他相對連結以專案網址為基準。

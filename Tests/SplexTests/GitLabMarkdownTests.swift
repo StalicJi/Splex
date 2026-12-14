@@ -353,4 +353,44 @@ final class GitLabMarkdownTests: XCTestCase {
     func testBlockHTMLHasNoExtraBlankLine() {
         XCTAssertEqual(render("<details>x</details>\n\n段落").string, "<details>x</details>\n段落")
     }
+
+    // MARK: - HTML 的 <img>
+
+    /// GitHub 拖圖進 issue 產生的就是這種寫法，自己一行、會被當成 HTML 區塊。
+    func testHTMLImageBlockBecomesTextLink() throws {
+        let source = "說明\n\n<img width=\"900\" alt=\"2 4 段卸載\" src=\"https://github.com/user-attachments/assets/5ee08cc3\" />\n\n下一段"
+        let text = render(source)
+        XCTAssertEqual(text.string, "說明\n[圖片] 2 4 段卸載\n下一段")
+        let range = (text.string as NSString).range(of: "2 4 段卸載")
+        XCTAssertEqual(text.attribute(.link, at: range.location, effectiveRange: nil) as? URL,
+                       URL(string: "https://github.com/user-attachments/assets/5ee08cc3"))
+    }
+
+    func testInlineHTMLImageKeepsSurroundingText() {
+        let text = render("看 <img src='/uploads/abc/a.png' alt='截圖'> 這張").string
+        XCTAssertEqual(text, "看 [圖片] 截圖 這張")
+    }
+
+    func testHTMLImageWithoutAltUsesFileNameAndResolvesRelativeSource() throws {
+        let text = render("<img src=\"/uploads/abc/a.png\">")
+        XCTAssertEqual(text.string, "[圖片] a.png")
+        XCTAssertEqual(text.attribute(.link, at: 5, effectiveRange: nil) as? URL,
+                       URL(string: "http://h/gitlab/grp/proj/-/uploads/abc/a.png"))
+    }
+
+    func testHTMLImageAltWithBracketsAndEntities() {
+        let text = render("<img alt=\"[A] &amp; B\" src=\"https://e/x.png\">").string
+        XCTAssertEqual(text, "[圖片] [A] & B")
+    }
+
+    func testHTMLImageWithoutSourceStaysAsText() {
+        XCTAssertEqual(render("<img alt=\"x\">").string, "<img alt=\"x\">")
+    }
+
+    func testHTMLImageInCodeStaysAsText() {
+        let text = render("行內 `<img src=\"a.png\">`\n\n```\n<img src=\"b.png\">\n```").string
+        XCTAssertTrue(text.contains("<img src=\"a.png\">"), text)
+        XCTAssertTrue(text.contains("<img src=\"b.png\">"), text)
+        XCTAssertFalse(text.contains("[圖片]"), text)
+    }
 }
