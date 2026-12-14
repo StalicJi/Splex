@@ -481,6 +481,35 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.paneStatus(ofTabAgent: tab), .busy)
     }
 
+    /// claude Tab agent 閒置時給它最後的回覆，在忙時不給。
+    func testClaudeTabAgentLastReplyOnlyWhenIdle() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let pane = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        let launcher = TabAgentLauncher(workspaces: manager, inspectProcess: { _ in nil })
+        let tab = try launcher.launch(
+            TabAgentRequest(name: "write-tests", prompt: "補測試", agentType: .claude, workingDirectory: "/work/a"),
+            by: TaskOrigin(workspaceID: a, paneID: pane, workspaceName: "A"))
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        session.codingAgent = .claude
+        session.foregroundProcessID = Self.pid
+        let monitor = AgentMonitor(manager: manager, reader: ClaudeActivityReader(home: fixture.home))
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle")
+        try fixture.appendTranscript(sessionId: "s1", [
+            ClaudeHomeFixture.userPrompt("補測試"),
+            ClaudeHomeFixture.assistantText("完成：\n- 補了 3 個測試"),
+        ])
+
+        refresh(monitor)
+        XCTAssertEqual(monitor.paneStatus(ofTabAgent: tab), .idle)
+        XCTAssertEqual(monitor.lastReply(ofTabAgent: tab), "完成：\n- 補了 3 個測試")
+
+        try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
+        refresh(monitor)
+        XCTAssertEqual(monitor.paneStatus(ofTabAgent: tab), .busy)
+        XCTAssertNil(monitor.lastReply(ofTabAgent: tab))
+    }
+
     /// codex Tab agent 做完一輪時給完整回覆；新的一輪開始後就沒有（不會拿上一輪的回覆當結果）。
     func testCodexTabAgentLastReplyOnlyWhenIdle() throws {
         let manager = makeManager()

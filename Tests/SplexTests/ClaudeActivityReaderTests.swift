@@ -77,6 +77,33 @@ final class ClaudeActivityReaderTests: XCTestCase {
         XCTAssertEqual(second[4242]?.lastAnswer, String(repeating: "長", count: 200) + "…", "第二輪只讀新增的行")
     }
 
+    /// `lastReply` 是最後一筆 user（工具結果或新的提問）之後所有 assistant 文字，照原文保留換行；
+    /// 工具呼叫之前的過程文字不算，新的提問送出後就沒有。
+    func testLastReplyIsAssistantTextAfterLastUserEntry() async throws {
+        try fixture.register(pid: 4242, sessionId: "s1", status: "idle")
+        try fixture.appendTranscript(sessionId: "s1", [
+            ClaudeHomeFixture.userPrompt("補測試"),
+            ClaudeHomeFixture.assistantText("我先看看檔案。"),
+            ClaudeHomeFixture.toolUse("Read", input: ["file_path": "/w/a.swift"]),
+            ClaudeHomeFixture.toolResult(for: "t0", isError: false, text: "內容"),
+            ClaudeHomeFixture.assistantText("\n## 完成\n\n- 改了 `A.swift`\n"),
+            ClaudeHomeFixture.assistantText("測試通過。"),
+        ])
+        let done = await reader.activities(forPids: [4242])
+        XCTAssertEqual(done[4242]?.lastReply, "## 完成\n\n- 改了 `A.swift`\n\n測試通過。")
+
+        try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.userPrompt("再改一下")])
+        let next = await reader.activities(forPids: [4242])
+        XCTAssertNil(next[4242]?.lastReply, "新的提問送出後，上一輪的回覆不算")
+        XCTAssertEqual(next[4242]?.lastAnswer, "測試通過。", "通知用的預覽不受影響")
+
+        try fixture.appendTranscript(sessionId: "s1", [
+            ClaudeHomeFixture.toolUse("Bash", input: ["command": "ls"]),
+        ])
+        let toolOnly = await reader.activities(forPids: [4242])
+        XCTAssertNil(toolOnly[4242]?.lastReply, "只有工具呼叫、沒有文字時沒有回覆")
+    }
+
     func testSkipsMalformedTranscriptLines() async throws {
         try fixture.register(pid: 4242, sessionId: "s1", status: "idle")
         try fixture.appendTranscript(sessionId: "s1", [ClaudeHomeFixture.assistantText("好了"), "{broken"])

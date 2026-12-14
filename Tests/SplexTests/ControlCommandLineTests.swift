@@ -612,8 +612,9 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(codex.next, "splex tab wait ID --timeout 540")
         XCTAssertTrue(codex.note.contains("背景執行 wait"))
         XCTAssertTrue(codex.note.contains("最後的回覆"))
-        XCTAssertFalse(codex.note.contains("CLI 讀不到"))
-        XCTAssertTrue(claude.note.contains("CLI 讀不到"))
+        XCTAssertTrue(claude.note.contains("它停下來時，wait 與 status 的輸出會附上它最後的回覆"))
+        XCTAssertFalse(claude.note.contains("CLI 讀不到") || codex.note.contains("CLI 讀不到"))
+        XCTAssertFalse(claude.note.contains("codex 在等授權"), "等授權的限制只寫給 codex")
         XCTAssertEqual(
             ControlCommandLine.userActionAdvice("任務"),
             "若 wait 返回時有任務是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個任務、原因（reason 欄），不要馬上對這些任務再呼叫 wait（會立刻返回）。")
@@ -750,7 +751,7 @@ final class ControlCommandLineTests: XCTestCase {
 
     func testTabNewHelpCoversSpec47() throws {
         let help = try XCTUnwrap(ControlCommandLine.commandHelp("tab new"))
-        for phrase in ["沒有隔離", "git stash", "checkout", "reset", "全專案格式化", "DerivedData", "$TMPDIR", "CLI 讀不到",
+        for phrase in ["沒有隔離", "git stash", "checkout", "reset", "全專案格式化", "DerivedData", "$TMPDIR", "最後的回覆",
                        "第 N 個 Tab", "釋出名額", "任務的檢查", "不能混用", "splex tab list"] {
             XCTAssertTrue(help.contains(phrase), "tab new 說明缺少：\(phrase)")
         }

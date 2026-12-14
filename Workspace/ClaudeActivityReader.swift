@@ -48,7 +48,8 @@ actor ClaudeActivityReader {
                 status: registration.activityStatus,
                 statusChangedAt: registration.statusUpdatedAt.map { Date(timeIntervalSince1970: $0 / 1000) },
                 lastAnswer: log.main.lastAnswer,
-                subagents: log.subagents)
+                subagents: log.subagents,
+                lastReply: log.main.lastReply)
         }
         sessions = sessions.filter { activeSessions.contains($0.key) }
         registrations = registrations.filter { activePids.contains($0.key) }
@@ -211,6 +212,9 @@ private struct MainTranscript {
     /// 還找不到對話紀錄時為 nil（Claude Code 剛啟動、還沒寫出第一筆）。
     var follower: TranscriptFollower?
     var lastAnswer: String?
+    /// 最後一筆 user（工具結果或新的提問）之後所有 assistant 的文字區塊。Claude Code 每個內容區塊各寫一行，
+    /// 一輪的最後回覆是最後一次工具結果之後的文字；工具呼叫之前的過程文字遇到工具結果就清掉。
+    private var replyTexts: [String] = []
     /// 背景子代理結束的通知：toolUseId → （status、summary）。
     private var notifications: [String: (status: String, summary: String?)] = [:]
     /// 回報錯誤的工具結果：toolUseId → 錯誤文字。
@@ -225,10 +229,13 @@ private struct MainTranscript {
             guard let entry = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             switch entry["type"] as? String {
             case "assistant":
-                if let answer = AgentActivity.preview(TranscriptEntry.texts(in: entry).joined(separator: " ")) {
+                let texts = TranscriptEntry.texts(in: entry)
+                if let answer = AgentActivity.preview(texts.joined(separator: " ")) {
                     lastAnswer = answer
                 }
+                replyTexts += texts
             case "user":
+                replyTexts = []
                 for block in TranscriptEntry.blocks(in: entry) where block["type"] as? String == "tool_result" {
                     guard block["is_error"] as? Bool == true, let id = block["tool_use_id"] as? String else { continue }
                     errors[id] = String(TranscriptEntry.resultText(of: block).prefix(Self.failureReasonLength))
@@ -243,6 +250,13 @@ private struct MainTranscript {
             }
         }
         self.follower = follower
+    }
+
+    /// 最後一筆 user 之後的 assistant 文字，區塊之間空一行；沒有文字時是 nil（`splex tab wait`／`status` 用）。
+    var lastReply: String? {
+        let reply = replyTexts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        return reply.isEmpty ? nil : reply
     }
 
     /// 主對話記下的結果：背景子代理的結束通知優先，其次是回報錯誤的工具結果；都沒有時回傳 nil。

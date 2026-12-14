@@ -68,6 +68,11 @@ struct ClaudeHomeFixture {
               "message": ["role": "assistant", "content": [["type": "tool_use", "id": id, "name": name, "input": input]]]])
     }
 
+    /// 使用者送出的一則訊息（新的一輪）。
+    static func userPrompt(_ text: String) -> String {
+        line(["type": "user", "timestamp": "2026-10-19T10:00:00.000Z", "message": ["role": "user", "content": text]])
+    }
+
     static func toolResult(for toolUseId: String, isError: Bool, text: String) -> String {
         line(["type": "user", "timestamp": "2026-10-19T10:00:00.000Z",
               "message": ["role": "user", "content": [

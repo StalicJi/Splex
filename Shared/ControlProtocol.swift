@@ -316,7 +316,7 @@ struct ControlTabAgentSummary: Codable, Sendable, Equatable {
     var reason: String?
     var openedBy: OpenedBy?
     var createdAt: Date
-    /// 停下來時最近一輪完整的回覆（目前只有 codex）；JSON 只在有值時寫出，舊版 App 沒有這個欄位時是 nil。
+    /// 停下來（閒置）時最近一輪完整的回覆；JSON 只在有值時寫出，舊版 App 沒有這個欄位時是 nil。
     var lastReply: String?
 
     private enum CodingKeys: String, CodingKey {
