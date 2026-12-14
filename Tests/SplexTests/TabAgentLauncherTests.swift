@@ -57,6 +57,24 @@ final class TabAgentLauncherTests: XCTestCase {
         XCTAssertEqual(record.createdAt, Date(timeIntervalSince1970: 1_000))
     }
 
+    /// codex Tab agent 啟動時直接信任工作目錄，不會卡在「Trust this folder?」；claude 不帶這個設定。
+    func testCodexLaunchTrustsWorkingDirectory() throws {
+        _ = try launcher.launch(request("codex-tab", agent: .codex, directory: "/work/b"), by: origin)
+
+        let configuration = try XCTUnwrap(engine.createdSessions.last?.configuration)
+        XCTAssertEqual(configuration.command, CodexFolderTrust.launchCommand)
+        XCTAssertEqual(
+            configuration.environment[CodexFolderTrust.environmentKey],
+            #"projects={"/work/b"={trust_level="trusted"}}"#)
+        XCTAssertEqual(
+            configuration.environment[TaskManager.promptEnvironmentKey],
+            TabAgentBrief.launchPrompt(description: "請寫測試", name: "codex-tab"))
+
+        _ = try launcher.launch(request("claude-tab"), by: origin)
+        let claude = try XCTUnwrap(engine.createdSessions.last?.configuration)
+        XCTAssertNil(claude.environment[CodexFolderTrust.environmentKey])
+    }
+
     func testSixthLaunchIsRejected() throws {
         manager.newTab(in: workspaceA)
         var records: [TabAgentModel] = []

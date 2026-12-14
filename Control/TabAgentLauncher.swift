@@ -45,12 +45,12 @@ final class TabAgentLauncher {
         if request.agentType == .codex, isCodexActive(in: directory) {
             throw .codexAlreadyRunning(directory: directory)
         }
-        let launch = SessionLaunch(
-            command: TaskManager.launchCommand(for: request.agentType),
-            environment: [
-                TaskManager.promptEnvironmentKey: TabAgentBrief.launchPrompt(
-                    description: request.prompt, name: request.name)
-            ])
+        let prompt = TabAgentBrief.launchPrompt(description: request.prompt, name: request.name)
+        let launch = request.agentType == .codex
+            ? CodexFolderTrust.sessionLaunch(prompt: prompt, workingDirectory: request.workingDirectory)
+            : SessionLaunch(
+                command: TaskManager.launchCommand(for: request.agentType),
+                environment: [TaskManager.promptEnvironmentKey: prompt])
         let pane: AgentPane
         switch workspaces.openBackgroundTab(
             in: origin.workspaceID, workingDirectory: request.workingDirectory, launch: launch) {

@@ -740,6 +740,34 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(manager.tasks.first?.agentType, .codex)
     }
 
+    /// CLI 開的 codex 任務直接信任 worktree，不會卡在「Trust this folder?」；手動建立的照舊（見上一個測試）。
+    func testCLICodexTaskTrustsWorktree() async throws {
+        let manager = makeManager()
+        var codexDraft = draft
+        codexDraft.agentType = .codex
+
+        let id = try await manager.create(codexDraft, origin: origin)
+
+        let worktree = try XCTUnwrap(manager.task(id)?.worktreePath)
+        let configuration = try XCTUnwrap(engine.createdSessions.first?.configuration)
+        XCTAssertEqual(configuration.command, CodexFolderTrust.launchCommand)
+        XCTAssertEqual(
+            configuration.environment[CodexFolderTrust.environmentKey], CodexFolderTrust.override(for: worktree))
+        XCTAssertTrue(
+            configuration.environment[TaskManager.promptEnvironmentKey]?.contains(codexDraft.prompt) == true)
+    }
+
+    /// CLI 開的 claude 任務不帶信任設定。
+    func testCLIClaudeTaskHasNoCodexTrust() async throws {
+        let manager = makeManager()
+
+        _ = try await manager.create(draft, origin: origin)
+
+        let configuration = try XCTUnwrap(engine.createdSessions.first?.configuration)
+        XCTAssertEqual(configuration.command, TaskManager.launchCommand(for: .claude))
+        XCTAssertNil(configuration.environment[CodexFolderTrust.environmentKey])
+    }
+
     /// 照 Ghostty 在 macOS 的包法（`bash -c "exec -l <指令>"`）實際執行，開頭多寫 `exec` 會變成 exit 127。
     func testLaunchCommandRunsInGhosttyShell() throws {
         let bin = FileManager.default.temporaryDirectory.appendingPathComponent("TaskManagerTests-\(UUID().uuidString)")
