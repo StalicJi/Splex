@@ -345,18 +345,21 @@ enum ControlCommandLine {
         return "若 wait 返回時有\(surrounded)是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個\(leading)、原因（reason 欄），不要馬上對這些\(surrounded)再呼叫 wait（會立刻返回）。"
     }
     /// 原文來自 spec 4.4；Ruling 10 補上 Bash 工具預設 120 秒逾時的寫法。
-    private static let newTaskNote = "審閱與合併由使用者在 Splex 操作。\(backgroundWaitAdvice)\(userActionAdvice("任務"))"
-    private static func codexTaskNote(id: String) -> String {
-        "已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status \(id) 查詢。"
+    /// claude 與 codex 都引導去背景 `wait`，agent 最後的回覆隨輸出回來；codex 另外提醒等授權看不出來。
+    private static func newTaskNote(id: String, agentType: TaskAgent) -> String {
+        var note = "審閱與合併由使用者在 Splex 操作。\(replyAdvice)\(backgroundWaitAdvice)\(userActionAdvice("任務"))"
+        if !agentType.reportsWaitingForApproval {
+            note += "codex 在等授權時 Splex 看不出來，wait 可能等到逾時（結束碼 4）；需要時用 splex task status \(id) 查詢。"
+        }
+        return note
     }
 
     /// App 組 `tab.new` 回應時用的 `next`／`note`。claude 與 codex 都引導去背景 `wait`：
     /// 背景指令結束時 Claude Code 會叫醒開 Tab 的 agent，它最後的回覆也隨 `wait` 的輸出一起回來。
     static func tabAgentHints(id: String, agentType: TaskAgent, workspaceName: String, tabNumber: Int) -> (next: String?, note: String) {
         let sameDirectory = "新 Tab 和你在同一個目錄、沒有隔離；要隔離請用 splex task new。"
-        let reply = "它停下來時，wait 與 status 的輸出會附上它最後的回覆（\(replyBlockDescription)），不用另外讀檔；回覆超過 \(replyLengthText) 字會截斷，結果很長時仍請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下）。"
         let reporting = "回報時請告訴使用者是 \(workspaceName) 的第 \(tabNumber) 個 Tab；驗收完、不會再要它修改時，請執行 splex tab close \(id) 關掉它，才會釋出名額。"
-        var note = sameDirectory + reply + backgroundWaitAdvice + userActionAdvice("Tab agent") + reporting
+        var note = sameDirectory + replyAdvice + backgroundWaitAdvice + userActionAdvice("Tab agent") + reporting
         if !agentType.reportsWaitingForApproval {
             note += "codex 在等授權時 Splex 看不出來，wait 可能等到逾時（結束碼 4）；需要時用 splex tab status \(id) 查詢。"
         }
@@ -366,12 +369,21 @@ enum ControlCommandLine {
     /// 和 `AgentSummaries.maxReplyLength` 一致（CLI 不連結 App 的型別，這裡另外寫）。
     private static let replyLengthText = "4000"
     private static let replyBlockDescription = "夾在「--- <名稱>（<ID>）最後的回覆 ---」與「--- 回覆結束 ---」之間；--json 時是 lastReply"
+    private static let replyAdvice = "它停下來時，wait 與 status 的輸出會附上它最後的回覆（\(replyBlockDescription)），不用另外讀檔；回覆超過 \(replyLengthText) 字會截斷，結果很長時仍請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下）。"
 
-    /// Tab agent 閒置時附在 `tab status`／`wait` 輸出最後的回覆，照原文保留換行；前面空一行和欄位分開。
-    private static func replyBlocks(_ tabs: [ControlTabAgentSummary]) -> String {
-        tabs.compactMap { tab in
-            tab.lastReply.map { "\n--- \(tab.name)（\(tab.id)）最後的回覆 ---\n\($0)\n--- 回覆結束 ---\n" }
+    /// agent 閒置時附在 `status`／`wait` 輸出最後的回覆，照原文保留換行；前面空一行和欄位分開。
+    private static func replyBlocks(_ agents: [(name: String, id: String, reply: String?)]) -> String {
+        agents.compactMap { agent in
+            agent.reply.map { "\n--- \(agent.name)（\(agent.id)）最後的回覆 ---\n\($0)\n--- 回覆結束 ---\n" }
         }.joined()
+    }
+
+    private static func replyBlocks(_ tasks: [ControlTaskSummary]) -> String {
+        replyBlocks(tasks.map { ($0.name, $0.id, $0.lastReply) })
+    }
+
+    private static func replyBlocks(_ tabs: [ControlTabAgentSummary]) -> String {
+        replyBlocks(tabs.map { ($0.name, $0.id, $0.lastReply) })
     }
 
     /// CLI 自己產生的錯誤（參數錯誤、連不到 Splex），格式與結束碼和 App 回的失敗一致：
@@ -388,7 +400,7 @@ enum ControlCommandLine {
         }
         switch response {
         case .task(let task):
-            return (keyValueLines(task), "", exitCode)
+            return (keyValueLines(task) + replyBlocks([task]), "", exitCode)
         case .tasks(let tasks):
             return (table(tasks), "", exitCode)
         case .wait(let result):
@@ -396,7 +408,7 @@ enum ControlCommandLine {
             let stderr = result.timedOut
                 ? "splex: 等待逾時，上面是每個任務當下的狀態；要繼續等就再執行一次同樣的 wait。\n"
                 : ""
-            return (table(result.tasks) + goneLines, stderr, exitCode)
+            return (table(result.tasks) + goneLines + replyBlocks(result.tasks), stderr, exitCode)
         case .tabCreated(let created):
             let hints = [("next", created.next), ("note", created.note)].compactMap { key, value in value.map { (key, $0) } }
             return (keyValueLines(created.tab) + lines(hints), "", exitCode)
@@ -472,7 +484,6 @@ enum ControlCommandLine {
     }
 
     /// `next`／`note` 只在任務進行中時印出（`task new` 的結果一定是進行中）。
-    /// 看不出等授權的 agent（codex）不引導去 `wait`，只留 `note`。
     private static func keyValueLines(_ task: ControlTaskSummary) -> String {
         var pairs: [(String, String)] = [
             ("id", task.id),
@@ -487,12 +498,8 @@ enum ControlCommandLine {
             ("createdAt", task.createdAtText),
         ]
         if task.state == "working" {
-            if task.agentType.reportsWaitingForApproval {
-                pairs.append(("next", "splex task wait \(task.id) --timeout \(foregroundWaitTimeout)"))
-                pairs.append(("note", newTaskNote))
-            } else {
-                pairs.append(("note", codexTaskNote(id: task.id)))
-            }
+            pairs.append(("next", "splex task wait \(task.id) --timeout \(foregroundWaitTimeout)"))
+            pairs.append(("note", newTaskNote(id: task.id, agentType: task.agentType)))
         }
         return lines(pairs)
     }
@@ -616,7 +623,7 @@ enum ControlCommandLine {
             修正登入頁在 Safari 的排版問題，完成後執行測試。
             EOF
           codex 卡在授權畫面時，Splex 看到的是忙碌中，wait 不會把它當成停下來，可能等到逾時（結束碼 4）。
-          交給 codex 之後回報任務 ID 就好，結果由使用者在 Splex 審閱。
+          agent 停下來時，task wait 與 task status 會附上它最後的回覆（超過 4000 字截斷）；審閱與合併仍由使用者在 Splex 操作。
           --prompt 與 --prompt-file 一定要給其中一個；只有 --prompt-file - 會讀 stdin。描述最多 64 KiB。
           名稱建議用英文：名稱裡的英數字會變成 branch（例如 task/fix-login），全是中文時 branch 是日期編號。
           名稱去掉前後空白後 1–100 個字元，不能含換行、tab 等控制字元。
@@ -625,7 +632,7 @@ enum ControlCommandLine {
           由 CLI 開、還沒合併或丟棄的任務最多 5 個。
           task new 中途被中斷（例如 Bash 工具逾時或使用者中斷）時，任務可能已經建立；
           請先執行 splex task list 確認，再決定要不要重開。
-          成功時一行一個 key<TAB>value：id、name、agentType、branch、worktree 等，以及（claude 任務才有）可以直接複製的 wait 指令（next）。
+          成功時一行一個 key<TAB>value：id、name、agentType、branch、worktree 等，以及可以直接複製的 wait 指令（next）與 note。
         """
 
     private static let listSection = """
@@ -640,11 +647,13 @@ enum ControlCommandLine {
           state：working（進行中）、reviewing（等使用者審閱）、missing（worktree、branch 或 Workspace 不見了）、cleanupFailed（合併或丟棄後清理沒做完）。
           agent：running（工作中）、idle（閒置）、waiting（在等使用者，reason 說明原因）、
                  unknown（讀不到 agent 的狀態）、starting（agent 尚未啟動）、exited（沒有執行中的 agent，終端機回到 shell）。
+          agent 是 idle 時，欄位後面空一行，附上它最後的回覆，夾在「--- <名稱>（<ID>）最後的回覆 ---」與「--- 回覆結束 ---」之間（--json 時是 lastReply）。
         """
 
     private static let waitSection = """
         等待任務：splex task wait <ID>… [--timeout <秒>]
-          等到每個任務的 agent 停下來（閒置、在等使用者、已結束，或任務離開進行中）才返回，並印出每個任務最後的狀態。
+          等到每個任務的 agent 停下來（閒置、在等使用者、已結束，或任務離開進行中）才返回，並印出每個任務最後的狀態；
+          agent 閒置的任務另外附上它最後的回覆（格式同 splex task status）。
           一次可以給 1～32 個 ID；已不在清單的任務（可能已合併或丟棄，或 ID 有誤）列為 gone。
           --timeout 預設 1800 秒，範圍 0–86400，0 表示立刻檢查一次。逾時時結束碼 4，仍印出每個任務當下的狀態。
           在 Claude Code 裡請用背景執行：Bash 工具設定 run_in_background: true，再執行

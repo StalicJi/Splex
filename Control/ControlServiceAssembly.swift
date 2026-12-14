@@ -59,7 +59,8 @@ final class ControlServiceAssembly {
             })
         let summaries = AgentSummaries(
             workspaces: workspaces, agentState: agentState, tabPaneStatus: tabPaneStatus,
-            tabLastReply: { [weak window] in window?.tabAgentLastReply(of: $0) })
+            tabLastReply: { [weak window] in window?.tabAgentLastReply(of: $0) },
+            taskLastReply: { [weak window] in window?.taskLastReply(of: $0) })
         let taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
             poll: { tasks.task($0).map(summaries.task) },
             scheduleDeadline: WaitDeadline.scheduleOnMainRunLoop,

@@ -31,6 +31,8 @@ final class ControlCommandHandlerTests: XCTestCase {
     private var tabAgentStatus = AgentPaneStatus.none
     /// 所有 Tab agent 最後一輪的完整回覆（`AgentMonitor.lastReply(ofTabAgent:)`）。
     private var tabAgentReply: String?
+    /// 所有任務 agent 最後一輪的完整回覆（`AgentMonitor.lastReply(of:)`）。
+    private var taskAgentReply: String?
     /// `TabAgentLauncher` 建立紀錄時用的時間。
     private var launchTime = now
     private var refreshCount = 0
@@ -82,7 +84,8 @@ final class ControlCommandHandlerTests: XCTestCase {
             now: { Self.now })
         let summaries = AgentSummaries(
             workspaces: workspaces, agentState: agentState, tabPaneStatus: { [unowned self] _ in tabAgentStatus },
-            tabLastReply: { [unowned self] _ in tabAgentReply })
+            tabLastReply: { [unowned self] _ in tabAgentReply },
+            taskLastReply: { [unowned self] _ in taskAgentReply })
         taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
             poll: { [unowned self] in tasks.task($0).map(summaries.task) },
             now: { Self.now },
@@ -377,6 +380,28 @@ final class ControlCommandHandlerTests: XCTestCase {
         else { return XCTFail("預期單一任務") }
         XCTAssertEqual(claudeStatus.agentType, .claude)
         XCTAssertEqual(codexStatus.agentType, .codex)
+    }
+
+    /// agent 停下來時 task status 與 task wait 附上最後的回覆，太長時截斷。
+    func testTaskReplyIsReturnedByStatusAndWait() async throws {
+        let created = try createdSummary(await handler.handle(newTask(agentType: .codex)))
+        XCTAssertNil(created.lastReply)
+
+        taskAgentStatus = .idle
+        taskAgentReply = "完成：\n- 修好登入"
+        guard case .task(let status) = await handler.handle(request(.taskStatus(id: created.id))) else {
+            return XCTFail("預期單一任務")
+        }
+        XCTAssertEqual(status.lastReply, "完成：\n- 修好登入")
+        let (_, waiting) = await handler.startWait(request(.taskWait(ids: [created.id], timeout: 10)))
+        guard case .wait(let result) = await waiting.value else { return XCTFail("預期 task wait 結果") }
+        XCTAssertEqual(result.tasks.map(\.lastReply), ["完成：\n- 修好登入"])
+
+        taskAgentReply = String(repeating: "長", count: AgentSummaries.maxReplyLength + 1)
+        guard case .task(let long) = await handler.handle(request(.taskStatus(id: created.id))) else {
+            return XCTFail("預期單一任務")
+        }
+        XCTAssertTrue(try XCTUnwrap(long.lastReply).hasSuffix(AgentSummaries.clippedReplyNotice))
     }
 
     func testStatusUnknownIDIsNotFound() async {

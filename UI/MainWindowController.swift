@@ -388,7 +388,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         agentMonitor.paneStatus(ofTabAgent: tab)
     }
 
-    /// Tab agent 停下來時最後的回覆；控制通道（`AgentSummaries`）用。
+    /// 任務 agent 與 Tab agent 停下來時最後的回覆；控制通道（`AgentSummaries`）用。
+    func taskLastReply(of task: TaskModel) -> String? {
+        agentMonitor.lastReply(of: task)
+    }
+
     func tabAgentLastReply(of tab: TabAgentModel) -> String? {
         agentMonitor.lastReply(ofTabAgent: tab)
     }

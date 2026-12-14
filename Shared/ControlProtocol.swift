@@ -234,9 +234,11 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
     var reason: String?
     var openedBy: OpenedBy?
     var createdAt: Date
+    /// agent 停下來（閒置）時最近一輪完整的回覆；JSON 只在有值時寫出，舊版 App 沒有這個欄位時是 nil。
+    var lastReply: String?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, agentType, branch, worktreePath, state, agent, reason, openedBy, createdAt
+        case id, name, agentType, branch, worktreePath, state, agent, reason, openedBy, createdAt, lastReply
     }
 
     init(
@@ -249,7 +251,8 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         agent: String?,
         reason: String?,
         openedBy: OpenedBy?,
-        createdAt: Date
+        createdAt: Date,
+        lastReply: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -261,6 +264,7 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         self.reason = reason
         self.openedBy = openedBy
         self.createdAt = createdAt
+        self.lastReply = lastReply
     }
 
     init(from decoder: Decoder) throws {
@@ -284,6 +288,7 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
             throw DecodingError.dataCorruptedError(forKey: .createdAt, in: container, debugDescription: "createdAt 不是 ISO 8601 時間：\(createdText)")
         }
         createdAt = created
+        lastReply = try container.decodeIfPresent(String.self, forKey: .lastReply)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -298,6 +303,7 @@ struct ControlTaskSummary: Codable, Sendable, Equatable {
         try container.encode(reason, forKey: .reason)
         try container.encode(openedBy, forKey: .openedBy)
         try container.encode(createdAtText, forKey: .createdAt)
+        try container.encodeIfPresent(lastReply, forKey: .lastReply)
     }
 
     var createdAtText: String { SummaryTimestamp.text(createdAt) }

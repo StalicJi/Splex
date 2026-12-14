@@ -299,6 +299,19 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertEqual(object["workspaceName"] as? String, "app")
     }
 
+    func testTaskSummaryLastReplyIsOptional() throws {
+        let task = ControlTaskSummary(
+            id: "X", name: "n", agentType: .claude, branch: "task/n", worktreePath: "/w", state: "working",
+            agent: "idle", reason: nil, openedBy: nil, createdAt: Date(timeIntervalSince1970: 1_792_764_000))
+        XCTAssertNil(try jsonObject(task)["lastReply"], "沒有回覆時不寫這個欄位")
+
+        var replied = task
+        replied.lastReply = "完成\n- A"
+        XCTAssertEqual(try jsonObject(replied)["lastReply"] as? String, "完成\n- A")
+        let data = try ControlProtocol.makeEncoder().encode(ControlResponse.task(replied))
+        XCTAssertEqual(try ControlResponse.decode(data, for: .taskStatus(id: "X")), .task(replied))
+    }
+
     /// `lastReply` 只在有值時寫出；沒有這個欄位的 JSON（舊版 App）解成 nil。
     func testTabSummaryLastReplyIsOptional() throws {
         XCTAssertNil(try jsonObject(tabSummary)["lastReply"], "沒有回覆時不寫這個欄位")

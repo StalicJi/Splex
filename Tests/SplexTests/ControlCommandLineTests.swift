@@ -226,7 +226,8 @@ final class ControlCommandLineTests: XCTestCase {
             "每個任務的 agent 停下來",
             "交給一個新的 agent（claude 或 codex）執行",
             "什麼時候用：",
-            "id、name、agentType、branch、worktree 等，以及（claude 任務才有）可以直接複製的 wait 指令（next）。",
+            "id、name、agentType、branch、worktree 等，以及可以直接複製的 wait 指令（next）與 note。",
+            "task wait 與 task status 會附上它最後的回覆",
         ] {
             XCTAssertTrue(full.contains(new), "新句子缺少：\(new)")
         }
@@ -322,7 +323,6 @@ final class ControlCommandLineTests: XCTestCase {
         return codex
     }
 
-    private static let codexNote = "已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 查詢。"
 
     func testKeyValueOutputPutsAgentTypeAfterName() {
         let lines = ControlCommandLine.render(.task(codexSummary), json: false).stdout.split(separator: "\n").map(String.init)
@@ -339,19 +339,35 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(rows[1].last.map(String.init), "codex")
     }
 
-    func testCodexTaskNewHasNoWaitHint() {
+    /// codex 任務也引導去背景 wait（回覆隨 wait 回來），另外提醒等授權看不出來。
+    func testCodexTaskPrintsWaitHint() {
         let lines = ControlCommandLine.render(.task(codexSummary), json: false).stdout.split(separator: "\n").map(String.init)
 
-        XCTAssertFalse(lines.contains { $0.hasPrefix("next\t") })
-        XCTAssertTrue(lines.contains("note\t" + Self.codexNote))
+        XCTAssertTrue(lines.contains("next\tsplex task wait 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 --timeout 540"))
+        let note = lines.first { $0.hasPrefix("note\t") } ?? ""
+        XCTAssertTrue(note.hasPrefix("note\t審閱與合併由使用者在 Splex 操作。"))
+        XCTAssertTrue(note.contains("最後的回覆"))
+        XCTAssertTrue(note.hasSuffix("codex 在等授權時 Splex 看不出來，wait 可能等到逾時（結束碼 4）；需要時用 splex task status 5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33 查詢。"))
+        let claudeNote = ControlCommandLine.render(.task(summary), json: false).stdout
+        XCTAssertTrue(claudeNote.contains("最後的回覆"))
+        XCTAssertFalse(claudeNote.contains("codex 在等授權"))
     }
 
-    func testCodexTaskStatusHasNoWaitHint() {
-        let output = ControlCommandLine.render(.task(codexSummary), json: false)
+    /// agent 停下來時，task status 與 wait 在原本的輸出後面附上最後的回覆。
+    func testRenderTaskReplyAfterStatusAndWait() {
+        var done = summary
+        done.state = "reviewing"
+        done.agent = "idle"
+        done.lastReply = "完成：\n- 修好登入"
+        let block = "--- fix-login（5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33）最後的回覆 ---\n完成：\n- 修好登入\n--- 回覆結束 ---\n"
 
-        XCTAssertFalse(output.stdout.contains("splex task wait"))
-        XCTAssertFalse(output.stdout.contains("next\t"))
-        XCTAssertTrue(output.stdout.contains("note\t" + Self.codexNote + "\n"))
+        let status = ControlCommandLine.render(.task(done), json: false)
+        XCTAssertTrue(status.stdout.hasSuffix("createdAt\t2026-10-23T14:00:00Z\n\n" + block), status.stdout)
+
+        let wait = ControlCommandLine.render(.wait(ControlWaitResult(tasks: [done, summary], gone: ["X"], timedOut: false)), json: false)
+        XCTAssertTrue(wait.stdout.hasSuffix("\n\n" + block), wait.stdout)
+        XCTAssertEqual(wait.stdout.components(separatedBy: "最後的回覆 ---").count, 2, "沒有回覆的不印")
+        XCTAssertFalse(ControlCommandLine.render(.tasks([done]), json: false).stdout.contains("最後的回覆"), "清單維持一列一個")
     }
 
     func testCodexTaskThatIsNotWorkingHasNeitherNextNorNote() {

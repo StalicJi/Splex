@@ -132,7 +132,8 @@ struct TaskNewArguments: Sendable, Equatable {
 - `list`／`wait` 的表格把 `agentType` 加在**最後一欄**：`id`、`name`、`state`、`agent`、`reason`、`openedBy`、`agentType`。插在中間會讓既有欄位往後移，以欄位位置讀取的人會讀錯欄。`--help` 裡列出欄名順序的說明同步更新。
 - **codex 任務不引導去 `wait`**：`next`／`note` 依 `agentType.reportsWaitingForApproval` 決定。
   - claude（`true`）：照現在，`next` 是可直接複製的 `splex task wait <ID> --timeout 540`，`note` 是背景執行與逾時的說明。
-  - codex（`false`）：不印 `next`；`note` 改成「已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status <ID> 查詢。」
+  - codex（`false`）：~~不印 `next`；`note` 改成「已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status <ID> 查詢。」~~
+    **2026-12-14 改**（使用者要求 `splex task new` 開的任務照 Tab agent 的做法回報結果）：claude 與 codex 都印 `next`（`splex task wait <ID> --timeout 540`）；`note` 是「審閱與合併由使用者在 Splex 操作。」＋「它停下來時，wait 與 status 的輸出會附上它最後的回覆…」＋背景 wait 提醒＋使用者處理提醒，codex 再加「codex 在等授權時 Splex 看不出來，wait 可能等到逾時（結束碼 4）；需要時用 splex task status <ID> 查詢。」agent 閒置時 `task status`／`task wait` 附上最後的回覆（格式與 `lastReply` 欄位同 Tab agent spec 4.4）。
 
 ### 5.5 `--help`
 

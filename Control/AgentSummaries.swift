@@ -9,8 +9,9 @@ final class AgentSummaries {
     private let agentState: AgentStopState
     /// 只用來判斷 Tab agent 的前景還是不是 agent（6.7 的提示）；`agent` 欄位由 `agentState` 評估。
     private let tabPaneStatus: (TabAgentModel) -> AgentPaneStatus
-    /// Tab agent 停下來時最後的回覆（`AgentMonitor.lastReply(ofTabAgent:)`）。
+    /// 停下來時最後的回覆（`AgentMonitor.lastReply(ofTabAgent:)`／`lastReply(of:)`）。
     private let tabLastReply: (TabAgentModel) -> String?
+    private let taskLastReply: (TaskModel) -> String?
 
     /// 回覆最多附這麼多字，32 個 Tab agent 一起 wait 時輸出也不會太大；更長的結果請 agent 寫進結果檔。
     static let maxReplyLength = 4000
@@ -19,12 +20,14 @@ final class AgentSummaries {
     init(
         workspaces: WorkspaceManager, agentState: AgentStopState,
         tabPaneStatus: @escaping (TabAgentModel) -> AgentPaneStatus,
-        tabLastReply: @escaping (TabAgentModel) -> String? = { _ in nil }
+        tabLastReply: @escaping (TabAgentModel) -> String? = { _ in nil },
+        taskLastReply: @escaping (TaskModel) -> String? = { _ in nil }
     ) {
         self.workspaces = workspaces
         self.agentState = agentState
         self.tabPaneStatus = tabPaneStatus
         self.tabLastReply = tabLastReply
+        self.taskLastReply = taskLastReply
     }
 
     /// `evaluation` 為 nil 時 `agent`、`reason` 留空。
@@ -49,6 +52,7 @@ final class AgentSummaries {
     func task(_ task: TaskModel) -> (summary: ControlTaskSummary, hasStopped: Bool) {
         let evaluation = agentState.evaluate(task)
         var summary = Self.taskSummary(of: task, evaluation: evaluation)
+        summary.lastReply = taskLastReply(task).map(Self.clipped)
         if let notice = worktreeTabAgentsNotice(under: task.worktreePath) {
             summary.reason = [summary.reason, notice].compactMap { $0 }.joined(separator: "；")
         }

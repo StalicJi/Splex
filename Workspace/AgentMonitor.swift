@@ -70,10 +70,19 @@ final class AgentMonitor {
         resolve(manager.agentPane(ofTabAgent: tab))
     }
 
-    /// Tab agent 停下來（閒置）時最近一輪完整的回覆，給 `splex tab status`／`wait`；在忙、讀不到或沒有回覆時是 nil。
+    /// 任務 agent 停下來（閒置）時最近一輪完整的回覆，給 `splex task status`／`wait`。
+    func lastReply(of task: TaskModel) -> String? {
+        idleReply(in: manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID))
+    }
+
+    /// Tab agent 停下來（閒置）時最近一輪完整的回覆，給 `splex tab status`／`wait`。
     func lastReply(ofTabAgent tab: TabAgentModel) -> String? {
-        guard let pane = manager.agentPane(ofTabAgent: tab), let activity = activity(for: pane.sessionID),
-              activity.status == .idle else { return nil }
+        idleReply(in: manager.agentPane(ofTabAgent: tab))
+    }
+
+    /// 在忙、讀不到或沒有回覆時是 nil：在忙時手上的是上一輪的回覆，不能當成結果。
+    private func idleReply(in pane: AgentPane?) -> String? {
+        guard let pane, let activity = activity(for: pane.sessionID), activity.status == .idle else { return nil }
         return activity.lastReply
     }
 
