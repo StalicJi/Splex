@@ -29,6 +29,8 @@ final class ControlCommandHandlerTests: XCTestCase {
     private var taskAgentStatus = AgentPaneStatus.busy
     /// 所有 Tab agent 窗格的狀態；預設前景不是 agent（假 Session 前景有程式，所以評估成 starting）。
     private var tabAgentStatus = AgentPaneStatus.none
+    /// 所有 Tab agent 最後一輪的完整回覆（`AgentMonitor.lastReply(ofTabAgent:)`）。
+    private var tabAgentReply: String?
     /// `TabAgentLauncher` 建立紀錄時用的時間。
     private var launchTime = now
     private var refreshCount = 0
@@ -79,7 +81,8 @@ final class ControlCommandHandlerTests: XCTestCase {
             },
             now: { Self.now })
         let summaries = AgentSummaries(
-            workspaces: workspaces, agentState: agentState, tabPaneStatus: { [unowned self] _ in tabAgentStatus })
+            workspaces: workspaces, agentState: agentState, tabPaneStatus: { [unowned self] _ in tabAgentStatus },
+            tabLastReply: { [unowned self] _ in tabAgentReply })
         taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
             poll: { [unowned self] in tasks.task($0).map(summaries.task) },
             now: { Self.now },
@@ -565,6 +568,35 @@ final class ControlCommandHandlerTests: XCTestCase {
         assertFailure(
             await handler.handle(request(.tabStatus(id: "not-a-uuid"))), .badRequest,
             containing: "Tab agent ID 必須是完整的 UUID：not-a-uuid")
+    }
+
+    /// codex 做完時 status 與 wait 附上最後的回覆，太長時截斷。
+    func testCodexTabReplyIsReturnedByStatusAndWait() async throws {
+        let created = try createdTab(await handler.handle(newTab(name: "review", agentType: .codex)))
+        XCTAssertEqual(created.next, "splex tab wait \(created.tab.id) --timeout 540", "codex 也引導去背景 wait")
+        XCTAssertNil(created.tab.lastReply)
+        tabAgentStatus = .busy
+        _ = await handler.handle(request(.tabStatus(id: created.tab.id)))
+
+        tabAgentStatus = .idle
+        tabAgentReply = "完成：\n- 改了 A"
+        guard case .tabAgent(let status) = await handler.handle(request(.tabStatus(id: created.tab.id))) else {
+            return XCTFail("預期單一 Tab agent")
+        }
+        XCTAssertEqual(status.lastReply, "完成：\n- 改了 A")
+        let (_, waiting) = await handler.startWait(request(.tabWait(ids: [created.tab.id], timeout: 10)))
+        guard case .tabWait(let result) = await waiting.value else {
+            return XCTFail("預期 tab wait 結果")
+        }
+        XCTAssertEqual(result.tabs.map(\.lastReply), ["完成：\n- 改了 A"])
+
+        tabAgentReply = String(repeating: "長", count: AgentSummaries.maxReplyLength + 1)
+        guard case .tabAgent(let long) = await handler.handle(request(.tabStatus(id: created.tab.id))) else {
+            return XCTFail("預期單一 Tab agent")
+        }
+        let clipped = try XCTUnwrap(long.lastReply)
+        XCTAssertTrue(clipped.hasPrefix(String(repeating: "長", count: AgentSummaries.maxReplyLength)))
+        XCTAssertTrue(clipped.hasSuffix(AgentSummaries.clippedReplyNotice))
     }
 
     // MARK: - tab.close（spec 4.8）

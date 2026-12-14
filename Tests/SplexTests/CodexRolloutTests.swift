@@ -32,6 +32,33 @@ final class CodexRolloutTests: XCTestCase {
         XCTAssertTrue(rollout.isFinished)
     }
 
+    /// `lastReply` 是最後一輪完整的回覆（保留換行與 Markdown），只代表最近做完的那一輪。
+    func testLastReplyKeepsFullTextOfLatestFinishedTurn() throws {
+        let reply = "## 完成\n\n- 改了 `A.swift`\n- **測試** 通過\n" + String(repeating: "長", count: 300)
+        try fixture.appendRollout(url, [
+            CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z"),
+            CodexHomeFixture.taskComplete(at: "2026-10-20T10:00:05.000Z", lastMessage: "\n" + reply + "\n\n"),
+        ])
+        var rollout = CodexRollout(url: url)
+        rollout.readNewLines()
+        XCTAssertEqual(rollout.lastReply, reply)
+
+        try fixture.appendRollout(url, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:01:00.000Z")])
+        rollout.readNewLines()
+        XCTAssertNil(rollout.lastReply, "新的一輪開始後，上一輪的回覆不算")
+
+        try fixture.appendRollout(url, [CodexHomeFixture.turnAborted(at: "2026-10-20T10:01:05.000Z")])
+        rollout.readNewLines()
+        XCTAssertNil(rollout.lastReply, "被中斷的一輪沒有回覆")
+
+        try fixture.appendRollout(url, [
+            CodexHomeFixture.taskStarted(at: "2026-10-20T10:02:00.000Z"),
+            CodexHomeFixture.taskComplete(at: "2026-10-20T10:02:05.000Z", lastMessage: "  \n"),
+        ])
+        rollout.readNewLines()
+        XCTAssertNil(rollout.lastReply, "只有空白的回覆當成沒有")
+    }
+
     func testInterruptedTurnFollowsLatestEvent() throws {
         try fixture.appendRollout(url, [
             CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z"),

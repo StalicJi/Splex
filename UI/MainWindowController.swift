@@ -388,6 +388,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         agentMonitor.paneStatus(ofTabAgent: tab)
     }
 
+    /// Tab agent 停下來時最後的回覆；控制通道（`AgentSummaries`）用。
+    func tabAgentLastReply(of tab: TabAgentModel) -> String? {
+        agentMonitor.lastReply(ofTabAgent: tab)
+    }
+
     /// 任務 worktree 裡還有 agent 在跑的 Tab agent 數量；和 `task status` 的 `reason` 提示同一個條件。
     func activeTabAgentCount(inWorktreeOf task: TaskModel) -> Int {
         manager.tabAgents(under: task.worktreePath).filter { tabAgentPaneStatus(of: $0) != .none }.count

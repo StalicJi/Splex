@@ -528,13 +528,34 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(output.exitCode, 0)
     }
 
-    func testRenderTabCreatedForCodexHasNoNext() {
+    func testRenderTabCreatedForCodexPrintsNext() {
         let output = ControlCommandLine.render(.tabCreated(tabCreated(agentType: .codex)), json: false)
 
         let lines = output.stdout.split(separator: "\n").map(String.init)
-        XCTAssertFalse(lines.contains { $0.hasPrefix("next\t") })
+        XCTAssertTrue(lines.contains("next\tsplex tab wait 8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C --timeout 540"))
         XCTAssertEqual(lines.last.map { $0.hasPrefix("note\t") }, true)
-        XCTAssertTrue(lines.last?.hasSuffix("codex 在等授權時 Splex 看不出來，wait 可能等到逾時；需要時用 splex tab status 8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C 查詢。") == true)
+        XCTAssertTrue(lines.last?.hasSuffix("codex 在等授權時 Splex 看不出來，wait 可能等到逾時（結束碼 4）；需要時用 splex tab status 8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C 查詢。") == true)
+    }
+
+    /// codex 停下來時，status 與 wait 在原本的輸出後面附上最後的回覆，照原文保留換行。
+    func testRenderTabReplyAfterStatusAndWait() {
+        var codex = tabAgentSummary
+        codex.agentType = .codex
+        codex.agent = "idle"
+        codex.reason = nil
+        codex.lastReply = "完成：\n- 改了\tA"
+        let block = "--- write-tests（8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C）最後的回覆 ---\n完成：\n- 改了\tA\n--- 回覆結束 ---\n"
+
+        let status = ControlCommandLine.render(.tabAgent(codex), json: false)
+        XCTAssertTrue(status.stdout.hasPrefix("id\t8B0E3C4A-1F2D-4E5B-9A6C-7D8E9F0A1B2C\n"))
+        XCTAssertTrue(status.stdout.hasSuffix("createdAt\t2026-10-23T14:00:00Z\n\n" + block), status.stdout)
+
+        let wait = ControlCommandLine.render(.tabWait(ControlTabWaitResult(tabs: [codex, tabAgentSummary], gone: ["X"], timedOut: false)), json: false)
+        XCTAssertTrue(wait.stdout.hasSuffix("已不在（窗格已關閉，或 ID 有誤；用 splex tab list 查）\n\n" + block), wait.stdout)
+        XCTAssertEqual(wait.stdout.components(separatedBy: "最後的回覆 ---").count, 2, "沒有回覆的不印")
+
+        let list = ControlCommandLine.render(.tabAgents([codex]), json: false)
+        XCTAssertFalse(list.stdout.contains("最後的回覆"), "清單維持一列一個")
     }
 
     func testRenderTabStatusHasNoNextOrNote() {
@@ -588,8 +609,11 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertFalse(claude.note.contains("任務"))
         XCTAssertTrue(claude.note.hasSuffix("回報時請告訴使用者是 app 的第 3 個 Tab；驗收完、不會再要它修改時，請執行 splex tab close ID 關掉它，才會釋出名額。"))
         XCTAssertTrue(codex.note.contains("splex tab close ID"))
-        XCTAssertNil(codex.next)
-        XCTAssertFalse(codex.note.contains("run_in_background") || codex.note.contains("600000"))
+        XCTAssertEqual(codex.next, "splex tab wait ID --timeout 540")
+        XCTAssertTrue(codex.note.contains("背景執行 wait"))
+        XCTAssertTrue(codex.note.contains("最後的回覆"))
+        XCTAssertFalse(codex.note.contains("CLI 讀不到"))
+        XCTAssertTrue(claude.note.contains("CLI 讀不到"))
         XCTAssertEqual(
             ControlCommandLine.userActionAdvice("任務"),
             "若 wait 返回時有任務是 waiting、unknown 或 starting，代表它在等使用者到 Splex 處理：請告訴使用者是哪個任務、原因（reason 欄），不要馬上對這些任務再呼叫 wait（會立刻返回）。")

@@ -120,7 +120,8 @@ Session 重啟（例如使用者在窗格裡重新啟動終端機）會換新的
   2. 「它的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下），wait 返回後再讀。」
   3. 背景執行 `wait` 的提醒（與 `task` 相同的內容，把「任務」換成「Tab agent」）。
   4. 「回報時請告訴使用者是 <Workspace> 的第 <N> 個 Tab；驗收完、不會再要它修改時，請執行 splex tab close <ID> 關掉它，才會釋出名額。」
-- codex：沒有 `next`；`note` 是上面 1、2、4，加上「codex 在等授權時 Splex 看不出來，wait 可能等到逾時；需要時用 splex tab status <ID> 查詢。」
+- codex：~~沒有 `next`；`note` 是上面 1、2、4，加上「codex 在等授權時 Splex 看不出來，wait 可能等到逾時；需要時用 splex tab status <ID> 查詢。」~~
+  **2026-12-14 改**（使用者決定：Claude 開給 codex 的 Tab 做完要自動回報）：`next` 和 claude 一樣是 `splex tab wait <ID> --timeout 540`；`note` 依序是 1、「codex 停下來時，wait 與 status 的輸出會附上它最後的回覆…（超過 4000 字截斷，結果很長時仍請指定結果檔）」、3、4，加上「codex 在等授權時 Splex 看不出來，wait 可能等到逾時（結束碼 4）；需要時用 splex tab status <ID> 查詢。」背景執行的 `wait` 一結束，Claude Code 就會叫醒開 Tab 的 agent，回覆隨輸出一起回來。
 
 ```
 $ splex tab new --name write-tests --prompt-file - <<'EOF'
@@ -147,6 +148,8 @@ id	name	agent	reason	workspace	tab	openedBy	agentType
 
 `tab wait` 的文字輸出和 `tab list` 同欄位；已不在的 ID 另起一列 `gone<TAB><ID><TAB>已不在（窗格已關閉，或 ID 有誤；用 splex tab list 查）`。結束碼和 `task` 相同：0 成功（含全部 `gone`）、1 Splex 拒絕、2 參數錯誤、3 連不到 Splex、4 `wait` 逾時。
 
+**最後的回覆（2026-12-14 新增）**：codex 閒置（`agent` 是 `idle`）且最近一輪做完時，`tab status` 與 `tab wait` 在原本的輸出後面空一行，逐一附上「`--- <名稱>（<ID>）最後的回覆 ---`」、回覆原文（保留換行）、「`--- 回覆結束 ---`」；`tab list` 不附。回覆取自 codex 紀錄 `task_complete` 的 `last_agent_message`（`CodexRollout.lastReply`），新的一輪開始或被中斷就清掉，所以不會拿上一輪的回覆。超過 4000 字截斷並註明（`AgentSummaries.maxReplyLength`）。claude 的 Tab agent 目前沒有這個欄位。
+
 **依 `task`／`tab` 參數化的字串**（`Shared/ControlCommandLine.swift` 與 `Control/ControlCommandHandler.swift` 現在寫死 task 的部分）：`usage()` 的「用法見 splex task <指令> --help」、`--name` 錯誤訊息的「建議用英文」（tab 不加）、`newTaskNote` 開頭的「審閱與合併由使用者在 Splex 操作」（tab 不用）、`userActionAdvice` 的「任務」、逾時訊息「每個任務當下的狀態」、handler 的「任務 ID 必須是完整的 UUID」與「task.wait 需要 1–32 個任務 ID」、`gone` 的說明文字。
 
 ### 4.5 傳輸格式
@@ -165,7 +168,7 @@ id	name	agent	reason	workspace	tab	openedBy	agentType
   ```
 
   `workspaceName`／`tabNumber` 是窗格**目前**的位置（窗格被拖走會跟著變）；`openedBy.workspaceName` 是開啟當下請求者的 Workspace 名稱（不變）。
-- `tab.new` 的結果是 `{"tab":{…},"next":"…"|null,"note":"…"}`，`--json` 時 claude 也拿得到 `note`。`tab.status` 的結果是單一 Tab agent 物件；`tab.list` 是 `{"tabs":[…]}`；`tab.wait` 是 `{"tabs":[…],"gone":["<ID>"],"timedOut":false}`；`tab.close` 是 `{"id":"…","name":"…","workspaceName":"…"}`。
+- `tab.new` 的結果是 `{"tab":{…},"next":"…"|null,"note":"…"}`，`--json` 時 claude 也拿得到 `note`。`tab.status` 的結果是單一 Tab agent 物件；`tab.list` 是 `{"tabs":[…]}`；`tab.wait` 是 `{"tabs":[…],"gone":["<ID>"],"timedOut":false}`；Tab agent 物件在有回覆時多一個 `lastReply`（字串，沒有時不寫出這個鍵，舊版 CLI 會忽略）；`tab.close` 是 `{"id":"…","name":"…","workspaceName":"…"}`。
 - **回應一律依送出的指令解碼**：`ControlClient` 以 `ControlResponse.decode(_:for:)` 依指令種類選擇解碼方式。現有 `ControlResponse.init(from:)` 靠猜鍵名決定種類（`Shared/ControlProtocol.swift:296-313`），遇到 tab 回應會解錯，所以移除，只留一條解碼路徑；測試輔助（例如 `ControlSocketTestSupport`）跟著改用 `decode(_:for:)`。既有 `task` 回應的 JSON 不變。
 - **版本**：既有請求與回應的 JSON 都沒有變，`ControlProtocol.version` 維持 2；`cliVersion` 升到 `0.3.0`。新版 CLI 對舊版 App 送 `tab.*`，舊版 App 回 `unsupported`（現有機制），訊息附雙方協定版本與「請重開 Splex」。
 

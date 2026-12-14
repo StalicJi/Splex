@@ -9,14 +9,22 @@ final class AgentSummaries {
     private let agentState: AgentStopState
     /// 只用來判斷 Tab agent 的前景還是不是 agent（6.7 的提示）；`agent` 欄位由 `agentState` 評估。
     private let tabPaneStatus: (TabAgentModel) -> AgentPaneStatus
+    /// Tab agent 停下來時最後的回覆（`AgentMonitor.lastReply(ofTabAgent:)`）。
+    private let tabLastReply: (TabAgentModel) -> String?
+
+    /// 回覆最多附這麼多字，32 個 Tab agent 一起 wait 時輸出也不會太大；更長的結果請 agent 寫進結果檔。
+    static let maxReplyLength = 4000
+    static let clippedReplyNotice = "\n…（後面已截斷；完整內容在它自己的 Tab，或請它寫進結果檔）"
 
     init(
         workspaces: WorkspaceManager, agentState: AgentStopState,
-        tabPaneStatus: @escaping (TabAgentModel) -> AgentPaneStatus
+        tabPaneStatus: @escaping (TabAgentModel) -> AgentPaneStatus,
+        tabLastReply: @escaping (TabAgentModel) -> String? = { _ in nil }
     ) {
         self.workspaces = workspaces
         self.agentState = agentState
         self.tabPaneStatus = tabPaneStatus
+        self.tabLastReply = tabLastReply
     }
 
     /// `evaluation` 為 nil 時 `agent`、`reason` 留空。
@@ -54,8 +62,13 @@ final class AgentSummaries {
         let summary = ControlTabAgentSummary(
             id: tab.id.description, name: tab.name, agentType: tab.agentType, workingDirectory: tab.workingDirectory,
             workspaceName: location.workspaceName, tabNumber: location.tabNumber, agent: evaluation.agent,
-            reason: evaluation.reason, openedBy: OpenedBy(workspaceName: tab.origin.workspaceName), createdAt: tab.createdAt)
+            reason: evaluation.reason, openedBy: OpenedBy(workspaceName: tab.origin.workspaceName), createdAt: tab.createdAt,
+            lastReply: tabLastReply(tab).map(Self.clipped))
         return (summary, evaluation.hasStopped)
+    }
+
+    private static func clipped(_ reply: String) -> String {
+        reply.count <= maxReplyLength ? reply : reply.prefix(maxReplyLength) + clippedReplyNotice
     }
 
     /// `limit_reached` 訊息裡的一行，讓使用者知道該關哪個 Tab。

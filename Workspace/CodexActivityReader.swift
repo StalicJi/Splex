@@ -37,7 +37,8 @@ actor CodexActivityReader {
             }
             activities[process.pid] = AgentActivity(
                 sessionId: thread.id, status: status(of: main, processStartedAt: process.startedAt),
-                statusChangedAt: main.statusChangedAt, lastAnswer: main.lastAnswer, subagents: subagents)
+                statusChangedAt: main.statusChangedAt, lastAnswer: main.lastAnswer, subagents: subagents,
+                lastReply: main.lastReply)
         }
         rollouts = rollouts.filter { usedPaths.contains($0.key) }
         return activities

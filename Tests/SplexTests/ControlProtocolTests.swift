@@ -299,6 +299,20 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertEqual(object["workspaceName"] as? String, "app")
     }
 
+    /// `lastReply` 只在有值時寫出；沒有這個欄位的 JSON（舊版 App）解成 nil。
+    func testTabSummaryLastReplyIsOptional() throws {
+        XCTAssertNil(try jsonObject(tabSummary)["lastReply"], "沒有回覆時不寫這個欄位")
+
+        var replied = tabSummary
+        replied.lastReply = "完成\n- A"
+        XCTAssertEqual(try jsonObject(replied)["lastReply"] as? String, "完成\n- A")
+        let data = try ControlProtocol.makeEncoder().encode(ControlResponse.tabAgent(replied))
+        XCTAssertEqual(try ControlResponse.decode(data, for: .tabStatus(id: "X")), .tabAgent(replied))
+
+        let old = #"{"id":"X","name":"n","agentType":"codex","workingDirectory":"/","workspaceName":"w","tabNumber":null,"agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00Z"}"#
+        XCTAssertNil(try JSONDecoder().decode(ControlTabAgentSummary.self, from: Data(old.utf8)).lastReply)
+    }
+
     func testTabSummaryFailsToDecodeUnknownAgentType() {
         let json = #"{"id":"X","name":"n","agentType":"gemini","workingDirectory":"/","workspaceName":"w","tabNumber":null,"agent":null,"reason":null,"openedBy":null,"createdAt":"2026-10-23T14:00:00Z"}"#
         XCTAssertThrowsError(try JSONDecoder().decode(ControlTabAgentSummary.self, from: Data(json.utf8)))

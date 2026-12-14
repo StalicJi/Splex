@@ -481,6 +481,39 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.paneStatus(ofTabAgent: tab), .busy)
     }
 
+    /// codex Tab agent 做完一輪時給完整回覆；新的一輪開始後就沒有（不會拿上一輪的回覆當結果）。
+    func testCodexTabAgentLastReplyOnlyWhenIdle() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let pane = try XCTUnwrap(manager.workspace(a)?.selectedTab?.activePaneID)
+        let launcher = TabAgentLauncher(workspaces: manager, inspectProcess: { _ in nil })
+        let tab = try launcher.launch(
+            TabAgentRequest(name: "review", prompt: "看一下", agentType: .codex, workingDirectory: "/work/a"),
+            by: TaskOrigin(workspaceID: a, paneID: pane, workspaceName: "A"))
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        session.codingAgent = .codex
+        session.foregroundProcessID = 4343
+        let start = codexStart
+        let monitor = AgentMonitor(
+            manager: manager, reader: ClaudeActivityReader(home: fixture.home),
+            codexReader: CodexActivityReader(home: codexFixture.home),
+            inspectProcess: { pid in AgentProcess(pid: pid, startedAt: start, workingDirectory: "/work/a") })
+        let rollout = try codexFixture.addThread(id: "th1", cwd: "/work/a", createdAt: codexStart + 1, updatedAt: codexStart + 2)
+        try codexFixture.appendRollout(rollout, [
+            CodexHomeFixture.taskStarted(at: "2026-10-20T10:00:00.000Z"),
+            CodexHomeFixture.taskComplete(at: "2026-10-20T10:00:05.000Z", lastMessage: "完成：\n- 改了 A"),
+        ])
+
+        refresh(monitor)
+        XCTAssertEqual(monitor.paneStatus(ofTabAgent: tab), .idle)
+        XCTAssertEqual(monitor.lastReply(ofTabAgent: tab), "完成：\n- 改了 A")
+
+        try codexFixture.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: "2026-10-20T10:01:00.000Z")])
+        refresh(monitor)
+        XCTAssertEqual(monitor.paneStatus(ofTabAgent: tab), .busy)
+        XCTAssertNil(monitor.lastReply(ofTabAgent: tab))
+    }
+
     // MARK: - 標題列
 
     func testPaneHeaderShowsSubagentCount() {

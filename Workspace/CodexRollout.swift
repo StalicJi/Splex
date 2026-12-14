@@ -12,6 +12,9 @@ struct CodexRollout: Sendable {
     private(set) var status: AgentActivity.Status?
     private(set) var statusChangedAt: Date?
     private(set) var lastAnswer: String?
+    /// 最近做完的那一輪完整的回覆（`last_agent_message` 去掉前後空白，保留換行與 Markdown）；
+    /// 新的一輪開始或被中斷時清掉，不會拿上一輪的回覆當成這一輪的結果。`splex tab wait` 回給開 Tab 的 agent。
+    private(set) var lastReply: String?
     /// 最後一個工具呼叫的名稱。
     private(set) var activity: String?
     private(set) var startedAt: Date?
@@ -45,17 +48,21 @@ struct CodexRollout: Sendable {
                 status = .busy
                 statusChangedAt = time
                 wasAborted = false
+                lastReply = nil
             case ("event_msg", "task_complete"):
                 status = .idle
                 statusChangedAt = time
                 wasAborted = false
-                lastAnswer = (payload["last_agent_message"] as? String).flatMap(AgentActivity.preview)
+                let message = payload["last_agent_message"] as? String
+                lastAnswer = message.flatMap(AgentActivity.preview)
+                lastReply = message.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
             case ("event_msg", "turn_aborted"):
                 // 被中斷的一輪沒有回答；清掉上一輪的，busy → idle 才不會拿舊回答發「回答完成」。
                 status = .idle
                 statusChangedAt = time
                 wasAborted = true
                 lastAnswer = nil
+                lastReply = nil
             case ("response_item", "function_call"), ("response_item", "custom_tool_call"):
                 activity = payload["name"] as? String ?? activity
             default:

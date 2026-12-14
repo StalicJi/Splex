@@ -350,17 +350,31 @@ enum ControlCommandLine {
         "已交給 codex。codex 在等授權時 Splex 看不出來，wait 可能等到逾時。請回報任務 ID，結果由使用者在 Splex 審閱；需要時用 splex task status \(id) 查詢。"
     }
 
-    /// App 組 `tab.new` 回應時用的 `next`／`note`；codex 看不出等授權，不引導去 `wait`。
+    /// App 組 `tab.new` 回應時用的 `next`／`note`。claude 與 codex 都引導去背景 `wait`：
+    /// 背景指令結束時 Claude Code 會叫醒開 Tab 的 agent，codex 的回覆也隨 `wait` 的輸出一起回來。
     static func tabAgentHints(id: String, agentType: TaskAgent, workspaceName: String, tabNumber: Int) -> (next: String?, note: String) {
         let sameDirectory = "新 Tab 和你在同一個目錄、沒有隔離；要隔離請用 splex task new。"
-        let resultFile = "它的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下），wait 返回後再讀。"
         let reporting = "回報時請告訴使用者是 \(workspaceName) 的第 \(tabNumber) 個 Tab；驗收完、不會再要它修改時，請執行 splex tab close \(id) 關掉它，才會釋出名額。"
+        let next = "splex tab wait \(id) --timeout \(foregroundWaitTimeout)"
         guard agentType.reportsWaitingForApproval else {
-            let codexLimit = "codex 在等授權時 Splex 看不出來，wait 可能等到逾時；需要時用 splex tab status \(id) 查詢。"
-            return (nil, sameDirectory + resultFile + reporting + codexLimit)
+            let reply = "codex 停下來時，wait 與 status 的輸出會附上它最後的回覆（\(replyBlockDescription)），不用另外讀檔；回覆超過 \(replyLengthText) 字會截斷，結果很長時仍請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下）。"
+            let codexLimit = "codex 在等授權時 Splex 看不出來，wait 可能等到逾時（結束碼 4）；需要時用 splex tab status \(id) 查詢。"
+            return (next, sameDirectory + reply + backgroundWaitAdvice + userActionAdvice("Tab agent") + reporting + codexLimit)
         }
+        let resultFile = "它的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，請在描述裡指定 repo 外的結果檔（例如 $TMPDIR 底下），wait 返回後再讀。"
         let note = sameDirectory + resultFile + backgroundWaitAdvice + userActionAdvice("Tab agent") + reporting
-        return ("splex tab wait \(id) --timeout \(foregroundWaitTimeout)", note)
+        return (next, note)
+    }
+
+    /// 和 `AgentSummaries.maxReplyLength` 一致（CLI 不連結 App 的型別，這裡另外寫）。
+    private static let replyLengthText = "4000"
+    private static let replyBlockDescription = "夾在「--- <名稱>（<ID>）最後的回覆 ---」與「--- 回覆結束 ---」之間；--json 時是 lastReply"
+
+    /// codex 停下來時附在 `tab status`／`wait` 輸出最後的回覆，照原文保留換行；前面空一行和欄位分開。
+    private static func replyBlocks(_ tabs: [ControlTabAgentSummary]) -> String {
+        tabs.compactMap { tab in
+            tab.lastReply.map { "\n--- \(tab.name)（\(tab.id)）最後的回覆 ---\n\($0)\n--- 回覆結束 ---\n" }
+        }.joined()
     }
 
     /// CLI 自己產生的錯誤（參數錯誤、連不到 Splex），格式與結束碼和 App 回的失敗一致：
@@ -390,7 +404,7 @@ enum ControlCommandLine {
             let hints = [("next", created.next), ("note", created.note)].compactMap { key, value in value.map { (key, $0) } }
             return (keyValueLines(created.tab) + lines(hints), "", exitCode)
         case .tabAgent(let tab):
-            return (keyValueLines(tab), "", exitCode)
+            return (keyValueLines(tab) + replyBlocks([tab]), "", exitCode)
         case .tabAgents(let tabs):
             return (table(tabs), "", exitCode)
         case .tabWait(let result):
@@ -398,7 +412,7 @@ enum ControlCommandLine {
             let stderr = result.timedOut
                 ? "splex: 等待逾時，上面是每個 Tab agent 當下的狀態；要繼續等就再執行一次同樣的 wait。\n"
                 : ""
-            return (table(result.tabs) + goneLines, stderr, exitCode)
+            return (table(result.tabs) + goneLines + replyBlocks(result.tabs), stderr, exitCode)
         case .tabClosed(let closed):
             return (lines([("closed", closed.id), ("name", closed.name), ("workspace", closed.workspaceName)]), "", exitCode)
         case .failure(_, let message):
@@ -657,7 +671,8 @@ enum ControlCommandLine {
             分工：哪些檔案歸誰改，兩邊不要改同一個檔案。
             commit：建議由你統一 commit；子 agent 不要 commit、git stash、git checkout、git reset，也不要全專案格式化，以免吃進或弄掉對方的改動。
             build 與測試：避免兩邊同時跑（會搶 DerivedData 等鎖）。
-            結果：它的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，指定 repo 外的結果檔（例如 $TMPDIR/<名稱>.md），不要放在 repo 裡，以免被 git add -A 一起 commit，wait 返回後再讀。
+            結果：claude 的回覆只顯示在它自己的 Tab，CLI 讀不到；需要結果時，指定 repo 外的結果檔（例如 $TMPDIR/<名稱>.md），不要放在 repo 裡，以免被 git add -A 一起 commit，wait 返回後再讀。
+              codex 停下來時，wait 與 status 會附上它最後的回覆（超過 4000 字截斷）；結果很長時一樣指定結果檔。
           --prompt 與 --prompt-file 一定要給其中一個；只有 --prompt-file - 會讀 stdin。描述最多 64 KiB。
           名稱不會變成 branch，用中文或英文都可以；去掉前後空白後 1–100 個字元，不能含換行、tab 等控制字元。
           codex 卡在授權畫面時，Splex 看到的是忙碌中，wait 可能等到逾時（結束碼 4）；需要時用 splex tab status <ID> 查詢。
@@ -667,7 +682,7 @@ enum ControlCommandLine {
           任務 ID 與 Tab agent ID 不能混用。
           tab new 中途被中斷（例如 Bash 工具逾時或使用者中斷）時，Tab 可能已經開了；
           請先執行 splex tab list 確認，再決定要不要重開。
-          成功時一行一個 key<TAB>value：id、name、agentType、workingDirectory、workspace、tab 等，以及（claude 才有）可以直接複製的 wait 指令（next）與 note。
+          成功時一行一個 key<TAB>value：id、name、agentType、workingDirectory、workspace、tab 等，以及可以直接複製的 wait 指令（next）與 note。
         """
 
     private static let tabListSection = """
@@ -681,11 +696,13 @@ enum ControlCommandLine {
           ID 是完整的 Tab agent ID（tab new 或 tab list 印出的 UUID），不是任務 ID。輸出一行一個 key<TAB>value。
           agent：running（工作中）、idle（閒置）、waiting（在等使用者，reason 說明原因）、
                  unknown（讀不到 agent 的狀態）、starting（前景不是該 agent：還在啟動，或已改跑別的程式，60 秒後算停下來）、exited（沒有執行中的 agent，終端機回到 shell）。
+          codex 閒置時，欄位後面空一行，附上它最後的回覆，夾在「--- <名稱>（<ID>）最後的回覆 ---」與「--- 回覆結束 ---」之間（--json 時是 lastReply）。
         """
 
     private static let tabWaitSection = """
         等待 Tab agent：splex tab wait <ID>… [--timeout <秒>]
-          等到每個 Tab agent 停下來（閒置、在等使用者或已結束）才返回，並印出每個 Tab agent 最後的狀態。
+          等到每個 Tab agent 停下來（閒置、在等使用者或已結束）才返回，並印出每個 Tab agent 最後的狀態；
+          閒置的 codex 另外附上它最後的回覆（格式同 splex tab status）。
           一次可以給 1～32 個 ID；已不在的 ID（窗格已關閉，或 ID 有誤）列為 gone。
           --timeout 預設 1800 秒，範圍 0–86400，0 表示立刻檢查一次。逾時時結束碼 4，仍印出每個 Tab agent 當下的狀態。
           在 Claude Code 裡請用背景執行：Bash 工具設定 run_in_background: true，再執行

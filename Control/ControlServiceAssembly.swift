@@ -57,7 +57,9 @@ final class ControlServiceAssembly {
                 guard let workspaces else { return nil }
                 return workspaces.location(ofTabAgent: tab).map { workspaces.status(of: $0.sessionID, in: $0.workspaceID) }
             })
-        let summaries = AgentSummaries(workspaces: workspaces, agentState: agentState, tabPaneStatus: tabPaneStatus)
+        let summaries = AgentSummaries(
+            workspaces: workspaces, agentState: agentState, tabPaneStatus: tabPaneStatus,
+            tabLastReply: { [weak window] in window?.tabAgentLastReply(of: $0) })
         let taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
             poll: { tasks.task($0).map(summaries.task) },
             scheduleDeadline: WaitDeadline.scheduleOnMainRunLoop,

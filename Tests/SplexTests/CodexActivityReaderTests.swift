@@ -105,6 +105,7 @@ final class CodexActivityReaderTests: XCTestCase {
         XCTAssertEqual(activity.sessionId, "resumed")
         XCTAssertEqual(activity.status, .idle)
         XCTAssertEqual(activity.lastAnswer, "接回後的回答")
+        XCTAssertEqual(activity.lastReply, "接回後的回答")
     }
 
     func testClaudeCodeOriginatorIsIgnored() async throws {

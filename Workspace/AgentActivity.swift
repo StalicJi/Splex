@@ -22,6 +22,8 @@ struct AgentActivity: Equatable, Sendable {
     /// 主對話最後一則有文字的 assistant 訊息，已整理成預覽（`preview(_:)`）。
     let lastAnswer: String?
     let subagents: [Subagent]
+    /// 最近做完的那一輪完整的回覆；目前只有 Codex 有（`CodexRollout.lastReply`），Claude Code 是 nil。
+    var lastReply: String? = nil
 
     /// 通知用的預覽：先移除 Markdown 標記（`**`、反引號、程式碼區塊開頭的語言標籤），
     /// 再把連續空白（含換行）合併成一個空格、去掉控制字元，太長時截斷加「…」。空字串回傳 nil。
