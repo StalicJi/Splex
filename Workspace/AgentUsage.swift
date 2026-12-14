@@ -30,8 +30,14 @@ struct AgentUsage: Equatable, Sendable {
     /// 跟畫面上的數字合併，避免顯示退回比較舊的數字：同時開著好幾個 session 時，
     /// 很久沒對話的那個仍會把自己手上的舊數字寫進快照檔（見 statusline 腳本）。5 小時與每週各自用 `AgentUsageWindow.fresher` 比；
     /// 讀到的數字至少有一個區間被採用才算有更新，否則沿用畫面上的更新時間，太久沒更新時照樣變淡。
+    ///
+    /// Codex 不逐區間合併：每筆紀錄都列出目前方案的全部區間（Plus 有 5 小時與每週，Pro 只有每週），
+    /// 較新的那筆整份採用，換方案後才不會留著前一個方案的區間。
     func keepingFresher(than displayed: AgentUsage?) -> AgentUsage {
         guard let displayed, displayed.provider == provider else { return self }
+        if provider == .codex {
+            return updatedAt >= displayed.updatedAt ? self : displayed
+        }
         let merged = windows.keepingFresher(than: displayed.windows)
         return AgentUsage(provider: provider, fiveHour: merged.fiveHour, weekly: merged.weekly, updatedAt: merged.updatedAt)
     }

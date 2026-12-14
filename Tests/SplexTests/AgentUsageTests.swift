@@ -144,6 +144,33 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(older.keepingFresher(than: nil), older, "畫面上還沒有數字時直接顯示")
     }
 
+    /// Pro 方案（`plan_type` 是 `prolite`）只有每週區間：`primary` 是 10080 分鐘、`secondary` 是 null。
+    func testCodexProRecordHasOnlyWeeklyWindow() throws {
+        let line = #"{"timestamp":"2026-12-14T08:07:15.795Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":2.0,"window_minutes":10080,"resets_at":1797836486},"secondary":null,"plan_type":"prolite"}}}"#
+        let usage = try XCTUnwrap(AgentUsageParser.codex(fromRolloutTail: line, fileDate: Date()))
+        XCTAssertNil(usage.fiveHour)
+        XCTAssertEqual(usage.weekly?.usedPercent, 2)
+    }
+
+    /// Codex 每筆紀錄都列出目前方案的全部區間：換方案後照最新一筆顯示，不留下前一個方案的區間。
+    func testCodexUsageFollowsLatestRecordWhenPlanChanges() {
+        func codex(_ fiveHour: AgentUsageWindow?, _ weekly: AgentUsageWindow?, at seconds: TimeInterval) -> AgentUsage {
+            AgentUsage(provider: .codex, fiveHour: fiveHour, weekly: weekly, updatedAt: Date(timeIntervalSince1970: seconds))
+        }
+        func seen(_ percent: Double, resetsAt: TimeInterval, at seconds: TimeInterval) -> AgentUsageWindow {
+            AgentUsageWindow(usedPercent: percent, resetsAt: Date(timeIntervalSince1970: resetsAt),
+                             observedAt: Date(timeIntervalSince1970: seconds))
+        }
+        let plus = codex(seen(97, resetsAt: 5_000, at: 1_000), seen(37, resetsAt: 600_000, at: 1_000), at: 1_000)
+        let pro = codex(nil, seen(2, resetsAt: 900_000, at: 2_000), at: 2_000)
+
+        XCTAssertEqual(pro.keepingFresher(than: plus), pro, "升級 Pro：5h 變成沒有資料（顯示「—」）")
+        XCTAssertEqual(plus.keepingFresher(than: pro), pro, "較舊的紀錄不會蓋掉畫面上的數字")
+
+        let backToPlus = codex(seen(4, resetsAt: 20_000, at: 3_000), seen(3, resetsAt: 900_000, at: 3_000), at: 3_000)
+        XCTAssertEqual(backToPlus.keepingFresher(than: pro), backToPlus, "換回 Plus：5h 回來")
+    }
+
     /// 定時讀取讀到舊 session 寫的快照時，狀態列維持原本的數字；同一區間用量上升時照常更新。
     func testStatusViewIgnoresOlderSnapshot() throws {
         let reader = try makeReader()
