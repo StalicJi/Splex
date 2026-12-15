@@ -1,10 +1,10 @@
 import Foundation
 import os
 
-/// 一次 `task.new`、`tab.new` 或 `tab.close` 的稽核紀錄（Agent CLI spec 5「上限與開啟者」、Tab agent CLI spec 5「稽核」）。
+/// 一次 `task.new`、`task.discard`、`tab.new` 或 `tab.close` 的稽核紀錄（Agent CLI spec 5「上限與開啟者」、Tab agent CLI spec 5「稽核」）。
 struct ControlAuditEntry: Equatable {
     enum Kind: String {
-        case task, tab, tabClose
+        case task, taskDiscard, tab, tabClose
     }
 
     let kind: Kind
@@ -21,6 +21,8 @@ struct ControlAuditEntry: Equatable {
     let outcome: String
     /// 成功開啟，或要求關閉的 Tab agent 窗格；任務與被拒絕的 `tab.new` 沒有。
     var paneID: PaneID? = nil
+    /// `task.new`／`tab.new` 要求 codex 不經授權、沒有沙箱（`--full-access`）。
+    var fullAccess = false
 }
 
 @MainActor
@@ -40,7 +42,15 @@ struct LoggerControlAuditLog: ControlAuditLog {
                 task.new requester=\(entry.requester.description, privacy: .public) \
                 opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
                 name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) branch=\(entry.branch ?? "-", privacy: .public) \
+                fullAccess=\(entry.fullAccess, privacy: .public) \
                 outcome=\(entry.outcome, privacy: .public) prompt=\(entry.prompt, privacy: .private)
+                """)
+        case .taskDiscard:
+            logger.notice("""
+                task.discard requester=\(entry.requester.description, privacy: .public) \
+                opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
+                name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) branch=\(entry.branch ?? "-", privacy: .public) \
+                outcome=\(entry.outcome, privacy: .public)
                 """)
         case .tab:
             let pane = entry.paneID?.description ?? "-"
@@ -48,6 +58,7 @@ struct LoggerControlAuditLog: ControlAuditLog {
                 tab.new requester=\(entry.requester.description, privacy: .public) \
                 opener=\(entry.openerWorkspaceName, privacy: .public) peer=\(peer, privacy: .public) \
                 name=\(entry.name, privacy: .public) agentType=\(entry.agentType.rawValue, privacy: .public) pane=\(pane, privacy: .public) \
+                fullAccess=\(entry.fullAccess, privacy: .public) \
                 outcome=\(entry.outcome, privacy: .public) prompt=\(entry.prompt, privacy: .private)
                 """)
         case .tabClose:
@@ -139,6 +150,7 @@ final class ControlCommandHandler {
     private let tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>
     private let launcher: TabAgentLauncher
     private let closer: TabAgentCloser
+    private let discarder: TaskDiscarder
     private let refreshAgents: (@escaping () -> Void) -> Void
     private let log: ControlAuditLog
     private let activity: ActivityHolding
@@ -148,7 +160,7 @@ final class ControlCommandHandler {
         registry: SessionTokenRegistry, workspaces: WorkspaceManager, tasks: TaskManager, summaries: AgentSummaries,
         taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>,
         tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>, launcher: TabAgentLauncher, closer: TabAgentCloser,
-        refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog, activity: ActivityHolding
+        discarder: TaskDiscarder, refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog, activity: ActivityHolding
     ) {
         self.registry = registry
         self.workspaces = workspaces
@@ -158,6 +170,7 @@ final class ControlCommandHandler {
         self.tabWaits = tabWaits
         self.launcher = launcher
         self.closer = closer
+        self.discarder = discarder
         self.refreshAgents = refreshAgents
         self.log = log
         self.activity = activity
@@ -177,6 +190,8 @@ final class ControlCommandHandler {
             return .tasks(tasks.tasks.map(currentSummary))
         case .taskStatus(let id):
             return taskStatus(id)
+        case .taskDiscard(let id):
+            return await discardTask(id, peerPID: request.peerPID, by: requester)
         case .tabNew(let arguments):
             return openTab(NewRequest(arguments: arguments, cwd: request.cwd, peerPID: request.peerPID), by: requester)
         case .tabList:
@@ -267,7 +282,7 @@ final class ControlCommandHandler {
         log.record(ControlAuditEntry(
             kind: .task, requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: request.peerPID,
             name: request.arguments.name, prompt: request.arguments.prompt, agentType: request.arguments.agentType,
-            branch: branch, outcome: outcome))
+            branch: branch, outcome: outcome, fullAccess: request.arguments.fullAccess))
         return response
     }
 
@@ -278,13 +293,21 @@ final class ControlCommandHandler {
         guard arguments.prompt.utf8.count <= ControlProtocol.maxPromptBytes else {
             throw Rejection(code: .tooLarge, message: "任務描述超過 64 KiB。")
         }
+        try Self.validateFullAccess(arguments.fullAccess, agentType: arguments.agentType)
         let directory = Self.resolvedDirectory(repo: arguments.repo, cwd: request.cwd)
         guard let defaults = await tasks.formDefaults(forDirectory: directory) else {
             throw Rejection(code: .notARepository, message: "不在 Git repository 裡，或 repository 沒有任何本機 branch：\(directory)")
         }
         return TaskManager.Draft(
             repositoryRoot: defaults.repositoryRoot, baseBranch: try validatedBase(arguments.base, defaults: defaults),
-            name: name, prompt: arguments.prompt, agentType: arguments.agentType)
+            name: name, prompt: arguments.prompt, agentType: arguments.agentType, fullAccess: arguments.fullAccess)
+    }
+
+    /// 只有 codex 有「不經授權、沒有沙箱」的啟動方式。
+    private static func validateFullAccess(_ fullAccess: Bool, agentType: TaskAgent) throws {
+        guard !fullAccess || agentType == .codex else {
+            throw Rejection(code: .badRequest, message: "--full-access 只能搭配 --agent codex。")
+        }
     }
 
     /// 和 CLI 的本機檢查相同：去掉前後空白後 1–100 個字元，不含 Unicode Cc 類的控制字元。
@@ -339,7 +362,7 @@ final class ControlCommandHandler {
         log.record(ControlAuditEntry(
             kind: .tab, requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: request.peerPID,
             name: request.arguments.name, prompt: request.arguments.prompt, agentType: request.arguments.agentType,
-            branch: nil, outcome: outcome, paneID: paneID))
+            branch: nil, outcome: outcome, paneID: paneID, fullAccess: request.arguments.fullAccess))
         return response
     }
 
@@ -351,11 +374,13 @@ final class ControlCommandHandler {
         guard arguments.prompt.utf8.count <= ControlProtocol.maxPromptBytes else {
             throw Rejection(code: .tooLarge, message: "描述超過 64 KiB。")
         }
+        try Self.validateFullAccess(arguments.fullAccess, agentType: arguments.agentType)
         guard workspaces.directoryExists(atPath: request.cwd) else {
             throw Rejection(code: .badRequest, message: "工作目錄不存在或不是資料夾：\(request.cwd)")
         }
         return TabAgentRequest(
-            name: name, prompt: arguments.prompt, agentType: arguments.agentType, workingDirectory: request.cwd)
+            name: name, prompt: arguments.prompt, agentType: arguments.agentType, workingDirectory: request.cwd,
+            fullAccess: arguments.fullAccess)
     }
 
     private func launchTab(_ request: TabAgentRequest, by origin: TaskOrigin) throws -> TabAgentModel {
@@ -469,6 +494,85 @@ final class ControlCommandHandler {
         }
     }
 
+    // MARK: - task.discard
+
+    /// 和 `tab.close` 一樣先讓 `AgentMonitor` 重讀一次，用上一輪的狀態會丟掉剛開始工作的任務；讀完要重新找一次任務。
+    private func discardTask(_ id: String, peerPID: Int32?, by requester: Requester) async -> ControlResponse {
+        let task: TaskModel
+        do {
+            let taskID = TaskID(try validatedID(id, kind: .task))
+            guard tasks.task(taskID) != nil else { throw Rejection(code: .notFound, message: "找不到任務 \(id)") }
+            await refreshAgentStatuses()
+            guard let current = tasks.task(taskID) else { throw Rejection(code: .notFound, message: "找不到任務 \(id)") }
+            task = current
+        } catch {
+            return Self.rejection(for: error).response
+        }
+        activity.begin()
+        defer { activity.end() }
+        // 和 task.new 相同：開始清理後就跑完，連線斷掉也不中途停下。
+        let response = await Task { await self.performDiscard(task, by: requester) }.value
+        let outcome: String = switch response {
+        case .taskDiscarded: "discarded \(task.id)"
+        case .failure(let code, let message): "rejected \(code.rawValue): \(message)"
+        default: "unexpected"
+        }
+        log.record(ControlAuditEntry(
+            kind: .taskDiscard, requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: peerPID,
+            name: task.name, prompt: "", agentType: task.agentType, branch: task.branch, outcome: outcome))
+        return response
+    }
+
+    private func performDiscard(_ task: TaskModel, by requester: Requester) async -> ControlResponse {
+        do {
+            try await discarder.discard(task, by: requester.paneID)
+            return .taskDiscarded(ControlTaskDiscarded(id: task.id.description, name: task.name, branch: task.branch))
+        } catch let error as TaskDiscardError {
+            return discardRejection(for: error, task: task).response
+        } catch {
+            return Self.rejection(for: error).response
+        }
+    }
+
+    private func discardRejection(for error: TaskDiscardError, task: TaskModel) -> Rejection {
+        let name = "「\(task.name)」"
+        let refused = "沒有丟棄\(name)："
+        let askUser = "要放棄這些修改時，請使用者到 Splex 畫面上丟棄。"
+        switch error {
+        case .notOpener:
+            return Rejection(
+                code: .forbidden,
+                message: "\(name)不是這個終端機用 splex task new 開的，不能丟棄；請開它的 agent 丟棄，或請使用者在 Splex 畫面上丟棄。")
+        case .notActive(let state):
+            return Rejection(
+                code: .notDiscardable,
+                message: "\(refused)任務目前是 \(state)，不能用 CLI 丟棄；請使用者到 Splex 畫面上處理（例如重試清理或移除紀錄）。")
+        case .agentNotStopped(let agent, let reason):
+            let detail = reason.map { "（\($0)）" } ?? ""
+            return Rejection(
+                code: .agentNotStopped,
+                message: "\(refused)agent 是 \(agent)\(detail)，確定停下來（idle 或 exited）才能丟棄。還在工作就用 splex task wait \(task.id) 等它停下來；在等使用者或讀不到狀態時，請使用者到 Splex 查看。")
+        case .tabAgentsInWorktree(let tabs):
+            let lines = tabs.map { "\($0.id)\t\(summaries.limitLine($0))" }
+            return Rejection(
+                code: .notDiscardable,
+                message: (["\(refused)worktree 裡還有 \(tabs.count) 個 Tab agent，請先用 splex tab close <ID> 關掉（不是你開的請使用者關）："] + lines)
+                    .joined(separator: "\n"))
+        case .uncommittedChanges(let count):
+            return Rejection(
+                code: .notDiscardable,
+                message: "\(refused)worktree 有 \(count) 個檔案還沒 commit（\(task.worktreePath)）。請先 commit 並合併；\(askUser)")
+        case .unmergedCommits(let count):
+            return Rejection(
+                code: .notDiscardable,
+                message: "\(refused)\(task.branch) 有 \(count) 個 commit 還沒合併進 \(task.baseBranch)。用 merge 或 fast-forward 合併後再丟棄（squash 合併看不出已合併）；\(askUser)")
+        case .cleanupFailed(let step, let message):
+            return Rejection(
+                code: .gitFailed,
+                message: "\(name)的 Workspace 已關閉，但清理停在 \(step.rawValue)：\(message)\n任務還佔著名額，請使用者到 Splex 畫面上重試清理。")
+        }
+    }
+
     private func currentSummary(of task: TaskModel) -> ControlTaskSummary {
         summaries.task(task).summary
     }
@@ -573,6 +677,8 @@ final class ControlCommandHandler {
                 message: (["已有 \(counted.count) 個由 CLI 開啟的任務："] + lines).joined(separator: "\n"))
         case TaskManagerError.invalidDraft(let problem):
             return Rejection(code: .invalidDraft, message: problem)
+        case TaskManagerError.notFound:
+            return Rejection(code: .notFound, message: "任務已不在（可能剛被使用者合併或丟棄）。")
         case is GitError, is TaskGitError:
             return Rejection(code: .gitFailed, message: TaskManager.describe(error))
         default:

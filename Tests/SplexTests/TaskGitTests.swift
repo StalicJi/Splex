@@ -45,6 +45,38 @@ final class TaskGitTests: XCTestCase {
         XCTAssertEqual(head, first, "從基底 commit 開出，不是 main 最新的 commit")
     }
 
+    /// `splex task discard` 靠 `commitCount(from: refs/heads/<基底>, to: …)` 判斷任務是否已合併：
+    /// merge 與 fast-forward 之後是 0；squash 合併產生新的 commit，任務的 commit 仍算沒合併。
+    func testCommitCountFromBaseShowsWhetherTaskWasMerged() async throws {
+        let base = try await git.commit(of: "main", repository: repository.path)
+        try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "task/a", baseCommit: base)
+        try run("commit", "-q", "--allow-empty", "-m", "task work", in: URL(fileURLWithPath: worktreePath))
+        let repo = repository.path
+
+        let worktree = URL(fileURLWithPath: worktreePath)
+        func unmerged(_ tip: String = "refs/heads/task/a") async throws -> Int {
+            try await git.commitCount(from: "refs/heads/main", to: tip, repository: repo)
+        }
+
+        let before = try await unmerged()
+        XCTAssertEqual(before, 1)
+
+        try run("merge", "-q", "--ff-only", "task/a")
+        let afterFastForward = try await unmerged()
+        XCTAssertEqual(afterFastForward, 0)
+
+        try run("commit", "-q", "--allow-empty", "-m", "more work", in: worktree)
+        try run("merge", "-q", "--squash", "task/a")
+        try run("commit", "-q", "--allow-empty", "-m", "squash")
+        let afterSquash = try await unmerged()
+        XCTAssertEqual(afterSquash, 1, "squash 合併看不出已合併")
+
+        try run("merge", "-q", "--no-ff", "-m", "Merge branch 'task/a'", "task/a")
+        let head = try await git.commit(of: "HEAD", repository: worktreePath)
+        let afterMerge = try await unmerged(head)
+        XCTAssertEqual(afterMerge, 0)
+    }
+
     /// repo 上一層還沒有 `<repo>.worktrees` 資料夾時也能建立。
     func testAddWorktreeCreatesMissingParentFolder() async throws {
         XCTAssertFalse(FileManager.default.fileExists(atPath: parent.appendingPathComponent("repo.worktrees").path))

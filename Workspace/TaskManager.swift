@@ -39,6 +39,12 @@ struct DiscardSummary: Equatable {
     let worktreePath: String
 }
 
+/// `TaskManager.unsettledWork` 的結果。
+struct UnsettledWork: Equatable {
+    let uncommittedCount: Int
+    let unmergedCommitCount: Int
+}
+
 /// 建任務表單的預設值。
 struct TaskFormDefaults: Equatable {
     let repositoryRoot: String
@@ -77,6 +83,8 @@ final class TaskManager {
         var prompt: String
         var agentType: TaskAgent = .claude
         var acceptanceCriteria: [String] = []
+        /// 只有 CLI 開的 codex 任務會用到（`splex task new --full-access`）。
+        var fullAccess = false
     }
 
     private(set) var tasks: [TaskModel]
@@ -242,7 +250,8 @@ final class TaskManager {
             description: draft.prompt, criteria: draft.acceptanceCriteria, checks: checks)
         // 只有 CLI 開的 codex 任務直接信任 worktree；手動建立的照舊由使用者自己回答信任提示。
         let firstLaunch = origin != nil && draft.agentType == .codex
-            ? CodexFolderTrust.sessionLaunch(prompt: launchPrompt, workingDirectory: preview.worktreePath)
+            ? CodexFolderTrust.sessionLaunch(
+                prompt: launchPrompt, workingDirectory: preview.worktreePath, fullAccess: draft.fullAccess)
             : SessionLaunch(
                 command: Self.launchCommand(for: draft.agentType), environment: [Self.promptEnvironmentKey: launchPrompt])
         let workspaceID: WorkspaceID
@@ -412,6 +421,24 @@ final class TaskManager {
     }
 
     // MARK: - 丟棄與清理
+
+    /// `splex task discard` 丟棄前的檢查：worktree 未 commit 的檔案數，以及 task branch 與 worktree 目前的 commit
+    /// 還沒進基底 branch 的 commit 數（兩者取多的；agent 可能切走 branch 或停在 detached HEAD）。
+    func unsettledWork(_ id: TaskID) async throws -> UnsettledWork {
+        guard let task = task(id) else { throw TaskManagerError.notFound }
+        let uncommitted = try await git.uncommittedCount(worktree: task.worktreePath)
+        var tips = [try await git.commit(of: "HEAD", repository: task.worktreePath)]
+        if try await git.branchExists(task.branch, repository: task.repositoryRoot) {
+            tips.append("refs/heads/\(task.branch)")
+        }
+        var unmerged = 0
+        for tip in tips {
+            let count = try await git.commitCount(
+                from: "refs/heads/\(task.baseBranch)", to: tip, repository: task.repositoryRoot)
+            unmerged = max(unmerged, count)
+        }
+        return UnsettledWork(uncommittedCount: uncommitted, unmergedCommitCount: unmerged)
+    }
 
     func discardSummary(_ id: TaskID) async throws -> DiscardSummary {
         guard let task = task(id) else { throw TaskManagerError.notFound }

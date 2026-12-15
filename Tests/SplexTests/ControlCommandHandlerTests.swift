@@ -101,6 +101,7 @@ final class ControlCommandHandlerTests: XCTestCase {
         handler = ControlCommandHandler(
             registry: registry, workspaces: workspaces, tasks: tasks, summaries: summaries, taskWaits: taskWaits,
             tabWaits: tabWaits, launcher: launcher, closer: TabAgentCloser(workspaces: workspaces, agentState: agentState),
+            discarder: TaskDiscarder(tasks: tasks, workspaces: workspaces, agentState: agentState),
             refreshAgents: { [unowned self] completion in
                 refreshCount += 1
                 onRefresh?()
@@ -705,6 +706,171 @@ final class ControlCommandHandlerTests: XCTestCase {
         assertFailure(await handler.handle(request(.tabClose(id: task))), .badRequest, containing: "是任務 ID")
         assertFailure(await handler.handle(request(.tabClose(id: TabAgentID().description))), .notFound)
         XCTAssertEqual(tasks.tasks.count, 1)
+    }
+
+    // MARK: - task.discard
+
+    /// CLI 開的任務，agent 做完一輪後閒置（看過它忙過，不受剛啟動的寬限影響）。
+    private func finishedTask() async throws -> ControlTaskSummary {
+        let task = try createdSummary(await handler.handle(newTask()))
+        taskAgentStatus = .busy
+        _ = await handler.handle(request(.taskStatus(id: task.id)))
+        taskAgentStatus = .idle
+        return task
+    }
+
+    func testTaskDiscardRemovesOwnSettledTask() async throws {
+        let task = try await finishedTask()
+
+        let response = await handler.handle(request(.taskDiscard(id: task.id.lowercased())))
+
+        XCTAssertEqual(
+            response, .taskDiscarded(ControlTaskDiscarded(id: task.id, name: "fix-login", branch: task.branch)))
+        XCTAssertEqual(refreshCount, 1, "丟棄之前先讓 AgentMonitor 讀一次，不用舊狀態")
+        XCTAssertTrue(tasks.tasks.isEmpty)
+        XCTAssertTrue(git.callNames().contains("removeWorktree") && git.callNames().contains("deleteBranch"))
+        XCTAssertEqual(activity.begins, activity.ends)
+        let entry = try XCTUnwrap(audit.entries.last)
+        XCTAssertEqual(entry.kind, .taskDiscard)
+        XCTAssertEqual(entry.name, "fix-login")
+        XCTAssertEqual(entry.branch, task.branch)
+        XCTAssertEqual(entry.outcome, "discarded \(task.id)")
+    }
+
+    func testTaskDiscardRejectsTaskOpenedByAnotherTerminal() async throws {
+        let task = try await finishedTask()
+        let sessions = try XCTUnwrap(workspaces.workspace(requesterWorkspace)?.tabs.first?.paneSessions)
+        let otherSession = try XCTUnwrap(sessions.first { $0.key != requesterPane }?.value)
+        let otherToken = try XCTUnwrap(registry.issue(for: otherSession))
+
+        let response = await handler.handle(request(.taskDiscard(id: task.id), token: otherToken))
+
+        assertFailure(response, .forbidden)
+        XCTAssertEqual(
+            failureMessage(response),
+            "「fix-login」不是這個終端機用 splex task new 開的，不能丟棄；請開它的 agent 丟棄，或請使用者在 Splex 畫面上丟棄。")
+        XCTAssertEqual(tasks.tasks.count, 1)
+        XCTAssertEqual(audit.entries.last?.kind, .taskDiscard)
+        XCTAssertEqual(audit.entries.last?.outcome.hasPrefix("rejected forbidden"), true, "被拒也記稽核")
+    }
+
+    func testTaskDiscardRejectsWorkingAgent() async throws {
+        let task = try createdSummary(await handler.handle(newTask()))
+        taskAgentStatus = .busy
+
+        let response = await handler.handle(request(.taskDiscard(id: task.id)))
+
+        assertFailure(response, .agentNotStopped)
+        XCTAssertEqual(
+            failureMessage(response),
+            "沒有丟棄「fix-login」：agent 是 running，確定停下來（idle 或 exited）才能丟棄。還在工作就用 splex task wait \(task.id) 等它停下來；在等使用者或讀不到狀態時，請使用者到 Splex 查看。")
+        XCTAssertEqual(tasks.tasks.count, 1)
+        XCTAssertFalse(git.callNames().contains("uncommittedCount"), "agent 沒停就不必查 git")
+    }
+
+    /// 重讀狀態期間 agent 又開始工作：以重讀後的狀態為準。
+    func testTaskDiscardUsesStatusReadByRefresh() async throws {
+        let task = try await finishedTask()
+        onRefresh = { [unowned self] in taskAgentStatus = .waiting("等你授權") }
+
+        assertFailure(
+            await handler.handle(request(.taskDiscard(id: task.id))), .agentNotStopped, containing: "agent 是 waiting（等你授權）")
+        XCTAssertEqual(tasks.tasks.count, 1)
+    }
+
+    func testTaskDiscardRejectsUncommittedChanges() async throws {
+        let task = try await finishedTask()
+        git.uncommittedCountValue = 2
+
+        let response = await handler.handle(request(.taskDiscard(id: task.id)))
+
+        assertFailure(response, .notDiscardable)
+        XCTAssertEqual(
+            failureMessage(response),
+            "沒有丟棄「fix-login」：worktree 有 2 個檔案還沒 commit（\(task.worktreePath)）。請先 commit 並合併；要放棄這些修改時，請使用者到 Splex 畫面上丟棄。")
+        XCTAssertEqual(tasks.tasks.count, 1)
+        XCTAssertFalse(git.callNames().contains("removeWorktree"))
+    }
+
+    func testTaskDiscardRejectsUnmergedCommits() async throws {
+        let task = try await finishedTask()
+        git.commitCountValue = 3
+
+        let response = await handler.handle(request(.taskDiscard(id: task.id)))
+
+        assertFailure(response, .notDiscardable)
+        XCTAssertEqual(
+            failureMessage(response),
+            "沒有丟棄「fix-login」：\(task.branch) 有 3 個 commit 還沒合併進 main。用 merge 或 fast-forward 合併後再丟棄（squash 合併看不出已合併）；要放棄這些修改時，請使用者到 Splex 畫面上丟棄。")
+        XCTAssertEqual(tasks.tasks.count, 1)
+    }
+
+    /// 退回重做時在任務 worktree 開的 Tab agent：刪掉 worktree 會讓它失去工作目錄。
+    func testTaskDiscardRejectsTabAgentInWorktree() async throws {
+        let task = try await finishedTask()
+        let tab = try createdTab(await handler.handle(newTab(agentType: .codex, cwd: task.worktreePath))).tab
+
+        let response = await handler.handle(request(.taskDiscard(id: task.id)))
+
+        assertFailure(response, .notDiscardable, containing: "worktree 裡還有 1 個 Tab agent，請先用 splex tab close <ID> 關掉")
+        XCTAssertEqual(failureMessage(response)?.contains("\(tab.id)\twrite-tests：主控 第 2 個 Tab"), true)
+        XCTAssertEqual(tasks.tasks.count, 1)
+    }
+
+    /// 清理中途失敗：任務停在 cleanupFailed，回報給 CLI；之後 CLI 不能再丟，要使用者到畫面上重試。
+    func testTaskDiscardReportsCleanupFailure() async throws {
+        let task = try await finishedTask()
+        git.fail("removeWorktree")
+
+        let response = await handler.handle(request(.taskDiscard(id: task.id)))
+
+        assertFailure(response, .gitFailed, containing: "「fix-login」的 Workspace 已關閉，但清理停在 removeWorktree：")
+        XCTAssertEqual(failureMessage(response)?.hasSuffix("任務還佔著名額，請使用者到 Splex 畫面上重試清理。"), true)
+        guard case .cleanupFailed = tasks.tasks.first?.state else { return XCTFail("應停在 cleanupFailed") }
+
+        assertFailure(
+            await handler.handle(request(.taskDiscard(id: task.id))), .notDiscardable,
+            containing: "任務目前是 cleanupFailed，不能用 CLI 丟棄")
+    }
+
+    func testTaskDiscardRejectsBadIDs() async throws {
+        let tab = try createdTab(await handler.handle(newTab())).tab.id
+
+        assertFailure(await handler.handle(request(.taskDiscard(id: "bad"))), .badRequest, containing: "必須是完整的 UUID：bad")
+        assertFailure(await handler.handle(request(.taskDiscard(id: tab))), .badRequest, containing: "是 Tab agent ID")
+        assertFailure(await handler.handle(request(.taskDiscard(id: TaskID().description))), .notFound)
+        XCTAssertEqual(workspaces.tabAgents.count, 1)
+    }
+
+    // MARK: - --full-access
+
+    func testFullAccessCodexTaskAndTabBypassApprovalsAndSandbox() async throws {
+        _ = try createdSummary(await handler.handle(request(.taskNew(TaskNewArguments(
+            name: "fix-login", prompt: "把登入修好", agentType: .codex, fullAccess: true)))))
+        XCTAssertEqual(engine.createdSessions.last?.configuration.command, CodexFolderTrust.fullAccessLaunchCommand)
+        XCTAssertEqual(audit.entries.last?.fullAccess, true)
+
+        _ = try createdTab(await handler.handle(request(.tabNew(TabNewArguments(
+            name: "write-tests", prompt: "補測試", agentType: .codex, fullAccess: true)))))
+        XCTAssertEqual(engine.createdSessions.last?.configuration.command, CodexFolderTrust.fullAccessLaunchCommand)
+        XCTAssertEqual(audit.entries.last?.fullAccess, true)
+
+        _ = try createdSummary(await handler.handle(newTask(name: "plain", agentType: .codex)))
+        XCTAssertEqual(engine.createdSessions.last?.configuration.command, CodexFolderTrust.launchCommand)
+        XCTAssertEqual(audit.entries.last?.fullAccess, false)
+    }
+
+    /// 不信任 CLI 已經擋過：claude 沒有對應的啟動方式。
+    func testFullAccessIsRejectedForClaude() async throws {
+        let task = await handler.handle(request(.taskNew(TaskNewArguments(
+            name: "fix-login", prompt: "把登入修好", agentType: .claude, fullAccess: true))))
+        let tab = await handler.handle(request(.tabNew(TabNewArguments(
+            name: "write-tests", prompt: "補測試", agentType: .claude, fullAccess: true))))
+
+        assertFailure(task, .badRequest, containing: "--full-access 只能搭配 --agent codex")
+        assertFailure(tab, .badRequest, containing: "--full-access 只能搭配 --agent codex")
+        XCTAssertTrue(tasks.tasks.isEmpty)
+        XCTAssertTrue(workspaces.tabAgents.isEmpty)
     }
 
     // MARK: - ID 種類（spec 4.6）

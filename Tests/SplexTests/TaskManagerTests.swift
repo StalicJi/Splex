@@ -701,6 +701,33 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertNil(manager.task(id))
     }
 
+    /// `splex task discard` 的檢查：未 commit 的檔案數，以及 task branch 與 worktree HEAD 相對基底 branch 多出的 commit。
+    func testUnsettledWorkComparesBranchAndWorktreeHeadWithBaseBranch() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.uncommittedCountValue = 2
+        git.commitCountValue = 3
+
+        let work = try await manager.unsettledWork(id)
+
+        XCTAssertEqual(work, UnsettledWork(uncommittedCount: 2, unmergedCommitCount: 3))
+        let counted = git.calls.filter { $0.hasPrefix("commitCount ") }
+        XCTAssertEqual(counted, [
+            "commitCount refs/heads/main \(String(repeating: "f", count: 40))",
+            "commitCount refs/heads/main refs/heads/task/fix-login",
+        ])
+    }
+
+    /// task branch 被刪掉時只看 worktree 目前的 commit。
+    func testUnsettledWorkWithoutBranchChecksWorktreeHeadOnly() async throws {
+        let (manager, id) = try await makeReviewingTask()
+        git.existingBranches.remove("task/fix-login")
+
+        let work = try await manager.unsettledWork(id)
+
+        XCTAssertEqual(work, UnsettledWork(uncommittedCount: 0, unmergedCommitCount: 0))
+        XCTAssertEqual(git.calls.filter { $0.hasPrefix("commitCount ") }.count, 1)
+    }
+
     func testDiscardSummaryOfMissingWorktreeCountsNothingUncommitted() async throws {
         let (manager, id) = try await makeReviewingTask()
         git.fail("uncommittedCount", with: GitError.notARepository)
@@ -755,6 +782,25 @@ final class TaskManagerTests: XCTestCase {
             configuration.environment[CodexFolderTrust.environmentKey], CodexFolderTrust.override(for: worktree))
         XCTAssertTrue(
             configuration.environment[TaskManager.promptEnvironmentKey]?.contains(codexDraft.prompt) == true)
+    }
+
+    /// `splex task new --full-access`：codex 不經授權、沒有沙箱，信任 worktree 的設定照舊。
+    func testCLICodexTaskWithFullAccessBypassesApprovalsAndSandbox() async throws {
+        let manager = makeManager()
+        var codexDraft = draft
+        codexDraft.agentType = .codex
+        codexDraft.fullAccess = true
+
+        let id = try await manager.create(codexDraft, origin: origin)
+
+        let worktree = try XCTUnwrap(manager.task(id)?.worktreePath)
+        let configuration = try XCTUnwrap(engine.createdSessions.first?.configuration)
+        XCTAssertEqual(configuration.command, CodexFolderTrust.fullAccessLaunchCommand)
+        XCTAssertEqual(
+            CodexFolderTrust.fullAccessLaunchCommand,
+            #""${SHELL:-/bin/zsh}" -lic 'codex --dangerously-bypass-approvals-and-sandbox -c "$SPLEX_CODEX_TRUST" -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#)
+        XCTAssertEqual(
+            configuration.environment[CodexFolderTrust.environmentKey], CodexFolderTrust.override(for: worktree))
     }
 
     /// CLI 開的 claude 任務不帶信任設定。

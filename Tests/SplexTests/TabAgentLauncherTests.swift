@@ -75,6 +75,20 @@ final class TabAgentLauncherTests: XCTestCase {
         XCTAssertNil(claude.environment[CodexFolderTrust.environmentKey])
     }
 
+    /// `splex tab new --agent codex --full-access`：不經授權、沒有沙箱；信任設定照舊。
+    func testCodexLaunchWithFullAccessBypassesApprovalsAndSandbox() throws {
+        var fullAccess = request("codex-tab", agent: .codex, directory: "/work/b")
+        fullAccess.fullAccess = true
+
+        _ = try launcher.launch(fullAccess, by: origin)
+
+        let configuration = try XCTUnwrap(engine.createdSessions.last?.configuration)
+        XCTAssertEqual(configuration.command, CodexFolderTrust.fullAccessLaunchCommand)
+        XCTAssertEqual(
+            configuration.environment[CodexFolderTrust.environmentKey],
+            #"projects={"/work/b"={trust_level="trusted"}}"#)
+    }
+
     func testSixthLaunchIsRejected() throws {
         manager.newTab(in: workspaceA)
         var records: [TabAgentModel] = []

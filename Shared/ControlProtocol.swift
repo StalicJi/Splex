@@ -69,6 +69,8 @@ struct TaskNewArguments: Sendable, Equatable {
     var base: String?
     var repo: String?
     var agentType: TaskAgent = .claude
+    /// 只對 codex：不經授權、沒有沙箱（`--dangerously-bypass-approvals-and-sandbox`）。線上只在 true 時寫出，缺少時是 false。
+    var fullAccess = false
 }
 
 /// `tab.new` 的參數；`agentType` 在線上必填，缺少或不認得時整個請求解碼失敗。
@@ -76,6 +78,8 @@ struct TabNewArguments: Sendable, Equatable {
     var name: String
     var prompt: String
     var agentType: TaskAgent
+    /// 同 `TaskNewArguments.fullAccess`。
+    var fullAccess = false
 }
 
 /// 編碼成 `command` 字串與 `arguments` 物件兩個鍵（spec 4.5）。
@@ -84,6 +88,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
     case taskList
     case taskStatus(id: String)
     case taskWait(ids: [String], timeout: Int)
+    case taskDiscard(id: String)
     case tabNew(TabNewArguments)
     case tabList
     case tabStatus(id: String)
@@ -95,7 +100,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
     }
 
     private enum ArgumentKeys: String, CodingKey {
-        case name, prompt, base, repo, agentType, id, ids, timeout
+        case name, prompt, base, repo, agentType, fullAccess, id, ids, timeout
     }
 
     var wireName: String {
@@ -104,6 +109,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
         case .taskList: "task.list"
         case .taskStatus: "task.status"
         case .taskWait: "task.wait"
+        case .taskDiscard: "task.discard"
         case .tabNew: "tab.new"
         case .tabList: "tab.list"
         case .tabStatus: "tab.status"
@@ -131,7 +137,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
             self = .tabList
             return
         }
-        guard ["task.new", "task.status", "task.wait", "tab.new", "tab.status", "tab.close", "tab.wait"].contains(name) else {
+        guard ["task.new", "task.status", "task.wait", "task.discard", "tab.new", "tab.status", "tab.close", "tab.wait"].contains(name) else {
             throw ControlDecodingError.unsupportedCommand(name)
         }
         let arguments = try container.nestedContainer(keyedBy: ArgumentKeys.self, forKey: .arguments)
@@ -147,7 +153,8 @@ enum ControlCommand: Codable, Sendable, Equatable {
                 prompt: try arguments.decode(String.self, forKey: .prompt),
                 base: try arguments.decodeIfPresent(String.self, forKey: .base),
                 repo: try arguments.decodeIfPresent(String.self, forKey: .repo),
-                agentType: agentType
+                agentType: agentType,
+                fullAccess: try arguments.decodeIfPresent(Bool.self, forKey: .fullAccess) ?? false
             ))
         case "tab.new":
             let agentName = try arguments.decode(String.self, forKey: .agentType)
@@ -158,12 +165,15 @@ enum ControlCommand: Codable, Sendable, Equatable {
             self = .tabNew(TabNewArguments(
                 name: try arguments.decode(String.self, forKey: .name),
                 prompt: try arguments.decode(String.self, forKey: .prompt),
-                agentType: agentType
+                agentType: agentType,
+                fullAccess: try arguments.decodeIfPresent(Bool.self, forKey: .fullAccess) ?? false
             ))
         case "task.status":
             self = .taskStatus(id: try arguments.decode(String.self, forKey: .id))
         case "tab.status":
             self = .tabStatus(id: try arguments.decode(String.self, forKey: .id))
+        case "task.discard":
+            self = .taskDiscard(id: try arguments.decode(String.self, forKey: .id))
         case "tab.close":
             self = .tabClose(id: try arguments.decode(String.self, forKey: .id))
         case "task.wait":
@@ -190,9 +200,11 @@ enum ControlCommand: Codable, Sendable, Equatable {
             try arguments.encode(newTask.base, forKey: .base)
             try arguments.encode(newTask.repo, forKey: .repo)
             try arguments.encode(newTask.agentType.rawValue, forKey: .agentType)
+            // 只在 true 時寫出：舊版 App 讀不到這個鍵也照常開（只是沒有完整權限）。
+            if newTask.fullAccess { try arguments.encode(true, forKey: .fullAccess) }
         case .taskList, .tabList:
             break
-        case .taskStatus(let id), .tabStatus(let id), .tabClose(let id):
+        case .taskStatus(let id), .taskDiscard(let id), .tabStatus(let id), .tabClose(let id):
             try arguments.encode(id, forKey: .id)
         case .taskWait(let ids, let timeout), .tabWait(let ids, let timeout):
             try arguments.encode(ids, forKey: .ids)
@@ -201,6 +213,7 @@ enum ControlCommand: Codable, Sendable, Equatable {
             try arguments.encode(newTab.name, forKey: .name)
             try arguments.encode(newTab.prompt, forKey: .prompt)
             try arguments.encode(newTab.agentType.rawValue, forKey: .agentType)
+            if newTab.fullAccess { try arguments.encode(true, forKey: .fullAccess) }
         }
     }
 }
@@ -428,6 +441,13 @@ struct ControlTabCreated: Codable, Sendable, Equatable {
     }
 }
 
+/// `task.discard` 的結果：丟棄的是哪一個任務（Workspace、worktree、branch 與紀錄都已刪除）。
+struct ControlTaskDiscarded: Codable, Sendable, Equatable {
+    var id: String
+    var name: String
+    var branch: String
+}
+
 /// `tab.close` 的結果：關掉的是哪一個 Tab agent（位置是關閉前的 Workspace）。
 struct ControlTabClosed: Codable, Sendable, Equatable {
     var id: String
@@ -458,10 +478,13 @@ enum ControlErrorCode: String, Codable, Sendable, Equatable {
     case invalidDraft = "invalid_draft"
     case gitFailed = "git_failed"
     case notFound = "not_found"
-    /// `tab.close`：不是這個終端機開的。
+    /// `tab.close`、`task.discard`：不是這個終端機開的。
     case forbidden
-    /// `tab.close`：agent 還在工作、在等使用者，或看不出是否停下來。
+    /// `tab.close`、`task.discard`：agent 還在工作、在等使用者，或看不出是否停下來。
     case agentNotStopped = "agent_not_stopped"
+    /// `task.discard`：任務還有沒收好的東西（未 commit 的檔案、沒合併的 commit、worktree 裡的 Tab agent），
+    /// 或狀態不能由 CLI 丟棄（清理失敗、遺失、合併中）。
+    case notDiscardable = "not_discardable"
     case `internal`
     /// 以下兩個只由 CLI 自己產生，App 不會回：本機參數錯誤（結束碼 2）與連不到 Splex（結束碼 3）。
     case usageError = "usage_error"
@@ -474,6 +497,7 @@ enum ControlResponse: Encodable, Sendable, Equatable {
     case task(ControlTaskSummary)
     case tasks([ControlTaskSummary])
     case wait(ControlWaitResult)
+    case taskDiscarded(ControlTaskDiscarded)
     case tabCreated(ControlTabCreated)
     case tabAgent(ControlTabAgentSummary)
     case tabAgents([ControlTabAgentSummary])
@@ -513,6 +537,8 @@ enum ControlResponse: Encodable, Sendable, Equatable {
             return .tasks(try decoder.decode(Success<TaskList>.self, from: line).result.tasks)
         case .taskWait:
             return .wait(try decoder.decode(Success<ControlWaitResult>.self, from: line).result)
+        case .taskDiscard:
+            return .taskDiscarded(try decoder.decode(Success<ControlTaskDiscarded>.self, from: line).result)
         case .tabNew:
             return .tabCreated(try decoder.decode(Success<ControlTabCreated>.self, from: line).result)
         case .tabStatus:
@@ -554,6 +580,9 @@ enum ControlResponse: Encodable, Sendable, Equatable {
         case .wait(let result):
             try container.encode(true, forKey: .ok)
             try container.encode(result, forKey: .result)
+        case .taskDiscarded(let discarded):
+            try container.encode(true, forKey: .ok)
+            try container.encode(discarded, forKey: .result)
         case .tabCreated(let created):
             try container.encode(true, forKey: .ok)
             try container.encode(created, forKey: .result)

@@ -79,6 +79,7 @@ final class ControlServiceAssembly {
             registry: registry, workspaces: workspaces, tasks: tasks, summaries: summaries, taskWaits: taskWaits,
             tabWaits: tabWaits, launcher: TabAgentLauncher(workspaces: workspaces),
             closer: TabAgentCloser(workspaces: workspaces, agentState: agentState),
+            discarder: TaskDiscarder(tasks: tasks, workspaces: workspaces, agentState: agentState),
             refreshAgents: { [weak window] completion in
                 // handler 以 continuation 等 completion，視窗不在時也要呼叫一次。
                 guard let window else { return completion() }

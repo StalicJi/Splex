@@ -149,6 +149,8 @@ id	name	agent	reason	workspace	tab	openedBy	agentType
 
 `tab wait` 的文字輸出和 `tab list` 同欄位；已不在的 ID 另起一列 `gone<TAB><ID><TAB>已不在（窗格已關閉，或 ID 有誤；用 splex tab list 查）`。結束碼和 `task` 相同：0 成功（含全部 `gone`）、1 Splex 拒絕、2 參數錯誤、3 連不到 Splex、4 `wait` 逾時。
 
+**`--full-access`（2026-12-15 新增）**：`tab new --agent codex --full-access` 讓 codex 以 `--dangerously-bypass-approvals-and-sandbox` 啟動，給「Claude 監督、Codex 實作」工作流在任務 worktree 開的退回重做 Tab 用；規則與 `task new` 相同，見 Agent CLI spec 第 14 節。任務 worktree 裡還有 Tab agent 時，`splex task discard` 會拒絕，要先 `tab close`。
+
 **最後的回覆（2026-12-14 新增）**：codex 閒置（`agent` 是 `idle`）且最近一輪做完時，`tab status` 與 `tab wait` 在原本的輸出後面空一行，逐一附上「`--- <名稱>（<ID>）最後的回覆 ---`」、回覆原文（保留換行）、「`--- 回覆結束 ---`」；`tab list` 不附。回覆取自 codex 紀錄 `task_complete` 的 `last_agent_message`（`CodexRollout.lastReply`），新的一輪開始或被中斷就清掉，所以不會拿上一輪的回覆。超過 4000 字截斷並註明（`AgentSummaries.maxReplyLength`）。同日 claude 的 Tab agent 也附上：取自主對話 transcript **最後一筆 `user`（工具結果或新的提問）之後所有 assistant 的文字區塊**，區塊之間空一行（Claude Code 每個內容區塊各寫一行；工具呼叫前的過程文字遇到工具結果就清掉，新的提問送出後就沒有）。兩種 agent 都只在 `agent` 是 `idle` 時附上（`AgentMonitor.lastReply(ofTabAgent:)`）。
 
 **依 `task`／`tab` 參數化的字串**（`Shared/ControlCommandLine.swift` 與 `Control/ControlCommandHandler.swift` 現在寫死 task 的部分）：`usage()` 的「用法見 splex task <指令> --help」、`--name` 錯誤訊息的「建議用英文」（tab 不加）、`newTaskNote` 開頭的「審閱與合併由使用者在 Splex 操作」（tab 不用）、`userActionAdvice` 的「任務」、逾時訊息「每個任務當下的狀態」、handler 的「任務 ID 必須是完整的 UUID」與「task.wait 需要 1–32 個任務 ID」、`gone` 的說明文字。

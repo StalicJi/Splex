@@ -6,12 +6,15 @@ import Foundation
 /// codex 在沒信任過的目錄、而且帶著任務描述啟動時，會先停在「Trust this folder?」，
 /// Splex 讀不到狀態只能回報 unknown，agent 就一直卡著沒人發現。
 /// 這裡用 `-c` 只替這一次啟動設成信任，不寫進 `~/.codex/config.toml`，清單不會越積越多。
+///
+/// CLI 帶 `--full-access` 時（使用者 2026-12-15 決定，只給「Claude 監督、Codex 實作」工作流派出的任務）
+/// 另外帶 `--dangerously-bypass-approvals-and-sandbox`：不等授權、沒有沙箱，才能在 worktree 跑 Docker、連網與 commit。
 enum CodexFolderTrust {
     /// 帶任務描述、並信任 `workingDirectory` 的 codex 啟動設定。
     @MainActor
-    static func sessionLaunch(prompt: String, workingDirectory: String) -> SessionLaunch {
+    static func sessionLaunch(prompt: String, workingDirectory: String, fullAccess: Bool = false) -> SessionLaunch {
         SessionLaunch(
-            command: launchCommand,
+            command: fullAccess ? fullAccessLaunchCommand : launchCommand,
             environment: [
                 TaskManager.promptEnvironmentKey: prompt,
                 environmentKey: override(for: workingDirectory),
@@ -24,6 +27,10 @@ enum CodexFolderTrust {
     /// 設定值走環境變數，路徑有空白、引號或中文都不用處理 Shell 跳脫。
     static let launchCommand =
         #""${SHELL:-/bin/zsh}" -lic 'codex -c "$SPLEX_CODEX_TRUST" -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
+
+    /// `launchCommand` 加上不經授權、不用沙箱。
+    static let fullAccessLaunchCommand =
+        #""${SHELL:-/bin/zsh}" -lic 'codex --dangerously-bypass-approvals-and-sandbox -c "$SPLEX_CODEX_TRUST" -- "$SPLEX_TASK_PROMPT"; exec "${SHELL:-/bin/zsh}" -l'"#
 
     /// `-c` 的設定值。整個 `projects` 寫成 inline table：實測把路徑放進 key（`projects."<路徑>".trust_level`）無效，
     /// codex 照樣跳信任提示。原路徑與實體路徑（`realpath`）都列上，codex 用哪一種比對都對得到；

@@ -252,6 +252,44 @@ final class ControlProtocolTests: XCTestCase {
         XCTAssertEqual(object["arguments"] as? [String: String], ["agentType": "claude", "name": "review", "prompt": "p"])
     }
 
+    /// `fullAccess` 只在 true 時寫出：舊版 App 不認得也照常開，請求形狀和以前一樣；缺少時解成 false。
+    func testFullAccessIsWrittenOnlyWhenRequested() throws {
+        let fullTask = ControlCommand.taskNew(TaskNewArguments(name: "a", prompt: "b", agentType: .codex, fullAccess: true))
+        let fullTab = ControlCommand.tabNew(TabNewArguments(name: "a", prompt: "b", agentType: .codex, fullAccess: true))
+        for command in [fullTask, fullTab] {
+            try roundTrip(request(command))
+            let arguments = try XCTUnwrap(try jsonObject(request(command))["arguments"] as? [String: Any])
+            XCTAssertEqual(arguments["fullAccess"] as? Bool, true)
+        }
+
+        let plainTab = try jsonObject(request(.tabNew(TabNewArguments(name: "a", prompt: "b", agentType: .codex))))
+        XCTAssertNil((plainTab["arguments"] as? [String: Any])?["fullAccess"])
+        let plainTask = try jsonObject(request(.taskNew(TaskNewArguments(name: "a", prompt: "b", agentType: .codex))))
+        XCTAssertNil((plainTask["arguments"] as? [String: Any])?["fullAccess"])
+
+        let legacy = #"{"version":2,"token":"t","cwd":"/","command":"task.new","arguments":{"name":"n","prompt":"p","agentType":"codex"}}"#
+        let decoded = try JSONDecoder().decode(ControlRequest.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.command, .taskNew(TaskNewArguments(name: "n", prompt: "p", agentType: .codex, fullAccess: false)))
+    }
+
+    func testTaskDiscardRoundTrip() throws {
+        let command = ControlCommand.taskDiscard(id: "X")
+        try roundTrip(request(command))
+        XCTAssertEqual(command.wireName, "task.discard")
+        XCTAssertFalse(command.isWait)
+        XCTAssertEqual(try jsonObject(request(command))["arguments"] as? [String: String], ["id": "X"])
+
+        let response = ControlResponse.taskDiscarded(ControlTaskDiscarded(id: "X", name: "fix-login", branch: "task/fix-login"))
+        let data = try ControlProtocol.makeEncoder().encode(response)
+        XCTAssertEqual(
+            String(decoding: data, as: UTF8.self),
+            #"{"ok":true,"result":{"branch":"task/fix-login","id":"X","name":"fix-login"}}"#)
+        XCTAssertEqual(try ControlResponse.decode(data, for: command), response)
+
+        let failure = try ControlProtocol.makeEncoder().encode(ControlResponse.failure(.notDiscardable, "m"))
+        XCTAssertEqual(String(decoding: failure, as: UTF8.self), #"{"error":{"code":"not_discardable","message":"m"},"ok":false}"#)
+    }
+
     func testTabNewWithoutAgentTypeFailsToDecode() {
         let json = #"{"version":2,"token":"t","cwd":"/","command":"tab.new","arguments":{"name":"n","prompt":"p"}}"#
         XCTAssertThrowsError(try JSONDecoder().decode(ControlRequest.self, from: Data(json.utf8)))

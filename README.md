@@ -72,17 +72,18 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3；`--help`／`--version` 除外）。重開 Splex 後還原的終端機也照樣能用。
 
-讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 agent（claude 或 codex），開的時候畫面不切換、焦點不被搶走。審閱、合併與丟棄仍然只能由你在畫面上操作，CLI 做不到。
+讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 agent（claude 或 codex），開的時候畫面不切換、焦點不被搶走。審閱與合併仍然只能由你在畫面上操作；已經在 Splex 外用 git 合併好的任務，開它的 claude 可以用 `splex task discard` 收尾。
 
 | 指令 | 說明 |
 |---|---|
-| `splex task new --name <名稱> (--prompt <文字> \| --prompt-file <路徑\|->) [--agent claude\|codex] [--base <branch>] [--repo <路徑>]` | 開任務；`--agent` 不給時是 claude；`--base` 只能是主工作目錄的本機 branch |
+| `splex task new --name <名稱> (--prompt <文字> \| --prompt-file <路徑\|->) [--agent claude\|codex] [--full-access] [--base <branch>] [--repo <路徑>]` | 開任務；`--agent` 不給時是 claude；`--base` 只能是主工作目錄的本機 branch；`--full-access` 見下方 |
 | `splex task list` | 列出所有任務與 agent 的狀態 |
 | `splex task status <ID>` | 查一個任務 |
 | `splex task wait <ID>… [--timeout <秒>]` | 等任務的 agent 停下來（閒置、在等你、已結束，或任務離開進行中）才返回 |
+| `splex task discard <ID>` | 丟棄自己開的、已經合併好的任務，效果和畫面上的丟棄相同；條件見下方 |
 | `splex --help`、`splex <指令> --help`、`splex --version` | 說明（寫給 claude 看的）與版本 |
 
-所有指令都接受 `--json`。預設輸出是固定欄位文字（`list` 與 `wait` 以 tab 分隔、第一列是欄名；`new` 與 `status` 是一行一個 `key<TAB>value`）。結束碼：0 成功、1 Splex 拒絕（例如已有 5 個由 CLI 開啟的任務）、2 參數錯誤、3 連不到 Splex 或忙碌中、4 `wait` 逾時。
+所有指令都接受 `--json`。預設輸出是固定欄位文字（`list` 與 `wait` 以 tab 分隔、第一列是欄名；`new`、`status`、`discard` 與 `close` 是一行一個 `key<TAB>value`）。結束碼：0 成功、1 Splex 拒絕（例如已有 5 個由 CLI 開啟的任務）、2 參數錯誤、3 連不到 Splex 或忙碌中、4 `wait` 逾時。
 
 任務描述建議用 heredoc 從 stdin 傳入，內容照原樣交給新任務的 agent，不經 shell 跳脫：
 
@@ -100,7 +101,22 @@ splex task new --name fix-login --agent codex --prompt-file - <<'EOF'
 EOF
 ```
 
-codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它當成停下來，可能等到逾時（結束碼 4）。交給 codex 之後回報任務 ID 就好，結果由你在 Splex 審閱。
+成功時印出任務的欄位，以及可以直接複製的 `wait` 指令（`next`）與提醒（`note`），claude 與 codex 都有。agent 停下來（`idle`）時，`task status` 與 `task wait` 會在輸出最後附上它最後的回覆（超過 4000 字截斷，`--json` 時是 `lastReply`）。
+
+codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它當成停下來，可能等到逾時（結束碼 4）。
+
+**`--full-access`**（只能搭配 `--agent codex`，`task new` 與 `tab new` 都可以用）：codex 帶 `--dangerously-bypass-approvals-and-sandbox` 啟動，不會停下來等授權、沒有沙箱，可以連網、跑 Docker、改 worktree 以外的檔案，也能 `git push`。給「Claude 監督、Codex 實作」這類你明確同意的工作流用；不給時照 codex 自己的設定（`~/.codex/config.toml`），畫面上手動開的 codex 也不受影響。系統記錄（`log show --predicate 'subsystem == "dev.splex.Splex" && category == "Control"'`）的 `task.new`／`tab.new` 會記下 `fullAccess=true`。
+
+**丟棄任務**：`splex task discard <ID>` 給在 Splex 外用 git 合併任務後收尾用，會結束任務的終端機、刪 Workspace、worktree、`task/` branch 與紀錄，釋出 CLI 任務的名額。因為沒有畫面上的確認步驟，條件比較嚴格，下列情況一律拒絕（結束碼 1），也沒有強制選項：
+
+- 不是這個終端機用 `splex task new` 開的任務（你手動建立的、別的 claude 開的都不行）。
+- 任務是 `cleanupFailed`、`missing`，或正在合併、清理。
+- agent 不是 `idle` 或 `exited`。
+- worktree 裡還有 Tab agent（先 `splex tab close`）。
+- worktree 有還沒 commit 的檔案。
+- `task/` branch 或 worktree 目前的 commit 有還沒合併進基底 branch 的 commit。請用 merge 或 fast-forward 合併；squash 合併看不出已經合併。
+
+沒合併、要放棄的任務請在畫面上丟棄，畫面會先列出會丟掉什麼。清理中途失敗時任務停在 `cleanupFailed`、仍佔名額，到畫面上重試清理。
 
 **Tab agent**：`splex tab` 在同一個 Workspace、同一個目錄開一個背景 Tab，讓另一個 claude 或 codex 帶著描述啟動，之後可以查狀態與等待。沒有 worktree、沒有 branch，也沒有隔離。
 
@@ -123,12 +139,12 @@ splex tab new --name write-tests --prompt-file - <<'EOF'
 EOF
 ```
 
-成功時印出 `id`、`name`、`agentType`、`workingDirectory`、`workspace`、`tab`、`agent`、`reason`、`openedBy`、`createdAt`；claude 另有可以直接複製的 `wait` 指令（`next`）與提醒（`note`）。
+成功時印出 `id`、`name`、`agentType`、`workingDirectory`、`workspace`、`tab`、`agent`、`reason`、`openedBy`、`createdAt`，以及可以直接複製的 `wait` 指令（`next`）與提醒（`note`），claude 與 codex 都有。
 
 同目錄沒有隔離，使用時請注意：
 
 - 描述裡寫清楚分工（哪些檔案歸誰改）；建議由發起的 claude 統一 commit，子 agent 不要 commit、`git stash`、`git checkout`、`git reset`，也不要全專案格式化；build 與測試避免兩邊同時跑，會搶 DerivedData 等鎖。
-- 子 agent 的回覆只顯示在它自己的 Tab，CLI 讀不到。需要結果時，請在描述裡指定放在 repo 外的結果檔（例如 `$TMPDIR/<名稱>.md`），不要放在 repo 裡，以免被 `git add -A` 一起 commit，`wait` 返回後再讀。
+- 子 agent 停下來（`idle`）時，`tab status` 與 `tab wait` 會附上它最後的回覆（超過 4000 字截斷）。結果很長時，請在描述裡指定放在 repo 外的結果檔（例如 `$TMPDIR/<名稱>.md`），不要放在 repo 裡，以免被 `git add -A` 一起 commit，`wait` 返回後再讀。
 - 由 CLI 開啟的 Tab agent 最多 5 個，和任務分開算，關掉才會釋出名額。驗收完後由開它的 agent 執行 `splex tab close <ID>`，你也可以在畫面上關。`tab close` 只能關自己（同一個終端機）開的，而且 agent 要是 `idle` 或 `exited`；還在工作、在等你或讀不到狀態時一律拒絕，沒有強制關閉的選項。Tab 裡你另外分割的窗格會留著。
 - 在任務的 worktree 裡開 Tab agent 時，任務的檢查會等它停下來才自動跑；合併前請確認它已經做完。
 - 任務 ID 與 Tab agent ID 不能混用：`task` 指令只認任務 ID，`tab` 指令只認 Tab agent ID。
@@ -137,12 +153,13 @@ EOF
 
 **等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，代表它在等你到 Splex 處理，claude 會告訴你是哪個任務與原因，不會馬上再 wait（會立刻返回）。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
 
-**允許清單**：建議只把這七條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent：
+**允許清單**：建議只把這八條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行，`--full-access` 也會在這時被你看到）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent；`task discard` 也可以放行，因為 Splex 只讓它丟自己開的、已經合併、沒有未 commit 檔案的任務：
 
 ```
 Bash(splex task list:*)
 Bash(splex task status:*)
 Bash(splex task wait:*)
+Bash(splex task discard:*)
 Bash(splex tab list:*)
 Bash(splex tab status:*)
 Bash(splex tab wait:*)

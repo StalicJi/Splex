@@ -18,11 +18,32 @@ final class CodexFolderTrustTests: XCTestCase {
 
     /// 照 Ghostty 的包法實際執行，確認 codex 收到 `-c <設定> -- <描述>`，結束後回到 Shell。
     func testLaunchCommandPassesTrustOverrideToCodex() throws {
+        let override = CodexFolderTrust.override(for: #"/work/a "b""#)
+
+        let text = try runInGhosttyShell(CodexFolderTrust.launchCommand, override: override)
+
+        XCTAssertTrue(text.contains("ARGS:-c|\(override)|--|- 修好登入|\n"), text)
+        XCTAssertTrue(text.contains("BACK_TO_SHELL"), text)
+    }
+
+    /// `--full-access`：旗標放在 `-c` 前面，描述仍在 `--` 之後。
+    func testFullAccessLaunchCommandBypassesApprovalsAndSandbox() throws {
+        let override = CodexFolderTrust.override(for: "/work/a")
+
+        let text = try runInGhosttyShell(CodexFolderTrust.fullAccessLaunchCommand, override: override)
+
+        XCTAssertTrue(
+            text.contains("ARGS:--dangerously-bypass-approvals-and-sandbox|-c|\(override)|--|- 修好登入|\n"), text)
+        XCTAssertTrue(text.contains("BACK_TO_SHELL"), text)
+    }
+
+    /// 用假的 codex（把每個參數印成 `ARGS:a|b|…|`）與假的登入 Shell 跑啟動指令，回傳輸出。
+    private func runInGhosttyShell(_ command: String, override: String) throws -> String {
         let bin = FileManager.default.temporaryDirectory.appendingPathComponent("CodexFolderTrustTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: bin) }
         let fakeCodex = bin.appendingPathComponent("codex")
-        try "#!/bin/sh\nprintf 'ARGS:%s|%s|%s|%s\\n' \"$1\" \"$2\" \"$3\" \"$4\"\nexit 0\n"
+        try "#!/bin/sh\nprintf 'ARGS:'\nfor a in \"$@\"; do printf '%s|' \"$a\"; done\nprintf '\\n'\nexit 0\n"
             .write(to: fakeCodex, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeCodex.path)
         let fakeShell = bin.appendingPathComponent("fakeshell")
@@ -32,11 +53,10 @@ final class CodexFolderTrustTests: XCTestCase {
             printf 'BACK_TO_SHELL\\n'
             """.write(to: fakeShell, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeShell.path)
-        let override = CodexFolderTrust.override(for: #"/work/a "b""#)
 
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/bash")
-        shell.arguments = ["--noprofile", "--norc", "-c", "exec -l \(CodexFolderTrust.launchCommand)"]
+        shell.arguments = ["--noprofile", "--norc", "-c", "exec -l \(command)"]
         shell.environment = [
             "SHELL": fakeShell.path, "PATH": "/usr/bin:/bin",
             TaskManager.promptEnvironmentKey: "- 修好登入", CodexFolderTrust.environmentKey: override,
@@ -47,7 +67,6 @@ final class CodexFolderTrustTests: XCTestCase {
         shell.waitUntilExit()
         let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         XCTAssertEqual(shell.terminationStatus, 0, text)
-        XCTAssertTrue(text.contains("ARGS:-c|\(override)|--|- 修好登入"), text)
-        XCTAssertTrue(text.contains("BACK_TO_SHELL"), text)
+        return text
     }
 }

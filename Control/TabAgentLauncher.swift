@@ -6,6 +6,8 @@ struct TabAgentRequest: Equatable {
     let prompt: String
     let agentType: TaskAgent
     let workingDirectory: String
+    /// 只對 codex（`splex tab new --full-access`）。
+    var fullAccess = false
 }
 
 enum TabAgentLaunchError: Error, Equatable {
@@ -47,7 +49,8 @@ final class TabAgentLauncher {
         }
         let prompt = TabAgentBrief.launchPrompt(description: request.prompt, name: request.name)
         let launch = request.agentType == .codex
-            ? CodexFolderTrust.sessionLaunch(prompt: prompt, workingDirectory: request.workingDirectory)
+            ? CodexFolderTrust.sessionLaunch(
+                prompt: prompt, workingDirectory: request.workingDirectory, fullAccess: request.fullAccess)
             : SessionLaunch(
                 command: TaskManager.launchCommand(for: request.agentType),
                 environment: [TaskManager.promptEnvironmentKey: prompt])

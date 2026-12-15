@@ -733,14 +733,79 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertTrue(force.contains("tab close 不接受 --timeout"), force)
     }
 
-    /// 任務只能由使用者丟棄或合併，CLI 沒有 `task close`。
+    /// 任務由使用者合併，CLI 沒有 `task close`；只能用 `task discard` 收尾。
     func testTaskHasNoCloseCommand() {
         let message = usageMessage(["task", "close", "A"])
         XCTAssertTrue(message.contains("不認得的子指令：task close"), message)
         let missing = usageMessage(["task"])
-        XCTAssertTrue(missing.contains("（new、list、status、wait）"), missing)
+        XCTAssertTrue(missing.contains("（new、list、status、wait、discard）"), missing)
         let tab = usageMessage(["tab"])
         XCTAssertTrue(tab.contains("（new、list、status、wait、close）"), tab)
+    }
+
+    func testTaskDiscardParsesOneID() {
+        XCTAssertEqual(parse(["task", "discard", "A"]), .request(.taskDiscard(id: "A"), json: false))
+        XCTAssertEqual(parse(["task", "discard", "A", "--json"]), .request(.taskDiscard(id: "A"), json: true))
+        for arguments in [["task", "discard"], ["task", "discard", "A", "B"]] {
+            let message = usageMessage(arguments)
+            XCTAssertTrue(message.contains("task discard 要給剛好一個任務 ID"), message)
+            XCTAssertTrue(message.contains("用法見 splex task discard --help"), message)
+        }
+        XCTAssertTrue(usageMessage(["task", "discard", "A", "--force"]).contains("不認得的選項：--force"), "沒有強制選項")
+        XCTAssertTrue(usageMessage(["task", "discard", "A", "--full-access"]).contains("task discard 不接受 --full-access"))
+        XCTAssertTrue(usageMessage(["tab", "discard", "A"]).contains("不認得的子指令：tab discard"))
+    }
+
+    func testTaskDiscardHelp() throws {
+        let help = try XCTUnwrap(ControlCommandLine.commandHelp("task discard"))
+        for phrase in ["splex task discard <ID>", "畫面上的丟棄相同", "釋出", "這個終端機", "idle 或 exited", "splex tab close <ID>",
+                       "還沒 commit", "還沒合併進基底 branch", "squash", "沒有強制選項", "cleanupFailed"] {
+            XCTAssertTrue(help.contains(phrase), "task discard 說明缺少：\(phrase)")
+        }
+        XCTAssertTrue(ControlCommandLine.helpText.contains("splex task discard <ID>"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("Bash(splex task discard:*)"))
+        XCTAssertFalse(ControlCommandLine.helpText.contains("（以及丟棄任務）"), "舊說明要拿掉")
+    }
+
+    func testRenderTaskDiscarded() {
+        let response = ControlResponse.taskDiscarded(ControlTaskDiscarded(id: "X", name: "修\t登入", branch: "task/fix-login"))
+
+        let output = ControlCommandLine.render(response, json: false)
+
+        XCTAssertEqual(output.stdout, "discarded\tX\nname\t修\\t登入\nbranch\ttask/fix-login\n")
+        XCTAssertEqual(output.stderr, "")
+        XCTAssertEqual(output.exitCode, 0)
+        XCTAssertEqual(ControlCommandLine.render(.failure(.notDiscardable, "m"), json: false).exitCode, 1)
+    }
+
+    func testFullAccessFlagOnlyWithCodex() {
+        XCTAssertEqual(
+            parse(["task", "new", "--name", "fix", "--prompt", "p", "--agent", "codex", "--full-access"]),
+            .request(.taskNew(TaskNewArguments(
+                name: "fix", prompt: "p", base: nil, repo: nil, agentType: .codex, fullAccess: true)), json: false))
+        XCTAssertEqual(
+            parse(["tab", "new", "--full-access", "--name", "fix", "--prompt", "p", "--agent", "codex"]),
+            .request(.tabNew(TabNewArguments(name: "fix", prompt: "p", agentType: .codex, fullAccess: true)), json: false))
+        XCTAssertEqual(
+            parse(["tab", "new", "--name", "fix", "--prompt", "p", "--agent", "codex"]),
+            .request(.tabNew(TabNewArguments(name: "fix", prompt: "p", agentType: .codex, fullAccess: false)), json: false))
+
+        let claude = usageMessage(["task", "new", "--name", "fix", "--prompt", "p", "--full-access"])
+        XCTAssertTrue(claude.contains("--full-access 只能搭配 --agent codex"), claude)
+        XCTAssertTrue(usageMessage(["tab", "new", "--name", "f", "--prompt", "p", "--agent", "codex", "--full-access=yes"])
+            .contains("--full-access 不接受值"))
+        XCTAssertTrue(usageMessage(["tab", "new", "--name", "f", "--prompt", "p", "--agent", "codex", "--full-access", "--full-access"])
+            .contains("--full-access 只能給一次"))
+        XCTAssertTrue(usageMessage(["task", "list", "--full-access"]).contains("task list 不接受 --full-access"))
+    }
+
+    func testFullAccessHelp() throws {
+        for name in ["task new", "tab new"] {
+            let help = try XCTUnwrap(ControlCommandLine.commandHelp(name))
+            for phrase in ["[--full-access]", "只能搭配 --agent codex", "--dangerously-bypass-approvals-and-sandbox", "沒有沙箱", "使用者明確同意"] {
+                XCTAssertTrue(help.contains(phrase), "\(name) 說明缺少：\(phrase)")
+            }
+        }
     }
 
     func testTabCloseHelp() throws {

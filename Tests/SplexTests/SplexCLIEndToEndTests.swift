@@ -172,6 +172,30 @@ final class SplexCLIEndToEndTests: XCTestCase {
         XCTAssertEqual(handler.requests.first?.command, .taskNew(TaskNewArguments(name: "n", prompt: "p", base: nil, repo: nil, agentType: .codex)))
     }
 
+    func testFullAccessReachesServer() throws {
+        let handler = startServer(responding: .task(summary))
+
+        let run = try runCLI(
+            ["task", "new", "--name", "n", "--prompt", "p", "--agent", "codex", "--full-access"],
+            environment: serviceEnvironment())
+
+        XCTAssertEqual(run.exitCode, 0, run.stderr)
+        XCTAssertEqual(
+            handler.requests.first?.command,
+            .taskNew(TaskNewArguments(name: "n", prompt: "p", base: nil, repo: nil, agentType: .codex, fullAccess: true)))
+    }
+
+    func testTaskDiscardReachesServerAndPrintsResult() throws {
+        let handler = startServer(responding: .taskDiscarded(
+            ControlTaskDiscarded(id: "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33", name: "fix-login", branch: "task/fix-login")))
+
+        let run = try runCLI(["task", "discard", "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33"], environment: serviceEnvironment())
+
+        XCTAssertEqual(run.exitCode, 0, run.stderr)
+        XCTAssertEqual(run.stdout, "discarded\t5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33\nname\tfix-login\nbranch\ttask/fix-login\n")
+        XCTAssertEqual(handler.requests.first?.command, .taskDiscard(id: "5D1C0F7E-6A0B-4C1E-9F51-0D9E2B7A1C33"))
+    }
+
     func testOversizedPromptIsAUsageError() throws {
         let handler = startServer(responding: .task(summary))
         let prompt = String(repeating: "a", count: ControlProtocol.maxPromptBytes + 10)

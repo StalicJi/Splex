@@ -492,3 +492,30 @@ A 隊（安全與穩健）與 B 隊（精簡與可用）各自起草、查證定
 - Ruling 6：6.3 回滾在不繼承取消的 `Task` 裡執行。
 - Ruling 20：5 終端機結束後 token 立即失效，有測試守著。
 - 最終審閱修正：4.3 `starting` 的 60 秒改從第一次看到起算；4.4 `wait` 逾時另在 stderr 印一行；4.7 與 README 加上 wait 因使用者待處理而返回的指引；`gone` 照呼叫端的拼法回；`ControlServer.start()` 失敗時關閉 socket。
+
+## 14. 2026-12-15 新增：`task discard` 與 `--full-access`
+
+來源：使用者 2026-12-15 定案「Claude 監督、Codex 實作」派工工作流（設計在 `~/mgc-dispatch/docs/specs/2026-12-15-codex-supervisor-workflow-design.md` 第 8 節 S2）。Supervisor（Claude）用 `splex task new --agent codex` 派任務，驗收通過、使用者核准後自己在 Splex 外用 git 合併與 push。原本的「審閱、合併與丟棄只能在畫面上操作」改成：審閱與合併仍在畫面上，丟棄多了 CLI 的收尾路徑。
+
+**`splex task discard <ID>`**（`task.discard`，`arguments: {"id": …}`；成功的 result 是 `{"id","name","branch"}`，文字輸出 `discarded`、`name`、`branch`）
+
+- 原因：Splex 偵測不到畫面外的合併，任務會一直計入 `TaskManager.cliTaskLimit`（整個 App 共用 5 個）。
+- 效果與畫面上的丟棄相同（`TaskManager.discard`：刪 Workspace → 移除 worktree → 刪 branch → 刪紀錄）。
+- 規則在 `TaskDiscarder`，比畫面嚴格（畫面會先列出會丟掉什麼讓使用者確認，CLI 沒有這一步）。依序檢查，任一條不過就拒絕，沒有強制選項（允許清單只看前綴，`--force` 會一起被放行）：
+  1. `origin.paneID` 等於請求者的窗格（照 `tab close`）→ 否則 `forbidden`。使用者手動建立的任務沒有 origin，一律拒絕。
+  2. `state` 是 `working` 或 `reviewing`，而且不在合併或清理中 → 否則 `not_discardable`。
+  3. 先讓 `AgentMonitor` 重讀一次；agent 是 `idle`（且已過剛啟動的寬限）或 `exited` → 否則 `agent_not_stopped`。
+  4. worktree 底下沒有 Tab agent（退回重做時會在任務 worktree 開 codex Tab）→ 否則 `not_discardable` 並列出 Tab agent。
+  5. `TaskManager.unsettledWork`：worktree 沒有未 commit 的檔案；`task/` branch 與 worktree 的 HEAD 相對 `refs/heads/<基底>` 都沒有多出的 commit（`rev-list --count`）→ 否則 `not_discardable`。用 merge 或 fast-forward 合併才看得出已合併；squash 合併會被拒絕，改由使用者在畫面上丟棄。
+  6. git 查完後在 MainActor 上把 1–4 再檢查一次，通過就直接丟棄。
+- 清理中途失敗：回 `git_failed`，任務停在 `cleanupFailed`、仍佔名額，請使用者到畫面上重試；之後 CLI 再丟會被第 2 條擋下。
+- 新錯誤碼 `not_discardable`（舊版 CLI 讀到不認得的錯誤碼時當成 `internal`，訊息照常顯示）。協定版本仍是 2。
+- 稽核：新增 `task.discard` 一筆（requester、opener、peer、name、agentType、branch、outcome）。
+- 允許清單建議加上 `Bash(splex task discard:*)`。
+
+**`--full-access`**（`task new`、`tab new` 共用的旗標，只能搭配 `--agent codex`）
+
+- 原因：使用者決定 Codex 在任務 worktree 要能跑 Docker、連網、commit，而且 codex 卡在授權畫面時 Splex 看不出來。範圍是「只給這套工作流派出的任務」，所以做成 CLI 旗標，由 supervisor skill 明確帶上；不做成 App 設定（會影響所有 CLI 開的 codex），也不一律帶上。
+- 效果：codex 以 `codex --dangerously-bypass-approvals-and-sandbox -c "$SPLEX_CODEX_TRUST" -- "$SPLEX_TASK_PROMPT"` 啟動（`CodexFolderTrust.fullAccessLaunchCommand`），信任目錄的設定照舊。
+- 線上：`arguments.fullAccess` 只在 true 時寫出，缺少時是 false；舊版 App 會忽略它，照一般權限啟動。App 端再檢查一次，claude 帶 `fullAccess` 回 `bad_request`。
+- 稽核：`task.new`／`tab.new` 加記 `fullAccess=`。
