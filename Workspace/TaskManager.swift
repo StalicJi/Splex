@@ -42,7 +42,8 @@ struct DiscardSummary: Equatable {
 /// `TaskManager.unsettledWork` 的結果。
 struct UnsettledWork: Equatable {
     let uncommittedCount: Int
-    let unmergedCommitCount: Int
+    /// 既沒合併進基底 branch、也還沒 push 到任何遠端的 commit 數。
+    let unsettledCommitCount: Int
 }
 
 /// 建任務表單的預設值。
@@ -423,7 +424,8 @@ final class TaskManager {
     // MARK: - 丟棄與清理
 
     /// `splex task discard` 丟棄前的檢查：worktree 未 commit 的檔案數，以及 task branch 與 worktree 目前的 commit
-    /// 還沒進基底 branch 的 commit 數（兩者取多的；agent 可能切走 branch 或停在 detached HEAD）。
+    /// 既沒進基底 branch、也不在任何遠端追蹤分支的 commit 數（兩者取多的；agent 可能切走 branch 或停在 detached HEAD）。
+    /// 已 push 也算收好：l1-ems 這類 repo 只 push 任務分支、不合併（使用者 2026-12-15 決定）。
     func unsettledWork(_ id: TaskID) async throws -> UnsettledWork {
         guard let task = task(id) else { throw TaskManagerError.notFound }
         let uncommitted = try await git.uncommittedCount(worktree: task.worktreePath)
@@ -431,13 +433,13 @@ final class TaskManager {
         if try await git.branchExists(task.branch, repository: task.repositoryRoot) {
             tips.append("refs/heads/\(task.branch)")
         }
-        var unmerged = 0
+        var unsettled = 0
         for tip in tips {
-            let count = try await git.commitCount(
+            let count = try await git.unsettledCommitCount(
                 from: "refs/heads/\(task.baseBranch)", to: tip, repository: task.repositoryRoot)
-            unmerged = max(unmerged, count)
+            unsettled = max(unsettled, count)
         }
-        return UnsettledWork(uncommittedCount: uncommitted, unmergedCommitCount: unmerged)
+        return UnsettledWork(uncommittedCount: uncommitted, unsettledCommitCount: unsettled)
     }
 
     func discardSummary(_ id: TaskID) async throws -> DiscardSummary {

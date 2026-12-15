@@ -759,7 +759,7 @@ final class ControlCommandLineTests: XCTestCase {
     func testTaskDiscardHelp() throws {
         let help = try XCTUnwrap(ControlCommandLine.commandHelp("task discard"))
         for phrase in ["splex task discard <ID>", "畫面上的丟棄相同", "釋出", "這個終端機", "idle 或 exited", "splex tab close <ID>",
-                       "還沒 commit", "還沒合併進基底 branch", "squash", "沒有強制選項", "cleanupFailed"] {
+                       "還沒 commit", "既沒合併進基底 branch、也沒 push", "squash", "git fetch", "沒有強制選項", "cleanupFailed"] {
             XCTAssertTrue(help.contains(phrase), "task discard 說明缺少：\(phrase)")
         }
         XCTAssertTrue(ControlCommandLine.helpText.contains("splex task discard <ID>"))

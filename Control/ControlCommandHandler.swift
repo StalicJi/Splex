@@ -562,10 +562,10 @@ final class ControlCommandHandler {
             return Rejection(
                 code: .notDiscardable,
                 message: "\(refused)worktree 有 \(count) 個檔案還沒 commit（\(task.worktreePath)）。請先 commit 並合併；\(askUser)")
-        case .unmergedCommits(let count):
+        case .unsettledCommits(let count):
             return Rejection(
                 code: .notDiscardable,
-                message: "\(refused)\(task.branch) 有 \(count) 個 commit 還沒合併進 \(task.baseBranch)。用 merge 或 fast-forward 合併後再丟棄（squash 合併看不出已合併）；\(askUser)")
+                message: "\(refused)\(task.branch) 有 \(count) 個 commit 既沒合併進 \(task.baseBranch)、也還沒 push。用 merge 或 fast-forward 合併，或 push 到遠端（本機的 origin/… 追蹤分支要跟著更新）後再丟棄；squash 合併看不出已合併。\(askUser)")
         case .cleanupFailed(let step, let message):
             return Rejection(
                 code: .gitFailed,

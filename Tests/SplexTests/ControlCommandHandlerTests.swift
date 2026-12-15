@@ -792,16 +792,16 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertFalse(git.callNames().contains("removeWorktree"))
     }
 
-    func testTaskDiscardRejectsUnmergedCommits() async throws {
+    func testTaskDiscardRejectsUnsettledCommits() async throws {
         let task = try await finishedTask()
-        git.commitCountValue = 3
+        git.unsettledCommitCountValue = 3
 
         let response = await handler.handle(request(.taskDiscard(id: task.id)))
 
         assertFailure(response, .notDiscardable)
         XCTAssertEqual(
             failureMessage(response),
-            "沒有丟棄「fix-login」：\(task.branch) 有 3 個 commit 還沒合併進 main。用 merge 或 fast-forward 合併後再丟棄（squash 合併看不出已合併）；要放棄這些修改時，請使用者到 Splex 畫面上丟棄。")
+            "沒有丟棄「fix-login」：\(task.branch) 有 3 個 commit 既沒合併進 main、也還沒 push。用 merge 或 fast-forward 合併，或 push 到遠端（本機的 origin/… 追蹤分支要跟著更新）後再丟棄；squash 合併看不出已合併。要放棄這些修改時，請使用者到 Splex 畫面上丟棄。")
         XCTAssertEqual(tasks.tasks.count, 1)
     }
 

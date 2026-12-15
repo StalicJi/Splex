@@ -506,10 +506,11 @@ A 隊（安全與穩健）與 B 隊（精簡與可用）各自起草、查證定
   2. `state` 是 `working` 或 `reviewing`，而且不在合併或清理中 → 否則 `not_discardable`。
   3. 先讓 `AgentMonitor` 重讀一次；agent 是 `idle`（且已過剛啟動的寬限）或 `exited` → 否則 `agent_not_stopped`。
   4. worktree 底下沒有 Tab agent（退回重做時會在任務 worktree 開 codex Tab）→ 否則 `not_discardable` 並列出 Tab agent。
-  5. `TaskManager.unsettledWork`：worktree 沒有未 commit 的檔案；`task/` branch 與 worktree 的 HEAD 相對 `refs/heads/<基底>` 都沒有多出的 commit（`rev-list --count`）→ 否則 `not_discardable`。用 merge 或 fast-forward 合併才看得出已合併；squash 合併會被拒絕，改由使用者在畫面上丟棄。
+  5. `TaskManager.unsettledWork`：worktree 沒有未 commit 的檔案；`task/` branch 與 worktree 的 HEAD 都沒有「既不在 `refs/heads/<基底>`、也不在任何遠端追蹤分支」的 commit（`rev-list --count <tip> --not refs/heads/<基底> --remotes`）→ 否則 `not_discardable`。用 merge 或 fast-forward 合併才看得出已合併；squash 合併會被拒絕，改由使用者在畫面上丟棄。已 push 也算收好（使用者 2026-12-15 決定）：l1-ems 的做法是任務分支 rebase 後只 push、不合併；本機的追蹤分支要跟著更新（`git push origin …` 會更新，用完整網址 push 後要 `git fetch`）。遠端分支刪掉並 prune 之後會再被當成沒收好，偏安全。
   6. git 查完後在 MainActor 上把 1–4 再檢查一次，通過就直接丟棄。
 - 清理中途失敗：回 `git_failed`，任務停在 `cleanupFailed`、仍佔名額，請使用者到畫面上重試；之後 CLI 再丟會被第 2 條擋下。
 - 新錯誤碼 `not_discardable`（舊版 CLI 讀到不認得的錯誤碼時當成 `internal`，訊息照常顯示）。協定版本仍是 2。
+- 誰能丟：判斷依據是開任務那一格的窗格 ID（`origin.paneID`），不是 claude session 或 token。同一格重開 claude、結束 Splex 或重開機後還原的窗格、拖到別的 Workspace 都還算；關掉那一格改在新窗格開 supervisor 就不算，由使用者在畫面上丟棄（使用者 2026-12-15 決定維持）。
 - 稽核：新增 `task.discard` 一筆（requester、opener、peer、name、agentType、branch、outcome）。
 - 允許清單建議加上 `Bash(splex task discard:*)`。
 

@@ -32,6 +32,7 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
                             baseAheadCount: 0)
     var mainStatus = MainTreeStatus(branch: "main", stagedPaths: [], unstagedOrUntrackedPaths: [])
     var commitCountValue = 0
+    var unsettledCommitCountValue = 0
     var uncommittedCountValue = 0
     var hasLeftovers = true
     var diff = GitDiff(lines: [], isBinary: false, isTruncated: false)
@@ -207,6 +208,11 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     func commitCount(from base: String, to branch: String, repository: String) async throws -> Int {
         try record("commitCount", "\(base) \(branch)")
         return commitCountValue
+    }
+
+    func unsettledCommitCount(from base: String, to tip: String, repository: String) async throws -> Int {
+        try record("unsettledCommitCount", "\(base) \(tip)")
+        return unsettledCommitCountValue
     }
 
     func uncommittedCount(worktree: String) async throws -> Int {

@@ -21,6 +21,8 @@ protocol TaskGit: Sendable {
     func reviewDiff(of change: GitFileChange, worktree: String, mergeBase: String) async throws -> GitDiff
     func mainTreeStatus(repository: String) async throws -> MainTreeStatus
     func commitCount(from base: String, to branch: String, repository: String) async throws -> Int
+    /// `tip` 有幾個 commit 既不在 `base`、也不在任何遠端追蹤分支（還沒合併、也還沒 push）。
+    func unsettledCommitCount(from base: String, to tip: String, repository: String) async throws -> Int
     /// 未 commit 與未追蹤的檔案數。
     func uncommittedCount(worktree: String) async throws -> Int
     /// 有未 commit 或未追蹤的檔案時全部加入並 commit；沒有時回傳 false。
@@ -215,6 +217,10 @@ struct TaskGitCLI: TaskGit {
 
     func commitCount(from base: String, to branch: String, repository: String) async throws -> Int {
         Int(try await text(["rev-list", "--count", "\(base)..\(branch)"], in: repository)) ?? 0
+    }
+
+    func unsettledCommitCount(from base: String, to tip: String, repository: String) async throws -> Int {
+        Int(try await text(["rev-list", "--count", tip, "--not", base, "--remotes"], in: repository)) ?? 0
     }
 
     func uncommittedCount(worktree: String) async throws -> Int {

@@ -619,7 +619,7 @@ enum ControlCommandLine {
             """
     }
 
-    private static let reviewNotice = "審閱與合併由使用者在 Splex 畫面上操作，CLI 做不到；已經在 Splex 外用 git 合併好的任務，開它的終端機可以用 splex task discard <ID> 收尾。"
+    private static let reviewNotice = "審閱與合併由使用者在 Splex 畫面上操作，CLI 做不到；已經在 Splex 外用 git 合併或 push 好的任務，開它的終端機可以用 splex task discard <ID> 收尾。"
 
     private static let tabReviewNotice = "Tab agent 用完後，由開它的 agent 執行 splex tab close <ID> 關閉；使用者也可以在 Splex 畫面上關。"
 
@@ -696,14 +696,15 @@ enum ControlCommandLine {
     private static let discardSection = """
         丟棄任務：splex task discard <ID>
           效果和 Splex 畫面上的丟棄相同：結束任務的終端機、刪 Workspace、worktree、task/ branch 與紀錄，並釋出 CLI 任務的名額。
-          給在 Splex 外用 git 合併任務後收尾用；沒合併、要放棄的任務請使用者在畫面上丟棄（畫面會先列出會丟掉什麼）。
+          給在 Splex 外用 git 合併或 push 任務後收尾用；沒合併、要放棄的任務請使用者在畫面上丟棄（畫面會先列出會丟掉什麼）。
           以下情況一律拒絕（結束碼 1），沒有強制選項，被拒時訊息會說明原因：
             不是你自己（這個終端機）用 splex task new 開的任務；
             任務的 state 不是 working 或 reviewing（例如 cleanupFailed、missing），或正在合併、清理；
             agent 不是 idle 或 exited（還在工作就先 splex task wait <ID>）；
             worktree 裡還有 Tab agent（先用 splex tab close <ID> 關掉）；
             worktree 有還沒 commit 的檔案；
-            task/ branch 或 worktree 目前的 commit 有還沒合併進基底 branch 的 commit（請用 merge 或 fast-forward 合併；squash 合併看不出已合併）。
+            task/ branch 或 worktree 目前的 commit 有既沒合併進基底 branch、也沒 push 的 commit
+              （合併請用 merge 或 fast-forward，squash 合併看不出已合併；push 時本機的 origin/… 追蹤分支要跟著更新，用完整網址 push 後請 git fetch）。
           成功時印出 discarded（ID）、name、branch。清理中途失敗時結束碼 1，任務停在 cleanupFailed、仍佔名額，請使用者到 Splex 重試清理。
         """
 
@@ -808,7 +809,7 @@ enum ControlCommandLine {
             Bash(splex tab wait:*)
             Bash(splex tab close:*)
           task new 請保留詢問，因為新任務會把描述交給一個新的 agent（claude 或 codex）執行；--full-access 也會在這時一起被看到。
-          task discard 可以放行，因為 Splex 只讓你丟自己開的、已經合併、沒有未 commit 檔案的任務。
+          task discard 可以放行，因為 Splex 只讓你丟自己開的、commit 都已合併或已 push、沒有未 commit 檔案的任務。
           tab new 請保留詢問，因為它會把描述交給一個新的 agent 執行。
           tab close 可以放行，因為 Splex 只讓你關自己開的、已經停下來的 Tab agent。
         不要印出或寫下 SPLEX_SESSION_TOKEN（這個終端機連到 Splex 的憑證）。

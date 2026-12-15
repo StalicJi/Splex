@@ -45,36 +45,46 @@ final class TaskGitTests: XCTestCase {
         XCTAssertEqual(head, first, "從基底 commit 開出，不是 main 最新的 commit")
     }
 
-    /// `splex task discard` 靠 `commitCount(from: refs/heads/<基底>, to: …)` 判斷任務是否已合併：
-    /// merge 與 fast-forward 之後是 0；squash 合併產生新的 commit，任務的 commit 仍算沒合併。
-    func testCommitCountFromBaseShowsWhetherTaskWasMerged() async throws {
+    /// `splex task discard` 靠 `unsettledCommitCount` 判斷任務的 commit 是否收好：
+    /// merge、fast-forward 與 push（遠端追蹤分支有它）之後是 0；squash 合併產生新的 commit，任務的 commit 仍算沒收好。
+    func testUnsettledCommitCountCountsCommitsNeitherMergedNorPushed() async throws {
         let base = try await git.commit(of: "main", repository: repository.path)
         try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "task/a", baseCommit: base)
-        try run("commit", "-q", "--allow-empty", "-m", "task work", in: URL(fileURLWithPath: worktreePath))
-        let repo = repository.path
-
         let worktree = URL(fileURLWithPath: worktreePath)
-        func unmerged(_ tip: String = "refs/heads/task/a") async throws -> Int {
-            try await git.commitCount(from: "refs/heads/main", to: tip, repository: repo)
+        let repo = repository.path
+        func unsettled(_ tip: String = "refs/heads/task/a") async throws -> Int {
+            try await git.unsettledCommitCount(from: "refs/heads/main", to: tip, repository: repo)
         }
 
-        let before = try await unmerged()
+        try run("commit", "-q", "--allow-empty", "-m", "task work", in: worktree)
+        let before = try await unsettled()
         XCTAssertEqual(before, 1)
 
         try run("merge", "-q", "--ff-only", "task/a")
-        let afterFastForward = try await unmerged()
+        let afterFastForward = try await unsettled()
         XCTAssertEqual(afterFastForward, 0)
 
         try run("commit", "-q", "--allow-empty", "-m", "more work", in: worktree)
         try run("merge", "-q", "--squash", "task/a")
         try run("commit", "-q", "--allow-empty", "-m", "squash")
-        let afterSquash = try await unmerged()
+        let afterSquash = try await unsettled()
         XCTAssertEqual(afterSquash, 1, "squash 合併看不出已合併")
 
         try run("merge", "-q", "--no-ff", "-m", "Merge branch 'task/a'", "task/a")
         let head = try await git.commit(of: "HEAD", repository: worktreePath)
-        let afterMerge = try await unmerged(head)
+        let afterMerge = try await unsettled(head)
         XCTAssertEqual(afterMerge, 0)
+
+        // l1-ems 的做法：任務分支只 push、不合併。
+        let remote = parent.appendingPathComponent("remote.git")
+        try run("init", "-q", "--bare", remote.path)
+        try run("remote", "add", "origin", remote.path)
+        try run("commit", "-q", "--allow-empty", "-m", "pushed work", in: worktree)
+        let beforePush = try await unsettled()
+        XCTAssertEqual(beforePush, 1)
+        try run("push", "-q", "origin", "task/a:Feat/a")
+        let afterPush = try await unsettled()
+        XCTAssertEqual(afterPush, 0, "已在遠端追蹤分支 origin/Feat/a")
     }
 
     /// repo 上一層還沒有 `<repo>.worktrees` 資料夾時也能建立。

@@ -701,19 +701,19 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertNil(manager.task(id))
     }
 
-    /// `splex task discard` 的檢查：未 commit 的檔案數，以及 task branch 與 worktree HEAD 相對基底 branch 多出的 commit。
+    /// `splex task discard` 的檢查：未 commit 的檔案數，以及 task branch 與 worktree HEAD 既沒進基底 branch、也沒 push 的 commit。
     func testUnsettledWorkComparesBranchAndWorktreeHeadWithBaseBranch() async throws {
         let (manager, id) = try await makeReviewingTask()
         git.uncommittedCountValue = 2
-        git.commitCountValue = 3
+        git.unsettledCommitCountValue = 3
 
         let work = try await manager.unsettledWork(id)
 
-        XCTAssertEqual(work, UnsettledWork(uncommittedCount: 2, unmergedCommitCount: 3))
-        let counted = git.calls.filter { $0.hasPrefix("commitCount ") }
+        XCTAssertEqual(work, UnsettledWork(uncommittedCount: 2, unsettledCommitCount: 3))
+        let counted = git.calls.filter { $0.hasPrefix("unsettledCommitCount ") }
         XCTAssertEqual(counted, [
-            "commitCount refs/heads/main \(String(repeating: "f", count: 40))",
-            "commitCount refs/heads/main refs/heads/task/fix-login",
+            "unsettledCommitCount refs/heads/main \(String(repeating: "f", count: 40))",
+            "unsettledCommitCount refs/heads/main refs/heads/task/fix-login",
         ])
     }
 
@@ -724,8 +724,8 @@ final class TaskManagerTests: XCTestCase {
 
         let work = try await manager.unsettledWork(id)
 
-        XCTAssertEqual(work, UnsettledWork(uncommittedCount: 0, unmergedCommitCount: 0))
-        XCTAssertEqual(git.calls.filter { $0.hasPrefix("commitCount ") }.count, 1)
+        XCTAssertEqual(work, UnsettledWork(uncommittedCount: 0, unsettledCommitCount: 0))
+        XCTAssertEqual(git.calls.filter { $0.hasPrefix("unsettledCommitCount ") }.count, 1)
     }
 
     func testDiscardSummaryOfMissingWorktreeCountsNothingUncommitted() async throws {

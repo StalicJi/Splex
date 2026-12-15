@@ -72,7 +72,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3；`--help`／`--version` 除外）。重開 Splex 後還原的終端機也照樣能用。
 
-讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 agent（claude 或 codex），開的時候畫面不切換、焦點不被搶走。審閱與合併仍然只能由你在畫面上操作；已經在 Splex 外用 git 合併好的任務，開它的 claude 可以用 `splex task discard` 收尾。
+讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 agent（claude 或 codex），開的時候畫面不切換、焦點不被搶走。審閱與合併仍然只能由你在畫面上操作；已經在 Splex 外用 git 合併或 push 好的任務，開它的 claude 可以用 `splex task discard` 收尾。
 
 | 指令 | 說明 |
 |---|---|
@@ -80,7 +80,7 @@ Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能�
 | `splex task list` | 列出所有任務與 agent 的狀態 |
 | `splex task status <ID>` | 查一個任務 |
 | `splex task wait <ID>… [--timeout <秒>]` | 等任務的 agent 停下來（閒置、在等你、已結束，或任務離開進行中）才返回 |
-| `splex task discard <ID>` | 丟棄自己開的、已經合併好的任務，效果和畫面上的丟棄相同；條件見下方 |
+| `splex task discard <ID>` | 丟棄自己開的、已經合併或 push 好的任務，效果和畫面上的丟棄相同；條件見下方 |
 | `splex --help`、`splex <指令> --help`、`splex --version` | 說明（寫給 claude 看的）與版本 |
 
 所有指令都接受 `--json`。預設輸出是固定欄位文字（`list` 與 `wait` 以 tab 分隔、第一列是欄名；`new`、`status`、`discard` 與 `close` 是一行一個 `key<TAB>value`）。結束碼：0 成功、1 Splex 拒絕（例如已有 5 個由 CLI 開啟的任務）、2 參數錯誤、3 連不到 Splex 或忙碌中、4 `wait` 逾時。
@@ -107,14 +107,14 @@ codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它�
 
 **`--full-access`**（只能搭配 `--agent codex`，`task new` 與 `tab new` 都可以用）：codex 帶 `--dangerously-bypass-approvals-and-sandbox` 啟動，不會停下來等授權、沒有沙箱，可以連網、跑 Docker、改 worktree 以外的檔案，也能 `git push`。給「Claude 監督、Codex 實作」這類你明確同意的工作流用；不給時照 codex 自己的設定（`~/.codex/config.toml`），畫面上手動開的 codex 也不受影響。系統記錄（`log show --predicate 'subsystem == "dev.splex.Splex" && category == "Control"'`）的 `task.new`／`tab.new` 會記下 `fullAccess=true`。
 
-**丟棄任務**：`splex task discard <ID>` 給在 Splex 外用 git 合併任務後收尾用，會結束任務的終端機、刪 Workspace、worktree、`task/` branch 與紀錄，釋出 CLI 任務的名額。因為沒有畫面上的確認步驟，條件比較嚴格，下列情況一律拒絕（結束碼 1），也沒有強制選項：
+**丟棄任務**：`splex task discard <ID>` 給在 Splex 外用 git 合併或 push 任務後收尾用，會結束任務的終端機、刪 Workspace、worktree、`task/` branch 與紀錄，釋出 CLI 任務的名額。因為沒有畫面上的確認步驟，條件比較嚴格，下列情況一律拒絕（結束碼 1），也沒有強制選項：
 
 - 不是這個終端機用 `splex task new` 開的任務（你手動建立的、別的 claude 開的都不行）。
 - 任務是 `cleanupFailed`、`missing`，或正在合併、清理。
 - agent 不是 `idle` 或 `exited`。
 - worktree 裡還有 Tab agent（先 `splex tab close`）。
 - worktree 有還沒 commit 的檔案。
-- `task/` branch 或 worktree 目前的 commit 有還沒合併進基底 branch 的 commit。請用 merge 或 fast-forward 合併；squash 合併看不出已經合併。
+- `task/` branch 或 worktree 目前的 commit 有既沒合併進基底 branch、也沒 push 的 commit。合併請用 merge 或 fast-forward，squash 合併看不出已經合併；只 push 不合併（例如推到 `Feat/…` 等人審）也算收好，但本機的 `origin/…` 追蹤分支要跟著更新，用完整網址 push 的話之後要 `git fetch`。
 
 沒合併、要放棄的任務請在畫面上丟棄，畫面會先列出會丟掉什麼。清理中途失敗時任務停在 `cleanupFailed`、仍佔名額，到畫面上重試清理。
 
@@ -153,7 +153,7 @@ EOF
 
 **等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，代表它在等你到 Splex 處理，claude 會告訴你是哪個任務與原因，不會馬上再 wait（會立刻返回）。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
 
-**允許清單**：建議只把這八條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行，`--full-access` 也會在這時被你看到）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent；`task discard` 也可以放行，因為 Splex 只讓它丟自己開的、已經合併、沒有未 commit 檔案的任務：
+**允許清單**：建議只把這八條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行，`--full-access` 也會在這時被你看到）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent；`task discard` 也可以放行，因為 Splex 只讓它丟自己開的、commit 都已合併或已 push、沒有未 commit 檔案的任務：
 
 ```
 Bash(splex task list:*)
