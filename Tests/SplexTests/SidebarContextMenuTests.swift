@@ -75,6 +75,85 @@ final class SidebarContextMenuTests: XCTestCase {
             saved: saved, manual: manual, session: session)
     }
 
+    func testMenuHighlightDrawsOnlyOutsideSelectionCard() throws {
+        for row in 0..<4 {
+            let fixture = try makeSSHFixture()
+            _ = try fixture.manager.createWorkspace(name: "其他", workingDirectory: "/a/其他", linkToProject: false, select: false)
+            try withMenuHighlight(in: fixture.sidebar, row: row) { table, overlay in
+                let view = try XCTUnwrap(table.rowView(atRow: row, makeIfNecessary: false) as? SidebarTableRowView)
+                XCTAssertEqual(view.isShowingCard, row < 3)
+                XCTAssertEqual(try highlightHasInk(overlay), !view.isShowingCard, "第 \(row) 列的系統選單外框")
+            }
+        }
+    }
+
+    func testMenuHighlightRedrawAfterLastSSHRowDisappears() throws {
+        let fixture = try makeSSHFixture()
+        try withMenuHighlight(in: fixture.sidebar, row: 2) { table, overlay in
+            _ = try highlightHasInk(overlay)
+            fixture.session.sshCommand = nil
+            fixture.manager.refreshStatuses()
+            XCTAssertEqual(table.numberOfRows, 2)
+            _ = try highlightHasInk(overlay)
+        }
+    }
+
+    func testCollapsedGroupContainingSelectionSuppressesMenuHighlight() throws {
+        let project = ProjectModel(id: ProjectID(), name: "部署", rootDirectory: "/a/部署")
+        var document = WorkspaceDocument()
+        document.projects = [project]
+        let manager = WorkspaceManager(
+            document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true })
+        for name in ["開發", "測試"] {
+            _ = try manager.createWorkspace(name: name, workingDirectory: project.rootDirectory,
+                                            linkToProject: false, projectID: project.id)
+        }
+        manager.setGroupCollapsed(project.id, true)
+        let sidebar = WorkspaceSidebarViewController(manager: manager)
+        sidebar.loadViewIfNeeded()
+        sidebar.reload()
+        try withMenuHighlight(in: sidebar, row: 0) { table, overlay in
+            XCTAssertEqual(table.numberOfRows, 1)
+            let view = try XCTUnwrap(table.rowView(atRow: 0, makeIfNecessary: false) as? SidebarTableRowView)
+            XCTAssertTrue(view.isShowingCard)
+            XCTAssertFalse(try highlightHasInk(overlay))
+        }
+    }
+
+    private func withMenuHighlight(
+        in sidebar: WorkspaceSidebarViewController, row: Int, perform: (NSTableView, NSView) throws -> Void
+    ) throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = sidebar.view
+        sidebar.view.layoutSubtreeIfNeeded()
+        let table = try XCTUnwrap(descendants(of: NSTableView.self, in: sidebar.view).first)
+        let setup = NSSelectorFromString("_setupContextMenuHighlightingForRow:column:")
+        let method = try XCTUnwrap(class_getInstanceMethod(NSTableView.self, setup))
+        typealias Setup = @convention(c) (NSTableView, Selector, Int, Int) -> Void
+        let setHighlight = unsafeBitCast(method_getImplementation(method), to: Setup.self)
+        let rect = table.rect(ofRow: row)
+        let point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        _ = table.menu(for: click)
+        setHighlight(table, setup, row, 0)
+        let overlay = try XCTUnwrap(table.subviews.last { NSStringFromClass(type(of: $0)) == "NSMenuHighlightView" })
+        try withExtendedLifetime(window) { try perform(table, overlay) }
+    }
+
+    private func highlightHasInk(_ overlay: NSView) throws -> Bool {
+        let bitmap = try XCTUnwrap(overlay.bitmapImageRepForCachingDisplay(in: overlay.bounds))
+        overlay.cacheDisplay(in: overlay.bounds, to: bitmap)
+        return (0..<bitmap.pixelsHigh).contains { y in
+            (0..<bitmap.pixelsWide).contains { x in
+                (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0
+            }
+        }
+    }
+
     private func titles(_ fixture: SSHFixture, row: Int) -> [String] {
         fixture.sidebar.prepareContextMenu(fixture.menu, forRow: row)
         return fixture.menu.items.map(\.title)

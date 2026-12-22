@@ -954,6 +954,20 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 
 /// 按 Return 時把焦點交回終端機的清單。
 private final class SidebarTableView: NSTableView {
+    /// 卡片已標示選單目標，再畫系統外框會出現雙框。這是 AppKit 未公開的方法；
+    /// 若未來 macOS 不再呼叫它，唯一影響是系統外框會再次出現。
+    @objc(drawContextMenuHighlightForRow:)
+    private func drawContextMenuHighlight(forRow row: Int) {
+        if (0..<numberOfRows).contains(row),
+           let view = rowView(atRow: row, makeIfNecessary: false) as? SidebarTableRowView,
+           view.isShowingCard { return }
+
+        let selector = #selector(drawContextMenuHighlight(forRow:))
+        guard let method = class_getInstanceMethod(NSTableView.self, selector) else { return }
+        typealias Draw = @convention(c) (NSTableView, Selector, Int) -> Void
+        unsafeBitCast(method_getImplementation(method), to: Draw.self)(self, selector, row)
+    }
+
     var onReturn: (() -> Void)?
     /// ←（false 代表收合）與 →（true 代表展開）；回傳 false 表示沒處理，照表格原本的行為。
     var onHorizontalArrow: ((_ isExpanding: Bool) -> Bool)?
