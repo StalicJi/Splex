@@ -787,6 +787,27 @@ final class GitLabBoardTests: XCTestCase {
         await waitUntil { self.board.adoptBlock(for: 1) == .threadGone }
     }
 
+    func testSuggestionAdoptBlockAfterNotesFailureAndRetry() async {
+        await loadSuggestedReply()
+        transport.set("notes/1", .status(201))
+        transport.set("discussions/1", .status(500))
+        _ = await board.post("另一則留言", to: .newComment)
+        await waitUntil {
+            if case .failed? = self.board.notesState(for: 1) { return true }
+            return false
+        }
+        XCTAssertEqual(board.adoptBlock(for: 1), .notesFailed)
+        XCTAssertFalse(board.canAdoptSuggestion(for: 1))
+
+        transport.set("discussions/1", .hold)
+        board.retryNotes()
+        XCTAssertEqual(board.adoptBlock(for: 1), .notesNotLoaded)
+        await waitUntil { self.transport.heldCount("discussions/1") == 1 }
+        transport.release("discussions/1", json: JSON.discussions("請 @me 核對版本"))
+        await waitUntil { self.isLoaded(1) }
+        XCTAssertNil(board.adoptBlock(for: 1))
+    }
+
     func testSuggestionAndAdoptionDoNotPostUntilExplicitSend() async {
         await loadSuggestedReply()
         let target = IssueReplyTarget.thread("d1")

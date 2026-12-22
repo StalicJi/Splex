@@ -322,8 +322,12 @@ final class GitLabViewTests: XCTestCase {
         }
         XCTAssertFalse(button.isEnabled)
         XCTAssertEqual(button.toolTip, "留言讀取失敗，按「重試」後才能套用")
-        transport.set("discussions/1", .respond(discussion))
+        transport.set("discussions/1", .hold)
         try self.button("重試", in: controller.detailView).performClick(nil)
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(button.toolTip, "留言載入後才能套用")
+        await waitUntil { self.transport.heldCount("discussions/1") == 1 }
+        transport.release("discussions/1", json: discussion)
         await waitUntil { button.isEnabled }
         XCTAssertEqual(button.toolTip, "帶入輸入框，確認後再送出")
     }
