@@ -68,7 +68,7 @@ enum Typography {
 /// 這裡是讀長文的地方，不是外框；其他資訊（單號、byline、小標、按鈕）仍用 `Typography`。
 @MainActor
 enum ReadingType {
-    static let title = NSFont.systemFont(ofSize: 15, weight: .semibold)
+    static let title = NSFont.systemFont(ofSize: 18, weight: .semibold)
     static let bodySize: CGFloat = 13
     /// 等寬字比內文小 1pt，視覺上才等高（和外框 12pt／11pt 同一個道理）。
     static let monoSize: CGFloat = 12

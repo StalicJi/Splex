@@ -22,7 +22,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     private static let itemVerticalPadding: CGFloat = 6
     private static let itemLineSpacing: CGFloat = 2
     private static let referenceLineHeight: CGFloat = 14
-    /// 第一行有膠囊（高 16pt）時，這行比純文字高。
+    /// 單號和時間這一行有未讀紅圈時，比純文字高。
     private static let badgeLineHeight: CGFloat = 16
     private static let titleLineLimit = 2
     /// 列的水平留白加上 inset 樣式的列邊界；估算標題行數時從欄寬扣掉，寧可多算一行也不要截掉。
@@ -324,9 +324,8 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
                 with: NSSize(width: width, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin], attributes: [.font: font]).height
             let lines = min(max(Int((measured / lineHeight).rounded(.up)), 1), Self.titleLineLimit)
-            let hasBadge = item.isClosed || unreadCommentCount > 0
-            let firstLineHeight = hasBadge ? Self.badgeLineHeight : Self.referenceLineHeight
-            return Self.itemVerticalPadding * 2 + firstLineHeight + Self.itemLineSpacing + CGFloat(lines) * lineHeight
+            let metadataHeight = unreadCommentCount > 0 ? Self.badgeLineHeight : Self.referenceLineHeight
+            return Self.itemVerticalPadding * 2 + metadataHeight + Self.itemLineSpacing + CGFloat(lines) * lineHeight
         }
     }
 
@@ -539,28 +538,27 @@ private final class GitLabClosedHeaderCell: NSTableCellView {
     }
 }
 
-/// 一張單：第一行是 `#編號`（前面有新動態時加灰點）、有未讀留言時的紅圈、已關閉時的 Closed 膠囊，右側相對時間，第二行是最多兩行的標題。
+/// 一張單：先顯示最多兩行的標題，下面是單號、新動態藍點或未讀紅圈，右側是相對時間。
 /// 清單只顯示一個專案，所以這裡只寫編號；語音名稱仍念完整單號。
 @MainActor
 private final class GitLabItemCell: NSTableCellView {
     init(item: GitLabItem, isFresh: Bool, unreadCommentCount: Int, timeText: String) {
         super.init(frame: .zero)
-        let reference = Typography.dataLabel(GitLabSections.shortReference(of: item), color: .labelColor)
+        let reference = Typography.dataLabel(GitLabSections.shortReference(of: item))
         let time = Typography.dataLabel(timeText)
         time.setContentHuggingPriority(.required, for: .horizontal)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
-        var topViews: [NSView] = [reference]
-        // 未讀留言的紅圈取代灰點；只有其他更新時維持灰點。
+        var metadataViews: [NSView] = [reference]
+        // 未讀留言的紅圈取代藍點。
         if unreadCommentCount > 0 {
-            topViews.append(GitLabUnreadBadge(count: unreadCommentCount))
+            metadataViews.append(GitLabUnreadBadge(count: unreadCommentCount))
         } else if isFresh {
-            topViews.insert(GitLabListView.makeFreshDot(), at: 0)
+            metadataViews.insert(GitLabListView.makeFreshDot(), at: 0)
         }
-        if item.isClosed { topViews.append(GitLabClosedBadge()) }
-        topViews += [spacer, time]
-        let topLine = NSStackView(views: topViews)
-        topLine.spacing = Spacing.tight
+        metadataViews += [spacer, time]
+        let metadata = NSStackView(views: metadataViews)
+        metadata.spacing = Spacing.tight
 
         let title = NSTextField(wrappingLabelWithString: item.title)
         title.isSelectable = false
@@ -575,26 +573,26 @@ private final class GitLabItemCell: NSTableCellView {
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textField = title
 
-        for subview in [topLine, title] as [NSView] {
+        for subview in [title, metadata] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             addSubview(subview)
         }
         NSLayoutConstraint.activate([
-            topLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight),
-            topLine.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
-            topLine.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight),
             title.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
-            title.topAnchor.constraint(equalTo: topLine.bottomAnchor, constant: 2),
-            // 列高由清單量好；標題撐到列底，才畫得出兩行（單行高度的固有尺寸只夠畫一行）。
-            title.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            title.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            // 列高由清單量好；標題使用上邊距與摘要之間的空間，兩行標題才有足夠高度。
+            title.bottomAnchor.constraint(equalTo: metadata.topAnchor, constant: -2),
+            metadata.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Spacing.tight),
+            metadata.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
+            metadata.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
         title.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         title.setContentHuggingPriority(.defaultLow, for: .vertical)
 
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        var parts = [item.kind.title, item.ref, item.title, "更新 \(timeText)"]
+        var parts = [item.title, item.kind.title, item.ref, "更新 \(timeText)"]
         if item.isClosed { parts.append("已關閉") }
         if unreadCommentCount > 0 { parts.append("\(unreadCommentCount) 則未讀留言") }
         if isFresh { parts.append("有新動態") }
@@ -608,7 +606,7 @@ private final class GitLabItemCell: NSTableCellView {
 }
 
 extension GitLabListView {
-    /// 新動態點；單的第一行與收合的「已關閉」提示共用。
+    /// 新動態點；單的摘要列與收合的「已關閉」提示共用。
     static func makeFreshDot() -> NSImageView {
         let dot = NSImageView()
         dot.identifier = freshDotIdentifier

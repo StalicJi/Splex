@@ -18,7 +18,7 @@ enum GitLabLayout {
     static let listMinimumWidth: CGFloat = 260
     static let listMaximumWidth: CGFloat = 480
     static let detailMinimumWidth: CGFloat = 320
-    /// 詳細內容的閱讀寬度上限；右欄更寬時內容靠左、右邊留白。
+    /// 詳細內容的閱讀寬度上限；右欄更寬時置中。
     static let detailContentMaximumWidth: CGFloat = 760
     static let splitAutosaveName = "SplexGitLabSplit"
 }

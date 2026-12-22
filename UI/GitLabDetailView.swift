@@ -47,8 +47,8 @@ struct IssueReplyContext: Equatable {
     static let empty = IssueReplyContext(expandedThreadID: nil, drafts: [:], states: [:], canPost: false)
 }
 
-/// 詳細內容：由上到下是單號與類型、標題、byline、小標、三顆按鈕、描述、最近留言，整個在右欄內捲動。
-/// 內容寬度上限 `GitLabLayout.detailContentMaximumWidth`、靠左；標題與內文用閱讀字級（`ReadingType`）。
+/// 詳細內容：由上到下是標題、單號與摘要、小標、動作、描述和最近留言，整個在右欄內捲動。
+/// 內容置中且受 `GitLabLayout.detailContentMaximumWidth` 限制；標題與內文用閱讀字級（`ReadingType`）。
 /// 換選取時重建上半部並捲回頂端；只有留言狀態或相對時間變動時，只重建留言段，不動捲動位置。
 /// 新增留言框與回覆框各只有一個、一直留著，重建留言時把同一個物件放回對的位置，打字中才不會被換掉；
 /// 只有換來源時重建（輸入框建立時就決定來源）。
@@ -158,13 +158,13 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         itemStack.spacing = Spacing.small
         notesStack.spacing = Spacing.small
         documentView.addSubview(contentStack)
-        // 右欄比上限窄時撐滿（扣掉左右邊距）；比上限寬時停在上限、靠左，長文一行才不會太長。
+        // 右欄窄時只留基本邊距，寬時讓閱讀欄兩側留白相同。
         let fillWidth = contentStack.widthAnchor.constraint(
             equalTo: documentView.widthAnchor, constant: -2 * Spacing.gutter)
         fillWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            contentStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: Spacing.gutter),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: documentView.trailingAnchor, constant: -Spacing.gutter),
+            contentStack.centerXAnchor.constraint(equalTo: documentView.centerXAnchor),
+            contentStack.widthAnchor.constraint(lessThanOrEqualTo: documentView.widthAnchor, constant: -2 * Spacing.gutter),
             contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: GitLabLayout.detailContentMaximumWidth),
             fillWidth,
             contentStack.topAnchor.constraint(equalTo: documentView.topAnchor, constant: Spacing.gutter),
@@ -179,6 +179,9 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
             button.font = Typography.text
             button.target = nil
         }
+        promptButton.font = Typography.textEmphasized
+        openButton.isBordered = false
+        linkButton.isBordered = false
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         actionRow.setViews([promptButton, openButton, linkButton, spacer], in: .leading)
@@ -264,32 +267,30 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     // MARK: - 上半部：單的內容
 
     private func rebuildItem(_ item: GitLabItem, byline: String, baseURL: URL?) {
-        var views: [NSView] = []
+        let title = NSTextField(wrappingLabelWithString: item.title)
+        title.font = ReadingType.title
+        title.isSelectable = true
+        var views: [NSView] = [title]
 
-        let reference = Typography.dataLabel(item.ref, color: .labelColor)
+        let reference = Typography.dataLabel(item.ref)
         reference.setContentHuggingPriority(.required, for: .horizontal)
         let kind = NSTextField(labelWithString: " · \(item.kind.title)")
         kind.font = Typography.text
         kind.textColor = .secondaryLabelColor
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
-        var headingViews: [NSView] = [reference, kind]
-        if item.isClosed { headingViews.append(GitLabClosedBadge()) }
-        let heading = NSStackView(views: headingViews + [spacer])
-        heading.spacing = 0
-        if item.isClosed { heading.setCustomSpacing(Spacing.small, after: kind) }
-        views.append(heading)
-
-        let title = NSTextField(wrappingLabelWithString: item.title)
-        title.font = ReadingType.title
-        title.isSelectable = true
-        views.append(title)
-
         let bylineLabel = NSTextField(wrappingLabelWithString: byline)
         bylineLabel.font = Typography.text
         bylineLabel.textColor = .secondaryLabelColor
         bylineLabel.isSelectable = true
-        views.append(bylineLabel)
+        bylineLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        var headingViews: [NSView] = [reference, kind]
+        if item.isClosed { headingViews.append(GitLabClosedBadge()) }
+        let heading = NSStackView(views: headingViews + [bylineLabel])
+        heading.alignment = .firstBaseline
+        heading.spacing = 0
+        for view in headingViews.dropFirst() {
+            heading.setCustomSpacing(Spacing.small, after: view)
+        }
+        views.append(heading)
 
         let tags = Self.makeTags(for: item)
         if !tags.isEmpty { views.append(GitLabFlowView(tags: tags)) }

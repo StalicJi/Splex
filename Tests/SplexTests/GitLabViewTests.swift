@@ -334,18 +334,18 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(close.contentTintColor, .secondaryLabelColor)
     }
 
-    /// 閱讀區：標題 15pt、內文 13pt（行距 1.35）、等寬 12pt；動作按鈕在描述上方；內容寬度上限 760pt。
+    /// 寬視窗置中保留閱讀寬度，窄視窗保留邊距；標題和動作都在描述之前。
     func testDetailReadingLayout() async throws {
-        serve([issueJSON(id: 1, title: "很長的標題", description: "第一段有 `code` 與 **粗體**\n\n- 項目")])
+        let topic = "四站情境：整理負載波動、逆送保護，以及發電機最小負載的驗證方式"
+        serve([issueJSON(id: 1, ref: "web#1", title: topic, description: "第一段有 `code` 與 **粗體**\n\n- 項目")])
         transport.set("discussions/1", .respond("[]"))
         await makeController(width: 1600)
         await refreshAndWait()
         layOut()
 
         let detail = controller.detailView
-        let title = try XCTUnwrap(descendants(of: NSTextField.self, in: detail).first { $0.stringValue == "很長的標題" })
-        XCTAssertEqual(title.font?.pointSize, 15)
-        XCTAssertEqual(title.font, NSFont.systemFont(ofSize: 15, weight: .semibold))
+        let title = try XCTUnwrap(descendants(of: NSTextField.self, in: detail).first { $0.stringValue == topic })
+        XCTAssertEqual(title.font, NSFont.systemFont(ofSize: 18, weight: .semibold))
 
         let body = try XCTUnwrap(descendants(of: NSTextView.self, in: detail).first { $0.string.contains("第一段") })
         let storage = try XCTUnwrap(body.textStorage)
@@ -366,13 +366,27 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertGreaterThan(listStyle?.headIndent ?? 0, 0, "加行距時保留清單縮排")
 
         let prompt = try button("拷貝成 prompt", in: detail)
+        let reference = try XCTUnwrap(descendants(of: NSTextField.self, in: detail).first { $0.stringValue == "web#1" })
+        let byline = try XCTUnwrap(descendants(of: NSTextField.self, in: detail).first { $0.stringValue.contains("未指派") })
         let descriptionTitle = try XCTUnwrap(descendants(of: NSTextField.self, in: detail).first { $0.stringValue == "描述" })
         XCTAssertGreaterThan(frameInWindow(prompt).minY, frameInWindow(descriptionTitle).maxY, "動作按鈕在描述上方")
-        XCTAssertGreaterThan(frameInWindow(title).minY, frameInWindow(prompt).maxY, "動作按鈕在標題下方")
+        XCTAssertGreaterThan(frameInWindow(title).minY, frameInWindow(reference).maxY, "標題是第一行")
+        XCTAssertGreaterThan(frameInWindow(byline).minX, frameInWindow(reference).maxX, "摘要接在單號旁")
+        XCTAssertEqual(prompt.font, Typography.textEmphasized)
+        XCTAssertTrue(prompt.isBordered)
+        XCTAssertFalse(try button("在瀏覽器開啟", in: detail).isBordered)
+        XCTAssertFalse(try button("拷貝連結", in: detail).isBordered)
 
         XCTAssertGreaterThan(detail.frame.width, 760 + 24, "右欄要比上限寬，才驗得到上限")
-        XCTAssertLessThanOrEqual(body.frame.width, 760.5, "內容寬度上限 760pt")
-        XCTAssertEqual(frameInWindow(body).minX - frameInWindow(detail).minX, 12, accuracy: 0.5, "靠左，左邊距 12pt")
+        XCTAssertEqual(body.frame.width, 760, accuracy: 0.5, "內容寬度上限 760pt")
+        XCTAssertEqual(frameInWindow(body).midX, frameInWindow(detail).midX, accuracy: 0.5, "寬視窗置中")
+
+        let wideTitleHeight = title.frame.height
+        window.setContentSize(NSSize(width: 660, height: 600))
+        layOut()
+        XCTAssertEqual(frameInWindow(body).minX - frameInWindow(detail).minX, 12, accuracy: 0.5, "窄視窗保留左邊距")
+        XCTAssertEqual(frameInWindow(detail).maxX - frameInWindow(body).maxX, 12, accuracy: 0.5, "窄視窗保留右邊距")
+        XCTAssertGreaterThan(title.frame.height, wideTitleHeight, "中文長標題隨窄視窗換行")
     }
 
     // MARK: 清單
@@ -396,6 +410,7 @@ final class GitLabViewTests: XCTestCase {
         let itemCell = table.view(atColumn: 0, row: try itemRow(1), makeIfNecessary: true)
         XCTAssertTrue((itemCell?.accessibilityLabel() ?? "").contains("web#1"), "語音名稱仍念完整單號")
         let title = try XCTUnwrap(firstRow.first { $0.stringValue == "第一張" })
+        XCTAssertGreaterThan(frameInWindow(title).midY, frameInWindow(reference).midY, "標題在單號上方")
         XCTAssertEqual(title.maximumNumberOfLines, 2)
         XCTAssertEqual(title.cell?.truncatesLastVisibleLine, true, "超過兩行時結尾截斷")
         XCTAssertEqual(title.toolTip, "第一張")
@@ -594,7 +609,7 @@ final class GitLabViewTests: XCTestCase {
         await refreshAndWait()
     }
 
-    func testClosedRowShowsBadgeAndGrayTitle() async throws {
+    func testClosedRowUsesGroupStatusAndGrayTitle() async throws {
         expandClosedGroup()
         let now = Date()
         serve([
@@ -606,9 +621,7 @@ final class GitLabViewTests: XCTestCase {
         await refreshAndWait()
 
         let closedRow = try itemRow(2)
-        let badge = try XCTUnwrap(badgeViews(GitLabClosedBadge.self, ofRow: closedRow).first, "已關閉的單有 Closed 膠囊")
-        XCTAssertEqual(descendants(of: NSTextField.self, in: badge).first?.stringValue, "Closed")
-        XCTAssertEqual(badge.frame.height, 16, accuracy: 0.5)
+        XCTAssertTrue(badgeViews(GitLabClosedBadge.self, ofRow: closedRow).isEmpty, "已關閉子標題已說明狀態")
         let title = try XCTUnwrap(texts(ofRow: closedRow).first { $0.stringValue == "已關" })
         XCTAssertEqual(title.textColor, .secondaryLabelColor, "已關閉的標題改灰")
         let cell = controller.listView.table.view(atColumn: 0, row: closedRow, makeIfNecessary: true)
@@ -620,27 +633,13 @@ final class GitLabViewTests: XCTestCase {
     }
 
     /// Closed 膠囊只該有文字寬度加左右各 6pt 內距，不能被拉到幾乎整列寬。
-    func testClosedBadgeHugsItsTextInRowAndDetail() async throws {
+    func testClosedBadgeHugsItsTextInDetail() async throws {
         expandClosedGroup()
         let now = Date()
         serve([issueJSON(id: 2, ref: "web#2", title: "已關", updated: now.addingTimeInterval(-30),
                          closedAt: now.addingTimeInterval(-86_400), comments: 0)])
         await makeController()
         await refreshAndWait()
-        let row = try itemRow(2)
-        let cell = try XCTUnwrap(controller.listView.table.view(atColumn: 0, row: row, makeIfNecessary: true))
-        cell.layoutSubtreeIfNeeded()
-
-        let badge = try XCTUnwrap(badgeViews(GitLabClosedBadge.self, ofRow: row).first)
-        let label = try XCTUnwrap(descendants(of: NSTextField.self, in: badge).first)
-        let textWidth = label.intrinsicContentSize.width
-        XCTAssertLessThanOrEqual(badge.frame.width, textWidth + 12 + 1, "列裡的 Closed 膠囊被拉寬")
-        let time = try XCTUnwrap(texts(ofRow: row).filter {
-            !["#2", "Closed", "已關"].contains($0.stringValue)
-        }.max { $0.convert($0.bounds, to: cell).minX < $1.convert($1.bounds, to: cell).minX })
-        let gap = time.convert(time.bounds, to: cell).minX - badge.convert(badge.bounds, to: cell).maxX
-        XCTAssertGreaterThan(gap, 20, "膠囊右邊和時間之間要有空隙")
-
         controller.detailView.layoutSubtreeIfNeeded()
         let detailBadge = try XCTUnwrap(descendants(of: GitLabClosedBadge.self, in: controller.detailView).first)
         let detailLabel = try XCTUnwrap(descendants(of: NSTextField.self, in: detailBadge).first)
@@ -691,7 +690,7 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(descendants(of: NSTextField.self, in: badge).first?.stringValue, "99+")
     }
 
-    func testBadgeOrderIsReferenceThenUnreadThenClosed() async throws {
+    func testClosedRowKeepsUnreadBadgeBesideReference() async throws {
         expandClosedGroup()
         let now = Date()
         serve([issueJSON(id: 1, ref: "web#1", title: "第一張", updated: now.addingTimeInterval(-60),
@@ -706,10 +705,9 @@ final class GitLabViewTests: XCTestCase {
         let cell = try XCTUnwrap(controller.listView.table.view(atColumn: 0, row: row, makeIfNecessary: true))
         let reference = try XCTUnwrap(texts(ofRow: row).first { $0.stringValue == "#1" })
         let unread = try XCTUnwrap(badgeViews(GitLabUnreadBadge.self, ofRow: row).first)
-        let closed = try XCTUnwrap(badgeViews(GitLabClosedBadge.self, ofRow: row).first)
         let minX = { (view: NSView) in view.convert(view.bounds, to: cell).minX }
         XCTAssertLessThan(minX(reference), minX(unread))
-        XCTAssertLessThan(minX(unread), minX(closed))
+        XCTAssertTrue(badgeViews(GitLabClosedBadge.self, ofRow: row).isEmpty)
     }
 
     func testSectionCountUsesOpenOnly() async throws {
