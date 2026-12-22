@@ -776,6 +776,108 @@ final class GitLabCoverTests: XCTestCase {
         XCTAssertTrue(opened.isEmpty)
     }
 
+    func testInspectorDraftMatchesWorkspaceProjectAndOpensExactIssue() async throws {
+        probe.set("/work/app", .url("http://gitlab.internal/g/other.git"))
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let inspector = try XCTUnwrap(split.splitViewItems.last).viewController.view
+        window.setContentSize(NSSize(width: 1350, height: 700))
+        window.orderFront(nil)
+        controller.toggleInspectorPanel(nil)
+
+        func draftButton() -> NSButton? {
+            descendants(of: NSButton.self, in: inspector).first {
+                !$0.isHiddenOrHasHiddenAncestor && $0.accessibilityLabel()?.hasSuffix("#2") == true
+            }
+        }
+
+        board.onIssueComment = { _ in }
+        board.isAutoDraftEnabled = { true }
+        board.issueDrafter = IssueReplyDrafter(usage: { provider in
+            AgentUsage(provider: provider, fiveHour: AgentUsageWindow(usedPercent: 20, resetsAt: nil),
+                       weekly: nil, updatedAt: Date())
+        }, run: { _, _ in #"{"body":"我會核對版本。","toConfirm":""}"# })
+        transport.set("issues", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1), GitLabJSON.issue(id: 2)])))
+        transport.set("discussions/2", .respond("[]"))
+        board.refresh()
+        await board.waitForRefresh()
+        transport.set("issues", .respond(GitLabJSON.list([
+            GitLabJSON.issue(id: 1), GitLabJSON.issue(id: 2, comments: 1),
+        ])))
+        let note = GitLabJSON.note(id: 1, body: "請 @me 核對版本", created: ISO8601DateFormatter().string(from: Date()))
+        transport.set("discussions/2", .respond(GitLabJSON.discussion(id: "d1", notes: [note])))
+        board.refresh()
+        await board.waitForRefresh()
+
+        let deadline = Date().addingTimeInterval(5)
+        while draftButton() == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(board.itemsWithReadyDrafts.map(\.id), [2])
+        _ = try XCTUnwrap(draftButton())
+        XCTAssertFalse(content.isShowingGitLab)
+
+        manager.selectWorkspace(appWorkspaceID)
+        _ = await content.gitLab.scope(for: IssueLocation(directory: "/work/app", isSSHPane: false))
+        XCTAssertNil(draftButton(), "不同專案不顯示草稿")
+        manager.selectWorkspace(taskWorkspaceID)
+        let button = try XCTUnwrap(draftButton())
+        button.performClick(nil)
+        let openDeadline = Date().addingTimeInterval(5)
+        while content.gitLab.selectedItem?.id != 2, Date() < openDeadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(content.isShowingGitLab)
+        XCTAssertEqual(content.gitLab.selectedItem?.id, 2)
+        XCTAssertEqual(transport.postCount("discussions/2/d1/notes"), 0)
+        XCTAssertTrue(opened.isEmpty)
+    }
+
+    func testInspectorFailedCheckOpensTaskReviewWithoutRerunning() throws {
+        try assertInspectorFailedCheck(width: 1500, usesPopover: false)
+    }
+
+    func testInspectorFailedCheckShowsPopoverWhenReviewIsNarrow() throws {
+        try assertInspectorFailedCheck(width: 1010, usesPopover: true)
+    }
+
+    private func assertInspectorFailedCheck(width: CGFloat, usesPopover: Bool) throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let inspector = try XCTUnwrap(split.splitViewItems.last).viewController.view
+        window.setContentSize(NSSize(width: width, height: 650))
+        window.makeKeyAndOrderFront(nil)
+        controller.checkStatusProvider = { _ in
+            TaskCheckStatus(phase: .couldNotStart("找不到 make"), isStale: false, modifiedPaths: [],
+                            steps: [], startedAt: nil, finishedAt: nil)
+        }
+        controller.toggleInspectorPanel(nil)
+        waitUntil("Inspector 展開並完成排版", timeout: 3) {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return inspector.frame.width >= 199 && (!usesPopover || content.view.bounds.width < 680)
+        }
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: inspector).first {
+            $0.accessibilityLabel()?.contains("查看任務檢查") == true
+        })
+        button.performClick(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+        XCTAssertFalse(content.review.view.isHidden)
+        let checksTextIsVisible: (NSView?) -> Bool = { root in
+            self.descendants(of: NSTextField.self, in: root).contains {
+                !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains("找不到 make")
+            }
+        }
+        if usesPopover {
+            XCTAssertFalse(checksTextIsVisible(content.review.view), "審閱寬度 \(content.review.view.bounds.width)")
+            waitUntil("窄審閱畫面用彈出視窗顯示檢查失敗原因", timeout: 2) {
+                NSApp.windows.contains { $0 !== window && $0.isVisible && checksTextIsVisible($0.contentView) }
+            }
+        } else {
+            XCTAssertTrue(checksTextIsVisible(content.review.view))
+        }
+        XCTAssertEqual(controller.taskChecks.status(of: task.id).phase, .none)
+    }
+
     func testIssueNotificationWithoutMatchingWorkspaceOpensIssueURL() async throws {
         let (controller, _) = try makeController()
         let target = IssueCommentTarget(item: GitLabTestFixtures.item(projectPath: "other/project"))

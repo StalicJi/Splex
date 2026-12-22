@@ -18,17 +18,36 @@ final class AgentWorkbenchView: NSView {
     /// 點卡片（或 VoiceOver 按下）時呼叫，帶那張卡片的終端機。
     var onReveal: ((SessionID) -> Void)?
 
+    var showsDetails = true {
+        didSet {
+            guard showsDetails != oldValue else { return }
+            applyDetails()
+        }
+    }
+
+    /// 待辦多時，為 AI 窗格清單保留至少一列可捲動的空間。
+    var keepsRowsVisible: Bool {
+        get { minimumScrollHeight.isActive }
+        set { minimumScrollHeight.isActive = newValue }
+    }
+
     /// 顯示順序（Tab 順序，同一 Tab 內照窗格版面順序）。
     private(set) var cards: [AgentPaneCardView] = []
 
     private let titleLabel = NSTextField(labelWithString: "")
     /// 標題列右側由左到右的「狀態符號＋數量」，整組是一個語音元素。
     private let countGroup = NSStackView()
+    private let detailsButton = NSButton(title: "", target: nil, action: nil)
     private var shownStatusCounts: [AgentPaneSummary.StatusCount] = []
     private let header: NSStackView
     private let emptyLabel = NSTextField(wrappingLabelWithString: "沒有 Claude Code 或 Codex 窗格。")
     private let cardStack = NSStackView()
     private let scroll: VerticalScrollView
+    private lazy var minimumScrollHeight: NSLayoutConstraint = {
+        let constraint = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        constraint.priority = .defaultHigh
+        return constraint
+    }()
     /// 標題列與空狀態說明左右各縮排一個卡片內距，與卡片內文字從同一條線開始。
     private var insetWidthConstraints: [NSLayoutConstraint] = []
     private var cardsBySession: [SessionID: AgentPaneCardView] = [:]
@@ -37,7 +56,7 @@ final class AgentWorkbenchView: NSView {
     private var isScrollToActiveScheduled = false
 
     override init(frame frameRect: NSRect) {
-        header = NSStackView(views: [titleLabel, NSView(), countGroup])
+        header = NSStackView(views: [titleLabel, NSView(), countGroup, detailsButton])
         scroll = VerticalScrollView(content: cardStack)
         super.init(frame: frameRect)
 
@@ -55,6 +74,12 @@ final class AgentWorkbenchView: NSView {
         countGroup.setAccessibilityRole(.staticText)
         header.spacing = Spacing.tight
         header.alignment = .firstBaseline
+        detailsButton.isBordered = false
+        detailsButton.target = self
+        detailsButton.action = #selector(toggleDetails)
+        detailsButton.identifier = NSUserInterfaceItemIdentifier("agentPaneDetailsToggle")
+        detailsButton.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        detailsButton.heightAnchor.constraint(equalToConstant: 16).isActive = true
 
         emptyLabel.font = Typography.text
         emptyLabel.textColor = .secondaryLabelColor
@@ -84,6 +109,7 @@ final class AgentWorkbenchView: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel("AI 窗格")
         applyCompact()
+        applyDetails()
         show([], now: Date())
     }
 
@@ -109,6 +135,7 @@ final class AgentWorkbenchView: NSView {
         showStatusCounts(AgentPaneSummary.statusCounts(of: summaries))
         emptyLabel.isHidden = !summaries.isEmpty
         scroll.isHidden = summaries.isEmpty
+        detailsButton.isHidden = summaries.isEmpty
 
         let active = summaries.first(where: \.isActive)?.sessionID
         if active != activeSessionID {
@@ -193,6 +220,7 @@ final class AgentWorkbenchView: NSView {
     private func makeCard(for sessionID: SessionID) -> AgentPaneCardView {
         let card = AgentPaneCardView()
         card.isCompact = isCompact
+        card.showsDetails = showsDetails
         card.onActivate = { [weak self] in self?.onReveal?(sessionID) }
         cardsBySession[sessionID] = card
         return card
@@ -202,5 +230,19 @@ final class AgentWorkbenchView: NSView {
         let padding = isCompact ? InspectorGroup.compactPadding : InspectorGroup.padding
         insetWidthConstraints.forEach { $0.constant = -padding * 2 }
         cards.forEach { $0.isCompact = isCompact }
+    }
+
+    @objc private func toggleDetails() { showsDetails.toggle() }
+
+    private func applyDetails() {
+        let label = showsDetails ? "收起窗格詳細資料" : "展開窗格詳細資料"
+        let name = showsDetails ? "chevron.up" : "chevron.down"
+        detailsButton.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
+        detailsButton.contentTintColor = .secondaryLabelColor
+        detailsButton.toolTip = label
+        detailsButton.setAccessibilityLabel(label)
+        cardStack.spacing = showsDetails ? Spacing.gutter : Spacing.tight
+        cards.forEach { $0.showsDetails = showsDetails }
     }
 }

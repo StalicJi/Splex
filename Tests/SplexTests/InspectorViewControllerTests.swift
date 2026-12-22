@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import Splex
 
-/// 右側 Inspector：只剩「AI 窗格」區段，列出目前 Workspace 每個 Claude Code／Codex 窗格，點卡片跳到那個窗格。
+/// 右側 Inspector：顯示目前 Workspace 的待辦、草稿與 AI 窗格，點列跳到對應位置。
 @MainActor
 final class InspectorViewControllerTests: XCTestCase {
     private let engine = FakeTerminalEngine()
@@ -55,10 +55,41 @@ final class InspectorViewControllerTests: XCTestCase {
         XCTAssertEqual(try workbench(in: inspector).cards.count, 1, "shell 窗格沒有卡片")
         let texts = visibleTexts(in: inspector.view)
         XCTAssertTrue(texts.contains("App 內 supervisor 測試"))
+        XCTAssertFalse(texts.contains("待你處理"))
+        XCTAssertFalse(texts.contains("待確認草稿"))
+        XCTAssertFalse(texts.contains("好了"), "預設只顯示精簡窗格資料")
         for removed in ["TERMINALS", "Branch", "Project"] {
             XCTAssertFalse(texts.contains(removed), "不該再有「\(removed)」")
         }
         XCTAssertFalse(texts.contains { $0.contains("◐") }, "標題拿掉 AI CLI 的狀態符號")
+    }
+
+    func testAttentionShowsOnlyCurrentWorkspaceAndRevealsWaitingSession() throws {
+        let manager = makeManager()
+        let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
+        let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
+        let aSession = try XCTUnwrap(manager.workspace(a)?.sessions.keys.first)
+        let bSession = try XCTUnwrap(manager.workspace(b)?.sessions.keys.first)
+        manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: aSession)
+        manager.setAgentWaiting(AgentWaiting(text: "等你回覆", since: Date()), for: bSession)
+
+        manager.selectWorkspace(a)
+        let inspector = makeInspector(manager)
+        let button = try XCTUnwrap(descendants(of: NSButton.self, in: inspector.view).first {
+            $0.accessibilityLabel()?.contains("等你授權") == true
+        })
+        XCTAssertFalse(visibleTexts(in: inspector.view).contains("等你回覆"))
+        var revealed: SessionID?
+        inspector.onRevealSession = { revealed = $0 }
+        button.performClick(nil)
+        XCTAssertEqual(revealed, aSession)
+
+        manager.setAgentWaiting(nil, for: aSession)
+        inspector.reload()
+        XCTAssertFalse(visibleTexts(in: inspector.view).contains("待你處理"))
+        manager.selectWorkspace(b)
+        inspector.reload()
+        XCTAssertTrue(visibleTexts(in: inspector.view).contains("等你回覆"))
     }
 
     func testHiddenWithoutWorkspace() throws {
@@ -110,6 +141,10 @@ final class InspectorViewControllerTests: XCTestCase {
         _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         try markAsAgent(engine.createdSessions.last, .claude, title: "Claude Code")
         let inspector = makeInspector(manager)
+        let toggle = try XCTUnwrap(descendants(of: NSButton.self, in: inspector.view).first {
+            $0.identifier?.rawValue == "agentPaneDetailsToggle"
+        })
+        toggle.performClick(nil)
 
         layOut(inspector, width: 200, height: 700)
         let badges = descendants(of: StatusBadge.self, in: inspector.view).filter { !$0.isHiddenOrHasHiddenAncestor }

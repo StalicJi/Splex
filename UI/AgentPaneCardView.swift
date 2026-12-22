@@ -22,6 +22,12 @@ final class AgentPaneCardView: NSView {
         }
     }
 
+    var showsDetails = true {
+        didSet {
+            if showsDetails != oldValue { redraw() }
+        }
+    }
+
     private(set) var summary: AgentPaneSummary?
 
     private let header = MainConversationHeaderView()
@@ -81,18 +87,19 @@ final class AgentPaneCardView: NSView {
     func show(_ summary: AgentPaneSummary, now: Date) {
         self.summary = summary
         lastShownDate = now
-        let detail = summary.detail(now: now)
+        let currentDetail = summary.detail(now: now)
+        let detail = currentDetail ?? (!showsDetails && summary.activity == nil ? .lastAction("讀不到狀態") : nil)
         header.show(summary, detail: detail)
 
-        let answer = summary.activity?.lastAnswer
+        let answer = showsDetails ? summary.activity?.lastAnswer : nil
         answerLabel.stringValue = answer ?? ""
         answerLabel.toolTip = answer
         answerContainer.isHidden = answer == nil
 
-        noActivityContainer.isHidden = summary.activity != nil
+        noActivityContainer.isHidden = !showsDetails || summary.activity != nil
         noActivityLabel.stringValue = "讀不到 \(summary.codingAgent.displayName) 的狀態。"
 
-        subagentTree.show(summary.activity?.subagents ?? [], now: now)
+        subagentTree.show(showsDetails ? summary.activity?.subagents ?? [] : [], now: now)
         setAccessibilityLabel(
             [summary.codingAgent.displayName, summary.title, "Tab \(summary.tabNumber)",
              summary.status.spokenName, detail?.text, answer]

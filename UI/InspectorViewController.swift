@@ -1,19 +1,20 @@
 import AppKit
 
-/// 右側 Inspector：AI 工作台。預設收起，需要時再展開（⌃⌘I）。
-///
-/// 只有一個「AI 窗格」區段（`AgentWorkbenchView`）：目前 Workspace 每個 Claude Code／Codex 窗格一張卡片，
-/// 顯示狀態、最後回答與執行中的子代理，點卡片切換到那個窗格。資料由 `AgentMonitor` 每秒更新。
-///
-/// 區段跟內容一樣高，下方留白；卡片多時在區段內捲動，內容多寡不影響視窗高度。
-/// Inspector 窄於 `InspectorGroup.compactWidth` 時改用精簡版面（狀態欄位只有符號、經過時間移到 tooltip）。
+/// 右側 Inspector：目前 Workspace 的待處理事項、待確認草稿與 AI 窗格。預設收起（⌃⌘I）。
 @MainActor
 final class InspectorViewController: NSViewController {
     private let manager: WorkspaceManager
-    /// 點卡片時呼叫，主視窗接到共用的 `reveal`。
     var onRevealSession: ((SessionID) -> Void)?
+    var onRevealChecks: ((TaskID) -> Void)?
+    var onRevealDraft: ((IssueCommentTarget) -> Void)?
+    var failedCheck: ((WorkspaceID) -> (TaskID, TaskCheckSummary)?)?
+    var readyDrafts: ((WorkspaceModel) -> [GitLabItem])?
 
     private let workbench = AgentWorkbenchView()
+    private let attention = InspectorActionListView(title: "待你處理")
+    private let drafts = InspectorActionListView(title: "待確認草稿")
+    private let actionColumn = NSStackView()
+    private lazy var actionScroll = VerticalScrollView(content: actionColumn)
     /// 收起時略過的更新；展開後第一次顯示時把作用中窗格的卡片捲出來。
     private var skippedWhileCollapsed = false
     /// 已排定「展開後補上略過的更新」，同一次展開只排一次。
@@ -36,21 +37,39 @@ final class InspectorViewController: NSViewController {
 
     override func loadView() {
         workbench.onReveal = { [weak self] in self?.reveal($0) }
+        workbench.showsDetails = false
+        attention.onSelect = { [weak self] in self?.select($0) }
+        drafts.onSelect = { [weak self] in self?.select($0) }
+        actionColumn.orientation = .vertical
+        actionColumn.alignment = .leading
+        actionColumn.spacing = Spacing.section
+        for section in [attention, drafts] {
+            actionColumn.addArrangedSubview(section)
+            section.widthAnchor.constraint(equalTo: actionColumn.widthAnchor).isActive = true
+        }
+        actionScroll.isHidden = true
+        actionScroll.prefersContentHeight(priority: VerticalScrollView.contentHeightPriority + 1)
+
+        let column = NSStackView(views: [actionScroll, workbench])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = Spacing.section
 
         // 與 Sidebar 相同的側欄材質，左右兩側欄看起來是同一套。
         let background = NSVisualEffectView()
         background.material = .sidebar
         background.blendingMode = .behindWindow
         background.state = .followsWindowActiveState
-        workbench.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(workbench)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        background.addSubview(column)
         NSLayoutConstraint.activate([
             // 視窗內容延伸到工具列底下，上緣貼齊 safe area 才不會被工具列蓋住。
-            workbench.topAnchor.constraint(equalTo: background.safeAreaLayoutGuide.topAnchor, constant: Spacing.gutter),
-            workbench.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: Spacing.gutter),
-            background.trailingAnchor.constraint(equalTo: workbench.trailingAnchor, constant: Spacing.gutter),
-            // 區段跟內容一樣高，下方留白；內容再多也只用到 Inspector 的下緣。
-            background.bottomAnchor.constraint(greaterThanOrEqualTo: workbench.bottomAnchor, constant: Spacing.gutter),
+            column.topAnchor.constraint(equalTo: background.safeAreaLayoutGuide.topAnchor, constant: Spacing.gutter),
+            column.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: Spacing.gutter),
+            background.trailingAnchor.constraint(equalTo: column.trailingAnchor, constant: Spacing.gutter),
+            background.bottomAnchor.constraint(greaterThanOrEqualTo: column.bottomAnchor, constant: Spacing.gutter),
+            actionScroll.widthAnchor.constraint(equalTo: column.widthAnchor),
+            workbench.widthAnchor.constraint(equalTo: column.widthAnchor),
         ])
         view = background
         view.setAccessibilityLabel("Inspector")
@@ -66,16 +85,17 @@ final class InspectorViewController: NSViewController {
 
     /// 切換 Workspace、Tab、窗格或窗格開關，以及 Inspector 展開時呼叫。
     func reload() {
-        showAgentPanes()
+        showWorkspace()
     }
 
     /// `AgentMonitor` 每讀完一輪時呼叫。
     func refreshAgents() {
-        showAgentPanes()
+        showWorkspace()
     }
 
     /// 作用中窗格沒變也把它的卡片捲出來（點作用中窗格的「子代理 N」）。
     func revealActivePane() {
+        workbench.showsDetails = true
         workbench.revealActiveCard()
     }
 
@@ -94,26 +114,68 @@ final class InspectorViewController: NSViewController {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             isCatchUpScheduled = false
-            if skippedWhileCollapsed { showAgentPanes() }
+            if skippedWhileCollapsed { showWorkspace() }
         }
     }
 
     /// 收起時看不到，略過更新，卡片不必每秒重畫；展開時主視窗會呼叫 `reload()`，拖分隔線展開時見 `scheduleCatchUpIfExpanded()`。
-    private func showAgentPanes() {
+    private func showWorkspace() {
         guard isViewLoaded else { return }
         guard !isCollapsed else {
             skippedWhileCollapsed = true
             return
         }
         guard let workspace = manager.selectedWorkspace else {
+            actionScroll.isHidden = true
             workbench.isHidden = true
             return
         }
+        attention.show(attentionRows(in: workspace))
+        drafts.show((readyDrafts?(workspace) ?? []).map { item in
+            InspectorActionRow(action: .draft(IssueCommentTarget(item: item)), title: item.title,
+                               detail: "\(item.source.displayName) · \(item.ref)", symbol: "text.bubble", tone: nil)
+        })
+        actionScroll.isHidden = attention.isHidden && drafts.isHidden
+        let summaries = manager.agentPaneSummaries(in: workspace.id, activity: agentActivity)
+        workbench.keepsRowsVisible = !actionScroll.isHidden && !summaries.isEmpty
         workbench.isHidden = false
-        workbench.show(manager.agentPaneSummaries(in: workspace.id, activity: agentActivity), now: Date())
+        workbench.show(summaries, now: Date())
         if skippedWhileCollapsed {
             skippedWhileCollapsed = false
             workbench.revealActiveCard()
+        }
+    }
+
+    private func attentionRows(in workspace: WorkspaceModel) -> [InspectorActionRow] {
+        let notices = manager.attentionNotices.filter { $0.workspaceID == workspace.id && $0.reason.status == .failed }
+        let failed = Dictionary(uniqueKeysWithValues: notices.map { ($0.sessionID, $0.reason.summary) })
+        var rows = workspace.tabs.flatMap { tab in
+            tab.layout.paneIDs.compactMap { pane -> InspectorActionRow? in
+                guard let id = tab.paneSessions[pane] else { return nil }
+                let title = manager.title(ofSession: id)
+                if let waiting = manager.agentWaiting(for: id) {
+                    return InspectorActionRow(action: .terminal(id), title: title, detail: waiting.text,
+                                              symbol: "clock", tone: .waiting)
+                }
+                if let detail = failed[id] {
+                    return InspectorActionRow(action: .terminal(id), title: title, detail: detail,
+                                              symbol: "exclamationmark.circle", tone: .failed)
+                }
+                return nil
+            }
+        }
+        if let (id, check) = failedCheck?(workspace.id) {
+            rows.append(InspectorActionRow(action: .taskChecks(id), title: check.text, detail: "查看任務檢查",
+                                           symbol: check.symbolName, tone: .failed))
+        }
+        return rows
+    }
+
+    private func select(_ action: InspectorAction) {
+        switch action {
+        case .terminal(let id): reveal(id)
+        case .taskChecks(let id): onRevealChecks?(id)
+        case .draft(let target): onRevealDraft?(target)
         }
     }
 

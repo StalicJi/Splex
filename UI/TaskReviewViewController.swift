@@ -38,6 +38,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     private let pasteButton = CommandReturnButton(title: "貼到 claude", target: nil, action: nil)
     private let changes = GitChangesPane()
     private let briefPanel = TaskBriefPanel()
+    private weak var checksPopoverPanel: TaskBriefPanel?
     /// 分隔線與簡報面板的外框；寬度優先度低於視窗保持大小，面板不會把視窗撐寬（640pt 仍放得下審閱畫面）。
     private let briefContainer = NSView()
     /// 變更區至少要留的寬度；審閱畫面比這個加上面板還窄時收起面板。
@@ -83,7 +84,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
             commentsDidChange()
         }
         updateCommentButtons()
-        connectBriefPanel()
+        connectBriefPanel(briefPanel)
         connectBriefKeyViews()
     }
 
@@ -201,6 +202,26 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         briefContainer.isHidden = isHidden
     }
 
+    func revealChecks() {
+        isBriefVisible = true
+        view.layoutSubtreeIfNeeded()
+        if !briefContainer.isHidden {
+            briefPanel.revealChecks()
+            return
+        }
+        // 窄視窗下用同一個檢查介面顯示結果，保留審閱畫面的寬度。
+        let panel = TaskBriefPanel(includesTaskDetails: false)
+        connectBriefPanel(panel)
+        panel.frame.size = NSSize(width: TaskBriefPanel.width, height: 300)
+        let controller = NSViewController()
+        controller.view = panel
+        controller.preferredContentSize = panel.frame.size
+        if showPopover(controller, relativeTo: summaryLabel.bounds, of: summaryLabel) {
+            checksPopoverPanel = panel
+            refreshBrief()
+        }
+    }
+
     /// 開始審閱這個任務：重新讀取摘要與變更。
     func load(_ task: TaskModel, from tasks: TaskManager) {
         if self.task?.id != task.id {
@@ -221,9 +242,10 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         guard let id = task?.id, let current = tasks?.task(id) else { return }
         task = current
         let status = checkStatus?(id) ?? checks?.status(of: id) ?? Self.noChecks
-        briefPanel.update(
-            task: current, status: status, attachesFailure: checks?.attachesFailure(id) ?? false,
-            hasChecks: status.phase != .none)
+        for panel in [briefPanel, checksPopoverPanel].compactMap({ $0 }) {
+            panel.update(task: current, status: status, attachesFailure: checks?.attachesFailure(id) ?? false,
+                         hasChecks: status.phase != .none)
+        }
         updateCommentButtons()
         // 每秒都會呼叫；開著的意見清單只在檢查失敗那一列變了才重排，避免一直重建。
         if commentList?.checkFailureName != attachedFailureName { refreshCommentList() }
@@ -232,7 +254,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
     private static let noChecks = TaskCheckStatus(
         phase: .none, isStale: false, modifiedPaths: [], steps: [], startedAt: nil, finishedAt: nil)
 
-    private func connectBriefPanel() {
+    private func connectBriefPanel(_ briefPanel: TaskBriefPanel) {
         briefPanel.onToggleCriterion = { [weak self] index in
             guard let self, let task, let tasks else { return }
             var confirmed = task.confirmedCriteria
@@ -497,6 +519,7 @@ final class TaskReviewViewController: NSViewController, GitDiffCommenting, NSPop
         popover = nil
         editing = nil
         commentList = nil
+        checksPopoverPanel = nil
     }
 
     /// 點 popover 外面（`.transient`）關閉時也要清掉；先前已經換成別的 popover 時不理會。

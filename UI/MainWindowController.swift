@@ -73,6 +73,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var handledGitHubEnabled: Bool
     /// 每 5 分鐘在背景更新兩個來源，清單關著也更新，按鈕的未讀總數才會動。
     private let issueRefresher: IssueAutoRefresher
+    private var inspectorIssueLocation: IssueLocation?
+    private var inspectorScopeRequest: Task<Void, Never>?
     /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
     private var reviewingTaskIDs: Set<TaskID> = []
     private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
@@ -221,6 +223,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         issueUnreadMenu.onSelect = { [weak self] in self?.openIssueProject($0) }
         issueUnreadMenu.onMarkAllSeen = { [weak self] in self?.markAllIssuesSeen(nil) }
         inspector.onRevealSession = { [weak self] in self?.reveal($0) }
+        inspector.onRevealChecks = { [weak self] in self?.revealInspectorChecks($0) }
+        inspector.onRevealDraft = { [weak self] target in
+            Task { [weak self] in await self?.revealInspectorDraft(target) }
+        }
+        inspector.failedCheck = { [weak self] workspaceID in self?.inspectorFailedCheck(in: workspaceID) }
+        inspector.readyDrafts = { [weak self] workspace in self?.inspectorDrafts(in: workspace) ?? [] }
+        for board in [gitLabBoard, gitHubBoard] {
+            board.onReadyDraftsChange = { [weak inspector] in inspector?.reload() }
+        }
         manager.onChange = { [weak self] change in self?.handle(change) }
         manager.isTerminalCovered = { [weak content] in content?.isTerminalCovered ?? false }
         content.tasks = self.tasks
@@ -481,6 +492,52 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             setInspectorCollapsed(false)
         }
         inspector.revealActivePane()
+    }
+
+    private func inspectorFailedCheck(in workspaceID: WorkspaceID) -> (TaskID, TaskCheckSummary)? {
+        guard let task = tasks.task(forWorkspace: workspaceID), task.state == .working || task.state == .reviewing,
+              let check = checkSummary(of: task.id, includesElapsed: false),
+              check.category == .failed, !check.isStale else { return nil }
+        return (task.id, check)
+    }
+
+    private func revealInspectorChecks(_ id: TaskID) {
+        guard let workspaceID = manager.selectedWorkspace?.id, inspectorFailedCheck(in: workspaceID)?.0 == id,
+              let task = selectedTask, !tasks.isBusy(id) else { return }
+        content.setGitLabVisible(false)
+        if task.state == .working { tasks.startReview(id) }
+        content.review.revealChecks()
+    }
+
+    private func inspectorDrafts(in workspace: WorkspaceModel) -> [GitLabItem] {
+        let location = content.issueLocation(for: workspace)
+        if inspectorIssueLocation != location {
+            inspectorScopeRequest?.cancel()
+            inspectorScopeRequest = nil
+            inspectorIssueLocation = location
+        }
+        guard !gitLabBoard.itemsWithReadyDrafts.isEmpty || !gitHubBoard.itemsWithReadyDrafts.isEmpty else { return [] }
+        guard let scope = content.gitLab.cachedScope(for: location) else {
+            // 快取沒有這個位置時才查 git。同一位置查不到時，等位置變更或「我的單」更新快取。
+            if inspectorScopeRequest == nil {
+                inspectorScopeRequest = Task { [weak self, gitLab = content.gitLab] in
+                    _ = await gitLab.scope(for: location)
+                    guard !Task.isCancelled else { return }
+                    self?.inspector.reload()
+                }
+            }
+            return []
+        }
+        guard case .project(let source, let path) = scope else { return [] }
+        let board = source == .gitLab ? gitLabBoard : gitHubBoard
+        return board.itemsWithReadyDrafts.filter { $0.projectPath.caseInsensitiveCompare(path) == .orderedSame }
+    }
+
+    private func revealInspectorDraft(_ target: IssueCommentTarget) async {
+        guard let workspace = manager.selectedWorkspace,
+              inspectorDrafts(in: workspace).contains(where: { IssueCommentTarget(item: $0) == target }) else { return }
+        content.setGitLabVisible(true)
+        _ = await content.gitLab.revealIssue(target)
     }
 
     /// 打開時一律用最寬（`InspectorViewController.preferredWidth`）：拖窄只影響這一次，下次打開又是最寬。

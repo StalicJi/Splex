@@ -40,6 +40,8 @@ final class TaskBriefPanel: NSView {
     }
 
     private let stack = NSStackView()
+    private let includesTaskDetails: Bool
+    private weak var checkSection: NSView?
     private var content: Content?
     /// 執行中那一步的耗時 label；內容沒變時只原地改它的文字，其他 view 都不動（焦點與 VoiceOver 位置才不會被踢走）。
     private var runningElapsed: (label: NSTextField, index: Int)?
@@ -55,7 +57,8 @@ final class TaskBriefPanel: NSView {
     /// 使用者收起的失敗步驟；換了任務或換了一次檢查（`startedAt` 不同）就回到預設展開。
     private var collapsedSteps: Set<Int> = []
 
-    init() {
+    init(includesTaskDetails: Bool = true) {
+        self.includesTaskDetails = includesTaskDetails
         super.init(frame: .zero)
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -85,6 +88,14 @@ final class TaskBriefPanel: NSView {
         guard next != content else { return refreshElapsed() }
         content = next
         rebuild()
+    }
+
+    func revealChecks() {
+        layoutSubtreeIfNeeded()
+        guard let section = checkSection else { return }
+        let height = min(bounds.height, section.bounds.height)
+        let top = section.isFlipped ? section.bounds.minY : section.bounds.maxY - height
+        section.scrollToVisible(NSRect(x: 0, y: top, width: section.bounds.width, height: height))
     }
 
     private func refreshElapsed() {
@@ -119,14 +130,16 @@ final class TaskBriefPanel: NSView {
     private func buildSections() {
         guard let content else { return }
         let task = content.task
-        addSection("任務描述", accessories: [], rows: [Self.wrappingLabel(task.prompt, width: Self.contentWidth)])
-        if !task.acceptanceCriteria.isEmpty {
-            let count = "\(task.confirmedCriteria.count)/\(task.acceptanceCriteria.count)"
-            addSection("驗收條件", accessories: [Typography.dataLabel(count)], rows: criterionRows(of: task))
+        if includesTaskDetails {
+            addSection("任務描述", accessories: [], rows: [Self.wrappingLabel(task.prompt, width: Self.contentWidth)])
+            if !task.acceptanceCriteria.isEmpty {
+                let count = "\(task.confirmedCriteria.count)/\(task.acceptanceCriteria.count)"
+                addSection("驗收條件", accessories: [Typography.dataLabel(count)], rows: criterionRows(of: task))
+            }
         }
         guard content.hasChecks else {
             let edit = Self.button("編輯檢查…", focusKey: "editChecks") { [weak self] in self?.onEditChecks?() }
-            addSection("檢查", accessories: [edit], rows: [])
+            checkSection = addSection("檢查", accessories: [edit], rows: [])
             return
         }
         let status = content.status
@@ -134,10 +147,11 @@ final class TaskBriefPanel: NSView {
         if let summary = Self.summaryText(of: status) { accessories.append(Self.secondaryLabel(summary)) }
         let runTitle = Self.isInProgress(status.phase) ? "停止檢查" : "執行檢查"
         accessories.append(Self.button(runTitle, focusKey: "run") { [weak self] in self?.onToggleRun?() })
-        addSection("檢查", accessories: accessories, rows: checkRows(content))
+        checkSection = addSection("檢查", accessories: accessories, rows: checkRows(content))
     }
 
-    private func addSection(_ title: String, accessories: [NSView], rows: [NSView]) {
+    @discardableResult
+    private func addSection(_ title: String, accessories: [NSView], rows: [NSView]) -> NSStackView {
         let titleLabel = Typography.subsectionTitle(title)
         titleLabel.identifier = Self.sectionTitleIdentifier
         let spacer = NSView()
@@ -152,6 +166,7 @@ final class TaskBriefPanel: NSView {
         for view in [section, header] {
             view.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
         }
+        return section
     }
 
     private func criterionRows(of task: TaskModel) -> [NSView] {
