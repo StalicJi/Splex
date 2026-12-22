@@ -271,7 +271,9 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private var issueSuggestionAdoptBlock: IssueSuggestionAdoptBlock? {
         guard !isScopePending else { return .scopePending }
         guard isOpen, let item = selectedItem, let board = currentBoard else { return .unavailable }
-        guard case .loaded? = board.notesState(for: item.id) else { return .notesNotLoaded }
+        let notes = board.notesState(for: item.id)
+        if case .failed? = notes { return .notesFailed }
+        guard case .loaded? = notes else { return .notesNotLoaded }
         return board.adoptBlock(for: item.id)
     }
 

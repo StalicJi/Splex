@@ -1,7 +1,7 @@
 import Foundation
 
 enum IssueSuggestionAdoptBlock: Equatable {
-    case unavailable, scopePending, notesNotLoaded, threadGone, composerHasDraft, sending, uncertain
+    case unavailable, scopePending, notesNotLoaded, notesFailed, threadGone, composerHasDraft, sending, uncertain
 }
 
 /// GitLabBoard 需要的外部依賴，依來源取值；board 不直接讀任何來源的設定，測試時整組換成假的。
@@ -369,7 +369,9 @@ final class GitLabBoard {
     func adoptBlock(for itemID: Int) -> IssueSuggestionAdoptBlock? {
         guard let suggestion = suggestions[itemID], case .ready = suggestion.result else { return .unavailable }
         if case .thread(let id) = suggestion.request.replyTarget {
-            guard case .loaded(let notes)? = notesCache[itemID] else { return .notesNotLoaded }
+            let state = notesCache[itemID]
+            if case .failed? = state { return .notesFailed }
+            guard case .loaded(let notes)? = state else { return .notesNotLoaded }
             guard notes.threads.contains(where: { $0.id == id }) else { return .threadGone }
         }
         let key = IssueReplyKey(itemID: itemID, target: suggestion.request.replyTarget)

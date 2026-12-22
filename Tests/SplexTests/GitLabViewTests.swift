@@ -277,9 +277,9 @@ final class GitLabViewTests: XCTestCase {
         ])
     }
 
-    // MARK: 版面與工具列
+    // MARK: AI 草稿提示
 
-    func testSuggestionTooltipTracksDraftEditsAndNotesReload() async throws {
+    private func prepareSuggestion() async throws -> (button: NSButton, discussion: String) {
         board.isAutoDraftEnabled = { true }
         board.issueDrafter = IssueReplyDrafter(usage: { provider in
             AgentUsage(provider: provider, fiveHour: AgentUsageWindow(usedPercent: 20, resetsAt: nil),
@@ -296,6 +296,50 @@ final class GitLabViewTests: XCTestCase {
         await refreshAndWait()
         await waitUntil { self.controller.canAdoptIssueSuggestion }
         let button = try XCTUnwrap(findButton("套用 AI 草稿", in: controller.detailView))
+        return (button, discussion)
+    }
+
+    func testSuggestionTooltipWhileScopePending() async throws {
+        let (button, _) = try await prepareSuggestion()
+        probe.set("/slow-web", .url("http://gitlab.internal/group/web.git"), delay: .milliseconds(200))
+        controller.setLocation(IssueLocation(directory: "/slow-web", isSSHPane: false))
+        XCTAssertTrue(controller.isScopePending)
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(button.toolTip, "正在確認這個 Workspace 對應的專案")
+        await waitUntil { !self.controller.isScopePending && button.isEnabled }
+        XCTAssertEqual(controller.selectedItem?.id, 1)
+        XCTAssertEqual(button.toolTip, "帶入輸入框，確認後再送出")
+    }
+
+    func testSuggestionTooltipAfterNotesFailureAndRetry() async throws {
+        let (button, discussion) = try await prepareSuggestion()
+        transport.set("notes/1", .status(201))
+        transport.set("discussions/1", .status(500))
+        _ = await board.post("另一則留言", to: .newComment)
+        await waitUntil {
+            if case .failed? = self.board.notesState(for: 1) { return true }
+            return false
+        }
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(button.toolTip, "留言讀取失敗，按「重試」後才能套用")
+        transport.set("discussions/1", .respond(discussion))
+        try self.button("重試", in: controller.detailView).performClick(nil)
+        await waitUntil { button.isEnabled }
+        XCTAssertEqual(button.toolTip, "帶入輸入框，確認後再送出")
+    }
+
+    func testSuggestionTooltipWhenThreadGone() async throws {
+        let (button, _) = try await prepareSuggestion()
+        transport.set("notes/1", .status(201))
+        transport.set("discussions/1", .respond("[]"))
+        _ = await board.post("另一則留言", to: .newComment)
+        await waitUntil { self.loadedThreadIDs(1) == [] }
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(button.toolTip, "這個討論串已不在最近留言中，請在瀏覽器回覆")
+    }
+
+    func testSuggestionTooltipTracksDraftEditsAndNotesReload() async throws {
+        let (button, discussion) = try await prepareSuggestion()
         controller.detailView.onDraftChange?(.thread("d1"), "回覆")
         XCTAssertFalse(button.isEnabled)
         XCTAssertEqual(button.toolTip, "輸入框已有草稿，送出或清空後才能套用")
@@ -313,6 +357,8 @@ final class GitLabViewTests: XCTestCase {
         await waitUntil { button.isEnabled }
         XCTAssertEqual(button.toolTip, "帶入輸入框，確認後再送出")
     }
+
+    // MARK: 版面與工具列
 
     func testLayoutMatchesSpec() async throws {
         serveTwoTasksAndAnIssue()

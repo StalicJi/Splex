@@ -461,8 +461,9 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
             suggestionButton.isEnabled = block == nil
             suggestionButton.toolTip = switch block {
             case .notesNotLoaded: "留言載入後才能套用"
+            case .notesFailed: "留言讀取失敗，按「重試」後才能套用"
             case .scopePending: "正在確認這個 Workspace 對應的專案"
-            case .threadGone: "這個討論串已不在最近留言中"
+            case .threadGone: "這個討論串已不在最近留言中，請在瀏覽器回覆"
             case .composerHasDraft: "輸入框已有草稿，送出或清空後才能套用"
             case .sending: "正在送出，完成後才能套用"
             case .uncertain: "先確認上一則有沒有送出，再套用"
