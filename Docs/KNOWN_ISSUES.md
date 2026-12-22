@@ -50,7 +50,7 @@
 - 沒有獨立的 Project 管理畫面；Project 只能從關聯它的 Workspace 設定中編輯。
 - 「從 Worktree 開啟」（⌥⌘O）可以開啟既有的 worktree；建立與刪除 worktree 只透過任務（新任務、合併、丟棄）。需要系統有 `/usr/bin/git`。
 - 任務的啟動指令透過 `"${SHELL:-/bin/zsh}" -lic` 執行 claude；登入 shell 是 fish 等不支援這組參數的 shell 時無法啟動。任務 Workspace 最後的 shell 結束時，窗格會停在 libghostty 的「按任意鍵關閉」畫面。
-- 任務紀錄（`tasks.json`）無法讀取時只記錄 log 並改用空白紀錄，原檔會備份；已建立的 worktree 與 `task/` branch 需要手動清理。
+- Workspace 設定（`workspaces.json`）或任務紀錄（`tasks.json`）無法讀取時，啟動會顯示原因並改用空白資料。備份失敗時會保留原檔，該檔在本次執行期間停止儲存。無法還原的任務所留下的 worktree 與 `task/` branch 需要手動處理。
 - Inspector 只列 Claude Code 與 Codex 窗格；讀不到狀態時卡片內只有一行說明。
 - Focus Mode 與 Inspector 的展開狀態不會保存，重新開啟 App 時回到預設（Inspector 收起）。
 - 整合測試在系統忙碌時偶爾會等待逾時而失敗（曾出現一次 2 個失敗、耗時 52 秒，重跑即通過）。

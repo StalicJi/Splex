@@ -55,6 +55,43 @@ final class WorkspaceRepositoryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
     }
 
+    func testFailedBackupBlocksWritesFromRepositoryCopy() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let backup = directory.appendingPathComponent("workspaces.unreadable-2027-01-15T08-00-00Z.json")
+        let original = Data(#"{"schemaVersion": 999, "workspaces": []}"#.utf8)
+        let previousBackup = Data("既有備份".utf8)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try original.write(to: repository.fileURL)
+        try previousBackup.write(to: backup)
+        let writer = try XCTUnwrap(repository)
+
+        guard case .recovered(_, nil) = repository.load(now: now) else {
+            return XCTFail("同名備份已存在，應回報備份失敗")
+        }
+
+        let data = try WorkspaceRepository.encode(WorkspaceDocument())
+        XCTAssertThrowsError(try writer.write(data)) { error in
+            XCTAssertEqual(error as? WorkspaceRepository.WriteError, .recoveryBackupFailed)
+        }
+        XCTAssertEqual(try Data(contentsOf: repository.fileURL), original)
+        XCTAssertEqual(try Data(contentsOf: backup), previousBackup)
+    }
+
+    func testSuccessfulBackupAllowsSavingReplacement() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let original = Data("{ not json".utf8)
+        try original.write(to: repository.fileURL)
+
+        guard case .recovered(_, let backupURL?) = repository.load() else {
+            return XCTFail("原檔應成功備份")
+        }
+        let document = Self.sampleDocument()
+        try repository.save(document)
+
+        XCTAssertEqual(repository.load(), .loaded(document))
+        XCTAssertEqual(try Data(contentsOf: backupURL), original)
+    }
+
     func testProjectWithoutCheckSettingsLoads() throws {
         try repository.save(Self.sampleDocument())
         let document = try loadedDocument(editingProject: { $0.removeValue(forKey: "checkSettings") })

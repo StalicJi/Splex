@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import os
 
 /// 帶 `schemaVersion` 的設定文件（Workspace、任務）。
 protocol VersionedDocument: Codable, Equatable, Sendable {
@@ -15,11 +16,11 @@ extension VersionedDocument {
 }
 
 /// 讀取設定檔的結果。
-enum DocumentLoadResult<Document: Equatable>: Equatable {
+enum DocumentLoadResult<Document: Equatable & Sendable>: Equatable, Sendable {
     /// 第一次使用，尚無設定檔。
     case empty
     case loaded(Document)
-    /// 設定檔無法使用（損毀、版本過新等），已備份原檔並改用空白設定。
+    /// 設定檔無法使用，改用空白設定；備份失敗時保護原檔並停止存檔。
     case recovered(reason: String, backupURL: URL?)
 }
 
@@ -27,11 +28,18 @@ enum DocumentLoadResult<Document: Equatable>: Equatable {
 ///
 /// - 寫入使用原子寫入（先寫暫存檔再替換），寫到一半當機也不會留下殘缺的檔案。
 /// - 讀取失敗不會讓 App 崩潰：原檔改名備份，回傳 `.recovered`，由呼叫端提示使用者。
-/// - 只持有不可變的檔案路徑，可以安全地在背景佇列寫檔。
+/// - 讀取與寫入共用鎖，備份失敗後同一份 repository（含複本）拒絕存檔。
 struct VersionedJSONFile<Document: VersionedDocument>: Sendable {
     private static var logger: Logger { Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Settings") }
 
     let fileURL: URL
+    private let recoveryFailure = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+    enum WriteError: LocalizedError {
+        case recoveryBackupFailed
+
+        var errorDescription: String? { "原檔備份失敗，已停止存檔。" }
+    }
 
     init(fileURL: URL) {
         self.fileURL = fileURL
@@ -45,15 +53,20 @@ struct VersionedJSONFile<Document: VersionedDocument>: Sendable {
         return support.appendingPathComponent(folderName, isDirectory: true).appendingPathComponent(fileName)
     }
 
-    func load() -> DocumentLoadResult<Document> {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return .empty }
-        do {
-            let data = try Data(contentsOf: fileURL)
-            return .loaded(try Self.decode(data))
-        } catch {
-            let reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-            Self.logger.error("\(fileURL.lastPathComponent, privacy: .public) 無法讀取：\(reason, privacy: .public)")
-            return .recovered(reason: reason, backupURL: backUpUnreadableFile())
+    func load(now: Date = Date()) -> DocumentLoadResult<Document> {
+        recoveryFailure.withLock { failure in
+            if let failure { return .recovered(reason: failure, backupURL: nil) }
+            guard FileManager.default.fileExists(atPath: fileURL.path) else { return .empty }
+            do {
+                let data = try Data(contentsOf: fileURL)
+                return .loaded(try Self.decode(data))
+            } catch {
+                let reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                Self.logger.error("\(fileURL.lastPathComponent, privacy: .public) 無法讀取：\(reason, privacy: .public)")
+                let backupURL = backUpUnreadableFile(now: now)
+                if backupURL == nil { failure = reason }
+                return .recovered(reason: reason, backupURL: backupURL)
+            }
         }
     }
 
@@ -66,9 +79,12 @@ struct VersionedJSONFile<Document: VersionedDocument>: Sendable {
 
     /// 寫入已編碼的資料。會自動建立上層目錄。
     func write(_ data: Data) throws {
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: fileURL, options: .atomic)
+        try recoveryFailure.withLock { failure in
+            guard failure == nil else { throw WriteError.recoveryBackupFailed }
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: fileURL, options: .atomic)
+        }
     }
 
     func save(_ document: Document) throws {
@@ -104,8 +120,8 @@ struct VersionedJSONFile<Document: VersionedDocument>: Sendable {
     }
 
     /// 把無法讀取的檔案改名保存，避免下次存檔時覆蓋掉使用者的資料。
-    private func backUpUnreadableFile() -> URL? {
-        let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+    private func backUpUnreadableFile(now: Date) -> URL? {
+        let timestamp = ISO8601DateFormatter().string(from: now).replacingOccurrences(of: ":", with: "-")
         let backupURL = fileURL.deletingPathExtension()
             .appendingPathExtension("unreadable-\(timestamp).json")
         do {

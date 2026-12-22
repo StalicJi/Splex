@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 任何終端機啟動前先準備好 socket，還原的終端機才拿得到 token。
         let control = makeControlService()
         controlService = control
-        let (manager, loadProblem) = makeWorkspaceManager(sessionEnvironment: control.sessionEnvironment)
+        let (manager, workspaceLoadProblem) = makeWorkspaceManager(sessionEnvironment: control.sessionEnvironment)
         workspaceManager = manager
         manager.restoreSessionsFromLastRun()
         if manager.workspaces.isEmpty {
@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // CLI 路徑可能因 App 搬位置而失效，背景修復 statusline 轉接腳本，不擋啟動。
         Task.detached(priority: .utility) { ClaudeUsageConnection.standard.repairScriptIfNeeded() }
 
-        let tasks = makeTaskManager(workspaces: manager)
+        let (tasks, taskLoadProblem) = makeTaskManager(workspaces: manager)
         taskManager = tasks
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
         let controller = MainWindowController(manager: manager, tasks: tasks)
@@ -64,8 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         Task { await tasks.reconcileOnLaunch() }
 
-        if let loadProblem, let window = controller.window {
-            presentLoadProblem(loadProblem, on: window)
+        let loadProblems = [workspaceLoadProblem, taskLoadProblem].compactMap { $0 }
+        if !loadProblems.isEmpty, let window = controller.window {
+            presentLoadProblem(loadProblems.joined(separator: "\n\n"), on: window)
         }
     }
 
@@ -167,8 +168,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             document = loaded
         case .recovered(let reason, let backupURL):
             document = WorkspaceDocument()
-            let backupNote = backupURL.map { "原檔已備份為：\($0.path)" } ?? "原檔無法備份。"
-            loadProblem = "Workspace 設定檔無法讀取，已改用空白設定。\n原因：\(reason)\n\(backupNote)"
+            loadProblem = Self.recoveryMessage(
+                "Workspace 設定", reason: reason, backupURL: backupURL, fileURL: repository.fileURL)
         }
         let manager = WorkspaceManager(
             document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository),
@@ -177,27 +178,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return (manager, loadProblem)
     }
 
-    /// 讀取 `tasks.json`；無法讀取時改用空白紀錄（原檔已備份）。存檔在背景序列佇列寫入，任務狀態很少變動，不必延遲合併；
+    /// 讀取 `tasks.json`；無法讀取時改用空白紀錄。存檔在背景序列佇列寫入，任務狀態很少變動，不必延遲合併；
     /// `flush()` 排一個空工作到同一個佇列並等它，前面的寫入就都完成了。
-    private func makeTaskManager(workspaces: WorkspaceManager) -> TaskManager {
+    private func makeTaskManager(workspaces: WorkspaceManager) -> (TaskManager, loadProblem: String?) {
         let repository: TaskRepository
         do {
             repository = TaskRepository(fileURL: try TaskRepository.defaultFileURL())
         } catch {
             Self.logger.error("無法建立任務紀錄檔目錄：\(error.localizedDescription, privacy: .public)")
-            return TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
+            let manager = TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
+            return (manager, "無法建立任務紀錄檔目錄，這次的任務變更不會被保存。\n\(error.localizedDescription)")
         }
         var document = TaskDocument()
+        var loadProblem: String?
         switch repository.load() {
         case .empty:
             break
         case .loaded(let loaded):
             document = loaded
-        case .recovered(let reason, _):
-            Self.logger.error("任務紀錄無法讀取，已改用空白紀錄：\(reason, privacy: .public)")
+        case .recovered(let reason, let backupURL):
+            loadProblem = Self.recoveryMessage(
+                "任務紀錄", reason: reason, backupURL: backupURL, fileURL: repository.fileURL)
         }
         let writeQueue = DispatchQueue(label: "Splex.TaskRepository", qos: .utility)
-        return TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: document, save: { document in
+        let manager = TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: document, save: { document in
             do {
                 let data = try TaskRepository.encode(document)
                 writeQueue.async {
@@ -211,6 +215,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Self.logger.error("任務紀錄編碼失敗：\(error.localizedDescription, privacy: .public)")
             }
         }, flush: { writeQueue.sync {} })
+        return (manager, loadProblem)
+    }
+
+    private static func recoveryMessage(_ name: String, reason: String, backupURL: URL?, fileURL: URL) -> String {
+        let backupNote = backupURL.map { "原檔已備份為：\($0.path)" }
+            ?? "原檔保留在：\(fileURL.path)\n備份失敗，這次的變更不會被保存。"
+        return "\(name)無法讀取，已改用空白資料。\n原因：\(reason)\n\(backupNote)"
     }
 
     private func createDefaultWorkspace(in manager: WorkspaceManager) {
@@ -224,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func presentLoadProblem(_ message: String, on window: NSWindow) {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Workspace 設定未能還原"
+        alert.messageText = "Splex 資料未能還原"
         alert.informativeText = message
         alert.beginSheetModal(for: window)
     }
