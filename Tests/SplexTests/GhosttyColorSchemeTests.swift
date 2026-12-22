@@ -65,17 +65,23 @@ final class GhosttyColorSchemeTests: XCTestCase {
         try assertSurfaceBackground("rgb:fafa/f0f0/e6e6", description: "終端機背景換回 light 主題")
     }
 
-    func testWithoutUserBackgroundTerminalMatchesWindowBackground() throws {
+    func testWithoutUserBackgroundTerminalUsesLightGrayAndDarkWindowBackground() throws {
         try writeConfig("")
 
         NSApp.appearance = NSAppearance(named: .aqua)
         let engine = try startEngine()
-        XCTAssertEqual(engine.terminalTheme.background, Self.windowBackground(.aqua), "淺色時與視窗背景一致")
+        let lightGray = NSColor(srgbRed: 0xEC / 255, green: 0xEE / 255, blue: 0xF1 / 255, alpha: 1)
+        XCTAssertEqual(engine.terminalTheme.background, lightGray)
+        try assertSurfaceBackground("rgb:ecec/eeee/f1f1", description: "淺色用淡灰背景")
 
         NSApp.appearance = NSAppearance(named: .darkAqua)
         waitUntil("切到深色後跟著深色視窗背景") {
             engine.terminalTheme.background == Self.windowBackground(.darkAqua)
         }
+
+        NSApp.appearance = NSAppearance(named: .aqua)
+        waitUntil("切回淺色後跟著淡灰背景") { engine.terminalTheme.background == lightGray }
+        try assertSurfaceBackground("rgb:ecec/eeee/f1f1", description: "既有終端機切回淺色後用淡灰背景")
     }
 
     func testUserBackgroundIsNotOverridden() throws {
@@ -130,8 +136,9 @@ final class GhosttyColorSchemeTests: XCTestCase {
     /// 用 OSC 11 向終端機查詢背景色，確認 surface 本身也換了主題，而不只是 app 層級的設定。
     private func assertSurfaceBackground(_ expected: String, description: String) throws {
         let session = try XCTUnwrap(sessions.first)
-        run(#"printf '\e]11;?\a'; read -rs -t 2 -d $'\a' reply; print -r -- "BG=${reply#*;}""#, in: session)
-        waitForLine(in: session, description: description) { $0 == "BG=\(expected)" }
+        let marker = UUID().uuidString.prefix(8)
+        run(#"printf '\e]11;?\a'; read -rs -t 2 -d $'\a' reply; printf '\nBG\#(marker)=%s\n' "${reply#*;}""#, in: session)
+        waitForLine(in: session, description: description) { $0 == "BG\(marker)=\(expected)" }
         run("clear", in: session)
     }
 }

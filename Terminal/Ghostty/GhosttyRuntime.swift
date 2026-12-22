@@ -219,7 +219,7 @@ final class GhosttyRuntime {
         isGlobalStateInitialized = true
     }
 
-    /// 讀取 Ghostty 設定檔；使用者沒有自訂背景時，再疊上 Splex 依外觀產生的背景與文字顏色，終端機才會和外框一致。
+    /// 讀取 Ghostty 設定檔；使用者沒有自訂背景時，再疊上 Splex 依外觀產生的背景與文字顏色。
     private static func makeConfig(
         colorScheme: ghostty_color_scheme_e, source: GhosttyConfigSource
     ) throws -> ghostty_config_t {
@@ -264,15 +264,15 @@ final class GhosttyRuntime {
         }
     }
 
-    /// 讓終端機背景與 App 外觀一致：在使用者設定檔之後載入覆寫設定，後載入的值優先。
-    ///
-    /// 背景用視窗背景色（Tab 列與狀態列底下的顏色）；淺色外觀時 Ghostty 預設的白字會看不見，所以一併改用深色字。
+    /// 設定終端機的預設外觀。淺色使用淡灰底與深色文字，深色使用系統視窗背景。
     private static func loadAppearanceOverride(into config: ghostty_config_t, colorScheme: ghostty_color_scheme_e) {
         let isDark = colorScheme == GHOSTTY_COLOR_SCHEME_DARK
         guard let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) else { return }
         var lines: [String] = []
         appearance.performAsCurrentDrawingAppearance {
-            let background = NSColor.windowBackgroundColor
+            let background = isDark
+                ? NSColor.windowBackgroundColor
+                : NSColor(srgbRed: 0xEC / 255, green: 0xEE / 255, blue: 0xF1 / 255, alpha: 1)
             lines.append("background = \(hexString(of: background))")
             if !isDark {
                 lines.append("foreground = \(hexString(of: .labelColor, over: background))")

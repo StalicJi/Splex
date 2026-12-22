@@ -64,7 +64,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 視窗縮放時同步調整終端機欄列數
 - Shell 結束時自動關閉該窗格；結束 App 時釋放所有終端機資源
 - 讀取使用者的 Ghostty 設定檔（`~/.config/ghostty/config`），字型、配色等設定與 Ghostty 共用
-- 終端機配色跟著 Splex 的淺色／深色外觀切換：設定檔寫 `theme = light:X,dark:Y` 時換成對應主題；沒有自訂背景時，終端機背景與視窗背景一致
+- 終端機配色跟著 Splex 的淺色／深色外觀切換：設定檔寫 `theme = light:X,dark:Y` 時換成對應主題；沒有自訂背景時，淺色使用淡灰底與深色文字，深色沿用視窗背景
 
 後續規劃見 [Docs/ROADMAP.md](Docs/ROADMAP.md) 與 [Docs/WORKSPACE_ROADMAP.md](Docs/WORKSPACE_ROADMAP.md)。
 

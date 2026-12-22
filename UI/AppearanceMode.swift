@@ -3,7 +3,7 @@ import AppKit
 /// Splex 外框 UI 的外觀：跟隨系統、淺色、深色。選擇記在 UserDefaults，下次啟動沿用。
 ///
 /// 外框（Sidebar、工具列、Git 歷史等）與終端機都跟著切換：Ghostty 設定檔有 `theme = light:X,dark:Y` 時換成對應的主題，
-/// 沒有自訂背景時終端機背景與視窗背景一致（見 `GhosttyRuntime`）。
+/// 沒有自訂背景時，淺色使用 Splex 淡灰背景，深色沿用視窗背景（見 `GhosttyRuntime`）。
 enum AppearanceMode: String, CaseIterable {
     case system, light, dark
 
