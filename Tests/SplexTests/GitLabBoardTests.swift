@@ -762,6 +762,31 @@ final class GitLabBoardTests: XCTestCase {
         await waitUntil { self.board.canAdoptSuggestion(for: 1) }
     }
 
+    func testSuggestionAdoptBlockTracksTargetComposerAndThread() async {
+        XCTAssertEqual(board.adoptBlock(for: 1), .unavailable)
+        await loadSuggestedReply()
+        let target = IssueReplyTarget.thread("d1")
+        let key = IssueReplyKey(itemID: 1, target: target)
+        let endpoint = "discussions/1/d1/notes"
+        XCTAssertNil(board.adoptBlock(for: 1))
+        board.setDraft("回覆", for: key)
+        XCTAssertEqual(board.adoptBlock(for: 1), .composerHasDraft)
+
+        transport.set(endpoint, .fail(URLError(.timedOut)))
+        _ = await board.post("回覆", to: target)
+        await waitUntil { self.board.adoptBlock(for: 1) == .uncertain }
+
+        transport.set(endpoint, .hold)
+        transport.set("discussions/1", .respond("[]"))
+        let posting = Task { await self.board.post("回覆", to: target) }
+        await waitUntil { self.transport.heldCount(endpoint) == 1 }
+        XCTAssertEqual(board.adoptBlock(for: 1), .sending)
+        transport.release(endpoint, json: "{}")
+        _ = await posting.value
+        await refreshAndWait()
+        await waitUntil { self.board.adoptBlock(for: 1) == .threadGone }
+    }
+
     func testSuggestionAndAdoptionDoNotPostUntilExplicitSend() async {
         await loadSuggestedReply()
         let target = IssueReplyTarget.thread("d1")

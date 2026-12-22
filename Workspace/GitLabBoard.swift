@@ -1,5 +1,9 @@
 import Foundation
 
+enum IssueSuggestionAdoptBlock: Equatable {
+    case unavailable, scopePending, notesNotLoaded, threadGone, composerHasDraft, sending, uncertain
+}
+
 /// GitLabBoard 需要的外部依賴，依來源取值；board 不直接讀任何來源的設定，測試時整組換成假的。
 struct GitLabEnvironment {
     var source: IssueSource
@@ -359,13 +363,21 @@ final class GitLabBoard {
     func suggestion(for itemID: Int) -> IssueDraftResult? { suggestions[itemID]?.result }
 
     func canAdoptSuggestion(for itemID: Int) -> Bool {
-        guard let suggestion = suggestions[itemID], case .ready = suggestion.result else { return false }
+        adoptBlock(for: itemID) == nil
+    }
+
+    func adoptBlock(for itemID: Int) -> IssueSuggestionAdoptBlock? {
+        guard let suggestion = suggestions[itemID], case .ready = suggestion.result else { return .unavailable }
         if case .thread(let id) = suggestion.request.replyTarget {
-            guard case .loaded(let notes)? = notesCache[itemID],
-                  notes.threads.contains(where: { $0.id == id }) else { return false }
+            guard case .loaded(let notes)? = notesCache[itemID] else { return .notesNotLoaded }
+            guard notes.threads.contains(where: { $0.id == id }) else { return .threadGone }
         }
         let key = IssueReplyKey(itemID: itemID, target: suggestion.request.replyTarget)
-        return drafts[key] == nil && postState(for: key) != .sending && postState(for: key) != .uncertain
+        switch postState(for: key) {
+        case .sending: return .sending
+        case .uncertain: return .uncertain
+        default: return drafts[key] == nil ? nil : .composerHasDraft
+        }
     }
 
     func adoptSuggestion(for itemID: Int) -> IssueReplyTarget? {

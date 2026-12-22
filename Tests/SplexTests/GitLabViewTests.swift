@@ -279,6 +279,41 @@ final class GitLabViewTests: XCTestCase {
 
     // MARK: 版面與工具列
 
+    func testSuggestionTooltipTracksDraftEditsAndNotesReload() async throws {
+        board.isAutoDraftEnabled = { true }
+        board.issueDrafter = IssueReplyDrafter(usage: { provider in
+            AgentUsage(provider: provider, fiveHour: AgentUsageWindow(usedPercent: 20, resetsAt: nil),
+                       weekly: nil, updatedAt: Date())
+        }, run: { _, _ in #"{"body":"已收到","toConfirm":""}"# })
+        serve([issueJSON(id: 1)])
+        transport.set("discussions/1", .respond("[]"))
+        await makeController()
+        await waitUntil { self.board.selectedItem?.id == 1 && !self.board.isLoading }
+        let note = GitLabJSON.note(id: 1, body: "請 @me 核對版本", created: fetchedAt.addingTimeInterval(1).ISO8601Format())
+        let discussion = GitLabJSON.discussion(id: "d1", notes: [note])
+        transport.set("discussions/1", .respond(discussion))
+        serve([issueJSON(id: 1, comments: 1)])
+        await refreshAndWait()
+        await waitUntil { self.controller.canAdoptIssueSuggestion }
+        let button = try XCTUnwrap(findButton("套用 AI 草稿", in: controller.detailView))
+        controller.detailView.onDraftChange?(.thread("d1"), "回覆")
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(button.toolTip, "輸入框已有草稿，送出或清空後才能套用")
+        controller.detailView.onDraftChange?(.thread("d1"), "")
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertEqual(button.toolTip, "帶入輸入框，確認後再送出")
+
+        transport.set("notes/1", .status(201))
+        transport.set("discussions/1", .hold)
+        _ = await board.post("另一則留言", to: .newComment)
+        await waitUntil { self.transport.heldCount("discussions/1") == 1 }
+        XCTAssertFalse(button.isEnabled)
+        XCTAssertEqual(button.toolTip, "留言載入後才能套用")
+        transport.release("discussions/1", json: discussion)
+        await waitUntil { button.isEnabled }
+        XCTAssertEqual(button.toolTip, "帶入輸入框，確認後再送出")
+    }
+
     func testLayoutMatchesSpec() async throws {
         serveTwoTasksAndAnIssue()
         await makeController()

@@ -445,7 +445,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
 
     // MARK: - 輸入框
 
-    func applySuggestion(_ result: IssueDraftResult?, canAdopt: Bool) {
+    func applySuggestion(_ result: IssueDraftResult?, block: IssueSuggestionAdoptBlock?) {
         suggestionStack.isHidden = result == nil || result == .noReplyNeeded
         suggestionBody.isHidden = true
         suggestionReview.isHidden = true
@@ -458,8 +458,17 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
             suggestionReview.stringValue = "待你確認：\(draft.toConfirm)"
             suggestionReview.isHidden = draft.toConfirm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             suggestionActions.isHidden = false
-            suggestionButton.isEnabled = canAdopt
-            suggestionButton.toolTip = canAdopt ? "帶入輸入框，確認後再送出" : "先等留言載入或處理輸入框中已有的草稿"
+            suggestionButton.isEnabled = block == nil
+            suggestionButton.toolTip = switch block {
+            case .notesNotLoaded: "留言載入後才能套用"
+            case .scopePending: "正在確認這個 Workspace 對應的專案"
+            case .threadGone: "這個討論串已不在最近留言中"
+            case .composerHasDraft: "輸入框已有草稿，送出或清空後才能套用"
+            case .sending: "正在送出，完成後才能套用"
+            case .uncertain: "先確認上一則有沒有送出，再套用"
+            case .unavailable: "請選取有 AI 草稿的單據"
+            case nil: "帶入輸入框，確認後再送出"
+            }
         case .waitingForUsage: suggestionTitle.stringValue = "AI 草稿等待可用的 token 配額"
         case .busy: suggestionTitle.stringValue = "AI 草稿排隊中"
         case .failed: suggestionTitle.stringValue = "AI 草稿暫時無法產生"

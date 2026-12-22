@@ -266,10 +266,13 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 選單「新增留言…」：我的單開著、有選取中的單時才可按。
     var canAddComment: Bool { isOpen && selectedItem != nil }
 
-    var canAdoptIssueSuggestion: Bool {
-        guard isOpen, !isScopePending, let item = selectedItem, let board = currentBoard,
-              case .loaded? = board.notesState(for: item.id) else { return false }
-        return board.canAdoptSuggestion(for: item.id)
+    var canAdoptIssueSuggestion: Bool { issueSuggestionAdoptBlock == nil }
+
+    private var issueSuggestionAdoptBlock: IssueSuggestionAdoptBlock? {
+        guard !isScopePending else { return .scopePending }
+        guard isOpen, let item = selectedItem, let board = currentBoard else { return .unavailable }
+        guard case .loaded? = board.notesState(for: item.id) else { return .notesNotLoaded }
+        return board.adoptBlock(for: item.id)
     }
 
     func adoptIssueSuggestion() {
@@ -595,7 +598,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 展開中的討論串在讀到的留言裡不見了就收起；草稿留著。
     private func showReplies() {
         guard case let (board, itemID)? = shownItem else { return }
-        detailView.applySuggestion(board.suggestion(for: itemID), canAdopt: canAdoptIssueSuggestion)
+        detailView.applySuggestion(board.suggestion(for: itemID), block: issueSuggestionAdoptBlock)
         let notes = board.notesState(for: itemID)
         if case .loaded(let loaded)? = notes, let expanded = board.expandedThreadID(forItemID: itemID),
            !loaded.threads.contains(where: { $0.id == expanded }) {
@@ -623,6 +626,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private func storeDraft(_ text: String, for target: IssueReplyTarget) {
         guard case let (board, itemID)? = shownItem else { return }
         board.setDraft(text, for: IssueReplyKey(itemID: itemID, target: target))
+        detailView.applySuggestion(board.suggestion(for: itemID), block: issueSuggestionAdoptBlock)
         // 組字中延後的留言重建，在字確定後補做；排到下一輪，輸入法同一個按鍵裡接著設定的組字字才不會被重建打斷。
         if detailView.hasDeferredNotesRebuild {
             DispatchQueue.main.async { [weak self] in self?.render() }
