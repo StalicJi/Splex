@@ -52,10 +52,8 @@ protocol SystemNotificationPosting: AnyObject {
     func removeDeliveredTerminalNotifications()
 }
 
-/// App 不在前景時，把新的「需要注意」提示（Claude Code 等你授權或回覆、回答完成、子代理失敗、長指令結束、響鈴）
-/// 送成 macOS 系統通知；點通知切到那個終端機。
-///
-/// 在 Splex 裡時不送：Sidebar 與工具列的需要注意清單已經顯示同樣的內容。回到 App 時也清掉已送出的通知。
+/// 終端機的「需要注意」提示和單據新留言只在 Splex 不在前景時送出系統通知。單據新指派給你時，前景和背景都會通知。
+/// 回到 App 時只清掉已送達的終端機通知，保留單據通知。點終端機通知會切到對應的終端機，點單據通知會開啟那張單。
 @MainActor
 final class AttentionNotifier {
     private let manager: WorkspaceManager
