@@ -1,6 +1,6 @@
 import Foundation
 
-enum IssueSource: Equatable, Sendable {
+enum IssueSource: String, Codable, Sendable {
     case gitLab, gitHub
 
     var displayName: String {

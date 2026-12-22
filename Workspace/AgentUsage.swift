@@ -21,11 +21,16 @@ enum AgentUsageProvider: String, CaseIterable, Sendable {
 }
 
 struct AgentUsage: Equatable, Sendable {
+    static let staleInterval: TimeInterval = 10 * 60
     let provider: AgentUsageProvider
     let fiveHour: AgentUsageWindow?
     let weekly: AgentUsageWindow?
     /// 數字最後一次更新的時間（快照或紀錄寫入的時間）。
     let updatedAt: Date
+
+    func isStale(at now: Date) -> Bool {
+        now.timeIntervalSince(updatedAt) > Self.staleInterval
+    }
 
     /// 跟畫面上的數字合併，避免顯示退回比較舊的數字：同時開著好幾個 session 時，
     /// 很久沒對話的那個仍會把自己手上的舊數字寫進快照檔（見 statusline 腳本）。5 小時與每週各自用 `AgentUsageWindow.fresher` 比；

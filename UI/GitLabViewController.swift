@@ -235,6 +235,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         detailView.onExpandThread = { [weak self] id in self?.setExpandedThread(id) }
         detailView.onDraftChange = { [weak self] target, text in self?.storeDraft(text, for: target) }
         detailView.onComposerCancel = { [weak self] target in self?.composerDidCancel(target) }
+        detailView.onAdoptSuggestion = { [weak self] in self?.adoptIssueSuggestion() }
     }
 
     override func viewWillAppear() {
@@ -264,6 +265,18 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     /// 選單「新增留言…」：我的單開著、有選取中的單時才可按。
     var canAddComment: Bool { isOpen && selectedItem != nil }
+
+    var canAdoptIssueSuggestion: Bool {
+        guard isOpen, !isScopePending, let item = selectedItem, let board = currentBoard,
+              case .loaded? = board.notesState(for: item.id) else { return false }
+        return board.canAdoptSuggestion(for: item.id)
+    }
+
+    func adoptIssueSuggestion() {
+        guard canAdoptIssueSuggestion, let item = selectedItem, let board = currentBoard,
+              let target = board.adoptSuggestion(for: item.id) else { return }
+        if case .thread = target { detailView.focusAdoptedReply() } else { detailView.focusNewComment() }
+    }
 
     func isClosedCollapsed(for kind: GitLabItemKind) -> Bool {
         let byKind = defaults.dictionary(forKey: Self.closedCollapsedByKindKey) as? [String: Bool]
@@ -340,6 +353,22 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     func focusList() {
         view.window?.makeFirstResponder(listView.table)
+    }
+
+    func revealIssue(_ target: IssueCommentTarget) async -> Bool {
+        let board = board(for: target.source)
+        if !board.visibleItems.contains(where: { $0.id == target.itemID }) {
+            await board.waitForRefresh()
+        }
+        guard !Task.isCancelled, isOpen, !isScopePending,
+              case .project(let source, let path) = scope, source == target.source,
+              path.caseInsensitiveCompare(target.projectPath) == .orderedSame,
+              let item = board.visibleItems.first(where: { $0.id == target.itemID }) else { return false }
+        listView.clearSearch()
+        if item.isClosed { storeClosedCollapsed(false, for: [item.kind]) }
+        board.select(item.id, byUser: true)
+        if let row = listView.row(ofItemID: item.id) { listView.table.scrollRowToVisible(row) }
+        return true
     }
 
     func focusNewComment() {
@@ -566,6 +595,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 展開中的討論串在讀到的留言裡不見了就收起；草稿留著。
     private func showReplies() {
         guard case let (board, itemID)? = shownItem else { return }
+        detailView.applySuggestion(board.suggestion(for: itemID), canAdopt: canAdoptIssueSuggestion)
         let notes = board.notesState(for: itemID)
         if case .loaded(let loaded)? = notes, let expanded = board.expandedThreadID(forItemID: itemID),
            !loaded.threads.contains(where: { $0.id == expanded }) {

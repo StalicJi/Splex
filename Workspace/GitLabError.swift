@@ -19,6 +19,7 @@ enum GitLabError: Error, Equatable, Sendable {
     case ssoRequired
     /// POST 送出後沒收到回應（逾時、斷線）：伺服器可能已經收下，不能當成失敗重試。
     case postOutcomeUnknown
+    case replyDraftOutdated
 
     /// 顯示給使用者的說明。刻意不含 token，HTTP 錯誤只帶狀態碼。
     var message: String {
@@ -40,6 +41,7 @@ enum GitLabError: Error, Equatable, Sendable {
         case .ghNotFound, .ghNotLoggedIn, .rateLimited, .ssoRequired:
             return presentation(for: .gitHub).message
         case .postOutcomeUnknown: return "不確定有沒有送出，請先確認上面的留言再決定要不要重試。"
+        case .replyDraftOutdated: return "草稿產生後，討論、指派或登入帳號已有變動。請看過單據的最新內容，再將要送出的文字寫成新留言。"
         }
     }
 
@@ -53,7 +55,7 @@ enum GitLabError: Error, Equatable, Sendable {
             case .gitHub: return "gh 的登入沒有寫入權限（需要 repo scope），或你不能在這張單留言。"
             }
         case .http(let status, _) where status == 404: return "找不到這張單或這個討論串，可能已被刪除或移動。"
-        case .postOutcomeUnknown: return message
+        case .postOutcomeUnknown, .replyDraftOutdated: return message
         default: return "留言沒有送出：" + presentation(for: source).message
         }
     }
@@ -104,7 +106,7 @@ enum GitLabError: Error, Equatable, Sendable {
         case .unreachable: return plain("連不上 GitHub（api.github.com）。")
         case .redirectedToOtherHost: return plain("GitHub 要求轉址到其他主機，已拒絕（不會把 token 送過去）。")
         case .notConfigured: return plain("GitHub 尚未開啟。")
-        case .http, .network, .badFormat, .cancelled, .postOutcomeUnknown:
+        case .http, .network, .badFormat, .cancelled, .postOutcomeUnknown, .replyDraftOutdated:
             return plain(message.replacingOccurrences(of: "GitLab", with: "GitHub"))
         case .tokenNotFound, .insecureHTTPBlocked:
             return GitLabErrorPresentation(message: message, hint: nil, offersPrivacySettings: false)

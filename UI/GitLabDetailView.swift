@@ -68,6 +68,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     var onExpandThread: ((String?) -> Void)?
     var onDraftChange: ((IssueReplyTarget, String) -> Void)?
     var onComposerCancel: ((IssueReplyTarget) -> Void)?
+    var onAdoptSuggestion: (() -> Void)?
     var copiedFeedbackDuration = GitLabDetailView.defaultCopiedFeedbackDuration
     /// 回覆框在組字中時延後的留言段重建；字確定後控制器再畫一次補上。
     private(set) var hasDeferredNotesRebuild = false
@@ -77,6 +78,12 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private let contentStack = NSStackView()
     private let itemStack = NSStackView()
     private let notesStack = NSStackView()
+    private let suggestionStack = NSStackView()
+    private let suggestionTitle = NSTextField(labelWithString: "")
+    private let suggestionBody = NSTextField(wrappingLabelWithString: "")
+    private let suggestionReview = NSTextField(wrappingLabelWithString: "")
+    private let suggestionButton = NSButton(title: "套用 AI 草稿", target: nil, action: nil)
+    private let suggestionActions = NSStackView()
     private let promptButton = NSButton(title: GitLabDetailView.promptTitle, target: nil,
                                         action: #selector(GitLabActions.copyGitLabPrompt(_:)))
     private let openButton = NSButton(title: GitLabDetailView.openTitle, target: nil,
@@ -186,7 +193,24 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         actionRow.setViews([promptButton, openButton, linkButton, spacer], in: .leading)
         actionRow.spacing = Spacing.small
-        setViews([itemStack, notesStack], in: contentStack)
+        suggestionStack.orientation = .vertical
+        suggestionStack.alignment = .leading
+        suggestionStack.spacing = Spacing.small
+        suggestionTitle.font = Typography.textEmphasized
+        suggestionBody.font = .systemFont(ofSize: ReadingType.bodySize)
+        suggestionBody.isSelectable = true
+        suggestionReview.font = Typography.text
+        suggestionReview.textColor = .secondaryLabelColor
+        suggestionReview.isSelectable = true
+        suggestionButton.controlSize = .small
+        suggestionButton.target = self
+        suggestionButton.action = #selector(adoptSuggestion(_:))
+        let suggestionSpacer = NSView()
+        suggestionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        suggestionActions.setViews([suggestionButton, suggestionSpacer], in: .leading)
+        setViews([suggestionTitle, suggestionBody, suggestionReview, suggestionActions], in: suggestionStack)
+        suggestionStack.isHidden = true
+        setViews([itemStack, suggestionStack, notesStack], in: contentStack)
     }
 
     // MARK: - 顯示
@@ -420,6 +444,40 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     }
 
     // MARK: - 輸入框
+
+    func applySuggestion(_ result: IssueDraftResult?, canAdopt: Bool) {
+        suggestionStack.isHidden = result == nil || result == .noReplyNeeded
+        suggestionBody.isHidden = true
+        suggestionReview.isHidden = true
+        suggestionActions.isHidden = true
+        switch result {
+        case .ready(let draft):
+            suggestionTitle.stringValue = "AI 草稿 · \(draft.provider.title)"
+            suggestionBody.stringValue = draft.body
+            suggestionBody.isHidden = false
+            suggestionReview.stringValue = "待你確認：\(draft.toConfirm)"
+            suggestionReview.isHidden = draft.toConfirm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            suggestionActions.isHidden = false
+            suggestionButton.isEnabled = canAdopt
+            suggestionButton.toolTip = canAdopt ? "帶入輸入框，確認後再送出" : "先等留言載入或處理輸入框中已有的草稿"
+        case .waitingForUsage: suggestionTitle.stringValue = "AI 草稿等待可用的 token 配額"
+        case .busy: suggestionTitle.stringValue = "AI 草稿排隊中"
+        case .failed: suggestionTitle.stringValue = "AI 草稿暫時無法產生"
+        case .none, .noReplyNeeded: break
+        }
+    }
+
+    @objc private func adoptSuggestion(_ sender: Any?) { onAdoptSuggestion?() }
+
+    func focusAdoptedReply() {
+        if let replyComposer, replyComposer.superview != nil {
+            layoutSubtreeIfNeeded()
+            replyComposer.scrollToVisible(replyComposer.bounds)
+            replyComposer.focus()
+        } else {
+            focusNewComment()
+        }
+    }
 
     /// 只更新輸入框（文字、狀態、回覆框放在哪張卡片），不重建留言卡片。
     func applyReplies(_ context: IssueReplyContext) {

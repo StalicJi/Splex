@@ -622,7 +622,56 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.gitLab.focusNewComment()
     }
 
+    @objc func adoptIssueSuggestion(_ sender: Any?) {
+        guard content.isShowingGitLab else { return }
+        content.gitLab.adoptIssueSuggestion()
+    }
+
     // MARK: - 我的單：分 repo 的未讀選單
+
+    func observeIssueActivity(
+        onComment: @escaping @MainActor @Sendable (IssueCommentNotice) -> Void,
+        onAssignment: @escaping @MainActor @Sendable (IssueAssignmentNotice) -> Void
+    ) {
+        for board in [gitLabBoard, gitHubBoard] {
+            board.onIssueComment = onComment
+            board.onIssueAssignment = onAssignment
+            board.isAutoDraftEnabled = { IssueDraftPreferences.isEnabled }
+        }
+    }
+
+    /// 能對應工作區時打開「我的單」並選取該張單，否則直接打開單據網址。
+    func revealIssueComment(_ target: IssueCommentTarget) async {
+        let selectedID = manager.selectedWorkspace?.id
+        let workspaces = manager.workspaces
+        let candidates = [
+            workspaces.filter { $0.id == selectedID },
+            workspaces.filter { $0.id != selectedID && tasks.task(forWorkspace: $0.id) == nil },
+            workspaces.filter { $0.id != selectedID && tasks.task(forWorkspace: $0.id) != nil },
+        ].joined()
+
+        for workspace in candidates {
+            let location = content.issueLocation(for: workspace)
+            guard !location.isSSHPane else { continue }
+            let scope: IssueScope
+            if let cached = content.gitLab.cachedScope(for: location) {
+                scope = cached
+            } else {
+                scope = await content.gitLab.scope(for: location)
+            }
+            guard !Task.isCancelled else { return }
+            guard case .project(let source, let path) = scope, source == target.source,
+                  path.caseInsensitiveCompare(target.projectPath) == .orderedSame,
+                  let current = manager.workspace(workspace.id),
+                  content.issueLocation(for: current) == location else { continue }
+            manager.selectWorkspace(workspace.id)
+            content.setGitLabVisible(true)
+            if await content.gitLab.revealIssue(target) { return }
+            break
+        }
+        guard !Task.isCancelled, let url = target.webURL else { return }
+        content.openGitLabURL(url)
+    }
 
     /// 彈出分 repo 的未讀選單；測試換成記錄用，不真的開選單。參數同 `presentAttentionMenu`。
     var presentIssueProjectsMenu: @MainActor (NSMenu, NSPoint, NSView?) -> Void = { menu, location, view in
@@ -1662,6 +1711,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return content.isShowingGitLab && !content.gitLab.isSearching
         case #selector(addIssueComment(_:)):
             return content.isShowingGitLab && content.gitLab.canAddComment
+        case #selector(adoptIssueSuggestion(_:)):
+            return content.isShowingGitLab && content.gitLab.canAdoptIssueSuggestion
         case #selector(startSearch(_:)):
             return content.isShowingGitLab || content.canSearchGitHistory
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):

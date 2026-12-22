@@ -36,7 +36,7 @@ protocol NotificationAuthorizing: AnyObject {
 
 /// 一則要送出的系統通知。
 struct SystemNotification: Equatable {
-    /// 終端機的 SessionID：同一個終端機的新通知會取代舊的，點通知時用它找回終端機。
+    /// 終端機用 SessionID；單據通知的識別碼包含單據位置與事件。
     let identifier: String
     let title: String
     let subtitle: String
@@ -49,7 +49,7 @@ protocol SystemNotificationPosting: AnyObject {
     /// 使用者點了某則通知，參數是它的識別碼。
     var onOpen: ((String) -> Void)? { get set }
     func post(_ notification: SystemNotification)
-    func removeAllDelivered()
+    func removeDeliveredTerminalNotifications()
 }
 
 /// App 不在前景時，把新的「需要注意」提示（Claude Code 等你授權或回覆、回答完成、子代理失敗、長指令結束、響鈴）
@@ -69,6 +69,7 @@ final class AttentionNotifier {
     /// 點通知時切到那個終端機的方式：App 裡接主視窗的 `reveal`（離開審閱、收起 Git 歷史、交出焦點）；
     /// 沒設定時只切換選取。
     var reveal: ((SessionID) -> Void)?
+    var revealIssue: ((IssueCommentTarget) -> Void)?
 
     init(
         manager: WorkspaceManager, poster: SystemNotificationPosting = UserNotificationPoster(),
@@ -109,7 +110,7 @@ final class AttentionNotifier {
     }
 
     func appDidBecomeActive() {
-        poster.removeAllDelivered()
+        poster.removeDeliveredTerminalNotifications()
     }
 
     private func notify(_ notice: AttentionNotice) {
@@ -121,7 +122,29 @@ final class AttentionNotifier {
             body: notice.reason.summary))
     }
 
+    func notifyIssueComment(_ notice: IssueCommentNotice) {
+        guard NotificationPreferences.isEnabled, !isAppActive(), let key = notice.target.notificationKey else { return }
+        poster.post(SystemNotification(
+            identifier: IssueCommentTarget.notificationPrefix + key + ":\(notice.note.id)",
+            title: "\(notice.target.source.displayName) 新留言",
+            subtitle: notice.reference,
+            body: notice.body))
+    }
+
+    func notifyIssueAssignment(_ notice: IssueAssignmentNotice) {
+        guard NotificationPreferences.isEnabled, let key = notice.target.notificationKey else { return }
+        poster.post(SystemNotification(
+            identifier: IssueCommentTarget.assignmentNotificationPrefix + key + ":\(UUID().uuidString)",
+            title: "\(notice.target.source.displayName) 有單據指派給你",
+            subtitle: notice.reference,
+            body: notice.title))
+    }
+
     private func open(_ identifier: String) {
+        if let target = IssueCommentTarget.fromNotificationIdentifier(identifier) {
+            revealIssue?(target)
+            return
+        }
         guard let uuid = UUID(uuidString: identifier) else { return }
         let sessionID = SessionID(uuid)
         if let reveal {
@@ -152,8 +175,20 @@ final class UserNotificationPoster: NSObject, SystemNotificationPosting, UNUserN
         center.add(UNNotificationRequest(identifier: notification.identifier, content: content, trigger: nil))
     }
 
-    func removeAllDelivered() {
-        center.removeAllDeliveredNotifications()
+    func removeDeliveredTerminalNotifications() {
+        center.getDeliveredNotifications { notifications in
+            let identifiers = notifications.map(\.request.identifier).filter { UUID(uuidString: $0) != nil }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+        }
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        if notification.request.identifier.hasPrefix(IssueCommentTarget.assignmentNotificationPrefix) {
+            return [.banner, .list, .sound]
+        }
+        return []
     }
 
     nonisolated func userNotificationCenter(
@@ -167,7 +202,7 @@ final class UserNotificationPoster: NSObject, SystemNotificationPosting, UNUserN
 /// 用 UserNotifications 查詢與要求通知權限。不設定 delegate，可以在設定視窗另外建立而不搶走點通知的回呼。
 @MainActor
 final class UserNotificationAuthorization: NotificationAuthorizing {
-    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Notification")
+    private nonisolated static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Notification")
 
     func requestAuthorization(completion: @escaping @MainActor (Bool) -> Void) {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in

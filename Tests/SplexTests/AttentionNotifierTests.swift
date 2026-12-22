@@ -109,6 +109,46 @@ final class AttentionNotifierTests: XCTestCase {
         XCTAssertEqual(manager.selectedWorkspace?.name, "Splex", "切換交給 reveal，notifier 不自己再切一次")
     }
 
+    func testIssueCommentUsesItsOwnNotificationDestination() throws {
+        let (notifier, _, _) = try makeNotifier()
+        let item = GitLabTestFixtures.item(source: .gitHub, projectPath: "team/splex")
+        let target = IssueCommentTarget(item: item)
+        let note = GitLabNote(id: 7, author: GitLabTestFixtures.bob, body: "有新進度嗎？\n請看測試。",
+                              createdAt: Date(), isSystem: false)
+        var opened: [IssueCommentTarget] = []
+        notifier.revealIssue = { opened.append($0) }
+
+        notifier.notifyIssueComment(IssueCommentNotice(target: target, reference: "team/splex#65", note: note))
+        let posted = try XCTUnwrap(poster.posted.first)
+        XCTAssertEqual(posted.title, "GitHub 新留言")
+        XCTAssertEqual(posted.subtitle, "team/splex#65")
+        XCTAssertEqual(posted.body, "小華 · 有新進度嗎？ 請看測試。")
+        poster.onOpen?(posted.identifier)
+        XCTAssertEqual(opened, [target])
+    }
+
+    func testIssueAssignmentNotifiesInForegroundAndOpensIssue() throws {
+        let (notifier, _, _) = try makeNotifier()
+        appIsActive = true
+        let item = GitLabTestFixtures.item(iid: 34, source: .gitHub, projectPath: "team/device", title: "檢查狀態")
+        let notice = IssueAssignmentNotice(item: item)
+        var opened: [IssueCommentTarget] = []
+        notifier.revealIssue = { opened.append($0) }
+
+        notifier.notifyIssueAssignment(notice)
+        let posted = try XCTUnwrap(poster.posted.first)
+        XCTAssertTrue(posted.identifier.hasPrefix(IssueCommentTarget.assignmentNotificationPrefix))
+        XCTAssertEqual(posted.title, "GitHub 有單據指派給你")
+        XCTAssertEqual(posted.subtitle, "team/device#34")
+        XCTAssertEqual(posted.body, "檢查狀態")
+        poster.onOpen?(posted.identifier)
+        XCTAssertEqual(opened, [notice.target])
+
+        NotificationPreferences.isEnabled = false
+        notifier.notifyIssueAssignment(notice)
+        XCTAssertEqual(poster.posted.count, 1)
+    }
+
     func testTurningPreferenceOnRequestsAuthorization() throws {
         NotificationPreferences.isEnabled = false
         _ = try makeNotifier()
@@ -145,7 +185,7 @@ final class AttentionNotifierTests: XCTestCase {
         XCTAssertFalse(button.isHiddenOrHasHiddenAncestor, "macOS 沒有允許通知時顯示")
 
         let checkbox = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView)
-            .first { $0.title == "App 不在前景時發出通知" })
+            .first { $0.title == "顯示系統通知" })
         checkbox.performClick(nil)
         XCTAssertTrue(button.isHiddenOrHasHiddenAncestor, "關掉 Splex 的通知開關後不提示權限")
 
@@ -161,7 +201,7 @@ final class AttentionNotifierTests: XCTestCase {
         settings.showWindow(nil)
         defer { settings.close() }
         let checkbox = try XCTUnwrap(descendants(of: NSButton.self, in: settings.window?.contentView)
-            .first { $0.title == "App 不在前景時發出通知" })
+            .first { $0.title == "顯示系統通知" })
         XCTAssertEqual(checkbox.state, .on, "預設開啟")
 
         checkbox.performClick(nil)
@@ -184,7 +224,7 @@ final class FakeNotificationPoster: SystemNotificationPosting {
     private(set) var removeAllCount = 0
 
     func post(_ notification: SystemNotification) { posted.append(notification) }
-    func removeAllDelivered() { removeAllCount += 1 }
+    func removeDeliveredTerminalNotifications() { removeAllCount += 1 }
 }
 
 /// 立即回覆的權限：真的 UserNotifications 會在背景執行緒回覆，這裡同步回覆讓測試不用等待。

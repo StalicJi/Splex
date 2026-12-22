@@ -93,6 +93,7 @@ final class GitLabBoard {
     }
 
     private let environment: GitLabEnvironment
+    private let commentMonitor = IssueCommentMonitor()
     private var transport: (any GitLabTransport)?
     private var listGeneration = 0
     private var notesGeneration = 0
@@ -108,12 +109,26 @@ final class GitLabBoard {
     /// 所以換 Workspace、關掉再打開、留言重新讀取都留著；只在記憶體，由「我的單」畫面讀寫。
     private var drafts: [IssueReplyKey: String] = [:]
     private var expandedThreadIDs: [Int: String] = [:]
+    private struct SuggestedReply {
+        let request: IssueDraftRequest
+        var result: IssueDraftResult = .busy
+    }
+    private var suggestions: [Int: SuggestedReply] = [:]
+    private var adoptedDrafts: [IssueReplyKey: IssueDraftRequest] = [:]
+    private var draftTask: Task<Void, Never>?
+    var isAutoDraftEnabled: () -> Bool = { false }
+    var issueDrafter: IssueReplyDrafter = .shared
 
     private(set) var state: ListState = .idle
     private(set) var selectedID: Int?
     private(set) var me: GitLabUser?
     private(set) var visibility: Visibility = .hidden
     var onChange: (() -> Void)?
+    var onReadyDraftsChange: (() -> Void)?
+    /// Inspector 使用整份清單的草稿，不跟著「我的單」當下的篩選改變。
+    private(set) var itemsWithReadyDrafts: [GitLabItem] = []
+    var onIssueComment: (@MainActor @Sendable (IssueCommentNotice) -> Void)?
+    var onIssueAssignment: (@MainActor @Sendable (IssueAssignmentNotice) -> Void)?
     /// 各 repo 的未讀改變時發出（object 是這個 board）；`onChange` 只給清單畫面用，工具列改聽這個通知。
     static let unreadDidChange = Notification.Name("SplexIssueUnreadDidChange")
     private var lastPostedUnreadProjects: [IssueProjectUnread] = []
@@ -188,14 +203,22 @@ final class GitLabBoard {
         let generation = listGeneration
         state = .loading(previous: previous)
         notifyChange()
-        listTask = Task { await load(apiBaseURL: apiBaseURL, generation: generation, previous: previous) }
+        let requestedAt = environment.now()
+        listTask = Task {
+            await load(apiBaseURL: apiBaseURL, generation: generation, previous: previous, requestedAt: requestedAt)
+        }
     }
 
-    private func load(apiBaseURL: URL, generation: Int, previous: Snapshot?) async {
+    func waitForRefresh() async {
+        await listTask?.value
+    }
+
+    private func load(apiBaseURL: URL, generation: Int, previous: Snapshot?, requestedAt: Date) async {
         do throws(GitLabError) {
             let provider = try await makeProvider(apiBaseURL: apiBaseURL)
             // 目前使用者失敗不影響清單，只是不顯示「你」。
-            let shouldFetchUser = me == nil || environment.refetchesUserEachRefresh
+            let observesActivity = onIssueComment != nil || onIssueAssignment != nil || isAutoDraftEnabled()
+            let shouldFetchUser = me == nil || environment.refetchesUserEachRefresh || observesActivity
             let userTask: Task<GitLabUser?, Never>? = shouldFetchUser
                 ? Task { try? await provider.currentUser() } : nil
             let list: GitLabItemList
@@ -207,8 +230,15 @@ final class GitLabBoard {
             }
             let user = await userTask?.value
             guard generation == listGeneration else { return }
-            if let user { me = user }
+            if let user {
+                me = user
+                if suggestions.values.contains(where: { $0.request.account.id != user.id }) { cancelSuggestions() }
+            }
             apply(list, previous: previous)
+            // 重新確認帳號失敗時暫停提醒，保留上次成功同步的基準。
+            if generation == listGeneration, environment.isEnabled(), let account = shouldFetchUser ? user : me {
+                observeActivity(list, account: account, apiBaseURL: apiBaseURL, requestedAt: requestedAt, provider: provider)
+            }
         } catch {
             guard generation == listGeneration else { return }
             if error == .cancelled {
@@ -218,6 +248,30 @@ final class GitLabBoard {
             }
             notifyChange()
         }
+    }
+
+    private func observeActivity(
+        _ list: GitLabItemList, account: GitLabUser, apiBaseURL: URL, requestedAt: Date, provider: any IssueProvider
+    ) {
+        let canDraft = isAutoDraftEnabled()
+        var newAssignments: Set<Int> = []
+        if onIssueAssignment != nil || canDraft {
+            let assigned = environment.seenStore.newAssignments(in: list, apiBaseURL: apiBaseURL, accountID: account.id)
+            assigned.forEach { onIssueAssignment?(IssueAssignmentNotice(item: $0)) }
+            newAssignments = Set(assigned.map(\.id))
+        }
+        guard onIssueComment != nil || canDraft else { return }
+        let queueDraft: (@MainActor (IssueDraftRequest) -> Void)?
+        if canDraft {
+            queueDraft = { [weak self] request in self?.queueSuggestion(request) }
+        } else {
+            queueDraft = nil
+        }
+        commentMonitor.observe(
+            list.items, baseURL: apiBaseURL, account: account, requestedAt: requestedAt, provider: provider,
+            newAssignments: newAssignments, draft: queueDraft,
+            deliver: { [onIssueComment] in onIssueComment?($0) })
+        processSuggestions()
     }
 
     private func apply(_ list: GitLabItemList, previous: Snapshot?) {
@@ -231,6 +285,12 @@ final class GitLabBoard {
         notesTaskItemID = nil
         notesGeneration += 1
         let listedIDs = Set(snapshot.items.map(\.id))
+        let visibleAssignments = Set(snapshot.items.filter { item in
+            !item.isClosed && item.assignees.contains { $0.id == me?.id }
+        }.map(\.id))
+        suggestions = suggestions.filter { id, suggestion in
+            !suggestion.request.isAssignment || visibleAssignments.contains(id) || (list.isTruncated && !listedIDs.contains(id))
+        }
         notesCache = notesCache.filter { id, state in
             guard listedIDs.contains(id), case .loaded = state else { return false }
             return true
@@ -293,6 +353,79 @@ final class GitLabBoard {
     /// 空字串等於沒有草稿。只記下來、不通知畫面（打字的那個畫面已經是最新的）。
     func setDraft(_ text: String, for key: IssueReplyKey) {
         drafts[key] = text.isEmpty ? nil : text
+        if text.isEmpty { adoptedDrafts[key] = nil }
+    }
+
+    func suggestion(for itemID: Int) -> IssueDraftResult? { suggestions[itemID]?.result }
+
+    func canAdoptSuggestion(for itemID: Int) -> Bool {
+        guard let suggestion = suggestions[itemID], case .ready = suggestion.result else { return false }
+        if case .thread(let id) = suggestion.request.replyTarget {
+            guard case .loaded(let notes)? = notesCache[itemID],
+                  notes.threads.contains(where: { $0.id == id }) else { return false }
+        }
+        let key = IssueReplyKey(itemID: itemID, target: suggestion.request.replyTarget)
+        return drafts[key] == nil && postState(for: key) != .sending && postState(for: key) != .uncertain
+    }
+
+    func adoptSuggestion(for itemID: Int) -> IssueReplyTarget? {
+        guard selectedItem?.id == itemID, canAdoptSuggestion(for: itemID),
+              let suggestion = suggestions[itemID], case .ready(let draft) = suggestion.result else { return nil }
+        let target = suggestion.request.replyTarget
+        let key = IssueReplyKey(itemID: itemID, target: target)
+        drafts[key] = draft.body
+        adoptedDrafts[key] = suggestion.request
+        suggestions[itemID] = nil
+        if case .thread(let id) = target { expandedThreadIDs[itemID] = id }
+        notifyChange()
+        return target
+    }
+
+    private func queueSuggestion(_ request: IssueDraftRequest) {
+        guard isAutoDraftEnabled(), me?.id == request.account.id,
+              !request.isAssignment || stillAssigned(request) else { return }
+        suggestions[request.item.id] = SuggestedReply(request: request)
+        notifyChange()
+        processSuggestions()
+    }
+
+    private func processSuggestions() {
+        guard isAutoDraftEnabled(), draftTask == nil, nextSuggestion(excluding: [:]) != nil else { return }
+        let drafter = issueDrafter
+        draftTask = Task { [weak self] in
+            var attempted: [Int: IssueDraftRequest] = [:]
+            while !Task.isCancelled, self?.isAutoDraftEnabled() == true,
+                  let request = self?.nextSuggestion(excluding: attempted) {
+                let id = request.item.id
+                attempted[id] = request
+                let result = await drafter.draft(request)
+                guard !Task.isCancelled, let self else { break }
+                if self.suggestions[id]?.request == request {
+                    self.suggestions[id]?.result = result
+                    self.notifyChange()
+                }
+            }
+            if !Task.isCancelled { self?.draftTask = nil }
+        }
+    }
+
+    private func nextSuggestion(excluding attempted: [Int: IssueDraftRequest]) -> IssueDraftRequest? {
+        suggestions.values.lazy.filter { suggestion in
+            (suggestion.result == .busy || suggestion.result == .waitingForUsage)
+                && attempted[suggestion.request.item.id] != suggestion.request
+        }.map(\.request).max { $0.date < $1.date }
+    }
+
+    private func stillAssigned(_ request: IssueDraftRequest) -> Bool {
+        currentSnapshot?.items.contains { item in
+            item.id == request.item.id && !item.isClosed && item.assignees.contains { $0.id == request.account.id }
+        } == true
+    }
+
+    private func cancelSuggestions() {
+        draftTask?.cancel()
+        draftTask = nil
+        suggestions.removeAll()
     }
 
     func expandedThreadID(forItemID id: Int) -> String? { expandedThreadIDs[id] }
@@ -311,10 +444,22 @@ final class GitLabBoard {
         setPostState(.sending, for: key)
         do throws(GitLabError) {
             let provider = try await makeProvider(apiBaseURL: apiBaseURL)
+            if let adopted = adoptedDrafts[key] {
+                let account = try await provider.currentUser()
+                let notes = try await provider.recentNotes(for: item)
+                guard environment.isEnabled(), environment.apiBaseURL() == apiBaseURL, postState(for: key) == .sending,
+                      account.id == adopted.account.id,
+                      notes == adopted.notes, item.title == adopted.item.title,
+                      item.description == adopted.item.description,
+                      !adopted.isAssignment || stillAssigned(adopted) else { throw .replyDraftOutdated }
+            }
             try await provider.postComment(body, on: item, to: target)
         } catch {
             if error == .postOutcomeUnknown {
                 setPostState(.uncertain, for: key)
+                reloadNotes(forItemID: item.id)
+            } else if error == .replyDraftOutdated {
+                setPostState(.failed(error), for: key)
                 reloadNotes(forItemID: item.id)
             } else {
                 setPostState(.failed(error), for: key)
@@ -413,6 +558,7 @@ final class GitLabBoard {
     func reset() {
         discardData()
         drafts.removeAll()
+        adoptedDrafts.removeAll()
         expandedThreadIDs.removeAll()
         (transport as? URLSessionGitLabTransport)?.invalidate()
         transport = nil
@@ -421,6 +567,8 @@ final class GitLabBoard {
     }
 
     private func discardData() {
+        commentMonitor.reset()
+        cancelSuggestions()
         listGeneration += 1
         listTask?.cancel()
         dropLoadingNotes()
@@ -485,9 +633,24 @@ final class GitLabBoard {
     /// 比對各 repo 的明細而不只總數：總數不變、未讀換到別的 repo 時，標題列 tooltip 也要更新。
     private func notifyChange() {
         onChange?()
+        let ready = readyDraftItems()
+        if ready != itemsWithReadyDrafts {
+            itemsWithReadyDrafts = ready
+            onReadyDraftsChange?()
+        }
         let projects = unreadProjects
         guard projects != lastPostedUnreadProjects else { return }
         lastPostedUnreadProjects = projects
         NotificationCenter.default.post(name: Self.unreadDidChange, object: self)
+    }
+
+    private func readyDraftItems() -> [GitLabItem] {
+        guard !suggestions.isEmpty, let snapshot = currentSnapshot else { return [] }
+        return snapshot.items.compactMap { item -> (GitLabItem, Date)? in
+            guard let suggestion = suggestions[item.id], case .ready = suggestion.result else { return nil }
+            return (item, suggestion.request.date)
+        }.sorted { lhs, rhs in
+            lhs.1 == rhs.1 ? lhs.0.id < rhs.0.id : lhs.1 > rhs.1
+        }.map(\.0)
     }
 }

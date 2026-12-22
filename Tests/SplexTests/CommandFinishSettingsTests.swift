@@ -155,16 +155,18 @@ final class CommandFinishSettingsTests: XCTestCase {
         let usageNote = try XCTUnwrap(descendants(of: NSTextField.self, in: root).first { $0.stringValue == "還沒有 Codex 的用量紀錄。" })
         XCTAssertFalse(warning.isHiddenOrHasHiddenAncestor)
         XCTAssertFalse(usageNote.isHiddenOrHasHiddenAncestor)
-        let notification = try XCTUnwrap(descendants(of: NSButton.self, in: root).first { $0.title == "App 不在前景時發出通知" })
+        let notification = try XCTUnwrap(descendants(of: NSButton.self, in: root).first { $0.title == "顯示系統通知" })
         notification.performClick(nil)
         XCTAssertTrue(warning.isHiddenOrHasHiddenAncestor)
         XCTAssertFalse(usageNote.isHiddenOrHasHiddenAncestor)
     }
 
-    /// 說明只留一句白話，細節（例如通知包含長指令結束）放在 tooltip。
-    func testNotificationNoteMentionsLongCommands() {
+    /// 設定說明可區分背景通知與指派提醒，終端機通知的細節放在 tooltip。
+    func testNotificationNoteMentionsLongCommandsAndNewAssignments() {
         let fields = descendants(of: NSTextField.self, in: makeSettings().window?.contentView)
-        XCTAssertTrue(fields.contains { $0.stringValue == "終端機需要你時跳出通知，點一下就切過去。" && ($0.toolTip ?? "").contains("長指令結束") })
+        XCTAssertTrue(fields.contains {
+            $0.stringValue.contains("單據指派給你時，前景和背景都會提醒") && ($0.toolTip ?? "").contains("長指令結束")
+        })
     }
 
     func testNotesAreOnePlainSentenceWithDetailsInTooltip() throws {

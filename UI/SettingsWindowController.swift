@@ -13,7 +13,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         (.codex, NSButton(checkboxWithTitle: "Codex", target: self, action: #selector(usageChanged(_:)))),
     ]
     private lazy var notificationCheckbox = NSButton(
-        checkboxWithTitle: "App 不在前景時發出通知", target: self, action: #selector(notificationsChanged(_:)))
+        checkboxWithTitle: "顯示系統通知", target: self, action: #selector(notificationsChanged(_:)))
+    private lazy var draftCheckbox = NSButton(
+        checkboxWithTitle: "為新指派和相關留言自動擬稿", target: self, action: #selector(draftsChanged(_:)))
     private lazy var finishCheckbox = NSButton(
         checkboxWithTitle: "長指令結束時提示", target: self, action: #selector(finishNoticeChanged(_:)))
     private lazy var thresholdField = NSTextField(string: "")
@@ -102,7 +104,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         let notificationLabel = NSTextField(labelWithString: "系統通知：")
         notificationLabel.font = Typography.text
-        let notificationNote = NSTextField(wrappingLabelWithString: "終端機需要你時跳出通知，點一下就切過去。")
+        let notificationNote = NSTextField(wrappingLabelWithString: "Splex 在背景時提醒終端機待辦和新留言。單據指派給你時，前景和背景都會提醒。")
         notificationNote.toolTip = "例如 Claude Code 等你授權或回覆、回答完成、子代理失敗、長指令結束、響鈴。"
         notificationNote.font = Typography.text
         notificationNote.textColor = .secondaryLabelColor
@@ -123,6 +125,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         gitHubRow.statusLine.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
         let gitHubLabel = NSTextField(labelWithString: "GitHub：")
         gitHubLabel.font = Typography.text
+        let draftLabel = NSTextField(labelWithString: "我的單：")
+        draftLabel.font = Typography.text
+        let draftNote = NSTextField(wrappingLabelWithString: "將單據與近期留言交給 Claude Code 或 Codex 擬稿。確認後才送出。")
+        draftNote.font = Typography.text
+        draftNote.textColor = .secondaryLabelColor
+        draftNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
 
         let grid = NSGridView(views: [
             [label, appearanceControl], [NSGridCell.emptyContentView, note],
@@ -135,6 +143,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             [gitLabRow.label, gitLabRow.checkbox], [NSGridCell.emptyContentView, gitLabRow.field],
             [NSGridCell.emptyContentView, gitLabStatus],
             [gitHubLabel, gitHubRow.checkbox], [NSGridCell.emptyContentView, gitHubStatus],
+            [draftLabel, draftCheckbox], [NSGridCell.emptyContentView, draftNote],
         ])
         // 依 view 找列：之後再插入新的一組也不會讓列號位移。
         usageEmptyNoteRow = grid.cell(for: usageEmptyNote)?.row
@@ -147,7 +156,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = Spacing.small
         // 外觀、用量、長指令、通知四組之間多留一點距離。
-        for groupLabel in [usageLabel, finishLabel, notificationLabel, gitLabRow.label, gitHubLabel] {
+        for groupLabel in [usageLabel, finishLabel, notificationLabel, gitLabRow.label, gitHubLabel, draftLabel] {
             grid.cell(for: groupLabel)?.row?.topPadding = Spacing.gutter
         }
         grid.columnSpacing = Spacing.small
@@ -186,6 +195,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let enabled = AgentUsagePreferences.enabledProviders
         for (provider, checkbox) in usageCheckboxes { checkbox.state = enabled.contains(provider) ? .on : .off }
         notificationCheckbox.state = NotificationPreferences.isEnabled ? .on : .off
+        draftCheckbox.state = IssueDraftPreferences.isEnabled ? .on : .off
         reloadFinishControls()
         reloadUsageEmptyNote()
         reloadPermissionWarning()
@@ -278,6 +288,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     @objc private func notificationsChanged(_ sender: NSButton) {
         NotificationPreferences.isEnabled = sender.state == .on
         reloadPermissionWarning()
+    }
+
+    @objc private func draftsChanged(_ sender: NSButton) {
+        IssueDraftPreferences.isEnabled = sender.state == .on
     }
 
     private func configurePermissionWarning() {

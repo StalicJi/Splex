@@ -62,7 +62,7 @@ final class GitLabSettingsTests: XCTestCase {
 
         let grid = try XCTUnwrap(descendants(of: NSGridView.self, in: root).first)
         let buttons = descendants(of: NSButton.self, in: root)
-        let notificationBox = try XCTUnwrap(buttons.first { $0.title == "App 不在前景時發出通知" })
+        let notificationBox = try XCTUnwrap(buttons.first { $0.title == "顯示系統通知" })
         let notificationRow = try XCTUnwrap(grid.cell(for: notificationBox)?.row)
 
         // GitLab、GitHub 兩組同一個樣子：組名和勾選框同一列，GitLab 的網址欄在勾選框下一列。

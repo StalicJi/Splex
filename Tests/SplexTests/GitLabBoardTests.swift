@@ -670,6 +670,147 @@ final class GitLabBoardTests: XCTestCase {
 
     private let newCommentKey = IssueReplyKey(itemID: 1, target: .newComment)
 
+    func testGitHubReportsNewAssignmentWithoutCommentsWhileBoardIsHidden() async {
+        let github = GitLabBoard(environment: .fakeGitHub(transport: transport, defaults: defaults))
+        transport.set("user", .respond(GitHubTestJSON.user))
+        transport.set("issues", .respond("[]"))
+        var assignments: [IssueAssignmentNotice] = []
+        var commentReceived = false
+        github.onIssueAssignment = { assignments.append($0) }
+        github.onIssueComment = { _ in commentReceived = true }
+        github.refresh()
+        await github.waitForRefresh()
+
+        let issue = GitHubJSON.issue(
+            id: 501, number: 34, repo: "octo/device", assignees: #"[{"id":2,"login":"bob"},{"id":9,"login":"me"}]"#)
+        transport.set("issues", .respond(GitHubJSON.list([issue])))
+        transport.set("user", .status(503))
+        github.refresh()
+        await github.waitForRefresh()
+        XCTAssertTrue(assignments.isEmpty, "帳號未確認時先保留指派基準")
+
+        transport.set("user", .respond(GitHubTestJSON.user))
+        for _ in 0..<2 {
+            github.refresh()
+            await github.waitForRefresh()
+        }
+        XCTAssertTrue(github.visibleItems.isEmpty)
+        XCTAssertEqual(assignments.map(\.reference), ["octo/device#34"])
+        XCTAssertEqual(assignments.first?.target.itemID, 501)
+        XCTAssertEqual(assignments.first?.target.webURL?.absoluteString, "https://github.com/octo/device/issues/34")
+        XCTAssertFalse(commentReceived)
+        XCTAssertNil(github.suggestion(for: 501))
+        XCTAssertEqual(transport.requestCount("/repos/octo/device/issues/34/comments"), 0)
+    }
+
+    func testNewAssignmentPreparesDraftWithoutCommentsOrSending() async {
+        let github = GitLabBoard(environment: .fakeGitHub(transport: transport, defaults: defaults))
+        github.isAutoDraftEnabled = { true }
+        github.issueDrafter = IssueReplyDrafter(usage: { provider in
+            AgentUsage(provider: provider, fiveHour: AgentUsageWindow(usedPercent: 30, resetsAt: nil),
+                       weekly: nil, updatedAt: Date())
+        }, run: { provider, prompt in
+            XCTAssertEqual(provider, .claude)
+            XCTAssertTrue(prompt.contains(#""trigger":"assignment""#))
+            XCTAssertTrue(prompt.contains("@me 請協助驗證"))
+            return #"{"body":"收到，等新版就緒後我再配合驗證。","toConfirm":""}"#
+        })
+        transport.set("user", .respond(GitHubTestJSON.user))
+        transport.set("issues", .respond("[]"))
+        github.refresh()
+        await github.waitForRefresh()
+        let item = GitHubJSON.issue(
+            id: 501, number: 34, repo: "octo/device", body: "@me 請協助驗證", assignees: #"[{"id":9,"login":"me"}]"#)
+        let comments = "/repos/octo/device/issues/34/comments"
+        transport.set("issues", .respond(GitHubJSON.list([item])))
+        transport.set(comments, .respond("[]"))
+        github.refresh()
+        await github.waitForRefresh()
+        await waitUntil { github.itemsWithReadyDrafts.map(\.id) == [501] }
+        XCTAssertTrue(github.visibleItems.isEmpty)
+        XCTAssertEqual(transport.requestCount(comments), 1)
+        XCTAssertEqual(transport.postCount(comments), 0)
+
+        github.setVisibility(.all)
+        XCTAssertEqual(github.adoptSuggestion(for: 501), .newComment)
+        let key = IssueReplyKey(itemID: 501, target: .newComment)
+        XCTAssertEqual(github.draft(for: key), "@alice\n\n收到，等新版就緒後我再配合驗證。")
+        XCTAssertEqual(transport.postCount(comments), 0)
+
+        transport.set("issues", .respond(GitHubJSON.list([GitHubJSON.issue(id: 501, number: 34, repo: "octo/device")])))
+        github.refresh()
+        await github.waitForRefresh()
+        let posted = await github.post("原草稿", to: .newComment)
+        XCTAssertFalse(posted)
+        XCTAssertEqual(github.postState(for: key), .failed(.replyDraftOutdated))
+        XCTAssertEqual(transport.postCount(comments), 0)
+    }
+
+    private func loadSuggestedReply() async {
+        board.onIssueComment = { _ in }
+        board.isAutoDraftEnabled = { true }
+        board.issueDrafter = IssueReplyDrafter(usage: { provider in
+            AgentUsage(provider: provider, fiveHour: AgentUsageWindow(usedPercent: 20, resetsAt: nil),
+                       weekly: nil, updatedAt: Date())
+        }, run: { _, _ in #"{"body":"已收到，會先核對版本。","toConfirm":""}"# })
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
+        transport.set("discussions/1", .respond("[]"))
+        await refreshAndWait()
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 1)])))
+        transport.set("discussions/1", .respond(JSON.discussions("請 @me 核對版本")))
+        await refreshAndWait()
+        await waitUntil { self.board.canAdoptSuggestion(for: 1) }
+    }
+
+    func testSuggestionAndAdoptionDoNotPostUntilExplicitSend() async {
+        await loadSuggestedReply()
+        let target = IssueReplyTarget.thread("d1")
+        let key = IssueReplyKey(itemID: 1, target: target)
+        let endpoint = "discussions/1/d1/notes"
+        transport.set(endpoint, .status(201))
+
+        board.setDraft("我自己寫的內容", for: key)
+        XCTAssertNil(board.adoptSuggestion(for: 1))
+        XCTAssertEqual(board.draft(for: key), "我自己寫的內容")
+        board.setDraft("", for: key)
+        XCTAssertEqual(board.adoptSuggestion(for: 1), target)
+        XCTAssertEqual(board.draft(for: key), "@alice\n\n已收到，會先核對版本。")
+        XCTAssertEqual(transport.postCount(endpoint), 0)
+
+        let posted = await board.post("我確認過的正文", to: target)
+        XCTAssertTrue(posted)
+        XCTAssertEqual(transport.postCount(endpoint), 1)
+    }
+
+    func testReadyDraftListSurvivesClosingCoverAndUpdatesOnAdoption() async {
+        var readyIDs: [[Int]] = []
+        board.onReadyDraftsChange = { [weak board] in readyIDs.append(board?.itemsWithReadyDrafts.map(\.id) ?? []) }
+        await loadSuggestedReply()
+        XCTAssertEqual(readyIDs, [[1]])
+
+        board.setVisibility(.hidden)
+        board.cancelAll()
+        XCTAssertTrue(board.visibleItems.isEmpty)
+        XCTAssertEqual(board.itemsWithReadyDrafts.map(\.id), [1])
+
+        board.setVisibility(.all)
+        XCTAssertEqual(board.adoptSuggestion(for: 1), .thread("d1"))
+        XCTAssertEqual(readyIDs, [[1], []])
+        XCTAssertEqual(transport.postCount("discussions/1/d1/notes"), 0)
+    }
+
+    func testAdoptedSuggestionRefusesToPostIfDiscussionChanged() async {
+        await loadSuggestedReply()
+        XCTAssertEqual(board.adoptSuggestion(for: 1), .thread("d1"))
+        transport.set("discussions/1", .respond(JSON.discussions("已改成新的問題")))
+
+        let posted = await board.post("先核對版本", to: .thread("d1"))
+
+        XCTAssertFalse(posted)
+        XCTAssertEqual(transport.postCount("discussions/1/d1/notes"), 0)
+        XCTAssertEqual(board.postState(for: IssueReplyKey(itemID: 1, target: .thread("d1"))), .failed(.replyDraftOutdated))
+    }
+
     /// 草稿與展開中的討論串存在 board（一個來源一份），所有 Workspace 的「我的單」共用（spec 5.5）。
     /// 取消勾選（clearData）後留著；換網址（reset）是另一台主機的單，id 會撞，一起清掉。
     func testDraftsAndExpandedThreadSurviveClearDataButNotReset() {

@@ -28,6 +28,11 @@ extension ProcessRunning {
 /// 所在 Task 被取消時結束子程序並丟 `CancellationError`，不會留下殘留程序。
 struct ProcessRunner: ProcessRunning {
     func run(_ executable: URL, _ arguments: [String], environment: [String: String]?, timeout: Duration) async throws -> ProcessResult {
+        try await run(executable, arguments, environment: environment, currentDirectory: nil, timeout: timeout)
+    }
+
+    func run(_ executable: URL, _ arguments: [String], environment: [String: String]?,
+             currentDirectory: URL?, timeout: Duration) async throws -> ProcessResult {
         let handle = ProcessHandle()
         let timer = Task {
             try await Task.sleep(for: timeout)
@@ -38,7 +43,8 @@ struct ProcessRunner: ProcessRunning {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(with: Result {
-                        try Self.runBlocking(executable, arguments, environment: environment, handle: handle)
+                        try Self.runBlocking(executable, arguments, environment: environment,
+                                             currentDirectory: currentDirectory, handle: handle)
                     })
                 }
             }
@@ -47,10 +53,12 @@ struct ProcessRunner: ProcessRunning {
         }
     }
 
-    private static func runBlocking(_ executable: URL, _ arguments: [String], environment: [String: String]?, handle: ProcessHandle) throws -> ProcessResult {
+    private static func runBlocking(_ executable: URL, _ arguments: [String], environment: [String: String]?,
+                                    currentDirectory: URL?, handle: ProcessHandle) throws -> ProcessResult {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
+        process.currentDirectoryURL = currentDirectory
         if let environment { process.environment = environment }
         let standardOutput = Pipe()
         let standardError = Pipe()

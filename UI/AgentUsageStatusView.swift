@@ -257,11 +257,11 @@ final class AgentUsageStatusView: NSStackView {
 
     private static let iconSize: CGFloat = 12
     /// 超過這段時間沒更新就變淡：statusline 在 claude 回應時更新，只有沒有 claude 在跑時才會這麼久沒更新。
-    static let staleInterval: TimeInterval = 10 * 60
+    static let staleInterval = AgentUsage.staleInterval
     private static let staleAlpha: CGFloat = 0.45
 
     static func isStale(_ usage: AgentUsage, now: Date) -> Bool {
-        now.timeIntervalSince(usage.updatedAt) > staleInterval
+        usage.isStale(at: now)
     }
 
     static func displayedPercent(_ window: AgentUsageWindow, now: Date) -> Int {

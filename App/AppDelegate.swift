@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controlService: ControlServiceAssembly?
     /// App 不在前景時把需要注意的終端機送成系統通知。
     private var attentionNotifier: AttentionNotifier?
+    private var issueCommentReveal: Task<Void, Never>?
 
     init(terminalEngine: TerminalEngine) {
         self.terminalEngine = terminalEngine
@@ -51,6 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         control.start(workspaces: manager, tasks: tasks, window: controller)
         let notifier = AttentionNotifier(manager: manager, isAppActive: isUserViewingWindow)
         notifier.reveal = { [weak controller] in controller?.reveal($0) }
+        notifier.revealIssue = { [weak self, weak controller] target in
+            self?.issueCommentReveal?.cancel()
+            self?.issueCommentReveal = Task { await controller?.revealIssueComment(target) }
+        }
+        controller.observeIssueActivity(
+            onComment: { [weak notifier] in notifier?.notifyIssueComment($0) },
+            onAssignment: { [weak notifier] in notifier?.notifyIssueAssignment($0) })
         notifier.onPermissionMissing = { [weak controller] in
             guard let window = controller?.window else { return }
             NotificationPermissionReminder.present(on: window)
@@ -107,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 先停止控制通道（等待中的 `splex` 看到連線中斷）並等任務紀錄寫完，再存檔並結束所有 Session（釋放 surface），
     /// 最後才釋放引擎全域資源；socket 最後關，結束途中另一個 Splex 不會接手服務。
     func applicationWillTerminate(_ notification: Notification) {
+        issueCommentReveal?.cancel()
         controlService?.stop()
         // 先停檢查：中斷的結果要在 flush 之前寫進任務紀錄。
         windowController?.taskChecks.stopAll()

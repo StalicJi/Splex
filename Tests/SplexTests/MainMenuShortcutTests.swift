@@ -65,6 +65,7 @@ final class MainMenuShortcutTests: XCTestCase {
             ("拷貝連結", "", [.command], #selector(MainWindowController.copyGitLabLink(_:))),
             ("拷貝成 prompt", "c", [.command, .option], #selector(MainWindowController.copyGitLabPrompt(_:))),
             ("新增留言…", "", [.command], #selector(MainWindowController.addIssueComment(_:))),
+            ("套用 AI 草稿", "", [.command], #selector(MainWindowController.adoptIssueSuggestion(_:))),
             ("全部標為已讀", "", [.command], #selector(MainWindowController.markAllIssuesSeen(_:))),
             ("顯示已關閉的單", "", [.command], #selector(MainWindowController.toggleClosedIssues(_:))),
         ]

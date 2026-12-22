@@ -757,6 +757,34 @@ final class GitLabCoverTests: XCTestCase {
         XCTAssertEqual(transport.requestCount("issues"), 0, "GitLab 沒有網址，不會去讀")
     }
 
+    func testIssueNotificationOpensExactIssueInOtherWorkspace() async throws {
+        gitHubPreferences.setEnabled(true)
+        probe.set("/work/app", Self.gitHubOrigin)
+        gitHubTransport.set("issues", .respond(GitHubJSON.list([
+            GitHubJSON.issue(id: 501, number: 7), GitHubJSON.issue(id: 502, number: 8),
+        ])))
+        gitHubTransport.set("/repos/octo/demo/issues/8/comments", .respond("[]"))
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        let target = IssueCommentTarget(item: GitLabTestFixtures.item(id: 502, source: .gitHub, projectPath: "octo/demo"))
+
+        await controller.revealIssueComment(target)
+
+        XCTAssertEqual(manager.selectedWorkspace?.id, appWorkspaceID)
+        XCTAssertTrue(content.isShowingGitLab)
+        XCTAssertEqual(content.gitLab.selectedItem?.id, 502)
+        XCTAssertTrue(opened.isEmpty)
+    }
+
+    func testIssueNotificationWithoutMatchingWorkspaceOpensIssueURL() async throws {
+        let (controller, _) = try makeController()
+        let target = IssueCommentTarget(item: GitLabTestFixtures.item(projectPath: "other/project"))
+
+        await controller.revealIssueComment(target)
+
+        XCTAssertEqual(opened, [try XCTUnwrap(target.webURL)])
+    }
+
     func testClearingGitLabKeepsListOpenWhenGitHubEnabled() throws {
         gitHubPreferences.setEnabled(true)
         probe.set(Self.taskDirectory, Self.gitHubOrigin)

@@ -25,6 +25,39 @@ final class GitLabSeenStoreTests: XCTestCase {
 
     private func at(_ seconds: Double) -> Date { Date(timeIntervalSince1970: seconds) }
 
+    func testAssignmentBaselineSurvivesRestartAndNotifiesOnReassignment() throws {
+        let url = try XCTUnwrap(URL(string: "https://gitlab.example.com/api/v4"))
+        let old = Fixtures.item(id: 1, assignees: [Fixtures.alice])
+        let other = Fixtures.item(id: 2, assignees: [Fixtures.bob])
+        let assigned = Fixtures.item(id: 2, assignees: [Fixtures.bob, Fixtures.alice])
+        func check(_ items: [GitLabItem], truncated: Bool = false) -> [Int] {
+            store.newAssignments(in: list(items, truncated: truncated), apiBaseURL: url, accountID: 1).map(\.id)
+        }
+
+        XCTAssertEqual(check([old, other]), [])
+        store = GitLabSeenStore(defaults: defaults)
+        XCTAssertEqual(check([old, assigned]), [2])
+        XCTAssertEqual(check([old]), [])
+        XCTAssertEqual(check([old, assigned]), [2])
+        XCTAssertEqual(check([old, assigned]), [])
+        XCTAssertEqual(check([old], truncated: true), [])
+        XCTAssertEqual(check([old, assigned]), [], "上一輪截斷而少一張時，不誤判成重新指派")
+        XCTAssertEqual(check([old, other], truncated: true), [])
+        XCTAssertEqual(check([old, assigned]), [2], "截斷的清單仍能辨識同一張單已解除指派")
+    }
+
+    func testAssignmentBaselineIsScopedToAccountAndSourceURL() throws {
+        let firstURL = try XCTUnwrap(URL(string: "https://gitlab.example.com/api/v4"))
+        let secondURL = try XCTUnwrap(URL(string: "https://gitlab.other.example/api/v4"))
+        let assigned = list([Fixtures.item(id: 1, assignees: [Fixtures.alice, Fixtures.bob])])
+        XCTAssertTrue(store.newAssignments(in: list([]), apiBaseURL: firstURL, accountID: 1).isEmpty)
+        XCTAssertTrue(store.newAssignments(in: assigned, apiBaseURL: firstURL, accountID: 2).isEmpty)
+        XCTAssertTrue(store.newAssignments(in: list([]), apiBaseURL: firstURL, accountID: 2).isEmpty)
+        XCTAssertTrue(store.newAssignments(in: assigned, apiBaseURL: secondURL, accountID: 2).isEmpty)
+        store.reset()
+        XCTAssertTrue(store.newAssignments(in: assigned, apiBaseURL: secondURL, accountID: 2).isEmpty)
+    }
+
     func testNothingIsFreshBeforeBaseline() {
         XCTAssertFalse(store.isFresh(Fixtures.item(id: 1)))
     }

@@ -20,6 +20,13 @@ final class GitLabSeenStore {
 
     private let defaults: UserDefaults
     private let keys: Keys
+    private var assignmentKey: String { keys.seen + "Assignments" }
+
+    private struct AssignmentBaseline: Codable, Equatable {
+        let apiBaseURL: URL
+        let accountID: Int
+        var assignedIDs: Set<Int>
+    }
 
     init(defaults: UserDefaults = .standard, keys: Keys = .gitLab) {
         self.defaults = defaults
@@ -108,10 +115,30 @@ final class GitLabSeenStore {
         Dictionary(uniqueKeysWithValues: items.map { (String($0.id), $0.commentCount) })
     }
 
+    /// 指派通知有獨立基準，重開 App 後繼續比對。新帳號或主機只建立基準，避免補跳所有舊單。
+    func newAssignments(in list: GitLabItemList, apiBaseURL: URL, accountID: Int) -> [GitLabItem] {
+        let stored = defaults.data(forKey: assignmentKey).flatMap {
+            try? JSONDecoder().decode(AssignmentBaseline.self, from: $0)
+        }
+        let previous = stored.flatMap { $0.apiBaseURL == apiBaseURL && $0.accountID == accountID ? $0 : nil }
+        let assigned = list.items.filter { $0.assignees.contains { $0.id == accountID } }
+        var next = AssignmentBaseline(apiBaseURL: apiBaseURL, accountID: accountID, assignedIDs: Set(assigned.map(\.id)))
+        if list.isTruncated, let previous {
+            // 單消失可能只是掉到下一頁。仍在清單裡並已解除指派的單可以確定移除。
+            next.assignedIDs.formUnion(previous.assignedIDs.subtracting(list.items.map(\.id)))
+        }
+        if next != stored {
+            defaults.set(try? JSONEncoder().encode(next), forKey: assignmentKey)
+        }
+        guard let previous else { return [] }
+        return assigned.filter { !$0.isClosed && !previous.assignedIDs.contains($0.id) }
+    }
+
     func reset() {
         defaults.removeObject(forKey: keys.seen)
         defaults.removeObject(forKey: keys.baseline)
         defaults.removeObject(forKey: keys.comments)
+        defaults.removeObject(forKey: assignmentKey)
         if let ownerKey = keys.owner { defaults.removeObject(forKey: ownerKey) }
     }
 }
