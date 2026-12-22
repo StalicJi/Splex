@@ -2,6 +2,7 @@ import Foundation
 
 struct GitCommandOutput: Sendable {
     let data: Data
+    let exitCode: Int32
     /// 輸出超過上限，只保留前段，子程序已被結束。
     let isTruncated: Bool
 
@@ -94,11 +95,11 @@ struct GitCommandRunner: Sendable {
         process.waitUntilExit()
 
         if handle.isCancelled { throw CancellationError() }
-        if isTruncated { return GitCommandOutput(data: data, isTruncated: true) }
+        if isTruncated { return GitCommandOutput(data: data, exitCode: process.terminationStatus, isTruncated: true) }
         guard acceptedExitCodes.contains(process.terminationStatus) else {
             throw Self.error(fromStandardError: String(decoding: errorData.data, as: UTF8.self))
         }
-        return GitCommandOutput(data: data, isTruncated: false)
+        return GitCommandOutput(data: data, exitCode: process.terminationStatus, isTruncated: false)
     }
 
     static func error(fromStandardError stderr: String) -> GitError {

@@ -114,12 +114,9 @@ struct TaskGitCLI: TaskGit {
     }
 
     func branchExists(_ branch: String, repository: String) async throws -> Bool {
-        do {
-            _ = try await runner.run(["show-ref", "--verify", "--quiet", "refs/heads/\(branch)"], in: repository)
-            return true
-        } catch GitError.commandFailed {
-            return false
-        }
+        let output = try await runner.run(
+            ["show-ref", "--verify", "--quiet", "refs/heads/\(branch)"], in: repository, acceptedExitCodes: [0, 1])
+        return output.exitCode == 0
     }
 
     func addWorktree(repository: String, path: String, branch: String, baseCommit: String) async throws {

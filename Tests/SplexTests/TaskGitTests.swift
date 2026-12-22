@@ -32,6 +32,20 @@ final class TaskGitTests: XCTestCase {
 
     private var worktreePath: String { TaskSlug.worktreePath(for: "a", repositoryRoot: repository.path) }
 
+    func testBranchExistsDistinguishesMissingRefFromBrokenRef() async throws {
+        let missing = try await git.branchExists("absent", repository: repository.path)
+        XCTAssertFalse(missing)
+
+        let brokenRef = repository.appendingPathComponent(".git/refs/heads/broken")
+        try Data((String(repeating: "f", count: 40) + "\n").utf8).write(to: brokenRef)
+        do {
+            _ = try await git.branchExists("broken", repository: repository.path)
+            XCTFail("指到不存在物件的 ref 應回報 Git 查詢失敗")
+        } catch GitError.commandFailed(let stderr) {
+            XCTAssertTrue(stderr.contains("refs/heads/broken"))
+        }
+    }
+
     func testAddWorktreeCreatesBranchAtBaseCommit() async throws {
         let first = try await git.commit(of: "main", repository: repository.path)
         try write("a.txt", "a2\n")

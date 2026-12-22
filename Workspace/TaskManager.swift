@@ -310,12 +310,20 @@ final class TaskManager {
     /// 清理未完成的任務不檢查，它的 Workspace 本來就可能已刪除。
     func reconcileOnLaunch() async {
         var changed = false
-        for index in tasks.indices where tasks[index].state == .working || tasks[index].state == .reviewing {
-            let task = tasks[index]
-            let branchExists = (try? await git.branchExists(task.branch, repository: task.repositoryRoot)) ?? false
-            let isIntact = workspaces.workspace(task.workspaceID) != nil && directoryExists(task.worktreePath)
-                && branchExists
-            let state: TaskState = isIntact ? .working : .missing
+        for task in tasks where task.state == .working || task.state == .reviewing {
+            guard !isBusy(task.id) else { continue }
+            let branchExists = try? await git.branchExists(task.branch, repository: task.repositoryRoot)
+            // 等 Git 時其他操作可能移除任務、切換到審閱或開始清理。回來後以 ID 取目前的紀錄。
+            guard let index = tasks.firstIndex(where: { $0.id == task.id }),
+                  tasks[index].state == task.state, !isBusy(task.id) else { continue }
+            let state: TaskState
+            if workspaces.workspace(task.workspaceID) == nil || !directoryExists(task.worktreePath) {
+                state = .missing
+            } else if let branchExists {
+                state = branchExists ? .working : .missing
+            } else {
+                continue
+            }
             if tasks[index].state != state {
                 tasks[index].state = state
                 changed = true

@@ -367,6 +367,40 @@ final class TaskManagerTests: XCTestCase {
         XCTAssertEqual(saved.last?.tasks.map(\.state), manager.tasks.map(\.state))
     }
 
+    func testReconcileKeepsOtherTaskWhenCheckedTaskIsRemoved() async throws {
+        let manager = makeManager()
+        let first = try await manager.create(draft)
+        var otherDraft = draft
+        otherDraft.name = "Other"
+        let second = try await manager.create(otherDraft)
+        let gate = git.holdBranchExists()
+        let reconciliation = Task { await manager.reconcileOnLaunch() }
+        defer { gate.release() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !gate.isWaiting && ContinuousClock.now < deadline { await Task.yield() }
+        guard gate.isWaiting else { return XCTFail("對帳應停在 Git 查詢") }
+
+        await manager.discard(first)
+        gate.release()
+        await reconciliation.value
+
+        XCTAssertNil(manager.task(first))
+        XCTAssertEqual(manager.task(second)?.state, .working)
+        XCTAssertEqual(saved.last?.tasks.map(\.id), [second])
+    }
+
+    func testReconcileKeepsTaskWhenBranchQueryFails() async throws {
+        let manager = makeManager()
+        let id = try await manager.create(draft)
+        git.fail("branchExists", with: GitError.commandFailed(stderr: "fatal: cannot read refs"))
+        saved.removeAll()
+
+        await manager.reconcileOnLaunch()
+
+        XCTAssertEqual(manager.task(id)?.state, .working)
+        XCTAssertTrue(saved.isEmpty)
+    }
+
     func testReviewChangesUseTaskWorktreeAndBaseBranch() async throws {
         let (manager, id) = try await makeReviewingTask()
 
