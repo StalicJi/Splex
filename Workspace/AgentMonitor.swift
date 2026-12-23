@@ -35,6 +35,7 @@ final class AgentMonitor {
     /// 還沒呼叫的 completion。讀取被下一次 refresh 取代時留給新的那次，讀完一起呼叫。
     private var pendingCompletions: [() -> Void] = []
     private var activities: [SessionID: AgentActivity] = [:]
+    private var codexReadFailures: [SessionID: CodexStateDatabase.ReadFailure] = [:]
     private var badges: [SessionID: AgentBadge] = [:]
     /// 每個終端機上次讀到的提示，用來找出新出現的。
     private var knownAlerts: [SessionID: Set<AgentAlert>] = [:]
@@ -87,7 +88,9 @@ final class AgentMonitor {
     }
 
     private func resolve(_ pane: AgentPane?) -> AgentPaneStatus {
-        AgentPaneStatus.resolve(pane: pane, activity: pane.flatMap { activity(for: $0.sessionID) })
+        guard let pane else { return .none }
+        return AgentPaneStatus.resolve(
+            pane: pane, activity: activity(for: pane.sessionID), unknownDetail: codexReadFailures[pane.sessionID])
     }
 
     func start() {
@@ -120,21 +123,19 @@ final class AgentMonitor {
         let targets = agentSessions()
         pendingRead?.cancel()
         if let completion { pendingCompletions.append(completion) }
-        guard !targets.isEmpty else {
-            apply([:], targets: [:])
-            finishPendingCompletions()
-            return
-        }
         let (reader, codexReader) = (reader, codexReader)
         let claudePids = targets.filter { $0.agent == .claude }.map(\.pid)
         let codexProcesses = targets.filter { $0.agent == .codex }.compactMap { inspectProcess($0.pid) }
         pendingRead = Task { [weak self] in
-            async let claude = reader.activities(forPids: claudePids)
-            async let codex = codexReader.activities(for: codexProcesses)
-            let byPid = await claude.merging(await codex) { first, _ in first }
+            async let claudeRead = reader.activities(forPids: claudePids)
+            async let codexRead = codexReader.activities(for: codexProcesses)
+            let (claude, codex) = await (claudeRead, codexRead)
             guard let self, !Task.isCancelled else { return }
             let matches = targets.reduce(into: [SessionID: AgentActivity]()) { matches, target in
-                matches[target.sessionID] = byPid[target.pid]
+                matches[target.sessionID] = target.agent == .codex ? codex.activities[target.pid] : claude[target.pid]
+            }
+            self.codexReadFailures = targets.reduce(into: [:]) { failures, target in
+                if target.agent == .codex { failures[target.sessionID] = codex.failures[target.pid] }
             }
             let agents = Dictionary(targets.map { ($0.sessionID, $0.agent) }) { first, _ in first }
             self.apply(matches, targets: agents)

@@ -440,6 +440,24 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(monitor.activity(for: sessionID)?.status, .busy)
     }
 
+    func testCodexDatabaseReadFailureReachesPaneStatusAndClearsOnRecovery() throws {
+        let manager = makeManager()
+        let (workspaceID, sessionID, monitor) = try makeBackgroundCodex(in: manager)
+        let task = TaskModel(
+            id: TaskID(), name: "修正", prompt: "檢查狀態", repositoryRoot: "/work/a", baseBranch: "main",
+            baseCommit: "a", branch: "task/fix", worktreePath: "/work/a", workspaceID: workspaceID,
+            state: .working, createdAt: codexStart, agentType: .codex)
+        try codexFixture.sqlite("CREATE TABLE unrelated (x INTEGER);", version: 6)
+
+        refresh(monitor)
+        XCTAssertNil(monitor.activity(for: sessionID))
+        XCTAssertEqual(monitor.paneStatus(of: task), .unknown(detail: .sqlite(databaseName: "state_6.sqlite", code: 1)))
+
+        try FileManager.default.removeItem(at: codexFixture.databaseURL(version: 6))
+        refresh(monitor)
+        XCTAssertEqual(monitor.paneStatus(of: task), .unknown)
+    }
+
     /// A 的終端機跑著 Codex（pid 4343，在 /work/a 啟動），畫面停在 B，使用者沒在看 A。
     private func makeBackgroundCodex(
         in manager: WorkspaceManager

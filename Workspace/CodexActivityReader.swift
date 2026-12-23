@@ -6,7 +6,28 @@ import Foundation
 /// 找同目錄、程序啟動後有更新的主對話，採用最近更新的那一筆；同目錄有好幾個 Codex 程序時不回傳。
 /// Codex 的紀錄沒有「等授權」事件，所以 `AgentActivity.status` 只會是 busy、idle 或 nil。
 actor CodexActivityReader {
+    struct Reading: Sendable {
+        var activities: [Int32: AgentActivity] = [:]
+        var failures: [Int32: CodexStateDatabase.ReadFailure] = [:]
+    }
+
+    private struct ProcessIdentity: Hashable {
+        let pid: Int32
+        let startedAt: Date
+
+        init(_ process: AgentProcess) {
+            pid = process.pid
+            startedAt = process.startedAt
+        }
+    }
+
+    private struct Conversation {
+        let thread: CodexThread
+        let children: [CodexThread]
+    }
+
     private let database: CodexStateDatabase
+    private var conversations: [ProcessIdentity: Conversation] = [:]
     /// 對話紀錄路徑 → 累積下來的內容。這一輪沒用到的會被移除。
     private var rollouts: [String: CodexRollout] = [:]
 
@@ -19,29 +40,49 @@ actor CodexActivityReader {
 
     /// 回傳同目錄唯一 Codex 程序最近更新的主對話。同一個目錄有好幾個 Codex 程序時全部不回傳：
     /// 後開的那個還沒寫出自己的對話前，候選只剩先開的那個的，會顯示別人的狀態。
-    func activities(for processes: [AgentProcess]) -> [Int32: AgentActivity] {
-        var activities: [Int32: AgentActivity] = [:]
+    func activities(for processes: [AgentProcess]) -> Reading {
+        let identities = Set(processes.map(ProcessIdentity.init))
+        conversations = conversations.filter { identities.contains($0.key) }
+        var reading = Reading()
         var usedPaths: Set<String> = []
         let processesPerDirectory = Dictionary(grouping: processes, by: \.workingDirectory)
         for process in processes where processesPerDirectory[process.workingDirectory]?.count == 1 {
-            let candidates = database.candidateThreads(for: process)
+            let identity = ProcessIdentity(process)
+            let previous = conversations[identity]
             // 同一個程序裡 /new、/resume 會留下好幾段對話，最近更新的是正在用的；
             // Claude 外掛、旁聊、子代理與 exec 已在查詢時排除。
             // Splex 以外的終端機若在同目錄另開 Codex TUI，仍可能顯示到那邊的狀態。
-            guard let thread = candidates.first else { continue }
+            let thread: CodexThread
+            switch database.candidateThreads(for: process) {
+            case .success(let candidates):
+                guard let candidate = candidates.first else {
+                    conversations[identity] = nil
+                    continue
+                }
+                thread = candidate
+            case .failure(let failure):
+                guard let previous else {
+                    reading.failures[process.pid] = failure
+                    continue
+                }
+                thread = previous.thread
+            }
+            let previousChildren = previous?.thread.id == thread.id ? previous?.children : nil
+            let children = (try? database.childThreads(of: thread.id).get()) ?? previousChildren ?? []
+            conversations[identity] = Conversation(thread: thread, children: children)
             let main = updatedRollout(at: thread.rolloutPath)
             usedPaths.insert(thread.rolloutPath)
-            let subagents = database.childThreads(of: thread.id).map { child in
+            let subagents = children.map { child in
                 usedPaths.insert(child.rolloutPath)
                 return subagent(child, rollout: updatedRollout(at: child.rolloutPath), processStartedAt: process.startedAt)
             }
-            activities[process.pid] = AgentActivity(
+            reading.activities[process.pid] = AgentActivity(
                 sessionId: thread.id, status: status(of: main, processStartedAt: process.startedAt),
                 statusChangedAt: main.statusChangedAt, lastAnswer: main.lastAnswer, subagents: subagents,
                 lastReply: main.lastReply)
         }
         rollouts = rollouts.filter { usedPaths.contains($0.key) }
-        return activities
+        return reading
     }
 
     // MARK: - 私有輔助

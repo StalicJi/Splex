@@ -430,8 +430,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             includesElapsed: includesElapsed)
     }
 
-    /// 立刻讀一輪 AI CLI 的狀態（不等下一次定時讀取），讀完並更新畫面後呼叫 `completion` 一次；
-    /// 沒有 AI 終端機時當下就呼叫。控制通道的 `task.wait` 與測試共用。
+    /// 立刻安排一輪 AI CLI 狀態讀取（不等下一次定時讀取），處理完這輪結果後非同步呼叫 `completion` 一次。
+    /// 沒有 AI 終端機也是如此。控制通道的 `task.wait` 與測試共用。
     func refreshAgents(completion: @escaping () -> Void) {
         agentMonitor.refresh(completion: completion)
     }

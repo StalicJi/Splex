@@ -210,6 +210,25 @@ final class AgentStopStateTests: XCTestCase {
             "沒有執行中的 codex，終端機回到 shell（可能沒有安裝、啟動失敗或已結束）")
     }
 
+    func testCodexDatabaseFailureExplainsUnknownForTaskAndTab() {
+        let task = makeTask(agentType: .codex)
+        let tab = makeTabAgent(agentType: .codex)
+        let state = makeTabState()
+        let reason = "讀不到 codex 的狀態：Codex 狀態資料庫（~/.codex/state_5.sqlite）無法讀取（SQLite 錯誤 14），請到 Splex 查看"
+
+        paneStatus = .unknown
+        tabPane = .unknown
+        XCTAssertFalse(state.evaluate(task).hasStopped)
+        XCTAssertFalse(state.evaluate(tab).hasStopped)
+
+        advance(30)
+        paneStatus = .unknown(detail: .sqlite(databaseName: "state_5.sqlite", code: 14))
+        tabPane = paneStatus
+        let expected = AgentStopState.Evaluation(agent: "unknown", reason: reason, hasStopped: true)
+        XCTAssertEqual(state.evaluate(task), expected)
+        XCTAssertEqual(state.evaluate(tab), expected)
+    }
+
     func testReviewingTaskHasStopped() {
         let result = makeState().evaluate(makeTask(state: .reviewing))
         XCTAssertEqual(result, .init(agent: "running", reason: nil, hasStopped: true))

@@ -6,10 +6,11 @@ struct CodexHomeFixture {
     let databaseVersion: Int
 
     init(databaseVersion: Int = 5) throws {
-        home = FileManager.default.temporaryDirectory.appendingPathComponent("SplexCodexHome-\(UUID().uuidString)")
+        home = FileManager.default.temporaryDirectory.appendingPathComponent("SplexCodexHome #?%-\(UUID().uuidString)")
         self.databaseVersion = databaseVersion
         try FileManager.default.createDirectory(at: sessionsFolder, withIntermediateDirectories: true)
         try sqlite("""
+            PRAGMA journal_mode = WAL;
             CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at_ms INTEGER,
               updated_at INTEGER NOT NULL, updated_at_ms INTEGER, source TEXT NOT NULL, cwd TEXT NOT NULL,
               archived INTEGER NOT NULL DEFAULT 0, thread_source TEXT, agent_nickname TEXT, agent_role TEXT, originator TEXT);
@@ -43,10 +44,30 @@ struct CodexHomeFixture {
     func sqlite(_ sql: String, version: Int? = nil) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-        process.arguments = [home.appendingPathComponent(".codex/state_\(version ?? databaseVersion).sqlite").path, sql]
+        process.arguments = [databaseURL(version: version).path, sql]
+        process.standardOutput = FileHandle.nullDevice
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    func databaseURL(version: Int? = nil) -> URL {
+        home.appendingPathComponent(".codex/state_\(version ?? databaseVersion).sqlite")
+    }
+
+    func checkpointAndRemoveWALSidecars() throws {
+        try sqlite("PRAGMA wal_checkpoint(TRUNCATE);")
+        for suffix in ["-wal", "-shm"] {
+            let path = databaseURL().path + suffix
+            // 系統的 sqlite3 關閉後可能仍保留輔助檔，先 checkpoint 再模擬 Codex 移除它們。
+            if FileManager.default.fileExists(atPath: path) {
+                try FileManager.default.removeItem(atPath: path)
+            }
+        }
+    }
+
+    func writeCorruptDatabase(version: Int) throws {
+        try Data("這不是 SQLite 資料庫".utf8).write(to: databaseURL(version: version), options: .atomic)
     }
 
     func appendRollout(_ url: URL, _ lines: [String]) throws {

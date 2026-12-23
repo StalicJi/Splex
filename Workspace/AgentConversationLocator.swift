@@ -92,7 +92,9 @@ struct AgentConversationLocator: Sendable {
 
     /// nil：沒有可以接回的對話；.some(nil)：有好幾段分不出來。
     private func codexConversation(in process: AgentProcess) -> String?? {
-        let candidates = CodexStateDatabase(home: homeDirectory).candidateThreads(for: process)
+        guard case .success(let candidates) = CodexStateDatabase(home: homeDirectory).candidateThreads(for: process) else {
+            return nil
+        }
         switch candidates.count {
         case 0: return nil
         case 1: return .some(candidates[0].id)

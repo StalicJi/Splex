@@ -76,7 +76,7 @@ final class AgentStopState {
         launchCommandStillRunning: Bool, startingReason: String
     ) -> Evaluation {
         let current = now()
-        if paneStatus != .unknown { unknownSince[key] = nil }
+        if !paneStatus.isUnknown { unknownSince[key] = nil }
         if paneStatus != .none { startingSince[key] = nil }
 
         let stateName: String
@@ -98,9 +98,9 @@ final class AgentStopState {
             let graceStart = max(createdAt, lastSeenStarting[key] ?? createdAt)
             agentHasStopped = seenActive.contains(key)
                 || current.timeIntervalSince(graceStart) >= Self.earlyIdleGracePeriod
-        case .unknown:
+        case .unknown(let detail):
             stateName = "unknown"
-            reason = Self.unknownReason(for: agentType)
+            reason = Self.unknownReason(for: agentType, detail: detail)
             let since = unknownSince[key] ?? current
             unknownSince[key] = since
             agentHasStopped = current.timeIntervalSince(since) >= Self.unknownGracePeriod
@@ -122,9 +122,18 @@ final class AgentStopState {
         return Evaluation(agent: stateName, reason: reason, hasStopped: agentHasStopped)
     }
 
-    /// 讀不到狀態時，能回報「在等授權」的 agent 就提示可能在等確認；否則提示可能是剛啟動或同目錄有好幾個程序。
-    private static func unknownReason(for agentType: TaskAgent) -> String {
+    /// Codex 狀態資料庫讀取失敗時回報實際原因。沒有詳細原因時，依 agent 提示可能在等確認、剛啟動或同目錄有好幾個程序。
+    private static func unknownReason(for agentType: TaskAgent, detail: CodexStateDatabase.ReadFailure?) -> String {
         let name = agentType.rawValue
+        if let detail {
+            let explanation = switch detail {
+            case .sqlite(let databaseName, let code):
+                "Codex 狀態資料庫（~/.codex/\(databaseName)）無法讀取（SQLite 錯誤 \(code)）"
+            case .directory(let message):
+                "無法列出 Codex 狀態目錄（~/.codex）：\(message)"
+            }
+            return "讀不到 \(name) 的狀態：\(explanation)，請到 Splex 查看"
+        }
         if agentType.reportsWaitingForApproval {
             return "讀不到 \(name) 的狀態，可能在等你確認（例如信任資料夾），請到 Splex 查看"
         }
