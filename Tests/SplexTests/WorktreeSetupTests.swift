@@ -111,6 +111,24 @@ final class WorktreeSetupTests: XCTestCase {
         XCTAssertFalse(reason.contains("非錯誤輸出"))
     }
 
+    func testLargeOutputKeepsOnlyBoundedStderrAndReportsLastTwentyLines() async throws {
+        let command = #"""
+        /usr/bin/head -c 20971520 /dev/zero
+        /usr/bin/head -c 3145728 /dev/zero >&2
+        printf '\n' >&2
+        for line in {1..30}; do printf 'stderr-%02d\n' "$line" >&2; done
+        exit 23
+        """#
+        let result = try await runSetupProcess(command)
+        XCTAssertEqual(result.exitCode, 23)
+        XCTAssertTrue(result.standardOutput.isEmpty)
+        XCTAssertEqual(result.standardError.utf8.count, 64 * 1024)
+
+        let reason = try await assertFailureAndRollback(fixture(command: command))
+        let expected = ["初始化指令失敗：結束碼 23。"] + (11...30).map { "stderr-\($0)" }
+        XCTAssertEqual(reason, expected.joined(separator: "\n"))
+    }
+
     func testTimeoutRollsBack() async throws {
         let fixture = fixture(command: "/bin/sleep 5; printf '結束'", timeout: 1)
         let start = ContinuousClock.now
@@ -120,14 +138,63 @@ final class WorktreeSetupTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(4))
     }
 
-    func testBackgroundProcessHoldingPipesTimesOutAndRollsBack() async throws {
-        let fixture = fixture(command: backgroundCommand, timeout: 2)
+    func testRunningShellWithBackgroundProcessTimesOutAndRollsBack() async throws {
+        let fixture = fixture(command: "\(startBackgroundCommand)\nwait", timeout: 2)
         let start = ContinuousClock.now
         let reason = try await assertFailureAndRollback(fixture)
 
         XCTAssertEqual(reason, "初始化指令失敗：逾時（2 秒）。")
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(7))
         try await assertBackgroundProcessExited()
+    }
+
+    func testSuccessfulShellExitStopsBackgroundProcessHoldingPipes() async throws {
+        let fixture = fixture(command: "\(startBackgroundCommand)\nexit 0", timeout: 6)
+        let start = ContinuousClock.now
+
+        do {
+            let id = try await fixture.tasks.create(draft)
+            XCTAssertNotNil(fixture.tasks.task(id))
+            XCTAssertEqual(fixture.engine.createdSessions.count, 1)
+        } catch {
+            XCTFail("登入 shell 已成功結束，建立任務應成功（\(TaskManager.describe(error))）")
+        }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(3))
+        try await assertBackgroundProcessExited()
+    }
+
+    func testDetachedProcessHoldingPipesDoesNotDelayShellCompletion() async throws {
+        let pidFile = repository.appendingPathComponent("setup-detached-pid")
+        defer {
+            // 只清理由這個測試啟動、已另建 session 的程序。
+            if let text = try? String(contentsOf: pidFile, encoding: .utf8),
+               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1, getsid(pid) == pid {
+                _ = kill(pid, SIGKILL)
+            }
+        }
+        let command = #"""
+        /usr/bin/perl -MPOSIX -e '
+            my $session = POSIX::setsid();
+            die "setsid" unless defined($session) && $session == $$;
+            open(my $file, ">", "setup-detached-pid") or die "pid";
+            print $file "$$\n";
+            close($file);
+            sleep 8;
+        ' &
+        for attempt in {1..100}; do
+            if [ -s setup-detached-pid ]; then exit 0; fi
+            /bin/sleep 0.02
+        done
+        exit 9
+        """#
+        let start = ContinuousClock.now
+        let result = try await runSetupProcess(command)
+
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(3))
+        let text = try String(contentsOf: pidFile, encoding: .utf8)
+        let pid = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertEqual(getsid(pid), pid, "返回時，仍握著 pipe 的程序應在另一個 session")
     }
 
     func testTimeoutAboveLimitRollsBackBeforeRunningCommand() async throws {
@@ -179,17 +246,16 @@ final class WorktreeSetupTests: XCTestCase {
         try await assertRolledBack(fixture)
     }
 
-    func testCancellationStopsBackgroundProcessHoldingPipesAfterShellExits() async throws {
-        let fixture = fixture(command: backgroundCommand)
+    func testCancellationStopsRunningShellAndBackgroundProcessHoldingPipes() async throws {
+        let fixture = fixture(command: "\(startBackgroundCommand)\nwait")
         let creation = Task { try await fixture.tasks.create(draft) }
         defer { creation.cancel() }
+        let pidFile = repository.appendingPathComponent("setup-background-pid")
         let deadline = ContinuousClock.now + .seconds(5)
-        while !files.fileExists(atPath: shellFinished.path), ContinuousClock.now < deadline {
+        while !files.fileExists(atPath: pidFile.path), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertTrue(files.fileExists(atPath: shellFinished.path))
-        // 標記是登入 shell 離開前的最後一個動作，留一小段時間讓它先退出。
-        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(files.fileExists(atPath: pidFile.path))
         let cancelledAt = ContinuousClock.now
         creation.cancel()
 
@@ -373,15 +439,17 @@ final class WorktreeSetupTests: XCTestCase {
         URL(fileURLWithPath: TaskSlug.worktreePath(for: "setup", repositoryRoot: repository.path), isDirectory: true)
     }
 
-    private var shellFinished: URL { repository.appendingPathComponent("setup-shell-finished") }
-
-    private var backgroundCommand: String {
+    private var startBackgroundCommand: String {
         #"""
         /bin/sh -c 'trap "" TERM; printf "%s\n" "$$" > "$SPLEX_SOURCE_ROOT/setup-background-pid"; exec /bin/sleep 12' &
         while [ ! -s "$SPLEX_SOURCE_ROOT/setup-background-pid" ]; do /bin/sleep 0.02; done
-        printf '結束' > "$SPLEX_SOURCE_ROOT/setup-shell-finished"
-        exit 0
         """#
+    }
+
+    private func runSetupProcess(_ command: String) async throws -> ProcessResult {
+        try await WorktreeSetupProcess(
+            shell: "/bin/zsh", command: command, environment: ["ZDOTDIR": shellHome.path, "PATH": "/usr/bin:/bin"],
+            directory: repository.path, timeout: 15).run()
     }
 
     private func assertBackgroundProcessExited(file: StaticString = #filePath, line: UInt = #line) async throws {

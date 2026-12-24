@@ -4,6 +4,8 @@ import os
 
 /// 初始化使用獨立程序群組，登入 shell 退出後仍能停止握著輸出 pipe 的背景程序。
 struct WorktreeSetupProcess {
+    private static let stderrCapacity = 64 * 1024
+
     let shell: String
     let command: String
     let environment: [String: String]
@@ -26,7 +28,7 @@ struct WorktreeSetupProcess {
 
     private func runBlocking(cancelled: OSAllocatedUnfairLock<Bool>) throws -> ProcessResult {
         let output = try OutputPipe()
-        let error = try OutputPipe()
+        let error = try OutputPipe(captureCapacity: Self.stderrCapacity)
         guard !cancelled.withLock({ $0 }) else { throw CancellationError() }
         let child = try spawn(stdout: output.writer, stderr: error.writer)
         output.closeWriter()
@@ -88,10 +90,10 @@ struct WorktreeSetupProcess {
                 let reason: Shutdown.Reason?
                 if cancelled.withLock({ $0 }) {
                     reason = .cancelled
-                } else if now >= timeoutAt && !(exited && outputsClosed) {
-                    reason = .timedOut
-                } else if exited && (outputsClosed || !hasLiveMembers) {
+                } else if exited {
                     reason = .completed
+                } else if now >= timeoutAt {
+                    reason = .timedOut
                 } else {
                     reason = nil
                 }
@@ -167,9 +169,9 @@ struct WorktreeSetupProcess {
     private final class OutputPipe {
         let reader: Int32
         private(set) var writer: Int32
-        private var collected = Data()
+        private var tail: OutputTail?
 
-        init() throws {
+        init(captureCapacity: Int? = nil) throws {
             var fds: [Int32] = [-1, -1]
             guard pipe(&fds) == 0 else { throw ProcessRunnerError.launchFailed(String(cString: strerror(errno))) }
             guard fcntl(fds[0], F_SETFD, FD_CLOEXEC) != -1, fcntl(fds[1], F_SETFD, FD_CLOEXEC) != -1,
@@ -180,6 +182,7 @@ struct WorktreeSetupProcess {
             }
             reader = fds[0]
             writer = fds[1]
+            tail = captureCapacity.map(OutputTail.init(capacity:))
         }
 
         deinit {
@@ -195,12 +198,41 @@ struct WorktreeSetupProcess {
         func read(into buffer: inout [UInt8]) -> Bool {
             let count = Darwin.read(reader, &buffer, buffer.count)
             if count > 0 {
-                collected.append(contentsOf: buffer[..<count])
+                tail?.append(buffer[..<count])
                 return true
             }
             return count < 0 && (errno == EAGAIN || errno == EINTR)
         }
 
-        var text: String { String(decoding: collected, as: UTF8.self) }
+        var text: String { tail?.text ?? "" }
+    }
+
+    /// 用固定大小的環形緩衝保留 stderr 尾段。stdout 只排空 pipe。
+    private struct OutputTail {
+        private var bytes: [UInt8]
+        private var offset = 0
+        private var filled = false
+
+        init(capacity: Int) {
+            bytes = [UInt8](repeating: 0, count: capacity)
+        }
+
+        mutating func append(_ chunk: ArraySlice<UInt8>) {
+            let tail = chunk.suffix(bytes.count)
+            let firstCount = min(tail.count, bytes.count - offset)
+            bytes.replaceSubrange(offset..<(offset + firstCount), with: tail.prefix(firstCount))
+            let remaining = tail.dropFirst(firstCount)
+            bytes.replaceSubrange(..<remaining.count, with: remaining)
+            offset += tail.count
+            if offset >= bytes.count {
+                offset -= bytes.count
+                filled = true
+            }
+        }
+
+        var text: String {
+            if !filled { return String(decoding: bytes[..<offset], as: UTF8.self) }
+            return String(decoding: bytes[offset...] + bytes[..<offset], as: UTF8.self)
+        }
     }
 }
