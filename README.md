@@ -198,6 +198,7 @@ Bash(splex tab close:*)
 | 搜尋 / 往上找 / 往下找 / 用選取文字搜尋 | ⌘F / ⌘G / ⌘⇧G / ⌘E |
 | Git 歷史 / 我的單 | ⌥⌘G / ⌃⌘G |
 | 從 Project / Worktree 開啟 Workspace | ⇧⌘O / ⌥⌘O |
+| 快速跳轉至 Workspace、Tab、窗格或 SSH 連線 | ⌘P（輸入名稱、↑↓ 選取、Return 跳轉、Esc 關閉） |
 | 新任務 | ⇧⌘N |
 | 把鍵盤焦點移到 Workspace 清單 | ⇧⌘L（方向鍵切換，Return 回到終端機） |
 | 跳到需要注意的終端機 | ⌘⇧U |

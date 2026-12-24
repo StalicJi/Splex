@@ -599,7 +599,7 @@ final class WorkspaceContentViewController: NSViewController {
         let activeSession = activeTab.flatMap { $0.paneSessions[$0.activePaneID] }
         let status = activeSession.map { manager.status(of: $0, in: workspace.id) }
         statusBadge.status = status
-        let title = activeTab.map { title(of: $0, in: workspace) } ?? ""
+        let title = activeTab.map { manager.tabTitle($0, in: workspace) } ?? ""
         statusTerminalLabel.stringValue = title
         statusTerminalLabel.setAccessibilityLabel(status.map { "\(title)，\($0.spokenName)" })
 
@@ -643,29 +643,13 @@ final class WorkspaceContentViewController: NSViewController {
             statusBarVisible: !isChromeHidden)
         let items = workspace.tabs.map { tab in
             TabStripView.Item(
-                id: tab.id, title: title(of: tab, in: workspace),
-                status: tabStatus(tab, in: workspace))
+                id: tab.id, title: manager.tabTitle(tab, in: workspace),
+                status: manager.status(of: tab, in: workspace.id))
         }
         tabStrip.update(items: items, selectedID: workspace.selectedTab?.id)
     }
 
     // MARK: - 私有輔助
-
-    /// Tab 的狀態：任一窗格有提示或 claude 仍在等你，就取這些窗格的彙總（WAIT 優先於 FAIL）；
-    /// 否則看作用中的窗格，所以作用中窗格結束時的 EXIT 會保留，不會被其他還在跑的窗格蓋掉。
-    private func tabStatus(_ tab: TerminalTabModel, in workspace: WorkspaceModel) -> SessionStatus? {
-        let needingAttention = tab.paneSessions.values.filter(manager.needsAttention)
-        if let status = SessionStatus.summary(of: needingAttention.map { manager.status(of: $0, in: workspace.id) }) {
-            return status
-        }
-        return tab.paneSessions[tab.activePaneID].map { manager.status(of: $0, in: workspace.id) }
-    }
-
-    private func title(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> String {
-        if let customName = tab.customName { return customName }
-        guard let sessionID = tab.paneSessions[tab.activePaneID] else { return "終端機" }
-        return manager.liveSession(sessionID)?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機"
-    }
 
     private func activeSession(of tab: TerminalTabModel?) -> TerminalSession? {
         tab.flatMap { $0.paneSessions[$0.activePaneID] }.flatMap(manager.liveSession)
@@ -687,7 +671,7 @@ final class WorkspaceContentViewController: NSViewController {
         return tab.paneSessions.reduce(into: [:]) { headers, entry in
             let (pane, sessionID) = entry
             let live = manager.liveSession(sessionID)
-            let title = live?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機"
+            let title = manager.terminalTitle(for: sessionID, in: workspace)
             headers[pane] = PaneHeader(
                 title: agents[pane]?.headerTitle(from: title) ?? title,
                 status: manager.status(of: sessionID, in: workspace.id),

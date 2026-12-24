@@ -86,6 +86,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private lazy var statusLegendWindowController = StatusLegendWindowController()
     private var workspaceNumberShortcut: NumberKeyShortcut?
     private var tabNumberShortcut: NumberKeyShortcut?
+    private var quickJumpPanel: QuickJumpPanel?
 
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
@@ -467,6 +468,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     static let defaultSidebarWidth: CGFloat = 240
 
     func windowDidResize(_ notification: Notification) {
+        if let window { quickJumpPanel?.recenter(in: window) }
         updateInspectorForWindowWidth()
     }
 
@@ -1487,6 +1489,42 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             tasks.resumeWork(task.id)
         }
         content.focusActiveTerminal(force: true)
+    }
+
+    // MARK: - 快速跳轉
+
+    @objc func presentQuickJump(_ sender: Any?) {
+        guard let window, quickJumpPanel == nil else { return }
+        let panel = QuickJumpPanel(catalog: QuickJumpCatalog(manager: manager)) { [weak self] target in
+            guard let self else { return }
+            quickJumpPanel = nil
+            if let target {
+                jump(to: target)
+            } else {
+                content.focusActiveTerminal(force: true)
+            }
+        }
+        quickJumpPanel = panel
+        panel.present(over: window)
+    }
+
+    private func jump(to target: QuickJumpTarget) {
+        switch target {
+        case .workspace(let workspaceID):
+            guard manager.workspace(workspaceID) != nil else { return }
+            manager.selectWorkspace(workspaceID)
+            uncoverAndFocusTerminal(of: workspaceID)
+        case .tab(let workspaceID, let tabID):
+            guard manager.workspace(workspaceID)?.tabs.contains(where: { $0.id == tabID }) == true else { return }
+            manager.selectTab(tabID, in: workspaceID)
+            manager.selectWorkspace(workspaceID)
+            uncoverAndFocusTerminal(of: workspaceID)
+        case .pane(let workspaceID, let paneID):
+            guard manager.focusPane(paneID, in: workspaceID) else { return }
+            uncoverAndFocusTerminal(of: workspaceID)
+        case .ssh(let workspaceID, let entryID):
+            openSSH(entryID, in: workspaceID, mode: .jumpOrOpen)
+        }
     }
 
     // MARK: - SSH 選單
