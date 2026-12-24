@@ -16,11 +16,11 @@ enum WorktreeSetupRunner {
 
         for path in settings.links {
             try Task.checkCancellation()
-            try workingCopy.install(path, as: .link)
+            try await workingCopy.install(path, as: .link)
         }
         for path in settings.copies {
             try Task.checkCancellation()
-            try workingCopy.install(path, as: .copy)
+            try await workingCopy.install(path, as: .copy)
         }
         try Task.checkCancellation()
 
@@ -58,7 +58,8 @@ enum WorktreeSetupRunner {
             throw WorktreeSetupError(step: step, reason: "無法啟動登入 shell：\(detail)")
         }
         guard result.exitCode == 0 else {
-            var lines = result.standardError.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            let redacted = WorktreeSetupCredentialRedaction.redact(result.standardError)
+            var lines = redacted.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             if lines.last?.isEmpty == true { lines.removeLast() }
             let tail = lines.suffix(20).joined(separator: "\n")
             let status = "結束碼 \(result.exitCode)。"
@@ -76,7 +77,7 @@ enum WorktreeSetupRunner {
         let worktree: URL
         private let files = FileManager.default
 
-        func install(_ path: String, as operation: Operation) throws {
+        func install(_ path: String, as operation: Operation) async throws {
             let step = "\(operation.rawValue)「\(path)」"
             guard let relative = WorktreeSetup.relativePath(path) else {
                 throw WorktreeSetupError(step: step, reason: "請輸入 repository 內的相對路徑。")
@@ -93,13 +94,18 @@ enum WorktreeSetupRunner {
             do {
                 let target = try destination(for: relative, step: step)
                 switch operation {
-                case .link: try files.createSymbolicLink(at: target, withDestinationURL: sourceItem)
-                case .copy: try files.copyItem(at: resolvedSource, to: target)
+                case .link:
+                    try files.createSymbolicLink(at: target, withDestinationURL: sourceItem)
+                    try await WorktreeSetupExcludes(worktree: worktree.path).ensureIgnored(relative, step: step)
+                case .copy:
+                    try files.copyItem(at: resolvedSource, to: target)
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch let error as WorktreeSetupError {
                 throw error
             } catch {
-                throw WorktreeSetupError(step: step, reason: error.localizedDescription)
+                throw WorktreeSetupError(step: step, reason: await TaskManager.describe(error))
             }
         }
 

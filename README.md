@@ -79,7 +79,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3；`--help`／`--version` 除外）。重開 Splex 後還原的終端機也照樣能用。
 
-在「任務 › Worktree 初始化…」或「新任務」表單的「Worktree 初始化…」可儲存專案設定。新任務建立 worktree 後，會先連結、再複製主 repo 的檔案或資料夾，接著用登入 shell 在新 worktree 執行選填的初始化指令，全部完成後才啟動 agent。初始化指令結束時，Splex 會停止它啟動且仍在同一程序群組的背景程序。連結清單與複製清單每行填一個 repo 內的相對路徑，適合 Git 忽略的本機依賴，目標已存在時會回報錯誤。指令可讀取專案環境變數、`SPLEX_SOURCE_ROOT`（主 repo）與 `SPLEX_WORKTREE`（新 worktree）。逾時預設 300 秒，上限 1800 秒。任一步驟失敗、逾時或取消時會移除新 worktree 與任務 branch，並在建立入口回報失敗原因。畫面與 `splex task new` 都會套用這份設定。
+在「任務 › Worktree 初始化…」或「新任務」表單的「Worktree 初始化…」可儲存專案設定。新任務建立 worktree 後，會先連結、再複製主 repo 的檔案或資料夾，接著用登入 shell 在新 worktree 執行選填的初始化指令，全部完成後才啟動 agent。初始化指令結束時，Splex 會停止它啟動且仍在同一程序群組的背景程序。連結清單與複製清單每行填一個 repo 內的相對路徑，適合 Git 忽略的本機依賴，目標已存在時會回報錯誤。若初始化建立的連結尚未被 Git 忽略，Splex 會把路徑加入 repository 共用的 `info/exclude`，避免提交連結。指令可讀取專案環境變數、`SPLEX_SOURCE_ROOT`（主 repo）與 `SPLEX_WORKTREE`（新 worktree）。逾時預設 300 秒，上限 1800 秒。任一步驟失敗、逾時或取消時會移除新 worktree 與任務 branch，並在建立入口回報失敗原因。指令的錯誤輸出會先遮蔽常見憑證格式。畫面與 `splex task new` 都會套用這份設定。
 
 讓 claude 把工作拆成好幾個任務：每個任務各自有 worktree、`task/` branch、Workspace 與 agent（claude 或 codex），開的時候畫面不切換、焦點不被搶走。審閱與合併仍然只能由你在畫面上操作；已經在 Splex 外用 git 合併或 push 好的任務，開它的 claude 可以用 `splex task discard` 收尾。
 

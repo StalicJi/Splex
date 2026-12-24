@@ -76,6 +76,77 @@ final class WorktreeSetupTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: env, encoding: .utf8), "EXAMPLE=fixture")
     }
 
+    func testDirectoryOnlyIgnoreAddsSharedRuleAndKeepsLinkOutOfIndex() async throws {
+        try await configureNodeModules(ignore: "node_modules/\n")
+        let exclude = repository.appendingPathComponent(".git/info/exclude")
+        let existing = "# 使用者自訂規則，檔尾沒有換行"
+        try write(existing, at: exclude)
+        let fixture = fixture(links: ["node_modules"])
+
+        do {
+            _ = try await fixture.tasks.create(draft)
+        } catch {
+            return XCTFail("應能建立具有已忽略連結的任務（\(TaskManager.describe(error))）")
+        }
+
+        let status = try await git.runner.run(["status", "--porcelain"], in: worktree.path)
+        XCTAssertFalse(status.text.contains("node_modules"))
+        _ = try await git.runner.run(["add", "-A"], in: worktree.path, isReadOnly: false)
+        let index = try await git.runner.run(["ls-files", "--stage", "--", "node_modules"], in: worktree.path)
+        XCTAssertTrue(index.data.isEmpty)
+        XCTAssertEqual(try String(contentsOf: exclude, encoding: .utf8), "\(existing)\n/node_modules\n")
+
+        var next = draft
+        next.name = "Setup Again"
+        _ = try await fixture.tasks.create(next)
+        XCTAssertEqual(try String(contentsOf: exclude, encoding: .utf8), "\(existing)\n/node_modules\n")
+    }
+
+    func testAlreadyIgnoredLinkLeavesSharedExcludeUnchanged() async throws {
+        try await configureNodeModules(ignore: "node_modules\n")
+        let exclude = repository.appendingPathComponent(".git/info/exclude")
+        let original = try Data(contentsOf: exclude)
+        let fixture = fixture(links: ["node_modules"])
+
+        _ = try await fixture.tasks.create(draft)
+
+        XCTAssertEqual(try Data(contentsOf: exclude), original)
+        let status = try await git.runner.run(["status", "--porcelain"], in: worktree.path)
+        XCTAssertFalse(status.text.contains("node_modules"))
+    }
+
+    func testMissingCommonInfoDirectoryIsCreatedAndLinkRuleIsLiteral() async throws {
+        let info = repository.appendingPathComponent(".git/info")
+        try files.removeItem(at: info)
+        let path = "cache[dev]*? "
+        try write("本機依賴", at: repository.appendingPathComponent(path + "/package"))
+
+        _ = try await fixture(links: [path]).tasks.create(draft)
+
+        let exclude = try String(contentsOf: info.appendingPathComponent("exclude"), encoding: .utf8)
+        XCTAssertEqual(exclude, #"/cache\[dev\]\*\?\ "# + "\n")
+        let status = try await git.runner.run(["status", "--porcelain"], in: worktree.path)
+        XCTAssertTrue(status.data.isEmpty)
+    }
+
+    func testUnwritableSharedExcludeFailsLinkAndRollsBack() async throws {
+        try await configureNodeModules(ignore: "node_modules/\n")
+        let exclude = repository.appendingPathComponent(".git/info/exclude")
+        try files.setAttributes([.posixPermissions: 0o444], ofItemAtPath: exclude.path)
+
+        let reason = try await assertFailureAndRollback(fixture(links: ["node_modules"]))
+        XCTAssertTrue(reason.contains("連結「node_modules」失敗"))
+        XCTAssertTrue(reason.contains("info/exclude"))
+    }
+
+    func testIgnoreNegationOverridesSharedExcludeAndRollsBack() async throws {
+        try await configureNodeModules(ignore: "node_modules/\n!/node_modules\n")
+
+        let reason = try await assertFailureAndRollback(fixture(links: ["node_modules"]))
+        XCTAssertTrue(reason.contains("連結「node_modules」失敗"))
+        XCTAssertTrue(reason.contains("仍未被 Git 忽略"))
+    }
+
     func testCommandReceivesProjectEnvironmentAndFinishesBeforeFirstTerminalStarts() async throws {
         try write("連結", at: repository.appendingPathComponent("Vendor/Kit"))
         try write("複製", at: repository.appendingPathComponent(".env"))
@@ -109,6 +180,56 @@ final class WorktreeSetupTests: XCTestCase {
         XCTAssertTrue(reason.contains("stderr-06"))
         XCTAssertTrue(reason.contains("stderr-25"))
         XCTAssertFalse(reason.contains("非錯誤輸出"))
+    }
+
+    func testCommandFailureRedactsCredentialsAndPreservesOtherTextAndLines() async throws {
+        let lines = [
+            "開始初始化",
+            "Authorization: Bearer fake-http-auth, retry",
+            "Authorization: Basic ZmFrZTpmYWtl",
+            "Authorization: fake-raw-header",
+            "回應 bearer fake-standalone-bearer; 請重試",
+            "ghp_FAKE_fixture gho_FAKE_fixture github_pat_FAKE_fixture",
+            "glpat-FAKE-fixture sk-FAKE-fixture xoxb-FAKE-fixture xoxp-FAKE-fixture",
+            #"password="fake password" passwd: 'fake escaped\' password' token = fake-token"#,
+            #"{"secret": "fake secret", "API_KEY": "fake key"}"#,
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "FAKE-KEY-CONTENT",
+            "-----END RSA PRIVATE KEY-----",
+            "初始化失敗，請檢查設定",
+        ]
+        let expected = [
+            "初始化指令失敗：結束碼 23。",
+            "開始初始化",
+            "Authorization: Bearer [已遮蔽], retry",
+            "Authorization: Basic [已遮蔽]",
+            "Authorization: [已遮蔽]",
+            "回應 bearer [已遮蔽]; 請重試",
+            "[已遮蔽] [已遮蔽] [已遮蔽]",
+            "[已遮蔽] [已遮蔽] [已遮蔽] [已遮蔽]",
+            #"password="[已遮蔽]" passwd: '[已遮蔽]' token = [已遮蔽]"#,
+            #"{"secret": "[已遮蔽]", "API_KEY": "[已遮蔽]"}"#,
+            "",
+            "",
+            "[已遮蔽]",
+            "初始化失敗，請檢查設定",
+        ]
+
+        let reason = try await assertFailureAndRollback(fixture(command: failingCommand(emit: lines)))
+
+        XCTAssertTrue(reason == expected.joined(separator: "\n"), "應只遮蔽假憑證，保留其餘文字與行數")
+        XCTAssertTrue(reason.contains("[已遮蔽]"))
+        XCTAssertFalse(reason.localizedCaseInsensitiveContains("fake"), "錯誤不得回傳任何假憑證原值")
+    }
+
+    func testRedactsPrivateKeyBeforeSelectingLastTwentyStderrLines() async throws {
+        let lines = ["-----BEGIN PRIVATE KEY-----"] + Array(repeating: "FAKE-KEY-ROW", count: 25)
+            + ["-----END PRIVATE KEY-----", "保留這一行"]
+        let reason = try await assertFailureAndRollback(fixture(command: failingCommand(emit: lines)))
+        let expected = ["初始化指令失敗：結束碼 23。"] + Array(repeating: "", count: 18) + ["[已遮蔽]", "保留這一行"]
+
+        XCTAssertTrue(reason == expected.joined(separator: "\n"), "截取尾段前應遮蔽整個私鑰區塊")
+        XCTAssertFalse(reason.contains("FAKE-KEY"))
     }
 
     func testLargeOutputKeepsOnlyBoundedStderrAndReportsLastTwentyLines() async throws {
@@ -517,6 +638,19 @@ final class WorktreeSetupTests: XCTestCase {
     private func write(_ text: String, at url: URL) throws {
         try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: url)
+    }
+
+    private func configureNodeModules(ignore: String) async throws {
+        try await runGit(["config", "core.excludesFile", "/dev/null"])
+        try write(ignore, at: repository.appendingPathComponent(".gitignore"))
+        try write("本機套件", at: repository.appendingPathComponent("node_modules/package"))
+        try await runGit(["add", ".gitignore"])
+        try await runGit(["commit", "-qm", "設定測試用忽略規則"])
+    }
+
+    private func failingCommand(emit lines: [String]) -> String {
+        let arguments = lines.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        return "printf '%s\\n' \(arguments.joined(separator: " ")) >&2\nexit 23"
     }
 
     private func runGit(_ arguments: [String]) async throws {
