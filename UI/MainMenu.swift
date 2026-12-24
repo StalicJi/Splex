@@ -65,6 +65,7 @@ enum MainMenu {
                           [.command, .shift]))
         menu.addItem(item("從 Worktree 開啟…", #selector(MainWindowController.openFromWorktree(_:)), "o",
                           [.command, .option]))
+        menu.addItem(item("快速跳轉…", #selector(MainWindowController.presentQuickJump(_:)), "p"))
         menu.addItem(item("移到 Workspace 清單", #selector(MainWindowController.focusWorkspaceList(_:)), "l",
                           [.command, .shift]))
         menu.addItem(item("展開／收合目前的群組", #selector(MainWindowController.toggleSelectedGroup(_:)), ""))

@@ -928,6 +928,15 @@ final class WorkspaceManager {
         commit([.content(workspaceID)])
     }
 
+    /// 選取指定窗格與它所在的 Tab、Workspace。找不到窗格時不變更選取。
+    @discardableResult
+    func focusPane(_ pane: PaneID, in workspaceID: WorkspaceID) -> Bool {
+        guard workspace(workspaceID)?.tabIndex(containing: pane) != nil else { return false }
+        setActivePane(pane, in: workspaceID)
+        selectWorkspace(workspaceID)
+        return true
+    }
+
     func focusAdjacentPane(_ target: PaneFocusTarget, in workspaceID: WorkspaceID) {
         guard let tab = workspace(workspaceID)?.selectedTab,
               let neighbor = tab.layout.neighbor(of: tab.activePaneID, target) else { return }
@@ -1156,6 +1165,25 @@ final class WorkspaceManager {
         guard statuses != lastStatuses || sshCommandsChanged || mappingChanged else { return }
         lastStatuses = statuses
         onChange?(.attention)
+    }
+
+    /// Tab 有窗格需要注意時取這些窗格的彙總，否則沿用作用中窗格的狀態。
+    func status(of tab: TerminalTabModel, in workspaceID: WorkspaceID) -> SessionStatus? {
+        let needingAttention = tab.paneSessions.values.filter(needsAttention)
+        if let status = SessionStatus.summary(of: needingAttention.map { status(of: $0, in: workspaceID) }) {
+            return status
+        }
+        return tab.paneSessions[tab.activePaneID].map { status(of: $0, in: workspaceID) }
+    }
+
+    func terminalTitle(for sessionID: SessionID, in workspace: WorkspaceModel) -> String {
+        liveSession(sessionID)?.title ?? workspace.sessions[sessionID]?.lastTitle ?? "終端機"
+    }
+
+    func tabTitle(_ tab: TerminalTabModel, in workspace: WorkspaceModel) -> String {
+        if let customName = tab.customName { return customName }
+        guard let sessionID = tab.paneSessions[tab.activePaneID] else { return "終端機" }
+        return terminalTitle(for: sessionID, in: workspace)
     }
 
     /// Workspace 所有終端機合併後的狀態；沒有終端機時為 nil。
