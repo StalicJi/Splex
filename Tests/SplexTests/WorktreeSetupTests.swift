@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import XCTest
 @testable import Splex
 
@@ -119,6 +120,24 @@ final class WorktreeSetupTests: XCTestCase {
         XCTAssertLessThan(ContinuousClock.now - start, .seconds(4))
     }
 
+    func testBackgroundProcessHoldingPipesTimesOutAndRollsBack() async throws {
+        let fixture = fixture(command: backgroundCommand, timeout: 2)
+        let start = ContinuousClock.now
+        let reason = try await assertFailureAndRollback(fixture)
+
+        XCTAssertEqual(reason, "初始化指令失敗：逾時（2 秒）。")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(7))
+        try await assertBackgroundProcessExited()
+    }
+
+    func testTimeoutAboveLimitRollsBackBeforeRunningCommand() async throws {
+        let fixture = fixture(command: "printf '已執行' > \"$SPLEX_SOURCE_ROOT/ran-setup\"", timeout: 1_801)
+        let reason = try await assertFailureAndRollback(fixture)
+
+        XCTAssertEqual(reason, "初始化指令失敗：逾時必須大於 0 且不超過 1800 秒。")
+        XCTAssertFalse(files.fileExists(atPath: repository.appendingPathComponent("ran-setup").path))
+    }
+
     func testMissingLinkSourceRollsBack() async throws {
         let fixture = fixture(links: ["Vendor/missing"])
         let reason = try await assertFailureAndRollback(fixture)
@@ -160,6 +179,31 @@ final class WorktreeSetupTests: XCTestCase {
         try await assertRolledBack(fixture)
     }
 
+    func testCancellationStopsBackgroundProcessHoldingPipesAfterShellExits() async throws {
+        let fixture = fixture(command: backgroundCommand)
+        let creation = Task { try await fixture.tasks.create(draft) }
+        defer { creation.cancel() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !files.fileExists(atPath: shellFinished.path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(files.fileExists(atPath: shellFinished.path))
+        // 標記是登入 shell 離開前的最後一個動作，留一小段時間讓它先退出。
+        try await Task.sleep(for: .milliseconds(150))
+        let cancelledAt = ContinuousClock.now
+        creation.cancel()
+
+        do {
+            _ = try await creation.value
+            XCTFail("取消後不能建立任務")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertLessThan(ContinuousClock.now - cancelledAt, .seconds(5))
+        try await assertBackgroundProcessExited()
+        try await assertRolledBack(fixture)
+    }
+
     func testAbsoluteAndEscapingPathsRollBackEvenWithoutSheetValidation() async throws {
         let outside = parent.appendingPathComponent("outside")
         try write("界外資料", at: outside)
@@ -175,13 +219,22 @@ final class WorktreeSetupTests: XCTestCase {
     }
 
     func testDestinationParentSymlinkCannotWriteOutsideWorktree() async throws {
-        let vendor = repository.appendingPathComponent("Vendor")
-        try write("原有資料", at: vendor.appendingPathComponent("item"))
-        let fixture = fixture(links: ["Vendor"], copies: ["Vendor/item"])
+        let outside = parent.appendingPathComponent("outside", isDirectory: true)
+        try files.createDirectory(at: outside, withIntermediateDirectories: false)
+        let destination = outside.appendingPathComponent("item")
+        let redirect = repository.appendingPathComponent("redirect")
+        try files.createSymbolicLink(at: redirect, withDestinationURL: outside)
+        try await runGit(["add", "redirect"])
+        try await runGit(["commit", "-qm", "追蹤指向外部目錄的連結"])
+        // 新 worktree 取得 commit 內的連結；主 repo 的同一路徑提供可複製的檔案。
+        try files.removeItem(at: redirect)
+        try write("原有資料", at: redirect.appendingPathComponent("item"))
+        let fixture = fixture(copies: ["redirect/item"])
+
         let reason = try await assertFailureAndRollback(fixture)
-        XCTAssertTrue(reason.contains("複製"))
-        XCTAssertTrue(reason.contains("worktree"))
-        XCTAssertEqual(try String(contentsOf: vendor.appendingPathComponent("item"), encoding: .utf8), "原有資料")
+        XCTAssertEqual(reason, "複製「redirect/item」失敗：目標的上層路徑無法解析或已離開 worktree。")
+        XCTAssertFalse(files.fileExists(atPath: destination.path))
+        XCTAssertEqual(try String(contentsOf: redirect.appendingPathComponent("item"), encoding: .utf8), "原有資料")
     }
 
     func testSourceSymlinkOutsideRepositoryCannotBeCopied() async throws {
@@ -318,6 +371,31 @@ final class WorktreeSetupTests: XCTestCase {
 
     private var worktree: URL {
         URL(fileURLWithPath: TaskSlug.worktreePath(for: "setup", repositoryRoot: repository.path), isDirectory: true)
+    }
+
+    private var shellFinished: URL { repository.appendingPathComponent("setup-shell-finished") }
+
+    private var backgroundCommand: String {
+        #"""
+        /bin/sh -c 'trap "" TERM; printf "%s\n" "$$" > "$SPLEX_SOURCE_ROOT/setup-background-pid"; exec /bin/sleep 12' &
+        while [ ! -s "$SPLEX_SOURCE_ROOT/setup-background-pid" ]; do /bin/sleep 0.02; done
+        printf '結束' > "$SPLEX_SOURCE_ROOT/setup-shell-finished"
+        exit 0
+        """#
+    }
+
+    private func assertBackgroundProcessExited(file: StaticString = #filePath, line: UInt = #line) async throws {
+        let pidFile = repository.appendingPathComponent("setup-background-pid")
+        let text = try String(contentsOf: pidFile, encoding: .utf8)
+        let pid = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), file: file, line: line)
+        guard pid > 0 else { return XCTFail("無效的測試程序 PID", file: file, line: line) }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        repeat {
+            if kill(pid, 0) == -1, errno == ESRCH { return }
+            try await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
+        XCTFail("背景測試程序仍存在", file: file, line: line)
     }
 
     private struct Fixture {

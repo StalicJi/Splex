@@ -48,9 +48,9 @@ enum WorktreeSetupRunner {
 
         let result: ProcessResult
         do {
-            result = try await ProcessRunner().run(
-                URL(fileURLWithPath: shell), ["-lc", command], environment: environment,
-                currentDirectory: workingCopy.worktree, timeout: .seconds(timeout))
+            result = try await WorktreeSetupProcess(
+                shell: shell, command: command, environment: environment,
+                directory: workingCopy.worktree.path, timeout: timeout).run()
         } catch ProcessRunnerError.timedOut {
             let seconds = Int(exactly: timeout).map(String.init) ?? String(timeout)
             throw WorktreeSetupError(step: step, reason: "逾時（\(seconds) 秒）。")
