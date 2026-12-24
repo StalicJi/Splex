@@ -287,6 +287,18 @@ final class WorkspaceManager {
         return projectID
     }
 
+    /// 第一次儲存初始化設定才建立專案，清空既有設定時保留專案。
+    @discardableResult
+    func saveWorktreeSetup(_ setup: WorktreeSetup?, forRepository root: String) -> ProjectID? {
+        let existingID = project(forRepository: root)?.id
+        guard existingID != nil || setup != nil else { return nil }
+        let projectID = existingID ?? self.projectID(forDirectory: (root as NSString).standardizingPath)
+        guard let index = document.projects.firstIndex(where: { $0.id == projectID }) else { return nil }
+        document.projects[index].worktreeSetup = setup
+        commit([.list])
+        return projectID
+    }
+
     // MARK: - 保存的 SSH 連線
 
     func sshConnections(in workspaceID: WorkspaceID) -> [SSHConnection] {

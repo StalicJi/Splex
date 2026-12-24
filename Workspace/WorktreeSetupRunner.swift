@@ -1,0 +1,154 @@
+import Darwin
+import Foundation
+
+struct WorktreeSetupError: LocalizedError {
+    let step: String
+    let reason: String
+
+    var errorDescription: String? { "\(step)失敗：\(reason)" }
+}
+
+enum WorktreeSetupRunner {
+    static func run(_ settings: WorktreeSetup, project: ProjectModel, repositoryRoot: String, worktreePath: String) async throws {
+        let source = URL(fileURLWithPath: repositoryRoot, isDirectory: true)
+        let worktree = URL(fileURLWithPath: worktreePath, isDirectory: true)
+        let workingCopy = WorkingCopy(source: source, worktree: worktree)
+
+        for path in settings.links {
+            try Task.checkCancellation()
+            try workingCopy.install(path, as: .link)
+        }
+        for path in settings.copies {
+            try Task.checkCancellation()
+            try workingCopy.install(path, as: .copy)
+        }
+        try Task.checkCancellation()
+
+        if let command = settings.shellCommand {
+            try await runCommand(command, timeout: settings.timeout,
+                                 environment: project.environment, in: workingCopy)
+        }
+    }
+
+    private static func runCommand(
+        _ command: String, timeout: TimeInterval, environment projectEnvironment: [String: String], in workingCopy: WorkingCopy
+    ) async throws {
+        let step = "初始化指令"
+        guard WorktreeSetup.allowsTimeout(timeout) else {
+            throw WorktreeSetupError(step: step, reason: "逾時必須大於 0 且不超過 1800 秒。")
+        }
+        let inherited = ProcessInfo.processInfo.environment
+        let shell = inherited["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+        var environment = InheritedSessionEnvironment.removingControlVariables(
+            from: inherited.merging(projectEnvironment) { _, project in project })
+        environment["SPLEX_SOURCE_ROOT"] = workingCopy.source.path
+        environment["SPLEX_WORKTREE"] = workingCopy.worktree.path
+        // 保留 Git 傳回的路徑拼法，例如 /var 與 /private/var 指向同一個工作目錄。
+        environment["PWD"] = workingCopy.worktree.path
+
+        let result: ProcessResult
+        do {
+            result = try await ProcessRunner().run(
+                URL(fileURLWithPath: shell), ["-lc", command], environment: environment,
+                currentDirectory: workingCopy.worktree, timeout: .seconds(timeout))
+        } catch ProcessRunnerError.timedOut {
+            let seconds = Int(exactly: timeout).map(String.init) ?? String(timeout)
+            throw WorktreeSetupError(step: step, reason: "逾時（\(seconds) 秒）。")
+        } catch ProcessRunnerError.launchFailed(let detail) {
+            throw WorktreeSetupError(step: step, reason: "無法啟動登入 shell：\(detail)")
+        }
+        guard result.exitCode == 0 else {
+            var lines = result.standardError.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            if lines.last?.isEmpty == true { lines.removeLast() }
+            let tail = lines.suffix(20).joined(separator: "\n")
+            let status = "結束碼 \(result.exitCode)。"
+            throw WorktreeSetupError(step: step, reason: tail.isEmpty ? status : "\(status)\n\(tail)")
+        }
+    }
+
+    private struct WorkingCopy {
+        enum Operation: String {
+            case link = "連結"
+            case copy = "複製"
+        }
+
+        let source: URL
+        let worktree: URL
+        private let files = FileManager.default
+
+        func install(_ path: String, as operation: Operation) throws {
+            let step = "\(operation.rawValue)「\(path)」"
+            guard let relative = WorktreeSetup.relativePath(path) else {
+                throw WorktreeSetupError(step: step, reason: "請輸入 repository 內的相對路徑。")
+            }
+            let sourceItem = source.appendingPathComponent(relative)
+            guard let resolvedSource = Self.resolve(sourceItem) else {
+                throw WorktreeSetupError(step: step, reason: "來源不存在或無法讀取。")
+            }
+            guard let sourceRoot = Self.resolve(source), Self.contains(resolvedSource, in: sourceRoot),
+                  resolvedSource != sourceRoot else {
+                throw WorktreeSetupError(step: step, reason: "來源必須位於 repository 內。")
+            }
+
+            do {
+                let target = try destination(for: relative, step: step)
+                switch operation {
+                case .link: try files.createSymbolicLink(at: target, withDestinationURL: sourceItem)
+                case .copy: try files.copyItem(at: resolvedSource, to: target)
+                }
+            } catch let error as WorktreeSetupError {
+                throw error
+            } catch {
+                throw WorktreeSetupError(step: step, reason: error.localizedDescription)
+            }
+        }
+
+        private func destination(for relative: String, step: String) throws -> URL {
+            guard let root = Self.resolve(worktree) else {
+                throw WorktreeSetupError(step: step, reason: "找不到新 worktree。")
+            }
+            let components = relative.split(separator: "/")
+            guard let name = components.last else {
+                throw WorktreeSetupError(step: step, reason: "請輸入 repository 內的相對路徑。")
+            }
+            var parent = root
+            // 每層都先解析既有目錄，避免透過 worktree 裡的 symlink 在別處建檔。
+            for component in components.dropLast() {
+                let folder = parent.appendingPathComponent(String(component))
+                if existsIncludingSymlink(folder) {
+                    guard let resolved = Self.resolve(folder), Self.contains(resolved, in: root) else {
+                        throw WorktreeSetupError(step: step, reason: "目標的上層路徑無法解析或已離開 worktree。")
+                    }
+                    var isDirectory: ObjCBool = false
+                    guard files.fileExists(atPath: resolved.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+                        throw WorktreeSetupError(step: step, reason: "目標的上層路徑已存在，且不是資料夾。")
+                    }
+                    parent = resolved
+                } else {
+                    try files.createDirectory(at: folder, withIntermediateDirectories: false)
+                    parent = folder
+                }
+            }
+            let target = parent.appendingPathComponent(String(name))
+            guard !existsIncludingSymlink(target) else {
+                throw WorktreeSetupError(step: step, reason: "目標在 worktree 已存在。")
+            }
+            return target
+        }
+
+        private func existsIncludingSymlink(_ url: URL) -> Bool {
+            var info = stat()
+            return lstat(url.path, &info) == 0
+        }
+
+        private static func resolve(_ url: URL) -> URL? {
+            guard let path = realpath(url.path, nil) else { return nil }
+            defer { free(path) }
+            return URL(fileURLWithFileSystemRepresentation: path, isDirectory: false, relativeTo: nil)
+        }
+
+        private static func contains(_ item: URL, in root: URL) -> Bool {
+            item.path == root.path || item.path.hasPrefix(root.path + "/")
+        }
+    }
+}

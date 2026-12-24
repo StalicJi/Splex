@@ -201,7 +201,7 @@ final class TaskManager {
         return nil
     }
 
-    /// 建 worktree 與 branch → 建 Workspace 並以任務描述啟動任務的 agent → 存紀錄。表單（`origin` 為 nil）與 CLI 共用。
+    /// 建 worktree 與 branch → 初始化 worktree → 建 Workspace 並啟動任務的 agent → 存紀錄。表單與 CLI 共用。
     ///
     /// 建立請求依序執行：前一個結束（不論成敗）才開始下一個，所以上限檢查與預覽看得到前一個建好的任務，
     /// 預覽確認過的 branch 與路徑也不會被 Splex 自己的另一個建立搶走。
@@ -246,7 +246,19 @@ final class TaskManager {
             throw error
         }
 
-        let checks = workspaces.project(forRepository: draft.repositoryRoot)?.checkSettings?.checks ?? []
+        let project = workspaces.project(forRepository: draft.repositoryRoot)
+        do {
+            if let project, let setup = project.worktreeSetup {
+                try await WorktreeSetupRunner.run(
+                    setup, project: project, repositoryRoot: draft.repositoryRoot, worktreePath: preview.worktreePath)
+            }
+            try Task.checkCancellation()
+        } catch {
+            await rollBack(draft, preview)
+            throw error
+        }
+
+        let checks = project?.checkSettings?.checks ?? []
         let launchPrompt = TaskBrief.launchPrompt(
             description: draft.prompt, criteria: draft.acceptanceCriteria, checks: checks)
         // 只有 CLI 開的 codex 任務直接信任 worktree；手動建立的照舊由使用者自己回答信任提示。
@@ -260,7 +272,7 @@ final class TaskManager {
             workspaceID = try workspaces.createWorkspace(
                 name: name, workingDirectory: preview.worktreePath, linkToProject: false,
                 firstLaunch: firstLaunch,
-                select: origin == nil, projectID: workspaces.project(forRepository: draft.repositoryRoot)?.id)
+                select: origin == nil, projectID: project?.id)
         } catch {
             await rollBack(draft, preview)
             throw error
@@ -277,7 +289,7 @@ final class TaskManager {
         return task.id
     }
 
-    /// 新建立 Project（儲存檢查設定）後，把同一個 repository 的既有任務 Workspace 補關聯上去。
+    /// 新建立 Project 後，把同一個 repository 的既有任務 Workspace 補關聯上去。
     func linkTaskWorkspaces(ofRepository root: String, toProject projectID: ProjectID) {
         for task in tasks where task.repositoryRoot == root {
             workspaces.linkWorkspace(task.workspaceID, toProject: projectID)

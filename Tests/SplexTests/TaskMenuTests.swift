@@ -235,4 +235,23 @@ final class TaskMenuTests: XCTestCase {
         let taskMenu = try XCTUnwrap(MainMenu.make().items.compactMap(\.submenu).first { $0.title == "任務" })
         XCTAssertTrue(taskMenu.items.contains { $0.action == editChecks && $0.title == "編輯檢查…" })
     }
+
+    func testWorktreeSetupIsNextToChecksAndFollowsProjectSelection() throws {
+        let (_, window, _) = try makeController()
+        let setup = #selector(MainWindowController.editWorktreeSetup(_:))
+        XCTAssertTrue(validate(setup).isEnabled)
+        workspaces.selectWorkspace(appWorkspaceID)
+        XCTAssertFalse(validate(setup).isEnabled)
+        let projectID = try XCTUnwrap(workspaces.saveWorktreeSetup(WorktreeSetup(links: [".env"]), forRepository: "/work/app"))
+        workspaces.linkWorkspace(appWorkspaceID, toProject: projectID)
+        XCTAssertTrue(validate(setup).isEnabled)
+        let taskMenu = try XCTUnwrap(MainMenu.make().items.compactMap(\.submenu).first { $0.title == "任務" })
+        let checkIndex = try XCTUnwrap(taskMenu.items.firstIndex {
+            $0.action == #selector(MainWindowController.editTaskChecks(_:))
+        })
+        XCTAssertEqual(taskMenu.items[checkIndex + 1].action, setup)
+
+        send(setup)
+        XCTAssertNotNil(window.attachedSheet)
+    }
 }

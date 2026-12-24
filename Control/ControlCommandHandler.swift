@@ -277,7 +277,10 @@ final class ControlCommandHandler {
             let rejection = Self.rejection(for: error)
             response = rejection.response
             branch = nil
-            outcome = "rejected \(rejection.code.rawValue): \(rejection.message)"
+            // 初始化指令的 stderr 只回給請求端，避免把子程序輸出寫進控制記錄。
+            outcome = error is WorktreeSetupError
+                ? "rejected \(rejection.code.rawValue): Worktree 初始化失敗"
+                : "rejected \(rejection.code.rawValue): \(rejection.message)"
         }
         log.record(ControlAuditEntry(
             kind: .task, requester: requester.sessionID, openerWorkspaceName: requester.workspaceName, peerPID: request.peerPID,

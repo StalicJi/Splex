@@ -1,0 +1,390 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+@MainActor
+final class WorktreeSetupTests: XCTestCase {
+    private let files = FileManager.default
+    private let git = TaskGitCLI()
+    private var parent: URL!
+    private var repository: URL!
+    private var shellHome: URL!
+
+    override func setUp() async throws {
+        _ = NSApplication.shared
+        parent = files.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("SplexWorktreeSetupTests-\(UUID().uuidString)", isDirectory: true)
+        repository = parent.appendingPathComponent("repo", isDirectory: true)
+        shellHome = parent.appendingPathComponent("shell", isDirectory: true)
+        try files.createDirectory(at: repository, withIntermediateDirectories: true)
+        try files.createDirectory(at: shellHome, withIntermediateDirectories: true)
+        try await runGit(["init", "-q", "-b", "main"])
+        try write("Vendor/\n.env\nCache/\n", at: repository.appendingPathComponent(".gitignore"))
+        try write("原始內容", at: repository.appendingPathComponent("tracked.txt"))
+        try await runGit(["add", "."])
+        try await runGit(["commit", "-qm", "測試用基底"])
+    }
+
+    override func tearDown() async throws {
+        if let parent { try files.removeItem(at: parent) }
+    }
+
+    func testOldWorkspaceDocumentRoundTripsWithoutSetup() throws {
+        let project = ProjectModel(id: ProjectID(), name: "Repo", rootDirectory: repository.path)
+        let data = try JSONEncoder().encode(WorkspaceDocument(projects: [project]))
+        let decoded = try JSONDecoder().decode(WorkspaceDocument.self, from: data)
+        XCTAssertEqual(decoded.projects, [project])
+        let oldJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+        let newJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? NSDictionary)
+        XCTAssertEqual(oldJSON, newJSON)
+        XCTAssertNil(decoded.projects.first?.worktreeSetup)
+    }
+
+    func testMalformedSetupIsIgnoredAndMissingTimeoutDefaults() throws {
+        let project = ProjectModel(id: ProjectID(), name: "Repo", rootDirectory: repository.path)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any])
+        json["worktreeSetup"] = ["links": 7, "copies": [], "timeout": 300]
+        let malformed = try JSONDecoder().decode(ProjectModel.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(malformed, project)
+        json["worktreeSetup"] = ["command": "exit 0"]
+        let valid = try JSONDecoder().decode(ProjectModel.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(valid.worktreeSetup, WorktreeSetup(command: "exit 0"))
+    }
+
+    func testLinksAndCopiesExistBeforeFirstTerminalStarts() async throws {
+        let kit = repository.appendingPathComponent("Vendor/Kit")
+        let env = repository.appendingPathComponent(".env")
+        try write("套件", at: kit.appendingPathComponent("library"))
+        try write("EXAMPLE=fixture", at: env)
+        try write("快取", at: repository.appendingPathComponent("Cache/nested/item"))
+        let fixture = fixture(links: ["Vendor/Kit"], copies: [".env", "Cache"])
+        let linkedKit = worktree.appendingPathComponent("Vendor/Kit")
+        let copiedEnv = worktree.appendingPathComponent(".env")
+        fixture.engine.makeView = {
+            XCTAssertEqual(try? self.files.destinationOfSymbolicLink(atPath: linkedKit.path), kit.path)
+            XCTAssertEqual(try? Data(contentsOf: copiedEnv), try? Data(contentsOf: env))
+            XCTAssertEqual(try? String(contentsOf: self.worktree.appendingPathComponent("Cache/nested/item"),
+                                       encoding: .utf8), "快取")
+            return NSView()
+        }
+
+        _ = try await fixture.tasks.create(draft)
+        XCTAssertEqual(fixture.engine.createdSessions.count, 1)
+        try Data("EXAMPLE=edited".utf8).write(to: copiedEnv)
+        XCTAssertEqual(try String(contentsOf: env, encoding: .utf8), "EXAMPLE=fixture")
+    }
+
+    func testCommandReceivesProjectEnvironmentAndFinishesBeforeFirstTerminalStarts() async throws {
+        try write("連結", at: repository.appendingPathComponent("Vendor/Kit"))
+        try write("複製", at: repository.appendingPathComponent(".env"))
+        let fixture = fixture(links: ["Vendor/Kit"], copies: [".env"], command: #"""
+            test -L Vendor/Kit && test -f .env || exit 7
+            printf '%s\n' "$SPLEX_SOURCE_ROOT" "$SPLEX_WORKTREE" "$PWD" "$SETUP_FIXTURE" > initialized
+            """#)
+        let initialized = worktree.appendingPathComponent("initialized")
+        fixture.engine.makeView = {
+            let text = try? String(contentsOf: initialized, encoding: .utf8)
+            XCTAssertEqual(text, [self.repository.path, self.worktree.path, self.worktree.path, "專案值", ""]
+                .joined(separator: "\n"))
+            return NSView()
+        }
+
+        _ = try await fixture.tasks.create(draft, origin: TaskOrigin(
+            workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "測試來源"))
+        XCTAssertEqual(fixture.engine.createdSessions.count, 1)
+    }
+
+    func testCommandFailureShowsLastTwentyStderrLinesAndRollsBack() async throws {
+        let fixture = fixture(command: #"""
+            for line in {1..25}; do printf 'stderr-%02d\n' "$line" >&2; done
+            printf '非錯誤輸出\n'
+            exit 23
+            """#)
+        let reason = try await assertFailureAndRollback(fixture)
+        XCTAssertTrue(reason.contains("初始化指令"))
+        XCTAssertTrue(reason.contains("23"))
+        XCTAssertFalse(reason.contains("stderr-05"))
+        XCTAssertTrue(reason.contains("stderr-06"))
+        XCTAssertTrue(reason.contains("stderr-25"))
+        XCTAssertFalse(reason.contains("非錯誤輸出"))
+    }
+
+    func testTimeoutRollsBack() async throws {
+        let fixture = fixture(command: "/bin/sleep 5; printf '結束'", timeout: 1)
+        let start = ContinuousClock.now
+        let reason = try await assertFailureAndRollback(fixture)
+        XCTAssertTrue(reason.contains("初始化指令"))
+        XCTAssertTrue(reason.contains("1 秒"))
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(4))
+    }
+
+    func testMissingLinkSourceRollsBack() async throws {
+        let fixture = fixture(links: ["Vendor/missing"])
+        let reason = try await assertFailureAndRollback(fixture)
+        XCTAssertTrue(reason.contains("連結"))
+        XCTAssertTrue(reason.contains("Vendor/missing"))
+        XCTAssertTrue(reason.contains("來源"))
+    }
+
+    func testExistingDestinationRollsBackWithoutRunningCommand() async throws {
+        let fixture = fixture(copies: ["tracked.txt"], command: "exit 23")
+        let reason = try await assertFailureAndRollback(fixture)
+        XCTAssertTrue(reason.contains("複製"))
+        XCTAssertTrue(reason.contains("tracked.txt"))
+        XCTAssertTrue(reason.contains("已存在"))
+        XCTAssertEqual(try String(contentsOf: repository.appendingPathComponent("tracked.txt"), encoding: .utf8), "原始內容")
+    }
+
+    func testCancellationAfterCommandStartsRollsBack() async throws {
+        let fixture = fixture(command: #"""
+            printf '開始' > started
+            /bin/sleep 10; printf '結束'
+            """#)
+        let creation = Task { try await fixture.tasks.create(draft) }
+        let started = worktree.appendingPathComponent("started")
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !files.fileExists(atPath: started.path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(files.fileExists(atPath: started.path))
+        let cancelledAt = ContinuousClock.now
+        creation.cancel()
+        do {
+            _ = try await creation.value
+            XCTFail("取消後不能建立任務")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertLessThan(ContinuousClock.now - cancelledAt, .seconds(4))
+        try await assertRolledBack(fixture)
+    }
+
+    func testAbsoluteAndEscapingPathsRollBackEvenWithoutSheetValidation() async throws {
+        let outside = parent.appendingPathComponent("outside")
+        try write("界外資料", at: outside)
+        for path in [outside.path, "../outside", "Vendor/../../outside"] {
+            let fixture = fixture(copies: [path])
+            let reason = try await assertFailureAndRollback(fixture)
+            XCTAssertTrue(reason.contains("複製"))
+            XCTAssertTrue(reason.contains("相對路徑"))
+            XCTAssertFalse(files.fileExists(atPath: worktree.deletingLastPathComponent()
+                .appendingPathComponent("outside").path))
+        }
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "界外資料")
+    }
+
+    func testDestinationParentSymlinkCannotWriteOutsideWorktree() async throws {
+        let vendor = repository.appendingPathComponent("Vendor")
+        try write("原有資料", at: vendor.appendingPathComponent("item"))
+        let fixture = fixture(links: ["Vendor"], copies: ["Vendor/item"])
+        let reason = try await assertFailureAndRollback(fixture)
+        XCTAssertTrue(reason.contains("複製"))
+        XCTAssertTrue(reason.contains("worktree"))
+        XCTAssertEqual(try String(contentsOf: vendor.appendingPathComponent("item"), encoding: .utf8), "原有資料")
+    }
+
+    func testSourceSymlinkOutsideRepositoryCannotBeCopied() async throws {
+        let outside = parent.appendingPathComponent("outside")
+        try write("界外資料", at: outside)
+        try files.createSymbolicLink(at: repository.appendingPathComponent(".env"), withDestinationURL: outside)
+        let reason = try await assertFailureAndRollback(fixture(copies: [".env"]))
+        XCTAssertTrue(reason.contains("來源必須位於 repository 內"))
+    }
+
+    func testSheetSelectsInvalidPathLineAndKeepsSettingsUnsaved() throws {
+        let fixture = fixture(registeredProject: false)
+        let owner = makeSheetOwner()
+        defer { closeSheets(on: owner) }
+        let sheet = try presentSheet(for: fixture, on: owner)
+        let links = try editor("連結清單", in: sheet)
+        let copies = try editor("複製清單", in: sheet)
+        links.string = "Vendor/Kit\n../outside"
+        try saveButton(in: sheet).performClick(nil)
+        XCTAssertTrue(owner.attachedSheet === sheet)
+        XCTAssertTrue(visibleLabels(in: sheet).contains { $0.contains("連結清單第 2 列") })
+        XCTAssertEqual((links.string as NSString).substring(with: links.selectedRange()), "../outside")
+        XCTAssertTrue(fixture.workspaces.projects.isEmpty)
+
+        links.string = "Vendor/Kit"
+        copies.string = "/outside"
+        try saveButton(in: sheet).performClick(nil)
+        XCTAssertTrue(owner.attachedSheet === sheet)
+        XCTAssertTrue(visibleLabels(in: sheet).contains { $0.contains("複製清單第 1 列") })
+        XCTAssertEqual((copies.string as NSString).substring(with: copies.selectedRange()), "/outside")
+        XCTAssertTrue(fixture.workspaces.projects.isEmpty)
+    }
+
+    func testSheetSavesAndReloadsProjectSettings() throws {
+        let fixture = fixture(registeredProject: false)
+        let owner = makeSheetOwner()
+        defer { closeSheets(on: owner) }
+        let sheet = try presentSheet(for: fixture, on: owner)
+        let setup = WorktreeSetup(links: ["Vendor/Kit", "Vendor/Resources"], copies: [".env"],
+                                  command: "printf '%s\\n' setup > initialized", timeout: 420)
+        try editor("連結清單", in: sheet).string = setup.links.joined(separator: "\n")
+        try editor("複製清單", in: sheet).string = ".env"
+        try editor("初始化指令", in: sheet).string = try XCTUnwrap(setup.command)
+        let timeout = try timeout(in: sheet)
+        XCTAssertEqual(timeout.stringValue, "300")
+        timeout.stringValue = "1801"
+        try saveButton(in: sheet).performClick(nil)
+        XCTAssertTrue(owner.attachedSheet === sheet)
+        XCTAssertTrue(visibleLabels(in: sheet).contains { $0.contains("1800 秒") })
+        XCTAssertTrue(fixture.workspaces.projects.isEmpty)
+
+        timeout.stringValue = "420"
+        try saveButton(in: sheet).performClick(nil)
+        XCTAssertNil(owner.attachedSheet)
+        XCTAssertEqual(fixture.workspaces.project(forRepository: repository.path)?.worktreeSetup, setup)
+        let persisted = try JSONDecoder().decode(
+            WorkspaceDocument.self, from: JSONEncoder().encode(fixture.workspaces.document))
+        XCTAssertEqual(persisted.projects.first?.worktreeSetup, setup)
+
+        let reopened = try presentSheet(for: fixture, on: owner)
+        XCTAssertEqual(try editor("連結清單", in: reopened).string, "Vendor/Kit\nVendor/Resources")
+        XCTAssertEqual(try editor("複製清單", in: reopened).string, ".env")
+        XCTAssertEqual(try editor("初始化指令", in: reopened).string, setup.command)
+        XCTAssertEqual(try self.timeout(in: reopened).stringValue, "420")
+    }
+
+    func testRendersPopulatedSheetOffscreen() throws {
+        let fixture = fixture(
+            links: ["Vendor/GhosttyKit.xcframework", "Vendor/GhosttyResources"], copies: [".env"],
+            command: "printf '%s\\n' \"$SPLEX_WORKTREE\" > initialized", timeout: 420)
+        let sheet = WorktreeSetupSheet(repositoryRoot: repository.path, workspaces: fixture.workspaces, tasks: fixture.tasks)
+        let view = try XCTUnwrap(sheet.panel.contentView)
+        let backdrop = ScreenshotBackground(frame: view.bounds)
+        sheet.panel.appearance = NSAppearance(named: .aqua)
+        sheet.panel.contentView = backdrop
+        view.frame = backdrop.bounds
+        backdrop.addSubview(view)
+        backdrop.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(backdrop.bitmapImageRepForCachingDisplay(in: backdrop.bounds))
+        backdrop.cacheDisplay(in: backdrop.bounds, to: bitmap)
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        XCTAssertGreaterThan(bitmap.pixelsWide, 520)
+        if let path = ProcessInfo.processInfo.environment["SPLEX_WORKTREE_SETUP_SCREENSHOT"] {
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+    }
+
+    private func makeSheetOwner() -> NSWindow {
+        let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                             styleMask: [.titled], backing: .buffered, defer: true)
+        owner.orderFront(nil)
+        return owner
+    }
+
+    private func closeSheets(on owner: NSWindow) {
+        owner.attachedSheet.map(owner.endSheet)
+        owner.orderOut(nil)
+    }
+
+    private func presentSheet(for fixture: Fixture, on owner: NSWindow) throws -> NSWindow {
+        WorktreeSetupSheet.present(repositoryRoot: repository.path, on: owner, workspaces: fixture.workspaces,
+                                   tasks: fixture.tasks)
+        return try XCTUnwrap(owner.attachedSheet)
+    }
+
+    private func editor(_ name: String, in sheet: NSWindow) throws -> NSTextView {
+        try XCTUnwrap(descendants(NSTextView.self, in: sheet.contentView).first { $0.accessibilityLabel() == name })
+    }
+
+    private func timeout(in sheet: NSWindow) throws -> NSTextField {
+        try XCTUnwrap(descendants(NSTextField.self, in: sheet.contentView).first {
+            $0.identifier?.rawValue == "worktreeSetupTimeout"
+        })
+    }
+
+    private func saveButton(in sheet: NSWindow) throws -> NSButton {
+        try XCTUnwrap(descendants(NSButton.self, in: sheet.contentView).first { $0.title == "儲存" })
+    }
+
+    private func visibleLabels(in sheet: NSWindow) -> [String] {
+        descendants(NSTextField.self, in: sheet.contentView).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+    }
+
+    private func descendants<View: NSView>(_ type: View.Type, in root: NSView?) -> [View] {
+        guard let root else { return [] }
+        return root.subviews.flatMap { child in
+            [(child as? View)].compactMap { $0 } + descendants(type, in: child)
+        }
+    }
+
+    private var draft: TaskManager.Draft {
+        TaskManager.Draft(repositoryRoot: repository.path, baseBranch: "main", name: "Setup", prompt: "測試初始化")
+    }
+
+    private var worktree: URL {
+        URL(fileURLWithPath: TaskSlug.worktreePath(for: "setup", repositoryRoot: repository.path), isDirectory: true)
+    }
+
+    private struct Fixture {
+        let tasks: TaskManager
+        let workspaces: WorkspaceManager
+        let engine: FakeTerminalEngine
+    }
+
+    private func fixture(
+        links: [String] = [], copies: [String] = [], command: String? = nil,
+        timeout: TimeInterval = 300, registeredProject: Bool = true
+    ) -> Fixture {
+        let project = ProjectModel(
+            id: ProjectID(), name: "Repo", rootDirectory: repository.path,
+            environment: ["SETUP_FIXTURE": "專案值", "SPLEX_SOURCE_ROOT": "錯誤的預設值",
+                          "SPLEX_WORKTREE": "錯誤的預設值", "ZDOTDIR": shellHome.path],
+            worktreeSetup: WorktreeSetup(links: links, copies: copies, command: command, timeout: timeout))
+        let engine = FakeTerminalEngine()
+        let workspaces = WorkspaceManager(
+            document: WorkspaceDocument(projects: registeredProject ? [project] : []),
+            sessions: TerminalSessionManager(engine: engine),
+            autosaver: nil)
+        let tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in })
+        return Fixture(tasks: tasks, workspaces: workspaces, engine: engine)
+    }
+
+    private func assertFailureAndRollback(
+        _ fixture: Fixture, file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> String {
+        let reason: String
+        do {
+            _ = try await fixture.tasks.create(draft)
+            XCTFail("初始化失敗時不能建立任務", file: file, line: line)
+            reason = ""
+        } catch {
+            reason = TaskManager.describe(error)
+        }
+        try await assertRolledBack(fixture, file: file, line: line)
+        return reason
+    }
+
+    private func assertRolledBack(_ fixture: Fixture, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let branchExists = try await git.branchExists("task/setup", repository: repository.path)
+        XCTAssertFalse(branchExists, file: file, line: line)
+        XCTAssertFalse(files.fileExists(atPath: worktree.path), file: file, line: line)
+        XCTAssertTrue(fixture.tasks.tasks.isEmpty, file: file, line: line)
+        XCTAssertTrue(fixture.workspaces.workspaces.isEmpty, file: file, line: line)
+        XCTAssertTrue(fixture.engine.createdSessions.isEmpty, file: file, line: line)
+    }
+
+    private func write(_ text: String, at url: URL) throws {
+        try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+
+    private func runGit(_ arguments: [String]) async throws {
+        _ = try await git.runner.run(
+            ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"] + arguments, in: repository.path, isReadOnly: false,
+            environment: ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"])
+    }
+
+    private final class ScreenshotBackground: NSView {
+        override var isOpaque: Bool { true }
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(rect: dirtyRect).fill()
+        }
+    }
+}

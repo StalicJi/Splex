@@ -1162,14 +1162,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
     /// 任務 Workspace 編輯該任務 repository 的 Project；已關聯 Project 的一般 Workspace 編輯那個 Project。
     /// 任務的 repository 路徑原樣傳入，`linkTaskWorkspaces` 以字串比對任務紀錄。
-    private var checksRepositoryRoot: String? {
+    private var projectSettingsRepositoryRoot: String? {
         if let task = selectedTask { return task.repositoryRoot }
         return manager.selectedWorkspace.flatMap { manager.project($0.projectID)?.rootDirectory }
     }
 
     @objc func editTaskChecks(_ sender: Any?) {
-        guard let window, let root = checksRepositoryRoot else { return }
+        guard let window, let root = projectSettingsRepositoryRoot else { return }
         ProjectChecksSheet.present(repositoryRoot: root, on: window, workspaces: manager, tasks: tasks)
+    }
+
+    @objc func editWorktreeSetup(_ sender: Any?) {
+        guard let window, let root = projectSettingsRepositoryRoot else { return }
+        WorktreeSetupSheet.present(repositoryRoot: root, on: window, workspaces: manager, tasks: tasks)
     }
 
     @objc func toggleTaskCheck(_ sender: Any?) {
@@ -1744,8 +1749,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 menuItem.title = task?.state == .reviewing ? "回到終端機" : "審閱變更"
             }
             return isTaskMenuItemEnabled(menuItem.action, for: task)
-        case #selector(editTaskChecks(_:)):
-            return checksRepositoryRoot != nil
+        case #selector(editTaskChecks(_:)), #selector(editWorktreeSetup(_:)):
+            return projectSettingsRepositoryRoot != nil
         case #selector(toggleTaskCheck(_:)):
             let task = selectedTask
             menuItem.title = task.map { taskChecks.isRunningOrQueued($0.id) } == true ? "停止檢查" : "執行檢查"
