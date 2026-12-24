@@ -1511,13 +1511,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func jump(to target: QuickJumpTarget) {
         switch target {
         case .workspace(let workspaceID):
+            guard manager.workspace(workspaceID) != nil else { return }
             manager.selectWorkspace(workspaceID)
-            content.focusActiveTerminal(force: true)
+            uncoverAndFocusTerminal(of: workspaceID)
         case .tab(let workspaceID, let tabID):
             guard manager.workspace(workspaceID)?.tabs.contains(where: { $0.id == tabID }) == true else { return }
             manager.selectTab(tabID, in: workspaceID)
             manager.selectWorkspace(workspaceID)
-            content.focusActiveTerminal(force: true)
+            uncoverAndFocusTerminal(of: workspaceID)
         case .pane(let workspaceID, let paneID):
             guard manager.focusPane(paneID, in: workspaceID) else { return }
             uncoverAndFocusTerminal(of: workspaceID)

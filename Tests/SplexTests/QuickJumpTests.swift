@@ -8,6 +8,17 @@ final class QuickJumpTests: XCTestCase {
         override var acceptsFirstResponder: Bool { true }
     }
 
+    private struct NotARepository: GitRepository {
+        func refs() async throws -> GitRefs { throw GitError.notARepository }
+        func fetch() async throws { throw GitError.notARepository }
+        func log(ref: String, skip: Int, limit: Int) async throws -> [GitCommit] { throw GitError.notARepository }
+        func commits(matching abbreviatedSHA: String) async throws -> [GitCommitMatch] { throw GitError.notARepository }
+        func commitDetail(sha: String) async throws -> GitCommitDetail { throw GitError.notARepository }
+        func diff(of change: GitFileChange, in commit: GitCommit) async throws -> GitDiff { throw GitError.notARepository }
+        func tree(sha: String, directory: String) async throws -> [GitTreeEntry] { throw GitError.notARepository }
+        func fileContent(sha: String, path: String) async throws -> GitFileContent { throw GitError.notARepository }
+    }
+
     private let engine = FakeTerminalEngine()
     private lazy var manager = WorkspaceManager(
         document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
@@ -22,7 +33,8 @@ final class QuickJumpTests: XCTestCase {
         _ = NSApplication.shared
         let issueList = makeIssueListDoubles()
         engine.makeFocusView = { TerminalFocusView() }
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, makeGitRepository: { _ in NotARepository() },
+            logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         addTeardownBlock { @MainActor in
             for case let panel as QuickJumpPanel in controller.window?.childWindows ?? [] { panel.dismiss() }
@@ -191,6 +203,52 @@ final class QuickJumpTests: XCTestCase {
         XCTAssertNil(tabPanel.parent)
         XCTAssertEqual(manager.selectedWorkspace?.id, destination)
         XCTAssertEqual(manager.selectedWorkspace?.selectedTabID, tab.id)
+    }
+
+    func testJumpToTabClosesGitHistoryAndFocusesTargetPane() throws {
+        let controller = makeWindowController()
+        let window = try XCTUnwrap(controller.window)
+        let workspaceID = try workspace("開發")
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        let target = try XCTUnwrap(engine.createdSessions.last)
+        manager.renameTab(tab.id, in: workspaceID, to: "部署")
+        manager.newTab(in: workspaceID)
+        XCTAssertNotEqual(manager.selectedWorkspace?.selectedTabID, tab.id)
+        controller.toggleGitHistory(nil)
+        XCTAssertTrue(controller.isGitHistoryVisible)
+
+        let (panel, view) = try open(controller)
+        search("部署", in: view)
+        try command(#selector(NSResponder.insertNewline(_:)), in: view)
+
+        XCTAssertNil(panel.parent)
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTabID, tab.id)
+        XCTAssertFalse(controller.isGitHistoryVisible)
+        XCTAssertFalse(target.view.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.firstResponder === target.focusView)
+    }
+
+    func testJumpToWorkspaceClosesItsGitHistoryAndFocusesTargetPane() throws {
+        let controller = makeWindowController()
+        let window = try XCTUnwrap(controller.window)
+        let destination = try workspace("目的地")
+        let target = try XCTUnwrap(engine.createdSessions.last)
+        controller.toggleGitHistory(nil)
+        XCTAssertTrue(controller.isGitHistoryVisible)
+        XCTAssertTrue(target.view.isHiddenOrHasHiddenAncestor)
+        _ = try workspace("起點")
+        controller.toggleGitHistory(nil)
+        XCTAssertTrue(controller.isGitHistoryVisible)
+
+        let (panel, view) = try open(controller)
+        search("目的地", in: view)
+        try command(#selector(NSResponder.insertNewline(_:)), in: view)
+
+        XCTAssertNil(panel.parent)
+        XCTAssertEqual(manager.selectedWorkspace?.id, destination)
+        XCTAssertFalse(controller.isGitHistoryVisible)
+        XCTAssertFalse(target.view.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.firstResponder === target.focusView)
     }
 
     func testSingleClickJumpsToResultAndDismissesPanel() throws {
