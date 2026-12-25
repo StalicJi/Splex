@@ -332,7 +332,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             } catch {
                 createTask = nil
                 progress.stopAnimation(nil)
-                showError(TaskManager.describe(error))
+                showError((error as? WorktreeSetupError)?.formMessage ?? TaskManager.describe(error))
                 updateState()
             }
         }

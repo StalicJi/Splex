@@ -115,10 +115,43 @@ final class WorktreeSetupTests: XCTestCase {
         XCTAssertFalse(status.text.contains("node_modules"))
     }
 
+    func testUnignoredLinkSourceRollsBackWithoutWritingSharedExclude() async throws {
+        try await configureNodeModules(ignore: "")
+        let exclude = repository.appendingPathComponent(".git/info/exclude")
+        let original = try Data(contentsOf: exclude)
+
+        let reason = try await assertFailureAndRollback(fixture(links: ["node_modules"]))
+
+        XCTAssertTrue(reason.contains("連結「node_modules」失敗"))
+        XCTAssertTrue(reason.contains("主 repo"))
+        XCTAssertTrue(reason.contains(".gitignore"))
+        XCTAssertEqual(try Data(contentsOf: exclude), original)
+    }
+
+    func testCopyIgnoredOnlyInSourceRollsBackWithoutWritingSharedExclude() async throws {
+        let ignore = repository.appendingPathComponent(".gitignore")
+        try write("Vendor/\n", at: ignore)
+        try await runGit(["add", ".gitignore"])
+        try await runGit(["commit", "-qm", "基底分支無本機設定的忽略規則"])
+        try write("Vendor/\n.env\n", at: ignore)
+        try write("EXAMPLE=fixture", at: repository.appendingPathComponent(".env"))
+        let exclude = repository.appendingPathComponent(".git/info/exclude")
+        let original = try Data(contentsOf: exclude)
+
+        let source = try await git.runner.run(["check-ignore", "-q", "--", ".env"], in: repository.path)
+        XCTAssertEqual(source.exitCode, 0)
+        let reason = try await assertFailureAndRollback(fixture(copies: [".env"]))
+
+        XCTAssertTrue(reason.contains("複製「.env」失敗"))
+        XCTAssertTrue(reason.contains("未被 Git 忽略"))
+        XCTAssertEqual(try Data(contentsOf: exclude), original)
+    }
+
     func testMissingCommonInfoDirectoryIsCreatedAndLinkRuleIsLiteral() async throws {
         let info = repository.appendingPathComponent(".git/info")
         try files.removeItem(at: info)
         let path = "cache[dev]*? "
+        try write(#"/cache\[dev\]\*\?\ /"# + "\n", at: repository.appendingPathComponent(".gitignore"))
         try write("本機依賴", at: repository.appendingPathComponent(path + "/package"))
 
         _ = try await fixture(links: [path]).tasks.create(draft)
@@ -141,6 +174,7 @@ final class WorktreeSetupTests: XCTestCase {
 
     func testIgnoreNegationOverridesSharedExcludeAndRollsBack() async throws {
         try await configureNodeModules(ignore: "node_modules/\n!/node_modules\n")
+        try write("node_modules/\n", at: repository.appendingPathComponent(".gitignore"))
 
         let reason = try await assertFailureAndRollback(fixture(links: ["node_modules"]))
         XCTAssertTrue(reason.contains("連結「node_modules」失敗"))
@@ -180,6 +214,70 @@ final class WorktreeSetupTests: XCTestCase {
         XCTAssertTrue(reason.contains("stderr-06"))
         XCTAssertTrue(reason.contains("stderr-25"))
         XCTAssertFalse(reason.contains("非錯誤輸出"))
+    }
+
+    func testControlResponseAndCLIKeepSetupStderrPrivate() async throws {
+        let fixture = fixture(command: failingCommand(emit: [Self.fakeCredential, Self.stderrMarker]))
+        let response = try await requestNewTask(using: fixture)
+        guard case let .failure(code, message) = response else {
+            return XCTFail("初始化指令失敗應拒絕建立任務")
+        }
+        let expected = "初始化指令失敗：結束碼 23。\n要看詳細輸出請改從 Splex 的新任務表單建立。"
+        XCTAssertEqual(code, .internal)
+        XCTAssertTrue(message == expected, "控制回應只包含摘要與表單提示")
+        XCTAssertFalse(message.contains(Self.fakeCredential))
+        XCTAssertFalse(message.contains(Self.stderrMarker))
+
+        let printed = ControlCommandLine.render(response, json: false)
+        XCTAssertEqual(printed.exitCode, 1)
+        XCTAssertTrue(printed.stdout.isEmpty)
+        XCTAssertTrue(printed.stderr == "splex: \(expected)\n")
+        let json = ControlCommandLine.render(response, json: true)
+        XCTAssertEqual(json.exitCode, 1)
+        XCTAssertFalse(json.stdout.contains(Self.fakeCredential))
+        XCTAssertFalse(json.stdout.contains(Self.stderrMarker))
+        XCTAssertTrue(fixture.tasks.tasks.isEmpty)
+        XCTAssertEqual(fixture.workspaces.workspaces.count, 1, "只留下發出控制請求的 Workspace")
+    }
+
+    func testNewTaskSheetShowsOnlyRedactedSetupStderr() throws {
+        let fixture = fixture(command: failingCommand(emit: [Self.fakeCredential, Self.stderrMarker]))
+        let owner = makeSheetOwner()
+        defer { closeSheets(on: owner) }
+        NewTaskSheet.present(tasks: fixture.tasks, workspaces: fixture.workspaces, directory: repository.path, window: owner)
+        let sheet = try XCTUnwrap(owner.attachedSheet)
+        let name = try XCTUnwrap(descendants(NSTextField.self, in: sheet.contentView).first { $0.placeholderString == "任務名稱" })
+        name.stringValue = draft.name
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: name)
+        let prompt = try XCTUnwrap(descendants(NSTextView.self, in: sheet.contentView).first { !$0.isFieldEditor })
+        prompt.string = draft.prompt
+        prompt.didChangeText()
+        let create = try XCTUnwrap(descendants(NSButton.self, in: sheet.contentView).first { $0.title == "建立" })
+        waitUntil("新任務表單可以送出") { create.isEnabled }
+        create.performClick(nil)
+        waitUntil("新任務表單顯示初始化失敗") {
+            self.visibleLabels(in: sheet).contains { $0.hasPrefix("初始化指令失敗") }
+        }
+
+        let message = try XCTUnwrap(visibleLabels(in: sheet).first { $0.hasPrefix("初始化指令失敗") })
+        XCTAssertTrue(message.contains("結束碼 23。"))
+        XCTAssertTrue(message.contains(Self.stderrMarker))
+        XCTAssertTrue(message.contains("[已遮蔽]"))
+        XCTAssertFalse(message.contains(Self.fakeCredential))
+        XCTAssertTrue(fixture.tasks.tasks.isEmpty)
+    }
+
+    func testSetupErrorDescriptionContainsOnlyTheSummary() async throws {
+        let fixture = fixture(command: failingCommand(emit: [Self.fakeCredential, Self.stderrMarker]))
+        do {
+            _ = try await fixture.tasks.create(draft)
+            XCTFail("初始化指令失敗應回傳錯誤")
+        } catch {
+            let setupError = try XCTUnwrap(error as? WorktreeSetupError)
+            XCTAssertTrue(setupError.errorDescription == "初始化指令失敗：結束碼 23。")
+            XCTAssertTrue(TaskManager.describe(error) == "初始化指令失敗：結束碼 23。")
+        }
+        try await assertRolledBack(fixture)
     }
 
     func testCommandFailureRedactsCredentialsAndPreservesOtherTextAndLines() async throws {
@@ -593,6 +691,38 @@ final class WorktreeSetupTests: XCTestCase {
         let engine: FakeTerminalEngine
     }
 
+    private static let fakeCredential = "ghp_FAKE0000000000000000000000000000000000"
+    private static let stderrMarker = "SETUP_MARKER_LINE"
+
+    private struct NoAuditLog: ControlAuditLog {
+        func record(_ entry: ControlAuditEntry) {}
+    }
+
+    private func requestNewTask(using fixture: Fixture) async throws -> ControlResponse {
+        let workspaces = fixture.workspaces
+        let tasks = fixture.tasks
+        let requester = try workspaces.createWorkspace(name: "測試主控", workingDirectory: repository.path, linkToProject: false)
+        let tab = try XCTUnwrap(workspaces.workspace(requester)?.tabs.first)
+        let session = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+        let registry = SessionTokenRegistry(
+            isLive: { workspaces.liveSession($0) != nil }, randomBytes: { Array(repeating: 7, count: $0) })
+        let fakeToken = try XCTUnwrap(registry.issue(for: session))
+        let state = AgentStopState(agentPaneStatus: { _ in .none }, workspaceStatus: { _ in nil })
+        let activity = ProcessActivityHolder()
+        let handler = ControlCommandHandler(
+            registry: registry, workspaces: workspaces, tasks: tasks,
+            summaries: AgentSummaries(workspaces: workspaces, agentState: state, tabPaneStatus: { _ in .none }),
+            taskWaits: AgentWaitCoordinator(poll: { _ in nil }, scheduleDeadline: { _, _ in }, activity: activity),
+            tabWaits: AgentWaitCoordinator(poll: { _ in nil }, scheduleDeadline: { _, _ in }, activity: activity),
+            launcher: TabAgentLauncher(workspaces: workspaces),
+            closer: TabAgentCloser(workspaces: workspaces, agentState: state),
+            discarder: TaskDiscarder(tasks: tasks, workspaces: workspaces, agentState: state),
+            refreshAgents: { $0() }, log: NoAuditLog(), activity: activity)
+        let arguments = TaskNewArguments(name: draft.name, prompt: draft.prompt, base: nil, repo: nil)
+        return await handler.handle(ControlRequest(
+            version: ControlProtocol.version, token: fakeToken, cwd: repository.path, command: .taskNew(arguments)))
+    }
+
     private func fixture(
         links: [String] = [], copies: [String] = [], command: String? = nil,
         timeout: TimeInterval = 300, registeredProject: Bool = true
@@ -620,7 +750,7 @@ final class WorktreeSetupTests: XCTestCase {
             XCTFail("初始化失敗時不能建立任務", file: file, line: line)
             reason = ""
         } catch {
-            reason = TaskManager.describe(error)
+            reason = (error as? WorktreeSetupError)?.formMessage ?? TaskManager.describe(error)
         }
         try await assertRolledBack(fixture, file: file, line: line)
         return reason

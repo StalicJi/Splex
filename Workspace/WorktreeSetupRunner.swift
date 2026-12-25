@@ -2,10 +2,21 @@ import Darwin
 import Foundation
 
 struct WorktreeSetupError: LocalizedError {
-    let step: String
-    let reason: String
+    let summary: String
+    private let stderrTail: String?
 
-    var errorDescription: String? { "\(step)失敗：\(reason)" }
+    init(step: String, reason: String, stderrTail: String? = nil) {
+        summary = "\(step)失敗：\(reason)"
+        self.stderrTail = stderrTail
+    }
+
+    var errorDescription: String? { summary }
+
+    /// 只有新任務表單會顯示已遮蔽的指令輸出。
+    var formMessage: String {
+        guard let stderrTail, !stderrTail.isEmpty else { return summary }
+        return "\(summary)\n\(stderrTail)"
+    }
 }
 
 enum WorktreeSetupRunner {
@@ -63,7 +74,7 @@ enum WorktreeSetupRunner {
             if lines.last?.isEmpty == true { lines.removeLast() }
             let tail = lines.suffix(20).joined(separator: "\n")
             let status = "結束碼 \(result.exitCode)。"
-            throw WorktreeSetupError(step: step, reason: tail.isEmpty ? status : "\(status)\n\(tail)")
+            throw WorktreeSetupError(step: step, reason: status, stderrTail: tail)
         }
     }
 
@@ -93,19 +104,23 @@ enum WorktreeSetupRunner {
 
             do {
                 let target = try destination(for: relative, step: step)
+                let excludes = WorktreeSetupExcludes(repository: source.path, worktree: worktree.path)
                 switch operation {
                 case .link:
                     try files.createSymbolicLink(at: target, withDestinationURL: sourceItem)
-                    try await WorktreeSetupExcludes(worktree: worktree.path).ensureIgnored(relative, step: step)
+                    try await excludes.ensureLinkIgnored(relative, step: step)
                 case .copy:
                     try files.copyItem(at: resolvedSource, to: target)
+                    try await excludes.requireCopyIgnored(relative, step: step)
                 }
             } catch is CancellationError {
                 throw CancellationError()
             } catch let error as WorktreeSetupError {
                 throw error
+            } catch is GitError {
+                throw WorktreeSetupError(step: step, reason: "無法確認 Git 忽略狀態。")
             } catch {
-                throw WorktreeSetupError(step: step, reason: await TaskManager.describe(error))
+                throw WorktreeSetupError(step: step, reason: error.localizedDescription)
             }
         }
 

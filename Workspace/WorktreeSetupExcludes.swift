@@ -3,11 +3,15 @@ import Foundation
 
 /// Linked worktree 與主 repo 共用 info/exclude，規則要以新 worktree 裡的 symlink 為準。
 struct WorktreeSetupExcludes {
+    let repository: String
     let worktree: String
     private let git = GitCommandRunner()
 
-    func ensureIgnored(_ path: String, step: String) async throws {
-        if try await isIgnored(path) { return }
+    func ensureLinkIgnored(_ path: String, step: String) async throws {
+        guard try await isIgnored(path, in: repository, checkingIndex: true) else {
+            throw WorktreeSetupError(step: step, reason: "來源未被 Git 忽略，請先在主 repo 的 .gitignore 忽略這個路徑。")
+        }
+        if try await isIgnored(path, in: worktree, checkingIndex: false) { return }
         let rule = try Self.rule(for: path, step: step)
         let result = try await git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: worktree)
         var directory = result.text
@@ -26,14 +30,24 @@ struct WorktreeSetupExcludes {
         } catch {
             throw WorktreeSetupError(step: step, reason: "無法寫入共用的 info/exclude：\(error.localizedDescription)")
         }
-        guard try await isIgnored(path) else {
+        guard try await isIgnored(path, in: worktree, checkingIndex: false) else {
             throw WorktreeSetupError(step: step, reason: "寫入共用的 info/exclude 後仍未被 Git 忽略。")
         }
     }
 
-    private func isIgnored(_ path: String) async throws -> Bool {
+    func requireCopyIgnored(_ path: String, step: String) async throws {
+        let untracked = try await git.run(
+            ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", path],
+            in: worktree, maxOutputBytes: 1)
+        guard untracked.data.isEmpty else {
+            throw WorktreeSetupError(step: step, reason: "複製內容在新 worktree 未被 Git 忽略。")
+        }
+    }
+
+    private func isIgnored(_ path: String, in directory: String, checkingIndex: Bool) async throws -> Bool {
+        let indexOption = checkingIndex ? [] : ["--no-index"]
         let result = try await git.run(
-            ["check-ignore", "--no-index", "-q", "--", "./" + path], in: worktree, acceptedExitCodes: [0, 1])
+            ["check-ignore", "-q"] + indexOption + ["--", "./" + path], in: directory, acceptedExitCodes: [0, 1])
         return result.exitCode == 0
     }
 

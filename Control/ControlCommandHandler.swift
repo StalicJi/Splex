@@ -277,7 +277,7 @@ final class ControlCommandHandler {
             let rejection = Self.rejection(for: error)
             response = rejection.response
             branch = nil
-            // 初始化指令的 stderr 只回給請求端，避免把子程序輸出寫進控制記錄。
+            // 控制記錄只保留初始化失敗分類，詳細輸出由新任務表單顯示。
             outcome = error is WorktreeSetupError
                 ? "rejected \(rejection.code.rawValue): Worktree 初始化失敗"
                 : "rejected \(rejection.code.rawValue): \(rejection.message)"
@@ -684,6 +684,9 @@ final class ControlCommandHandler {
             return Rejection(code: .notFound, message: "任務已不在（可能剛被使用者合併或丟棄）。")
         case is GitError, is TaskGitError:
             return Rejection(code: .gitFailed, message: TaskManager.describe(error))
+        case let failure as WorktreeSetupError:
+            return Rejection(
+                code: .internal, message: "\(failure.summary)\n要看詳細輸出請改從 Splex 的新任務表單建立。")
         default:
             return Rejection(code: .internal, message: TaskManager.describe(error))
         }
