@@ -202,6 +202,8 @@ Bash(splex tab close:*)
 | 顯示或隱藏 Sidebar / Inspector | ⌘B / ⌃⌘I |
 | Focus Mode（只顯示終端機） | ⌥⌘F |
 | 搜尋 / 往上找 / 往下找 / 用選取文字搜尋 | ⌘F / ⌘G / ⌘⇧G / ⌘E |
+| 跳到上一個 / 下一個終端機提示列 | ⌘↑ / ⌘↓ |
+| 選取一整段指令輸出 | ⌘＋三連擊輸出內容 |
 | Git 歷史 / 我的單 | ⌥⌘G / ⌃⌘G |
 | 從 Project / Worktree 開啟 Workspace | ⇧⌘O / ⌥⌘O |
 | 快速跳轉至 Workspace、Tab、窗格或 SSH 連線 | ⌘P（輸入名稱、↑↓ 選取、Return 跳轉、Esc 關閉） |

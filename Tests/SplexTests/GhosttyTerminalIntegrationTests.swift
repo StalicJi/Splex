@@ -40,6 +40,90 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitForLine(in: session, description: "git 版本") { $0.hasPrefix("git version ") }
     }
 
+    func testPromptJumpMenuTargetsActivePaneWhileSidebarHasFocus() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let sessions = TerminalSessionManager(engine: GhosttyTerminalEngine(configSource: .files([])))
+        defer { sessions.shutdown() }
+        let manager = WorkspaceManager(document: WorkspaceDocument(), sessions: sessions, autosaver: nil)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(
+            manager: manager,
+            agentReader: ClaudeActivityReader(home: home), codexReader: CodexActivityReader(home: home),
+            logRoot: TestCheckLogs.root, gitLab: issueList.gitLab, gitHub: issueList.gitHub,
+            scopeResolver: issueList.scopeResolver)
+        let window = try XCTUnwrap(controller.window)
+        window.setFrameAutosaveName("")
+        defer { window.close() }
+
+        let workspaceID = try manager.createWorkspace(
+            name: "提示列跳轉", workingDirectory: home.path, linkToProject: false,
+            firstLaunch: SessionLaunch(command: Self.isolatedShell.command, environment: ["ZDOTDIR": home.path]))
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+        let session = try XCTUnwrap(manager.liveSession(sessionID) as? GhosttyTerminalSession)
+        preparePromptScrollback(in: session)
+        controller.focusWorkspaceList(nil)
+        let sidebarResponder = window.firstResponder
+        XCTAssertNotNil(sidebarResponder as? NSTableView)
+
+        let terminalMenu = try XCTUnwrap(MainMenu.make().item(withTitle: "終端機")?.submenu)
+        let previous = try XCTUnwrap(terminalMenu.item(withTitle: "跳到上一個提示列"))
+        let next = try XCTUnwrap(terminalMenu.item(withTitle: "跳到下一個提示列"))
+        for item in [previous, next] {
+            XCTAssertTrue(item.keyEquivalent.isEmpty)
+            XCTAssertTrue(controller.validateMenuItem(item))
+        }
+        for (item, prompt) in [(previous, "PROMPT-3"), (previous, "PROMPT-2"), (next, "PROMPT-3")] {
+            // 離屏視窗沒有 key window，直接指定 responder chain 在主視窗上找到的 action target。
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: controller, from: item))
+            waitForTopLine(prompt, in: session)
+            XCTAssertTrue(window.firstResponder === sidebarResponder)
+        }
+
+        manager.closeTab(tab.id, in: workspaceID)
+        XCTAssertFalse(controller.validateMenuItem(previous))
+        XCTAssertFalse(controller.validateMenuItem(next))
+    }
+
+    func testCommandArrowsReachGhosttyPromptBindingsAfterMenuLookup() throws {
+        engine = GhosttyTerminalEngine(configSource: .files([]))
+        let session = try startSession(Self.isolatedShell)
+        let window = try XCTUnwrap(session.view.window)
+        XCTAssertTrue(window.firstResponder === session.focusView)
+        preparePromptScrollback(in: session)
+
+        let menu = MainMenu.make()
+        for (arrow, prompt) in [(CommandVerticalArrow.up, "PROMPT-3"), (.up, "PROMPT-2"), (.down, "PROMPT-3")] {
+            let event = try arrow.event(in: window)
+            XCTAssertFalse(menu.performKeyEquivalent(with: event))
+            XCTAssertFalse(window.performKeyEquivalent(with: event))
+            window.sendEvent(event)
+            waitForTopLine(prompt, in: session)
+        }
+    }
+
+    private func preparePromptScrollback(in session: GhosttyTerminalSession) {
+        let rows = session.gridSize.rows
+        XCTAssertGreaterThan(rows, 1)
+        run(#"for n in 1 2 3; do printf '\e]133;A\aPROMPT-%s\n\e]133;C\a' "$n"; "#
+            + "repeat \(rows + 5) { print -r -- \"output-$n\" }; "
+            + #"printf '\e]133;D;0\a'; done; print -r -- SCROLLBACK-READY"#, in: session)
+        waitForLine(in: session, description: "三段輸出已印完") { $0 == "SCROLLBACK-READY" }
+        XCTAssertFalse(session.visibleText().contains("PROMPT-3"), "第三個提示列應已捲出畫面")
+    }
+
+    private func waitForTopLine(
+        _ expected: String, in session: GhosttyTerminalSession, line: UInt = #line
+    ) {
+        waitUntil("畫面第一行是 \(expected)", line: line) {
+            session.visibleText().components(separatedBy: "\n").first == expected
+        } onTimeout: {
+            "目前畫面內容：\n\(session.visibleText())"
+        }
+    }
+
     /// 終端機裡的程式要求滑鼠回報（全螢幕的 TUI，例如 Claude Code 的按鈕）時，點擊要送進程式，不能被 Splex 吃掉。
     func testClicksReachProgramsThatAskForMouseReports() throws {
         let session = try startSession(Self.isolatedShell)

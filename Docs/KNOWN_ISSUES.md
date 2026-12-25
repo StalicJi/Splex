@@ -36,6 +36,7 @@
 - 長指令完成提示：Workspace「預設指令」窗格（`command`）同樣沒有 shell integration，例如設成 `/bin/bash`（Apple bash 被 Ghostty 排除）或 `tmux`。
 - 長指令完成提示：`exec zsh`（例如 `omz reload`）之後 shell integration 消失，不再提示。
 - 長指令完成提示：Ghostty 設定 `shell-integration = none` 或 shell 不支援時功能不作用，也不警告。
+- 提示列跳轉與整段輸出選取需要 shell integration 送出的 OSC 133 標記。沒有這些標記的窗格（例如以 `-lic` 啟動的任務窗格、使用 Workspace 預設指令的窗格，或執行 `exec zsh` 後的窗格）與使用替代畫面的全螢幕 TUI 裡，⌘↑／⌘↓ 和「終端機」選單的提示列跳轉都沒有反應，⌘＋三連擊也無法選取一整段指令輸出。
 - 長指令完成提示：`ssh`、`docker exec` 等前景程式裡面的指令不提示，只在程式本身結束時判斷。
 - 長指令完成提示：背景工作（`&`）跑完時沒有事件，不提示。
 - 長指令完成提示：`sudo …`（讀不到 root 程序的 argv）與以 subshell 開頭的管線沒有指令名稱。
