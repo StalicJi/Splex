@@ -146,6 +146,59 @@ final class AttentionInboxTests: XCTestCase {
         try assertBell(bell, symbol: "bell", highlighted: false)
     }
 
+    func testManualCodexPaneShowsSQLiteReadFailureInMenu() throws {
+        let codex = try CodexHomeFixture()
+        addTeardownBlock { codex.remove() }
+        try codex.writeCorruptDatabase(version: 6)
+        _ = try workspace("背景")
+        let pane = try XCTUnwrap(engine.createdSessions.last)
+        let process = AgentProcess(pid: 4242, startedAt: Date(), workingDirectory: "/work/背景")
+        pane.codingAgent = .codex
+        pane.foregroundProcessID = process.pid
+        pane.simulateTitleChange("手動 Codex")
+        _ = try workspace("目前")
+        let (tasks, controller) = try makeController(tasks: [], codex: (codex.home, process))
+        XCTAssertTrue(tasks.tasks.isEmpty)
+        XCTAssertTrue(manager.tabAgents.isEmpty)
+
+        let refreshed = expectation(description: "讀完 Codex 狀態")
+        controller.refreshAgents { refreshed.fulfill() }
+        wait(for: [refreshed], timeout: 5)
+
+        let item = try XCTUnwrap(menu(in: controller).items.first {
+            $0.attributedTitle?.string.hasPrefix("背景 · 手動 Codex\n") == true
+        })
+        XCTAssertEqual(item.attributedTitle?.string, "背景 · 手動 Codex\n無法讀取 state_6.sqlite（SQLite 錯誤 26）")
+    }
+
+    func testSplitRatioChangeDoesNotRebuildAttentionInbox() throws {
+        let background = try workspace("背景")
+        let task = makeTask("修正登入", workspaceID: background, state: .reviewing)
+        let start = try workspace("目前")
+        let tab = try XCTUnwrap(manager.workspace(start)?.selectedTab)
+        _ = try XCTUnwrap(manager.split(tab.activePaneID, placement: .right, in: start))
+        let (_, controller) = try makeController(tasks: [task])
+        var status = checkStatus(.failed(step: 0))
+        controller.checkStatusProvider = { [self] id in id == task.id ? status : checkStatus(.none) }
+        let bell = try XCTUnwrap(controller.window?.toolbar?.flattenedItems.first {
+            $0.itemIdentifier == MainWindowController.notificationsToolbarItem
+        })
+        controller.taskChecks.setAttachesFailure(false, for: task.id)
+        try assertBell(bell, symbol: "bell.badge", highlighted: true)
+
+        // 先換底層資料但不發檢查變更通知。若拖曳重算清單，鈴鐺會提前恢復平常樣式。
+        status = checkStatus(.passed)
+        manager.setSplitRatio(0.65, at: [], tab: tab.id, in: start)
+
+        XCTAssertEqual(manager.workspace(start)?.selectedTab?.layout.ratio(at: []), 0.65)
+        try assertBell(bell, symbol: "bell.badge", highlighted: true)
+
+        let refreshed = expectation(description: "代理定期刷新路徑會重算清單")
+        controller.refreshAgents { refreshed.fulfill() }
+        wait(for: [refreshed], timeout: 5)
+        try assertBell(bell, symbol: "bell", highlighted: false)
+    }
+
     private func makeScene() throws -> Scene {
         let start = try workspace("W1")
         let failedID = try workspace("W2")
@@ -184,7 +237,8 @@ final class AttentionInboxTests: XCTestCase {
     }
 
     private func makeController(
-        tasks records: [TaskModel], prepare: (ClaudeHomeFixture) throws -> Void = { _ in }
+        tasks records: [TaskModel], codex: (home: URL, process: AgentProcess)? = nil,
+        prepare: (ClaudeHomeFixture) throws -> Void = { _ in }
     ) throws -> (TaskManager, MainWindowController) {
         _ = NSApplication.shared
         let home = try ClaudeHomeFixture()
@@ -195,7 +249,11 @@ final class AttentionInboxTests: XCTestCase {
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
             manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: home.home),
-            codexReader: CodexActivityReader(home: home.home), inspectProcess: { _ in nil },
+            codexReader: CodexActivityReader(home: codex?.home ?? home.home),
+            inspectProcess: { pid in
+                guard let process = codex?.process, process.pid == pid else { return nil }
+                return process
+            },
             git: git, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         controller.window?.setFrameAutosaveName("")

@@ -313,7 +313,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 inspector.reload()
                 updateWindowTitle()
             }
-            updateNotificationsButton()
         case .attention:
             sidebar.reload()
             content.reloadAttentionMarks()
@@ -378,38 +377,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func makeAttentionInbox() -> AttentionInbox {
         let workspaces = manager.workspaces
         let workspaceIDs = Set(workspaces.map(\.id))
-        var unreadableDetails: [SessionID: AgentPaneStatus] = [:]
         let taskInputs = tasks.tasks.compactMap { task -> AttentionInbox.TaskInput? in
             guard workspaceIDs.contains(task.workspaceID), task.state == .working || task.state == .reviewing else {
                 return nil
             }
             let status = agentPaneStatus(of: task)
-            if case .unknown(detail: .some) = status,
-               let pane = manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID) {
-                unreadableDetails[pane.sessionID] = status
-            }
             return AttentionInbox.TaskInput(
                 task: task, check: checkStatusProvider(task.id), agentStatus: status,
                 hasOpenWorktreeTabAgents: worktreeTabAgents(of: task) != .none)
-        }
-        for tab in manager.tabAgents {
-            let status = tabAgentPaneStatus(of: tab)
-            if case .unknown(detail: .some) = status, let pane = manager.agentPane(ofTabAgent: tab) {
-                unreadableDetails[pane.sessionID] = status
-            }
         }
         let paneInputs = workspaces.flatMap { workspace in
             workspace.tabs.flatMap { tab in
                 tab.layout.paneIDs.compactMap { paneID -> AttentionInbox.PaneInput? in
                     guard let sessionID = tab.paneSessions[paneID], let agent = manager.liveSession(sessionID)?.codingAgent,
                           AgentMonitor.monitoredAgents.contains(agent) else { return nil }
-                    let status = unreadableDetails[sessionID] ?? AgentPaneStatus.resolve(
-                        pane: AgentPane(pane: paneID, sessionID: sessionID), activity: agentMonitor.activity(for: sessionID))
+                    let pane = AgentPane(pane: paneID, sessionID: sessionID)
+                    let status = attentionStatus(of: pane, agent: agent, in: workspace)
                     return AttentionInbox.PaneInput(workspaceID: workspace.id, sessionID: sessionID, agent: agent, status: status)
                 }
             }
         }
         return AttentionInbox(tasks: taskInputs, panes: paneInputs)
+    }
+
+    private func attentionStatus(of pane: AgentPane, agent: CodingAgent, in workspace: WorkspaceModel) -> AgentPaneStatus {
+        let status = AgentPaneStatus.resolve(pane: pane, activity: agentMonitor.activity(for: pane.sessionID))
+        guard agent == .codex, status.isUnknown else { return status }
+
+        // 既有查詢用窗格 ID 與 agent 型別定位 Session，再取 AgentMonitor 上一輪記下的讀取原因。
+        let location = TaskOrigin(workspaceID: workspace.id, paneID: pane.pane, workspaceName: workspace.name)
+        let lookup = TabAgentModel(
+            id: TabAgentID(pane.pane.rawValue), paneID: pane.pane, name: workspace.name, agentType: .codex,
+            workingDirectory: workspace.workingDirectory, origin: location, createdAt: workspace.createdAt)
+        return tabAgentPaneStatus(of: lookup)
     }
 
     /// 工具列 icon 統一的尺寸，比系統預設小一號。工具列高度由系統固定，這只改變 icon 的視覺大小。
