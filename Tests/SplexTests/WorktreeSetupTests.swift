@@ -503,6 +503,45 @@ final class WorktreeSetupTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "界外資料")
     }
 
+    func testCopyRejectsInternalSymlinkParentBeforeWritingAndRollsBack() async throws {
+        try await configureInternalSymlinkParent()
+        let fixture = fixture(copies: ["tlink/x.secret"])
+        let expected = "複製「tlink/x.secret」失敗：目標的上層「tlink」是符號連結，請改列實際路徑。"
+
+        let reason = try await assertFailureAndRollback(fixture)
+        XCTAssertEqual(reason, expected)
+
+        // 直接執行同一份設定，才能在回滾刪除 worktree 之前檢查實際目錄。
+        let probe = parent.appendingPathComponent("setup-probe", isDirectory: true)
+        let base = try await git.commit(of: "main", repository: repository.path)
+        try await git.addWorktree(repository: repository.path, path: probe.path, branch: "task/setup-probe", baseCommit: base)
+        let project = try XCTUnwrap(fixture.workspaces.project(forRepository: repository.path))
+        let setup = try XCTUnwrap(project.worktreeSetup)
+        do {
+            try await WorktreeSetupRunner.run(setup, project: project, repositoryRoot: repository.path, worktreePath: probe.path)
+            XCTFail("複製前應拒絕 symlink 上層")
+        } catch {
+            XCTAssertEqual(TaskManager.describe(error), expected)
+        }
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: probe.appendingPathComponent("tdir").path), ["keep"])
+    }
+
+    func testLinkRejectsInternalSymlinkParentAndRollsBack() async throws {
+        try await configureInternalSymlinkParent()
+
+        let reason = try await assertFailureAndRollback(fixture(links: ["tlink/x.secret"]))
+
+        XCTAssertEqual(reason, "連結「tlink/x.secret」失敗：目標的上層「tlink」是符號連結，請改列實際路徑。")
+    }
+
+    func testCopyUsingRealDirectoryStillRequiresGitIgnore() async throws {
+        try await configureInternalSymlinkParent()
+
+        let reason = try await assertFailureAndRollback(fixture(copies: ["tdir/x.secret"]))
+
+        XCTAssertEqual(reason, "複製「tdir/x.secret」失敗：複製內容在新 worktree 未被 Git 忽略。")
+    }
+
     func testDestinationParentSymlinkCannotWriteOutsideWorktree() async throws {
         let outside = parent.appendingPathComponent("outside", isDirectory: true)
         try files.createDirectory(at: outside, withIntermediateDirectories: false)
@@ -517,7 +556,7 @@ final class WorktreeSetupTests: XCTestCase {
         let fixture = fixture(copies: ["redirect/item"])
 
         let reason = try await assertFailureAndRollback(fixture)
-        XCTAssertEqual(reason, "複製「redirect/item」失敗：目標的上層路徑無法解析或已離開 worktree。")
+        XCTAssertEqual(reason, "複製「redirect/item」失敗：目標的上層「redirect」是符號連結，請改列實際路徑。")
         XCTAssertFalse(files.fileExists(atPath: destination.path))
         XCTAssertEqual(try String(contentsOf: redirect.appendingPathComponent("item"), encoding: .utf8), "原有資料")
     }
@@ -776,6 +815,17 @@ final class WorktreeSetupTests: XCTestCase {
         try write("本機套件", at: repository.appendingPathComponent("node_modules/package"))
         try await runGit(["add", ".gitignore"])
         try await runGit(["commit", "-qm", "設定測試用忽略規則"])
+    }
+
+    private func configureInternalSymlinkParent() async throws {
+        try await runGit(["config", "core.excludesFile", "/dev/null"])
+        try await runGit(["config", "core.symlinks", "true"])
+        try write("基底內容", at: repository.appendingPathComponent("tdir/keep"))
+        try files.createSymbolicLink(atPath: repository.appendingPathComponent("tlink").path, withDestinationPath: "tdir")
+        try await runGit(["add", "tdir/keep", "tlink"])
+        try await runGit(["commit", "-qm", "追蹤實際目錄與相對連結"])
+        try write("Vendor/\n.env\nCache/\nx.secret\n", at: repository.appendingPathComponent(".gitignore"))
+        try write("本機測試資料", at: repository.appendingPathComponent("tdir/x.secret"))
     }
 
     private func failingCommand(emit lines: [String]) -> String {

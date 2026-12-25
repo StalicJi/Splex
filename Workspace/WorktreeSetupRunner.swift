@@ -133,33 +133,36 @@ enum WorktreeSetupRunner {
                 throw WorktreeSetupError(step: step, reason: "請輸入 repository 內的相對路徑。")
             }
             var parent = root
-            // 每層都先解析既有目錄，避免透過 worktree 裡的 symlink 在別處建檔。
-            for component in components.dropLast() {
-                let folder = parent.appendingPathComponent(String(component))
-                if existsIncludingSymlink(folder) {
-                    guard let resolved = Self.resolve(folder), Self.contains(resolved, in: root) else {
-                        throw WorktreeSetupError(step: step, reason: "目標的上層路徑無法解析或已離開 worktree。")
+            // 逐層檢查且不跟隨符號連結，讓實際寫入路徑與 Git 檢查的路徑一致。
+            for index in components.indices.dropLast() {
+                let folder = parent.appendingPathComponent(String(components[index]), isDirectory: false)
+                if let type = try itemType(at: folder) {
+                    if type == S_IFLNK {
+                        let layer = components[...index].joined(separator: "/")
+                        throw WorktreeSetupError(
+                            step: step, reason: "目標的上層「\(layer)」是符號連結，請改列實際路徑。")
                     }
-                    var isDirectory: ObjCBool = false
-                    guard files.fileExists(atPath: resolved.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+                    guard type == S_IFDIR else {
                         throw WorktreeSetupError(step: step, reason: "目標的上層路徑已存在，且不是資料夾。")
                     }
-                    parent = resolved
                 } else {
                     try files.createDirectory(at: folder, withIntermediateDirectories: false)
-                    parent = folder
                 }
+                parent = folder
             }
-            let target = parent.appendingPathComponent(String(name))
-            guard !existsIncludingSymlink(target) else {
+            let target = parent.appendingPathComponent(String(name), isDirectory: false)
+            guard try itemType(at: target) == nil else {
                 throw WorktreeSetupError(step: step, reason: "目標在 worktree 已存在。")
             }
             return target
         }
 
-        private func existsIncludingSymlink(_ url: URL) -> Bool {
+        private func itemType(at url: URL) throws -> mode_t? {
             var info = stat()
-            return lstat(url.path, &info) == 0
+            if lstat(url.path, &info) == 0 { return info.st_mode & S_IFMT }
+            let code = errno
+            if code == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
 
         private static func resolve(_ url: URL) -> URL? {
