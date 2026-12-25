@@ -24,10 +24,10 @@ final class TaskReviewViewTests: XCTestCase {
 
     /// `lastCheck`：任務上一次的檢查結果；檢查用的指紋讀 `git`（假的）。
     private func makeController(
-        state: TaskState = .reviewing, lastCheck: TaskCheckRun? = nil
+        state: TaskState = .reviewing, lastCheck: TaskCheckRun? = nil, terminalEngine: TerminalEngine? = nil
     ) throws -> (MainWindowController, NSWindow, TaskModel) {
         let workspaces = WorkspaceManager(
-            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: terminalEngine ?? engine), autosaver: nil,
             directoryExists: { $0 == "/work/app.worktrees/fix-login" })
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
@@ -196,6 +196,45 @@ final class TaskReviewViewTests: XCTestCase {
     }
 
     // MARK: - 審閱蓋住終端機
+
+    func testPromptJumpUsesActiveSessionAndRespectsAvailabilityAndReview() throws {
+        let (controller, _, task) = try makeController(state: .working, terminalEngine: RecordingTerminalEngine())
+        let firstID = try activeSession(in: task.workspaceID)
+        let first = try XCTUnwrap(workspaces.liveSession(firstID) as? RecordingTerminalSession)
+        let firstPane = try XCTUnwrap(workspaces.selectedWorkspace?.selectedTab?.activePaneID)
+        let secondID = try XCTUnwrap(workspaces.split(firstPane, placement: .right, in: task.workspaceID))
+        let active = try XCTUnwrap(workspaces.liveSession(secondID) as? RecordingTerminalSession)
+        XCTAssertEqual(try activeSession(in: task.workspaceID), secondID)
+        let previous = menuItem(#selector(MainWindowController.jumpToPreviousPrompt(_:)))
+        let next = menuItem(#selector(MainWindowController.jumpToNextPrompt(_:)))
+
+        XCTAssertTrue(controller.validateMenuItem(previous))
+        XCTAssertTrue(controller.validateMenuItem(next))
+        controller.jumpToPreviousPrompt(nil)
+        controller.jumpToNextPrompt(nil)
+        XCTAssertEqual(active.commands.count, 2)
+        guard case .previousPrompt? = active.commands.first, case .nextPrompt? = active.commands.last else {
+            return XCTFail("應依序收到上一個、下一個提示列指令")
+        }
+        XCTAssertTrue(first.commands.isEmpty)
+
+        active.commandsEnabled = false
+        XCTAssertFalse(controller.validateMenuItem(previous))
+        XCTAssertFalse(controller.validateMenuItem(next))
+        controller.jumpToPreviousPrompt(nil)
+        controller.jumpToNextPrompt(nil)
+        XCTAssertEqual(active.commands.count, 2)
+
+        active.commandsEnabled = true
+        tasks.startReview(task.id)
+        XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+        XCTAssertFalse(controller.validateMenuItem(previous))
+        XCTAssertFalse(controller.validateMenuItem(next))
+        controller.jumpToPreviousPrompt(nil)
+        controller.jumpToNextPrompt(nil)
+        XCTAssertEqual(active.commands.count, 2)
+        XCTAssertTrue(first.commands.isEmpty)
+    }
 
     func testTerminalCommandsAreDisabledWhileReviewing() throws {
         let (controller, _, task) = try makeController()

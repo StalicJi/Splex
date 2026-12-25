@@ -103,6 +103,12 @@ extension TerminalSession {
     var isForegroundIdle: Bool { isAtShellPrompt || sshCommand != nil }
     var hasOtherProcessesOnTerminal: Bool { true }
     var searchTarget: TerminalSearchTarget? { nil }
+    var makeContextMenu: TerminalContextMenuProvider? {
+        get { nil }
+        set {}
+    }
+    func canPerform(_ command: TerminalCommand, selectionBeforeClick: Bool?) -> Bool { false }
+    func perform(_ command: TerminalCommand) {}
 }
 
 /// 單一終端機 Session：一個 Shell 程序與其顯示用的 AppKit View。
@@ -159,6 +165,13 @@ protocol TerminalSession: AnyObject {
 
     /// 標題列搜尋列綁定這個窗格時用的接線；nil 表示不支援捲動緩衝搜尋。
     var searchTarget: TerminalSearchTarget? { get }
+
+    /// 引擎確認可以開啟右鍵選單後，向 UI 取得該窗格的選單。
+    var makeContextMenu: TerminalContextMenuProvider? { get set }
+
+    /// 建立右鍵選單時，傳入按下右鍵前的選取狀態。
+    func canPerform(_ command: TerminalCommand, selectionBeforeClick: Bool?) -> Bool
+    func perform(_ command: TerminalCommand)
 
     /// 以貼上的方式送出文字：遵循 bracketed paste，不會自動執行（不含 Return）。
     func sendText(_ text: String)

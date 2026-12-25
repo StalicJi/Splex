@@ -236,28 +236,6 @@ final class TerminalContextMenuTests: XCTestCase {
         XCTAssertEqual(opened, cases.map { $0.1 })
     }
 
-    func testMenuBindsActionsToExplicitTargets() throws {
-        let surface = GhosttySurfaceView(frame: .zero)
-        let container = GhosttyTerminalContainerView(surfaceView: surface, search: TerminalSearchController { _ in })
-        let area = TerminalAreaView(frame: .zero)
-        let pane = PaneID()
-        let link = TerminalLink(text: "https://example.com", source: .detected)
-        let menu = TerminalContextMenu.make(for: container, pane: pane, in: area, link: link, hadSelection: false)
-
-        for title in ["拷貝", "貼上", "全選", "清除畫面"] {
-            XCTAssertTrue(try item(title, in: menu).target === surface)
-        }
-        for title in ["尋找…", "使用所選範圍尋找", "開啟連結"] {
-            XCTAssertTrue(try item(title, in: menu).target === container)
-        }
-        for title in ["向右分割", "向下分割", "關閉窗格"] {
-            let item = try item(title, in: menu)
-            XCTAssertTrue(item.target === area)
-            XCTAssertEqual((item.representedObject as? TerminalContextMenu.PaneCommand)?.pane, pane)
-        }
-        XCTAssertEqual(try item("開啟連結", in: menu).representedObject as? TerminalLink, link)
-    }
-
     private var shell: SessionLaunch {
         SessionLaunch(command: "/bin/zsh -f", environment: ["HOME": home.path, "ZDOTDIR": home.path])
     }

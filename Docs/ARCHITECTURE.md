@@ -139,7 +139,7 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 | 檔案 | 職責 |
 |---|---|
 | `Terminal/TerminalEngine.swift` | 引擎協定：建立 Session、結束前是否需要確認、釋放全域資源 |
-| `Terminal/TerminalSession.swift` | Session 協定與設定值：提供 View、標題、關閉；透過 delegate 回報標題變更與關閉要求 |
+| `Terminal/TerminalSession.swift` | Session 協定與設定值。提供 View、標題、終端機指令與右鍵選單接線，並透過 delegate 回報標題變更與關閉要求。 |
 | `Terminal/Ghostty/GhosttyTerminalEngine.swift` | 第一次建立 Session 時才初始化 libghostty（延遲初始化） |
 | `Terminal/Ghostty/GhosttyRuntime.swift` | 每個行程一個：`ghostty_init`、讀取使用者 Ghostty 設定、`ghostty_app_t`、所有 C 回呼的轉送、App 焦點同步 |
 | `Terminal/Ghostty/GhosttyTerminalSession.swift` | 一個 surface（Shell + PTY）的生命週期；處理標題、游標、開啟 URL、剪貼簿讀寫與確認、關閉要求 |
@@ -153,7 +153,7 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 
 ### 終端機右鍵選單
 
-`TerminalAreaView` 將 `TerminalContextMenu` 注入各窗格的 `GhosttySurfaceView`。右鍵將點到的窗格設為作用中，選單明確指定該窗格的 surface、容器或窗格動作。程式啟用滑鼠回報時，右鍵交給 libghostty，Shift＋右鍵開啟選單。
+`TerminalAreaView` 透過各窗格的 `TerminalSession` 接線。右鍵將點到的窗格設為作用中，由引擎帶著按下前的選取狀態及點到的連結向 UI 取得選單。UI 透過該窗格的 session 判斷並執行終端機指令，分割與關閉則送出同一窗格的 `PaneHeaderAction`。程式啟用滑鼠回報時，右鍵交給 libghostty，Shift＋右鍵開啟選單。
 
 選單依序為「拷貝、貼上、全選」｜「尋找…、使用所選範圍尋找」｜「開啟連結」（點在 HTTP 或 HTTPS 網址上時）｜「向右分割、向下分割」｜「清除畫面」｜「關閉窗格」。快捷鍵以文字顯示，按鍵由主選單或 libghostty 處理。連結取自所點列的畫面文字，由 `TerminalLinkOpener` 依既有規則處理。清除畫面使用 `clear_screen` binding。
 

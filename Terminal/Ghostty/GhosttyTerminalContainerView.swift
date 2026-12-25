@@ -13,7 +13,6 @@ final class GhosttyTerminalContainerView: NSView, NSUserInterfaceValidations {
     let surfaceView: GhosttySurfaceView
 
     private let search: TerminalSearchController
-    var onOpenLink: ((TerminalLink) -> Void)?
 
     override var acceptsFirstResponder: Bool { false }
     override var isFlipped: Bool { false }
@@ -61,11 +60,6 @@ final class GhosttyTerminalContainerView: NSView, NSUserInterfaceValidations {
 
     @objc func searchSelection(_ sender: Any?) {
         surfaceView.performBindingAction("search_selection")
-    }
-
-    @objc func openContextLink(_ sender: NSMenuItem) {
-        guard let link = sender.representedObject as? TerminalLink else { return }
-        onOpenLink?(link)
     }
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
