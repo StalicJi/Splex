@@ -14,7 +14,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - SSH 連線：每個 Workspace 底下列出保存的連線，以及窗格裡手打的 `ssh`（可一鍵保存）；點一下連線或跳到該窗格；要再開一個區塊，在 ⌥⌘S 選單裡按住 ⌥ 選項目，或用項目右鍵選單的「再開一個區塊」；斷線後灰字顯示未連線，可在同一個區塊重連。新增、編輯、刪除用 Workspace 右鍵、項目右鍵或 ⌥⌘S 選單。不儲存密碼，App 重開也不自動重連；窗格標題列與狀態列會標示 `SSH` 與連線目標
 - Workspace 可關聯 Project（同一目錄共用），標頭顯示目錄、Git branch、執行中數量
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
-- Workspace 設定自動保存；重新開啟 App 時還原版面，經使用者同意才重新啟動終端機
+- Workspace 設定自動保存。重新開啟 App 時還原版面，並重新啟動上次仍在執行的終端機
 - 畫面以終端機為主角：標題列（Sidebar 上方的 App 圖示與名稱、Tab 列、Sidebar／我的單／Git 歷史／通知／Inspector 切換）、左側 Workspace Sidebar、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
 - Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
 - 從 Project／Worktree 開啟（⇧⌘O／⌥⌘O，在視窗中央彈出選單）：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
@@ -77,7 +77,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 ## 在 Splex 裡讓 claude 開任務與 Tab agent
 
-Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3；`--help`／`--version` 除外）。重開 Splex 後還原的終端機也照樣能用。
+Splex 附一個 `splex` 指令（`Splex.app/Contents/Helpers/splex`），只能在 Splex 開啟的終端機裡使用：每個終端機啟動時會拿到自己的憑證（環境變數 `SPLEX_SESSION_TOKEN`、`SPLEX_SOCKET`），並把 Helpers 目錄放進 `PATH`。Splex 以外的終端機 App 執行會被拒絕（結束碼 3；`--help`／`--version` 除外）。重開 Splex 後還原的終端機會拿到新憑證。仍在執行的 Claude Code 背景工作會保留舊的 `SPLEX_SESSION_TOKEN`，在該工作裡執行 `splex task` 或 `splex tab` 會被拒絕。
 
 在「任務 › Worktree 初始化…」或「新任務」表單的「Worktree 初始化…」可儲存專案設定。新任務建立 worktree 後，會先連結、再複製主 repo 的檔案或資料夾，接著用登入 shell 在新 worktree 執行選填的初始化指令，全部完成後才啟動 agent。初始化指令結束時，Splex 會停止它啟動且仍在同一程序群組的背景程序。連結清單與複製清單每行填一個 repo 內的相對路徑，適合 Git 忽略的本機依賴，目標已存在或上層路徑包含符號連結時會回報錯誤。連結來源須先在主 repo 被 Git 忽略。若新 worktree 的連結還未被忽略，Splex 會把路徑加入 repository 共用的 `info/exclude`。複製的內容須被新 worktree 的 Git 規則忽略。指令可讀取專案環境變數、`SPLEX_SOURCE_ROOT`（主 repo）與 `SPLEX_WORKTREE`（新 worktree）。逾時預設 300 秒，上限 1800 秒。任一步驟失敗、逾時或取消時會移除新 worktree 與任務 branch，並在建立入口回報失敗原因。畫面與 `splex task new` 都會套用這份設定。指令失敗時，CLI 顯示摘要，詳細錯誤輸出經過遮蔽後會顯示在新任務表單。
 
@@ -116,6 +116,8 @@ codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它�
 
 **`--full-access`**（只能搭配 `--agent codex`，`task new` 與 `tab new` 都可以用）：codex 帶 `--dangerously-bypass-approvals-and-sandbox` 啟動，不會停下來等授權、沒有沙箱，可以連網、跑 Docker、改 worktree 以外的檔案，也能 `git push`。給「Claude 監督、Codex 實作」這類你明確同意的工作流用；不給時照 codex 自己的設定（`~/.codex/config.toml`），畫面上手動開的 codex 也不受影響。系統記錄（`log show --predicate 'subsystem == "dev.splex.Splex" && category == "Control"'`）的 `task.new`／`tab.new` 會記下 `fullAccess=true`。
 
+透過 `splex task new`／`splex tab new` 開的 claude 使用 Claude Code 2.1.358 的 `--bg` 行為。結束 Splex 後，背景工作會繼續執行。重開 Splex 時會先接回背景工作，失敗則以互動式 `claude --resume` 接回對話。使用者關閉窗格會停止已辨識的背景工作，並保留對話。詳見 [Workspace 與 Session 生命週期](Docs/WORKSPACE_LIFECYCLE.md)。
+
 **丟棄任務**：`splex task discard <ID>` 給在 Splex 外用 git 合併或 push 任務後收尾用，會結束任務的終端機、刪 Workspace、worktree、`task/` branch 與紀錄，釋出 CLI 任務的名額。因為沒有畫面上的確認步驟，條件比較嚴格，下列情況一律拒絕（結束碼 1），也沒有強制選項：
 
 - 不是這個終端機用 `splex task new` 開的任務（你手動建立的、別的 claude 開的都不行）。
@@ -128,6 +130,8 @@ codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它�
 沒合併、要放棄的任務請在畫面上丟棄，畫面會先列出會丟掉什麼。清理中途失敗時任務停在 `cleanupFailed`、仍佔名額，到畫面上重試清理。
 
 **Tab agent**：`splex tab` 在同一個 Workspace、同一個目錄開一個背景 Tab，讓另一個 claude 或 codex 帶著描述啟動，之後可以查狀態與等待。沒有 worktree、沒有 branch，也沒有隔離。
+
+CLI 開的 Claude Tab agent 與任務共用同一套背景工作機制。Ctrl+Z 會離開 attach 回到 Shell，背景工作會繼續執行，Splex 改顯示 Shell 的狀態。← 會進入 Claude Code 的 agent 清單。
 
 **任務還是 Tab**：要隔離、之後由你審閱合併，用 `task new`；要在同一份檔案上分頭做事，用 `tab new`。
 

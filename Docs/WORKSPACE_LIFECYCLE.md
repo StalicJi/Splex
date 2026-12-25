@@ -44,22 +44,19 @@ Workspace 是持續存在的工作情境：最後一個終端機關閉後，Work
 
 ## 3. App 結束與重新開啟
 
-**經查證的限制**：libghostty 在 macOS 上以 `/usr/bin/login` 包裝 Shell，PTY 由 Splex 行程持有。App 結束時這些程序一定會結束，無法保留（見 `Docs/ARCHITECTURE.md` 第 6 節）。
+libghostty 在 macOS 上以 `/usr/bin/login` 包裝 Shell，PTY 由 Splex 持有。App 結束時，窗格的 Shell 和 attach client 都會結束（見 [Splex 架構](ARCHITECTURE.md)）。
 
-因此要明確區分三件事：
+| 行為 | 做法 |
+|---|---|
+| 還原版面 | 載入 Workspace、Tab、分割版面、選取狀態與 Session 資料 |
+| 重啟終端機 | 上次結束或當掉時仍在執行的窗格，開啟 App 時會在原目錄啟動新的 Shell，並嘗試接回已記錄的 AI 對話 |
+| 接回背景 Claude Code | 只有 `splex task new`／`splex tab new` 開的 claude 會以 `claude --bg` 啟動，窗格使用 `claude attach`。App 結束後背景工作繼續跑，重開時先 attach，失敗才以互動式 `claude --resume` 接回對話 |
 
-| 名稱 | 意義 | 第一版是否支援 |
-|---|---|---|
-| Restore Layout | 還原 Workspace、Tab、分割版面、選取狀態、Session 資料 | **支援** |
-| Restart Session | 依保存的設定，在原目錄啟動新的 Shell | **支援**，需使用者觸發 |
-| Reattach Existing Session | 重新接回 App 結束前仍在執行的程序 | **不支援**（需要 tmux 整合或獨立的 Session Host） |
+Splex 從前景 attach 指令記下背景工作 ID 和對話 ID，換新的終端機 Session 時會一起帶過去。RUN、WAIT、IDLE 和最後回覆來自背景 worker 的登記檔與對話紀錄，worker 換 PID 後仍依同一個工作 ID 查詢。背景啟動失敗或無法解析工作 ID 時，直接開啟互動式 claude。
 
-重新開啟 App 的流程：
+使用者關窗格、關 Tab、停止 Workspace 終端機或刪除 Workspace 時，Splex 對已辨識的背景工作執行 `claude stop`，對話仍可保留。停止失敗或逾時會記錄到系統記錄，窗格照常關閉。結束 App 時會儲存背景工作 ID，背景工作繼續執行。
 
-1. `WorkspaceRepository.load()` 讀取設定檔；失敗時備份原檔、改用空白設定並提示使用者。
-2. `WorkspaceManager` 初始化時，把上次仍為 `starting` / `running` 的 Session 改為 `terminated`；如果選取的 Workspace 已不存在，改選第一個。
-3. 版面完整還原，每個 Pane 顯示「終端機未執行」與上次目錄，**不會自動啟動任何程序**。
-4. 使用者按 Pane 上的「重新啟動」，或標頭的「重新啟動已結束的終端機」，才啟動 Session。
+這項整合依賴 Claude Code 2.1.358 的 `--bg` 輸出、背景登記檔與 attach 結束碼。Ctrl+Z 會離開 attach 回到 Shell，背景工作繼續，窗格狀態回到 Shell。← 會進入 Claude Code 的 agent 清單。Splex 重開後，原本的背景程序仍帶著上一輪的 `SPLEX_SESSION_TOKEN`，在其中執行 `splex task` 或 `splex tab` 會因舊憑證失效而被拒絕。
 
 ## 4. 工作目錄的決定規則
 
@@ -82,4 +79,4 @@ Workspace 是持續存在的工作情境：最後一個終端機關閉後，Work
 
 - **tmux 整合**：Session 改在 tmux 內執行，App 結束後由 tmux server 保留程序，重新開啟時 attach。
 - **Persistent Session Host**：由獨立的背景程序持有 PTY，Splex 透過 socket 連線。由於 libghostty 自己管理 PTY，這條路可能需要改用 `libghostty-vt`。
-- **Reattach**：在 `SessionMetadata` 增加可以重新連線的識別資訊，例如 tmux session 名稱。
+- **一般終端機重接**：未來可在 `SessionMetadata` 保存 tmux session 名稱等連線識別資訊。

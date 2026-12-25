@@ -85,6 +85,8 @@ struct SessionMetadata: Codable, Equatable, Sendable {
     var lastActivityAt: Date
     /// 前景 AI CLI 最近一次的對話；回到 Shell 時清掉。舊版設定檔沒有這個欄位，解碼時視為 nil。
     var agentConversation: AgentConversation? = nil
+    /// CLI 開啟的 Claude Code 背景工作 ID，重開 App 時用來 attach。
+    var claudeBackgroundJobID: String? = nil
     /// App 結束（或當掉）時還在執行：下次開啟 App 時自動重新啟動，有 AI 對話就接回。舊版設定檔沒有這個欄位。
     var restartsOnLaunch: Bool? = nil
     /// 這個窗格對應的保存連線；用來在斷線或 App 重開後重用同一個區塊。舊版設定檔沒有這個欄位。

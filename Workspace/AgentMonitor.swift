@@ -41,6 +41,7 @@ final class AgentMonitor {
     private var knownAlerts: [SessionID: Set<AgentAlert>] = [:]
     /// 上一輪監看的終端機；這一輪不再是監看對象（回到 Shell、換成別的程式）時要清掉它的「仍在等」。
     private var previousTargets: Set<SessionID> = []
+    private var previousClaudeJobs: Set<SessionID> = []
 
     init(
         manager: WorkspaceManager, reader: ClaudeActivityReader = ClaudeActivityReader(),
@@ -124,20 +125,44 @@ final class AgentMonitor {
         pendingRead?.cancel()
         if let completion { pendingCompletions.append(completion) }
         let (reader, codexReader) = (reader, codexReader)
-        let claudePids = targets.filter { $0.agent == .claude }.map(\.pid)
-        let codexProcesses = targets.filter { $0.agent == .codex }.compactMap { inspectProcess($0.pid) }
+        let claudeSources = targets.compactMap(\.source.claude)
+        let codexProcesses = targets.compactMap { $0.source.codexPID.flatMap(inspectProcess) }
         pendingRead = Task { [weak self] in
-            async let claudeRead = reader.activities(forPids: claudePids)
+            async let claudeRead = reader.activities(for: claudeSources)
             async let codexRead = codexReader.activities(for: codexProcesses)
             let (claude, codex) = await (claudeRead, codexRead)
             guard let self, !Task.isCancelled else { return }
-            let matches = targets.reduce(into: [SessionID: AgentActivity]()) { matches, target in
-                matches[target.sessionID] = target.agent == .codex ? codex.activities[target.pid] : claude[target.pid]
+            var matches: [SessionID: AgentActivity] = [:]
+            var failures: [SessionID: CodexStateDatabase.ReadFailure] = [:]
+            var agents: [SessionID: CodingAgent] = [:]
+            var claudeJobs: Set<SessionID> = []
+            for target in targets {
+                let sessionID = target.sessionID
+                switch target.source {
+                case .claude(let source):
+                    if case .backgroundJob(let jobID) = source {
+                        // 讀檔期間可能已關閉或離開 attach，搬移也可能改變 Workspace。依目前的位置更新資料。
+                        guard let workspaceID = self.workspaceID(of: sessionID),
+                              let workspace = self.manager.workspace(workspaceID),
+                              self.manager.foregroundClaudeJobID(of: sessionID, in: workspace) == jobID else { continue }
+                        self.manager.recordClaudeBackgroundSession(
+                            jobID, conversationID: claude[source]?.sessionId, for: sessionID, in: workspace)
+                        claudeJobs.insert(sessionID)
+                    }
+                    matches[sessionID] = claude[source]
+                    agents[sessionID] = .claude
+                case .codex(let pid):
+                    matches[sessionID] = codex.activities[pid]
+                    failures[sessionID] = codex.failures[pid]
+                    agents[sessionID] = .codex
+                }
             }
-            self.codexReadFailures = targets.reduce(into: [:]) { failures, target in
-                if target.agent == .codex { failures[target.sessionID] = codex.failures[target.pid] }
+            self.codexReadFailures = failures
+            for sessionID in self.previousClaudeJobs.subtracting(claudeJobs) {
+                self.manager.withdrawAgentWaiting(for: sessionID)
+                self.manager.withdrawAgentAnswered(for: sessionID)
             }
-            let agents = Dictionary(targets.map { ($0.sessionID, $0.agent) }) { first, _ in first }
+            self.previousClaudeJobs = claudeJobs
             self.apply(matches, targets: agents)
             self.finishPendingCompletions()
         }
@@ -152,20 +177,44 @@ final class AgentMonitor {
     // MARK: - 私有輔助
 
     private struct Target {
+        enum Source {
+            case claude(ClaudeActivityReader.Source)
+            case codex(Int32)
+
+            var claude: ClaudeActivityReader.Source? {
+                if case .claude(let source) = self { return source }
+                return nil
+            }
+
+            var codexPID: Int32? {
+                if case .codex(let pid) = self { return pid }
+                return nil
+            }
+        }
+
         let sessionID: SessionID
-        let pid: Int32
-        let agent: CodingAgent
+        let source: Source
     }
 
-    /// 有狀態可讀的 AI CLI：Claude Code 讀 pid 命名的登記檔，Codex 用程序啟動時間與目錄找對話。
+    /// 有狀態可讀的 AI CLI：Claude Code 讀登記檔，Codex 用程序啟動時間與目錄找對話。
     static let monitoredAgents: Set<CodingAgent> = [.claude, .codex]
 
     private func agentSessions() -> [Target] {
         manager.workspaces.flatMap { workspace in
             workspace.tabs.flatMap(\.paneSessions.values).compactMap { sessionID -> Target? in
-                guard let session = manager.liveSession(sessionID), let agent = session.codingAgent,
-                      Self.monitoredAgents.contains(agent), let pid = session.foregroundProcessID else { return nil }
-                return Target(sessionID: sessionID, pid: pid, agent: agent)
+                guard let session = manager.liveSession(sessionID) else { return nil }
+                let source: Target.Source
+                if let job = manager.foregroundClaudeJobID(of: sessionID, in: workspace) {
+                    source = .claude(.backgroundJob(job))
+                } else {
+                    guard let pid = session.foregroundProcessID else { return nil }
+                    switch session.codingAgent {
+                    case .claude: source = .claude(.process(pid))
+                    case .codex: source = .codex(pid)
+                    default: return nil
+                    }
+                }
+                return Target(sessionID: sessionID, source: source)
             }
         }
     }

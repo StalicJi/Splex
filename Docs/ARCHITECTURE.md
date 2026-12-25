@@ -176,6 +176,8 @@ splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─�
 | `Control/AgentStopState.swift` | 依窗格狀態（與 Sidebar 同一個來源）算出任務與 Tab agent 的 agent 狀態與是否停下來（含 `starting`／`unknown`／`exited` 的時間規則） |
 | `Control/AgentWaitCoordinator.swift` | 泛型的等待登記（任務與 Tab agent 各一個實例）；登記 `wait` 的等待；每輪 Agent 狀態刷新後判斷、處理逾時與取消，保證只回應一次 |
 
+`splex task new` 和 `splex tab new` 開啟的 claude 由窗格的登入 shell 執行 `claude --bg` 與 `claude attach`。`AgentMonitor` 將 attach 工作 ID 交給 `ClaudeActivityReader`，依背景 worker 的登記檔讀取狀態與對話。`WorkspaceManager` 保存工作 ID，區分使用者關閉窗格時的 `claude stop` 與 App 結束後的接回流程。這項整合依賴 Claude Code 2.1.358 的行為。詳見 [Workspace 與 Session 生命週期](WORKSPACE_LIFECYCLE.md)。
+
 建置：`splex-cli` 是 command-line tool target（產物 `splex`），Splex target 依賴它，以 Copy Files 放進 `Splex.app/Contents/Helpers/splex`；`Shared/` 同時屬於兩個 target。
 
 ### 物件生命週期與記憶體管理
@@ -218,4 +220,4 @@ splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─�
 | Phase 2 | Sidebar、快捷鍵 | `MainMenu` 與新的 Workspace 視窗控制器 |
 | Phase 3 | Claude Code 偵測、Agent 狀態 | `GhosttyTerminalSession.visibleText()`、`ghostty_surface_foreground_pid`、`PWD` / `SET_TITLE` / `COMMAND_FINISHED` action |
 | Phase 3 | CLI / Unix Socket API：送出指令、讀取輸出 | 開任務、列出、查狀態、等待已完成（見上方 Control 層）；送出指令可建在 `GhosttyTerminalSession.sendText(_:)`、`sendReturnKey()`（目前供整合測試使用），讀取輸出可建在 `visibleText()` |
-| Phase 4 | Session Restore | `TerminalSessionConfiguration`（工作目錄、指令、環境變數）已可序列化 |
+| 後續 | 一般終端機重接 | 評估由 tmux 或獨立 Session Host 保留原本的 PTY |

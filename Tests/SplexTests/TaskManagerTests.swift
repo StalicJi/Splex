@@ -844,8 +844,48 @@ final class TaskManagerTests: XCTestCase {
         _ = try await manager.create(draft, origin: origin)
 
         let configuration = try XCTUnwrap(engine.createdSessions.first?.configuration)
-        XCTAssertEqual(configuration.command, TaskManager.launchCommand(for: .claude))
+        XCTAssertEqual(configuration.command, ClaudeBackgroundSession.launchCommand)
         XCTAssertNil(configuration.environment[CodexFolderTrust.environmentKey])
+    }
+
+    func testCLIClaudeTaskStartsBackgroundAndAttachesWithOriginalPrompt() async throws {
+        let (configuration, prompt) = try await createClaudeTaskForShellTest()
+        let fixture = try ClaudeCommandFixture()
+        defer { fixture.remove() }
+
+        let calls = try await fixture.execute(configuration)
+
+        XCTAssertEqual(calls, ["--bg", "-n", "fix-login", "--", prompt, "attach", "abc12345", "shell"])
+    }
+
+    func testCLIClaudeTaskFallsBackWhenBackgroundLaunchReturnsFailure() async throws {
+        let (configuration, prompt) = try await createClaudeTaskForShellTest()
+        let fixture = try ClaudeCommandFixture()
+        defer { fixture.remove() }
+
+        let calls = try await fixture.execute(configuration, backgroundStatus: "1")
+
+        XCTAssertEqual(calls, ["--bg", "-n", "fix-login", "--", prompt, "--", prompt, "shell"])
+    }
+
+    func testCLIClaudeTaskFallsBackWhenFirstLineHasNoValidJobID() async throws {
+        let (configuration, prompt) = try await createClaudeTaskForShellTest()
+        let fixture = try ClaudeCommandFixture()
+        defer { fixture.remove() }
+
+        for output in ["backgrounded · ABC12345 · 名稱", "info\nbackgrounded · abc12345 · 名稱",
+                       "backgrounded · abc123456", "unexpected · abc12345"] {
+            let calls = try await fixture.execute(configuration, backgroundOutput: output)
+            XCTAssertEqual(calls, ["--bg", "-n", "fix-login", "--", prompt, "--", prompt, "shell"], output)
+        }
+    }
+
+    private func createClaudeTaskForShellTest() async throws -> (TerminalSessionConfiguration, String) {
+        let manager = makeManager()
+        var task = draft
+        task.prompt = ClaudeCommandFixture.prompt
+        _ = try await manager.create(task, origin: origin)
+        return (try XCTUnwrap(engine.createdSessions.first?.configuration), task.prompt)
     }
 
     /// 照 Ghostty 在 macOS 的包法（`bash -c "exec -l <指令>"`）實際執行，開頭多寫 `exec` 會變成 exit 127。

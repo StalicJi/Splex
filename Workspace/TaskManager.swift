@@ -261,12 +261,19 @@ final class TaskManager {
         let checks = project?.checkSettings?.checks ?? []
         let launchPrompt = TaskBrief.launchPrompt(
             description: draft.prompt, criteria: draft.acceptanceCriteria, checks: checks)
-        // 只有 CLI 開的 codex 任務直接信任 worktree；手動建立的照舊由使用者自己回答信任提示。
-        let firstLaunch = origin != nil && draft.agentType == .codex
-            ? CodexFolderTrust.sessionLaunch(
-                prompt: launchPrompt, workingDirectory: preview.worktreePath, fullAccess: draft.fullAccess)
-            : SessionLaunch(
+        let firstLaunch: SessionLaunch
+        if origin == nil {
+            firstLaunch = SessionLaunch(
                 command: Self.launchCommand(for: draft.agentType), environment: [Self.promptEnvironmentKey: launchPrompt])
+        } else {
+            switch draft.agentType {
+            case .claude:
+                firstLaunch = ClaudeBackgroundSession.launch(name: preview.slug, prompt: launchPrompt)
+            case .codex:
+                firstLaunch = CodexFolderTrust.sessionLaunch(
+                    prompt: launchPrompt, workingDirectory: preview.worktreePath, fullAccess: draft.fullAccess)
+            }
+        }
         let workspaceID: WorkspaceID
         do {
             workspaceID = try workspaces.createWorkspace(

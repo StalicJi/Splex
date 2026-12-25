@@ -1,6 +1,6 @@
 import Foundation
 
-/// 用窗格前景程序的 pid，讀 Claude Code 自己寫在家目錄的檔案，組成 `AgentActivity`。
+/// 用前景程序的 PID 或 attach 的工作 ID 讀 Claude Code 自己寫在家目錄的檔案，組成 `AgentActivity`。
 ///
 /// 這些都是 Claude Code 的內部格式（2.1.303 實測），不是公開介面；讀不到、格式不符時當作沒有資訊。
 /// - `~/.claude/sessions/<pid>.json`：sessionId、status（busy／idle／waiting）、waitingFor、statusUpdatedAt（毫秒）。
@@ -8,6 +8,7 @@ import Foundation
 ///   2.1.319 會把對話停放（park）成背景 job：前景程序的登記檔停在 idle、多了 `parkedJobId`，
 ///   對話 fork 成新 session，交給 daemon 底下的背景程序（`kind: bg`、`jobId` 相同）繼續跑，前景只負責顯示。
 ///   這時窗格的狀態、對話與子代理都改讀背景 job 的登記檔；找不到（job 已結束）才用前景自己的。
+///   2.1.358 的 attach client 沒有自己的登記檔，直接以工作 ID 找背景 worker。
 /// - `~/.claude/projects/<資料夾>/<sessionId>.jsonl`：主對話紀錄，一行一筆 JSON，持續往後加。
 ///   背景子代理結束時會有一行帶 `<task-notification>`（`<tool-use-id>`、`<status>`、`<summary>`）。
 /// - `~/.claude/projects/<資料夾>/<sessionId>/subagents/agent-<id>.meta.json`（description、toolUseId、finished）
@@ -27,23 +28,44 @@ actor ClaudeActivityReader {
         self.home = home
     }
 
+    enum Source: Hashable, Sendable {
+        case process(Int32)
+        case backgroundJob(String)
+    }
+
     /// 只回傳讀得到登記檔的 pid。
     func activities(forPids pids: [Int32]) -> [Int32: AgentActivity] {
-        var activities: [Int32: AgentActivity] = [:]
+        let activities = activities(for: pids.map(Source.process))
+        return pids.reduce(into: [:]) { $0[$1] = activities[.process($1)] }
+    }
+
+    func activities(for sources: [Source]) -> [Source: AgentActivity] {
+        var activities: [Source: AgentActivity] = [:]
         var activeSessions: Set<String> = []
-        var activePids = Set(pids)
+        var activePids: Set<Int32> = []
         var activeJobs: Set<String> = []
-        for pid in pids {
-            guard let own = registration(pid: pid) else { continue }
-            var registration = own
-            if let jobId = own.parkedJobId, let job = jobRegistration(jobId: jobId) {
+        for source in Set(sources) {
+            let registration: Registration
+            switch source {
+            case .process(let pid):
+                activePids.insert(pid)
+                guard let own = self.registration(pid: pid) else { continue }
+                if let jobID = own.parkedJobId, let job = jobRegistration(jobId: jobID) {
+                    registration = job.registration
+                    activePids.insert(job.pid)
+                    activeJobs.insert(jobID)
+                } else {
+                    registration = own
+                }
+            case .backgroundJob(let jobID):
+                guard let job = jobRegistration(jobId: jobID) else { continue }
                 registration = job.registration
                 activePids.insert(job.pid)
-                activeJobs.insert(jobId)
+                activeJobs.insert(jobID)
             }
             activeSessions.insert(registration.sessionId)
             let log = updatedLog(sessionId: registration.sessionId, processStartedAt: registration.processStartedAt)
-            activities[pid] = AgentActivity(
+            activities[source] = AgentActivity(
                 sessionId: registration.sessionId,
                 status: registration.activityStatus,
                 statusChangedAt: registration.statusUpdatedAt.map { Date(timeIntervalSince1970: $0 / 1000) },
@@ -77,11 +99,11 @@ actor ClaudeActivityReader {
     /// 背景 job 程序的登記檔。先試上一輪找到的 pid（寫一半時 `registration(pid:)` 會沿用上一輪的內容，
     /// 不會退回前景的 idle）；對不上（job 結束、換了程序）才掃一次登記檔資料夾。
     private func jobRegistration(jobId: String) -> (pid: Int32, registration: Registration)? {
-        if let pid = jobPids[jobId], let job = registration(pid: pid), job.jobId == jobId {
+        if let pid = jobPids[jobId], let job = registration(pid: pid), job.kind == "bg", job.jobId == jobId {
             return (pid, job)
         }
         for pid in registeredPids() {
-            if let job = registration(pid: pid), job.jobId == jobId {
+            if let job = registration(pid: pid), job.kind == "bg", job.jobId == jobId {
                 jobPids[jobId] = pid
                 return (pid, job)
             }
@@ -128,6 +150,7 @@ actor ClaudeActivityReader {
 /// `~/.claude/sessions/<pid>.json` 裡用得到的欄位。
 private struct Registration: Decodable {
     let sessionId: String
+    let kind: String?
     let status: String?
     let waitingFor: String?
     let statusUpdatedAt: Double?
@@ -142,7 +165,8 @@ private struct Registration: Decodable {
 
     /// 不認得的 status（Claude Code 之後新增的）當作沒有資訊。"shell" 是正在執行 Bash 指令，仍在工作。
     var activityStatus: AgentActivity.Status? {
-        switch status {
+        if kind == "bg", let waitingFor, !waitingFor.isEmpty { return .waiting(waitingFor) }
+        return switch status {
         case "busy", "shell": .busy
         case "idle": .idle
         case "waiting": .waiting(waitingFor ?? "")
