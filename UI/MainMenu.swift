@@ -103,6 +103,7 @@ enum MainMenu {
         // 標題依狀態在「執行檢查」與「停止檢查」之間切換（`validateMenuItem`）。
         menu.addItem(item("執行檢查", #selector(MainWindowController.toggleTaskCheck(_:)), "k", [.command, .option]))
         menu.addItem(item("編輯檢查…", #selector(MainWindowController.editTaskChecks(_:)), ""))
+        menu.addItem(item("Worktree 初始化…", #selector(MainWindowController.editWorktreeSetup(_:)), ""))
         menu.addItem(item("合併…", #selector(MainWindowController.mergeSelectedTask(_:)), "m", [.command, .shift]))
         menu.addItem(.separator())
         menu.addItem(item("重試清理", #selector(MainWindowController.retrySelectedTaskCleanup(_:)), ""))

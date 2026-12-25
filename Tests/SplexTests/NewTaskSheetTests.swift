@@ -209,6 +209,31 @@ final class NewTaskSheetTests: XCTestCase {
         XCTAssertTrue(tasks.tasks.isEmpty)
     }
 
+    func testWorktreeSetupButtonOpensTheSelectedProject() throws {
+        let sheet = try presentSheet()
+        try button("Worktree 初始化…", in: sheet).performClick(nil)
+        let setup = try XCTUnwrap(sheet.attachedSheet)
+        defer { sheet.endSheet(setup) }
+        XCTAssertTrue(texts(in: setup).contains("app 的 Worktree 初始化"))
+    }
+
+    func testSetupFailureKeepsDraftOpenWithStepAndReason() throws {
+        let sheet = try presentSheet()
+        workspaces.saveWorktreeSetup(WorktreeSetup(links: ["../outside"]), forRepository: "/work/app")
+        let name = try type("Fix Login", intoFieldWithPlaceholder: "任務名稱", in: sheet)
+        try typePrompt("把登入修好", in: sheet)
+        let createButton = try button("建立", in: sheet)
+        waitUntil("可以送出") { createButton.isEnabled }
+        createButton.performClick(nil)
+
+        waitUntil("顯示初始化失敗原因") {
+            self.texts(in: sheet).contains { $0.contains("連結「../outside」失敗") && $0.contains("相對路徑") }
+        }
+        XCTAssertTrue(controller?.window?.attachedSheet === sheet)
+        XCTAssertEqual(name.stringValue, "Fix Login")
+        XCTAssertTrue(tasks.tasks.isEmpty)
+    }
+
     /// git 卡住時可以取消：中止建立、移除這次建出的 worktree 與 branch，並關閉 sheet。
     func testCancelWhileCreatingStopsAndRollsBack() throws {
         let sheet = try presentSheet()

@@ -2,7 +2,7 @@ import AppKit
 
 /// 「新任務」sheet：Repository、基底 branch、Agent、名稱、任務描述、驗收條件與檢查；即時預覽會建立的 branch 與 worktree 路徑。
 ///
-/// 不使用 NSAlert：建立失敗時要在 sheet 內顯示 git 的錯誤並保留輸入內容。
+/// 建立失敗時在 sheet 內顯示原因並保留輸入內容。
 /// 描述欄按 Return 換行，⌘Return 送出。
 @MainActor
 final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
@@ -31,7 +31,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
     private var repositoryRoot = ""
     private var previewTask: Task<Void, Never>?
-    /// 建立中的工作；取消時中止它（git 子程序會被結束，TaskManager 負責回復）。
+    /// 建立中的工作；取消時中止子程序，由 TaskManager 負責回復。
     private var createTask: Task<Void, Never>?
     private var isCreating: Bool { createTask != nil }
     private var problem: String? = "請選擇 Repository。"
@@ -117,7 +117,9 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         checksLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let editChecksButton = NSButton(title: "編輯檢查…", target: self, action: #selector(editChecks))
         editChecksButton.font = Typography.text
-        let checksRow = NSStackView(views: [checksLabel, editChecksButton])
+        let setupButton = NSButton(title: "Worktree 初始化…", target: self, action: #selector(editWorktreeSetup))
+        setupButton.font = Typography.text
+        let checksRow = NSStackView(views: [checksLabel, editChecksButton, setupButton])
         checksRow.spacing = 12
         updateChecksLine()
         for label in [previewLabel, problemLabel] {
@@ -288,6 +290,14 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             onSave: { [weak self] in self?.updateChecksLine() })
     }
 
+    @objc private func editWorktreeSetup() {
+        guard !repositoryRoot.isEmpty else {
+            showError("請先選擇 Repository。")
+            return
+        }
+        WorktreeSetupSheet.present(repositoryRoot: repositoryRoot, on: panel, workspaces: workspaces, tasks: tasks)
+    }
+
     @objc private func chooseRepository() {
         let openPanel = NSOpenPanel()
         openPanel.canChooseDirectories = true
@@ -322,7 +332,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             } catch {
                 createTask = nil
                 progress.stopAnimation(nil)
-                showError(TaskManager.describe(error))
+                showError((error as? WorktreeSetupError)?.formMessage ?? TaskManager.describe(error))
                 updateState()
             }
         }

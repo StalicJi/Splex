@@ -291,6 +291,17 @@ final class ControlCommandHandlerTests: XCTestCase {
         assertFailure(await handler.handle(newTask()), .gitFailed, containing: "磁碟已滿")
     }
 
+    func testWorktreeSetupFailureReturnsStepAndReasonToCLI() async {
+        workspaces.saveWorktreeSetup(WorktreeSetup(links: ["../outside"]), forRepository: Self.repositoryRoot)
+
+        let response = await handler.handle(newTask())
+
+        assertFailure(response, .internal, containing: "連結「../outside」失敗")
+        assertFailure(response, .internal, containing: "相對路徑")
+        XCTAssertEqual(audit.entries.last?.outcome, "rejected internal: Worktree 初始化失敗")
+        XCTAssertTrue(tasks.tasks.isEmpty)
+    }
+
     func testLimitReachedListsTasks() async throws {
         for index in 1...TaskManager.cliTaskLimit {
             _ = try createdSummary(await handler.handle(newTask(name: "cli \(index)")))
