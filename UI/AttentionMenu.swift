@@ -1,15 +1,17 @@
 import AppKit
 
-/// 工具列「需要注意」的選單：分「新的」與「看過、仍在等你」兩段，點一筆切到那個終端機。
+/// 工具列「需要注意」的選單，集中查看各 Workspace 的終端機提示、任務與讀不到狀態的窗格。
 ///
-/// 每次打開時才依目前的提示重建，不必跟著每次提示變化更新。
+/// 每次打開時才依當下的狀態重建。
 @MainActor
 final class AttentionMenu: NSObject, NSMenuDelegate {
     let menu = NSMenu()
     /// 點了某一筆時呼叫，由主視窗的 `reveal` 切過去並交出焦點；沒設定時只切到那個終端機。
     var onSelect: ((SessionID) -> Void)?
+    var onSelectTask: ((AttentionInbox.TaskItem) -> Void)?
 
     private let manager: WorkspaceManager
+    private let inbox: () -> AttentionInbox
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
@@ -18,8 +20,12 @@ final class AttentionMenu: NSObject, NSMenuDelegate {
 
     private let now: () -> Date
 
-    init(manager: WorkspaceManager, now: @escaping () -> Date = Date.init) {
+    init(
+        manager: WorkspaceManager, inbox: @escaping () -> AttentionInbox = { AttentionInbox() },
+        now: @escaping () -> Date = Date.init
+    ) {
         self.manager = manager
+        self.inbox = inbox
         self.now = now
         super.init()
         menu.delegate = self
@@ -30,9 +36,11 @@ final class AttentionMenu: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         let notices = manager.attentionNotices
         let stillWaiting = manager.stillWaitingSessions
-        if notices.isEmpty && stillWaiting.isEmpty {
+        let inbox = inbox()
+        if notices.isEmpty && stillWaiting.isEmpty && inbox.isEmpty {
             menu.addItem(disabledItem("沒有需要注意的終端機"))
             menu.addItem(disabledItem("claude 在等你、回答完成、子代理失敗、長指令結束、響鈴或送出通知時會列在這裡"))
+            menu.addItem(disabledItem("任務檢查失敗、等你審閱與讀不到狀態的窗格也會列在這裡"))
         }
         if !notices.isEmpty {
             menu.addItem(sectionHeader("新的（\(notices.count)）"))
@@ -42,6 +50,24 @@ final class AttentionMenu: NSObject, NSMenuDelegate {
             menu.addItem(sectionHeader("看過、仍在等你（\(stillWaiting.count)）"))
             stillWaiting.forEach { sessionID in
                 if let item = stillWaitingItem(for: sessionID) { menu.addItem(item) }
+            }
+        }
+        if !inbox.tasks.isEmpty {
+            menu.addItem(sectionHeader("任務（\(inbox.tasks.count)）"))
+            for task in inbox.tasks {
+                let detail = switch task.reason {
+                case .failedCheck(let name): "檢查失敗：\(name)"
+                case .awaitingReview: "等你審閱"
+                }
+                let heading = itemHeading(task.name, in: task.workspaceID)
+                menu.addItem(makeItem(heading: heading, detail: detail, summary: detail, representedObject: task))
+            }
+        }
+        if !inbox.unreadablePanes.isEmpty {
+            menu.addItem(sectionHeader("讀不到狀態（\(inbox.unreadablePanes.count)）"))
+            for pane in inbox.unreadablePanes {
+                menu.addItem(makeItem(
+                    sessionID: pane.sessionID, workspaceID: pane.workspaceID, detail: pane.reason, summary: pane.reason))
             }
         }
         menu.addItem(.separator())
@@ -86,7 +112,15 @@ final class AttentionMenu: NSObject, NSMenuDelegate {
     }
 
     private func makeItem(sessionID: SessionID, workspaceID: WorkspaceID, detail: String, summary: String) -> NSMenuItem {
-        let heading = "\(manager.workspace(workspaceID)?.name ?? "Splex") · \(manager.title(ofSession: sessionID))"
+        let heading = itemHeading(manager.title(ofSession: sessionID), in: workspaceID)
+        return makeItem(heading: heading, detail: detail, summary: summary, representedObject: sessionID)
+    }
+
+    private func itemHeading(_ name: String, in workspaceID: WorkspaceID) -> String {
+        "\(manager.workspace(workspaceID)?.name ?? "Splex") · \(name)"
+    }
+
+    private func makeItem(heading: String, detail: String, summary: String, representedObject: Any) -> NSMenuItem {
         let item = NSMenuItem(title: "\(heading)：\(summary)", action: #selector(reveal(_:)), keyEquivalent: "")
         let title = NSMutableAttributedString(string: heading + "\n", attributes: [.font: Typography.textEmphasized])
         title.append(NSAttributedString(string: detail, attributes: [
@@ -94,7 +128,7 @@ final class AttentionMenu: NSObject, NSMenuDelegate {
         ]))
         item.attributedTitle = title
         item.target = self
-        item.representedObject = sessionID
+        item.representedObject = representedObject
         return item
     }
 
@@ -104,8 +138,11 @@ final class AttentionMenu: NSObject, NSMenuDelegate {
     }
 
     @objc private func reveal(_ sender: NSMenuItem) {
-        guard let sessionID = sender.representedObject as? SessionID else { return }
-        select(sessionID)
+        if let sessionID = sender.representedObject as? SessionID {
+            select(sessionID)
+        } else if let task = sender.representedObject as? AttentionInbox.TaskItem {
+            onSelectTask?(task)
+        }
     }
 
     private func select(_ sessionID: SessionID) {

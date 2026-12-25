@@ -95,6 +95,8 @@ final class AttentionMenuTests: XCTestCase {
         ])
         XCTAssertFalse(menu.items[0].isEnabled)
         XCTAssertFalse(menu.items[1].isEnabled)
+        XCTAssertEqual(menu.items[2].title, "任務檢查失敗、等你審閱與讀不到狀態的窗格也會列在這裡")
+        XCTAssertFalse(menu.items[2].isEnabled)
         XCTAssertEqual(menu.items.last?.title, "跳到下一個需要注意的終端機")
         XCTAssertEqual(menu.items.last?.isEnabled, false, "沒有下一站時停用")
     }

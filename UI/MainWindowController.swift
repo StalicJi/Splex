@@ -59,7 +59,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var lastAttentionCount = 0
     /// Git 歷史的工具列項目；開啟中時 icon 換成強調色（沒有背景可以表示按下狀態）。
     private var gitHistoryItem: NSToolbarItem?
-    /// 通知的工具列項目；有需要注意的終端機時 icon 換成強調色，按下去是需要注意清單。
+    /// 有需要注意的項目時換成強調色，按下去打開跨 Workspace 清單。
     private var notificationsItem: NSToolbarItem?
     /// 兩個來源的狀態；只在設定變更時重設或清掉資料，選單啟用條件問 `content.gitLab`（spec 5.5）。
     private let gitLabBoard: GitLabBoard
@@ -77,7 +77,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var inspectorScopeRequest: Task<Void, Never>?
     /// 上一輪審閱中的任務；用來判斷「選取中的任務剛進入審閱」，切到本來就在審閱的 Workspace 不算。
     private var reviewingTaskIDs: Set<TaskID> = []
-    private(set) lazy var attentionMenu = AttentionMenu(manager: manager)
+    private(set) lazy var attentionMenu = AttentionMenu(
+        manager: manager, inbox: { [weak self] in self?.makeAttentionInbox() ?? AttentionInbox() })
     private let issueUnreadMenu = IssueUnreadMenu()
     private let gitHubPreferences: GitHubPreferences
     private let gitHubTokenReader: any GitLabTokenReading
@@ -220,6 +221,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 self, selector: #selector(issueSourcesDidChange(_:)), name: name, object: nil)
         }
         attentionMenu.onSelect = { [weak self] in self?.reveal($0) }
+        attentionMenu.onSelectTask = { [weak self] in self?.revealAttentionTask($0) }
         issueUnreadMenu.onToggleList = { [weak self] in self?.toggleGitLab(nil) }
         issueUnreadMenu.onSelect = { [weak self] in self?.openIssueProject($0) }
         issueUnreadMenu.onMarkAllSeen = { [weak self] in self?.markAllIssuesSeen(nil) }
@@ -276,6 +278,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             self?.inspector.refreshAgents()
             self?.sidebar.reload()
             self?.content.refreshTaskBar()
+            self?.updateNotificationsButton()
         }
         agentMonitor.start()
         workspaceNumberShortcut = NumberKeyShortcut(window: window, modifier: .command) { [weak self] number in
@@ -355,15 +358,58 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func updateNotificationsButton() {
+        guard let notificationsItem else { return }
         let newCount = manager.attentionCount
         let stillWaitingCount = manager.stillWaitingSessions.count
-        let description = newCount + stillWaitingCount > 0
-            ? "需要注意（新的 \(newCount)、仍在等你 \(stillWaitingCount)）" : "需要注意"
-        notificationsItem?.image = Self.toolbarImage(
-            symbol: newCount > 0 ? "bell.badge" : "bell",
-            description: description,
-            isHighlighted: newCount + stillWaitingCount > 0)
-        notificationsItem?.toolTip = description
+        let inbox = makeAttentionInbox()
+        let highlighted = newCount > 0 || stillWaitingCount > 0 || !inbox.isEmpty
+        var counts = ["新的 \(newCount)", "仍在等你 \(stillWaitingCount)"]
+        if !inbox.tasks.isEmpty { counts.append("任務 \(inbox.tasks.count)") }
+        if !inbox.unreadablePanes.isEmpty { counts.append("讀不到狀態 \(inbox.unreadablePanes.count)") }
+        let description = highlighted ? "需要注意（\(counts.joined(separator: "、"))）" : "需要注意"
+        guard notificationsItem.toolTip != description else { return }
+        notificationsItem.image = Self.toolbarImage(
+            symbol: newCount > 0 || !inbox.isEmpty ? "bell.badge" : "bell",
+            description: description, isHighlighted: highlighted)
+        notificationsItem.toolTip = description
+    }
+
+    private func makeAttentionInbox() -> AttentionInbox {
+        let workspaces = manager.workspaces
+        let workspaceIDs = Set(workspaces.map(\.id))
+        let taskInputs = tasks.tasks.compactMap { task -> AttentionInbox.TaskInput? in
+            guard workspaceIDs.contains(task.workspaceID), task.state == .working || task.state == .reviewing else {
+                return nil
+            }
+            let status = agentPaneStatus(of: task)
+            return AttentionInbox.TaskInput(
+                task: task, check: checkStatusProvider(task.id), agentStatus: status,
+                hasOpenWorktreeTabAgents: worktreeTabAgents(of: task) != .none)
+        }
+        let paneInputs = workspaces.flatMap { workspace in
+            workspace.tabs.flatMap { tab in
+                tab.layout.paneIDs.compactMap { paneID -> AttentionInbox.PaneInput? in
+                    guard let sessionID = tab.paneSessions[paneID], let agent = manager.liveSession(sessionID)?.codingAgent,
+                          AgentMonitor.monitoredAgents.contains(agent) else { return nil }
+                    let pane = AgentPane(pane: paneID, sessionID: sessionID)
+                    let status = attentionStatus(of: pane, agent: agent, in: workspace)
+                    return AttentionInbox.PaneInput(workspaceID: workspace.id, sessionID: sessionID, agent: agent, status: status)
+                }
+            }
+        }
+        return AttentionInbox(tasks: taskInputs, panes: paneInputs)
+    }
+
+    private func attentionStatus(of pane: AgentPane, agent: CodingAgent, in workspace: WorkspaceModel) -> AgentPaneStatus {
+        let status = AgentPaneStatus.resolve(pane: pane, activity: agentMonitor.activity(for: pane.sessionID))
+        guard agent == .codex, status.isUnknown else { return status }
+
+        // 既有查詢用窗格 ID 與 agent 型別定位 Session，再取 AgentMonitor 上一輪記下的讀取原因。
+        let location = TaskOrigin(workspaceID: workspace.id, paneID: pane.pane, workspaceName: workspace.name)
+        let lookup = TabAgentModel(
+            id: TabAgentID(pane.pane.rawValue), paneID: pane.pane, name: workspace.name, agentType: .codex,
+            workingDirectory: workspace.workingDirectory, origin: location, createdAt: workspace.createdAt)
+        return tabAgentPaneStatus(of: lookup)
     }
 
     /// 工具列 icon 統一的尺寸，比系統預設小一號。工具列高度由系統固定，這只改變 icon 的視覺大小。
@@ -442,6 +488,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.reload()
         inspector.reload()
         updateWindowTitle()
+        updateNotificationsButton()
     }
 
     /// 視窗標題是目前的 Workspace（不顯示在標題列，只用在「視窗」選單與 Mission Control）；
@@ -509,6 +556,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.setGitLabVisible(false)
         if task.state == .working { tasks.startReview(id) }
         content.review.revealChecks()
+    }
+
+    private func revealAttentionTask(_ item: AttentionInbox.TaskItem) {
+        guard let task = tasks.task(item.taskID), manager.workspace(task.workspaceID) != nil else { return }
+        switch item.reason {
+        case .failedCheck:
+            manager.selectWorkspace(task.workspaceID)
+            revealInspectorChecks(task.id)
+        case .awaitingReview:
+            if let pane = manager.agentPane(running: task.agentType.codingAgent, in: task.workspaceID) {
+                reveal(pane.sessionID)
+            } else {
+                // agent 已結束時，審閱仍可從任務 Workspace 開始。
+                jump(to: .workspace(task.workspaceID))
+            }
+        }
     }
 
     private func inspectorDrafts(in workspace: WorkspaceModel) -> [GitLabItem] {
