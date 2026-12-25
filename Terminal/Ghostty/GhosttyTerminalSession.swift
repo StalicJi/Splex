@@ -50,6 +50,7 @@ final class GhosttyTerminalSession: TerminalSession {
             guard let self else { return }
             self.delegate?.terminalSessionDidReceiveUserInput(self)
         }
+        containerView.onOpenLink = { [weak self] link in self?.open(link) }
     }
 
     deinit {
@@ -437,8 +438,12 @@ final class GhosttyTerminalSession: TerminalSession {
 
     /// 一律回報已處理：回傳 false 的話，libghostty 會改用它自己不設限的開啟方式。
     private func openURL(_ action: ghostty_action_open_url_s) -> Bool {
-        if let link = TerminalLink(action) { linkOpener.handle(link) }
+        if let link = TerminalLink(action) { open(link) }
         return true
+    }
+
+    private func open(_ link: TerminalLink) {
+        linkOpener.handle(link)
     }
 
     private func presentConfirmation(message: String, detail: String, completion: @escaping (Bool) -> Void) {

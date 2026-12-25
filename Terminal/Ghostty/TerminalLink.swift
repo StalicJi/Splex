@@ -121,6 +121,17 @@ extension TerminalLink.Denial {
 }
 
 extension TerminalLink {
+    private static let webLinkPattern = try! NSRegularExpression(pattern: #"(?i)(?<![a-z0-9+.-])https?://[^\s<>"'`]+"#)
+
+    static func detectWebLink(in line: String, atUTF16Offset offset: Int) -> TerminalLink? {
+        guard offset >= 0, offset < line.utf16.count else { return nil }
+        let range = NSRange(line.startIndex..<line.endIndex, in: line)
+        guard let match = webLinkPattern.matches(in: line, range: range).first(where: {
+            NSLocationInRange(offset, $0.range)
+        }), let url = Range(match.range, in: line) else { return nil }
+        return TerminalLink(text: String(line[url]), source: .detected)
+    }
+
     /// 內容不是 UTF-8 或沒有內容時為 nil。
     init?(_ action: ghostty_action_open_url_s) {
         guard let url = action.url else { return nil }

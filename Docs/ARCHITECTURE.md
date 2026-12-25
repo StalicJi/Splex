@@ -151,6 +151,12 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 | `UI/MainWindowController.swift` 等 | 主視窗、Sidebar、內容區、終端機區域；詳見 `WORKSPACE_ARCHITECTURE.md` |
 | `UI/MainMenu.swift` | 以程式碼建立主選單（不使用 Storyboard） |
 
+### 終端機右鍵選單
+
+`TerminalAreaView` 將 `TerminalContextMenu` 注入各窗格的 `GhosttySurfaceView`。右鍵將點到的窗格設為作用中，選單明確指定該窗格的 surface、容器或窗格動作。程式啟用滑鼠回報時，右鍵交給 libghostty，Shift＋右鍵開啟選單。
+
+選單依序為「拷貝、貼上、全選」｜「尋找…、使用所選範圍尋找」｜「開啟連結」（點在 HTTP 或 HTTPS 網址上時）｜「向右分割、向下分割」｜「清除畫面」｜「關閉窗格」。快捷鍵以文字顯示，按鍵由主選單或 libghostty 處理。連結取自所點列的畫面文字，由 `TerminalLinkOpener` 依既有規則處理。清除畫面使用 `clear_screen` binding。
+
 ### Control 層與 `splex` 指令
 
 讓 Splex 終端機裡的 claude 呼叫 `splex` 開任務（`splex task`）或開 Tab agent（`splex tab`），並查詢、等待與關閉它們（只有 Tab agent 能由 CLI 關）。設計與決定見 `Docs/specs/2026-10-23-agent-cli-design.md`（任務）與 `Docs/specs/2026-11-17-tab-agent-cli-design.md`（Tab agent）。

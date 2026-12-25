@@ -30,6 +30,24 @@ final class TerminalLinkTests: XCTestCase {
 
     // MARK: - 直接開啟
 
+    func testDetectsOnlyTheWebLinkAtTheClickedOffset() throws {
+        let first = "HTTPS://example.com/a:b?c=1"
+        let second = "http://example.org:8080/path"
+        let line = "👩🏻‍💻 看 \(first) 與 \(second) 或 file:///tmp/hello"
+        let text = line as NSString
+        for url in [first, second] {
+            let range = text.range(of: url)
+            for offset in range.location..<NSMaxRange(range) {
+                XCTAssertEqual(TerminalLink.detectWebLink(in: line, atUTF16Offset: offset),
+                               TerminalLink(text: url, source: .detected))
+            }
+            XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: NSMaxRange(range)))
+        }
+        XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: text.range(of: "file").location))
+        XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: -1))
+        XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: text.length))
+    }
+
     func testWebAndMailLinksOpenDirectly() throws {
         for text in ["http://example.com", "https://example.com/a?b=c#d", "mailto:user@example.com", "HTTPS://example.com"] {
             let url = try XCTUnwrap(URL(string: text))

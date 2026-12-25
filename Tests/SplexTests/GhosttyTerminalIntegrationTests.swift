@@ -291,7 +291,12 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
 
     /// 使用者預設的登入 Shell（含個人設定與 PATH）。claude 未安裝時只驗證 Shell 可用。
     func testDefaultLoginShellHasUserPath() throws {
-        let session = try startSession(TerminalSessionConfiguration())
+        let configDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SplexClaudeVersion-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: configDirectory) }
+        let configuration = TerminalSessionConfiguration(environment: ["CLAUDE_CONFIG_DIR": configDirectory.path])
+        let session = try startSession(configuration)
 
         run("echo \"Hello Splex\"", in: session)
         waitForLine(in: session, timeout: 30, description: "預設 Shell 啟動並執行指令") { $0 == "Hello Splex" }
@@ -554,7 +559,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     private func startSession(
         _ configuration: TerminalSessionConfiguration, besides sibling: NSView? = nil
     ) throws -> GhosttyTerminalSession {
-        let engine = self.engine ?? GhosttyTerminalEngine()
+        let engine = self.engine ?? GhosttyTerminalEngine(configSource: .files([]))
         self.engine = engine
         let session = try engine.makeGhosttySession(configuration: configuration)
         openedSessions.append(session)
