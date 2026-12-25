@@ -57,11 +57,16 @@ struct SessionLaunch: Equatable, Sendable {
     var command: String?
     var environment: [String: String]
     var initialInput: String?
+    var tracksClaudeBackgroundSession: Bool
 
-    init(command: String?, environment: [String: String], initialInput: String? = nil) {
+    init(
+        command: String?, environment: [String: String], initialInput: String? = nil,
+        tracksClaudeBackgroundSession: Bool = false
+    ) {
         self.command = command
         self.environment = environment
         self.initialInput = initialInput
+        self.tracksClaudeBackgroundSession = tracksClaudeBackgroundSession
     }
 }
 
@@ -91,6 +96,9 @@ final class WorkspaceManager {
 
     private let sessions: TerminalSessionManager
     private let autosaver: WorkspaceAutosaver?
+    private let claudeStopRunner: any ProcessRunning
+    /// 只有 CLI 啟動／還原的 Claude Code 窗格可以登記背景工作。
+    private var claudeBackgroundSessions: Set<SessionID> = []
     private let directoryExists: (String) -> Bool
     /// Splex 是否為作用中的 App。不是作用中時，使用者沒有在看任何終端機。
     private let isAppActive: () -> Bool
@@ -132,6 +140,7 @@ final class WorkspaceManager {
         document: WorkspaceDocument,
         sessions: TerminalSessionManager,
         autosaver: WorkspaceAutosaver?,
+        claudeStopRunner: any ProcessRunning = ProcessRunner(),
         directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory,
         isAppActive: @escaping () -> Bool = { true },
         commandFinishRule: @escaping () -> CommandFinishRule = { .default },
@@ -142,6 +151,7 @@ final class WorkspaceManager {
         self.document = Self.normalizedForLaunch(document)
         self.sessions = sessions
         self.autosaver = autosaver
+        self.claudeStopRunner = claudeStopRunner
         self.directoryExists = directoryExists
         self.commandFinishRule = commandFinishRule
         self.isAppActive = isAppActive
@@ -719,9 +729,16 @@ final class WorkspaceManager {
     /// 結束 Workspace 內所有 Session，但保留 Workspace 與版面，之後可以重新啟動。
     func terminateSessions(in id: WorkspaceID) {
         guard let workspace = workspace(id) else { return }
-        for sessionID in workspace.sessions.keys where sessions.isLive(sessionID) {
+        let sessionIDs = workspace.sessions.keys.filter {
+            sessions.isLive($0) || recordedClaudeJobID(of: $0, in: workspace) != nil
+        }
+        stopClaudeBackgroundSessions(sessionIDs, in: workspace)
+        for sessionID in sessionIDs {
             sessions.terminate(sessionID)
-            mutateSession(sessionID, in: id) { $0.state = .terminated }
+            mutateSession(sessionID, in: id) {
+                $0.state = .terminated
+                $0.claudeBackgroundJobID = nil
+            }
         }
         commit([.list, .content(id)])
     }
@@ -730,7 +747,9 @@ final class WorkspaceManager {
     /// 不會刪除任何檔案，也不會刪除 Project（可能被其他 Workspace 使用）。
     func deleteWorkspace(_ id: WorkspaceID) {
         guard let index = document.workspaces.firstIndex(where: { $0.id == id }) else { return }
-        document.workspaces[index].sessions.keys.forEach(sessions.terminate)
+        let workspace = document.workspaces[index]
+        stopClaudeBackgroundSessions(workspace.sessions.keys, in: workspace)
+        workspace.sessions.keys.forEach(sessions.terminate)
         document.workspaces.remove(at: index)
         dropCollapsedStateOfDissolvedGroups()
         if document.selectedWorkspaceID == id {
@@ -742,6 +761,16 @@ final class WorkspaceManager {
             changes.append(.content(selected))
         }
         commit(changes)
+    }
+
+    private func stopClaudeBackgroundSessions(_ ids: some Sequence<SessionID>, in workspace: WorkspaceModel) {
+        let jobs = Set(ids.compactMap { sessionID in
+            recordedClaudeJobID(of: sessionID, in: workspace) ?? foregroundClaudeJobID(of: sessionID, in: workspace)
+        })
+        let runner = claudeStopRunner
+        for job in jobs {
+            Task { await ClaudeBackgroundSession.stop(job, runner: runner) }
+        }
     }
 
     // MARK: - Tab 操作
@@ -786,6 +815,7 @@ final class WorkspaceManager {
         guard let workspace = workspace(workspaceID),
               let index = workspace.tabs.firstIndex(where: { $0.id == tabID }) else { return }
         let sessionIDs = Array(workspace.tabs[index].paneSessions.values)
+        stopClaudeBackgroundSessions(sessionIDs, in: workspace)
         sessionIDs.forEach(sessions.terminate)
         mutateWorkspace(workspaceID) { workspace in
             workspace.removeTab(at: index)
@@ -831,6 +861,7 @@ final class WorkspaceManager {
         }
         let sessionID = tab.paneSessions[pane]
         if let sessionID {
+            stopClaudeBackgroundSessions([sessionID], in: workspace)
             sessions.terminate(sessionID)
         }
         mutateWorkspace(workspaceID) { workspace in
@@ -1017,16 +1048,19 @@ final class WorkspaceManager {
             workingDirectory: directory ?? workspace.workingDirectory,
             command: previous?.configuration.command)
         let conversation = resumingConversation ? previous?.agentConversation : nil
+        let backgroundJob = resumingConversation ? recordedClaudeJobID(of: oldSessionID, in: workspace) : nil
         let sshConnectionID = previous?.sshConnectionID
         mutateWorkspace(workspaceID) { workspace in
             workspace.sessions.removeValue(forKey: oldSessionID)
             workspace.tabs[tabIndex].paneSessions[pane] = newSessionID
             // 接回的對話先記著，AI CLI 還沒啟動完就又結束 App 時才不會遺失。
             workspace.sessions[newSessionID]?.agentConversation = conversation
+            workspace.sessions[newSessionID]?.claudeBackgroundJobID = backgroundJob
             workspace.sessions[newSessionID]?.sshConnectionID = sshConnectionID
         }
         if conversation != nil { resumesInProgress[newSessionID] = false }
-        let firstLaunch = launch ?? conversation?.resumeLaunch
+        let firstLaunch = launch ?? backgroundJob.map { ClaudeBackgroundSession.restore(jobID: $0, conversation: conversation) }
+            ?? conversation?.resumeLaunch
         // 重開後是全新的本機 Shell，還沒按過鍵，點 SSH 項目時可以在同一個區塊連線。
         // 會跑指令的不是閒置的 Shell（接回的 AI 對話、窗格自己的指令、defaultCommand）；SSH 連線由 `markLaunched` 接手。
         let startsPlainShell = firstLaunch == nil
@@ -1526,6 +1560,7 @@ final class WorkspaceManager {
         launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
         reconnectableSessions = reconnectableSessions.filter(sessions.isLive)
         resumesInProgress = resumesInProgress.filter { sessions.isLive($0.key) }
+        claudeBackgroundSessions = claudeBackgroundSessions.filter(sessions.isLive)
         commandTracker.retain { sessions.isLive($0) }
         return removedNotices || agentWaitingBySession.count != waitingCount || launchedSSH.count != launchedCount
     }
@@ -1608,6 +1643,9 @@ final class WorkspaceManager {
 
         do {
             _ = try sessions.start(sessionID, configuration: configuration, delegate: self)
+            if launch?.tracksClaudeBackgroundSession == true {
+                claudeBackgroundSessions.insert(sessionID)
+            }
             mutateSession(sessionID, in: workspaceID) {
                 $0.state = .running
                 $0.failureReason = nil
@@ -1663,18 +1701,52 @@ final class WorkspaceManager {
         workspace(workspaceID)?.pane(for: sessionID)?.pane
     }
 
-    /// 重新查一次 Session 前景 AI CLI 的對話並記下；回傳是否有改變。
-    @discardableResult
-    private func updateAgentConversation(of sessionID: SessionID, in workspaceID: WorkspaceID) -> Bool {
-        guard let session = sessions.session(for: sessionID) else { return false }
+    private func recordedClaudeJobID(of sessionID: SessionID, in workspace: WorkspaceModel) -> String? {
+        guard let id = workspace.sessions[sessionID]?.claudeBackgroundJobID,
+              ClaudeBackgroundSession.isValidJobID(id) else { return nil }
+        return id
+    }
+
+    func foregroundClaudeJobID(of sessionID: SessionID, in workspace: WorkspaceModel) -> String? {
+        guard claudeBackgroundSessions.contains(sessionID),
+              let arguments = liveSession(sessionID)?.foregroundArguments,
+              let job = ClaudeBackgroundSession.attachJobID(arguments) else { return nil }
+        if let recorded = recordedClaudeJobID(of: sessionID, in: workspace), recorded != job { return nil }
+        return job
+    }
+
+    /// 監看讀到的是 worker 的對話。attach client 剛啟動時只看得到工作 ID，也先存下。
+    func recordClaudeBackgroundSession(
+        _ job: String, conversationID: String?, for sessionID: SessionID, in workspace: WorkspaceModel
+    ) {
+        guard let previous = workspace.sessions[sessionID] else { return }
+        let conversation = conversationID.map { AgentConversation(agent: .claude, id: $0) }
+            ?? previous.agentConversation
+        guard previous.claudeBackgroundJobID != job || previous.agentConversation != conversation else { return }
+        mutateSession(sessionID, in: workspace.id) {
+            $0.claudeBackgroundJobID = job
+            $0.agentConversation = conversation
+        }
+        autosaver?.scheduleSave(document)
+    }
+
+    /// 重新查一次 Session 前景 AI CLI 的對話並記下。
+    private func updateAgentConversation(of sessionID: SessionID, in workspaceID: WorkspaceID) {
+        guard let session = sessions.session(for: sessionID), let workspace = workspace(workspaceID) else { return }
         conversationCheckedAt[sessionID] = Date()
+        if let job = foregroundClaudeJobID(of: sessionID, in: workspace) {
+            recordClaudeBackgroundSession(job, conversationID: nil, for: sessionID, in: workspace)
+            return
+        }
+        // 同一個工作可能已離開 attach。保留它的 ID 供關閉和還原使用。
+        if recordedClaudeJobID(of: sessionID, in: workspace) != nil { return }
         let conversation = locateConversation(session)
-        let recorded = workspace(workspaceID)?.sessions[sessionID]?.agentConversation
-        if conversation == nil, isStillResuming(recorded, in: session, sessionID) { return false }
+        let recorded = workspace.sessions[sessionID]?.agentConversation
+        if conversation == nil, isStillResuming(recorded, in: session, sessionID) { return }
         resumesInProgress[sessionID] = nil
-        guard recorded != conversation else { return false }
+        guard recorded != conversation else { return }
         mutateSession(sessionID, in: workspaceID) { $0.agentConversation = conversation }
-        return true
+        autosaver?.scheduleSave(document)
     }
 
     /// 接回中查不到對話，可能只是 AI CLI 還在啟動或還沒寫好狀態檔，這時保留原本那段。
@@ -1742,9 +1814,8 @@ extension WorkspaceManager: TerminalSessionDelegate {
             $0.lastActivityAt = Date()
         }
         let lastCheck = conversationCheckedAt[sessionID] ?? .distantPast
-        if Date().timeIntervalSince(lastCheck) >= Self.conversationCheckInterval,
-           updateAgentConversation(of: sessionID, in: workspaceID) {
-            autosaver?.scheduleSave(document)
+        if Date().timeIntervalSince(lastCheck) >= Self.conversationCheckInterval {
+            updateAgentConversation(of: sessionID, in: workspaceID)
         }
         onChange?(.content(workspaceID))
     }

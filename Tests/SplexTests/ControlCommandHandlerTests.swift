@@ -26,6 +26,8 @@ final class ControlCommandHandlerTests: XCTestCase {
     private var engine = FakeTerminalEngine()
     private var git = FakeTaskGit()
     private var directories: Set<String> = [repositoryRoot, requesterDirectory]
+    private var monitor: AgentMonitor?
+    private let claudeStop = ClaudeStopFixture()
     private var taskAgentStatus = AgentPaneStatus.busy
     /// 所有 Tab agent 窗格的狀態；預設前景不是 agent（假 Session 前景有程式，所以評估成 starting）。
     private var tabAgentStatus = AgentPaneStatus.none
@@ -58,7 +60,7 @@ final class ControlCommandHandlerTests: XCTestCase {
         git.mainWorktreeRoots = [Self.repositoryRoot: Self.repositoryRoot, Self.requesterDirectory: Self.repositoryRoot]
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { [unowned self] in exists($0) })
+            claudeStopRunner: claudeStop, directoryExists: { [unowned self] in exists($0) })
         tasks = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in },
             directoryExists: { [unowned self] in exists($0) }, now: { Self.now })
@@ -75,17 +77,17 @@ final class ControlCommandHandlerTests: XCTestCase {
 
         // 和 ControlServiceAssembly 相同的接法，只是窗格狀態改成測試可控的屬性。
         let agentState = AgentStopState(
-            agentPaneStatus: { [unowned self] _ in taskAgentStatus },
+            agentPaneStatus: { [unowned self] task in monitor?.paneStatus(of: task) ?? taskAgentStatus },
             workspaceStatus: { [unowned self] in workspaces.status(ofWorkspaceExcludingTabAgents: $0) },
-            tabPaneStatus: { [unowned self] _ in tabAgentStatus },
+            tabPaneStatus: { [unowned self] tab in monitor?.paneStatus(ofTabAgent: tab) ?? tabAgentStatus },
             tabSessionStatus: { [unowned self] tab in
                 workspaces.location(ofTabAgent: tab).map { workspaces.status(of: $0.sessionID, in: $0.workspaceID) }
             },
             now: { Self.now })
         let summaries = AgentSummaries(
-            workspaces: workspaces, agentState: agentState, tabPaneStatus: { [unowned self] _ in tabAgentStatus },
-            tabLastReply: { [unowned self] _ in tabAgentReply },
-            taskLastReply: { [unowned self] _ in taskAgentReply })
+            workspaces: workspaces, agentState: agentState, tabPaneStatus: { [unowned self] tab in monitor?.paneStatus(ofTabAgent: tab) ?? tabAgentStatus },
+            tabLastReply: { [unowned self] tab in monitor?.lastReply(ofTabAgent: tab) ?? tabAgentReply },
+            taskLastReply: { [unowned self] task in monitor?.lastReply(of: task) ?? taskAgentReply })
         taskWaits = AgentWaitCoordinator<TaskID, ControlTaskSummary>(
             poll: { [unowned self] in tasks.task($0).map(summaries.task) },
             now: { Self.now },
@@ -105,7 +107,7 @@ final class ControlCommandHandlerTests: XCTestCase {
             refreshAgents: { [unowned self] completion in
                 refreshCount += 1
                 onRefresh?()
-                completion()
+                if let monitor { monitor.refresh(completion: completion) } else { completion() }
             },
             log: audit, activity: activity)
     }
@@ -636,6 +638,97 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertTrue(clipped.hasSuffix(AgentSummaries.clippedReplyNotice))
     }
 
+    func testClaudeBackgroundWorkerSuppliesTaskAndTabStatusAfterPIDChanges() async throws {
+        let fixture = try ClaudeHomeFixture()
+        defer { fixture.remove() }
+        let monitor = AgentMonitor(manager: workspaces, reader: ClaudeActivityReader(home: fixture.home))
+        self.monitor = monitor
+        let task = try createdSummary(await handler.handle(newTask()))
+        let tab = try createdTab(await handler.handle(newTab())).tab
+        let taskWorkspace = try XCTUnwrap(tasks.tasks.first?.workspaceID)
+        let taskSession = try XCTUnwrap(workspaces.workspace(taskWorkspace)?.sessions.keys.first)
+        let tabRecord = try XCTUnwrap(workspaces.tabAgents.first)
+        let tabSession = try XCTUnwrap(workspaces.location(ofTabAgent: tabRecord)?.sessionID)
+
+        for (sessionID, clientPID, jobID) in [(taskSession, Int32(8101), "abc12345"), (tabSession, 8102, "def67890")] {
+            let client = try XCTUnwrap(workspaces.liveSession(sessionID) as? FakeTerminalSession)
+            client.codingAgent = .claude
+            client.foregroundProcessID = clientPID
+            client.foregroundArguments = ["/test/bin/claude", "attach", jobID]
+        }
+
+        try fixture.register(pid: 8201, sessionId: "task-reply", status: "busy", jobId: "abc12345")
+        try fixture.register(pid: 8202, sessionId: "tab-reply", status: "busy", jobId: "def67890")
+        let busy = await monitor.refreshedActivity(for: taskSession)
+        XCTAssertEqual(busy?.status, .busy)
+        XCTAssertEqual(workspaces.workspace(taskWorkspace)?.sessions[taskSession]?.claudeBackgroundJobID, "abc12345")
+        XCTAssertEqual(workspaces.workspace(taskWorkspace)?.sessions[taskSession]?.agentConversation,
+                       AgentConversation(agent: .claude, id: "task-reply"))
+        try await assertBackgroundStatuses(task: task, tab: tab, agent: "running", paneStatus: .running)
+
+        try fixture.register(pid: 8201, sessionId: "task-reply", status: "busy",
+                             waitingFor: "permission prompt", jobId: "abc12345")
+        try fixture.register(pid: 8202, sessionId: "tab-reply", status: "waiting",
+                             waitingFor: "permission prompt", jobId: "def67890")
+        let waiting = await monitor.refreshedActivity(for: taskSession)
+        XCTAssertEqual(waiting?.status, .waiting("permission prompt"))
+        try await assertBackgroundStatuses(task: task, tab: tab, agent: "waiting", paneStatus: .waiting)
+
+        try fixture.unregister(pid: 8201)
+        try fixture.unregister(pid: 8202)
+        try fixture.register(pid: 8203, sessionId: "task-reply", status: "idle", jobId: "abc12345")
+        try fixture.register(pid: 8204, sessionId: "tab-reply", status: "idle", jobId: "def67890")
+        for sessionID in ["task-reply", "tab-reply"] {
+            try fixture.appendTranscript(sessionId: sessionID, [
+                ClaudeHomeFixture.assistantText("舊回覆"), ClaudeHomeFixture.userPrompt("最新問題"),
+                ClaudeHomeFixture.assistantText("完成 \(sessionID)"),
+            ])
+        }
+        let idle = await monitor.refreshedActivity(for: taskSession)
+        XCTAssertEqual(idle?.status, .idle)
+        // 回答完成提示沿用既有的 WAIT 顯示，使用者輸入後回到實際的 IDLE。
+        for sessionID in [taskSession, tabSession] {
+            guard case .agent(.answered) = workspaces.attention(for: sessionID)?.reason else {
+                XCTFail("背景工作完成應有回答完成提示")
+                continue
+            }
+            let client = try XCTUnwrap(workspaces.liveSession(sessionID))
+            workspaces.terminalSessionDidReceiveUserInput(client)
+        }
+        try await assertBackgroundStatuses(task: task, tab: tab, agent: "idle", paneStatus: .idle,
+                                           taskReply: "完成 task-reply", tabReply: "完成 tab-reply")
+
+        // 紅燈時讓狀態斷言直接失敗，避免假的排程器一直等不會停止的 agent。
+        guard monitor.activity(for: tabSession)?.isIdle == true else { return XCTFail("背景 Tab 應為 IDLE") }
+        let (_, wait) = await handler.startWait(request(.tabWait(ids: [tab.id], timeout: 10)))
+        guard case .tabWait(let result) = await wait.value else { return XCTFail("預期 tab wait 結果") }
+        XCTAssertEqual(result.tabs.map(\.agent), ["idle"])
+        XCTAssertEqual(result.tabs.map(\.lastReply), ["完成 tab-reply"])
+    }
+
+    private func assertBackgroundStatuses(
+        task: ControlTaskSummary, tab: ControlTabAgentSummary, agent: String, paneStatus: SessionStatus,
+        taskReply: String? = nil, tabReply: String? = nil
+    ) async throws {
+        guard case .task(let taskStatus) = await handler.handle(request(.taskStatus(id: task.id))),
+              case .tabAgent(let tabStatus) = await handler.handle(request(.tabStatus(id: tab.id))) else {
+            return XCTFail("預期 task status 與 tab status 結果")
+        }
+        XCTAssertEqual(taskStatus.agent, agent)
+        XCTAssertEqual(tabStatus.agent, agent)
+        XCTAssertEqual(taskStatus.lastReply, taskReply)
+        XCTAssertEqual(tabStatus.lastReply, tabReply)
+        let taskWorkspace = try XCTUnwrap(tasks.tasks.first?.workspaceID)
+        XCTAssertEqual(workspaces.status(ofWorkspace: taskWorkspace), paneStatus)
+        let tabRecord = try XCTUnwrap(workspaces.tabAgents.first)
+        let location = try XCTUnwrap(workspaces.location(ofTabAgent: tabRecord))
+        let workspace = try XCTUnwrap(workspaces.workspace(location.workspaceID))
+        let agentTab = try XCTUnwrap(workspace.tabs.first { $0.paneSessions.values.contains(location.sessionID) })
+        XCTAssertEqual(workspaces.status(of: agentTab, in: workspace.id), paneStatus)
+        let cards = workspaces.agentPaneSummaries(in: workspace.id) { monitor?.activity(for: $0) }
+        XCTAssertEqual(cards.first { $0.sessionID == location.sessionID }?.status, paneStatus)
+    }
+
     // MARK: - tab.close（spec 4.8）
 
     /// 開一個 Tab agent，讓它忙過再停下來（剛啟動就 idle 的不算停下來）。
@@ -649,6 +742,9 @@ final class ControlCommandHandlerTests: XCTestCase {
 
     func testTabCloseClosesOwnIdleTab() async throws {
         let tab = try await finishedTab()
+        let record = try XCTUnwrap(workspaces.tabAgents.first)
+        let location = try XCTUnwrap(workspaces.location(ofTabAgent: record))
+        try simulateBackgroundAttach(location.sessionID)
 
         let response = await handler.handle(request(.tabClose(id: tab.id.lowercased())))
 
@@ -661,6 +757,7 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertEqual(entry.name, "write-tests")
         XCTAssertEqual(entry.outcome, "closed \(tab.id)")
         XCTAssertNotNil(entry.paneID)
+        await assertClaudeStopped()
     }
 
     func testTabCloseRejectsBusyTab() async throws {
@@ -732,6 +829,9 @@ final class ControlCommandHandlerTests: XCTestCase {
 
     func testTaskDiscardRemovesOwnSettledTask() async throws {
         let task = try await finishedTask()
+        let workspaceID = try XCTUnwrap(tasks.tasks.first?.workspaceID)
+        let sessionID = try XCTUnwrap(workspaces.workspace(workspaceID)?.sessions.keys.first)
+        try simulateBackgroundAttach(sessionID)
 
         let response = await handler.handle(request(.taskDiscard(id: task.id.lowercased())))
 
@@ -746,6 +846,19 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertEqual(entry.name, "fix-login")
         XCTAssertEqual(entry.branch, task.branch)
         XCTAssertEqual(entry.outcome, "discarded \(task.id)")
+        await assertClaudeStopped()
+    }
+
+    private func simulateBackgroundAttach(_ sessionID: SessionID) throws {
+        let client = try XCTUnwrap(workspaces.liveSession(sessionID) as? FakeTerminalSession)
+        client.codingAgent = .claude
+        client.foregroundArguments = ["claude", "attach", "abc12345"]
+    }
+
+    private func assertClaudeStopped() async {
+        await fulfillment(of: [claudeStop.called], timeout: 2)
+        let calls = await claudeStop.calls
+        XCTAssertEqual(calls.map(\.arguments), [ClaudeStopFixture.expectedArguments])
     }
 
     func testTaskDiscardRejectsTaskOpenedByAnotherTerminal() async throws {

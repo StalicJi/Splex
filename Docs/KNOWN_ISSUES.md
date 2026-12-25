@@ -27,7 +27,8 @@
 
 ## Workspace 系統的限制
 
-- App 結束後終端機程序一定會結束，重新開啟只能還原版面並重新啟動 Session，無法接回原本的程序（見 `WORKSPACE_LIFECYCLE.md`）。
+- App 結束時窗格裡的 Shell 與前景程序都會結束。透過 `splex task new`／`splex tab new` 開啟的 claude 使用 Claude Code 2.1.358 的 `--bg` 行為，背景工作會繼續。Splex 重開後先用 attach 接回，失敗則用 `--resume`。使用者關閉窗格會停止已辨識的背景工作。詳見 [Workspace 與 Session 生命週期](WORKSPACE_LIFECYCLE.md)。
+- Ctrl+Z 會離開 attach 回到 Shell，背景工作仍會執行，窗格回到 Shell 狀態。← 會進入 Claude Code 的 agent 清單。重開 Splex 後，原本的背景 claude 帶有舊的 `SPLEX_SESSION_TOKEN`，在背景工作內執行 `splex task` 或 `splex tab` 會被拒絕。
 - Shell 自行結束（`exit`）時窗格直接移除，所以 `exited` 狀態不會保留在版面上。
 - `unfocused-split-opacity` / `unfocused-split-fill` 只在 App 啟動時讀取一次，修改 Ghostty 設定檔後需要重新開啟 Splex。
 - 放大窗格時沒有其他窗格的縮圖或數量提示，只在內容區標頭顯示「已放大窗格」。

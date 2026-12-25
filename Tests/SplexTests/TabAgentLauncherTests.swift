@@ -47,7 +47,7 @@ final class TabAgentLauncherTests: XCTestCase {
         XCTAssertEqual(workspace.tabs.count, tabsBefore + 1)
         XCTAssertEqual(workspace.tabs.last?.activePaneID, record.paneID)
         let configuration = try XCTUnwrap(engine.createdSessions.last?.configuration)
-        XCTAssertEqual(configuration.command, TaskManager.launchCommand(for: .claude))
+        XCTAssertEqual(configuration.command, ClaudeBackgroundSession.launchCommand)
         XCTAssertEqual(
             configuration.environment[TaskManager.promptEnvironmentKey],
             TabAgentBrief.launchPrompt(description: "請寫測試", name: "write-tests"))
@@ -55,6 +55,21 @@ final class TabAgentLauncherTests: XCTestCase {
         XCTAssertEqual(record.name, "write-tests")
         XCTAssertEqual(record.origin, origin)
         XCTAssertEqual(record.createdAt, Date(timeIntervalSince1970: 1_000))
+    }
+
+    func testClaudeTabStartsBackgroundAndAttachesWithOriginalNameAndPrompt() async throws {
+        let name = "測試 ' \" $HOME `echo bad`"
+        let request = TabAgentRequest(
+            name: name, prompt: ClaudeCommandFixture.prompt, agentType: .claude, workingDirectory: "/work/a")
+        let record = try launcher.launch(request, by: origin)
+        let configuration = try fakeSession(of: record).configuration
+        let fixture = try ClaudeCommandFixture()
+        defer { fixture.remove() }
+
+        let calls = try await fixture.execute(configuration)
+
+        let prompt = TabAgentBrief.launchPrompt(description: request.prompt, name: name)
+        XCTAssertEqual(calls, ["--bg", "-n", name, "--", prompt, "attach", "abc12345", "shell"])
     }
 
     /// codex Tab agent 啟動時直接信任工作目錄，不會卡在「Trust this folder?」；claude 不帶這個設定。
