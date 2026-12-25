@@ -121,7 +121,8 @@ extension TerminalLink.Denial {
 }
 
 extension TerminalLink {
-    private static let webLinkPattern = try! NSRegularExpression(pattern: #"(?i)(?<![a-z0-9+.-])(https?://)[^\s<>"'`]+"#)
+    private static let webLinkPattern = try! NSRegularExpression(
+        pattern: #"(?i)(?<![a-z0-9+.-])(https?://)[^\s<>"'`「」『』（）【】〈〉《》〔〕〖〗〘〙〚〛［］｛｝｢｣“”‘’＂＇＜＞，。；：！？、…．｡､]+"#)
     private static let trailingWebPunctuation: Set<Character> = Set(".,;!?…。，；！？、”’»›」』")
 
     static func detectWebLink(in line: String, atUTF16Offset offset: Int) -> TerminalLink? {

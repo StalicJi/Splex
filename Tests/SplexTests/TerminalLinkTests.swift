@@ -68,6 +68,20 @@ final class TerminalLinkTests: XCTestCase {
         }
     }
 
+    func testWebLinkStopsAtCJKPunctuationBeforeAdjacentText() {
+        let url = "https://example.com/說明"
+        let separators = "」』）】〉》”’，。；：！？、…".map { ("", "\($0)後續") }
+        for (leading, trailing) in [("「", "」是說明頁"), ("（", "）後續")] + separators {
+            let line = leading + url + trailing
+            let endOfURL = leading.utf16.count + url.utf16.count
+            XCTAssertEqual(TerminalLink.detectWebLink(in: line, atUTF16Offset: endOfURL - 1),
+                           TerminalLink(text: url, source: .detected), line)
+            for offset in endOfURL..<line.utf16.count {
+                XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: offset), line)
+            }
+        }
+    }
+
     func testWebAndMailLinksOpenDirectly() throws {
         for text in ["http://example.com", "https://example.com/a?b=c#d", "mailto:user@example.com", "HTTPS://example.com"] {
             let url = try XCTUnwrap(URL(string: text))

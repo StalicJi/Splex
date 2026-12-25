@@ -210,6 +210,32 @@ final class TerminalContextMenuTests: XCTestCase {
         }
     }
 
+    func testContextLinkStopsAtCJKPunctuationBeforeAdjacentText() throws {
+        let (_, _, session) = try openWorkspace()
+        var opened: [String] = []
+        session.linkOpener = TerminalLinkOpener(
+            open: { opened.append($0.absoluteString) },
+            confirm: { _, _, _ in XCTFail("這些網址應直接交給 opener") },
+            block: { _, _ in XCTFail("這些網址應通過開啟規則") })
+
+        let cases = [
+            ("「", "https://example.com/docs", "」是說明頁"),
+            ("", "https://example.com/a", "，然後"),
+            ("（", "https://example.com/guide", "）是指南"),
+        ]
+        for (leading, url, trailing) in cases {
+            showLines("plain", leading + url + trailing, in: session)
+            let endOfURL = leading.count * 2 + url.count
+            try choose("開啟連結", in: menu(in: session, column: endOfURL - 1, row: 1))
+            XCTAssertEqual(opened.last, url)
+            for column in endOfURL..<(endOfURL + trailing.count * 2) {
+                let menu = try menu(in: session, column: column, row: 1)
+                XCTAssertFalse(menu.items.contains { title(of: $0) == "開啟連結" }, "標點後第 \(column) 欄")
+            }
+        }
+        XCTAssertEqual(opened, cases.map { $0.1 })
+    }
+
     func testMenuBindsActionsToExplicitTargets() throws {
         let surface = GhosttySurfaceView(frame: .zero)
         let container = GhosttyTerminalContainerView(surfaceView: surface, search: TerminalSearchController { _ in })
