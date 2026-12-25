@@ -65,6 +65,21 @@ final class EditMenuUndoTests: XCTestCase {
         XCTAssertEqual(textView.string, "誤刪前")
     }
 
+    func testCommandUpMovesReviewCommentCaretToDocumentStart() throws {
+        let editor = ReviewCommentEditor(title: "審閱意見", body: "第一行\n第二行\n最後一行") { _ in }
+        window.contentViewController = editor
+        let textView = try XCTUnwrap(descendants(of: NSTextView.self, in: editor.view).first)
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+
+        let event = try CommandVerticalArrow.up.event(in: window)
+        XCTAssertFalse(MainMenu.make().performKeyEquivalent(with: event), "主選單不觸發提示列跳轉")
+        XCTAssertFalse(window.performKeyEquivalent(with: event))
+        window.sendEvent(event)
+
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: 0, length: 0))
+    }
+
     /// 不真的執行，避免覆蓋使用者的剪貼簿。
     func testCutItemTargetsText() throws {
         XCTAssertEqual(try item("x", .command).action, #selector(NSText.cut(_:)))

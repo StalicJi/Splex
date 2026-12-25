@@ -990,6 +990,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)), #selector(resizePane(_:)),
         #selector(equalizePanes(_:)), #selector(togglePaneZoom(_:)), #selector(closePane(_:)),
         #selector(selectTabByNumber(_:)), #selector(renameTab(_:)),
+        #selector(jumpToPreviousPrompt(_:)), #selector(jumpToNextPrompt(_:)),
     ]
 
     @objc func toggleFocusMode(_ sender: Any?) {
@@ -1676,6 +1677,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     // MARK: - 選單指令：Tab / Pane
 
+    @objc func jumpToPreviousPrompt(_ sender: Any?) {
+        jumpToPrompt(offset: -1)
+    }
+
+    @objc func jumpToNextPrompt(_ sender: Any?) {
+        jumpToPrompt(offset: 1)
+    }
+
+    private func jumpToPrompt(offset: Int) {
+        guard !content.isTerminalCovered else { return }
+        activeGhosttySurface?.performBindingAction("jump_to_prompt:\(offset)")
+    }
+
+    private var activeGhosttySurface: GhosttySurfaceView? {
+        guard let tab = manager.selectedWorkspace?.selectedTab,
+              let sessionID = tab.paneSessions[tab.activePaneID],
+              let surface = manager.liveSession(sessionID)?.focusView as? GhosttySurfaceView,
+              surface.hasSurface else { return nil }
+        return surface
+    }
+
     @objc func newTab(_ sender: Any?) {
         guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id else { return }
@@ -1888,6 +1910,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return (tab?.layout.paneIDs.count ?? 0) > 1
         case #selector(closeTab(_:)), #selector(closePane(_:)), #selector(renameTab(_:)):
             return tab != nil
+        case #selector(jumpToPreviousPrompt(_:)), #selector(jumpToNextPrompt(_:)):
+            return activeGhosttySurface != nil
         case #selector(splitRight(_:)), #selector(splitDown(_:)):
             return tab.flatMap { $0.paneSessions[$0.activePaneID] }.map { manager.liveSession($0) != nil } ?? false
         default:

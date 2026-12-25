@@ -173,6 +173,10 @@ enum MainMenu {
         menu.addItem(.separator())
         menu.addItem(item("關閉窗格", #selector(MainWindowController.closePane(_:)), "w"))
         menu.addItem(.separator())
+        // ⌘↑／⌘↓ 由 Ghostty 處理，讓多行文字框保留移到文件開頭／結尾的按鍵。
+        menu.addItem(item("跳到上一個提示列", #selector(MainWindowController.jumpToPreviousPrompt(_:)), ""))
+        menu.addItem(item("跳到下一個提示列", #selector(MainWindowController.jumpToNextPrompt(_:)), ""))
+        menu.addItem(.separator())
         menu.addItem(item("選擇 SSH 連線…", #selector(MainWindowController.presentSSHMenu(_:)), "s",
                           [.command, .option]))
         // 內容在選單打開時由 `MainWindowController` 填入（見 `attachSSHSubmenu`）。
