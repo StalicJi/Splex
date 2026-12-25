@@ -15,7 +15,7 @@ final class AttentionInboxTests: XCTestCase {
     }()
     private lazy var manager = WorkspaceManager(
         document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-        directoryExists: { _ in true })
+        directoryExists: { _ in true }, locateConversation: { _ in nil })
     private let git = FakeTaskGit()
     private let checkName = "驗證登入後的工作區切換"
     private let checkID = CheckID()
