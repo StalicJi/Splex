@@ -225,6 +225,7 @@ final class TerminalAreaView: NSView {
             switch displayed.panes[pane] ?? .stopped(nil) {
             case .live(let sessionID, let session):
                 host(session, as: sessionID)
+                bindContextMenu(to: session, pane: pane, sessionID: sessionID)
                 session.view.frame = frame
                 roundCardCorners(of: session.view, hasHeader: paneHasHeader)
                 session.view.isHidden = false
@@ -310,6 +311,21 @@ final class TerminalAreaView: NSView {
         hostedSessions[sessionID] = session
         // 放在最底層，理由同 makePlaceholder。
         addSubview(session.view, positioned: .below, relativeTo: nil)
+    }
+
+    private func bindContextMenu(to session: TerminalSession, pane: PaneID, sessionID: SessionID) {
+        guard let terminal = session.view as? GhosttyTerminalContainerView else { return }
+        terminal.surfaceView.makeContextMenu = { [weak self, weak terminal] link, hadSelection in
+            guard let self, let terminal, !terminal.isHiddenOrHasHiddenAncestor,
+                  case .live(sessionID, _)? = self.displayed?.panes[pane] else { return nil }
+            return TerminalContextMenu.make(for: terminal, pane: pane, in: self, link: link, hadSelection: hadSelection)
+        }
+    }
+
+    @objc func performContextMenuPaneAction(_ sender: NSMenuItem) {
+        guard let command = sender.representedObject as? TerminalContextMenu.PaneCommand,
+              case .live? = displayed?.panes[command.pane] else { return }
+        onPaneAction?(command.pane, command.action)
     }
 
     private func removeEndedSessions(isLive: (SessionID) -> Bool) {

@@ -25,6 +25,11 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     var onApplicationDidBecomeActive: (() -> Void)?
     /// 使用者把輸入送進終端機時呼叫：按鍵（只按修飾鍵不算）、貼上、拖放。
     var onUserInput: (() -> Void)?
+    var makeContextMenu: ((_ link: TerminalLink?, _ hadSelection: Bool) -> NSMenu?)?
+    var standardPasteboardOverride: NSPasteboard?
+
+    private var selectionBeforeRightClick: Bool?
+    private var rightClickBypassedCapture = false
 
     var hasSurface: Bool { surface != nil }
 
@@ -235,15 +240,48 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let captured = isMouseCaptured
+        rightClickBypassedCapture = captured && canShowContextMenu(for: event, mouseCaptured: captured)
+        if rightClickBypassedCapture {
+            super.rightMouseDown(with: event)
+            return
+        }
+
+        let hadSelection = hasSelection
+        sendMousePosition(for: event)
         if !sendMouseButton(GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_RIGHT, event: event) {
+            // Ghostty 可能在右鍵按下時選字，選單的啟用狀態仍依按下前的選取範圍。
+            selectionBeforeRightClick = hadSelection
+            defer { selectionBeforeRightClick = nil }
             super.rightMouseDown(with: event)
         }
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        if rightClickBypassedCapture {
+            rightClickBypassedCapture = false
+            return
+        }
         if !sendMouseButton(GHOSTTY_MOUSE_RELEASE, button: GHOSTTY_MOUSE_RIGHT, event: event) {
             super.rightMouseUp(with: event)
         }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard event.type == .rightMouseDown, hasSurface, let makeContextMenu,
+              canShowContextMenu(for: event, mouseCaptured: isMouseCaptured) else { return nil }
+        window?.makeFirstResponder(self)
+        let point = convert(event.locationInWindow, from: nil)
+        return makeContextMenu(link(at: point), selectionBeforeRightClick ?? hasSelection)
+    }
+
+    private var isMouseCaptured: Bool {
+        surface.map(ghostty_surface_mouse_captured) ?? false
+    }
+
+    private func canShowContextMenu(for event: NSEvent, mouseCaptured: Bool) -> Bool {
+        !mouseCaptured || event.modifierFlags.contains(.shift)
     }
 
     override func otherMouseDown(with event: NSEvent) {
@@ -311,6 +349,54 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         let location = convert(event.locationInWindow, from: nil)
         ghostty_surface_mouse_pos(
             surface, location.x, bounds.height - location.y, GhosttyInput.mods(from: event.modifierFlags))
+    }
+
+    // MARK: - 右鍵位置的文字
+
+    private func link(at point: NSPoint) -> TerminalLink? {
+        guard let surface, bounds.contains(point) else { return nil }
+        let size = ghostty_surface_size(surface)
+        let width = Int(size.cell_width_px)
+        let height = Int(size.cell_height_px)
+        guard width > 0, height > 0, size.columns > 0, size.rows > 0,
+              let origin = viewportText(on: surface, row: 0, columns: 0...0) else { return nil }
+
+        let imeBottom = imeRect(on: surface).origin.y
+        let click = convertToBacking(NSPoint(x: point.x, y: bounds.height - point.y))
+        let baseline = convertToBacking(origin.baseline)
+        // 讀出的原點在第一列的基線，IME 座標則在游標那列的底邊。兩者的差扣掉整列高度，
+        // 就能取得基線距離底邊的像素數，包含自訂字型與 padding 的配置。
+        let baselineDistance = convertToBacking(NSPoint(x: 0, y: imeBottom)).y - baseline.y
+        let baselineToBottom = (Int(baselineDistance.rounded()) % height + height) % height
+        let x = click.x - baseline.x
+        let y = click.y - baseline.y + Double(height - baselineToBottom)
+        guard x >= 0, y >= 0 else { return nil }
+        let column = Int(x) / width
+        let row = Int(y) / height
+        guard column < size.columns, row < size.rows,
+              let line = viewportText(on: surface, row: row, columns: 0...(Int(size.columns) - 1)),
+              let clicked = viewportText(on: surface, row: row, columns: column...column), !clicked.text.isEmpty,
+              let prefix = viewportText(on: surface, row: row, columns: 0...column),
+              line.text.utf16.starts(with: prefix.text.utf16) else { return nil }
+        // 用 Ghostty 讀取點擊前的文字來換算 offset，讓全形字與組合字元沿用終端機的欄位寬度。
+        let offset = prefix.text.utf16.count - clicked.text.utf16.count
+        return TerminalLink.detectWebLink(in: line.text, atUTF16Offset: offset)
+    }
+
+    private func viewportText(
+        on surface: ghostty_surface_t, row: Int, columns: ClosedRange<Int>
+    ) -> (text: String, baseline: NSPoint)? {
+        let selection = ghostty_selection_s(
+            top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_EXACT,
+                                      x: UInt32(columns.lowerBound), y: UInt32(row)),
+            bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_EXACT,
+                                          x: UInt32(columns.upperBound), y: UInt32(row)),
+            rectangle: false)
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
+        defer { ghostty_surface_free_text(surface, &text) }
+        guard let pointer = text.text, text.tl_px_x >= 0, text.tl_px_y >= 0 else { return nil }
+        return (String(cString: pointer), NSPoint(x: text.tl_px_x, y: text.tl_px_y))
     }
 
     // MARK: - 鍵盤
@@ -488,6 +574,10 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         performBindingAction("select_all")
     }
 
+    @objc func clearScreen(_ sender: Any?) {
+        performBindingAction("clear_screen")
+    }
+
     /// 終端機沒有還原／重做。不接的話 action 會往上到 NSWindow，去還原同一個視窗裡別的文字欄。
     @objc func undo(_ sender: Any?) {}
 
@@ -498,14 +588,21 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         case #selector(copy(_:)):
             return hasSelection
         case #selector(paste(_:)):
-            return surface != nil && NSPasteboard.general.string(forType: .string) != nil
-        case #selector(selectAll(_:)):
+            return surface != nil && pasteboard(for: GHOSTTY_CLIPBOARD_STANDARD)?.string(forType: .string) != nil
+        case #selector(selectAll(_:)), #selector(clearScreen(_:)):
             return surface != nil
         case #selector(undo(_:)), #selector(redo(_:)):
             return false
         default:
             return item.action.map(responds(to:)) ?? false
         }
+    }
+
+    func pasteboard(for location: ghostty_clipboard_e) -> NSPasteboard? {
+        if location == GHOSTTY_CLIPBOARD_STANDARD, let standardPasteboardOverride {
+            return standardPasteboardOverride
+        }
+        return GhosttyClipboard.pasteboard(for: location)
     }
 
     func performBindingAction(_ action: String) {
@@ -586,14 +683,19 @@ extension GhosttySurfaceView: @preconcurrency NSTextInputClient {
     /// 輸入法候選視窗的位置：對齊終端機游標。
     func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
         guard let surface else { return .zero }
+        let rect = imeRect(on: surface)
+        // libghostty 回傳左上角原點的 point 座標，轉成 AppKit 左下角原點後再轉到螢幕座標。
+        let viewRect = NSRect(x: rect.minX, y: bounds.height - rect.minY, width: rect.width, height: rect.height)
+        let windowRect = convert(viewRect, to: nil)
+        return window?.convertToScreen(windowRect) ?? windowRect
+    }
+
+    private func imeRect(on surface: ghostty_surface_t) -> NSRect {
         var x = 0.0
         var y = 0.0
         var width = 0.0
         var height = 0.0
         ghostty_surface_ime_point(surface, &x, &y, &width, &height)
-        // libghostty 回傳左上角原點的 point 座標，轉成 AppKit 左下角原點後再轉到螢幕座標。
-        let viewRect = NSRect(x: x, y: bounds.height - y, width: width, height: height)
-        let windowRect = convert(viewRect, to: nil)
-        return window?.convertToScreen(windowRect) ?? windowRect
+        return NSRect(x: x, y: y, width: width, height: height)
     }
 }

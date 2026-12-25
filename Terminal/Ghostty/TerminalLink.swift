@@ -121,6 +121,45 @@ extension TerminalLink.Denial {
 }
 
 extension TerminalLink {
+    private static let webLinkPattern = try! NSRegularExpression(
+        pattern: #"(?i)(?<![a-z0-9+.-])(https?://)[^\s<>"'`「」『』（）【】〈〉《》〔〕〖〗〘〙〚〛［］｛｝｢｣“”‘’＂＇＜＞，。；：！？、…．｡､]+"#)
+    private static let trailingWebPunctuation: Set<Character> = Set(".,;!?…。，；！？、”’»›」』")
+
+    static func detectWebLink(in line: String, atUTF16Offset offset: Int) -> TerminalLink? {
+        guard offset >= 0, offset < line.utf16.count else { return nil }
+        let range = NSRange(line.startIndex..<line.endIndex, in: line)
+        guard let match = webLinkPattern.matches(in: line, range: range).first(where: {
+            NSLocationInRange(offset, $0.range)
+        }), let candidateRange = Range(match.range, in: line) else { return nil }
+        let url = droppingExternalPunctuation(from: line[candidateRange])
+        let linkRange = NSRange(location: match.range.location, length: url.utf16.count)
+        guard linkRange.length > match.range(at: 1).length, NSLocationInRange(offset, linkRange) else { return nil }
+        return TerminalLink(text: String(url), source: .detected)
+    }
+
+    private static func droppingExternalPunctuation(from candidate: Substring) -> Substring {
+        var openBrackets: [Character] = []
+        var matchedClosings: Set<String.Index> = []
+        for index in candidate.indices {
+            switch candidate[index] {
+            case "(", "[": openBrackets.append(candidate[index])
+            case ")" where openBrackets.last == "(", "]" where openBrackets.last == "[":
+                openBrackets.removeLast()
+                matchedClosings.insert(index)
+            default: break
+            }
+        }
+
+        var trimmed = candidate
+        while let last = trimmed.last {
+            let lastIndex = candidate.index(before: trimmed.endIndex)
+            let isUnpairedClosing = (last == ")" || last == "]") && !matchedClosings.contains(lastIndex)
+            guard trailingWebPunctuation.contains(last) || isUnpairedClosing else { break }
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
     /// 內容不是 UTF-8 或沒有內容時為 nil。
     init?(_ action: ghostty_action_open_url_s) {
         guard let url = action.url else { return nil }

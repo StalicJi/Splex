@@ -50,6 +50,7 @@ final class GhosttyTerminalSession: TerminalSession {
             guard let self else { return }
             self.delegate?.terminalSessionDidReceiveUserInput(self)
         }
+        containerView.onOpenLink = { [weak self] link in self?.open(link) }
     }
 
     deinit {
@@ -330,7 +331,7 @@ final class GhosttyTerminalSession: TerminalSession {
         wantsList: Bool,
         state: UnsafeMutableRawPointer?
     ) -> ghostty_clipboard_read_result_e {
-        guard let surface, let pasteboard = GhosttyClipboard.pasteboard(for: location) else {
+        guard let surface, let pasteboard = surfaceView.pasteboard(for: location) else {
             return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
         }
         let items = GhosttyClipboard.readItems(from: pasteboard, requestedMimes: requestedMimes)
@@ -376,7 +377,7 @@ final class GhosttyTerminalSession: TerminalSession {
     }
 
     func writeClipboard(location: ghostty_clipboard_e, items: [GhosttyClipboardItem], needsConfirmation: Bool) {
-        guard let pasteboard = GhosttyClipboard.pasteboard(for: location), !items.isEmpty else { return }
+        guard let pasteboard = surfaceView.pasteboard(for: location), !items.isEmpty else { return }
         guard needsConfirmation else {
             GhosttyClipboard.write(items, to: pasteboard)
             return
@@ -437,8 +438,12 @@ final class GhosttyTerminalSession: TerminalSession {
 
     /// 一律回報已處理：回傳 false 的話，libghostty 會改用它自己不設限的開啟方式。
     private func openURL(_ action: ghostty_action_open_url_s) -> Bool {
-        if let link = TerminalLink(action) { linkOpener.handle(link) }
+        if let link = TerminalLink(action) { open(link) }
         return true
+    }
+
+    private func open(_ link: TerminalLink) {
+        linkOpener.handle(link)
     }
 
     private func presentConfirmation(message: String, detail: String, completion: @escaping (Bool) -> Void) {

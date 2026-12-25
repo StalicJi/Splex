@@ -30,6 +30,58 @@ final class TerminalLinkTests: XCTestCase {
 
     // MARK: - 直接開啟
 
+    func testDetectsOnlyTheWebLinkAtTheClickedOffset() throws {
+        let first = "HTTPS://example.com/a:b?c=1"
+        let second = "http://example.org:8080/path"
+        let line = "👩🏻‍💻 看 \(first) 與 \(second) 或 file:///tmp/hello"
+        let text = line as NSString
+        for url in [first, second] {
+            let range = text.range(of: url)
+            for offset in range.location..<NSMaxRange(range) {
+                XCTAssertEqual(TerminalLink.detectWebLink(in: line, atUTF16Offset: offset),
+                               TerminalLink(text: url, source: .detected))
+            }
+            XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: NSMaxRange(range)))
+        }
+        XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: text.range(of: "file").location))
+        XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: -1))
+        XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: text.length))
+    }
+
+    func testWebLinkTrimsExternalPunctuationBeforeCheckingTheClick() {
+        let docs = "https://example.com/docs"
+        let wiki = "https://en.wikipedia.org/wiki/Foo_(bar)"
+        for (leading, url, trailing) in [
+            ("(", docs, ")"), ("", docs, ","), ("", docs, "."), ("", docs, ";!?"),
+            ("[", docs, "]"), ("<", docs, ">"), ("\"", docs, "\""), ("“", docs, "”"),
+            ("", wiki, ""), ("(", wiki, ")."), ("[", "https://[2001:db8::1]", "]"),
+        ] {
+            let line = leading + url + trailing
+            let endOfURL = leading.utf16.count + url.utf16.count
+            for offset in leading.utf16.count..<endOfURL {
+                XCTAssertEqual(TerminalLink.detectWebLink(in: line, atUTF16Offset: offset),
+                               TerminalLink(text: url, source: .detected), line)
+            }
+            for offset in endOfURL..<line.utf16.count {
+                XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: offset), line)
+            }
+        }
+    }
+
+    func testWebLinkStopsAtCJKPunctuationBeforeAdjacentText() {
+        let url = "https://example.com/說明"
+        let separators = "」』）】〉》”’，。；：！？、…".map { ("", "\($0)後續") }
+        for (leading, trailing) in [("「", "」是說明頁"), ("（", "）後續")] + separators {
+            let line = leading + url + trailing
+            let endOfURL = leading.utf16.count + url.utf16.count
+            XCTAssertEqual(TerminalLink.detectWebLink(in: line, atUTF16Offset: endOfURL - 1),
+                           TerminalLink(text: url, source: .detected), line)
+            for offset in endOfURL..<line.utf16.count {
+                XCTAssertNil(TerminalLink.detectWebLink(in: line, atUTF16Offset: offset), line)
+            }
+        }
+    }
+
     func testWebAndMailLinksOpenDirectly() throws {
         for text in ["http://example.com", "https://example.com/a?b=c#d", "mailto:user@example.com", "HTTPS://example.com"] {
             let url = try XCTUnwrap(URL(string: text))
