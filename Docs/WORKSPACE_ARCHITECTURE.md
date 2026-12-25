@@ -46,11 +46,13 @@ Splex Application
 | `Workspace/WorkspaceModels.swift` | 可序列化的資料模型：`ProjectModel`、`WorkspaceModel`、`TerminalTabModel`、`SessionMetadata`、`SessionState`、`WorkspaceDocument` |
 | `Workspace/SplitTree.swift` | 分割版面的不可變二元樹與排版計算（純函式） |
 | `Workspace/WorkspaceManager.swift` | 唯一的變更入口：Workspace / Tab / Pane 操作、Session 狀態轉換、變更通知、觸發存檔 |
+| `Workspace/AttentionInbox.swift` | 將所有 Workspace 的任務、檢查結果與 agent 窗格狀態整理成「任務」與「讀不到狀態」兩段 |
 | `Workspace/TerminalSessionManager.swift` | 執行中終端機的登錄表（`SessionID` ↔ `TerminalSession`），負責啟動與結束程序 |
 | `Workspace/WorkspaceRepository.swift` | JSON 讀寫、原子寫入、損毀檔備份、版本遷移 |
 | `Workspace/WorkspaceAutosaver.swift` | 延遲合併存檔（0.5 秒），背景佇列寫檔 |
 | `Workspace/GitBranchReader.swift` | 讀 `.git/HEAD` 取得 branch（支援 worktree），在背景執行 |
 | `UI/MainWindowController.swift` | 主視窗組裝（Sidebar／內容／Inspector 三欄）、工具列、Focus Mode、所有選單指令與啟用狀態 |
+| `UI/AttentionMenu.swift` | 打開鈴鐺選單時組合四段項目，將選取的項目交給主視窗跳轉 |
 | `UI/WorkspaceSidebarViewController.swift` | Workspace 清單、右鍵選單、鍵盤操作、Projects／Worktrees 選單（⇧⌘O／⌥⌘O） |
 | `UI/WorkspaceContentViewController.swift` | Tab 列（放在標題列的工具列項目）、終端機區域、底部狀態列（作用中終端機、branch、目錄）；沒有獨立標頭，Workspace 名稱只在 Sidebar 選取列 |
 | `UI/DesignTokens.swift` | 共用間距（4pt 基準；內容區與 Inspector 左側起點 12pt，Sidebar 依 source list 實測的 16pt 對齊）與字級（區段標題 / 說明 / 內文 / 列名稱 / 數字指標） |
