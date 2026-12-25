@@ -331,7 +331,7 @@ final class GhosttyTerminalSession: TerminalSession {
         wantsList: Bool,
         state: UnsafeMutableRawPointer?
     ) -> ghostty_clipboard_read_result_e {
-        guard let surface, let pasteboard = GhosttyClipboard.pasteboard(for: location) else {
+        guard let surface, let pasteboard = surfaceView.pasteboard(for: location) else {
             return GHOSTTY_CLIPBOARD_READ_UNSUPPORTED
         }
         let items = GhosttyClipboard.readItems(from: pasteboard, requestedMimes: requestedMimes)
@@ -377,7 +377,7 @@ final class GhosttyTerminalSession: TerminalSession {
     }
 
     func writeClipboard(location: ghostty_clipboard_e, items: [GhosttyClipboardItem], needsConfirmation: Bool) {
-        guard let pasteboard = GhosttyClipboard.pasteboard(for: location), !items.isEmpty else { return }
+        guard let pasteboard = surfaceView.pasteboard(for: location), !items.isEmpty else { return }
         guard needsConfirmation else {
             GhosttyClipboard.write(items, to: pasteboard)
             return

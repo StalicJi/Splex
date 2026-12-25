@@ -42,24 +42,29 @@ final class TerminalContextMenuTests: XCTestCase {
         let url = "https://example.com/a:b?c=1"
         showLines("plain", url, in: session)
         let surface = try surface(of: session)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        surface.standardPasteboardOverride = pasteboard
         XCTAssertFalse(surface.hasSelection)
 
         let plain = try menuOpenedByRightMouseDown(in: session, column: 1, row: 0)
         assertItems(in: plain, hasLink: false)
         XCTAssertFalse(try item("拷貝", in: plain).isEnabled)
+        XCTAssertFalse(try item("貼上", in: plain).isEnabled)
         XCTAssertFalse(try item("使用所選範圍尋找", in: plain).isEnabled)
         XCTAssertTrue(try item("全選", in: plain).isEnabled)
         XCTAssertTrue(surface.hasSelection, "Ghostty 仍會選到右鍵點的字\n\(session.visibleText())")
 
         surface.selectAll(nil)
         XCTAssertTrue(surface.hasSelection)
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("menu-paste-test", forType: .string))
         let selectedLink = try menuOpenedByRightMouseDown(in: session, column: 10, row: 1)
         assertItems(in: selectedLink, hasLink: true)
         assertItems(in: try menu(in: session, column: url.count, row: 1), hasLink: false)
         XCTAssertTrue(try item("拷貝", in: selectedLink).isEnabled)
         XCTAssertTrue(try item("使用所選範圍尋找", in: selectedLink).isEnabled)
-        XCTAssertEqual(try item("貼上", in: selectedLink).isEnabled,
-                       NSPasteboard.general.string(forType: .string) != nil)
+        XCTAssertTrue(try item("貼上", in: selectedLink).isEnabled)
 
         func allItems(in menu: NSMenu) -> [NSMenuItem] {
             menu.items.flatMap { item in [item] + (item.submenu.map(allItems(in:)) ?? []) }
@@ -113,11 +118,14 @@ final class TerminalContextMenuTests: XCTestCase {
         let paneB = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
         let right = try XCTUnwrap(manager.liveSession(sessionB) as? GhosttyTerminalSession)
         let sessionA = try XCTUnwrap(manager.sessionID(for: paneA, in: workspace))
-        let oldClipboard = NSPasteboard.general.string(forType: .string)
+        let leftPasteboard = NSPasteboard.withUniqueName()
+        let rightPasteboard = NSPasteboard.withUniqueName()
         defer {
-            NSPasteboard.general.clearContents()
-            if let oldClipboard { NSPasteboard.general.setString(oldClipboard, forType: .string) }
+            leftPasteboard.releaseGlobally()
+            rightPasteboard.releaseGlobally()
         }
+        try surface(of: left).standardPasteboardOverride = leftPasteboard
+        try surface(of: right).standardPasteboardOverride = rightPasteboard
         run("printf '\\033[2J\\033[Hleft-marker\\n'", in: left)
         run("printf '\\033[2J\\033[Hright-marker\\n'", in: right)
         waitForLine(in: left, description: "A 有獨立文字") { $0 == "left-marker" }
@@ -137,9 +145,10 @@ final class TerminalContextMenuTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(left.focusView))
         try choose("拷貝", in: clicked)
         waitUntil("拷貝 B 的文字") {
-            NSPasteboard.general.string(forType: .string)?.contains("right-marker") == true
+            rightPasteboard.string(forType: .string)?.contains("right-marker") == true
         }
-        XCTAssertFalse(NSPasteboard.general.string(forType: .string)?.contains("left-marker") == true)
+        XCTAssertFalse(rightPasteboard.string(forType: .string)?.contains("left-marker") == true)
+        XCTAssertNil(leftPasteboard.string(forType: .string))
 
         try choose("清除畫面", in: clicked)
         waitUntil("清除 B 的畫面") { !right.visibleText().contains("right-marker") }
@@ -176,6 +185,28 @@ final class TerminalContextMenuTests: XCTestCase {
         for (column, row) in [(1, 0), (1, 1), (4 + url.count, 1), (60, 1)] {
             let menu = try menu(in: session, column: column, row: row)
             XCTAssertFalse(menu.items.contains { title(of: $0) == "開啟連結" })
+        }
+    }
+
+    func testContextLinkExcludesSurroundingPunctuation() throws {
+        let (_, _, session) = try openWorkspace()
+        let docs = "https://example.com/docs"
+        let wiki = "https://en.wikipedia.org/wiki/Foo_(bar)"
+        var opened: [String] = []
+        session.linkOpener = TerminalLinkOpener(
+            open: { opened.append($0.absoluteString) },
+            confirm: { _, _, _ in XCTFail("這些網址應直接交給 opener") },
+            block: { _, _ in XCTFail("這些網址應通過開啟規則") })
+
+        for (leading, url, trailing) in [("(", docs, ")"), ("", docs, ","), ("", docs, "."), ("(", wiki, ").")] {
+            showLines("plain", leading + url + trailing, in: session)
+            let endOfURL = leading.count + url.count
+            try choose("開啟連結", in: menu(in: session, column: endOfURL - 1, row: 1))
+            XCTAssertEqual(opened.last, url)
+            for column in endOfURL..<(endOfURL + trailing.count) {
+                let menu = try menu(in: session, column: column, row: 1)
+                XCTAssertFalse(menu.items.contains { title(of: $0) == "開啟連結" }, "外部標點第 \(column) 欄")
+            }
         }
     }
 

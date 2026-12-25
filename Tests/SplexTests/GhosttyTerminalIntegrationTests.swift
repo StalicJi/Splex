@@ -153,21 +153,22 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     func testCopyAndPasteThroughSystemPasteboard() throws {
         let session = try startSession(Self.isolatedShell)
         let surfaceView = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
-        let savedClipboard = NSPasteboard.general.string(forType: .string)
-        defer { restoreClipboard(savedClipboard) }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        surfaceView.standardPasteboardOverride = pasteboard
 
         // 貼上：從剪貼簿貼入指令後執行。
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("echo pasted-from-clipboard", forType: .string)
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("echo pasted-from-clipboard", forType: .string))
         surfaceView.paste(nil)
         session.sendReturnKey()
         waitForLine(in: session, description: "貼上的指令被執行") { $0 == "pasted-from-clipboard" }
 
         // 複製：全選後複製，剪貼簿應包含畫面內容。
-        NSPasteboard.general.clearContents()
+        pasteboard.clearContents()
         surfaceView.selectAll(nil)
         surfaceView.copy(nil)
-        let copied = try XCTUnwrap(NSPasteboard.general.string(forType: .string), "複製後剪貼簿應有文字")
+        let copied = try XCTUnwrap(pasteboard.string(forType: .string), "複製後剪貼簿應有文字")
         XCTAssertTrue(copied.contains("pasted-from-clipboard"))
     }
 
@@ -370,8 +371,8 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
 
     /// 從容器開始搜尋、打字、導覽到結束，整條路都經過 libghostty 的 binding action 與搜尋回呼。
     func testSearchRoundTripThroughLibghostty() throws {
-        let savedFind = NSPasteboard.find.string(forType: .string)
-        defer { restoreFindPasteboard(savedFind) }
+        let restorePasteboard = try findPasteboardRestoration()
+        defer { restorePasteboard() }
         let (session, bar) = try startSessionWithSearchBar()
         let window = try XCTUnwrap(session.view.window)
         let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
@@ -422,8 +423,8 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
     }
 
     func testSearchFieldFocusReportsTerminalFocus() throws {
-        let savedFind = NSPasteboard.find.string(forType: .string)
-        defer { restoreFindPasteboard(savedFind) }
+        let restorePasteboard = try findPasteboardRestoration()
+        defer { restorePasteboard() }
         let (session, bar) = try startSessionWithSearchBar()
         let window = try XCTUnwrap(session.view.window)
         let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
@@ -439,8 +440,8 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
 
     /// session 把 surface 的「切回 Splex」回呼接到 controller：別的 App 改過尋找剪貼簿，搜尋中的窗格換成新字。
     func testApplicationActivationAdoptsExternalFindPasteboard() throws {
-        let savedFind = NSPasteboard.find.string(forType: .string)
-        defer { restoreFindPasteboard(savedFind) }
+        let restorePasteboard = try findPasteboardRestoration()
+        defer { restorePasteboard() }
         let (session, bar) = try startSessionWithSearchBar()
         let window = try XCTUnwrap(session.view.window)
         let container = try XCTUnwrap(session.view as? GhosttyTerminalContainerView)
@@ -467,10 +468,24 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         (window.firstResponder as? NSView)?.isDescendant(of: view) ?? false
     }
 
-    private func restoreFindPasteboard(_ string: String?) {
-        NSPasteboard.find.clearContents()
-        if let string {
-            NSPasteboard.find.setString(string, forType: .string)
+    private func findPasteboardRestoration() throws -> () -> Void {
+        let pasteboard = NSPasteboard.find
+        let changeCount = pasteboard.changeCount
+        let savedItems = try (pasteboard.pasteboardItems ?? []).map { item in
+            let snapshot = NSPasteboardItem()
+            for type in item.types {
+                let data = try XCTUnwrap(item.data(forType: type), "尋找剪貼簿的項目必須能完整備份")
+                try XCTSkipUnless(snapshot.setData(data, forType: type), "尋找剪貼簿的型別必須能完整備份")
+            }
+            return snapshot
+        }
+        try XCTSkipUnless(pasteboard.changeCount == changeCount, "尋找剪貼簿在備份期間被改動")
+        return {
+            guard pasteboard.changeCount != changeCount else { return }
+            pasteboard.clearContents()
+            if !savedItems.isEmpty {
+                XCTAssertTrue(pasteboard.writeObjects(savedItems), "還原尋找剪貼簿的全部項目")
+            }
         }
     }
 
@@ -582,13 +597,6 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         window.makeFirstResponder(session.focusView)
         openedWindows.append(window)
         return session
-    }
-
-    private func restoreClipboard(_ string: String?) {
-        NSPasteboard.general.clearContents()
-        if let string {
-            NSPasteboard.general.setString(string, forType: .string)
-        }
     }
 }
 

@@ -26,6 +26,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     /// 使用者把輸入送進終端機時呼叫：按鍵（只按修飾鍵不算）、貼上、拖放。
     var onUserInput: (() -> Void)?
     var makeContextMenu: ((_ link: TerminalLink?, _ hadSelection: Bool) -> NSMenu?)?
+    var standardPasteboardOverride: NSPasteboard?
 
     private var selectionBeforeRightClick: Bool?
     private var rightClickBypassedCapture = false
@@ -587,7 +588,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         case #selector(copy(_:)):
             return hasSelection
         case #selector(paste(_:)):
-            return surface != nil && NSPasteboard.general.string(forType: .string) != nil
+            return surface != nil && pasteboard(for: GHOSTTY_CLIPBOARD_STANDARD)?.string(forType: .string) != nil
         case #selector(selectAll(_:)), #selector(clearScreen(_:)):
             return surface != nil
         case #selector(undo(_:)), #selector(redo(_:)):
@@ -595,6 +596,13 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         default:
             return item.action.map(responds(to:)) ?? false
         }
+    }
+
+    func pasteboard(for location: ghostty_clipboard_e) -> NSPasteboard? {
+        if location == GHOSTTY_CLIPBOARD_STANDARD, let standardPasteboardOverride {
+            return standardPasteboardOverride
+        }
+        return GhosttyClipboard.pasteboard(for: location)
     }
 
     func performBindingAction(_ action: String) {
