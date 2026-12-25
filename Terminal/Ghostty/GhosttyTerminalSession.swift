@@ -50,7 +50,6 @@ final class GhosttyTerminalSession: TerminalSession {
             guard let self else { return }
             self.delegate?.terminalSessionDidReceiveUserInput(self)
         }
-        containerView.onOpenLink = { [weak self] link in self?.open(link) }
     }
 
     deinit {
@@ -77,6 +76,56 @@ final class GhosttyTerminalSession: TerminalSession {
             controller: search, terminalFocusView: surfaceView, commandResponder: containerView,
             // 沿用 surface 的焦點通知，讓上層記下造訪時間、清除「需要注意」。
             onFieldFocus: { [weak surfaceView] in surfaceView?.onBecomeFirstResponder?() })
+    }
+
+    var makeContextMenu: TerminalContextMenuProvider? {
+        didSet {
+            guard let makeContextMenu else {
+                surfaceView.makeContextMenu = nil
+                return
+            }
+            surfaceView.makeContextMenu = { [weak self] link, hadSelection in
+                let openableLink = link.map { link in
+                    TerminalContextMenuLink(open: { [weak self] in self?.open(link) })
+                }
+                return makeContextMenu(TerminalContextMenuRequest(hadSelection: hadSelection, link: openableLink))
+            }
+        }
+    }
+
+    func canPerform(_ command: TerminalCommand, selectionBeforeClick: Bool?) -> Bool {
+        switch command {
+        case .copy, .searchSelection:
+            return selectionBeforeClick != false && surfaceView.hasSelection
+        case .paste:
+            return surfaceView.canPaste
+        case .selectAll, .startSearch, .openLink, .clearScreen, .previousPrompt, .nextPrompt:
+            return surfaceView.hasSurface
+        }
+    }
+
+    func perform(_ command: TerminalCommand) {
+        guard surfaceView.hasSurface else { return }
+        switch command {
+        case .copy:
+            surfaceView.copy(nil)
+        case .paste:
+            surfaceView.paste(nil)
+        case .selectAll:
+            surfaceView.selectAll(nil)
+        case .startSearch:
+            containerView.startSearch(nil)
+        case .searchSelection:
+            containerView.searchSelection(nil)
+        case .openLink(let link):
+            link.open()
+        case .clearScreen:
+            surfaceView.clearScreen(nil)
+        case .previousPrompt:
+            surfaceView.performBindingAction("jump_to_prompt:-1")
+        case .nextPrompt:
+            surfaceView.performBindingAction("jump_to_prompt:1")
+        }
     }
 
     var needsCloseConfirmation: Bool {

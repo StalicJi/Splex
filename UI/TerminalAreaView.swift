@@ -314,12 +314,16 @@ final class TerminalAreaView: NSView {
     }
 
     private func bindContextMenu(to session: TerminalSession, pane: PaneID, sessionID: SessionID) {
-        guard let terminal = session.view as? GhosttyTerminalContainerView else { return }
-        terminal.surfaceView.makeContextMenu = { [weak self, weak terminal] link, hadSelection in
-            guard let self, let terminal, !terminal.isHiddenOrHasHiddenAncestor,
+        session.makeContextMenu = { [weak self, weak session] request in
+            guard let self, let session, !session.view.isHiddenOrHasHiddenAncestor,
                   case .live(sessionID, _)? = self.displayed?.panes[pane] else { return nil }
-            return TerminalContextMenu.make(for: terminal, pane: pane, in: self, link: link, hadSelection: hadSelection)
+            return TerminalContextMenu.make(for: session, pane: pane, in: self, request: request)
         }
+    }
+
+    @objc func performContextMenuCommand(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? TerminalContextMenu.SessionCommand else { return }
+        action.session?.perform(action.command)
     }
 
     @objc func performContextMenuPaneAction(_ sender: NSMenuItem) {

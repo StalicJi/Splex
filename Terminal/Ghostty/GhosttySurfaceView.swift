@@ -588,7 +588,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         case #selector(copy(_:)):
             return hasSelection
         case #selector(paste(_:)):
-            return surface != nil && pasteboard(for: GHOSTTY_CLIPBOARD_STANDARD)?.string(forType: .string) != nil
+            return canPaste
         case #selector(selectAll(_:)), #selector(clearScreen(_:)):
             return surface != nil
         case #selector(undo(_:)), #selector(redo(_:)):
@@ -596,6 +596,10 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         default:
             return item.action.map(responds(to:)) ?? false
         }
+    }
+
+    var canPaste: Bool {
+        hasSurface && pasteboard(for: GHOSTTY_CLIPBOARD_STANDARD)?.string(forType: .string) != nil
     }
 
     func pasteboard(for location: ghostty_clipboard_e) -> NSPasteboard? {

@@ -1678,24 +1678,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 選單指令：Tab / Pane
 
     @objc func jumpToPreviousPrompt(_ sender: Any?) {
-        jumpToPrompt(offset: -1)
+        jumpToPrompt(.previousPrompt)
     }
 
     @objc func jumpToNextPrompt(_ sender: Any?) {
-        jumpToPrompt(offset: 1)
+        jumpToPrompt(.nextPrompt)
     }
 
-    private func jumpToPrompt(offset: Int) {
-        guard !content.isTerminalCovered else { return }
-        activeGhosttySurface?.performBindingAction("jump_to_prompt:\(offset)")
+    private func jumpToPrompt(_ command: TerminalCommand) {
+        guard !content.isTerminalCovered, let session = activeTerminalSession,
+              session.canPerform(command, selectionBeforeClick: nil) else { return }
+        session.perform(command)
     }
 
-    private var activeGhosttySurface: GhosttySurfaceView? {
+    private var activeTerminalSession: TerminalSession? {
         guard let tab = manager.selectedWorkspace?.selectedTab,
-              let sessionID = tab.paneSessions[tab.activePaneID],
-              let surface = manager.liveSession(sessionID)?.focusView as? GhosttySurfaceView,
-              surface.hasSurface else { return nil }
-        return surface
+              let sessionID = tab.paneSessions[tab.activePaneID] else { return nil }
+        return manager.liveSession(sessionID)
     }
 
     @objc func newTab(_ sender: Any?) {
@@ -1910,8 +1909,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return (tab?.layout.paneIDs.count ?? 0) > 1
         case #selector(closeTab(_:)), #selector(closePane(_:)), #selector(renameTab(_:)):
             return tab != nil
-        case #selector(jumpToPreviousPrompt(_:)), #selector(jumpToNextPrompt(_:)):
-            return activeGhosttySurface != nil
+        case #selector(jumpToPreviousPrompt(_:)):
+            return activeTerminalSession?.canPerform(.previousPrompt, selectionBeforeClick: nil) == true
+        case #selector(jumpToNextPrompt(_:)):
+            return activeTerminalSession?.canPerform(.nextPrompt, selectionBeforeClick: nil) == true
         case #selector(splitRight(_:)), #selector(splitDown(_:)):
             return tab.flatMap { $0.paneSessions[$0.activePaneID] }.map { manager.liveSession($0) != nil } ?? false
         default:
