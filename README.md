@@ -26,7 +26,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 **Claude 用量**
 
-標題列圓環顯示 Claude Code 的 5 小時與每週用量中較高的一個時段（Pro／Max 訂閱才有），將滑鼠移到圓環上可查看兩個時段。
+Claude Code 的 Pro／Max／Ultra 訂閱會提供 5 小時與每週用量，兩個時段都列在標題列的 Claude 圓環旁。將滑鼠移到膠囊上可查看各時段的重設時間。
 
 - 接上：在標題列按「啟用用量」、從「顯示方式」選單選「啟用 Claude 用量…」，或到設定（⌘,）按「接上 Claude Code」，確認後 Splex 會把 `~/.claude/settings.json` 的 `statusLine` 換成轉接腳本；原本有 statusline 的話照常顯示。已經開著的 claude 要重開才會生效。
 - Splex 會動到四個檔案：`~/.claude/settings.json`（只改 `statusLine`，改之前備份成 `~/.claude/settings.json.splex-backup`）、`~/.claude/splex-statusline.sh`（轉接腳本）、`~/.claude/splex-statusline-original.json`（原本的 statusLine 設定）、`~/.claude/splex-usage.json`（用量快照）。
@@ -37,11 +37,15 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
   - 有 claude 在跑才會更新，全部關掉後數字停在最後一次並變淡。
   - 多個 claude 視窗同時寫入時可能漏掉一次較新的數字，下一次更新會補回。
 
+**Codex 用量**
+
+依 OpenAI 2026-12 的說明，Plus 與 Business Standard 有 5 小時與每週用量，Pro 與 Business Premium 只有每週用量。Splex 依 Codex 的紀錄在標題列的 Codex 圓環旁列出所有時段，換方案後，Codex 下一次回應寫下用量紀錄，Splex 重新讀取時就會更新。[Codex 用量說明](https://help.openai.com/articles/20001625)、[OpenAI 方案定價](https://learn.chatgpt.com/docs/pricing)
+
 ### 新留言通知與 AI 草稿
 
 - Splex 執行時，「我的單」會定期向已啟用的 GitHub／GitLab 查詢。第一次成功抓取只建立基準；之後留言數增加時才查該張單的近期留言。Splex 不在前景且允許系統通知時，新留言會顯示來源、專案與單號。點通知會切到對應 Workspace 的那張單，沒有對應的 Workspace 時則在瀏覽器開啟單據。
 - 在「設定 › 我的單」勾選自動擬稿後，現有清單內指派給你、或新留言有 `@你` 的單，才會將單據描述與近期留言交給 Claude Code 或 Codex 擬稿。草稿與等待中的項目保留到本次 Splex 執行結束。
-- 擬稿優先使用 Claude Code。Splex 在每次擬稿前讀取標題列同一來源的 token 用量；5 小時或每週任一有效區間達 90%，就改用仍低於門檻的 Codex。兩邊都達門檻、讀不到用量，或用量超過 10 分鐘沒更新時，會等待可用的來源。Claude Code 的用量資料需先接上 statusline。
+- 擬稿優先使用 Claude Code。Splex 在每次擬稿前讀取標題列同一來源的 token 用量；任一有效時段達 90%，就改用仍低於門檻的 Codex。兩邊都達門檻、讀不到用量，或用量超過 10 分鐘沒更新時，會等待可用的來源。Claude Code 的用量資料需先接上 statusline。
 - 開啟單據後，可查看 AI 草稿和「待你確認」事項。「套用 AI 草稿」只把內容帶進留言或回覆框，原本有草稿時會保留它。你編輯並按「留言」或「回覆」後，Splex 才會送出，送出前會再檢查登入帳號與討論是否變動。
 
 **設定 GitLab 來源**

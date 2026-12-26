@@ -106,9 +106,8 @@ actor IssueReplyDrafter {
     }
 
     static func isUnderLimit(_ usage: AgentUsage?, at now: Date) -> Bool {
-        guard let usage, !usage.isStale(at: now) else { return false }
-        let windows = [usage.fiveHour, usage.weekly].compactMap { $0 }
-        return !windows.isEmpty && windows.allSatisfy { $0.isReset(at: now) || $0.usedPercent < 90 }
+        guard let usage, !usage.isStale(at: now), !usage.windows.isEmpty else { return false }
+        return usage.windows.allSatisfy { $0.usage.isReset(at: now) || $0.usage.usedPercent < 90 }
     }
 
     func draft(_ request: IssueDraftRequest) async -> IssueDraftResult {

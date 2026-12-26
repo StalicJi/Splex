@@ -29,19 +29,44 @@ final class UsageRingsScreenshotTests: XCTestCase {
             gitLab: issues.gitLab, gitHub: issues.gitHub, scopeResolver: issues.scopeResolver,
             issueListDefaults: issues.defaults)
         let window = try XCTUnwrap(controller.window)
+        defer {
+            // 同識別碼的工具列會同步項目變動，先解除測試工具列再隱藏視窗。
+            window.toolbar = nil
+            window.orderOut(nil)
+        }
         window.setFrameAutosaveName("")
         window.setContentSize(NSSize(width: 1180, height: 640))
-        let root = try XCTUnwrap(window.contentView?.superview)
         waitUntil("讀取假資料後將用量插入工具列") {
             window.toolbar?.items.contains { $0.itemIdentifier == MainWindowController.usageToolbarItem } == true
         }
         let usageItem = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.usageToolbarItem })
         let usage = try XCTUnwrap(usageItem.view as? AgentUsageStatusView)
+        defer { usage.stopPolling() }
+
+        refresh(usage)
+        try checkTitlebar(usage, output: output, filePrefix: "titlebar", ringPercents: [42, 60],
+                          texts: ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"])
+
+        try fixture.writeTitlebarUsage(fullPlusUsage: true)
+        refresh(usage)
+        try checkTitlebar(usage, output: output, filePrefix: "titlebar-plus", ringPercents: [100, 100],
+                          texts: ["Claude 100% 5h · 100% 7d", "Codex 100% 5h · 100% 7d"])
+    }
+
+    private func refresh(_ usage: AgentUsageStatusView) {
         let ready = expectation(description: "讀到兩家的測試用量")
         usage.refresh { ready.fulfill() }
         wait(for: [ready], timeout: 5)
+    }
 
-        for (filename, name) in [("titlebar-dark", NSAppearance.Name.darkAqua), ("titlebar-light", .aqua)] {
+    private func checkTitlebar(
+        _ usage: AgentUsageStatusView, output: URL?, filePrefix: String, ringPercents: [Int], texts: [String]
+    ) throws {
+        let window = try XCTUnwrap(usage.window)
+        let root = try XCTUnwrap(window.contentView?.superview)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        for (suffix, name) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            let filename = "\(filePrefix)-\(suffix)"
             window.appearance = try XCTUnwrap(NSAppearance(named: name))
             window.layoutIfNeeded()
             root.layoutSubtreeIfNeeded()
@@ -50,8 +75,12 @@ final class UsageRingsScreenshotTests: XCTestCase {
             let rings = descendants(of: AgentUsageRingView.self, in: usage)
             let labels = descendants(of: NSTextField.self, in: usage)
             XCTAssertFalse(usage.isHiddenOrHasHiddenAncestor)
-            XCTAssertEqual(rings.map(\.percent), [42, 60])
-            XCTAssertEqual(labels.map(\.stringValue), ["Claude 42% 5h", "Codex 60% 7d"])
+            XCTAssertEqual(rings.map(\.percent), ringPercents.map(Optional.some))
+            XCTAssertEqual(labels.map(\.stringValue), texts)
+            for label in labels {
+                let width = label.attributedStringValue.size().width
+                XCTAssertGreaterThanOrEqual(label.bounds.width, width - 0.5, label.stringValue)
+            }
             assertPrimaryTextContrast(labels, in: window.effectiveAppearance, name: filename)
             var titlebar = root.bounds
             let contentFrame = root.convert(window.contentLayoutRect, from: nil)
@@ -64,11 +93,21 @@ final class UsageRingsScreenshotTests: XCTestCase {
                 XCTAssertTrue(titlebar.contains(frame), "\(view) 位於標題列截圖範圍")
             }
 
+            let usageFrame = usage.convert(usage.bounds, to: root)
+            let tabs = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem }?.view)
+            let right = try XCTUnwrap(toolbar.flattenedItems.first {
+                $0.itemIdentifier == MainWindowController.gitHistoryToolbarItem
+            }?.view)
+            XCTAssertTrue(tabs.window === window && right.window === window)
+            XCTAssertLessThanOrEqual(tabs.convert(tabs.bounds, to: root).maxX, usageFrame.minX + 0.5)
+            XCTAssertLessThanOrEqual(usageFrame.maxX, right.convert(right.bounds, to: root).minX + 0.5)
+
             let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: titlebar))
             window.effectiveAppearance.performAsCurrentDrawingAppearance {
                 root.cacheDisplay(in: titlebar, to: bitmap)
             }
             let srgb = try XCTUnwrap(bitmap.converting(to: .sRGB, renderingIntent: .relativeColorimetric))
+            try assertCapsulePixels(in: srgb, titlebar: titlebar, root: root, usage: usage)
             let png = try XCTUnwrap(srgb.representation(using: .png, properties: [:]))
             let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
             attachment.name = filename
@@ -77,6 +116,36 @@ final class UsageRingsScreenshotTests: XCTestCase {
             if let output {
                 try png.write(to: output.appendingPathComponent(filename).appendingPathExtension("png"), options: .atomic)
             }
+        }
+    }
+
+    private func assertCapsulePixels(
+        in image: NSBitmapImageRep, titlebar: NSRect, root: NSView, usage: AgentUsageStatusView
+    ) throws {
+        let frames = usage.arrangedSubviews.map { $0.convert($0.bounds, to: root) }
+        XCTAssertEqual(frames.count, 2)
+        let claude = try XCTUnwrap(frames.first)
+        let codex = try XCTUnwrap(frames.last)
+        XCTAssertEqual(codex.minX - claude.maxX, 8, accuracy: 0.5)
+
+        func pixel(x: CGFloat, y: CGFloat) throws -> NSColor {
+            let row = Int((titlebar.maxY - y) * CGFloat(image.pixelsHigh) / titlebar.height)
+            let column = Int((x - titlebar.minX) * CGFloat(image.pixelsWide) / titlebar.width)
+            return try XCTUnwrap(image.colorAt(x: column, y: row)?.usingColorSpace(.sRGB))
+        }
+
+        let gapX = (claude.maxX + codex.minX) / 2
+        for frame in [claude, codex] {
+            XCTAssertEqual(frame.height, 24, accuracy: 0.5)
+            let fillY = frame.maxY - 4
+            let chrome = try pixel(x: claude.minX - 2, y: fillY)
+            XCTAssertEqual(try pixel(x: gapX, y: fillY), chrome, "間隔顯示標題列底色")
+            XCTAssertEqual(try pixel(x: frame.minX + 1, y: fillY), chrome, "圓角外側顯示標題列底色")
+            let fill = try pixel(x: frame.midX, y: fillY)
+            XCTAssertNotEqual(fill, chrome, "各自有底色")
+            let stroke = try pixel(x: frame.midX, y: frame.maxY - 0.75)
+            XCTAssertGreaterThan(stroke.contrastRatio(with: chrome), fill.contrastRatio(with: chrome) + 0.05,
+                                 "同一顆膠囊的外框比底色更明顯")
         }
     }
 

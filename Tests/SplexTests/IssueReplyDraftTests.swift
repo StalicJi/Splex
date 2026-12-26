@@ -59,6 +59,15 @@ final class IssueReplyDraftTests: XCTestCase {
         XCTAssertEqual(result, .waitingForUsage)
     }
 
+    func testCodexMonthlyWindowAtNinetyBlocksDraftingEvenWhenWeeklyIsBelowLimit() throws {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let record = #"{"rate_limits":{"limit_id":"codex","primary":{"used_percent":90,"window_minutes":43200,"resets_at":1100},"secondary":{"used_percent":20,"window_minutes":10080}}}"#
+        let usage = try XCTUnwrap(AgentUsageParser.codex(fromRolloutTail: record, fileDate: now))
+
+        XCTAssertFalse(IssueReplyDrafter.isUnderLimit(usage, at: now))
+        XCTAssertTrue(IssueReplyDrafter.isUnderLimit(usage, at: now.addingTimeInterval(100)), "每月時段重設後解除門檻")
+    }
+
     func testUsageWithStaleSnapshotCannotAuthorizeDrafting() {
         let now = Date(timeIntervalSince1970: 1_000)
         let stale = AgentUsage(provider: .claude, fiveHour: AgentUsageWindow(usedPercent: 10, resetsAt: nil),

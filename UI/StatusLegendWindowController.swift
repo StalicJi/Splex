@@ -17,8 +17,16 @@ final class StatusLegendWindowController: NSWindowController {
     private(set) var sectionTitles: [String] = []
 
     private static let panelWidth: CGFloat = 460
+    private static let originalDataSampleWidth: CGFloat = 120
+    private static let dataSampleWidth: CGFloat = 160
     /// 狀態與檢查符號那一欄的寬度，放得下「（過期）」。
     static let sampleWidth: CGFloat = 52
+
+    private struct DataRow {
+        let view: NSStackView
+        let sampleWidth: NSLayoutConstraint
+        let meaning: NSTextField
+    }
 
     init() {
         let panel = NSPanel(
@@ -28,11 +36,13 @@ final class StatusLegendWindowController: NSWindowController {
         panel.isReleasedWhenClosed = false
         super.init(window: panel)
 
+        let groupRows = groupAndSSHRows()
+        let counts = numberRows()
         let content = NSStackView(views: [
             section("終端機", terminalRows()),
             section("檢查", checkRows()),
-            section("群組與 SSH", groupAndSSHRows()),
-            section("數字", numberRows()),
+            section("群組與 SSH", groupRows.map(\.view)),
+            section("數字", counts.map(\.view)),
         ])
         content.orientation = .vertical
         content.alignment = .leading
@@ -40,7 +50,13 @@ final class StatusLegendWindowController: NSWindowController {
         content.edgeInsets = NSEdgeInsets(
             top: Spacing.section, left: Spacing.section, bottom: Spacing.section, right: Spacing.section)
         panel.contentView = content
-        panel.setContentSize(content.fittingSize)
+        // 原本的面板寬度由文字排版決定；加寬範例時，用原寬重新計算說明的換行。
+        let width = content.fittingSize.width
+        for row in groupRows + counts {
+            row.sampleWidth.constant = Self.dataSampleWidth
+            row.meaning.preferredMaxLayoutWidth = width - 2 * Spacing.section - Self.dataSampleWidth - Spacing.small
+        }
+        panel.setContentSize(NSSize(width: width, height: content.fittingSize.height))
     }
 
     @available(*, unavailable)
@@ -91,7 +107,7 @@ final class StatusLegendWindowController: NSWindowController {
         }
     }
 
-    private func groupAndSSHRows() -> [NSView] {
+    private func groupAndSSHRows() -> [DataRow] {
         [
             dataRow(
                 "5 個",
@@ -105,7 +121,7 @@ final class StatusLegendWindowController: NSWindowController {
     }
 
     /// 和 Sidebar 的 SSH 列一樣：12pt 的連線圖示，後面 4pt 接 Token 字型的 `SSH`。
-    private func sshRow(symbol: String, color: NSColor, _ meaning: String) -> NSView {
+    private func sshRow(symbol: String, color: NSColor, _ meaning: String) -> DataRow {
         sshSymbolNames.append(symbol)
         let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
         icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
@@ -115,17 +131,16 @@ final class StatusLegendWindowController: NSWindowController {
         token.textColor = .secondaryLabelColor
         let sample = NSStackView(views: [icon, token])
         sample.spacing = Spacing.tight
-        sample.widthAnchor.constraint(equalToConstant: 120).isActive = true
-        return row(sample, meaning)
+        return dataRow(sample, meaning)
     }
 
-    private func numberRows() -> [NSView] {
+    private func numberRows() -> [DataRow] {
         [
             dataRow("1/2", "還開著／全部終端機"),
             dataRow("子代理 2", "窗格標題列：這是第 2 個子代理"),
             dataRow("1 執行中/3", "Inspector：執行中的子代理／全部"),
             dataRow("新的 N、仍在等你 M", "工具列「需要注意」；Dock 只算新的"),
-            dataRow("Claude 34% 5h", "AI 用量；Claude 要先在標題列或設定裡接上 Claude Code"),
+            dataRow("Claude 34% 5h · 12% 7d", "AI 用量；Claude 要先在標題列或設定裡接上 Claude Code"),
         ]
     }
 
@@ -147,17 +162,31 @@ final class StatusLegendWindowController: NSWindowController {
         return row(column, "\(indicator.spokenName)：\(meaning)")
     }
 
-    private func dataRow(_ value: String, _ meaning: String) -> NSView {
+    private func dataRow(_ value: String, _ meaning: String) -> DataRow {
         let valueLabel = NSTextField(labelWithString: value)
         valueLabel.font = Typography.data
-        valueLabel.widthAnchor.constraint(equalToConstant: 120).isActive = true
-        return row(valueLabel, meaning)
+        return dataRow(valueLabel, meaning)
+    }
+
+    private func dataRow(_ sample: NSView, _ meaning: String) -> DataRow {
+        let width = sample.widthAnchor.constraint(equalToConstant: Self.originalDataSampleWidth)
+        width.isActive = true
+        let label = meaningLabel(meaning)
+        return DataRow(view: row(sample, label), sampleWidth: width, meaning: label)
     }
 
     private func row(_ leading: NSView, _ meaning: String) -> NSView {
+        row(leading, meaningLabel(meaning))
+    }
+
+    private func meaningLabel(_ meaning: String) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: meaning)
         label.font = Typography.text
-        label.preferredMaxLayoutWidth = Self.panelWidth - 2 * Spacing.section - 120 - Spacing.small
+        label.preferredMaxLayoutWidth = Self.panelWidth - 2 * Spacing.section - Self.originalDataSampleWidth - Spacing.small
+        return label
+    }
+
+    private func row(_ leading: NSView, _ label: NSTextField) -> NSStackView {
         let stack = NSStackView(views: [leading, label])
         stack.alignment = .firstBaseline
         stack.spacing = Spacing.small
