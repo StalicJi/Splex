@@ -138,12 +138,14 @@ final class UsageRingsScreenshotTests: XCTestCase {
         for frame in [claude, codex] {
             XCTAssertEqual(frame.height, 24, accuracy: 0.5)
             let fillY = frame.maxY - 4
-            let chrome = try pixel(x: gapX, y: fillY)
+            let chrome = try pixel(x: claude.minX - 2, y: fillY)
+            XCTAssertEqual(try pixel(x: gapX, y: fillY), chrome, "間隔顯示標題列底色")
             XCTAssertEqual(try pixel(x: frame.minX + 1, y: fillY), chrome, "圓角外側顯示標題列底色")
-            XCTAssertNotEqual(try pixel(x: frame.midX, y: fillY), chrome, "各自有底色")
-            let strokeY = frame.maxY - 0.5
-            XCTAssertNotEqual(try pixel(x: frame.midX, y: strokeY), try pixel(x: gapX, y: strokeY),
-                              "各自有外框")
+            let fill = try pixel(x: frame.midX, y: fillY)
+            XCTAssertNotEqual(fill, chrome, "各自有底色")
+            let stroke = try pixel(x: frame.midX, y: frame.maxY - 0.75)
+            XCTAssertGreaterThan(stroke.contrastRatio(with: chrome), fill.contrastRatio(with: chrome) + 0.05,
+                                 "同一顆膠囊的外框比底色更明顯")
         }
     }
 

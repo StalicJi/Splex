@@ -260,16 +260,18 @@ private extension AgentUsage.Window {
     }
 
     var detailTitle: String {
-        if minutes == Self.weeklyMinutes { return "每週" }
         let (number, isDays) = displayDuration
+        if isDays && number == "7" { return "每週" }
         return isDays ? "\(number) 天" : "\(number) 小時"
     }
 
     private var displayDuration: (number: String, isDays: Bool) {
         let minutesPerDay: Double = 24 * 60
         let isDays = minutes >= minutesPerDay
-        let value = minutes / (isDays ? minutesPerDay : 60)
-        return (value.formatted(.number.grouping(.never).precision(.fractionLength(0...2))), isDays)
+        let value = (minutes / (isDays ? minutesPerDay : 60)).rounded()
+        let number = value.formatted(.number.locale(Locale(identifier: "en_US_POSIX"))
+            .grouping(.never).precision(.fractionLength(0)))
+        return (number, isDays)
     }
 }
 

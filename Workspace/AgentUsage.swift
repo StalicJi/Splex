@@ -89,8 +89,7 @@ enum AgentUsageParser {
         for line in text.split(separator: "\n").reversed() where line.contains("\"rate_limits\"") {
             guard let data = line.data(using: .utf8),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let limits = findRateLimits(in: object),
-                  (limits["limit_id"] as? String ?? "codex") == "codex"
+                  let limits = findRateLimits(in: object)
             else { continue }
             let timestamp = (object["timestamp"] as? String).flatMap { ISO8601DateFormatter.withFractionalSeconds.date(from: $0) }
             let observedAt = timestamp ?? fileDate

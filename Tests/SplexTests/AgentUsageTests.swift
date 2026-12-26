@@ -58,10 +58,9 @@ final class AgentUsageTests: XCTestCase {
             codexLine(timestamp: "2026-10-16T01:00:00.000Z", primary: 10, secondary: 20),
             #"{"timestamp":"2026-10-16T01:05:00.000Z","type":"response_item","payload":{}}"#,
             codexLine(timestamp: "2026-10-16T02:00:00.123Z", primary: 34, secondary: 56),
-            #"{"timestamp":"2026-10-16T02:10:00.000Z","rate_limits":{"limit_id":"another-model","primary":{"used_percent":99,"window_minutes":300}}}"#,
         ].joined(separator: "\n")
         let usage = try XCTUnwrap(AgentUsageParser.codex(fromRolloutTail: tail, fileDate: Date()))
-        XCTAssertEqual(usage.fiveHour?.usedPercent, 34, "取最後一筆 Codex 共用用量")
+        XCTAssertEqual(usage.fiveHour?.usedPercent, 34, "取最後一筆")
         XCTAssertEqual(usage.weekly?.usedPercent, 56, "10080 分鐘是每週")
         XCTAssertEqual(usage.weekly?.resetsAt, Date(timeIntervalSince1970: 1_792_589_961))
         XCTAssertEqual(usage.weekly?.observedAt, usage.updatedAt, "收到時間是用量事件的時間")
@@ -225,6 +224,32 @@ final class AgentUsageTests: XCTestCase {
                   label: "Codex 30% 5h · 20% 7d", details: "5 小時 30%；每週 20%")
         try check(#""primary":{"used_percent":25,"window_minutes":720},"secondary":{"used_percent":35,"window_minutes":1440}"#,
                   label: "Codex 25% 12h · 35% 1d", details: "12 小時 25%；1 天 35%")
+        try check(#""primary":{"used_percent":25,"window_minutes":299},"secondary":{"used_percent":35,"window_minutes":10079}"#,
+                  label: "Codex 25% 5h · 35% 7d", details: "5 小時 25%；每週 35%")
+    }
+
+    func testStatusLegendSampleColumnsFitEveryRow() throws {
+        let controller = StatusLegendWindowController()
+        let window = try XCTUnwrap(controller.window)
+        let content = try XCTUnwrap(window.contentView as? NSStackView)
+        content.layoutSubtreeIfNeeded()
+        let samples = content.arrangedSubviews.compactMap { $0 as? NSStackView }.flatMap { section in
+            section.arrangedSubviews.dropFirst().compactMap { ($0 as? NSStackView)?.arrangedSubviews.first }
+        }
+        let dataLabels = samples.compactMap { $0 as? NSTextField }.filter { $0.font == Typography.data }
+        let sshSamples = samples.compactMap { $0 as? NSStackView }
+        XCTAssertEqual(dataLabels.count, 6)
+        XCTAssertEqual(sshSamples.count, 2)
+        XCTAssertLessThanOrEqual(content.bounds.width, 460)
+        let firstDataLabel = try XCTUnwrap(dataLabels.first)
+        let dataColumnWidth = firstDataLabel.alignmentRect(forFrame: firstDataLabel.frame).width
+        for sample in samples {
+            let name = (sample as? NSTextField)?.stringValue ?? String(describing: type(of: sample))
+            XCTAssertLessThanOrEqual(sample.intrinsicContentSize.width, sample.bounds.width, name)
+        }
+        for sample in (dataLabels as [NSView]) + sshSamples {
+            XCTAssertEqual(sample.alignmentRect(forFrame: sample.frame).width, dataColumnWidth, accuracy: 0.5)
+        }
     }
 
     /// 定時讀取讀到舊 session 寫的快照時，標題列維持原本的數字；同一區間用量上升時照常更新。
