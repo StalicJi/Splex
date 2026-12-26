@@ -172,7 +172,7 @@ final class CommandFinishSettingsTests: XCTestCase {
         let fields = descendants(of: NSTextField.self, in: makeSettings().window?.contentView)
         let notes: [(String, String)] = [
             ("外框和終端機一起換。", "Ghostty"),
-            ("在狀態列顯示 5 小時與每週用量。", "~/.codex/sessions"),
+            ("在標題列顯示 5 小時與每週用量。", "~/.codex/sessions"),
             ("背景的指令跑很久，結束時提醒你。", "shell integration"),
         ]
         for (text, detail) in notes {

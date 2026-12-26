@@ -15,7 +15,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - Workspace 可關聯 Project（同一目錄共用），標頭顯示目錄、Git branch、執行中數量
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
 - Workspace 設定自動保存。重新開啟 App 時還原版面，並重新啟動上次仍在執行的終端機
-- 畫面以終端機為主角：標題列（Sidebar 上方的 App 圖示與名稱、Tab 列、Sidebar／我的單／Git 歷史／通知／Inspector 切換）、左側 Workspace Sidebar、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
+- 畫面以終端機為主角：標題列（Sidebar 上方的 App 名稱、Tab 列、Claude／Codex 用量圓環、Sidebar／我的單／Git 歷史／通知／Inspector 切換）、左側 Workspace Sidebar、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
 - Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
 - 從 Project／Worktree 開啟（⇧⌘O／⌥⌘O，在視窗中央彈出選單）：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
 - 任務（⇧⌘N）：填名稱與描述，自動建立 `task/` branch 與 worktree，開一個 Workspace 並以描述啟動 claude 或 codex（建立時選）；完成後在 Splex 內審閱 diff（含未 commit 的修改），squash 合併回基底 branch 或丟棄，worktree、branch 與 Workspace 一併清除；審閱時可以在 diff 上雙擊或右鍵留意見，按「貼到 {agent}」（claude 或 codex）把所有意見整理成一段貼進該任務 agent 的輸入框（不會自動送出，確認後自己按 Return）
@@ -26,9 +26,9 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 **Claude 用量**
 
-底部狀態列可顯示 Claude Code 的 5 小時與每週用量（Pro／Max 訂閱才有）。
+標題列圓環顯示 Claude Code 的 5 小時與每週用量中較高的一個時段（Pro／Max 訂閱才有），將滑鼠移到圓環上可查看兩個時段。
 
-- 接上：在狀態列按「啟用用量」，或到設定（⌘,）按「接上 Claude Code」，確認後 Splex 會把 `~/.claude/settings.json` 的 `statusLine` 換成轉接腳本；原本有 statusline 的話照常顯示。已經開著的 claude 要重開才會生效。
+- 接上：在標題列按「啟用用量」、從「顯示方式」選單選「啟用 Claude 用量…」，或到設定（⌘,）按「接上 Claude Code」，確認後 Splex 會把 `~/.claude/settings.json` 的 `statusLine` 換成轉接腳本；原本有 statusline 的話照常顯示。已經開著的 claude 要重開才會生效。
 - Splex 會動到四個檔案：`~/.claude/settings.json`（只改 `statusLine`，改之前備份成 `~/.claude/settings.json.splex-backup`）、`~/.claude/splex-statusline.sh`（轉接腳本）、`~/.claude/splex-statusline-original.json`（原本的 statusLine 設定）、`~/.claude/splex-usage.json`（用量快照）。
 - 中斷連接：到設定按「中斷連接」，`statusLine` 還原成原本的設定，並刪除 Splex 寫的三個檔案（備份檔保留）。
 - 限制：
@@ -41,7 +41,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 
 - Splex 執行時，「我的單」會定期向已啟用的 GitHub／GitLab 查詢。第一次成功抓取只建立基準；之後留言數增加時才查該張單的近期留言。Splex 不在前景且允許系統通知時，新留言會顯示來源、專案與單號。點通知會切到對應 Workspace 的那張單，沒有對應的 Workspace 時則在瀏覽器開啟單據。
 - 在「設定 › 我的單」勾選自動擬稿後，現有清單內指派給你、或新留言有 `@你` 的單，才會將單據描述與近期留言交給 Claude Code 或 Codex 擬稿。草稿與等待中的項目保留到本次 Splex 執行結束。
-- 擬稿優先使用 Claude Code。Splex 在每次擬稿前讀取狀態列同一來源的 token 用量；5 小時或每週任一有效區間達 90%，就改用仍低於門檻的 Codex。兩邊都達門檻、讀不到用量，或用量超過 10 分鐘沒更新時，會等待可用的來源。Claude Code 的用量資料需先接上 statusline。
+- 擬稿優先使用 Claude Code。Splex 在每次擬稿前讀取標題列同一來源的 token 用量；5 小時或每週任一有效區間達 90%，就改用仍低於門檻的 Codex。兩邊都達門檻、讀不到用量，或用量超過 10 分鐘沒更新時，會等待可用的來源。Claude Code 的用量資料需先接上 statusline。
 - 開啟單據後，可查看 AI 草稿和「待你確認」事項。「套用 AI 草稿」只把內容帶進留言或回覆框，原本有草稿時會保留它。你編輯並按「留言」或「回覆」後，Splex 才會送出，送出前會再檢查登入帳號與討論是否變動。
 
 **設定 GitLab 來源**

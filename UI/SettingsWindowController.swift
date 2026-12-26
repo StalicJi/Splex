@@ -1,6 +1,6 @@
 import AppKit
 
-/// App 層級的設定視窗（Splex › 設定…，⌘,）：外觀（跟隨系統／淺色／深色）、狀態列要顯示哪幾家 AI CLI 的用量、
+/// App 層級的設定視窗（Splex › 設定…，⌘,）：外觀（跟隨系統／淺色／深色）、標題列要顯示哪幾家 AI CLI 的用量、
 /// 長指令結束提示的開關與門檻秒數，以及是否發出系統通知；macOS 沒有允許通知時，在通知那一列下方提示並提供「打開通知設定」。
 ///
 /// 只有一個視窗，關掉後再開沿用同一個；每次顯示都重新讀取目前的外觀，選單改過外觀時也會同步。
@@ -75,13 +75,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         note.font = Typography.text
         note.textColor = .secondaryLabelColor
 
-        let usageLabel = NSTextField(labelWithString: "狀態列用量：")
+        let usageLabel = NSTextField(labelWithString: "標題列用量：")
         usageLabel.font = Typography.text
         let usageBoxes = NSStackView(views: usageCheckboxes.map(\.1))
         usageBoxes.orientation = .vertical
         usageBoxes.alignment = .leading
         usageBoxes.spacing = Spacing.tight
-        let usageNote = NSTextField(wrappingLabelWithString: "在狀態列顯示 5 小時與每週用量。")
+        let usageNote = NSTextField(wrappingLabelWithString: "在標題列顯示 5 小時與每週用量。")
         usageNote.toolTip = "Claude Code 用量由 Splex 接上的 statusline 提供；Codex 讀 ~/.codex/sessions 的紀錄。"
         usageNote.font = Typography.text
         usageNote.textColor = .secondaryLabelColor
@@ -334,7 +334,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         reloadUsageEmptyNote()
     }
 
-    /// 勾選了卻讀不到資料時狀態列會直接不顯示，這裡逐家說明原因，避免使用者不知道為什麼沒東西。
+    /// 這裡逐家說明尚未在標題列顯示用量數字的原因。
     /// Claude Code 的說明與按鈕改由 `reloadClaudeConnection` 處理。
     private func reloadUsageEmptyNote() {
         reloadClaudeConnection()
@@ -377,7 +377,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         claudeConnectionButton.title = buttonTitle ?? ""
         claudeConnectionButton.isHidden = buttonTitle == nil
         claudeConnectionButton.toolTip = buttonTitle == "接上 Claude Code"
-            ? "讓 Splex 設定 Claude Code 的 statusline，用量才會出現在狀態列。" : nil
+            ? "讓 Splex 設定 Claude Code 的 statusline，用量才會出現在標題列。" : nil
     }
 
     @objc private func claudeConnectionPressed() {
@@ -395,7 +395,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             _ = claudePrompt(claudeConnection)
         }
         reloadClaudeConnection()
-        // 狀態列聽這個通知重新判斷，按完不用等下一次定時更新。
+        // 標題列用量膠囊聽這個通知重新判斷，按完不用等下一次定時更新。
         NotificationCenter.default.post(name: AgentUsagePreferences.didChange, object: nil)
     }
 

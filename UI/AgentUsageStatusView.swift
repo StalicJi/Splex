@@ -1,16 +1,6 @@
 import AppKit
 
-extension AgentUsageProvider {
-    /// 對應的 AI CLI，用來取官方標誌（與 pane header 共用）。
-    var codingAgent: CodingAgent {
-        switch self {
-        case .claude: .claude
-        case .codex: .codex
-        }
-    }
-}
-
-/// 狀態列要顯示哪幾家的用量；在設定視窗勾選，記在 UserDefaults。預設全部顯示。
+/// 標題列要顯示哪幾家的用量；在設定視窗勾選，記在 UserDefaults。預設全部顯示。
 @MainActor
 enum AgentUsagePreferences {
     static let didChange = Notification.Name("SplexAgentUsagePreferencesDidChange")
@@ -29,7 +19,7 @@ enum AgentUsagePreferences {
 
     private static let promptDismissedKey = "SplexClaudeUsagePromptDismissed"
 
-    /// 使用者在狀態列按過「不要」：只影響狀態列的「啟用用量」提示。
+    /// 使用者在標題列按過「不要」後隱藏膠囊的啟用提示，選單仍可啟用。
     static var isClaudePromptDismissed: Bool {
         get { UserDefaults.standard.bool(forKey: promptDismissedKey) }
         set { UserDefaults.standard.set(newValue, forKey: promptDismissedKey) }
@@ -42,13 +32,8 @@ enum AgentUsagePreferences {
     }
 }
 
-/// 狀態列最右邊的 AI CLI 用量：每家一段「（官方標誌）5h 34%  7d 12%」，段落之間用細分隔線隔開。
-/// 某個區間沒有資料時顯示「—」佔位，兩家格式一致、寬度不跳動；超過 `staleInterval` 沒更新的那家整段變淡。
-///
-/// 每 `refreshInterval` 秒在背景讀一次本機檔案（見 `AgentUsageReader`）。百分比 50% 以下用一般文字色，
-/// 50%～79% 橘色、80% 以上紅色；過了重設時間但還沒有新數字時顯示 0%。滑鼠移上去看重設時間與最後更新時間。
-/// Claude 還沒接上 statusline 時放「啟用用量」按鈕，接上但還沒資料時放「5h —  7d —」佔位（spec 第 4 節）。
-/// 沒有任何區段或沒有勾選任何一家時整段隱藏。最右邊的 ↻ 按鈕立刻重讀，不必等下一次定時讀取。
+/// 標題列的用量膠囊。每家畫一個圓環，取重設後顯示百分比較高的時段。
+/// 每 30 秒重新讀取，點擊圓環所在的段落可立即更新。空膠囊寬度為 0，仍可定時讀取。
 @MainActor
 final class AgentUsageStatusView: NSStackView {
     private let usageSource: AgentUsageSource
@@ -60,22 +45,9 @@ final class AgentUsageStatusView: NSStackView {
     private var enabledProviders: [AgentUsageProvider] = []
     private(set) var usages: [AgentUsage] = []
     private(set) var claudeState: ClaudeUsageConnection.State?
-    private lazy var refreshButton: NSButton = {
-        let image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "重新整理用量")?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .regular))
-        let button = NSButton(image: image ?? NSImage(), target: self, action: #selector(refreshPressed))
-        // NSButton(image:) 的預設標題是「按鈕」，只顯示圖示時要清掉。
-        button.title = ""
-        button.imagePosition = .imageOnly
-        button.isBordered = false
-        // 比數字淡，不跟用量搶注意力。
-        button.contentTintColor = .tertiaryLabelColor
-        button.toolTip = "重新整理用量"
-        button.setAccessibilityLabel("重新整理用量")
-        return button
-    }()
-    /// 顯示或隱藏改變時通知，讓狀態列一起隱藏前面的分隔線。
-    var onVisibilityChange: (() -> Void)?
+    fileprivate static let height: CGFloat = 24
+
+    private lazy var capsuleWidth = widthAnchor.constraint(equalToConstant: 0)
 
     init(
         usageSource: AgentUsageSource, refreshInterval: TimeInterval = 30, now: @escaping () -> Date = Date.init,
@@ -86,23 +58,27 @@ final class AgentUsageStatusView: NSStackView {
         self.now = now
         self.prompt = prompt
         super.init(frame: .zero)
-        spacing = Spacing.small
-        setHuggingPriority(.required, for: .horizontal)
+        spacing = 0
+        alignment = .centerY
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([capsuleWidth, heightAnchor.constraint(equalToConstant: Self.height)])
         isHidden = true
         NotificationCenter.default.addObserver(
             self, selector: #selector(preferencesChanged), name: AgentUsagePreferences.didChange, object: nil)
         refresh()
     }
 
-    /// 放進視窗時開始定時讀取，離開視窗就停止，不在畫面上時不讀檔。
+    /// 放進視窗時開始定時讀取，離開視窗就停止。暫無內容時，膠囊仍會在下一次讀取後更新。
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         timer?.invalidate()
         timer = nil
         guard window != nil else { return }
-        refresh()
+        if readTask == nil { refresh() }
         timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated {
+                if let self, self.readTask == nil { self.refresh() }
+            }
         }
     }
 
@@ -130,6 +106,7 @@ final class AgentUsageStatusView: NSStackView {
             let displayed = Dictionary(self.usages.map { ($0.provider, $0) }, uniquingKeysWith: { first, _ in first })
             self.usages = usages.map { $0.keepingFresher(than: displayed[$0.provider]) }
             self.render()
+            self.readTask = nil
             completion?()
         }
     }
@@ -138,15 +115,21 @@ final class AgentUsageStatusView: NSStackView {
         refresh()
     }
 
-    /// 讀取中先停用，避免連按；讀完 `render()` 會重新啟用。
-    @objc private func refreshPressed() {
-        refreshButton.isEnabled = false
+    @objc private func refreshPressed(_ sender: NSButton) {
+        sender.isEnabled = false
         refresh()
     }
 
-    /// 按下後交給 `prompt`；按「不要」就記下來，之後狀態列不再提示。
-    @objc private func connectPressed() {
-        if prompt(usageSource.claudeConnection) == .declined { AgentUsagePreferences.isClaudePromptDismissed = true }
+    var canOfferConnection: Bool {
+        claudeState == .notConnected || claudeState == .ownStatusLine
+    }
+
+    /// 膠囊與「顯示方式」選單共用確認流程。按「不要」只收起膠囊的啟用提示。
+    @objc func connectPressed() {
+        guard canOfferConnection else { return }
+        if prompt(usageSource.claudeConnection) == .declined {
+            AgentUsagePreferences.isClaudePromptDismissed = true
+        }
         refresh()
     }
 
@@ -156,103 +139,76 @@ final class AgentUsageStatusView: NSStackView {
         arrangedSubviews.forEach { $0.removeFromSuperview() }
         let current = now()
         let segments = enabledProviders.compactMap { segment(for: $0, now: current) }
-        for (index, segment) in segments.enumerated() {
-            if index > 0 { addArrangedSubview(GitInlineSeparator()) }
-            addArrangedSubview(segment)
-        }
-        refreshButton.isEnabled = true
-        if let lastSegment = arrangedSubviews.last {
-            setCustomSpacing(Spacing.gutter, after: lastSegment)
-            addArrangedSubview(refreshButton)
-        }
+        segments.forEach(addArrangedSubview)
+        capsuleWidth.constant = segments.reduce(0) { $0 + $1.intrinsicContentSize.width }
         isHidden = segments.isEmpty
-        onVisibilityChange?()
+        needsDisplay = true
     }
 
-    /// 有用量就顯示數字；Claude 沒有用量時依接上狀態放「啟用用量」或佔位，其餘情況不顯示。
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard bounds.width > 0 else { return }
+        let accent = TechAccent.color.resolvedSRGB
+        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        accent.withAlphaComponent(0.12).setFill()
+        outline.fill()
+        accent.withAlphaComponent(0.30).setStroke()
+        outline.lineWidth = 1
+        outline.stroke()
+    }
+
     private func segment(for provider: AgentUsageProvider, now: Date) -> NSView? {
         if let usage = usages.first(where: { $0.provider == provider }) {
-            let overriddenHint = provider == .claude && claudeState == .overridden ? "statusline 已被改掉，到設定頁重新接上" : nil
-            return segment(for: usage, now: now, hint: overriddenHint)
+            let description = Self.description(of: usage, now: now)
+            let detail = provider == .claude && claudeState == .overridden
+                ? description + "。statusline 已被改掉，到設定頁重新接上" : description
+            let display = Self.displayedWindow(of: usage, now: now)
+            let text = "\(usage.provider.title) \(display.percent)%"
+            let segment = makeSegment(text, period: display.period, percent: display.percent, detail: detail)
+            segment.alphaValue = Self.isStale(usage, now: now) ? Self.staleAlpha : 1
+            return segment
         }
         guard provider == .claude else { return nil }
         switch claudeState {
         case .notConnected where !AgentUsagePreferences.isClaudePromptDismissed:
-            return connectOfferSegment()
+            let button = makeSegment("啟用用量", detail: "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量")
+            button.action = #selector(connectPressed)
+            button.setAccessibilityLabel("啟用用量")
+            return button
         case .connected(hasData: false):
-            let placeholder = AgentUsage(provider: .claude, fiveHour: nil, weekly: nil, updatedAt: now)
-            return segment(for: placeholder, now: now, tooltip: ClaudeUsageConnectionPrompt.connectedWaitingNotice)
+            return makeSegment("Claude —", detail: ClaudeUsageConnectionPrompt.connectedWaitingNotice)
         default:
             return nil
         }
     }
 
-    private func connectOfferSegment() -> NSView {
-        let tooltip = "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量"
-        let button = NSButton(title: "啟用用量", target: self, action: #selector(connectPressed))
-        button.isBordered = false
-        button.attributedTitle = NSAttributedString(string: "啟用用量", attributes: [
-            .font: Typography.data, .foregroundColor: NSColor.tertiaryLabelColor,
+    private func makeSegment(_ text: String, period: String? = nil, percent: Int? = nil, detail: String) -> NSButton {
+        let title = NSMutableAttributedString(string: text, attributes: [
+            .font: Typography.data, .foregroundColor: NSColor.labelColor,
         ])
-        button.contentTintColor = .tertiaryLabelColor
-        button.toolTip = tooltip
-        button.setAccessibilityLabel("啟用用量")
-        let segment = NSStackView(views: [iconView(for: .claude), button])
-        segment.spacing = Spacing.tight + 1
-        return segment
-    }
-
-    private func iconView(for provider: AgentUsageProvider) -> NSImageView {
-        let agent = provider.codingAgent
-        let icon = NSImageView(image: agent.icon ?? NSImage())
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.contentTintColor = agent.iconTint
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.widthAnchor.constraint(equalToConstant: Self.iconSize).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: Self.iconSize).isActive = true
-        icon.setAccessibilityElement(false)
-        return icon
-    }
-
-    /// 標誌與 pane header 共用同一份官方圖（`CodingAgent.icon`），名稱放在 tooltip 與 VoiceOver。
-    /// `tooltip` 取代預設說明；`hint` 接在預設說明後面。
-    private func segment(for usage: AgentUsage, now: Date, tooltip: String? = nil, hint: String? = nil) -> NSView {
-        let icon = iconView(for: usage.provider)
-        let text = NSMutableAttributedString()
-        for (index, (label, window)) in [("5h", usage.fiveHour), ("7d", usage.weekly)].enumerated() {
-            if index > 0 {
-                text.append(NSAttributedString(string: "  ", attributes: [.font: Typography.data]))
-            }
-            text.append(NSAttributedString(string: "\(label) ", attributes: [
+        if let period {
+            title.append(NSAttributedString(string: " " + period, attributes: [
                 .font: Typography.data, .foregroundColor: NSColor.secondaryLabelColor,
             ]))
-            guard let window else {
-                text.append(NSAttributedString(string: "—", attributes: [
-                    .font: Typography.data, .foregroundColor: NSColor.tertiaryLabelColor,
-                ]))
-                continue
-            }
-            let percent = Self.displayedPercent(window, now: now)
-            text.append(NSAttributedString(string: "\(percent)%", attributes: [
-                .font: Typography.token, .foregroundColor: Self.color(forPercent: percent),
-            ]))
         }
-        let label = NSTextField(labelWithAttributedString: text)
-        label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        label.setAccessibilityElement(false)
-        let segment = NSStackView(views: [icon, label])
-        segment.spacing = Spacing.tight + 1
-        let description = tooltip ?? [Self.description(of: usage, now: now), hint].compactMap { $0 }.joined(separator: "。")
-        segment.alphaValue = Self.isStale(usage, now: now) ? Self.staleAlpha : 1
-        segment.toolTip = description
-        segment.setAccessibilityElement(true)
-        segment.setAccessibilityRole(.staticText)
-        segment.setAccessibilityLabel(description)
-        return segment
+        let button = UsageSegmentButton(title: title, ring: AgentUsageRingView(percent: percent))
+        button.target = self
+        button.action = #selector(refreshPressed(_:))
+        button.toolTip = detail
+        button.setAccessibilityLabel(detail)
+        return button
     }
 
-    private static let iconSize: CGFloat = 12
-    /// 超過這段時間沒更新就變淡：statusline 在 claude 回應時更新，只有沒有 claude 在跑時才會這麼久沒更新。
+    /// 已重設的時段以 0% 比較。同為 0% 時也要保留實際有資料的時段。
+    private static func displayedWindow(of usage: AgentUsage, now: Date) -> (period: String, percent: Int) {
+        let fiveHour = usage.fiveHour.map { displayedPercent($0, now: now) }
+        let weekly = usage.weekly.map { displayedPercent($0, now: now) }
+        if let fiveHour, fiveHour >= (weekly ?? 0) { return ("5h", fiveHour) }
+        // 用量讀取器只會回傳至少有一個時段的快照。
+        return ("7d", weekly ?? 0)
+    }
+
+    /// 超過這段時間沒更新就變淡。
     static let staleInterval = AgentUsage.staleInterval
     private static let staleAlpha: CGFloat = 0.45
 
@@ -293,5 +249,92 @@ final class AgentUsageStatusView: NSStackView {
         if days > 0 { return "\(days) 天 \(hours) 小時" }
         if hours > 0 { return "\(hours) 小時 \(minutes) 分" }
         return "\(minutes) 分"
+    }
+}
+
+@MainActor
+private final class UsageSegmentButton: NSButton {
+    private let content: NSStackView
+    private static let horizontalPadding: CGFloat = 6
+
+    init(title: NSAttributedString, ring: AgentUsageRingView) {
+        let label = NSTextField(labelWithAttributedString: title)
+        label.setAccessibilityElement(false)
+        content = NSStackView(views: [ring, label])
+        super.init(frame: .zero)
+        self.title = ""
+        isBordered = false
+        content.spacing = Spacing.tight
+        content.alignment = .centerY
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalPadding),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalPadding),
+            content.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("UsageSegmentButton 不支援從 Interface Builder 建立")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: ceil(content.fittingSize.width) + 2 * Self.horizontalPadding, height: AgentUsageStatusView.height)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // 文字與圓環的整塊區域都由按鈕接收點擊。
+        super.hitTest(point).map { _ in self }
+    }
+}
+
+@MainActor
+final class AgentUsageRingView: NSView {
+    private static let diameter: CGFloat = 16
+    let percent: Int?
+
+    init(percent: Int?) {
+        self.percent = percent
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("AgentUsageRingView 不支援從 Interface Builder 建立")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: Self.diameter, height: Self.diameter)
+    }
+
+    func strokeColor() -> NSColor {
+        switch percent ?? 0 {
+        case 80...: .systemRed
+        case 50...: .systemOrange
+        default: TechAccent.color
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let track = NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1))
+        TechAccent.color.resolvedSRGB.withAlphaComponent(0.30).setStroke()
+        track.lineWidth = 2
+        track.stroke()
+
+        guard let percent, percent > 0 else { return }
+        strokeColor().setStroke()
+        if percent >= 100 {
+            track.stroke()
+            return
+        }
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: NSPoint(x: bounds.midX, y: bounds.midY), radius: Self.diameter / 2 - 1,
+                      startAngle: 90, endAngle: 90 - 360 * CGFloat(percent) / 100, clockwise: true)
+        arc.lineWidth = 2
+        arc.lineCapStyle = .round
+        arc.stroke()
     }
 }

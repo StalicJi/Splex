@@ -25,8 +25,6 @@ final class WorkspaceContentViewController: NSViewController {
     private lazy var restartAllButton = NSButton(
         title: "重新啟動已結束的終端機", target: self, action: #selector(restartStoppedSessions))
     private var statusBar = NSView()
-    private let agentUsage: AgentUsageStatusView
-    private let agentUsageSeparator = GitInlineSeparator()
     private let tabStrip = TabStripView()
     /// 作用中窗格的捲動緩衝搜尋列，在標題列 Tab 列的右端；只在那個窗格搜尋中時出現。
     let searchBar = TerminalSearchBar()
@@ -118,13 +116,12 @@ final class WorkspaceContentViewController: NSViewController {
     private var column: NSView?
 
     init(
-        manager: WorkspaceManager, usageSource: AgentUsageSource, terminalBackground: NSColor? = nil,
+        manager: WorkspaceManager, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         reviewComments: ReviewCommentBook, gitLab: GitLabBoard, gitHub: GitLabBoard, scopeResolver: IssueScopeResolver,
         issueListDefaults: UserDefaults = .standard
     ) {
         self.manager = manager
-        agentUsage = AgentUsageStatusView(usageSource: usageSource)
         gitLabBoard = gitLab
         gitHubBoard = gitHub
         self.scopeResolver = scopeResolver
@@ -524,10 +521,7 @@ final class WorkspaceContentViewController: NSViewController {
         let leading = NSStackView(views: [statusBadge, statusTerminalLabel])
         leading.spacing = Spacing.tight
         statusSegments.spacing = Spacing.small
-        // 最右邊是 AI CLI 用量（設定視窗可以選要顯示哪幾家）；沒有資料時整段隱藏，連同前面的分隔線。
-        agentUsage.onVisibilityChange = { [weak self] in self?.agentUsageSeparator.isHidden = self?.agentUsage.isHidden ?? true }
-        agentUsageSeparator.isHidden = true
-        let bar = ChromeStatusBar(views: [leading, NSView(), statusSegments, agentUsageSeparator, agentUsage])
+        let bar = ChromeStatusBar(views: [leading, NSView(), statusSegments])
         bar.spacing = Spacing.small
         bar.edgeInsets = NSEdgeInsets(
             top: 0, left: Spacing.gutter - Spacing.tight, bottom: 0, right: Spacing.gutter)

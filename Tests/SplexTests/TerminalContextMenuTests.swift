@@ -20,7 +20,7 @@ final class TerminalContextMenuTests: XCTestCase {
             locateConversation: { _ in nil })
         let issues = makeIssueListDoubles()
         content = WorkspaceContentViewController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            manager: manager,
             reviewComments: ReviewCommentBook(), gitLab: issues.gitLab, gitHub: issues.gitHub,
             scopeResolver: issues.scopeResolver)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 520),

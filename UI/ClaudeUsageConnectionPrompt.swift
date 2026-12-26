@@ -1,6 +1,6 @@
 import AppKit
 
-/// 「接上 Claude Code 的 statusline」的確認視窗與接上流程（spec 4.1）。狀態列與設定頁共用。
+/// 「接上 Claude Code 的 statusline」的確認視窗與接上流程（spec 4.1）。標題列、顯示方式選單與設定頁共用。
 @MainActor
 enum ClaudeUsageConnectionPrompt {
     enum Outcome: Equatable { case connected, declined, failed }
@@ -9,7 +9,7 @@ enum ClaudeUsageConnectionPrompt {
     static let needsRestart = true
     static let restartNotice = "已經開著的 claude 要重開才會生效。"
 
-    /// 已接上但還沒有用量時的說明；狀態列 tooltip 與設定頁共用。
+    /// 已接上但還沒有用量時的說明；標題列用量膠囊的 tooltip 與設定頁共用。
     static let connectedWaitingNotice = "已接上，claude 下一次回應後就會出現用量。只有 Pro／Max 訂閱有用量。\(restartNotice)"
 
     /// 依 `connect()` 實際會做的事說明：只補腳本時不提修改與備份；沒有 settings.json 時不提備份。

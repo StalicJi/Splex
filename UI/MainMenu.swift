@@ -217,6 +217,9 @@ enum MainMenu {
         menu.addItem(item("顯示／隱藏簡報", #selector(MainWindowController.toggleTaskBrief(_:)), "b",
                           [.command, .control]))
         menu.addItem(.separator())
+        menu.addItem(item("重新讀取用量", #selector(MainWindowController.refreshUsage(_:)), ""))
+        menu.addItem(item("啟用 Claude 用量…", #selector(MainWindowController.connectClaudeUsage(_:)), ""))
+        menu.addItem(.separator())
         for (index, mode) in AppearanceMode.allCases.enumerated() {
             let appearanceItem = item("外觀：\(mode.title)", #selector(MainWindowController.selectAppearance(_:)), "")
             appearanceItem.tag = index

@@ -15,4 +15,24 @@ struct AgentUsageHomeFixture {
 
     var source: AgentUsageSource { AgentUsageSource(home: home, cliPath: Self.cliPath) }
     var agentSources: AgentSources { AgentSources(home: home, cliPath: Self.cliPath) }
+
+    var titlebarRollout: URL { home.appending(path: ".codex/sessions/2026/10/15/rollout-usage.jsonl") }
+
+    func writeTitlebarUsage(now: Date = Date()) throws {
+        let snapshot = source.reader.claudeSnapshot
+        for url in [snapshot, titlebarRollout] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try """
+        {"updated_at":\(Int(now.timeIntervalSince1970)),"rate_limits":{"five_hour":{"used_percentage":42},"seven_day":{"used_percentage":18}}}
+        """.write(to: snapshot, atomically: true, encoding: .utf8)
+        try writeTitlebarCodexUsage(percent: 60)
+    }
+
+    func writeTitlebarCodexUsage(percent: Int, resetsAt: Int? = nil) throws {
+        let reset = resetsAt.map(String.init) ?? "null"
+        try """
+        {"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":\(percent),"window_minutes":10080,"resets_at":\(reset)},"secondary":null}}}
+        """.write(to: titlebarRollout, atomically: true, encoding: .utf8)
+    }
 }
