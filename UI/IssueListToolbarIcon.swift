@@ -34,7 +34,7 @@ enum IssueListToolbarIcon {
         let overflow = badgeWidth / 2
         let size = NSSize(width: symbol.size.width + overflow, height: symbol.size.height + height / 2)
         let image = NSImage(size: size, flipped: false) { _ in
-            let color: NSColor = isOn ? .controlAccentColor : .labelColor
+            let color: NSColor = isOn ? TechAccent.color : .labelColor
             let tinted = symbol.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color])) ?? symbol
             tinted.draw(in: NSRect(origin: .zero, size: symbol.size))
             let badge = NSRect(x: size.width - badgeWidth, y: size.height - height, width: badgeWidth, height: height)

@@ -126,7 +126,7 @@ final class GitFileTreePane: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         case .submodule: "shippingbox"
         }
         let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
-        icon.contentTintColor = entry.kind == .directory ? .controlAccentColor : .secondaryLabelColor
+        icon.contentTintColor = entry.kind == .directory ? TechAccent.color : .secondaryLabelColor
         let name = NSTextField(labelWithString: entry.kind == .submodule ? "\(entry.name)（submodule）" : entry.name)
         name.font = Typography.text
         name.lineBreakMode = .byTruncatingMiddle

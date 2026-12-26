@@ -35,7 +35,7 @@ final class StatusBadgeTests: XCTestCase {
         XCTAssertEqual(SessionStatus.failed.symbolName, "xmark.circle.fill")
     }
 
-    /// RUN 和 WAIT 同一個符號，只靠顏色區分：兩者的顏色在深淺外觀下都不能一樣。
+    /// RUN 和 WAIT 共用符號與光暈形狀，在深淺外觀下都由顏色區分。
     func testRunAndWaitDifferOnlyByColor() throws {
         for name in [NSAppearance.Name.darkAqua, .aqua] {
             let appearance = try XCTUnwrap(NSAppearance(named: name))
@@ -44,6 +44,23 @@ final class StatusBadgeTests: XCTestCase {
             XCTAssertNotEqual(run, wait, "\(name)")
             XCTAssertGreaterThan(run.greenComponent, run.redComponent, "RUN 是綠色（\(name)）")
             XCTAssertGreaterThan(wait.redComponent, wait.blueComponent, "WAIT 是黃色（\(name)）")
+            let badge = StatusBadge()
+            badge.appearance = appearance
+            for status in [SessionStatus.running, .waiting] {
+                badge.status = status
+                badge.layoutSubtreeIfNeeded()
+                let glyph = try XCTUnwrap(badge.subviews.first as? NSImageView)
+                XCTAssertEqual(glyph.contentTintColor,
+                               StatusColors.symbolColor(for: status, palette: StatusBadge.palette, appearance: appearance))
+                XCTAssertEqual(badge.symbolName, "circle.fill")
+                if name == .darkAqua {
+                    XCTAssertTrue((6...8).contains(glyph.layer?.shadowRadius ?? 0))
+                    XCTAssertGreaterThan(glyph.layer?.shadowOpacity ?? 0, 0)
+                    XCTAssertNotNil(glyph.layer?.shadowPath)
+                } else {
+                    XCTAssertEqual(glyph.layer?.shadowOpacity ?? 0, 0)
+                }
+            }
         }
     }
 
@@ -54,10 +71,57 @@ final class StatusBadgeTests: XCTestCase {
         let light = try XCTUnwrap(NSAppearance(named: .aqua))
         let symbol = StatusColors.symbolColor(for: .waiting, palette: palette, appearance: light)
         XCTAssertEqual(symbol.contrastRatio(with: yellow), 1, accuracy: 0.01)
+        let previousPalette = StatusBadge.palette
+        StatusBadge.palette = palette
+        defer { StatusBadge.palette = previousPalette }
+        let badge = StatusBadge()
+        badge.appearance = light
+        badge.status = .waiting
+        badge.layoutSubtreeIfNeeded()
+        let glyph = try XCTUnwrap(badge.subviews.first as? NSImageView)
+        XCTAssertEqual(glyph.contentTintColor, yellow)
+        let ring = try XCTUnwrap(glyph.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        XCTAssertEqual(ring.fillColor, yellow.withAlphaComponent(0.12).cgColor)
         var background = NSColor.white
         light.performAsCurrentDrawingAppearance { background = NSColor.windowBackgroundColor.resolvedSRGB }
         let text = StatusColors.color(for: .waiting, palette: palette, appearance: light)
         XCTAssertGreaterThanOrEqual(text.contrastRatio(with: background), StatusColors.minimumTextContrast)
+    }
+
+    func testOnlyRunAndWaitAddDecorationAndHigherContrastRemovesIt() throws {
+        let badge = StatusBadge()
+        let glyph = try XCTUnwrap(badge.subviews.first as? NSImageView)
+        let layer = try XCTUnwrap(glyph.layer)
+        let ring = try XCTUnwrap(layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            badge.appearance = NSAppearance(named: appearance)
+            for increasedContrast in [false, true] {
+                badge.increasesContrast = increasedContrast
+                for status in [SessionStatus.running, .waiting, .idle, .exited, .failed] {
+                    badge.status = status
+                    badge.layoutSubtreeIfNeeded()
+                    let isDot = status == .running || status == .waiting
+                    let showsShadow = isDot && !increasedContrast && appearance == .darkAqua
+                    let showsRing = isDot && !increasedContrast && appearance == .aqua
+                    XCTAssertEqual(layer.shadowOpacity > 0, showsShadow, "\(status)")
+                    XCTAssertEqual(layer.shadowPath != nil, showsShadow)
+                    XCTAssertEqual(ring.path != nil, showsRing)
+                    if showsShadow {
+                        XCTAssertEqual(layer.shadowColor, glyph.contentTintColor?.cgColor)
+                        XCTAssertEqual(layer.shadowOffset, .zero)
+                    }
+                    if showsRing {
+                        let path = try XCTUnwrap(ring.path)
+                        let diameter = min(layer.bounds.width, layer.bounds.height)
+                        XCTAssertEqual(path.boundingBox.width, diameter + 4, accuracy: 0.01)
+                        XCTAssertEqual(path.boundingBox.height, diameter + 4, accuracy: 0.01)
+                        XCTAssertEqual(path.boundingBox.midX, layer.bounds.midX, accuracy: 0.01)
+                        XCTAssertEqual(path.boundingBox.midY, layer.bounds.midY, accuracy: 0.01)
+                    }
+                    XCTAssertEqual(badge.symbolName, status.symbolName)
+                }
+            }
+        }
     }
 
     /// 每個狀態都只有一顆符號、不寫狀態字，寬度固定；名稱在 tooltip。

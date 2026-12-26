@@ -155,6 +155,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         inspector = InspectorViewController(manager: manager, agentActivity: { [agentMonitor] in agentMonitor.activity(for: $0) })
 
         let splitViewController = NSSplitViewController()
+        let splitView = ChromeSplitView()
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+        splitViewController.splitView = splitView
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         // 狀態欄位固定佔 52pt，再窄名稱與 branch 就放不下。
         sidebarItem.minimumThickness = 220
@@ -176,13 +180,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 720),
-            // NSSplitViewController 會在內容頂端放工具列的模糊底層，預期內容延伸到工具列底下；
-            // 少了 fullSizeContentView，那層模糊會落在內容區最上方並蓋住 Tab 列。
+            // 內容延伸到透明標題列底下，分割區與側欄才能一起鋪上標題列底色。
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
         window.title = "Splex"
-        // 標題列改放 App 圖示與名稱（Sidebar 上方）和 Tab，系統標題文字隱藏；
+        // 標題列顯示 Sidebar 上方的 Splex 名稱與 Tab，系統標題文字隱藏；
         // window.title 仍是目前的 Workspace，給「視窗」選單與 Mission Control 使用。
         window.titleVisibility = .hidden
         window.minSize = NSSize(width: 640, height: 360)
@@ -191,6 +194,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.tabbingMode = .disallowed
         // 精簡標題列：工具列只有幾個按鈕，用矮一點的標題列把高度留給終端機。
         window.toolbarStyle = .unifiedCompact
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.backgroundColor = Chrome.titlebar
         window.contentViewController = splitViewController
         // 設定 contentViewController 會把視窗縮成內容的最小尺寸，需重新指定預設大小；
         // 之後若有使用者調整過的大小，setFrameAutosaveName 會還原它。
@@ -424,7 +430,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             .withSymbolConfiguration(toolbarIconConfiguration)
         guard isHighlighted,
               let tinted = image?.withSymbolConfiguration(
-                  toolbarIconConfiguration.applying(NSImage.SymbolConfiguration(paletteColors: [.controlAccentColor])))
+                  toolbarIconConfiguration.applying(NSImage.SymbolConfiguration(paletteColors: [TechAccent.color])))
         else { return image }
         // 工具列會把 template 圖示重新上色，強調色要設成非 template 才保得住。
         tinted.isTemplate = false

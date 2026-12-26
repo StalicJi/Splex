@@ -49,11 +49,17 @@ final class StatusBadge: NSView {
     var symbolName: String? { indicator?.symbolName }
 
     private let glyphView = NSImageView()
+    private let halo = AccentHalo()
+    var increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+        didSet { if increasesContrast != oldValue { applyHalo() } }
+    }
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: Self.size, height: Self.size))
         setAccessibilityElement(false)
         glyphView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        glyphView.wantsLayer = true
+        if let layer = glyphView.layer { halo.attachRing(to: layer) }
         glyphView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glyphView)
         NSLayoutConstraint.activate([
@@ -67,6 +73,9 @@ final class StatusBadge: NSView {
         applyStatus()
         NotificationCenter.default.addObserver(
             self, selector: #selector(paletteDidChange), name: Self.paletteDidChange, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityDisplayOptionsDidChange),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
 
     @objc private func paletteDidChange() {
@@ -83,10 +92,22 @@ final class StatusBadge: NSView {
         applyColors()
     }
 
+    override func layout() {
+        super.layout()
+        applyHalo()
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange() {
+        increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+    }
+
     private func applyStatus() {
         isHidden = false
         alphaValue = indicator == nil ? 0 : 1
-        guard let indicator else { return }
+        guard let indicator else {
+            applyHalo()
+            return
+        }
         glyphView.image = NSImage(systemSymbolName: indicator.symbolName, accessibilityDescription: nil)
         toolTip = indicator.spokenName
         applyColors()
@@ -96,6 +117,18 @@ final class StatusBadge: NSView {
         guard let indicator else { return }
         glyphView.contentTintColor = foregroundOverride
             ?? StatusColors.symbolColor(for: indicator.tone, palette: Self.palette, appearance: effectiveAppearance)
+        applyHalo()
+    }
+
+    private func applyHalo() {
+        guard let layer = glyphView.layer else { return }
+        let appearance = effectiveAppearance
+        let isDot = status == .running || status == .waiting
+        appearance.performAsCurrentDrawingAppearance {
+            halo.applyDot(to: layer, color: glyphView.contentTintColor ?? .clear,
+                          radius: min(layer.bounds.width, layer.bounds.height) / 2, dark: Chrome.isDark(appearance),
+                          enabled: isDot && !increasesContrast)
+        }
     }
 }
 

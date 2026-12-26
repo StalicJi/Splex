@@ -175,15 +175,20 @@ final class TerminalSearchBarTests: XCTestCase {
             appearance.performAsCurrentDrawingAppearance { result = color.cgColor }
             return result!
         }
+        func resolvedHairline(in appearance: NSAppearance) -> CGColor? {
+            var result: CGColor?
+            appearance.performAsCurrentDrawingAppearance { result = Chrome.hairline.cgColor }
+            return result
+        }
         let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
         let light = try XCTUnwrap(NSAppearance(named: .aqua))
 
         bar.appearance = dark
-        XCTAssertEqual(bar.layer?.backgroundColor, resolved(.windowBackgroundColor, in: dark))
-        XCTAssertEqual(bar.layer?.borderColor, resolved(.separatorColor, in: dark))
+        XCTAssertEqual(bar.layer?.backgroundColor, resolved(Chrome.titlebar, in: dark))
+        XCTAssertEqual(bar.layer?.borderColor, resolvedHairline(in: dark))
 
         bar.appearance = light
-        XCTAssertEqual(bar.layer?.backgroundColor, resolved(.windowBackgroundColor, in: light))
-        XCTAssertEqual(bar.layer?.borderColor, resolved(.separatorColor, in: light))
+        XCTAssertEqual(bar.layer?.backgroundColor, resolved(Chrome.titlebar, in: light))
+        XCTAssertEqual(bar.layer?.borderColor, resolvedHairline(in: light))
     }
 }

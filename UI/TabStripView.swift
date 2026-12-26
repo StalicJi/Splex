@@ -2,7 +2,7 @@ import AppKit
 
 /// Workspace 內的 Tab 列，像 tmux 的 window list：`1 zsh  2 claude ●  3 build ⊘`。
 ///
-/// - 選取中的 Tab 與 Sidebar 選取列同樣是淺灰圓角底，其他 Tab 只有文字，層次靠底色而不是邊框。
+/// - 選取中的 Tab 用 Chrome 選取底色與青色底線，未選取的 Tab 只在滑過時顯示底色。
 /// - 狀態只在需要時出現：執行中不標示，需要注意、已結束、啟動失敗才在名稱後面加上狀態符號。
 /// - Tab 多到放不下時可以水平捲動，選取中的 Tab 會自動捲到看得見的位置。
 /// - VoiceOver 以分頁群組與選項按鈕呈現；關閉按鈕只在選取中或滑鼠移入時出現。
@@ -293,7 +293,7 @@ private final class TabInsertionIndicatorView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        layer?.backgroundColor = TechAccent.color.cgColor
         layer?.cornerRadius = Self.width / 2
     }
 
@@ -314,8 +314,8 @@ private final class TabItemView: NSStackView {
     private var number = 0
     private var isHovering = false
     private let badge = StatusBadge()
-    /// 選取與滑過時的底色；陰影要畫在獨立的 View 上，才不會連文字一起加上陰影。
     private let background = NSView()
+    private let selectionLine = NSView()
 
     typealias Item = TabStripView.Item
 
@@ -340,6 +340,10 @@ private final class TabItemView: NSStackView {
         heightAnchor.constraint(equalToConstant: 22).isActive = true
         background.wantsLayer = true
         background.layer?.cornerRadius = 6
+        background.layer?.masksToBounds = true
+        selectionLine.wantsLayer = true
+        selectionLine.isHidden = true
+        background.addSubview(selectionLine)
         addSubview(background, positioned: .below, relativeTo: nil)
     }
 
@@ -362,19 +366,10 @@ private final class TabItemView: NSStackView {
         badge.status = item.status?.isAlive == true ? nil : item.status
         badge.isHidden = badge.status == nil
 
-        // 與 Sidebar 選取列相同的陰影，讓選取中的 Tab 浮在 Tab 列上。
-        background.shadow = isSelected ? Self.selectionShadow : nil
+        selectionLine.isHidden = !isSelected
         applyColors()
         updateCloseVisibility()
     }
-
-    private static let selectionShadow: NSShadow = {
-        let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.4)
-        shadow.shadowBlurRadius = 3
-        shadow.shadowOffset = NSSize(width: 0, height: -1)
-        return shadow
-    }()
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
@@ -389,6 +384,7 @@ private final class TabItemView: NSStackView {
     override func layout() {
         super.layout()
         background.frame = bounds
+        selectionLine.frame = NSRect(x: 0, y: 0, width: background.bounds.width, height: 2)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -396,14 +392,15 @@ private final class TabItemView: NSStackView {
         applyColors()
     }
 
-    /// 選取中的 Tab 用 Sidebar 選取列的淺灰底，文字維持一般顏色、名稱加粗。
+    /// 選取中的 Tab 與 Sidebar 卡片共用 Chrome 選取底色，名稱加粗。
     private func applyColors() {
         guard let item else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let backgroundColor: NSColor? = isSelected
-                ? .unemphasizedSelectedContentBackgroundColor
-                : (isHovering ? .quaternaryLabelColor : nil)
+                ? Chrome.selected
+                : (isHovering ? Chrome.hover : nil)
             background.layer?.backgroundColor = backgroundColor?.cgColor
+            selectionLine.layer?.backgroundColor = TechAccent.color.cgColor
             let title = NSMutableAttributedString(
                 string: "\(number) ",
                 attributes: [.font: Typography.data, .foregroundColor: NSColor.secondaryLabelColor])

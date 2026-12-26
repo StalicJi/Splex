@@ -20,6 +20,10 @@ final class GitPaneCardTests: XCTestCase {
         XCTAssertEqual(card.titleLabel.textColor, NSColor.secondaryLabelColor)
         XCTAssertEqual(card.layer?.cornerRadius, PaneCard.cornerRadius)
         XCTAssertEqual(card.layer?.borderWidth, 1)
+        card.effectiveAppearance.performAsCurrentDrawingAppearance {
+            XCTAssertEqual(card.layer?.borderColor, Chrome.hairline.cgColor)
+        }
+        XCTAssertEqual(card.layer?.shadowOpacity, 0)
         XCTAssertNotNil(card.layer?.backgroundColor)
         XCTAssertEqual(card.accessibilityLabel(), "git log")
 

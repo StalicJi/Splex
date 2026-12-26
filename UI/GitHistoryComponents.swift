@@ -96,7 +96,7 @@ enum GitStyle {
     ]
 
     static func laneColor(_ index: Int) -> NSColor {
-        index == 0 ? .controlAccentColor : branchLanePalette[(index - 1) % branchLanePalette.count]
+        index == 0 ? TechAccent.color : branchLanePalette[(index - 1) % branchLanePalette.count]
     }
 
     /// 錯誤的說明文字；整頁錯誤與區塊錯誤共用。

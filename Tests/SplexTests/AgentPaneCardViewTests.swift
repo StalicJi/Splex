@@ -55,11 +55,18 @@ final class AgentPaneCardViewTests: XCTestCase {
         XCTAssertEqual(try view(identifier: "agentPaneTitle", in: card, as: NSTextField.self).font, Typography.textEmphasized)
         XCTAssertNil(card.layer?.backgroundColor)
         let activeFill = try XCTUnwrap(try cardFill(of: card), "卡片有底色")
+        let group = try XCTUnwrap(descendants(of: InspectorGroupView.self, in: card).first)
+        group.increasesContrast = false
+        XCTAssertEqual(group.contentBorderWidth, 1)
 
         card.show(summary(activity: activity(), isActive: false), now: now)
         XCTAssertEqual(try view(identifier: "agentPaneTitle", in: card, as: NSTextField.self).font, Typography.text)
         XCTAssertNil(card.layer?.backgroundColor)
-        XCTAssertEqual(try cardFill(of: card), activeFill, "作用中不加底色")
+        let inactiveFill = try XCTUnwrap(try cardFill(of: card).flatMap(NSColor.init(cgColor:)))
+        group.effectiveAppearance.performAsCurrentDrawingAppearance {
+            XCTAssertEqual(inactiveFill.composited(over: Chrome.panel).cgColor, activeFill, "作用中與一般卡片的可見底色相同")
+        }
+        XCTAssertEqual(group.contentBorderWidth, 0)
     }
 
     func testNoticeDetailUsesLabelColor() throws {

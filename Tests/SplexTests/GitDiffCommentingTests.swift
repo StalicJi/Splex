@@ -149,7 +149,7 @@ final class GitDiffCommentingTests: XCTestCase {
     func testMarkerColorStaysVisibleOnEmphasizedSelection() throws {
         let cell = GitDiffCellView()
         cell.configure(.number(11, style: .context), language: nil, commentMarker: .current)
-        XCTAssertEqual(cell.commentMarkerColor, .controlAccentColor)
+        XCTAssertEqual(cell.commentMarkerColor, TechAccent.color)
         cell.backgroundStyle = .emphasized
         XCTAssertEqual(cell.commentMarkerColor, .alternateSelectedControlTextColor)
 

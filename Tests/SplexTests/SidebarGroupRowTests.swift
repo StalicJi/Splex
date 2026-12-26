@@ -490,7 +490,7 @@ final class SidebarGroupRowTests: XCTestCase {
     }
 
     /// 卡片包住選取的 Workspace 和它的 SSH 列：三段列框各畫一段，接起來是一張卡片，
-    /// 圓角只在整張卡片的上下兩端；Sidebar 有鍵盤焦點時三段的外框都是強調色。
+    /// 圓角只在整張卡片的上下兩端；Sidebar 有鍵盤焦點時三段的外框一起加粗。
     func testSelectionCardWrapsSSHRows() throws {
         try makeSidebarWithMemberSSH()
         try manager.addSSHConnection(
@@ -516,13 +516,19 @@ final class SidebarGroupRowTests: XCTestCase {
         let bottom: CACornerMask = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         XCTAssertEqual(try rows.map { try rowView($0).cardRoundedCorners }, [top, [], bottom], "只有兩端有圓角")
 
-        XCTAssertEqual(try rows.map { try rowView($0).cardBorderColor }, Array(repeating: .tertiaryLabelColor, count: 3))
+        let border = TechAccent.border(against: Chrome.selected, in: table.effectiveAppearance)
+        XCTAssertEqual(try rows.map { try rowView($0).cardBorderColor }, Array(repeating: border, count: 3))
+        XCTAssertEqual(try rows.map { try rowView($0).cardBorderWidth }, [1, 1, 1])
         window?.makeFirstResponder(table)
-        XCTAssertEqual(
-            try rows.map { try rowView($0).cardBorderColor }, Array(repeating: .controlAccentColor, count: 3),
-            "Sidebar 是 first responder：三段都是強調色")
+        XCTAssertEqual(try rows.map { try rowView($0).cardBorderColor }, Array(repeating: border, count: 3))
+        XCTAssertEqual(try rows.map { try rowView($0).cardBorderWidth }, [2, 2, 2])
         window?.makeFirstResponder(nil)
-        XCTAssertEqual(try rows.map { try rowView($0).cardBorderColor }, Array(repeating: .tertiaryLabelColor, count: 3))
+        XCTAssertEqual(try rows.map { try rowView($0).cardBorderWidth }, [1, 1, 1])
+
+        let halo = try XCTUnwrap(table.subviews.compactMap { $0 as? AccentHaloView }.first)
+        XCTAssertEqual(halo.cardFrame, frames.reduce(.null) { $0.union($1) }, "單一光暈跨過所有接縫")
+        XCTAssertFalse(halo.isDescendant(of: try rowView(deploy)), "光暈不在列框的裁切層裡")
+
     }
 
     /// 換選取只更新受影響列的列框，不重載表格（Sidebar 曾因重載閃爍）：舊卡片消失、新卡片出現；
@@ -763,13 +769,25 @@ final class SidebarGroupRowTests: XCTestCase {
         manager.setGroupCollapsed(project.id, true)
         layoutWindow()
         XCTAssertEqual(try cardRows(), [groupRow], "前提：卡片在群組列")
-        XCTAssertEqual(try rowView(groupRow).cardBorderColor, .tertiaryLabelColor)
+        let view = try rowView(groupRow)
+        let sidebar = try XCTUnwrap(table as? SidebarTableView)
+        for (name, increasesContrast) in [(NSAppearance.Name.aqua, false), (.darkAqua, false),
+                                          (.aqua, true), (.darkAqua, true)] {
+            view.appearance = try XCTUnwrap(NSAppearance(named: name))
+            sidebar.increasesContrast = increasesContrast
+            let border = TechAccent.border(against: Chrome.selected, in: view.effectiveAppearance)
+            XCTAssertEqual(view.cardBorderColor, border)
+            XCTAssertEqual(view.cardBorderWidth, 1)
 
-        window?.makeFirstResponder(table)
-        XCTAssertEqual(try rowView(groupRow).cardBorderColor, .controlAccentColor)
+            window?.makeFirstResponder(table)
+            XCTAssertEqual(view.cardBorderColor, border)
+            XCTAssertEqual(view.cardBorderWidth, 2)
 
-        window?.makeFirstResponder(nil)
-        XCTAssertEqual(try rowView(groupRow).cardBorderColor, .tertiaryLabelColor)
+            window?.makeFirstResponder(nil)
+            XCTAssertEqual(view.cardBorderColor, border)
+            XCTAssertEqual(view.cardBorderWidth, 1)
+        }
+
     }
 
     func testSelectingOffscreenMemberScrollsItIntoView() throws {

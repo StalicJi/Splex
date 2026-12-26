@@ -13,7 +13,7 @@ enum Spacing {
 
 /// 外框只用一個字級（12pt），層次只靠字重、大寫、反白與分隔線，跟終端機狀態列的做法一樣。
 ///
-/// 等寬字只用在資料上（代號、branch、路徑、編號、數量）：11pt 的 SF Mono 在視覺上與 12pt 的 SF Pro 等高。
+/// 等寬字用於資料（代號、branch、路徑、編號、數量）與 WORKSPACES 標題：11pt 的 SF Mono 在視覺上與 12pt 的 SF Pro 等高。
 @MainActor
 enum Typography {
     /// 名稱與一般文字。
@@ -27,11 +27,23 @@ enum Typography {
     /// 短代號（SSH、子代理數、Git 變更狀態、用量百分比）。
     static let token = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
 
-    /// 區段標題（WORKSPACES）：同一個字級，靠大寫、字重與字距區分層次。
+    /// 區段標題：同一個字級，靠大寫、字重與字距區分層次。
     /// 標題不是資料，所以用系統字而不是等寬字。
     static func sectionHeader(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text)
         label.attributedStringValue = sectionHeaderText(text)
+        label.setAccessibilityRole(.staticText)
+        return label
+    }
+
+    /// Sidebar 的 WORKSPACES 使用獨立的等寬字樣式。
+    static func sectionHeaderMono(_ text: String) -> NSTextField {
+        let label = NSTextField(labelWithString: text.uppercased())
+        label.attributedStringValue = NSAttributedString(string: label.stringValue, attributes: [
+            .font: data,
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .kern: 1.5,
+        ])
         label.setAccessibilityRole(.staticText)
         return label
     }
@@ -103,7 +115,7 @@ enum InspectorGroup {
     static let compactPadding: CGFloat = Spacing.tight
     /// Inspector 窄於這個寬度時改用精簡版面：狀態欄位只有符號、經過時間移到 tooltip。
     static let compactWidth: CGFloat = 260
-    /// 底色是 `quaternaryLabelColor`（Tab 滑過時的底）的一半濃度：深淺色都看得出範圍，又比滑過的 Tab 安靜。
+    /// 底色是 `quaternaryLabelColor` 的一半濃度，深淺色都看得出卡片範圍。
     static let fillStrength: CGFloat = 0.5
     /// 「提高對比」開啟時的外框寬度。
     static let increasedContrastBorderWidth: CGFloat = 1
@@ -143,8 +155,7 @@ extension NSView {
 @MainActor
 enum Rule {
     static func vertical(height: CGFloat = 12) -> NSView {
-        let rule = NSBox()
-        rule.boxType = .separator
+        let rule = ChromeRuleView()
         rule.translatesAutoresizingMaskIntoConstraints = false
         rule.widthAnchor.constraint(equalToConstant: 1).isActive = true
         rule.heightAnchor.constraint(equalToConstant: height).isActive = true
@@ -163,5 +174,75 @@ extension NSColor {
     /// 與這個背景搭配的外觀：深色背景上用淺色文字，反之亦然。終端機主題與系統外觀不同時（例如深色主題配淺色系統）文字才看得清楚。
     var matchingAppearance: NSAppearance? {
         NSAppearance(named: isDark ? .darkAqua : .aqua)
+    }
+}
+
+@MainActor
+enum TechAccent {
+    static let color = Chrome.adaptive("TechAccent", dark: 0x46D2F0, light: 0x0E93B8)
+    static let text = Chrome.adaptive("TechAccentText", dark: 0x46D2F0, light: 0x0B6E8A)
+
+    /// 以外框疊上實際底色後的亮度判斷。窗格傳入主題背景的外觀，其他卡片沿用所在 View 的外觀。
+    static func border(against background: NSColor, in appearance: NSAppearance) -> NSColor {
+        var result = NSColor.white
+        appearance.performAsCurrentDrawingAppearance {
+            let backdrop = background.resolvedSRGB
+            let accent = color.resolvedSRGB
+            let candidates = Chrome.isDark(appearance)
+                ? [accent.withAlphaComponent(0.55), accent]
+                : [accent, text.resolvedSRGB]
+            result = candidates.first {
+                $0.composited(over: backdrop).contrastRatio(with: backdrop) >= 3
+            } ?? (NSColor.white.contrastRatio(with: backdrop) >= NSColor.black.contrastRatio(with: backdrop)
+                  ? .white : .black)
+        }
+        return result
+    }
+}
+
+@MainActor
+enum Chrome {
+    static let titlebar = adaptive("ChromeTitlebar", dark: 0x0F131A, light: 0xF3F5F8)
+    static let panel = adaptive("ChromePanel", dark: 0x0E1218, light: 0xEEF1F5)
+    static let statusBar = adaptive("ChromeStatusBar", dark: 0x0D1016, light: 0xF3F5F8)
+    static let selected = adaptive("ChromeSelected", dark: 0x141A24, light: 0xFFFFFF)
+    static let hover = adaptive("ChromeHover", dark: 0x11161F, light: 0xF9FAFC)
+    private static let standardHairline = adaptive("ChromeHairline", dark: 0x1E2430, light: 0xDADFE6)
+    static var hairline: NSColor { hairline(increasesContrast: increasesContrast) }
+
+    static func hairline(increasesContrast: Bool) -> NSColor {
+        increasesContrast ? .separatorColor : standardHairline
+    }
+
+    static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    static var increasesContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
+
+    fileprivate static func adaptive(_ name: String, dark: UInt32, light: UInt32) -> NSColor {
+        func rgb(_ value: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,
+                    green: CGFloat((value >> 8) & 255) / 255,
+                    blue: CGFloat(value & 255) / 255, alpha: 1)
+        }
+        let darkColor = rgb(dark)
+        let lightColor = rgb(light)
+        return NSColor(name: NSColor.Name(name)) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? darkColor : lightColor
+        }
+    }
+}
+
+extension NSColor {
+    /// 呼叫端提供實色底，兩色先轉成 sRGB，再按前景色的透明度混色。
+    func composited(over background: NSColor) -> NSColor {
+        let foreground = usingColorSpace(.sRGB) ?? .black
+        let backdrop = background.resolvedSRGB
+        let alpha = foreground.alphaComponent
+        return NSColor(srgbRed: backdrop.redComponent + (foreground.redComponent - backdrop.redComponent) * alpha,
+                       green: backdrop.greenComponent + (foreground.greenComponent - backdrop.greenComponent) * alpha,
+                       blue: backdrop.blueComponent + (foreground.blueComponent - backdrop.blueComponent) * alpha,
+                       alpha: 1)
     }
 }

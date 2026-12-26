@@ -46,6 +46,9 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate, TerminalSearchPresen
         super.init(frame: .zero)
         setUp()
         isHidden = true
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(applyLayerColors),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
 
     @available(*, unavailable)
@@ -168,10 +171,10 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate, TerminalSearchPresen
     }
 
     /// layer 的 CGColor 不會跟著淺色／深色自己更新，要在目前外觀下重新解析。
-    private func applyLayerColors() {
+    @objc private func applyLayerColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            layer?.borderColor = NSColor.separatorColor.cgColor
+            layer?.backgroundColor = Chrome.titlebar.cgColor
+            layer?.borderColor = Chrome.hairline.cgColor
         }
     }
 

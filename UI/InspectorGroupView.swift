@@ -2,7 +2,7 @@ import AppKit
 
 /// Inspector 的無彩圓角卡片，把同一件事的資訊收在一起（例如 `AgentPaneCardView`）。
 ///
-/// 卡片只有淺灰底與 8pt 圓角，沒有陰影；系統「提高對比」開啟時再加 1pt 分隔線色外框。
+/// 卡片用無彩底與 8pt 圓角。一般卡片只在提高對比時加 1pt 外框，作用中 AI 卡片另用強調色標示。
 /// 卡片高度跟著內容，內容自己決定要不要捲動。
 @MainActor
 final class InspectorGroupView: NSView {
@@ -22,7 +22,11 @@ final class InspectorGroupView: NSView {
         }
     }
 
-    /// 卡片外框的寬度（只有提高對比時才有）。
+    var isActiveAgent = false {
+        didSet { if isActiveAgent != oldValue { applyColors() } }
+    }
+
+    /// 卡片外框的寬度。
     var contentBorderWidth: CGFloat { card.layer?.borderWidth ?? 0 }
 
     private let card = NSView()
@@ -78,10 +82,17 @@ final class InspectorGroupView: NSView {
     }
 
     private func applyColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            card.layer?.backgroundColor = InspectorGroup.fill.cgColor
-            card.layer?.borderColor = NSColor.separatorColor.cgColor
+        let appearance = effectiveAppearance
+        appearance.performAsCurrentDrawingAppearance {
+            let fill = InspectorGroup.fill
+            let background = fill.composited(over: Chrome.panel)
+            // 混好的底色會遮住作用中卡片光暈的內側。
+            card.layer?.backgroundColor = (isActiveAgent ? background : fill).cgColor
+            card.layer?.borderColor = isActiveAgent
+                ? TechAccent.border(against: background, in: appearance).cgColor
+                : NSColor.separatorColor.cgColor
         }
-        card.layer?.borderWidth = increasesContrast ? InspectorGroup.increasedContrastBorderWidth : 0
+        card.layer?.borderWidth = isActiveAgent ? (increasesContrast ? 2 : 1)
+            : (increasesContrast ? InspectorGroup.increasedContrastBorderWidth : 0)
     }
 }

@@ -140,7 +140,7 @@ private final class InspectorActionButton: NSButton {
     private func updateIconColor() {
         icon.contentTintColor = tone.map {
             StatusColors.color(for: $0, palette: StatusBadge.palette, appearance: effectiveAppearance)
-        } ?? .controlAccentColor
+        } ?? TechAccent.color
     }
 
     @objc private func selectEntry() { onSelect?() }

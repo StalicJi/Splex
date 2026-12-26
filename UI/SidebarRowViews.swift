@@ -13,13 +13,13 @@ extension SidebarRowGaps {
 
 /// Sidebar 的列框：群組前後的留白算在列高裡，由列框把 cell 放在留白以外；選取卡片也畫在這裡。
 ///
-/// 卡片是無彩淺灰底、1pt 細框、10pt 圓角，沒有陰影；Sidebar 有鍵盤焦點時細框改用強調色。
+/// 卡片用 Chrome 選取底色、Tech Accent 細框與 10pt 圓角；取得鍵盤焦點時細框由 1pt 加粗至 2pt。
 /// 卡片是無彩的灰，不是狀態色，不違反 One Plate Rule；文字維持一般顏色，不反白。
 /// source list 的選取由系統以 visual effect 畫出，沒辦法改成卡片，所以表格關掉系統選取，改在列框裡放一層 View。
 ///
 /// 選取的 Workspace 有 SSH 列時，卡片由各列的列框各畫一段（`SidebarCardSegment`），接起來是一張卡片：
 /// 每一段先裁切成這一列看得到的範圍，卡片本身往相鄰的列多伸出一截，接縫上的橫線與圓角就被裁掉，
-/// 圓角只留在整張卡片的上下兩端。卡片不包到留白。
+/// 圓角只留在整張卡片的上下兩端。光暈由表格另外畫成完整一張，跨過接縫。
 class SidebarTableRowView: NSTableRowView {
     static let cornerRadius: CGFloat = 10
     /// 卡片左右離 Sidebar 邊緣 4pt。
@@ -42,9 +42,13 @@ class SidebarTableRowView: NSTableRowView {
         }
     }
 
-    /// Sidebar 有鍵盤焦點：細框改用強調色。由清單統一設定，卡片的每一段才會一致。
+    /// Sidebar 有鍵盤焦點：細框加粗。由清單統一設定，卡片的每一段才會一致。
     var isCardFocused = false {
-        didSet { if isCardFocused != oldValue { updateCard() } }
+        didSet {
+            guard isCardFocused != oldValue else { return }
+            updateCard()
+            needsLayout = true
+        }
     }
 
     var isShowingCard: Bool { cardSegment != nil }
@@ -53,9 +57,10 @@ class SidebarTableRowView: NSTableRowView {
     /// 測試用：卡片哪幾個角是圓角（卡片的座標，y 朝上：MaxY 是上緣）。
     var cardRoundedCorners: CACornerMask { card.layer?.maskedCorners ?? [] }
     /// 測試用：卡片細框的顏色。
-    private(set) var cardBorderColor: NSColor = .tertiaryLabelColor
+    private(set) var cardBorderColor: NSColor = TechAccent.color
+    var cardBorderWidth: CGFloat { card.layer?.borderWidth ?? 0 }
 
-    /// 卡片是淺灰底，選取列的文字不反白。
+    /// 選取列的文字維持一般顏色。
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
     /// 裁切成這一列看得到的卡片範圍。
@@ -131,7 +136,6 @@ class SidebarTableRowView: NSTableRowView {
     }
 
     /// layer 的 CGColor 不會跟著外觀與強調色更新，卡片或外觀改變時重新套用。
-    /// 底色與 Inspector 分組卡片同一類（無彩、半透明），在淺色與深色材質上都看得出來。
     private func updateCard() {
         cardClip.isHidden = cardSegment == nil
         guard let segment = cardSegment else { return }
@@ -139,11 +143,12 @@ class SidebarTableRowView: NSTableRowView {
         if segment.isTopEnd { corners.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
         if segment.isBottomEnd { corners.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
         card.layer?.maskedCorners = corners
-        cardBorderColor = isCardFocused ? .controlAccentColor : .tertiaryLabelColor
+        cardBorderColor = TechAccent.border(against: Chrome.selected, in: effectiveAppearance)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            card.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+            card.layer?.backgroundColor = Chrome.selected.cgColor
             card.layer?.borderColor = cardBorderColor.cgColor
         }
+        card.layer?.borderWidth = isCardFocused ? 2 : 1
     }
 }
 

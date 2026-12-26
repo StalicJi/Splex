@@ -607,7 +607,7 @@ final class GitDiffCellView: NSTableCellView {
         let isOnEmphasizedSelection = backgroundStyle == .emphasized
         switch commentMarker {
         case .current:
-            return isOnEmphasizedSelection ? .alternateSelectedControlTextColor : .controlAccentColor
+            return isOnEmphasizedSelection ? .alternateSelectedControlTextColor : TechAccent.color
         case .stale:
             return isOnEmphasizedSelection
                 ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.6) : .secondaryLabelColor

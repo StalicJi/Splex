@@ -42,6 +42,10 @@ final class AgentWorkbenchView: NSView {
     private let header: NSStackView
     private let emptyLabel = NSTextField(wrappingLabelWithString: "沒有 Claude Code 或 Codex 窗格。")
     private let cardStack = NSStackView()
+    private let activeCardHalo = AccentHaloView()
+    var increasesContrast = Chrome.increasesContrast {
+        didSet { if increasesContrast != oldValue { updateActiveCardHalo() } }
+    }
     private let scroll: VerticalScrollView
     private lazy var minimumScrollHeight: NSLayoutConstraint = {
         let constraint = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -95,7 +99,14 @@ final class AgentWorkbenchView: NSView {
         column.alignment = .centerX
         column.spacing = Spacing.tight
         column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(activeCardHalo)
         addSubview(column)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateActiveCardHalo),
+                                               name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityDisplayOptionsDidChange),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         insetWidthConstraints = [header, emptyLabel].map { $0.widthAnchor.constraint(equalTo: column.widthAnchor) }
         NSLayoutConstraint.activate(insetWidthConstraints + [
             column.topAnchor.constraint(equalTo: topAnchor),
@@ -177,7 +188,38 @@ final class AgentWorkbenchView: NSView {
 
     override func layout() {
         super.layout()
+        updateActiveCardHalo()
         scheduleScrollToActiveCard()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateActiveCardHalo()
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange() {
+        increasesContrast = Chrome.increasesContrast
+    }
+
+    /// 只替完整可見的卡片畫效果。第一張與最後一張可用捲動區外的留白，避免在清單邊緣切成直線。
+    @objc private func updateActiveCardHalo() {
+        guard let activeSessionID, let card = cardsBySession[activeSessionID],
+              let document = scroll.documentView, !scroll.isHidden else {
+            activeCardHalo.isHidden = true
+            return
+        }
+        let visible = scroll.documentVisibleRect
+        let rect = card.convert(card.bounds, to: document)
+        let top = card === cards.first ? Spacing.tight : rect.minY - visible.minY
+        let bottom = card === cards.last ? Spacing.tight : visible.maxY - rect.maxY
+        guard visible.insetBy(dx: -0.5, dy: -0.5).contains(rect) else {
+            activeCardHalo.isHidden = true
+            return
+        }
+        activeCardHalo.isHidden = false
+        activeCardHalo.apply(card: card.convert(card.bounds, to: self), cornerRadius: InspectorGroup.cornerRadius,
+                             clearance: max(0, min(top, bottom, Spacing.tight)), appearance: effectiveAppearance,
+                             increasesContrast: increasesContrast)
     }
 
     /// 作用中窗格改變後的排版：排版途中不能再強制排版（巢狀排版曾讓 App 卡住），
