@@ -99,9 +99,16 @@ final class TechChromeScreenshotTests: XCTestCase {
                   dark ? 0x2B2B2B : 0xFFFFFF, "選取中的 Tab")
             let area = try XCTUnwrap(descendants(TerminalAreaView.self, in: root).first)
             let pane = try XCTUnwrap(descendants(PaneBorderView.self, in: area).min { $0.frame.minX < $1.frame.minX })
+            let splitView = split.splitView
+            let sampleY = floor(splitView.convert(scene.window.contentLayoutRect, from: nil).midY)
             let dividerSample = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { bounds in
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                context.saveGState()
+                defer { context.restoreGState() }
+                // 分隔線只畫在內容區。把內容區內的取樣矩形平移到小圖的原點。
+                context.translateBy(x: 0, y: -sampleY)
                 scene.window.effectiveAppearance.performAsCurrentDrawingAppearance {
-                    split.splitView.drawDivider(in: bounds)
+                    splitView.drawDivider(in: bounds.offsetBy(dx: 0, dy: sampleY))
                 }
                 return true
             }
