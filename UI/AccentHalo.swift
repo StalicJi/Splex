@@ -82,6 +82,12 @@ final class AccentHaloView: NSView {
 
     private let halo = AccentHalo()
     private(set) var cardFrame: CGRect = .zero
+    private lazy var shadowMask: CAShapeLayer = {
+        let mask = CAShapeLayer()
+        mask.fillRule = .evenOdd
+        mask.fillColor = CGColor(gray: 0, alpha: 1)
+        return mask
+    }()
 
     init() {
         super.init(frame: .zero)
@@ -111,6 +117,29 @@ final class AccentHaloView: NSView {
             halo.applyCard(in: bounds, card: convert(cardFrame, from: superview), cornerRadius: cornerRadius,
                            color: TechAccent.color, blur: blur, opacity: metrics.opacity, outline: outline)
         }
+    }
+
+    func maskShadow(in drawableBounds: CGRect, excluding cards: some Sequence<CGRect>, cornerRadius: CGFloat) {
+        guard let layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard halo.layer.shadowOpacity > 0 else {
+            layer.mask = nil
+            return
+        }
+
+        let frame = convert(drawableBounds, from: superview)
+        let path = CGMutablePath()
+        path.addRect(CGRect(origin: .zero, size: frame.size))
+        for card in cards {
+            let hole = convert(card, from: superview).offsetBy(dx: -frame.minX, dy: -frame.minY)
+            path.addRoundedRect(in: hole, cornerWidth: cornerRadius, cornerHeight: cornerRadius)
+        }
+        // 遮罩套在外層，連內層光暈圖層投下的陰影一起裁切。
+        shadowMask.frame = frame
+        shadowMask.path = path
+        if layer.mask !== shadowMask { layer.mask = shadowMask }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -33,6 +33,42 @@ final class CardHaloGeometryTests: XCTestCase {
         }
     }
 
+    func testPaneHaloMaskExcludesCardInteriorsAndKeepsTheGap() throws {
+        let area = TerminalAreaView(frame: NSRect(x: 0, y: 0, width: 540, height: 300))
+        area.increasesContrast = false
+        area.paneBackground = NSColor(srgbRed: 0.05, green: 0.05, blue: 0.05, alpha: 0.5)
+        let active = PaneID()
+        let neighbor = PaneID()
+        let tree = SplitTree(pane: active).inserting(neighbor, beside: active, at: .right)
+        let header = PaneHeader(title: "終端機", status: .running, codingAgent: nil,
+                                directory: "~", isZoomed: false, canZoom: true)
+        let headers = [active: header, neighbor: header]
+        area.display(layout: tree, panes: [:], headers: headers, activePane: active, isLive: { _ in false })
+
+        let haloView = try XCTUnwrap(area.subviews.first as? AccentHaloView)
+        let mask = try XCTUnwrap(haloView.layer?.mask as? CAShapeLayer)
+        let path = try XCTUnwrap(mask.path)
+        XCTAssertEqual(mask.fillRule, .evenOdd)
+        let frames = tree.layout(in: area.bounds.insetBy(dx: PaneCard.gap, dy: PaneCard.gap),
+                                 dividerThickness: PaneCard.gap).paneFrames
+        let left = try XCTUnwrap(frames[active])
+        let right = try XCTUnwrap(frames[neighbor])
+        func showsHalo(at point: CGPoint) -> Bool {
+            let inHalo = haloView.convert(point, from: area)
+            let inMask = CGPoint(x: inHalo.x - mask.frame.minX + mask.bounds.minX,
+                                 y: inHalo.y - mask.frame.minY + mask.bounds.minY)
+            return path.contains(inMask, using: .evenOdd)
+        }
+        XCTAssertFalse(showsHalo(at: CGPoint(x: left.maxX - 2, y: left.midY)))
+        XCTAssertFalse(showsHalo(at: CGPoint(x: right.minX + 2, y: right.midY)))
+        XCTAssertTrue(showsHalo(at: CGPoint(x: (left.maxX + right.minX) / 2, y: left.midY)))
+        XCTAssertTrue(showsHalo(at: CGPoint(x: left.maxX - 0.25, y: left.minY + 0.25)), "圓角外仍可繪製")
+
+        area.paneBackground = NSColor(srgbRed: 0.95, green: 0.95, blue: 0.95, alpha: 0.5)
+        area.display(layout: tree, panes: [:], headers: headers, activePane: active, isLive: { _ in false })
+        XCTAssertNil(haloView.layer?.mask, "淺色外圈沿用原本的形狀")
+    }
+
     func testInspectorHaloFollowsActiveCardAfterCardHeightAndPositionChange() throws {
         let workbench = AgentWorkbenchView(frame: NSRect(x: 0, y: 0, width: 290, height: 800))
         workbench.increasesContrast = false

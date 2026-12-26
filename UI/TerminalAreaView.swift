@@ -425,10 +425,11 @@ final class TerminalAreaView: NSView {
     private func updateCardBorders(frames: [PaneID: CGRect], activePane: PaneID?) {
         let highlightsActivePane = frames.count > 1
         if showsCards, highlightsActivePane, !increasesContrast, let activePane, let card = frames[activePane] {
-            // 新窗格也會加在底層。排好窗格後再確認光暈位於最下面，讓鄰近窗格蓋住重疊部分。
+            // 排好窗格後再把光暈放到底層，遮住所有窗格內側，避免半透明背景透出青色。
             if subviews.first !== activePaneHalo { addSubview(activePaneHalo, positioned: .below, relativeTo: nil) }
             activePaneHalo.apply(card: card, cornerRadius: PaneCard.cornerRadius, in: bounds, style: .pane,
                                  appearance: effectiveAppearance, increasesContrast: increasesContrast)
+            activePaneHalo.maskShadow(in: bounds, excluding: frames.values, cornerRadius: PaneCard.cornerRadius)
         } else {
             activePaneHalo.removeFromSuperview()
         }
