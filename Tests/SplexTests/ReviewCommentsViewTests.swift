@@ -53,7 +53,8 @@ final class ReviewCommentsViewTests: XCTestCase {
         git.diff = Self.originalDiff
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
-            autosaver: nil, directoryExists: { $0 == "/work/app.worktrees/fix-login" })
+            autosaver: nil, directoryExists: { $0 == "/work/app.worktrees/fix-login" },
+            locateConversation: { _ in nil })
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
         var task = TaskModel(

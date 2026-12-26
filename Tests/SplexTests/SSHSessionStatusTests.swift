@@ -20,7 +20,7 @@ final class SSHSessionStatusTests: XCTestCase {
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
             directoryExists: { ["/work/a", "/work/b"].contains($0) },
-            isAppActive: { true })
+            isAppActive: { true }, locateConversation: { _ in nil })
         workspaceID = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         fake = try XCTUnwrap(engine.createdSessions.last)
         sessionID = try XCTUnwrap(manager.workspace(workspaceID)?.selectedTab?.paneSessions.values.first)

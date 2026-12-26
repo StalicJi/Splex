@@ -13,7 +13,7 @@ final class ReviewFeedbackDeliveryTests: XCTestCase {
         try super.setUpWithError()
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { $0 == "/work/app.worktrees/fix-login" })
+            directoryExists: { $0 == "/work/app.worktrees/fix-login" }, locateConversation: { _ in nil })
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
         task = TaskModel(

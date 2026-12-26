@@ -168,7 +168,7 @@ final class ReviewCommentsKeptTests: XCTestCase {
         book = ReviewCommentBook()
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { $0 == Self.worktreePath })
+            directoryExists: { $0 == Self.worktreePath }, locateConversation: { _ in nil })
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: Self.worktreePath, linkToProject: false)
         let task = TaskModel(
@@ -215,7 +215,7 @@ final class ReviewCommentsKeptTests: XCTestCase {
         book = ReviewCommentBook()
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/app", Self.worktreePath].contains($0) })
+            directoryExists: { ["/work/app", Self.worktreePath].contains($0) }, locateConversation: { _ in nil })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: Self.worktreePath, linkToProject: false)
@@ -232,8 +232,11 @@ final class ReviewCommentsKeptTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
-            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: workspaces,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(home: fixture.home)),
+            tasks: tasks,
             reviewComments: book, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

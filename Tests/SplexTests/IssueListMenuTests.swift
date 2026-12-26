@@ -16,10 +16,10 @@ final class IssueListMenuTests: XCTestCase {
     private func makeController() -> (MainWindowController, IssueListTestDoubles) {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
-            autosaver: nil, directoryExists: { _ in true })
+            autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil })
         let doubles = makeIssueListDoubles(isGitHubEnabled: true)
         let controller = MainWindowController(
-            manager: workspaces, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+            manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: doubles.gitLab, gitHub: doubles.gitHub, scopeResolver: doubles.scopeResolver,
             issueListDefaults: doubles.defaults, issueRefresher: IssueAutoRefresher(boards: []))
         self.controller = controller

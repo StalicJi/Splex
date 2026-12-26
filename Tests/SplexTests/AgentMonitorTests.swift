@@ -114,7 +114,7 @@ final class AgentMonitorTests: XCTestCase {
         let session = try XCTUnwrap(engine.createdSessions.last)
         session.codingAgent = .claude
         session.foregroundProcessID = Self.pid
-        let monitor = AgentMonitor(manager: manager, reader: ClaudeActivityReader(home: fixture.home))
+        let monitor = AgentMonitor(manager: manager, activitySource: AgentActivitySource(home: fixture.home))
         try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
         refresh(monitor)
 
@@ -470,8 +470,10 @@ final class AgentMonitorTests: XCTestCase {
         let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
         let start = codexStart
         let monitor = AgentMonitor(
-            manager: manager, reader: ClaudeActivityReader(home: fixture.home),
-            codexReader: CodexActivityReader(home: codexFixture.home),
+            manager: manager,
+            activitySource: AgentActivitySource(
+                claude: ClaudeActivityReader(home: fixture.home),
+                codex: CodexActivityReader(home: codexFixture.home)),
             inspectProcess: { pid in AgentProcess(pid: pid, startedAt: start, workingDirectory: "/work/a") })
         return (a, sessionID, monitor)
     }
@@ -487,7 +489,7 @@ final class AgentMonitorTests: XCTestCase {
             TabAgentRequest(name: "write-tests", prompt: "補測試", agentType: .claude, workingDirectory: "/work/a"),
             by: TaskOrigin(workspaceID: a, paneID: pane, workspaceName: "A"))
         let session = try XCTUnwrap(engine.createdSessions.last)
-        let monitor = AgentMonitor(manager: manager, reader: ClaudeActivityReader(home: fixture.home))
+        let monitor = AgentMonitor(manager: manager, activitySource: AgentActivitySource(home: fixture.home))
         try fixture.register(pid: Self.pid, sessionId: "s1", status: "busy")
 
         refresh(monitor)
@@ -511,7 +513,7 @@ final class AgentMonitorTests: XCTestCase {
         let session = try XCTUnwrap(engine.createdSessions.last)
         session.codingAgent = .claude
         session.foregroundProcessID = Self.pid
-        let monitor = AgentMonitor(manager: manager, reader: ClaudeActivityReader(home: fixture.home))
+        let monitor = AgentMonitor(manager: manager, activitySource: AgentActivitySource(home: fixture.home))
         try fixture.register(pid: Self.pid, sessionId: "s1", status: "idle")
         try fixture.appendTranscript(sessionId: "s1", [
             ClaudeHomeFixture.userPrompt("補測試"),
@@ -542,8 +544,10 @@ final class AgentMonitorTests: XCTestCase {
         session.foregroundProcessID = 4343
         let start = codexStart
         let monitor = AgentMonitor(
-            manager: manager, reader: ClaudeActivityReader(home: fixture.home),
-            codexReader: CodexActivityReader(home: codexFixture.home),
+            manager: manager,
+            activitySource: AgentActivitySource(
+                claude: ClaudeActivityReader(home: fixture.home),
+                codex: CodexActivityReader(home: codexFixture.home)),
             inspectProcess: { pid in AgentProcess(pid: pid, startedAt: start, workingDirectory: "/work/a") })
         let rollout = try codexFixture.addThread(id: "th1", cwd: "/work/a", createdAt: codexStart + 1, updatedAt: codexStart + 2)
         try codexFixture.appendRollout(rollout, [
@@ -625,7 +629,7 @@ final class AgentMonitorTests: XCTestCase {
     private func makeManager() -> WorkspaceManager {
         WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/a", "/work/b"].contains($0) })
+            directoryExists: { ["/work/a", "/work/b"].contains($0) }, locateConversation: { _ in nil })
     }
 
     /// A 的終端機跑著 Claude Code（pid 4242），畫面停在 B，使用者沒在看 A。
@@ -638,7 +642,7 @@ final class AgentMonitorTests: XCTestCase {
         session.foregroundProcessID = Self.pid
         _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
         let sessionID = try XCTUnwrap(manager.workspace(a)?.selectedTab?.paneSessions.values.first)
-        let monitor = AgentMonitor(manager: manager, reader: ClaudeActivityReader(home: fixture.home))
+        let monitor = AgentMonitor(manager: manager, activitySource: AgentActivitySource(home: fixture.home))
         return (a, sessionID, monitor)
     }
 

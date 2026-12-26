@@ -15,7 +15,7 @@ final class CommandFinishAttentionTests: XCTestCase {
             autosaver: nil,
             directoryExists: { ["/work/a", "/work/b"].contains($0) },
             isAppActive: { [unowned self] in self.appIsActive },
-            commandFinishRule: { [unowned self] in self.rule })
+            commandFinishRule: { [unowned self] in self.rule }, locateConversation: { _ in nil })
     }
 
     private func createWorkspace(_ name: String, in manager: WorkspaceManager) throws -> WorkspaceID {

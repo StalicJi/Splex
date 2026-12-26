@@ -27,7 +27,8 @@ final class TaskMenuTests: XCTestCase {
     private func makeController(taskState: TaskState = .working) throws -> (MainWindowController, NSWindow, TaskModel) {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) },
+            locateConversation: { _ in nil })
         appWorkspaceID = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
@@ -37,7 +38,7 @@ final class TaskMenuTests: XCTestCase {
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, reviewComments: book,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)

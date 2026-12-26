@@ -37,7 +37,7 @@ final class AttentionNotifierTests: XCTestCase {
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
             directoryExists: { ["/work/a", "/work/b"].contains($0) },
-            isAppActive: { [unowned self] in self.appIsActive })
+            isAppActive: { [unowned self] in self.appIsActive }, locateConversation: { _ in nil })
     }
 
     /// A 在背景、B 是目前選取的 Workspace，回傳 A 的終端機。

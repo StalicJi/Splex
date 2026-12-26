@@ -13,7 +13,7 @@ final class SessionStatusTests: XCTestCase {
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
             directoryExists: { ["/work/a", "/work/b"].contains($0) },
-            isAppActive: { true })
+            isAppActive: { true }, locateConversation: { _ in nil })
     }
 
     // MARK: - 狀態規則

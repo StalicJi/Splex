@@ -46,11 +46,15 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         let sessions = TerminalSessionManager(engine: GhosttyTerminalEngine(configSource: .files([])))
         defer { sessions.shutdown() }
-        let manager = WorkspaceManager(document: WorkspaceDocument(), sessions: sessions, autosaver: nil)
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: sessions, autosaver: nil,
+            locateConversation: { _ in nil })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty,
-            agentReader: ClaudeActivityReader(home: home), codexReader: CodexActivityReader(home: home),
+            manager: manager,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(home: home)),
             logRoot: TestCheckLogs.root, gitLab: issueList.gitLab, gitHub: issueList.gitHub,
             scopeResolver: issueList.scopeResolver)
         let window = try XCTUnwrap(controller.window)

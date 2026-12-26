@@ -36,13 +36,14 @@ final class GitHistoryViewTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { ["/work/app", "/work/other", "/work/plain"].contains($0) })
+            directoryExists: { ["/work/app", "/work/other", "/work/plain"].contains($0) },
+            locateConversation: { _ in nil })
     }
 
     private func makeController(_ manager: WorkspaceManager) throws -> (MainWindowController, NSWindow) {
         let issueList = makeIssueListDoubles()
         let gitHubSettings = makeGitHubSettingsDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             makeGitRepository: { FakeGitRepository(directory: $0) },
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
@@ -191,11 +192,12 @@ final class GitHistoryViewTests: XCTestCase {
 
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         _ = try manager.createWorkspace(name: "Repo", workingDirectory: repo.path, linkToProject: false)
         let issueList = makeIssueListDoubles()
         let gitHubSettings = makeGitHubSettingsDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
             gitHubPreferences: gitHubSettings.preferences, gitHubTokenReader: gitHubSettings.tokenReader)
         self.controller = controller

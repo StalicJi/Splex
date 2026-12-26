@@ -18,7 +18,7 @@ final class WorkspaceGroupingManagerTests: XCTestCase {
             document: document,
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
     }
 
     private func model(_ name: String, inProject: Bool = true, directory: String? = nil) -> WorkspaceModel {

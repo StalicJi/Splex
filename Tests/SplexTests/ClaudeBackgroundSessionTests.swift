@@ -153,7 +153,7 @@ final class ClaudeBackgroundSessionTests: XCTestCase {
         let client = try XCTUnwrap(engine.createdSessions.last)
         let home = try ClaudeHomeFixture()
         defer { home.remove() }
-        let monitor = AgentMonitor(manager: workspaces, reader: ClaudeActivityReader(home: home.home))
+        let monitor = AgentMonitor(manager: workspaces, activitySource: AgentActivitySource(home: home.home))
         let sessionID = try XCTUnwrap(workspaces.sessionID(for: tab.paneID, in: workspace))
 
         let activity = await monitor.refreshedActivity(for: sessionID)
@@ -197,7 +197,7 @@ final class ClaudeBackgroundSessionTests: XCTestCase {
         let client = try XCTUnwrap(engine.createdSessions.last)
         let home = try ClaudeHomeFixture()
         defer { home.remove() }
-        let monitor = AgentMonitor(manager: workspaces, reader: ClaudeActivityReader(home: home.home))
+        let monitor = AgentMonitor(manager: workspaces, activitySource: AgentActivitySource(home: home.home))
         try home.register(pid: 8002, sessionId: "s1", status: "busy", jobId: "abc12345")
         _ = await monitor.refreshedActivity(for: sessionID)
         try home.register(pid: 8002, sessionId: "s1", status: "waiting", jobId: "abc12345")

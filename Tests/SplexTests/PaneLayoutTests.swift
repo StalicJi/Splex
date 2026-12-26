@@ -13,7 +13,7 @@ final class PaneLayoutTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { $0 == "/work/a" })
+            directoryExists: { $0 == "/work/a" }, locateConversation: { _ in nil })
     }
 
     /// 建立左右兩個窗格的 Workspace，右邊（新的）窗格為作用中。

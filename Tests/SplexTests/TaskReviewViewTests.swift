@@ -28,7 +28,7 @@ final class TaskReviewViewTests: XCTestCase {
     ) throws -> (MainWindowController, NSWindow, TaskModel) {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: terminalEngine ?? engine), autosaver: nil,
-            directoryExists: { $0 == "/work/app.worktrees/fix-login" })
+            directoryExists: { $0 == "/work/app.worktrees/fix-login" }, locateConversation: { _ in nil })
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
         var task = TaskModel(
@@ -38,7 +38,7 @@ final class TaskReviewViewTests: XCTestCase {
         task.lastCheck = lastCheck
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, git: git, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -56,7 +56,7 @@ final class TaskReviewViewTests: XCTestCase {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) },
-            isAppActive: { [unowned self] in self.isAppActive })
+            isAppActive: { [unowned self] in self.isAppActive }, locateConversation: { _ in nil })
         self.workspaces = workspaces
         appWorkspaceID = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let workspaceID = try workspaces.createWorkspace(
@@ -73,8 +73,11 @@ final class TaskReviewViewTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
-            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: workspaces,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(home: fixture.home)),
+            tasks: tasks,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -332,7 +335,8 @@ final class TaskReviewViewTests: XCTestCase {
 
     func testAgentAlertWhileReviewingSameTaskIsRaised() throws {
         let (_, _, task, _) = try makeClaudeTask(state: .reviewing)
-        let monitor = AgentMonitor(manager: workspaces, reader: ClaudeActivityReader(home: try XCTUnwrap(fixture).home))
+        let monitor = AgentMonitor(
+            manager: workspaces, activitySource: AgentActivitySource(home: try XCTUnwrap(fixture).home))
         XCTAssertEqual(workspaces.selectedWorkspace?.id, task.workspaceID, "前提：審閱中的任務被選取")
 
         try registerClaude(status: "busy")

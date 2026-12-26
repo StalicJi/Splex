@@ -15,7 +15,9 @@ final class TerminalContextMenuTests: XCTestCase {
         home = FileManager.default.temporaryDirectory.appendingPathComponent("SplexMenu-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         sessions = TerminalSessionManager(engine: engine)
-        manager = WorkspaceManager(document: WorkspaceDocument(), sessions: sessions, autosaver: nil)
+        manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: sessions, autosaver: nil,
+            locateConversation: { _ in nil })
         let issues = makeIssueListDoubles()
         content = WorkspaceContentViewController(
             manager: manager, usageSource: AgentUsageHomeFixture.empty,

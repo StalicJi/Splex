@@ -60,7 +60,8 @@ final class ControlCommandHandlerTests: XCTestCase {
         git.mainWorktreeRoots = [Self.repositoryRoot: Self.repositoryRoot, Self.requesterDirectory: Self.repositoryRoot]
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            claudeStopRunner: claudeStop, directoryExists: { [unowned self] in exists($0) })
+            claudeStopRunner: claudeStop, directoryExists: { [unowned self] in exists($0) },
+            locateConversation: { _ in nil })
         tasks = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in },
             directoryExists: { [unowned self] in exists($0) }, now: { Self.now })
@@ -641,7 +642,7 @@ final class ControlCommandHandlerTests: XCTestCase {
     func testClaudeBackgroundWorkerSuppliesTaskAndTabStatusAfterPIDChanges() async throws {
         let fixture = try ClaudeHomeFixture()
         defer { fixture.remove() }
-        let monitor = AgentMonitor(manager: workspaces, reader: ClaudeActivityReader(home: fixture.home))
+        let monitor = AgentMonitor(manager: workspaces, activitySource: AgentActivitySource(home: fixture.home))
         self.monitor = monitor
         let task = try createdSummary(await handler.handle(newTask()))
         let tab = try createdTab(await handler.handle(newTab())).tab

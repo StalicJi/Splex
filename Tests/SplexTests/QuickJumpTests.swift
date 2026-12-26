@@ -22,7 +22,7 @@ final class QuickJumpTests: XCTestCase {
     private let engine = FakeTerminalEngine()
     private lazy var manager = WorkspaceManager(
         document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-        directoryExists: { _ in true })
+        directoryExists: { _ in true }, locateConversation: { _ in nil })
 
     @discardableResult
     private func workspace(_ name: String) throws -> WorkspaceID {
@@ -33,7 +33,7 @@ final class QuickJumpTests: XCTestCase {
         _ = NSApplication.shared
         let issueList = makeIssueListDoubles()
         engine.makeFocusView = { TerminalFocusView() }
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             makeGitRepository: { _ in NotARepository() },
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)

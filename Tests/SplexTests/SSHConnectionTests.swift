@@ -10,7 +10,7 @@ final class SSHConnectionTests: XCTestCase {
             document: document,
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { ["/work/app", "/work/other"].contains($0) })
+            directoryExists: { ["/work/app", "/work/other"].contains($0) }, locateConversation: { _ in nil })
     }
 
     private func command(_ text: String) throws -> SSHCommand {

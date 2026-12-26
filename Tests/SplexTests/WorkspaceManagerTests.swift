@@ -17,6 +17,7 @@ final class WorkspaceManagerTests: XCTestCase {
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
             directoryExists: { directories.contains($0) },
+            locateConversation: { _ in nil },
             sessionEnvironment: sessionEnvironment)
     }
 

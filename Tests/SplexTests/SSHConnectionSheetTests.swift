@@ -123,7 +123,7 @@ final class SSHConnectionSheetTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
             autosaver: nil,
-            directoryExists: { $0 == "/work/a" })
+            directoryExists: { $0 == "/work/a" }, locateConversation: { _ in nil })
         let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: true)

@@ -23,7 +23,7 @@ struct AgentProcess: Equatable, Sendable {
 /// - Codex：對話由背景的 app-server daemon 寫入，用 pid 對不上；改從 `~/.codex/state_N.sqlite` 找同一個目錄、
 ///   程序啟動後有更新的對話。只有一段時接回；有好幾段分不出來時回傳不帶 id 的對話，接回時開 Codex 的選單。
 struct AgentConversationLocator: Sendable {
-    var homeDirectory = FileManager.default.homeDirectoryForCurrentUser
+    let homeDirectory: URL
 
     func conversation(of agent: CodingAgent, in process: AgentProcess) -> AgentConversation? {
         let id: String?? = switch agent {

@@ -19,7 +19,7 @@ final class SidebarContextMenuTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
             autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         let sidebar = WorkspaceSidebarViewController(manager: manager)
         sidebar.loadViewIfNeeded()
 
@@ -55,7 +55,7 @@ final class SidebarContextMenuTests: XCTestCase {
     private func makeSSHFixture() throws -> SSHFixture {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         let workspaceID = try manager.createWorkspace(name: "部署", workingDirectory: "/a/部署", linkToProject: false)
         let saved = try manager.addSSHConnection(
             name: "autoserver", command: try SSHCommand.parse("autoserver").get(), to: workspaceID)
@@ -104,7 +104,7 @@ final class SidebarContextMenuTests: XCTestCase {
         document.projects = [project]
         let manager = WorkspaceManager(
             document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         for name in ["開發", "測試"] {
             _ = try manager.createWorkspace(name: name, workingDirectory: project.rootDirectory,
                                             linkToProject: false, projectID: project.id)

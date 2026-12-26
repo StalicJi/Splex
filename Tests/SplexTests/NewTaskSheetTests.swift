@@ -31,7 +31,7 @@ final class NewTaskSheetTests: XCTestCase {
         let exists: (String) -> Bool = { [unowned self] in directories.contains($0) || git.worktrees.contains($0) }
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
-            autosaver: nil, directoryExists: exists)
+            autosaver: nil, directoryExists: exists, locateConversation: { _ in nil })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         if !checks.isEmpty {
             workspaces.saveCheckSettings(ProjectCheckSettings(checks: checks), forRepository: "/work/app")
@@ -39,7 +39,7 @@ final class NewTaskSheetTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in },
                             directoryExists: exists)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

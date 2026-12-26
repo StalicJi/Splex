@@ -23,7 +23,7 @@ final class TaskMergeSheetTests: XCTestCase {
     private func makeController() throws -> (MainWindowController, NSWindow) {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { $0 == "/work/app.worktrees/fix-login" })
+            directoryExists: { $0 == "/work/app.worktrees/fix-login" }, locateConversation: { _ in nil })
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
         task = TaskModel(
@@ -34,7 +34,7 @@ final class TaskMergeSheetTests: XCTestCase {
         git.existingBranches = ["main", "task/fix-login"]
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

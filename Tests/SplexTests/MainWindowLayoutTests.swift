@@ -21,12 +21,13 @@ final class MainWindowLayoutTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { ["/work/app", "/work/other"].contains($0) })
+            directoryExists: { ["/work/app", "/work/other"].contains($0) }, locateConversation: { _ in nil })
     }
 
     private func makeController(_ manager: WorkspaceManager) throws -> (MainWindowController, NSWindow) {
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window))
@@ -1351,7 +1352,7 @@ final class MainWindowLayoutTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { FileManager.default.fileExists(atPath: $0) })
+            directoryExists: { FileManager.default.fileExists(atPath: $0) }, locateConversation: { _ in nil })
         _ = try manager.createWorkspace(name: "App", workingDirectory: repository, linkToProject: false)
         let taskWorkspace = try manager.createWorkspace(name: "Fix Login", workingDirectory: worktree, linkToProject: false)
         let session = try XCTUnwrap(engine.createdSessions.last)
@@ -1369,8 +1370,11 @@ final class MainWindowLayoutTests: XCTestCase {
         let runner = FakeTaskCheckRunner()
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty,
-            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: manager,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(home: fixture.home)),
+            tasks: tasks,
             git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -1416,7 +1420,7 @@ final class MainWindowLayoutTests: XCTestCase {
         let tasks = TaskManager(workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
 
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: logRoot,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -1436,7 +1440,7 @@ final class MainWindowLayoutTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { FileManager.default.fileExists(atPath: $0) })
+            directoryExists: { FileManager.default.fileExists(atPath: $0) }, locateConversation: { _ in nil })
         _ = try manager.createWorkspace(name: "App", workingDirectory: repository, linkToProject: false)
         let taskWorkspace = try manager.createWorkspace(name: "Fix Login", workingDirectory: worktree, linkToProject: false)
         manager.saveCheckSettings(
@@ -1452,8 +1456,11 @@ final class MainWindowLayoutTests: XCTestCase {
         runner.finishesOnCancel = false
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty,
-            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: manager,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(home: fixture.home)),
+            tasks: tasks,
             git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -1505,7 +1512,7 @@ final class MainWindowLayoutTests: XCTestCase {
             change: GitFileChange(status: .modified, path: "f0.txt", oldPath: nil), anchor: anchor, body: "處理錯誤"),
             for: task.id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, reviewComments: book,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
