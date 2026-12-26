@@ -44,6 +44,11 @@ final class MainWindowLayoutTests: XCTestCase {
         _ = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: true)
         let (_, window) = try makeController(manager)
 
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1180, height: 720))
+        window.orderFront(nil)
+        waitForLayout()
+
         XCTAssertEqual(window.title, "Microgrid", "視窗標題是目前的 Workspace，給「視窗」選單與 Mission Control 使用")
         XCTAssertEqual(window.titleVisibility, .hidden, "標題列不畫系統標題，位置留給 Tab")
         let toolbarItems = try XCTUnwrap(window.toolbar).flattenedItems.map(\.itemIdentifier.rawValue)
@@ -53,6 +58,8 @@ final class MainWindowLayoutTests: XCTestCase {
                           "App 圖示與名稱在 Sidebar 上方，不占 Tab 的空間")
         let tabsItem = try XCTUnwrap(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem })
         XCTAssertFalse(tabsItem.isBordered, "不加邊框，macOS 26 才不會畫膠囊形背景")
+        XCTAssertFalse(toolbarItems.contains("Splex.usage"), "尚無用量的工具列不占用膠囊位置")
+        XCTAssertNil(descendants(of: AgentUsageStatusView.self, in: window.contentView).first)
         XCTAssertEqual(window.toolbarStyle, .unifiedCompact, "精簡標題列，高度留給終端機")
         XCTAssertTrue(toolbarItems.contains("Splex.inspector"))
         XCTAssertFalse(toolbarItems.contains("Splex.split"), "分割指令在選單列與窗格標題列，工具列不重複")

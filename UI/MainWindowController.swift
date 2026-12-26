@@ -14,6 +14,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     GitLabActions {
     static let brandToolbarItem = NSToolbarItem.Identifier("Splex.brand")
     static let tabsToolbarItem = NSToolbarItem.Identifier("Splex.tabs")
+    static let usageToolbarItem = NSToolbarItem.Identifier("Splex.usage")
     /// 視窗很窄時 Tab 列至少保留的寬度，再窄就捲動。
     private static let minimumTabStripWidth: CGFloat = 160
     /// 自己建立的 Sidebar 切換鈕：系統的 `.toggleSidebar` 加入工具列後會被改回有背景，沒辦法只顯示 icon。
@@ -81,6 +82,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         manager: manager, inbox: { [weak self] in self?.makeAttentionInbox() ?? AttentionInbox() })
     private let issueUnreadMenu = IssueUnreadMenu()
     private let usageSource: AgentUsageSource
+    private let usageView: AgentUsageStatusView
     private let gitHubPreferences: GitHubPreferences
     private let gitHubTokenReader: any GitLabTokenReading
     private lazy var settingsWindowController = SettingsWindowController(
@@ -94,6 +96,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
     /// `agentSources`：讀 Claude Code、Codex 用量與狀態的來源，測試時指向暫存的家目錄。
+    /// `usageRefreshInterval`：主視窗的用量重讀間隔，測試可縮短。
+    /// `usagePrompt`：膠囊與選單共用的 Claude 用量確認視窗，測試可注入回應。
     /// `inspectProcess`：取 Codex 程序的啟動時間與目錄，測試時換成假的。
     /// `tasks`：任務紀錄；省略時用不存檔的空白紀錄（測試與沒有任務的情境）。
     /// `reviewComments`：審閱意見；測試時傳入以便預先放好意見。
@@ -121,10 +125,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader(),
         issueListDefaults: UserDefaults = .standard,
         issueRefresher: IssueAutoRefresher? = nil,
-        increasesContrast: Bool? = nil
+        increasesContrast: Bool? = nil,
+        usageRefreshInterval: TimeInterval = 30,
+        usagePrompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = {
+            ClaudeUsageConnectionPrompt.run(connection: $0)
+        }
     ) {
         self.manager = manager
         usageSource = agentSources.usage
+        usageView = AgentUsageStatusView(
+            usageSource: agentSources.usage, refreshInterval: usageRefreshInterval, prompt: usagePrompt)
         self.gitHubPreferences = gitHubPreferences
         self.gitHubTokenReader = gitHubTokenReader
         gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
@@ -148,7 +158,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(
-            manager: manager, usageSource: agentSources.usage, terminalBackground: terminalTheme.background,
+            manager: manager, terminalBackground: terminalTheme.background,
             makeGitRepository: makeGitRepository,
             reviewComments: reviewComments, gitLab: gitLabBoard, gitHub: gitHubBoard,
             scopeResolver: scopeResolver ?? IssueScopeResolver(probe: IssueLocationProbe()),
@@ -214,6 +224,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        usageView.onSegmentPresenceChange = { [weak self] in self?.updateUsageItemPresence() }
+        updateUsageItemPresence()
+        usageView.startPolling()
         sidebarCollapseObservation = sidebarItem.observe(\.isCollapsed) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.updateBrandVisibility() }
         }
@@ -308,6 +321,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
+        if window != nil { usageView.startPolling() }
         content.focusActiveTerminal(force: true)
     }
 
@@ -663,6 +677,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         AppearanceMode.select(AppearanceMode.allCases[sender.tag])
     }
 
+    @objc func refreshUsage(_ sender: Any?) {
+        guard !AgentUsagePreferences.enabledProviders.isEmpty else { return }
+        usageView.refresh()
+    }
+
+    @objc func connectClaudeUsage(_ sender: Any?) {
+        usageView.connectPressed()
+    }
+
     /// Splex › 設定…（⌘,）：外觀等 App 層級的設定。
     @objc func showSettings(_ sender: Any?) {
         settingsWindowController.showWindow(sender)
@@ -978,6 +1001,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    /// 沒有用量區段時移除整個工具列項目，讓 Tab 列用回這段空間。
+    private func updateUsageItemPresence() {
+        guard let toolbar = window?.toolbar else { return }
+        let currentIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.usageToolbarItem }
+        if !usageView.hasSegments {
+            currentIndex.map(toolbar.removeItem(at:))
+        } else if currentIndex == nil {
+            let followingItems = toolbarDefaultItemIdentifiers(toolbar)
+                .drop(while: { $0 != Self.usageToolbarItem }).dropFirst()
+            let index = toolbar.items.firstIndex { followingItems.contains($0.itemIdentifier) } ?? toolbar.items.count
+            toolbar.insertItem(withItemIdentifier: Self.usageToolbarItem, at: index)
+        }
+    }
+
     private func currentReviewingTaskIDs() -> Set<TaskID> {
         Set(tasks.tasks.filter { $0.state == .reviewing }.map(\.id))
     }
@@ -1016,14 +1053,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             inspectorItem.animator().isCollapsed = true
             content.isChromeHidden = true
         }
+        usageView.isInFocusMode = isFocusModeOn
         content.focusActiveTerminal(force: true)
     }
 
     // MARK: - 工具列
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.brandToolbarItem, Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.tabsToolbarItem,
-         Self.trailingButtonsToolbarItem]
+        let identifiers: [NSToolbarItem.Identifier] = [
+            Self.brandToolbarItem, Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.tabsToolbarItem,
+            Self.usageToolbarItem, Self.trailingButtonsToolbarItem,
+        ]
+        return usageView.hasSegments ? identifiers : identifiers.filter { $0 != Self.usageToolbarItem }
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1065,6 +1106,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.label = "Tab"
             item.isBordered = false
             item.visibilityPriority = .high
+            return item
+        case Self.usageToolbarItem:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.view = usageView
+            item.label = "用量"
+            item.isBordered = false
+            item.visibilityPriority = .low
+            let refresh = NSMenuItem(title: "重新讀取用量", action: #selector(refreshUsage(_:)), keyEquivalent: "")
+            refresh.target = self
+            item.menuFormRepresentation = refresh
             return item
         case Self.gitHistoryToolbarItem:
             // 右側四顆都用 `CompactToolbarItem`，一顆 28pt，icon 大小與間距才一致。
@@ -1156,6 +1207,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         NSApp.terminate(nil)
         return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        usageView.stopPolling()
     }
 
     // MARK: - 選單指令：Workspace
@@ -1836,6 +1891,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return false
         }
         switch menuItem.action {
+        case #selector(refreshUsage(_:)):
+            return !AgentUsagePreferences.enabledProviders.isEmpty
+        case #selector(connectClaudeUsage(_:)):
+            return usageView.canOfferConnection
         case #selector(toggleReview(_:)), #selector(pasteReviewFeedback(_:)), #selector(mergeSelectedTask(_:)),
              #selector(retrySelectedTaskCleanup(_:)), #selector(discardSelectedTask(_:)),
              #selector(forgetSelectedTask(_:)):

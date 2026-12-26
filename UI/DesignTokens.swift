@@ -20,11 +20,11 @@ enum Typography {
     static let text = NSFont.systemFont(ofSize: 12)
     /// 選取中、需要注意的名稱。
     static let textEmphasized = NSFont.systemFont(ofSize: 12, weight: .semibold)
-    /// branch、路徑、數量、編號。
+    /// branch、路徑、數量、編號，以及標題列用量的供應商短名、百分比與時段。
     static let data = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     /// 作用中窗格標題列的名稱：等寬字加粗。
     static let dataEmphasized = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
-    /// 短代號（SSH、子代理數、Git 變更狀態、用量百分比）。
+    /// 短代號（SSH、子代理數、Git 變更狀態）。
     static let token = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
 
     /// 區段標題：同一個字級，靠大寫、字重與字距區分層次。

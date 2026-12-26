@@ -44,6 +44,8 @@ final class StatusBarTests: XCTestCase {
         manager.restartSession(in: zoomedPane, workspaceID: id)
         window.contentView?.layoutSubtreeIfNeeded()
 
+        let bar = try XCTUnwrap(descendants(of: ChromeStatusBar.self, in: window.contentView).first)
+        XCTAssertNil(descendants(of: AgentUsageStatusView.self, in: bar).first)
         let visibleTexts = descendants(of: NSTextField.self, in: window.contentView)
             .filter { !$0.isHiddenOrHasHiddenAncestor }
             .map(\.stringValue)
