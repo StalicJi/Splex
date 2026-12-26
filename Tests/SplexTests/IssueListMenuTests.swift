@@ -19,7 +19,7 @@ final class IssueListMenuTests: XCTestCase {
             autosaver: nil, directoryExists: { _ in true })
         let doubles = makeIssueListDoubles(isGitHubEnabled: true)
         let controller = MainWindowController(
-            manager: workspaces, logRoot: TestCheckLogs.root,
+            manager: workspaces, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: doubles.gitLab, gitHub: doubles.gitHub, scopeResolver: doubles.scopeResolver,
             issueListDefaults: doubles.defaults, issueRefresher: IssueAutoRefresher(boards: []))
         self.controller = controller

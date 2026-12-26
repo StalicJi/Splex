@@ -110,7 +110,7 @@ final class MainMenuShortcutTests: XCTestCase {
         _ = try manager.createWorkspace(
             name: "乙", workingDirectory: "/a/l1-ems", linkToProject: false, projectID: project.id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         defer { controller.window?.orderOut(nil) }
 

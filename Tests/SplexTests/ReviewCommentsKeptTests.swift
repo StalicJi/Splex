@@ -232,7 +232,8 @@ final class ReviewCommentsKeptTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
             reviewComments: book, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

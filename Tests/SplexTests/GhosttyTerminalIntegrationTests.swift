@@ -49,7 +49,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         let manager = WorkspaceManager(document: WorkspaceDocument(), sessions: sessions, autosaver: nil)
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager,
+            manager: manager, usageSource: AgentUsageHomeFixture.empty,
             agentReader: ClaudeActivityReader(home: home), codexReader: CodexActivityReader(home: home),
             logRoot: TestCheckLogs.root, gitLab: issueList.gitLab, gitHub: issueList.gitHub,
             scopeResolver: issueList.scopeResolver)

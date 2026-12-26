@@ -51,12 +51,11 @@ enum AgentUsagePreferences {
 /// 沒有任何區段或沒有勾選任何一家時整段隱藏。最右邊的 ↻ 按鈕立刻重讀，不必等下一次定時讀取。
 @MainActor
 final class AgentUsageStatusView: NSStackView {
-    private let reader: AgentUsageReader
+    private let usageSource: AgentUsageSource
     private let refreshInterval: TimeInterval
     private let now: () -> Date
     private var timer: Timer?
     private var readTask: Task<Void, Never>?
-    private let connection: ClaudeUsageConnection
     private let prompt: (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome
     private var enabledProviders: [AgentUsageProvider] = []
     private(set) var usages: [AgentUsage] = []
@@ -79,14 +78,12 @@ final class AgentUsageStatusView: NSStackView {
     var onVisibilityChange: (() -> Void)?
 
     init(
-        reader: AgentUsageReader = .standard, refreshInterval: TimeInterval = 30, now: @escaping () -> Date = Date.init,
-        connection: ClaudeUsageConnection = .standard,
+        usageSource: AgentUsageSource, refreshInterval: TimeInterval = 30, now: @escaping () -> Date = Date.init,
         prompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = { ClaudeUsageConnectionPrompt.run(connection: $0) }
     ) {
-        self.reader = reader
+        self.usageSource = usageSource
         self.refreshInterval = refreshInterval
         self.now = now
-        self.connection = connection
         self.prompt = prompt
         super.init(frame: .zero)
         spacing = Spacing.small
@@ -118,15 +115,14 @@ final class AgentUsageStatusView: NSStackView {
     /// 讀到比畫面上還舊的數字時保留畫面上的（見 `AgentUsage.keepingFresher(than:)`）。
     func refresh(completion: (() -> Void)? = nil) {
         let providers = AgentUsagePreferences.enabledProviders
-        let reader = reader
-        let connection = connection
+        let usageSource = usageSource
         readTask?.cancel()
         readTask = Task { [weak self] in
             // 判斷接上狀態要讀 settings.json，跟讀用量檔一起在背景做。
             let (usages, state) = await Task.detached(priority: .utility) {
-                let usages = providers.compactMap(reader.read)
+                let usages = providers.compactMap(usageSource.reader.read)
                 let hasClaudeUsage = usages.contains { $0.provider == .claude }
-                return (usages, connection.state(hasUsageData: hasClaudeUsage))
+                return (usages, usageSource.claudeConnection.state(hasUsageData: hasClaudeUsage))
             }.value
             guard let self, !Task.isCancelled else { return }
             self.enabledProviders = providers
@@ -150,7 +146,7 @@ final class AgentUsageStatusView: NSStackView {
 
     /// 按下後交給 `prompt`；按「不要」就記下來，之後狀態列不再提示。
     @objc private func connectPressed() {
-        if prompt(connection) == .declined { AgentUsagePreferences.isClaudePromptDismissed = true }
+        if prompt(usageSource.claudeConnection) == .declined { AgentUsagePreferences.isClaudePromptDismissed = true }
         refresh()
     }
 

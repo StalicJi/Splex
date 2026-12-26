@@ -31,7 +31,7 @@ final class StatusBarTests: XCTestCase {
         let firstPane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
         manager.split(firstPane, placement: .right, in: id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)

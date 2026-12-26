@@ -48,7 +48,8 @@ final class MenuKeyEquivalentHarnessTests: XCTestCase {
             directoryExists: { $0 == "/work/app" })
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, makeGitRepository: { _ in NotARepository() },
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            makeGitRepository: { _ in NotARepository() },
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

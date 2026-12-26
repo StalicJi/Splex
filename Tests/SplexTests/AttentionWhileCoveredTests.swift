@@ -110,7 +110,8 @@ final class AttentionWhileCoveredTests: XCTestCase {
             workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, tasks: tasks, makeGitRepository: { _ in NotARepository() }, logRoot: TestCheckLogs.root,
+            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, makeGitRepository: { _ in NotARepository() }, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
@@ -132,7 +133,8 @@ final class AttentionWhileCoveredTests: XCTestCase {
         let manager = makeManager()
         let (_, active) = try makeSelectedWorkspace(in: manager)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, makeGitRepository: { _ in NotARepository() },
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            makeGitRepository: { _ in NotARepository() },
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

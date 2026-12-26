@@ -177,6 +177,7 @@ final class AttentionNotifierTests: XCTestCase {
         authorization.isAuthorized = false
         let gitHub = makeGitHubSettingsDoubles()
         let settings = SettingsWindowController(
+            usageSource: AgentUsageHomeFixture.empty,
             authorization: authorization, gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         settings.showWindow(nil)
         defer { settings.close() }
@@ -197,6 +198,7 @@ final class AttentionNotifierTests: XCTestCase {
     func testSettingsCheckboxTogglesNotifications() throws {
         let gitHub = makeGitHubSettingsDoubles()
         let settings = SettingsWindowController(
+            usageSource: AgentUsageHomeFixture.empty,
             authorization: authorization, gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         settings.showWindow(nil)
         defer { settings.close() }

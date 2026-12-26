@@ -25,7 +25,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
     func testSwitchingWorkspacesKeepsShellRunningAndOnlyShowsSelectedWorkspace() throws {
         let manager = makeManager(autosaver: nil)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         windowControllers.append(controller)
 
@@ -54,7 +54,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
     func testSplitShowsBothPanesAndClosingPaneRemovesItsView() throws {
         let manager = makeManager(autosaver: nil)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         windowControllers.append(controller)
         let id = try manager.createWorkspace(name: "S", workingDirectory: NSHomeDirectory(), linkToProject: false)
@@ -76,7 +76,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
     func testUnfocusedPaneIsDimmedAndZoomShowsOnlyActivePane() throws {
         let manager = makeManager(autosaver: nil)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         windowControllers.append(controller)
         let id = try manager.createWorkspace(name: "Z", workingDirectory: NSHomeDirectory(), linkToProject: false)

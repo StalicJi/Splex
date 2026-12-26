@@ -38,7 +38,8 @@ final class TaskBarTests: XCTestCase {
         task.agentType = agentType
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, agentReader: agentReader,
+        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, agentReader: agentReader,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -489,7 +490,8 @@ final class TaskBarTests: XCTestCase {
             state: .cleanupFailed(step: .removeWorktree, message: "fatal: locked"), createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [orphan]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+        controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         let orphanWindow = try XCTUnwrap(controller?.window)
         window.orderOut(nil)
@@ -512,7 +514,8 @@ final class TaskBarTests: XCTestCase {
             createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [lost]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+        controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         let window = try XCTUnwrap(controller?.window)
 

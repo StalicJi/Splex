@@ -80,9 +80,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private(set) lazy var attentionMenu = AttentionMenu(
         manager: manager, inbox: { [weak self] in self?.makeAttentionInbox() ?? AttentionInbox() })
     private let issueUnreadMenu = IssueUnreadMenu()
+    private let usageSource: AgentUsageSource
     private let gitHubPreferences: GitHubPreferences
     private let gitHubTokenReader: any GitLabTokenReading
     private lazy var settingsWindowController = SettingsWindowController(
+        usageSource: usageSource,
         gitHubPreferences: gitHubPreferences, gitHubTokenReader: gitHubTokenReader)
     private lazy var statusLegendWindowController = StatusLegendWindowController()
     private var workspaceNumberShortcut: NumberKeyShortcut?
@@ -104,7 +106,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `scopeResolver`：「我的單」的範圍判斷；省略時用 git 與 `ssh -G`，測試傳入假探測器。
     /// `issueListDefaults`：「我的單」清單自己的偏好（已關閉收合）；測試傳入隔離的 UserDefaults。
     init(
-        manager: WorkspaceManager, tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
+        manager: WorkspaceManager, usageSource: AgentUsageSource,
+        tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         agentReader: ClaudeActivityReader = ClaudeActivityReader(),
         codexReader: CodexActivityReader = CodexActivityReader(),
@@ -122,6 +125,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         issueRefresher: IssueAutoRefresher? = nil
     ) {
         self.manager = manager
+        self.usageSource = usageSource
         self.gitHubPreferences = gitHubPreferences
         self.gitHubTokenReader = gitHubTokenReader
         gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
@@ -145,7 +149,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(
-            manager: manager, terminalBackground: terminalTheme.background, makeGitRepository: makeGitRepository,
+            manager: manager, usageSource: usageSource, terminalBackground: terminalTheme.background,
+            makeGitRepository: makeGitRepository,
             reviewComments: reviewComments, gitLab: gitLabBoard, gitHub: gitHubBoard,
             scopeResolver: scopeResolver ?? IssueScopeResolver(probe: IssueLocationProbe()),
             issueListDefaults: issueListDefaults)

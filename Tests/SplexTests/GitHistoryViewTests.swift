@@ -42,7 +42,8 @@ final class GitHistoryViewTests: XCTestCase {
     private func makeController(_ manager: WorkspaceManager) throws -> (MainWindowController, NSWindow) {
         let issueList = makeIssueListDoubles()
         let gitHubSettings = makeGitHubSettingsDoubles()
-        let controller = MainWindowController(manager: manager, makeGitRepository: { FakeGitRepository(directory: $0) },
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            makeGitRepository: { FakeGitRepository(directory: $0) },
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
             gitHubPreferences: gitHubSettings.preferences, gitHubTokenReader: gitHubSettings.tokenReader)
@@ -194,7 +195,7 @@ final class GitHistoryViewTests: XCTestCase {
         _ = try manager.createWorkspace(name: "Repo", workingDirectory: repo.path, linkToProject: false)
         let issueList = makeIssueListDoubles()
         let gitHubSettings = makeGitHubSettingsDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
             gitHubPreferences: gitHubSettings.preferences, gitHubTokenReader: gitHubSettings.tokenReader)
         self.controller = controller

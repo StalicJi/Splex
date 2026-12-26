@@ -530,7 +530,7 @@ final class SidebarSSHRowTests: XCTestCase {
         let id = try manager.createWorkspace(name: "部署", workingDirectory: "/a/部署", linkToProject: false)
         try manager.addSSHConnection(name: "autoserver", command: command("autoserver"), to: id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
