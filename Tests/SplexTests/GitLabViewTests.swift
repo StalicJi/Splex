@@ -310,6 +310,37 @@ final class GitLabViewTests: XCTestCase {
         ])
     }
 
+    func testIssuesPaletteAndScreenshotsInDarkAndLight() async throws {
+        serve([
+            issueJSON(id: 1, ref: "web#1", title: "整理部署流程", description: "驗證部署後的服務狀態。"),
+            issueJSON(id: 2, ref: "web#2", kind: "issue", title: "更新操作說明"),
+        ])
+        let note = GitLabJSON.note(id: 1, body: "測試環境的部署已完成。", created: fetchedAt.ISO8601Format())
+        transport.set("discussions/1", .respond(GitLabJSON.discussion(id: "d1", notes: [note])))
+        await makeController()
+        await waitUntil {
+            if case .loaded? = self.board.notesState(for: 1) { return true }
+            return false
+        }
+        XCTAssertEqual(controller.selectedItem?.id, 1)
+
+        for (name, appearanceName) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            window.appearance = appearance
+            layOut()
+            let root = controller.view
+            try capturePaletteScreenshot(of: root, named: "issues-\(name)", in: self)
+            appearance.performAsCurrentDrawingAppearance {
+                root.updateLayer()
+                let color = root.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))
+                let expected = appearanceName == .darkAqua
+                    ? NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
+                    : NSColor.windowBackgroundColor.resolvedSRGB
+                XCTAssertEqual(color?.resolvedSRGB, expected, "\(name) 我的單背景")
+            }
+        }
+    }
+
     // MARK: AI 草稿提示
 
     private func prepareSuggestion() async throws -> (button: NSButton, discussion: String) {

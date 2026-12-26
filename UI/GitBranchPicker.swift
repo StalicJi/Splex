@@ -386,7 +386,7 @@ private final class GitPickerBackgroundView: NSView {
 
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+            layer?.backgroundColor = MainWindowSurface.textPanel.cgColor
         }
     }
 

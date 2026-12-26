@@ -3,8 +3,7 @@ import AppKit
 /// Git 歷史的一張卡片，跟終端機窗格同一個樣子：上方 32pt 標題列（灰色等寬標題、標題後的附加元件、右側按鈕），
 /// 下方是內容；8pt 圓角、1pt Chrome 細線色外框。
 ///
-/// 背景用 `textBackgroundColor`，不用終端機主題色：diff 與語法上色是照系統外觀設計的，
-/// 主題與系統外觀不一致（深色主題配淺色系統）時會看不清楚。
+/// 卡片底色跟隨系統外觀，與 diff 和語法上色搭配。
 @MainActor
 final class GitPaneCard: NSView {
     static let headerHeight = PaneHeaderView.height
@@ -80,7 +79,7 @@ final class GitPaneCard: NSView {
 
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
+            layer?.backgroundColor = MainWindowSurface.textPanel.cgColor
             layer?.borderColor = Chrome.hairline(increasesContrast: chromeIncreasesContrast).cgColor
         }
     }

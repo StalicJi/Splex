@@ -1103,7 +1103,7 @@ final class MainWindowLayoutTests: XCTestCase {
         selected.isEmphasized = true
         XCTAssertEqual(selected.interiorBackgroundStyle, .normal, "卡片文字不反白")
         for (name, expected) in [(NSAppearance.Name.aqua, NSColor.white),
-                                 (.darkAqua, NSColor(srgbRed: 20/255, green: 26/255, blue: 36/255, alpha: 1))] {
+                                 (.darkAqua, NSColor(srgbRed: 43/255, green: 43/255, blue: 43/255, alpha: 1))] {
             selected.appearance = NSAppearance(named: name)
             let card = try XCTUnwrap(selected.subviews.flatMap(\.subviews).first {
                 $0.layer?.cornerRadius == SidebarTableRowView.cornerRadius

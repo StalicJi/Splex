@@ -182,7 +182,7 @@ final class GitTextPane {
         textView.isSelectable = true
         textView.isRichText = true
         textView.drawsBackground = true
-        textView.backgroundColor = .textBackgroundColor
+        textView.backgroundColor = MainWindowSurface.textPanel
         textView.textContainerInset = NSSize(width: Spacing.gutter, height: Spacing.small)
         textView.isAutomaticLinkDetectionEnabled = false
         scrollView.hasVerticalScroller = true
@@ -315,7 +315,7 @@ final class GitGraphCellView: NSView {
         let dot = NSBezierPath(ovalIn: NSRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
         let color = GitStyle.laneColor(row.color)
         if isHead {
-            NSColor.textBackgroundColor.setFill()
+            MainWindowSurface.textPanel.setFill()
             dot.fill()
             color.setStroke()
             dot.lineWidth = 2

@@ -264,15 +264,13 @@ final class GhosttyRuntime {
         }
     }
 
-    /// 設定終端機的預設外觀。淺色使用淡灰底與深色文字，深色使用系統視窗背景。
+    /// 設定終端機的預設外觀。淺色使用淡灰底與深色文字，深色使用中性黑灰底。
     private static func loadAppearanceOverride(into config: ghostty_config_t, colorScheme: ghostty_color_scheme_e) {
         let isDark = colorScheme == GHOSTTY_COLOR_SCHEME_DARK
         guard let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) else { return }
         var lines: [String] = []
         appearance.performAsCurrentDrawingAppearance {
-            let background = isDark
-                ? NSColor.windowBackgroundColor
-                : NSColor(srgbRed: 0xEC / 255, green: 0xEE / 255, blue: 0xF1 / 255, alpha: 1)
+            let background = MainWindowSurface.terminalDefault
             lines.append("background = \(hexString(of: background))")
             if !isDark {
                 lines.append("foreground = \(hexString(of: .labelColor, over: background))")

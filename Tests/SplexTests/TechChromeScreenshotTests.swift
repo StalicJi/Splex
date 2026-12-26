@@ -23,10 +23,6 @@ final class TechChromeScreenshotTests: XCTestCase {
     }
 
     func testMainWindowChromeInDarkAndLight() throws {
-        let output = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"]
-            .map { URL(fileURLWithPath: $0, isDirectory: true) }
-        if let output { try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
-
         let fakeHome = try CodexHomeFixture()
         defer { fakeHome.remove() }
         let fakeProcessStart = try writeAgentActivity(in: fakeHome)
@@ -42,7 +38,8 @@ final class TechChromeScreenshotTests: XCTestCase {
 
         // 重用同一個視窗與內容，兩張圖以同一套工具列、分割區和安全區幾何繪製。
         let root = try XCTUnwrap(scene.window.contentView?.superview)
-        let panes = try XCTUnwrap(scene.window.contentViewController as? NSSplitViewController).splitViewItems
+        let split = try XCTUnwrap(scene.window.contentViewController as? NSSplitViewController)
+        let panes = split.splitViewItems
         let sidebar = panes[0].viewController.view
         let inspector = panes[2].viewController.view
         var sidebarPositions: [SidebarPositions] = []
@@ -50,7 +47,7 @@ final class TechChromeScreenshotTests: XCTestCase {
             let dark = name == .darkAqua
             scene.window.appearance = try XCTUnwrap(NSAppearance(named: name))
             scene.controller.applyTerminalTheme(TerminalTheme(
-                background: rgb(dark ? 0x101216 : 0xFFFFFF), palette: palette))
+                background: rgb(dark ? 0x141414 : 0xFFFFFF), palette: palette))
             layout(scene.window)
             root.displayIfNeeded()
             root.layoutSubtreeIfNeeded()
@@ -71,25 +68,13 @@ final class TechChromeScreenshotTests: XCTestCase {
             let claudeBadge = try XCTUnwrap(descendants(StatusBadge.self, in: claude).first)
             let codexBadge = try XCTUnwrap(descendants(StatusBadge.self, in: codex).first)
 
-            let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
-            scene.window.effectiveAppearance.performAsCurrentDrawingAppearance {
-                root.cacheDisplay(in: root.bounds, to: bitmap)
-            }
-            let srgb = try XCTUnwrap(bitmap.converting(to: .sRGB, renderingIntent: .relativeColorimetric))
+            let srgb = try capturePaletteScreenshot(of: root, named: filename, in: self)
             let headingFrame = heading.convert(heading.bounds, to: root)
-            let panelColor = rgb(dark ? 0x0E1218 : 0xEEF1F5)
+            let panelColor = rgb(dark ? 0x141414 : 0xEEF1F5)
             sidebarPositions.append(SidebarPositions(
                 header: root.bounds.maxY - headingFrame.maxY,
                 headerInk: try headingInkPosition(in: srgb, root: root, frame: headingFrame, background: panelColor),
                 selection: root.bounds.maxY - row.convert(rowCard, to: root).maxY))
-            let data = try XCTUnwrap(srgb.representation(using: .png, properties: [:]))
-            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
-            attachment.name = filename
-            attachment.lifetime = .keepAlways
-            add(attachment)
-            if let output {
-                try data.write(to: output.appendingPathComponent(filename).appendingPathExtension("png"), options: .atomic)
-            }
             XCTAssertEqual(claude.summary?.activity?.status, .busy, "Inspector 讀到 Claude 執行中的活動")
             XCTAssertEqual(codex.summary?.activity?.lastAnswer, "測試已完成，請確認結果。")
             XCTAssertEqual(claude.summary?.status, .running)
@@ -102,19 +87,31 @@ final class TechChromeScreenshotTests: XCTestCase {
                 assertPixel(in: srgb, root: root, at: view.convert(point, to: root),
                                 color: rgb(expected), label: "\(filename) \(label)")
             }
-            check(NSPoint(x: 12, y: 18), in: sidebar, dark ? 0x0E1218 : 0xEEF1F5, "Sidebar")
-            check(NSPoint(x: 12, y: 18), in: inspector, dark ? 0x0E1218 : 0xEEF1F5, "Inspector")
+            check(NSPoint(x: 12, y: 18), in: sidebar, dark ? 0x141414 : 0xEEF1F5, "Sidebar")
+            check(NSPoint(x: 12, y: 18), in: inspector, dark ? 0x141414 : 0xEEF1F5, "Inspector")
             check(NSPoint(x: statusBar.bounds.midX, y: 4), in: statusBar,
-                      dark ? 0x0D1016 : 0xF3F5F8, "狀態列")
+                      dark ? 0x0A0A0A : 0xF3F5F8, "狀態列")
             check(NSPoint(x: root.bounds.midX, y: root.bounds.maxY - 7), in: root,
-                      dark ? 0x0F131A : 0xF3F5F8, "標題列")
+                      dark ? 0x0A0A0A : 0xF3F5F8, "標題列")
             check(NSPoint(x: rowCard.minX + 8, y: rowCard.minY + 22), in: row,
-                      dark ? 0x141A24 : 0xFFFFFF, "Sidebar 選取卡片")
+                      dark ? 0x2B2B2B : 0xFFFFFF, "Sidebar 選取卡片")
             check(NSPoint(x: 10, y: tab.bounds.maxY - 3), in: tab,
-                  dark ? 0x141A24 : 0xFFFFFF, "選取中的 Tab")
+                  dark ? 0x2B2B2B : 0xFFFFFF, "選取中的 Tab")
+            let area = try XCTUnwrap(descendants(TerminalAreaView.self, in: root).first)
+            let pane = try XCTUnwrap(descendants(PaneBorderView.self, in: area).min { $0.frame.minX < $1.frame.minX })
+            let dividerSample = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { bounds in
+                scene.window.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    split.splitView.drawDivider(in: bounds)
+                }
+                return true
+            }
+            let dividerBitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(dividerSample.tiffRepresentation)))
+            let dividerSRGB = try XCTUnwrap(dividerBitmap.converting(to: .sRGB, renderingIntent: .relativeColorimetric))
+            var dividerChannels = [UInt](repeating: 0, count: dividerSRGB.samplesPerPixel)
+            dividerSRGB.getPixel(&dividerChannels, atX: 1, y: 1)
+            XCTAssertEqual(Array(dividerChannels.prefix(3)), dark ? [43, 43, 43] : [218, 223, 230],
+                           "\(filename) 細線")
             if !dark {
-                let area = try XCTUnwrap(descendants(TerminalAreaView.self, in: root).first)
-                let pane = try XCTUnwrap(descendants(PaneBorderView.self, in: area).min { $0.frame.minX < $1.frame.minX })
                 // 3pt 外圈只占靠近作用中窗格的間隙，留出其餘間隙給相鄰窗格。
                 check(NSPoint(x: pane.frame.maxX + 1.5, y: pane.frame.midY), in: area, 0xDBE6EC, "窗格外圈")
                 check(NSPoint(x: pane.frame.maxX + 5.5, y: pane.frame.midY), in: area, 0xF3F3F3, "窗格間隙")
@@ -240,7 +237,7 @@ final class TechChromeScreenshotTests: XCTestCase {
         XCTAssertEqual(neutral.resolvedSRGB, NSColor.white.resolvedSRGB)
         XCTAssertGreaterThanOrEqual(neutral.contrastRatio(with: scene.background), 3)
 
-        let dark = rgb(0x101216)
+        let dark = rgb(0x141414)
         scene.controller.applyTerminalTheme(TerminalTheme(background: dark))
         area.layoutSubtreeIfNeeded()
         let darkBorder = rgb(0x46D2F0).withAlphaComponent(0.55).cgColor
@@ -267,7 +264,7 @@ final class TechChromeScreenshotTests: XCTestCase {
             let unselectedLine = try XCTUnwrap(hoveredFill.subviews.first)
             let dark = name == .darkAqua
 
-            XCTAssertEqual(selectedFill.layer?.backgroundColor, rgb(dark ? 0x141A24 : 0xFFFFFF).cgColor)
+            XCTAssertEqual(selectedFill.layer?.backgroundColor, rgb(dark ? 0x2B2B2B : 0xFFFFFF).cgColor)
             XCTAssertNil(selectedFill.shadow)
             XCTAssertEqual(selectedFill.layer?.shadowOpacity, 0)
             XCTAssertEqual(line.layer?.backgroundColor, rgb(dark ? 0x46D2F0 : 0x0E93B8).cgColor)
@@ -279,7 +276,7 @@ final class TechChromeScreenshotTests: XCTestCase {
                                                              timestamp: 0, windowNumber: 0, context: nil,
                                                              eventNumber: 0, trackingNumber: 0, userData: nil))
             unselected.mouseEntered(with: hover)
-            XCTAssertEqual(hoveredFill.layer?.backgroundColor, rgb(dark ? 0x11161F : 0xF9FAFC).cgColor)
+            XCTAssertEqual(hoveredFill.layer?.backgroundColor, rgb(dark ? 0x1F1F1F : 0xF9FAFC).cgColor)
             XCTAssertTrue(unselectedLine.isHidden)
             withExtendedLifetime(scene.controller) {}
         }
@@ -306,7 +303,7 @@ final class TechChromeScreenshotTests: XCTestCase {
                            increasesContrast: Bool = false, fakeHome: URL? = nil,
                            fakeProcessStart: Date? = nil) throws -> Scene {
         let engine = FakeTerminalEngine()
-        let background = terminalBackground ?? rgb(appearance == .darkAqua ? 0x101216 : 0xFFFFFF)
+        let background = terminalBackground ?? rgb(appearance == .darkAqua ? 0x141414 : 0xFFFFFF)
         engine.makeView = { ScreenshotTerminalView(background: terminalBackground) }
         let manager = WorkspaceManager(document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine),
                                        autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil })
@@ -456,7 +453,7 @@ private final class ScreenshotTerminalView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let standardBackground = Chrome.isDark(effectiveAppearance)
-            ? NSColor(srgbRed: 16/255, green: 18/255, blue: 22/255, alpha: 1)
+            ? NSColor(srgbRed: 20/255, green: 20/255, blue: 20/255, alpha: 1)
             : NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
         (background ?? standardBackground).setFill()
         bounds.intersection(dirtyRect).fill()

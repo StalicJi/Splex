@@ -916,7 +916,7 @@ private final class GitLabBackgroundView: NSView {
 
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            layer?.backgroundColor = MainWindowSurface.windowPanel.cgColor
         }
     }
 }

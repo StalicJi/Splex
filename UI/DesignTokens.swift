@@ -202,12 +202,12 @@ enum TechAccent {
 
 @MainActor
 enum Chrome {
-    static let titlebar = adaptive("ChromeTitlebar", dark: 0x0F131A, light: 0xF3F5F8)
-    static let panel = adaptive("ChromePanel", dark: 0x0E1218, light: 0xEEF1F5)
-    static let statusBar = adaptive("ChromeStatusBar", dark: 0x0D1016, light: 0xF3F5F8)
-    static let selected = adaptive("ChromeSelected", dark: 0x141A24, light: 0xFFFFFF)
-    static let hover = adaptive("ChromeHover", dark: 0x11161F, light: 0xF9FAFC)
-    private static let standardHairline = adaptive("ChromeHairline", dark: 0x1E2430, light: 0xDADFE6)
+    static let titlebar = adaptive("ChromeTitlebar", dark: 0x0A0A0A, light: 0xF3F5F8)
+    static let panel = adaptive("ChromePanel", dark: 0x141414, light: 0xEEF1F5)
+    static let statusBar = adaptive("ChromeStatusBar", dark: 0x0A0A0A, light: 0xF3F5F8)
+    static let selected = adaptive("ChromeSelected", dark: 0x2B2B2B, light: 0xFFFFFF)
+    static let hover = adaptive("ChromeHover", dark: 0x1F1F1F, light: 0xF9FAFC)
+    private static let standardHairline = adaptive("ChromeHairline", dark: 0x2B2B2B, light: 0xDADFE6)
     static func hairline(increasesContrast: Bool) -> NSColor {
         increasesContrast ? .separatorColor : standardHairline
     }
@@ -228,6 +228,24 @@ enum Chrome {
         let lightColor = rgb(light)
         return NSColor(name: NSColor.Name(name)) { appearance in
             appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? darkColor : lightColor
+        }
+    }
+}
+
+@MainActor
+enum MainWindowSurface {
+    static let terminalDefault = Chrome.adaptive("TerminalBackground", dark: 0x141414, light: 0xECEEF1)
+    static let windowPanel = adaptive("WindowPanelBackground", dark: Chrome.panel, light: .windowBackgroundColor)
+    static let textPanel = adaptive("TextPanelBackground", dark: Chrome.panel, light: .textBackgroundColor)
+    static let gitFileList = adaptive("GitFileListBackground", dark: Chrome.panel, light: .controlBackgroundColor)
+    static let gitHistory = adaptive("GitHistoryBackground", dark: Chrome.titlebar, light: .windowBackgroundColor)
+
+    private static func adaptive(_ name: String, dark: NSColor, light: NSColor) -> NSColor {
+        NSColor(name: NSColor.Name(name)) { appearance in
+            let color = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            var resolved = NSColor.black
+            appearance.performAsCurrentDrawingAppearance { resolved = color.resolvedSRGB }
+            return resolved
         }
     }
 }

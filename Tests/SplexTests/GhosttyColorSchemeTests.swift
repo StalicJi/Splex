@@ -59,13 +59,15 @@ final class GhosttyColorSchemeTests: XCTestCase {
         waitUntil("切到深色後換成 dark 主題") { engine.terminalTheme.background == Self.darkBackground }
         XCTAssertEqual(reported.last?.background, Self.darkBackground, "外框收到主題變更")
         try assertSurfaceBackground("rgb:1010/2020/3030", description: "終端機背景換成 dark 主題")
+        try assertPaneColors(background: engine.terminalTheme.background, expected: Self.darkBackground,
+                             gap: NSColor(srgbRed: 8 / 255, green: 16 / 255, blue: 24 / 255, alpha: 1))
 
         NSApp.appearance = NSAppearance(named: .aqua)
         waitUntil("切回淺色後換回 light 主題") { engine.terminalTheme.background == Self.lightBackground }
         try assertSurfaceBackground("rgb:fafa/f0f0/e6e6", description: "終端機背景換回 light 主題")
     }
 
-    func testWithoutUserBackgroundTerminalUsesLightGrayAndDarkWindowBackground() throws {
+    func testWithoutUserBackgroundTerminalUsesLightGrayAndNeutralDark() throws {
         try writeConfig("")
 
         NSApp.appearance = NSAppearance(named: .aqua)
@@ -75,13 +77,17 @@ final class GhosttyColorSchemeTests: XCTestCase {
         try assertSurfaceBackground("rgb:ecec/eeee/f1f1", description: "淺色用淡灰背景")
 
         NSApp.appearance = NSAppearance(named: .darkAqua)
-        waitUntil("切到深色後跟著深色視窗背景") {
-            engine.terminalTheme.background == Self.windowBackground(.darkAqua)
-        }
+        let neutralDark = NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
+        waitUntil("切到深色後使用 #141414") { engine.terminalTheme.background == neutralDark }
+        try assertSurfaceBackground("rgb:1414/1414/1414", description: "深色終端機實際回報 #141414")
+        try assertPaneColors(background: engine.terminalTheme.background, expected: neutralDark,
+                             gap: NSColor(srgbRed: 10 / 255, green: 10 / 255, blue: 10 / 255, alpha: 1))
 
         NSApp.appearance = NSAppearance(named: .aqua)
         waitUntil("切回淺色後跟著淡灰背景") { engine.terminalTheme.background == lightGray }
         try assertSurfaceBackground("rgb:ecec/eeee/f1f1", description: "既有終端機切回淺色後用淡灰背景")
+        try assertPaneColors(background: engine.terminalTheme.background, expected: lightGray,
+                             gap: XCTUnwrap(lightGray.blended(withFraction: 0.06, of: .black)))
     }
 
     func testUserBackgroundIsNotOverridden() throws {
@@ -90,6 +96,10 @@ final class GhosttyColorSchemeTests: XCTestCase {
         NSApp.appearance = NSAppearance(named: .aqua)
         let engine = try startEngine()
         XCTAssertEqual(engine.terminalTheme.background, Self.darkBackground, "使用者指定的背景優先")
+        try assertSurfaceBackground("rgb:1010/2020/3030", description: "淺色外觀使用自訂背景")
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        try assertSurfaceBackground("rgb:1010/2020/3030", description: "深色外觀仍使用自訂背景")
+        XCTAssertEqual(engine.terminalTheme.background, Self.darkBackground)
     }
 
     // MARK: - 輔助
@@ -120,17 +130,34 @@ final class GhosttyColorSchemeTests: XCTestCase {
         return engine
     }
 
-    /// 與 `GhosttyRuntime` 相同：轉成 Ghostty 的 #RRGGBB 後再讀回來，比較時才不會有小數誤差。
-    private static func windowBackground(_ name: NSAppearance.Name) -> NSColor? {
-        var color: NSColor?
-        NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
-            color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB)
+    private func assertPaneColors(background: NSColor?, expected: NSColor, gap: NSColor) throws {
+        let area = TerminalAreaView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        area.paneBackground = background
+        let left = PaneID()
+        let right = PaneID()
+        let layout = SplitTree(pane: left).inserting(right, beside: left, at: .right)
+        let header = PaneHeader(title: "終端機", status: .exited, codingAgent: nil,
+                                directory: "/tmp", isZoomed: false, canZoom: true)
+        area.display(layout: layout, panes: [left: .stopped(nil), right: .stopped(nil)],
+                     headers: [left: header, right: header], activePane: left, isLive: { _ in false })
+
+        for kind in [PaneHeaderView.self as NSView.Type, SessionPlaceholderView.self] {
+            let views = area.subviews.filter { type(of: $0) == kind }
+            XCTAssertEqual(views.count, 2)
+            for view in views {
+                let color = try XCTUnwrap(view.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)))
+                XCTAssertEqual(color.resolvedSRGB, expected, "\(kind) 與終端機同色")
+            }
         }
-        guard let color else { return nil }
-        func rounded(_ value: CGFloat) -> CGFloat { (value * 255).rounded() / 255 }
-        return NSColor(
-            srgbRed: rounded(color.redComponent), green: rounded(color.greenComponent),
-            blue: rounded(color.blueComponent), alpha: 1)
+        let backgroundColor = try XCTUnwrap(area.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))).resolvedSRGB
+        let expectedGap = gap.resolvedSRGB
+        XCTAssertEqual(backgroundColor.redComponent, expectedGap.redComponent, accuracy: 0.0001, "窗格間隙紅")
+        XCTAssertEqual(backgroundColor.greenComponent, expectedGap.greenComponent, accuracy: 0.0001, "窗格間隙綠")
+        XCTAssertEqual(backgroundColor.blueComponent, expectedGap.blueComponent, accuracy: 0.0001, "窗格間隙藍")
+        let activeBorder = try XCTUnwrap(area.subviews.compactMap { $0 as? PaneBorderView }
+            .min { $0.frame.minX < $1.frame.minX })
+        let border = try XCTUnwrap(activeBorder.layer?.borderColor.flatMap(NSColor.init(cgColor:)))
+        XCTAssertGreaterThanOrEqual(border.composited(over: expected).contrastRatio(with: expected), 3)
     }
 
     /// 用 OSC 11 向終端機查詢背景色，確認 surface 本身也換了主題，而不只是 app 層級的設定。

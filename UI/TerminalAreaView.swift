@@ -49,7 +49,7 @@ final class TerminalAreaView: NSView {
     /// 拖曳終端機時標出放開後會佔的範圍；只在拖曳中加進畫面。
     private let dropPreview = DropPreviewView()
 
-    /// 卡片與已結束窗格的背景色，通常是終端機主題的背景色；nil 表示沿用系統顏色。卡片之間的間隙會再暗一些。
+    /// 卡片與已結束窗格的背景色，通常是終端機主題的背景色；nil 表示使用主視窗的預設底色。卡片之間的間隙會再暗一些。
     ///
     /// 整個終端機區域的外觀跟著這個背景的亮度，而不是系統外觀：深色主題配淺色系統時，
     /// 標題列文字、卡片外框與間隙才會用深色模式的顏色，不會變成深字配深底。
@@ -97,7 +97,7 @@ final class TerminalAreaView: NSView {
 
     private func applyBackground() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (showsCards ? gapColor : paneBackground ?? .windowBackgroundColor).cgColor
+            layer?.backgroundColor = (showsCards ? gapColor : paneBackground ?? MainWindowSurface.windowPanel).cgColor
         }
     }
 
@@ -106,9 +106,11 @@ final class TerminalAreaView: NSView {
 
     /// 卡片間隙的顏色：比卡片背景暗一階，卡片的邊界才看得出來。深色模式要暗多一點才有差別。
     private var gapColor: NSColor {
-        let cardBackground = paneBackground ?? .windowBackgroundColor
-        let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        return cardBackground.blended(withFraction: isDark ? 0.35 : 0.06, of: .black) ?? cardBackground
+        let cardBackground = paneBackground ?? MainWindowSurface.windowPanel
+        if Chrome.isDark(effectiveAppearance) {
+            return NSColor.black.withAlphaComponent(0.50).composited(over: cardBackground)
+        }
+        return cardBackground.blended(withFraction: 0.06, of: .black) ?? cardBackground
     }
 
     @available(*, unavailable)
@@ -445,7 +447,7 @@ final class TerminalAreaView: NSView {
             let appearance = effectiveAppearance
             appearance.performAsCurrentDrawingAppearance {
                 border.apply(highlighted: highlightsActivePane && pane == activePane,
-                             showsCards: showsCards, background: paneBackground ?? .windowBackgroundColor,
+                             showsCards: showsCards, background: paneBackground ?? MainWindowSurface.windowPanel,
                              appearance: appearance,
                              increasesContrast: increasesContrast)
             }
