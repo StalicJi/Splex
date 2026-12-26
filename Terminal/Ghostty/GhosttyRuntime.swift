@@ -270,7 +270,9 @@ final class GhosttyRuntime {
         guard let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua) else { return }
         var lines: [String] = []
         appearance.performAsCurrentDrawingAppearance {
-            let background = MainWindowSurface.terminalDefault
+            let background = isDark
+                ? NSColor(srgbRed: 0x14 / 255, green: 0x14 / 255, blue: 0x14 / 255, alpha: 1)
+                : NSColor(srgbRed: 0xEC / 255, green: 0xEE / 255, blue: 0xF1 / 255, alpha: 1)
             lines.append("background = \(hexString(of: background))")
             if !isDark {
                 lines.append("foreground = \(hexString(of: .labelColor, over: background))")

@@ -122,6 +122,88 @@ final class TaskReviewViewTests: XCTestCase {
         waitUntil("基底沒有前進時不顯示那一段") { self.texts(in: window).contains("修改 1 個檔案  +2 −0") }
     }
 
+    func testReviewPaletteInBothScopesAndAppearances() throws {
+        git.review = TaskReview(mergeBase: String(repeating: "a", count: 40),
+                                changes: [GitFileChange(status: .modified, path: "Login.swift", oldPath: nil)],
+                                insertions: 1, deletions: 1, baseAheadCount: 0)
+        git.diff = GitDiff(lines: [
+            GitDiffLine(kind: .hunkHeader, text: "@@ -1,2 +1,2 @@"),
+            GitDiffLine(kind: .deletion, text: "-let n = 2"),
+            GitDiffLine(kind: .addition, text: "+let n = 3"),
+            GitDiffLine(kind: .context, text: " print(n)"),
+        ], isBinary: false, isTruncated: false)
+        let savedScope = UserDefaults.standard.object(forKey: "SplexGitChangesScope")
+        defer { UserDefaults.standard.set(savedScope, forKey: "SplexGitChangesScope") }
+        let (_, window, _) = try makeController()
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1320, height: 720))
+        let root = try XCTUnwrap(window.contentView?.superview)
+        let review = try XCTUnwrap(descendants(of: NSView.self, in: root)
+            .first { $0.identifier?.rawValue == "TaskReview" && !$0.isHiddenOrHasHiddenAncestor })
+        let header = try XCTUnwrap((review.subviews.first as? NSStackView)?.arrangedSubviews.first)
+        let brief = try XCTUnwrap(descendants(of: TaskBriefPanel.self, in: review).first)
+        let outline = try XCTUnwrap(descendants(of: NSOutlineView.self, in: review).first)
+        let search = try XCTUnwrap(descendants(of: NSSearchField.self, in: review).first)
+        let allChanges = try XCTUnwrap(descendants(of: NSScrollView.self, in: review)
+            .first { $0.accessibilityLabel() == "全部變更" })
+        waitUntil("審閱已讀出檔案") { self.texts(in: window).contains("修改 1 個檔案  +1 −1") }
+
+        for (suffix, name) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            let appearance = try XCTUnwrap(NSAppearance(named: name))
+            window.appearance = appearance
+            for scope in [GitChangesPane.Scope.singleFile, .all] {
+                let scopeButton = try XCTUnwrap(descendants(of: NSButton.self, in: header)
+                    .first { $0.identifier?.rawValue == "changesScope.\(scope.rawValue)" })
+                scopeButton.performClick(nil)
+                let diff = try XCTUnwrap(descendants(of: GitDiffView.self, in: review)
+                    .first { !$0.isHiddenOrHasHiddenAncestor })
+                let scroll = try XCTUnwrap(descendants(of: NSScrollView.self, in: diff).first)
+                let table = try XCTUnwrap(scroll.documentView as? NSTableView)
+                waitUntil("審閱 diff 已載入") { table.numberOfRows > 0 }
+                settle(window)
+
+                let scene = "task-review-\(scope.rawValue)-\(suffix)"
+                let bitmap = try capturePaletteScreenshot(of: root, named: scene, in: self)
+                let dark = name == .darkAqua
+                appearance.performAsCurrentDrawingAppearance {
+                    let panel = dark ? NSColor(srgbRed: 20/255, green: 20/255, blue: 20/255, alpha: 1)
+                        : NSColor.textBackgroundColor.resolvedSRGB
+                    XCTAssertEqual(table.backgroundColor.resolvedSRGB, panel, "\(scene) diff 表格")
+                    XCTAssertEqual(scroll.backgroundColor.resolvedSRGB, panel, "\(scene) diff 捲動區")
+                    if scope == .singleFile {
+                        let list = dark ? panel : NSColor.controlBackgroundColor.resolvedSRGB
+                        XCTAssertEqual(outline.backgroundColor.resolvedSRGB, list, "\(scene) 逐檔清單")
+                    } else {
+                        XCTAssertEqual(allChanges.backgroundColor.resolvedSRGB, panel, "\(scene) 全部變更")
+                    }
+                }
+
+                let surround: [UInt] = dark ? [10, 10, 10] : [243, 245, 248]
+                func check(_ point: NSPoint, in view: NSView, _ expected: [UInt], _ label: String) {
+                    let point = view.convert(point, to: root)
+                    let x = Int(point.x * CGFloat(bitmap.pixelsWide) / root.bounds.width)
+                    let y = Int((root.bounds.height - point.y) * CGFloat(bitmap.pixelsHigh) / root.bounds.height)
+                    guard (0..<bitmap.pixelsWide).contains(x), (0..<bitmap.pixelsHigh).contains(y) else {
+                        XCTFail("\(scene) \(label) 取樣點超出視窗")
+                        return
+                    }
+                    var channels = [UInt](repeating: 0, count: bitmap.samplesPerPixel)
+                    bitmap.getPixel(&channels, atX: x, y: y)
+                    for (value, target) in zip(channels, expected) {
+                        XCTAssertEqual(Double(value), Double(target), accuracy: 2, "\(scene) \(label)")
+                    }
+                }
+                check(NSPoint(x: 4, y: header.bounds.midY), in: header, surround, "摘要列")
+                check(NSPoint(x: brief.bounds.midX, y: brief.bounds.height - 12), in: brief, surround, "簡報面板")
+                if scope == .singleFile {
+                    check(NSPoint(x: -3, y: search.bounds.midY), in: search, surround, "搜尋欄外圍")
+                    check(NSPoint(x: 60, y: outline.bounds.height - 20), in: outline,
+                          dark ? [20, 20, 20] : [255, 255, 255], "檔案清單像素")
+                }
+            }
+        }
+    }
+
     /// 生命週期動作只在任務列；審閱摘要列只負責內容（貼到 {agent}、重新整理）。
     func testReviewShowsEachTaskActionExactlyOnce() throws {
         let (_, window, _) = try makeController()

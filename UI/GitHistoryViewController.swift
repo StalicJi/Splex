@@ -243,21 +243,11 @@ final class GitHistoryViewController: NSViewController {
         return wrapper
     }
 
-    private func applyFileListBackground(in view: NSView) {
-        if let scroll = view as? NSScrollView, let outline = scroll.documentView as? NSOutlineView {
-            outline.backgroundColor = MainWindowSurface.gitFileList
-            scroll.backgroundColor = MainWindowSurface.gitFileList
-            return
-        }
-        view.subviews.forEach { applyFileListBackground(in: $0) }
-    }
-
     /// 「變更」與「檔案樹」兩個分頁都貼滿容器，切換時只改 isHidden；不用 NSTabView，它的 autoresizing 會和外層的排版衝突。
     private func makeDetailContainer() -> NSView {
         detailTabs.onSelect = { [weak self] index in self?.selectDetailTab(index) }
         detailTabs.setAccessibilityLabel("Commit 詳情分頁")
         for (index, pane) in detailPanes.enumerated() {
-            applyFileListBackground(in: pane)
             pane.translatesAutoresizingMaskIntoConstraints = false
             pane.isHidden = index != 0
             detailContainer.addSubview(pane)

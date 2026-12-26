@@ -234,10 +234,8 @@ enum Chrome {
 
 @MainActor
 enum MainWindowSurface {
-    static let terminalDefault = Chrome.adaptive("TerminalBackground", dark: 0x141414, light: 0xECEEF1)
     static let windowPanel = adaptive("WindowPanelBackground", dark: Chrome.panel, light: .windowBackgroundColor)
     static let textPanel = adaptive("TextPanelBackground", dark: Chrome.panel, light: .textBackgroundColor)
-    static let gitFileList = adaptive("GitFileListBackground", dark: Chrome.panel, light: .controlBackgroundColor)
     static let gitHistory = adaptive("GitHistoryBackground", dark: Chrome.titlebar, light: .windowBackgroundColor)
 
     private static func adaptive(_ name: String, dark: NSColor, light: NSColor) -> NSColor {

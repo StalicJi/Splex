@@ -90,6 +90,16 @@ final class GhosttyColorSchemeTests: XCTestCase {
                              gap: XCTUnwrap(lightGray.blended(withFraction: 0.06, of: .black)))
     }
 
+    func testDefaultDarkBackgroundMatchesChromePanel() throws {
+        try writeConfig("")
+        let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        NSApp.appearance = appearance
+        let engine = try startEngine()
+        appearance.performAsCurrentDrawingAppearance {
+            XCTAssertEqual(engine.terminalTheme.background, Chrome.panel.resolvedSRGB)
+        }
+    }
+
     func testUserBackgroundIsNotOverridden() throws {
         try writeConfig("background = #102030\n")
 
@@ -97,6 +107,8 @@ final class GhosttyColorSchemeTests: XCTestCase {
         let engine = try startEngine()
         XCTAssertEqual(engine.terminalTheme.background, Self.darkBackground, "使用者指定的背景優先")
         try assertSurfaceBackground("rgb:1010/2020/3030", description: "淺色外觀使用自訂背景")
+        try assertPaneColors(background: engine.terminalTheme.background, expected: Self.darkBackground,
+                             gap: NSColor(srgbRed: 8 / 255, green: 16 / 255, blue: 24 / 255, alpha: 1))
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try assertSurfaceBackground("rgb:1010/2020/3030", description: "深色外觀仍使用自訂背景")
         XCTAssertEqual(engine.terminalTheme.background, Self.darkBackground)
