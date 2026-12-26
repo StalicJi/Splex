@@ -556,12 +556,16 @@ final class WorkspaceSidebarViewController: NSViewController {
         let isFocused = tableView.hasKeyboardFocus
         if let first = cardSegments.firstIndex(where: { $0 != nil }),
            let last = cardSegments.lastIndex(where: { $0 != nil }) {
+            let outlineLimit: CGFloat
+            if case .group = rows[first] { outlineLimit = SidebarGroupRowView.cardEndInset }
+            else { outlineLimit = 3 }
             tableView.selectedCard = (
                 first...last,
                 NSEdgeInsets(top: gaps(atRow: first).topHeight + cardEndInset(atRow: first),
                              left: SidebarTableRowView.cardSideInset,
                              bottom: gaps(atRow: last).bottomHeight + cardEndInset(atRow: last),
-                             right: SidebarTableRowView.cardSideInset))
+                             right: SidebarTableRowView.cardSideInset),
+                outlineLimit)
         } else {
             tableView.selectedCard = nil
         }
@@ -976,14 +980,21 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 /// 按 Return 時把焦點交回終端機的清單。
 final class SidebarTableView: NSTableView {
     private let selectionHalo = AccentHaloView()
-    var increasesContrast = Chrome.increasesContrast {
-        didSet { if increasesContrast != oldValue { updateSelectionHalo() } }
+    private var contrastOverride: Bool?
+    var increasesContrast: Bool {
+        get { contrastOverride ?? chromeIncreasesContrast }
+        set {
+            contrastOverride = newValue
+            updateSelectionHalo()
+        }
     }
-    var selectedCard: (rows: ClosedRange<Int>, insets: NSEdgeInsets)? {
+    var selectedCard: (rows: ClosedRange<Int>, insets: NSEdgeInsets, outlineLimit: CGFloat)? {
         didSet { updateSelectionHalo() }
     }
 
     func trackClipView(_ clip: NSClipView) {
+        // 只在捲動區邊界裁切；表格本身的高度不一定包含最後一列後方的空白。
+        clipsToBounds = false
         addSubview(selectionHalo, positioned: .below, relativeTo: nil)
         clip.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(clipDidScroll),
@@ -1003,12 +1014,17 @@ final class SidebarTableView: NSTableView {
         updateSelectionHalo()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateSelectionHalo()
+    }
+
     @objc private func clipDidScroll() {
         updateSelectionHalo()
     }
 
     @objc private func accessibilityDisplayOptionsDidChange() {
-        increasesContrast = Chrome.increasesContrast
+        updateSelectionHalo()
     }
 
     /// 選取卡片的效果畫在列框下方。一張完整形狀跨過所有 SSH 段，裁切只發生在卡片內的底色與細框。
@@ -1022,10 +1038,12 @@ final class SidebarTableView: NSTableView {
         let card = NSRect(x: rows.minX + insets.left, y: rows.minY + insets.top,
                           width: rows.width - insets.left - insets.right,
                           height: rows.height - insets.top - insets.bottom)
-        let clip = visibleRect
-        let clearance = min(insets.left, card.minY - clip.minY, clip.maxY - card.maxY)
-        selectionHalo.isHidden = !clip.intersects(card)
-        selectionHalo.apply(card: card, cornerRadius: SidebarTableRowView.cornerRadius, clearance: max(0, clearance),
+        let clip = enclosingScrollView.map { convert($0.contentView.bounds, from: $0.contentView) } ?? visibleRect
+        let clearance = max(0, min(card.minY - clip.minY, clip.maxY - card.maxY))
+        let style = AccentHaloView.CardStyle.sidebar(visibleClearance: clearance,
+                                                    outlineClearance: min(clearance, selectedCard.outlineLimit))
+        if subviews.first !== selectionHalo { addSubview(selectionHalo, positioned: .below, relativeTo: nil) }
+        selectionHalo.apply(card: card, cornerRadius: SidebarTableRowView.cornerRadius, in: clip, style: style,
                             appearance: effectiveAppearance, increasesContrast: increasesContrast)
     }
 

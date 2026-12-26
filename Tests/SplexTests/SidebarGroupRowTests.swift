@@ -493,6 +493,7 @@ final class SidebarGroupRowTests: XCTestCase {
     /// 圓角只在整張卡片的上下兩端；Sidebar 有鍵盤焦點時三段的外框一起加粗。
     func testSelectionCardWrapsSSHRows() throws {
         try makeSidebarWithMemberSSH()
+        try XCTUnwrap(table as? SidebarTableView).increasesContrast = false
         try manager.addSSHConnection(
             name: "pj2603018-1", command: SSHCommand.parse("pj2603018-1.invalid").get(), to: try XCTUnwrap(ids["部署"]))
         manager.selectWorkspace(try XCTUnwrap(ids["部署"]))

@@ -627,7 +627,7 @@ final class WorkspaceContentViewController: NSViewController {
 
     /// 區段之間放細分隔線；內容沒變時不重建，避免狀態列在每次重繪時閃動。
     private func setStatusSegments(_ segments: [NSView]) {
-        let current = statusSegments.arrangedSubviews.filter { !($0 is NSBox) }
+        let current = statusSegments.arrangedSubviews.filter { !($0 is ChromeRuleView) }
         guard current != segments else { return }
         statusSegments.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for (index, segment) in segments.enumerated() {

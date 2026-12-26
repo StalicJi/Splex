@@ -54,8 +54,11 @@ final class InspectorViewController: NSViewController {
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = Spacing.section
+        column.clipsToBounds = false
 
         let background = ChromePanelView()
+        background.clipsToBounds = true
+        workbench.haloBoundary = background
         column.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(column)
         NSLayoutConstraint.activate([

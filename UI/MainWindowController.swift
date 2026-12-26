@@ -120,7 +120,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitHubPreferences: GitHubPreferences = GitHubPreferences(),
         gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader(),
         issueListDefaults: UserDefaults = .standard,
-        issueRefresher: IssueAutoRefresher? = nil
+        issueRefresher: IssueAutoRefresher? = nil,
+        increasesContrast: Bool? = nil
     ) {
         self.manager = manager
         usageSource = agentSources.usage
@@ -178,12 +179,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         splitViewController.addSplitViewItem(NSSplitViewItem(viewController: content))
         splitViewController.addSplitViewItem(inspectorItem)
 
-        let window = NSWindow(
+        let window = ChromeWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 720),
             // 內容延伸到透明標題列底下，分割區與側欄才能一起鋪上標題列底色。
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false)
+        window.contrastOverride = increasesContrast
         window.title = "Splex"
         // 標題列顯示 Sidebar 上方的 Splex 名稱與 Tab，系統標題文字隱藏；
         // window.title 仍是目前的 Workspace，給「視窗」選單與 Mission Control 使用。

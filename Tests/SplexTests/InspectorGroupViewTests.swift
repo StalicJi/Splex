@@ -27,6 +27,7 @@ final class InspectorGroupViewTests: XCTestCase {
     /// 無彩淺底與圓角，沒有陰影。
     func testCardHasNeutralFillAndRoundedCorners() throws {
         let group = InspectorGroupView(content: fixedHeightContent())
+        group.increasesContrast = false
         group.appearance = NSAppearance(named: .aqua)
         layOut(group)
 

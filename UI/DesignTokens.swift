@@ -208,8 +208,6 @@ enum Chrome {
     static let selected = adaptive("ChromeSelected", dark: 0x141A24, light: 0xFFFFFF)
     static let hover = adaptive("ChromeHover", dark: 0x11161F, light: 0xF9FAFC)
     private static let standardHairline = adaptive("ChromeHairline", dark: 0x1E2430, light: 0xDADFE6)
-    static var hairline: NSColor { hairline(increasesContrast: increasesContrast) }
-
     static func hairline(increasesContrast: Bool) -> NSColor {
         increasesContrast ? .separatorColor : standardHairline
     }

@@ -9,6 +9,12 @@ final class GitPaneCardTests: XCTestCase {
         let body = NSView()
         let button = GitPaneCard.iconButton("arrow.clockwise", label: "重新整理", shortcut: "⌘R", target: nil, action: #selector(NSView.layout))
         let card = GitPaneCard(title: "git log", trailing: [button], content: body)
+        let window = ChromeWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+        window.contrastOverride = false
+        window.contentView?.addSubview(card)
         card.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         card.layoutSubtreeIfNeeded()
         card.updateLayer()
@@ -21,7 +27,7 @@ final class GitPaneCardTests: XCTestCase {
         XCTAssertEqual(card.layer?.cornerRadius, PaneCard.cornerRadius)
         XCTAssertEqual(card.layer?.borderWidth, 1)
         card.effectiveAppearance.performAsCurrentDrawingAppearance {
-            XCTAssertEqual(card.layer?.borderColor, Chrome.hairline.cgColor)
+            XCTAssertEqual(card.layer?.borderColor, Chrome.hairline(increasesContrast: false).cgColor)
         }
         XCTAssertEqual(card.layer?.shadowOpacity, 0)
         XCTAssertNotNil(card.layer?.backgroundColor)

@@ -50,16 +50,24 @@ final class StatusBadge: NSView {
 
     private let glyphView = NSImageView()
     private let halo = AccentHalo()
-    var increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-        didSet { if increasesContrast != oldValue { applyHalo() } }
+    private let preservesTintInToolbar: Bool
+    private var contrastOverride: Bool?
+    var increasesContrast: Bool {
+        get { contrastOverride ?? chromeIncreasesContrast }
+        set {
+            contrastOverride = newValue
+            applyHalo()
+        }
     }
 
-    init() {
+    init(preservesTintInToolbar: Bool = false) {
+        self.preservesTintInToolbar = preservesTintInToolbar
         super.init(frame: NSRect(x: 0, y: 0, width: Self.size, height: Self.size))
         setAccessibilityElement(false)
+        wantsLayer = true
+        clipsToBounds = false
+        layer?.addSublayer(halo.layer)
         glyphView.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-        glyphView.wantsLayer = true
-        if let layer = glyphView.layer { halo.attachRing(to: layer) }
         glyphView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glyphView)
         NSLayoutConstraint.activate([
@@ -92,13 +100,18 @@ final class StatusBadge: NSView {
         applyColors()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyHalo()
+    }
+
     override func layout() {
         super.layout()
         applyHalo()
     }
 
     @objc private func accessibilityDisplayOptionsDidChange() {
-        increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        applyHalo()
     }
 
     private func applyStatus() {
@@ -115,18 +128,31 @@ final class StatusBadge: NSView {
 
     private func applyColors() {
         guard let indicator else { return }
-        glyphView.contentTintColor = foregroundOverride
+        let color = foregroundOverride
             ?? StatusColors.symbolColor(for: indicator.tone, palette: Self.palette, appearance: effectiveAppearance)
+        glyphView.contentTintColor = color
+        if preservesTintInToolbar {
+            // 工具列會重新替樣板圖示著色；在同一顆 SF Symbol 上先保留狀態色。
+            let image = NSImage(systemSymbolName: indicator.symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color]))
+            image?.isTemplate = false
+            glyphView.image = image
+        }
         applyHalo()
     }
 
     private func applyHalo() {
-        guard let layer = glyphView.layer else { return }
         let appearance = effectiveAppearance
         let isDot = status == .running || status == .waiting
+        let glyph = glyphView.convert(glyphView.bounds, to: self)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        // 光暈的圖層留出外圈的空間，macOS 13 的 glyph 裁切不會吃掉外圈。
+        halo.layer.frame = glyph.insetBy(dx: -2, dy: -2)
         appearance.performAsCurrentDrawingAppearance {
-            halo.applyDot(to: layer, color: glyphView.contentTintColor ?? .clear,
-                          radius: min(layer.bounds.width, layer.bounds.height) / 2, dark: Chrome.isDark(appearance),
+            halo.applyDot(to: halo.layer, color: glyphView.contentTintColor ?? .clear,
+                          radius: min(glyph.width, glyph.height) / 2, dark: Chrome.isDark(appearance),
                           enabled: isDot && !increasesContrast)
         }
     }

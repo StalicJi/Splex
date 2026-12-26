@@ -170,11 +170,16 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate, TerminalSearchPresen
         applyLayerColors()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyLayerColors()
+    }
+
     /// layer 的 CGColor 不會跟著淺色／深色自己更新，要在目前外觀下重新解析。
     @objc private func applyLayerColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = Chrome.titlebar.cgColor
-            layer?.borderColor = Chrome.hairline.cgColor
+            layer?.borderColor = Chrome.hairline(increasesContrast: chromeIncreasesContrast).cgColor
         }
     }
 

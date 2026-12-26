@@ -1,5 +1,11 @@
 import AppKit
 
+/// 主視窗可在建立時指定對比模式。未指定時，各元件讀取系統設定。
+@MainActor
+final class ChromeWindow: NSWindow {
+    var contrastOverride: Bool?
+}
+
 /// 全高度側欄在安全區內使用 panel 色，延伸到標題列下的部分使用 titlebar 色。
 @MainActor
 final class ChromePanelView: NSView {
@@ -33,7 +39,7 @@ final class ChromeSplitView: NSSplitView {
     }
 
     override func drawDivider(in rect: NSRect) {
-        Chrome.hairline.setFill()
+        Chrome.hairline(increasesContrast: chromeIncreasesContrast).setFill()
         rect.fill()
     }
 }
@@ -60,12 +66,16 @@ final class ChromeRuleView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Chrome.hairline.setFill()
+        Chrome.hairline(increasesContrast: chromeIncreasesContrast).setFill()
         dirtyRect.intersection(bounds).fill()
     }
 }
 
 extension NSView {
+    var chromeIncreasesContrast: Bool {
+        (window as? ChromeWindow)?.contrastOverride ?? Chrome.increasesContrast
+    }
+
     func redrawChromeWhenContrastChanges() {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(chromeContrastDidChange),

@@ -313,7 +313,7 @@ private final class TabItemView: NSStackView {
     private var item: Item?
     private var number = 0
     private var isHovering = false
-    private let badge = StatusBadge()
+    private let badge = StatusBadge(preservesTintInToolbar: true)
     private let background = NSView()
     private let selectionLine = NSView()
 

@@ -1109,18 +1109,26 @@ final class MainWindowLayoutTests: XCTestCase {
     func testWorkspacesHeaderUsesMonospacedSectionStyle() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
-        let (_, window) = try makeController(manager)
-        let workspaces = try XCTUnwrap(descendants(of: NSTextField.self, in: window.contentView)
-            .first { $0.stringValue == "WORKSPACES" })
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1280, height: 720))
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController as? WorkspaceSidebarViewController)
+        let workspaces = try XCTUnwrap(descendants(of: NSTextField.self, in: sidebar.view)
+            .first { $0.stringValue == "WORKSPACES" && !$0.isHiddenOrHasHiddenAncestor })
         let attributes = workspaces.attributedStringValue.attributes(at: 0, effectiveRange: nil)
         XCTAssertEqual(attributes[.font] as? NSFont, NSFont.monospacedSystemFont(ofSize: 11, weight: .regular))
         XCTAssertEqual(attributes[.kern] as? Double, 1.5)
         XCTAssertEqual(attributes[.foregroundColor] as? NSColor, .secondaryLabelColor)
-        for name in ["AI 窗格", "GITLAB", "TASK", "ISSUE"] {
-            let defaultStyle = Typography.sectionHeaderText(name).attributes(at: 0, effectiveRange: nil)
-            XCTAssertEqual(defaultStyle[.font] as? NSFont, NSFont.systemFont(ofSize: 12, weight: .semibold))
-            XCTAssertEqual(defaultStyle[.kern] as? Double, 0.4)
-        }
+
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        let heading = try XCTUnwrap(descendants(of: NSTextField.self, in: try inspectorView(in: window))
+            .first { $0.stringValue == "AI 窗格" && !$0.isHiddenOrHasHiddenAncestor })
+        let headingAttributes = heading.attributedStringValue.attributes(at: 0, effectiveRange: nil)
+        XCTAssertEqual(headingAttributes[.font] as? NSFont, NSFont.systemFont(ofSize: 12, weight: .semibold))
+        XCTAssertEqual(headingAttributes[.kern] as? Double, 0.4)
+        XCTAssertEqual(headingAttributes[.foregroundColor] as? NSColor, .secondaryLabelColor)
     }
 
     func testProjectsMenuOpensLinkedWorkspace() throws {

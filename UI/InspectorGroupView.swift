@@ -15,9 +15,11 @@ final class InspectorGroupView: NSView {
     }
 
     /// 系統「提高對比」是否開啟；預設跟著系統設定，測試可直接指定。
-    var increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-        didSet {
-            guard increasesContrast != oldValue else { return }
+    private var contrastOverride: Bool?
+    var increasesContrast: Bool {
+        get { contrastOverride ?? chromeIncreasesContrast }
+        set {
+            contrastOverride = newValue
             applyColors()
         }
     }
@@ -72,8 +74,13 @@ final class InspectorGroupView: NSView {
         applyColors()
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        applyColors()
+    }
+
     @objc private func accessibilityDisplayOptionsDidChange() {
-        increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        applyColors()
     }
 
     private func applyInsets() {

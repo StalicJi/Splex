@@ -45,6 +45,7 @@ final class StatusBadgeTests: XCTestCase {
             XCTAssertGreaterThan(run.greenComponent, run.redComponent, "RUN 是綠色（\(name)）")
             XCTAssertGreaterThan(wait.redComponent, wait.blueComponent, "WAIT 是黃色（\(name)）")
             let badge = StatusBadge()
+            badge.increasesContrast = false
             badge.appearance = appearance
             for status in [SessionStatus.running, .waiting] {
                 badge.status = status
@@ -53,12 +54,13 @@ final class StatusBadgeTests: XCTestCase {
                 XCTAssertEqual(glyph.contentTintColor,
                                StatusColors.symbolColor(for: status, palette: StatusBadge.palette, appearance: appearance))
                 XCTAssertEqual(badge.symbolName, "circle.fill")
+                let (halo, _) = try decoration(in: badge)
                 if name == .darkAqua {
-                    XCTAssertTrue((6...8).contains(glyph.layer?.shadowRadius ?? 0))
-                    XCTAssertGreaterThan(glyph.layer?.shadowOpacity ?? 0, 0)
-                    XCTAssertNotNil(glyph.layer?.shadowPath)
+                    XCTAssertTrue((6...8).contains(halo.shadowRadius))
+                    XCTAssertGreaterThan(halo.shadowOpacity, 0)
+                    XCTAssertNotNil(halo.shadowPath)
                 } else {
-                    XCTAssertEqual(glyph.layer?.shadowOpacity ?? 0, 0)
+                    XCTAssertEqual(halo.shadowOpacity, 0)
                 }
             }
         }
@@ -75,12 +77,13 @@ final class StatusBadgeTests: XCTestCase {
         StatusBadge.palette = palette
         defer { StatusBadge.palette = previousPalette }
         let badge = StatusBadge()
+        badge.increasesContrast = false
         badge.appearance = light
         badge.status = .waiting
         badge.layoutSubtreeIfNeeded()
         let glyph = try XCTUnwrap(badge.subviews.first as? NSImageView)
         XCTAssertEqual(glyph.contentTintColor, yellow)
-        let ring = try XCTUnwrap(glyph.layer?.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        let (_, ring) = try decoration(in: badge)
         XCTAssertEqual(ring.fillColor, yellow.withAlphaComponent(0.12).cgColor)
         var background = NSColor.white
         light.performAsCurrentDrawingAppearance { background = NSColor.windowBackgroundColor.resolvedSRGB }
@@ -90,9 +93,9 @@ final class StatusBadgeTests: XCTestCase {
 
     func testOnlyRunAndWaitAddDecorationAndHigherContrastRemovesIt() throws {
         let badge = StatusBadge()
+        badge.increasesContrast = false
         let glyph = try XCTUnwrap(badge.subviews.first as? NSImageView)
-        let layer = try XCTUnwrap(glyph.layer)
-        let ring = try XCTUnwrap(layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        let (layer, ring) = try decoration(in: badge)
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             badge.appearance = NSAppearance(named: appearance)
             for increasedContrast in [false, true] {
@@ -112,16 +115,50 @@ final class StatusBadgeTests: XCTestCase {
                     }
                     if showsRing {
                         let path = try XCTUnwrap(ring.path)
-                        let diameter = min(layer.bounds.width, layer.bounds.height)
+                        let diameter = min(glyph.bounds.width, glyph.bounds.height)
                         XCTAssertEqual(path.boundingBox.width, diameter + 4, accuracy: 0.01)
                         XCTAssertEqual(path.boundingBox.height, diameter + 4, accuracy: 0.01)
-                        XCTAssertEqual(path.boundingBox.midX, layer.bounds.midX, accuracy: 0.01)
-                        XCTAssertEqual(path.boundingBox.midY, layer.bounds.midY, accuracy: 0.01)
+                        let center = glyph.convert(NSPoint(x: glyph.bounds.midX, y: glyph.bounds.midY), to: badge)
+                        XCTAssertEqual(path.boundingBox.midX + layer.frame.minX, center.x, accuracy: 0.01)
+                        XCTAssertEqual(path.boundingBox.midY + layer.frame.minY, center.y, accuracy: 0.01)
                     }
                     XCTAssertEqual(badge.symbolName, status.symbolName)
                 }
             }
         }
+    }
+
+    func testLightDotDecorationFitsInsideItsOwnLayer() throws {
+        let badge = StatusBadge()
+        badge.increasesContrast = false
+        badge.appearance = NSAppearance(named: .aqua)
+        badge.status = .running
+        badge.layoutSubtreeIfNeeded()
+        let candidates = (badge.layer?.sublayers ?? []) + badge.subviews.compactMap(\.layer)
+        let layer = try XCTUnwrap(candidates.first {
+            $0.sublayers?.contains { ($0 as? CAShapeLayer)?.path != nil } == true
+        })
+        let ring = try XCTUnwrap(layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        let path = try XCTUnwrap(ring.path)
+        XCTAssertTrue(layer.bounds.contains(path.boundingBox))
+    }
+
+    func testSystemContrastNotificationPreservesAnExplicitBadgeSetting() {
+        let badge = StatusBadge()
+        for increasesContrast in [false, true] {
+            badge.increasesContrast = increasesContrast
+            NSWorkspace.shared.notificationCenter.post(
+                name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: NSWorkspace.shared)
+            XCTAssertEqual(badge.increasesContrast, increasesContrast)
+        }
+    }
+
+    private func decoration(in badge: StatusBadge) throws -> (CALayer, CAShapeLayer) {
+        let layer = try XCTUnwrap(badge.layer?.sublayers?.first {
+            $0.sublayers?.contains { $0 is CAShapeLayer } == true
+        })
+        let ring = try XCTUnwrap(layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+        return (layer, ring)
     }
 
     /// 每個狀態都只有一顆符號、不寫狀態字，寬度固定；名稱在 tooltip。

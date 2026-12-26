@@ -136,6 +136,17 @@ final class GitLabViewTests: XCTestCase {
         visibleTexts(in: controller.toolbarView).filter { !$0.isEmpty }
     }
 
+    private func assertSectionHeaderStyle(
+        _ label: NSTextField, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let attributes = label.attributedStringValue.attributes(at: 0, effectiveRange: nil)
+        XCTAssertEqual(attributes[.font] as? NSFont, NSFont.systemFont(ofSize: 12, weight: .semibold),
+                       label.stringValue, file: file, line: line)
+        XCTAssertEqual(attributes[.kern] as? Double, 0.4, label.stringValue, file: file, line: line)
+        XCTAssertEqual(attributes[.foregroundColor] as? NSColor, .secondaryLabelColor,
+                       label.stringValue, file: file, line: line)
+    }
+
     /// 標題列上看得到的來源標誌的語音名稱；沒有標誌時為 nil。
     private func toolbarSourceIcon() -> String? {
         toolbarSourceIconView()?.accessibilityLabel()
@@ -419,6 +430,14 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(close.contentTintColor, .secondaryLabelColor)
     }
 
+    func testUnresolvedToolbarUsesSectionHeaderStyle() async throws {
+        await makeController(location: nil)
+        XCTAssertEqual(controller.scope, .resolving)
+        let heading = try XCTUnwrap(descendants(of: NSTextField.self, in: controller.toolbarView)
+            .first { $0.stringValue == "我的單" && !$0.isHiddenOrHasHiddenAncestor })
+        assertSectionHeaderStyle(heading)
+    }
+
     /// 寬視窗置中保留閱讀寬度，窄視窗保留邊距；標題和動作都在描述之前。
     func testDetailReadingLayout() async throws {
         let topic = "四站情境：整理負載波動、逆送保護，以及發電機最小負載的驗證方式"
@@ -485,6 +504,8 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(table.numberOfRows, 5, "兩個段標題＋三張單")
         XCTAssertEqual(texts(ofRow: 0).map(\.stringValue), ["TASK", "2"])
         XCTAssertEqual(texts(ofRow: 3).map(\.stringValue), ["ISSUE", "1"])
+        assertSectionHeaderStyle(try XCTUnwrap(texts(ofRow: 0).first))
+        assertSectionHeaderStyle(try XCTUnwrap(texts(ofRow: 3).first))
         XCTAssertEqual(texts(ofRow: 0).last?.font, Typography.data, "張數用 Data 字型")
         XCTAssertEqual(try itemRow(1), 1)
         XCTAssertEqual(try itemRow(3), 4)

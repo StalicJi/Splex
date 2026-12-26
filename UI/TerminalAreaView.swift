@@ -33,8 +33,13 @@ final class TerminalAreaView: NSView {
     private var unfocusedOverlays: [PaneID: UnfocusedPaneOverlayView] = [:]
     private var cardBorders: [PaneID: PaneBorderView] = [:]
     private let activePaneHalo = AccentHaloView()
-    var increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-        didSet { if increasesContrast != oldValue { needsLayout = true } }
+    private var contrastOverride: Bool?
+    var increasesContrast: Bool {
+        get { contrastOverride ?? chromeIncreasesContrast }
+        set {
+            contrastOverride = newValue
+            needsLayout = true
+        }
     }
     private var displayed: (
         layout: SplitTree, panes: [PaneID: PaneContent], headers: [PaneID: PaneHeader], activePane: PaneID
@@ -64,6 +69,7 @@ final class TerminalAreaView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        clipsToBounds = true
         applyBackground()
         // 終端機只註冊檔案、網址與文字，拖曳終端機時會往上交給這個容器。
         registerForDraggedTypes([TerminalTransfer.pasteboardType])
@@ -79,8 +85,13 @@ final class TerminalAreaView: NSView {
         needsLayout = true
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        needsLayout = true
+    }
+
     @objc private func accessibilityDisplayOptionsDidChange() {
-        increasesContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        needsLayout = true
         needsDisplay = true
     }
 
@@ -414,10 +425,10 @@ final class TerminalAreaView: NSView {
     private func updateCardBorders(frames: [PaneID: CGRect], activePane: PaneID?) {
         let highlightsActivePane = frames.count > 1
         if showsCards, highlightsActivePane, !increasesContrast, let activePane, let card = frames[activePane] {
-            // 把裝飾畫在終端機下方，窗格遮住光暈內側，間隙仍能顯示完整外圈。
-            activePaneHalo.apply(card: card, cornerRadius: PaneCard.cornerRadius, clearance: PaneCard.gap,
+            // 新窗格也會加在底層。排好窗格後再確認光暈位於最下面，讓鄰近窗格蓋住重疊部分。
+            if subviews.first !== activePaneHalo { addSubview(activePaneHalo, positioned: .below, relativeTo: nil) }
+            activePaneHalo.apply(card: card, cornerRadius: PaneCard.cornerRadius, in: bounds, style: .pane,
                                  appearance: effectiveAppearance, increasesContrast: increasesContrast)
-            addSubview(activePaneHalo, positioned: .below, relativeTo: nil)
         } else {
             activePaneHalo.removeFromSuperview()
         }

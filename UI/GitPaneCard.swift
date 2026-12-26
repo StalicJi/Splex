@@ -81,7 +81,7 @@ final class GitPaneCard: NSView {
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = NSColor.textBackgroundColor.cgColor
-            layer?.borderColor = Chrome.hairline.cgColor
+            layer?.borderColor = Chrome.hairline(increasesContrast: chromeIncreasesContrast).cgColor
         }
     }
 
