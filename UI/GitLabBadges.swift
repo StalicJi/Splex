@@ -30,9 +30,13 @@ class GitLabPillView: NSView {
             label.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: horizontalPadding),
             label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -horizontalPadding),
             label.centerXAnchor.constraint(equalTo: centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            makeLabelVerticalConstraint(),
         ])
         setAccessibilityElement(false)
+    }
+
+    fileprivate func makeLabelVerticalConstraint() -> NSLayoutConstraint {
+        label.centerYAnchor.constraint(equalTo: centerYAnchor)
     }
 
     /// 沒有固有寬度時，NSStackView 會把膠囊拉到塞滿空間；寬度就是文字加左右內距（不小於最小寬）。
@@ -55,6 +59,19 @@ final class GitLabClosedBadge: GitLabPillView {
     init() {
         super.init(text: "Closed", font: Typography.text, textColor: Self.textColor, fill: Self.fill,
                    minimumWidth: 0, horizontalPadding: 6)
+    }
+
+    private var labelTopInset: CGFloat {
+        // 先將置中內距取整，避免標籤位置與摘要列基線各自對齊像素時產生偏差。
+        ((Self.height - label.intrinsicContentSize.height) / 2).rounded(.down)
+    }
+
+    override fileprivate func makeLabelVerticalConstraint() -> NSLayoutConstraint {
+        label.topAnchor.constraint(equalTo: topAnchor, constant: labelTopInset)
+    }
+
+    override var firstBaselineOffsetFromTop: CGFloat {
+        labelTopInset + label.firstBaselineOffsetFromTop
     }
 
     @available(*, unavailable)
