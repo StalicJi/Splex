@@ -18,6 +18,22 @@ private final class RecordingActions: NSResponder, GitLabActions {
     func copyGitLabPrompt(_ sender: Any?) { received.append(#selector(GitLabActions.copyGitLabPrompt(_:))) }
 }
 
+@MainActor
+private final class FixedScaleTestWindow: NSWindow {
+    private let scale: CGFloat
+    override var backingScaleFactor: CGFloat { scale }
+
+    init(contentRect: NSRect, scale: CGFloat) {
+        self.scale = scale
+        super.init(contentRect: contentRect, styleMask: [.titled], backing: .buffered, defer: true)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("FixedScaleTestWindow 不支援從 Interface Builder 建立")
+    }
+}
+
 /// 清單與詳細內容：離屏視窗＋假環境（假 token、假傳輸層、假範圍探測器、獨立的 UserDefaults 與剪貼簿），
 /// 不連網路、不執行 git 或 gh。
 @MainActor
@@ -102,7 +118,9 @@ final class GitLabViewTests: XCTestCase {
     }
 
     /// 建立畫面；有 `location` 時打開清單並等範圍判斷完成（預設是 GitLab 的 `group/web`）。
-    private func makeController(width: CGFloat = 900, location: IssueLocation? = webLocation) async {
+    private func makeController(
+        width: CGFloat = 900, location: IssueLocation? = webLocation, backingScaleFactor: CGFloat? = nil
+    ) async {
         controller = GitLabViewController(
             gitLabBoard: board, gitHubBoard: gitHubBoard, resolver: resolver,
             settings: { [unowned self] in
@@ -113,7 +131,11 @@ final class GitLabViewTests: XCTestCase {
             pendingDelay: .milliseconds(50), defaults: defaults)
         controller.onClose = { [unowned self] in closeCount += 1 }
         controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 600)
-        window = NSWindow(contentRect: controller.view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        if let backingScaleFactor {
+            window = FixedScaleTestWindow(contentRect: controller.view.frame, scale: backingScaleFactor)
+        } else {
+            window = NSWindow(contentRect: controller.view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        }
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
         window.setContentSize(NSSize(width: width, height: 600))
@@ -772,30 +794,38 @@ final class GitLabViewTests: XCTestCase {
         textAlignmentFrameInWindow(label).minY + label.lastBaselineOffsetFromBottom
     }
 
+    private func assertClosedBadge(_ badge: GitLabClosedBadge, alignsWith label: NSTextField, scale: CGFloat,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+        let difference = firstBaselineY(badge.label) - firstBaselineY(label)
+        XCTAssertLessThan(abs(difference), 0.25, "\(Int(scale))x Closed 與「\(label.stringValue)」的基線差 \(difference)pt",
+                          file: file, line: line)
+    }
+
     func testClosedBadgeAlignsWithDetailHeadingText() async throws {
         expandClosedGroup()
         serve([issueJSON(id: 1, ref: "web#1", title: "已關閉的單", updated: fetchedAt.addingTimeInterval(-300),
                          closedAt: fetchedAt.addingTimeInterval(-300))])
-        await makeController()
-        await refreshAndWait()
+        for scale in [1, 2] as [CGFloat] {
+            await makeController(backingScaleFactor: scale)
+            await refreshAndWait()
 
-        let heading = try detailHeading()
-        let badge = try XCTUnwrap(heading.arrangedSubviews.compactMap { $0 as? GitLabClosedBadge }.first)
-        let labels = heading.arrangedSubviews.compactMap { $0 as? NSTextField }
-        XCTAssertEqual(labels.count, 3)
-        let byline = try XCTUnwrap(labels.last)
-        XCTAssertEqual(firstBaselineY(byline), lastBaselineY(byline), accuracy: 0.5, "開單資訊應放在同一行")
-        for label in labels {
-            let difference = abs(firstBaselineY(badge.label) - firstBaselineY(label))
-            XCTAssertLessThan(difference, 1, "Closed 與「\(label.stringValue)」的基線相差 \(difference)pt")
-        }
+            let heading = try detailHeading()
+            let badge = try XCTUnwrap(heading.arrangedSubviews.compactMap { $0 as? GitLabClosedBadge }.first)
+            let labels = heading.arrangedSubviews.compactMap { $0 as? NSTextField }
+            XCTAssertEqual(labels.count, 3)
+            let byline = try XCTUnwrap(labels.last)
+            XCTAssertEqual(firstBaselineY(byline), lastBaselineY(byline), accuracy: 0.5, "開單資訊應放在同一行")
+            for label in labels {
+                assertClosedBadge(badge, alignsWith: label, scale: scale)
+            }
 
-        let badgeFrame = frameInWindow(badge)
-        let headingFrame = frameInWindow(heading)
-        XCTAssertGreaterThanOrEqual(badgeFrame.minY, headingFrame.minY - 0.5)
-        XCTAssertLessThanOrEqual(badgeFrame.maxY, headingFrame.maxY + 0.5)
-        for button in actionButtons() {
-            XCTAssertGreaterThan(badgeFrame.minY, frameInWindow(button).maxY, "膠囊要在動作按鈕上方")
+            let badgeFrame = frameInWindow(badge)
+            let headingFrame = frameInWindow(heading)
+            XCTAssertGreaterThanOrEqual(badgeFrame.minY, headingFrame.minY - 0.5)
+            XCTAssertLessThanOrEqual(badgeFrame.maxY, headingFrame.maxY + 0.5)
+            for button in actionButtons() {
+                XCTAssertGreaterThan(badgeFrame.minY, frameInWindow(button).maxY, "膠囊要在動作按鈕上方")
+            }
         }
 
         try writeClosedDetailScreenshots()
@@ -807,14 +837,16 @@ final class GitLabViewTests: XCTestCase {
                               closedAt: fetchedAt.addingTimeInterval(-300))
         issue["author"] = ["id": 1, "username": "alice", "name": "研究與設計團隊的開單人員小明"]
         serve([issue])
-        await makeController(width: 660)
-        await refreshAndWait()
+        for scale in [1, 2] as [CGFloat] {
+            await makeController(width: 660, backingScaleFactor: scale)
+            await refreshAndWait()
 
-        let heading = try detailHeading()
-        let badge = try XCTUnwrap(heading.arrangedSubviews.compactMap { $0 as? GitLabClosedBadge }.first)
-        let byline = try XCTUnwrap(heading.arrangedSubviews.last as? NSTextField)
-        XCTAssertGreaterThan(firstBaselineY(byline) - lastBaselineY(byline), 10, "開單資訊應至少換成兩行")
-        XCTAssertLessThan(abs(firstBaselineY(badge.label) - firstBaselineY(byline)), 1, "Closed 應對齊第一行")
+            let heading = try detailHeading()
+            let badge = try XCTUnwrap(heading.arrangedSubviews.compactMap { $0 as? GitLabClosedBadge }.first)
+            let byline = try XCTUnwrap(heading.arrangedSubviews.last as? NSTextField)
+            XCTAssertGreaterThan(firstBaselineY(byline) - lastBaselineY(byline), 10, "開單資訊應至少換成兩行")
+            assertClosedBadge(badge, alignsWith: byline, scale: scale)
+        }
     }
 
     func testOpenDetailHeadingKeepsSingleLineHeightWithoutClosedBadge() async throws {
