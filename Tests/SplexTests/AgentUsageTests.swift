@@ -58,9 +58,10 @@ final class AgentUsageTests: XCTestCase {
             codexLine(timestamp: "2026-10-16T01:00:00.000Z", primary: 10, secondary: 20),
             #"{"timestamp":"2026-10-16T01:05:00.000Z","type":"response_item","payload":{}}"#,
             codexLine(timestamp: "2026-10-16T02:00:00.123Z", primary: 34, secondary: 56),
+            #"{"timestamp":"2026-10-16T02:10:00.000Z","rate_limits":{"limit_id":"another-model","primary":{"used_percent":99,"window_minutes":300}}}"#,
         ].joined(separator: "\n")
         let usage = try XCTUnwrap(AgentUsageParser.codex(fromRolloutTail: tail, fileDate: Date()))
-        XCTAssertEqual(usage.fiveHour?.usedPercent, 34, "取最後一筆")
+        XCTAssertEqual(usage.fiveHour?.usedPercent, 34, "取最後一筆 Codex 共用用量")
         XCTAssertEqual(usage.weekly?.usedPercent, 56, "10080 分鐘是每週")
         XCTAssertEqual(usage.weekly?.resetsAt, Date(timeIntervalSince1970: 1_792_589_961))
         XCTAssertEqual(usage.weekly?.observedAt, usage.updatedAt, "收到時間是用量事件的時間")
@@ -171,6 +172,61 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(backToPlus.keepingFresher(than: pro), backToPlus, "換回 Plus：5h 回來")
     }
 
+    func testCodexCapsuleFollowsPlanChangesAcrossRolloutRecords() throws {
+        let fixture = AgentUsageHomeFixture(home: home)
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-16T01:02:00Z"))
+        try FileManager.default.createDirectory(at: fixture.titlebarRollout.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let view = AgentUsageStatusView(usageSource: fixture.source, now: { now })
+        let plus = codexLine(timestamp: "2026-10-16T01:00:00.000Z", primary: 56, secondary: 40)
+        let pro = #"{"timestamp":"2026-10-16T01:01:00.000Z","rate_limits":{"limit_id":"codex","plan_type":"prolite","primary":{"used_percent":2,"window_minutes":10080}}}"#
+        let backToPlus = codexLine(timestamp: "2026-10-16T01:02:00.000Z", primary: 56, secondary: 40)
+
+        try plus.write(to: fixture.titlebarRollout, atomically: true, encoding: .utf8)
+        refresh(view)
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Codex 56% 5h · 40% 7d"])
+
+        try [plus, pro].joined(separator: "\n").write(to: fixture.titlebarRollout, atomically: true, encoding: .utf8)
+        refresh(view)
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Codex 2% 7d"])
+        let button = try XCTUnwrap(view.arrangedSubviews.first as? NSButton)
+        for detail in [button.toolTip, button.accessibilityLabel()] {
+            let detail = try XCTUnwrap(detail)
+            XCTAssertTrue(detail.contains("每週 2%"))
+            for absent in ["5h", "5 小時", "沒有資料"] { XCTAssertFalse(detail.contains(absent), detail) }
+        }
+
+        try [plus, pro, backToPlus].joined(separator: "\n").write(to: fixture.titlebarRollout, atomically: true, encoding: .utf8)
+        refresh(view)
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Codex 56% 5h · 40% 7d"])
+    }
+
+    func testCodexCapsuleKeepsAndNamesWindowsByRecordedDuration() throws {
+        let fixture = AgentUsageHomeFixture(home: home)
+        let now = Date()
+        try FileManager.default.createDirectory(at: fixture.titlebarRollout.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+
+        func check(_ windows: String, label: String, details: String) throws {
+            try #"{"rate_limits":{\#(windows)}}"#.write(to: fixture.titlebarRollout, atomically: true, encoding: .utf8)
+            let view = AgentUsageStatusView(usageSource: fixture.source, now: { now })
+            refresh(view)
+            let button = try XCTUnwrap(view.arrangedSubviews.first as? NSButton)
+            XCTAssertEqual(visibleLabelTexts(in: button), [label])
+            XCTAssertTrue(try XCTUnwrap(button.toolTip).contains(details), button.toolTip ?? "")
+            XCTAssertEqual(button.accessibilityLabel(), button.toolTip)
+        }
+
+        try check(#""primary":{"used_percent":60,"window_minutes":43200}"#,
+                  label: "Codex 60% 30d", details: "30 天 60%")
+        try check(#""primary":{"used_percent":60,"window_minutes":43200},"secondary":{"used_percent":40,"window_minutes":10080}"#,
+                  label: "Codex 40% 7d · 60% 30d", details: "每週 40%；30 天 60%")
+        try check(#""primary":{"used_percent":30},"secondary":{"used_percent":20}"#,
+                  label: "Codex 30% 5h · 20% 7d", details: "5 小時 30%；每週 20%")
+        try check(#""primary":{"used_percent":25,"window_minutes":720},"secondary":{"used_percent":35,"window_minutes":1440}"#,
+                  label: "Codex 25% 12h · 35% 1d", details: "12 小時 25%；1 天 35%")
+    }
+
     /// 定時讀取讀到舊 session 寫的快照時，標題列維持原本的數字；同一區間用量上升時照常更新。
     func testStatusViewIgnoresOlderSnapshot() throws {
         let reader = try makeReader()
@@ -184,7 +240,7 @@ final class AgentUsageTests: XCTestCase {
             .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
         refresh(view)
         let segment = try XCTUnwrap(view.arrangedSubviews.first as? NSButton)
-        XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["Claude 41% 7d"], "不退回舊數字")
+        XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["Claude 24% 5h · 41% 7d"], "不退回舊數字")
         XCTAssertEqual(view.usages.first?.updatedAt, Date(timeIntervalSince1970: 1_792_230_970), "更新時間也不被舊數字刷新")
 
         try claudeSnapshot.replacingOccurrences(of: "41.2", with: "47")
@@ -235,14 +291,14 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(view.usages.map(\.provider), [.claude, .codex], "預設全部顯示")
         XCTAssertFalse(view.isHidden)
         let segments = view.arrangedSubviews.compactMap { $0 as? NSButton }
-        XCTAssertEqual(segments.map { visibleLabelTexts(in: $0) }, [["Claude 41% 7d"], ["Codex 56% 7d"]])
+        XCTAssertEqual(segments.map { visibleLabelTexts(in: $0) }, [["Claude 24% 5h · 41% 7d"], ["Codex 34% 5h · 56% 7d"]])
         XCTAssertEqual(descendants(of: AgentUsageRingView.self, in: view).map(\.percent), [41, 56])
         XCTAssertTrue(segments.first?.accessibilityLabel()?.hasPrefix("Claude：5 小時 24%") == true, "VoiceOver 念出名稱與兩個時段")
 
         AgentUsagePreferences.setEnabled(false, for: .codex)
         refresh(view)
         XCTAssertEqual(view.usages.map(\.provider), [.claude])
-        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 41% 7d"])
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 24% 5h · 41% 7d"])
         XCTAssertEqual(descendants(of: AgentUsageRingView.self, in: view).count, 1)
 
         AgentUsagePreferences.setEnabled(false, for: .claude)
@@ -260,11 +316,31 @@ final class AgentUsageTests: XCTestCase {
 
         XCTAssertEqual(AgentUsagePreferences.enabledProviders, [.claude, .codex])
         XCTAssertEqual(descendants(of: AgentUsageRingView.self, in: view).map(\.percent), [42])
-        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h"])
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h · 18% 7d"])
     }
 
-    /// 缺少的時段留在 tooltip 與語音標籤中；過期時圓環與文字一起變淡。
-    func testMissingWindowKeepsPlaceAndStaleUsageDims() throws {
+    func testCapsulesHaveIndependentWidthAndStaleness() throws {
+        let fixture = AgentUsageHomeFixture(home: home)
+        let now = Date()
+        try fixture.writeTitlebarUsage(now: now)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-601)],
+                                              ofItemAtPath: fixture.titlebarRollout.path)
+        let view = AgentUsageStatusView(usageSource: fixture.source, now: { now })
+        refresh(view)
+        let two = view.arrangedSubviews
+        XCTAssertEqual(two.count, 2)
+        XCTAssertEqual(two.map(\.alphaValue), [1, 0.45], "只有過期的 Codex 膠囊變淡")
+        XCTAssertEqual(view.fittingSize.width, two.reduce(8) { $0 + $1.intrinsicContentSize.width }, accuracy: 0.5)
+
+        try FileManager.default.removeItem(at: fixture.titlebarRollout)
+        refresh(view)
+        let claude = try XCTUnwrap(view.arrangedSubviews.first)
+        XCTAssertEqual(view.arrangedSubviews, [claude])
+        XCTAssertEqual(view.fittingSize.width, claude.intrinsicContentSize.width, accuracy: 0.5)
+    }
+
+    /// tooltip 與語音標籤只列有資料的時段；過期時整個膠囊變淡。
+    func testMissingWindowIsOmittedAndStaleUsageDims() throws {
         let reader = try makeReader()
         try #"{"updated_at":1792230970,"rate_limits":{"seven_day":{"used_percentage":41.2,"resets_at":1792800000}}}"#
             .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
@@ -276,7 +352,10 @@ final class AgentUsageTests: XCTestCase {
         refresh(view)
         var segment = try XCTUnwrap(view.arrangedSubviews.first as? NSButton)
         XCTAssertEqual(descendants(of: NSTextField.self, in: segment).map(\.stringValue), ["Claude 41% 7d"], "只顯示有資料的時段")
-        XCTAssertTrue(segment.accessibilityLabel()?.contains("5 小時沒有資料") == true)
+        let spoken = try XCTUnwrap(segment.accessibilityLabel())
+        XCTAssertTrue(spoken.contains("每週 41%"))
+        XCTAssertFalse(spoken.contains("5 小時"))
+        XCTAssertFalse(spoken.contains("沒有資料"))
         let usage = try XCTUnwrap(view.usages.first)
         XCTAssertEqual(segment.toolTip, AgentUsageStatusView.description(of: usage, now: now))
         XCTAssertEqual(segment.accessibilityLabel(), segment.toolTip)
@@ -316,12 +395,18 @@ final class AgentUsageTests: XCTestCase {
             XCTAssertEqual(ring.strokeColor(), color)
             XCTAssertEqual(ring.intrinsicContentSize, NSSize(width: 16, height: 16))
             let title = label.attributedStringValue
-            let periodIndex = title.length - 2
-            XCTAssertEqual(title.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, Typography.data)
-            XCTAssertEqual(title.attribute(.font, at: periodIndex, effectiveRange: nil) as? NSFont, Typography.data)
             label.effectiveAppearance.performAsCurrentDrawingAppearance {
-                let periodColor = title.attribute(.foregroundColor, at: periodIndex, effectiveRange: nil) as? NSColor
-                XCTAssertEqual(periodColor, NSColor.secondaryLabelColor.usingColorSpace(.sRGB))
+                let secondaryRanges = ["5h", "·", "7d"].map { (title.string as NSString).range(of: $0) }
+                for index in 0..<title.length {
+                    XCTAssertEqual(title.attribute(.font, at: index, effectiveRange: nil) as? NSFont, Typography.data)
+                    let color = title.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
+                    let isPeriod = secondaryRanges.contains { NSLocationInRange(index, $0) }
+                    let character = (title.string as NSString).substring(with: NSRange(location: index, length: 1))
+                    if character != " " {
+                        XCTAssertEqual(color, (isPeriod ? NSColor.secondaryLabelColor : .labelColor).usingColorSpace(.sRGB),
+                                       "\(expectedLabel) 位置 \(index)")
+                    }
+                }
             }
 
             let usage = try XCTUnwrap(view.usages.first)
@@ -335,11 +420,11 @@ final class AgentUsageTests: XCTestCase {
 
         let future = seconds + 3600
         try check(fiveHour: 42, weekly: 18, fiveHourReset: future, weeklyReset: future,
-                  label: "Claude 42% 5h", percent: 42, color: TechAccent.color)
+                  label: "Claude 42% 5h · 18% 7d", percent: 42, color: TechAccent.color)
         try check(fiveHour: 30, weekly: 50, fiveHourReset: future, weeklyReset: future,
-                  label: "Claude 50% 7d", percent: 50, color: .systemOrange)
+                  label: "Claude 30% 5h · 50% 7d", percent: 50, color: .systemOrange)
         try check(fiveHour: 90, weekly: 80, fiveHourReset: seconds, weeklyReset: future,
-                  label: "Claude 80% 7d", percent: 80, color: .systemRed)
+                  label: "Claude 0% 5h · 80% 7d", percent: 80, color: .systemRed)
     }
 
     func testWeeklyOnlyRingShowsResetInsteadOfMissingFiveHourWindow() throws {
@@ -357,7 +442,9 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(ring.percent, 0)
         XCTAssertEqual(ring.strokeColor(), TechAccent.color)
         let detail = AgentUsageStatusView.description(of: try XCTUnwrap(view.usages.first), now: now)
-        XCTAssertTrue(detail.contains("5 小時沒有資料；每週 已重設"))
+        XCTAssertTrue(detail.contains("每週 已重設"))
+        XCTAssertFalse(detail.contains("5 小時"))
+        XCTAssertFalse(detail.contains("沒有資料"))
         XCTAssertEqual(segment.toolTip, detail)
         XCTAssertEqual(segment.accessibilityLabel(), detail)
     }
@@ -389,7 +476,7 @@ final class AgentUsageTests: XCTestCase {
 
         waitUntil("按下後立刻讀到新數字") { view.usages.first?.fiveHour?.usedPercent == 61 }
         XCTAssertTrue((view.arrangedSubviews.first as? NSButton)?.isEnabled == true, "讀完後可以再按")
-        XCTAssertEqual(visibleLabelTexts(in: view).first, "Claude 61% 5h")
+        XCTAssertEqual(visibleLabelTexts(in: view).first, "Claude 61% 5h · 41% 7d")
         XCTAssertTrue(view.arrangedSubviews.first === button, "更新數字時沿用原本的按鈕")
         XCTAssertTrue(window.firstResponder === button, "按膠囊重讀後保留焦點")
         XCTAssertEqual(button.accessibilityLabel(), button.toolTip)
@@ -428,7 +515,7 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertEqual(status.window, window)
         XCTAssertEqual(status.frame.height, 24, accuracy: 0.5)
         XCTAssertGreaterThan(status.frame.width, 0)
-        XCTAssertEqual(visibleLabelTexts(in: status), ["Claude 42% 5h", "Codex 60% 7d"], "標題列讀取注入的用量快照與紀錄")
+        XCTAssertEqual(visibleLabelTexts(in: status), ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"], "標題列讀取注入的用量快照與紀錄")
         XCTAssertEqual(status.claudeState, .connected(hasData: true), "標題列讀取注入的 Claude 設定與腳本")
 
         controller.showSettings(nil)
@@ -518,7 +605,7 @@ final class AgentUsageTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h", "Codex 60% 7d"])
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"])
 
         controller.toggleFocusMode(nil)
         try assertTabBordersTrailingButtons(in: window)
@@ -565,7 +652,7 @@ final class AgentUsageTests: XCTestCase {
         layoutUsageToolbar(window)
         try assertUsageToolbarOrder(toolbar)
         XCTAssertGreaterThan(view.frame.width, 0)
-        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h", "Codex 60% 7d"])
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"])
 
         AgentUsagePreferences.enabledProviders = []
         refresh(view)
@@ -595,7 +682,7 @@ final class AgentUsageTests: XCTestCase {
         let view = try usageView(in: toolbar)
         try assertUsageToolbarOrder(toolbar)
         XCTAssertTrue(view.window === window, "新資料出現在同一個視窗")
-        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h", "Codex 60% 7d"])
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"])
 
         window.close()
         try fixture.writeTitlebarCodexUsage(percent: 80)
@@ -628,7 +715,7 @@ final class AgentUsageTests: XCTestCase {
         window.setContentSize(NSSize(width: 1180, height: 720))
         layoutUsageToolbar(window)
         XCTAssertTrue(view.window === window)
-        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h", "Codex 76% 7d"])
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h · 18% 7d", "Codex 76% 7d"])
     }
 
     func testClaudeUsageMenuDoesNotPromptWhenClaudeIsUnchecked() throws {

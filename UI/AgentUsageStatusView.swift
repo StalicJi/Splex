@@ -32,8 +32,8 @@ enum AgentUsagePreferences {
     }
 }
 
-/// 標題列的用量膠囊。每家畫一個圓環，取重設後顯示百分比較高的時段。
-/// 主視窗開啟期間每 30 秒重新讀取，點擊圓環所在的段落可立即更新。
+/// 標題列每家各有一個用量膠囊，列出所有時段，圓環畫套用重設規則後的最高用量。
+/// 主視窗開啟期間每 30 秒重新讀取，點擊任一膠囊可立即更新。
 @MainActor
 final class AgentUsageStatusView: NSStackView {
     private let usageSource: AgentUsageSource
@@ -68,7 +68,7 @@ final class AgentUsageStatusView: NSStackView {
         self.now = now
         self.prompt = prompt
         super.init(frame: .zero)
-        spacing = 0
+        spacing = Spacing.small
         alignment = .centerY
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([capsuleWidth, heightAnchor.constraint(equalToConstant: Self.height)])
@@ -180,21 +180,9 @@ final class AgentUsageStatusView: NSStackView {
             insertArrangedSubview(button, at: index)
         }
         capsuleWidth.constant = buttons.reduce(0) { $0 + $1.intrinsicContentSize.width }
+            + CGFloat(max(0, buttons.count - 1)) * spacing
         isHidden = buttons.isEmpty
-        needsDisplay = true
         if hadSegments != hasSegments { onSegmentPresenceChange?() }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard bounds.width > 0 else { return }
-        let accent = TechAccent.color.resolvedSRGB
-        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        Self.capsuleFillColor.setFill()
-        outline.fill()
-        accent.withAlphaComponent(0.30).setStroke()
-        outline.lineWidth = 1
-        outline.stroke()
     }
 
     private func segment(for provider: AgentUsageProvider, now: Date) -> UsageSegmentContent? {
@@ -202,9 +190,10 @@ final class AgentUsageStatusView: NSStackView {
             let description = Self.description(of: usage, now: now)
             let detail = provider == .claude && claudeState == .overridden
                 ? description + "。statusline 已被改掉，到設定頁重新接上" : description
-            let display = Self.displayedWindow(of: usage, now: now)
-            let text = "\(usage.provider.title) \(display.percent)%"
-            return UsageSegmentContent(text: text, period: display.period, percent: display.percent,
+            let windows = usage.windows.map {
+                UsageSegmentContent.Window(period: $0.shortTitle, percent: Self.displayedPercent($0.usage, now: now))
+            }
+            return UsageSegmentContent(text: usage.provider.title, windows: windows,
                                        detail: detail, alpha: Self.isStale(usage, now: now) ? Self.staleAlpha : 1)
         }
         guard provider == .claude else { return nil }
@@ -217,15 +206,6 @@ final class AgentUsageStatusView: NSStackView {
         default:
             return nil
         }
-    }
-
-    /// 已重設的時段以 0% 比較。同為 0% 時也要保留實際有資料的時段。
-    private static func displayedWindow(of usage: AgentUsage, now: Date) -> (period: String, percent: Int) {
-        let fiveHour = usage.fiveHour.map { displayedPercent($0, now: now) }
-        let weekly = usage.weekly.map { displayedPercent($0, now: now) }
-        if let fiveHour, fiveHour >= (weekly ?? 0) { return ("5h", fiveHour) }
-        // 用量讀取器只會回傳至少有一個時段的快照。
-        return ("7d", weekly ?? 0)
     }
 
     /// 超過這段時間沒更新就變淡。
@@ -251,8 +231,9 @@ final class AgentUsageStatusView: NSStackView {
 
     /// tooltip 與 VoiceOver：「Claude：5 小時 34%，2 小時 10 分後重設；每週 12%，3 天 4 小時後重設。更新於 17:40」。
     static func description(of usage: AgentUsage, now: Date) -> String {
-        let parts = [("5 小時", usage.fiveHour), ("每週", usage.weekly)].map { title, window -> String in
-            guard let window else { return "\(title)沒有資料" }
+        let parts = usage.windows.map { timedWindow -> String in
+            let title = timedWindow.detailTitle
+            let window = timedWindow.usage
             if window.isReset(at: now) { return "\(title) 已重設" }
             let percent = "\(title) \(Int(window.usedPercent.rounded()))%"
             guard let resetsAt = window.resetsAt else { return percent }
@@ -272,10 +253,34 @@ final class AgentUsageStatusView: NSStackView {
     }
 }
 
+private extension AgentUsage.Window {
+    var shortTitle: String {
+        let (number, isDays) = displayDuration
+        return isDays ? "\(number)d" : "\(number)h"
+    }
+
+    var detailTitle: String {
+        if minutes == Self.weeklyMinutes { return "每週" }
+        let (number, isDays) = displayDuration
+        return isDays ? "\(number) 天" : "\(number) 小時"
+    }
+
+    private var displayDuration: (number: String, isDays: Bool) {
+        let minutesPerDay: Double = 24 * 60
+        let isDays = minutes >= minutesPerDay
+        let value = minutes / (isDays ? minutesPerDay : 60)
+        return (value.formatted(.number.grouping(.never).precision(.fractionLength(0...2))), isDays)
+    }
+}
+
 private struct UsageSegmentContent {
+    struct Window {
+        let period: String
+        let percent: Int
+    }
+
     let text: String
-    var period: String?
-    var percent: Int?
+    var windows: [Window] = []
     let detail: String
     var alpha: CGFloat = 1
     var offersConnection = false
@@ -287,7 +292,7 @@ private final class UsageSegmentButton: NSButton {
     private let label = NSTextField(labelWithAttributedString: NSAttributedString())
     private let ring = AgentUsageRingView(percent: nil)
     private let content: NSStackView
-    private var segmentText: (primary: String, period: String?) = ("", nil)
+    private var segment: UsageSegmentContent?
     private static let horizontalPadding: CGFloat = 6
 
     init(provider: AgentUsageProvider) {
@@ -314,9 +319,9 @@ private final class UsageSegmentButton: NSButton {
     }
 
     func update(_ segment: UsageSegmentContent) {
-        segmentText = (segment.text, segment.period)
+        self.segment = segment
         updateLabel()
-        ring.percent = segment.percent
+        ring.percent = segment.windows.map(\.percent).max()
         toolTip = segment.detail
         setAccessibilityLabel(segment.offersConnection ? segment.text : segment.detail)
         alphaValue = segment.alpha
@@ -326,20 +331,35 @@ private final class UsageSegmentButton: NSButton {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateLabel()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let accent = TechAccent.color.resolvedSRGB
+        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
+        AgentUsageStatusView.capsuleFillColor.setFill()
+        outline.fill()
+        accent.withAlphaComponent(0.30).setStroke()
+        outline.lineWidth = 1
+        outline.stroke()
+        super.draw(dirtyRect)
     }
 
     private func updateLabel() {
+        guard let segment else { return }
         // AppKit 離屏繪製工具列時會把帶動態色的文字繪成同一灰階。先依所在外觀解析並保留透明度。
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let primary = NSColor.labelColor
-            let title = NSMutableAttributedString(string: segmentText.primary, attributes: [
-                .font: Typography.data, .foregroundColor: primary.usingColorSpace(.sRGB) ?? primary,
-            ])
-            if let period = segmentText.period {
-                let secondary = NSColor.secondaryLabelColor
-                title.append(NSAttributedString(string: " " + period, attributes: [
-                    .font: Typography.data, .foregroundColor: secondary.usingColorSpace(.sRGB) ?? secondary,
-                ]))
+            let font = Typography.data
+            func attributes(for color: NSColor) -> [NSAttributedString.Key: Any] {
+                [.font: font, .foregroundColor: color.usingColorSpace(.sRGB) ?? color]
+            }
+            let primary = attributes(for: .labelColor)
+            let secondary = attributes(for: .secondaryLabelColor)
+            let title = NSMutableAttributedString(string: segment.text, attributes: primary)
+            for (index, window) in segment.windows.enumerated() {
+                if index > 0 { title.append(NSAttributedString(string: " ·", attributes: secondary)) }
+                title.append(NSAttributedString(string: " \(window.percent)%", attributes: primary))
+                title.append(NSAttributedString(string: " \(window.period)", attributes: secondary))
             }
             label.attributedStringValue = title
         }

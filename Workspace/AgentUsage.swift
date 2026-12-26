@@ -1,6 +1,6 @@
 import Foundation
 
-/// AI CLI 的方案用量（5 小時與每週限制），顯示在底部狀態列。
+/// AI CLI 各用量時段的方案限制，顯示在標題列。
 ///
 /// 只讀本機檔案，不連網、不需要憑證：
 /// - Claude Code：由 Splex 接上的 statusline 轉接腳本經 `splex usage record-claude` 寫成 `~/.claude/splex-usage.json`，
@@ -8,7 +8,7 @@ import Foundation
 ///   `{"updated_at": 秒, "rate_limits": {"five_hour": {...}, "seven_day": {...}}}`，欄位見 Claude Code 的 statusline 文件）。
 ///   每個區間可以另外帶 `observed_at`（秒，該 session transcript 的修改時間），合併時用它分辨新舊，見 `AgentUsageWindow.fresher`。
 /// - Codex：Codex CLI 每次回應都在 `~/.codex/sessions/年/月/日/rollout-*.jsonl` 寫一筆含 `rate_limits` 的事件
-///   （`primary` 是 300 分鐘、`secondary` 是 10080 分鐘）。這是 Codex 的內部紀錄格式，沒有公開文件，改版時可能要跟著調整。
+///   （`primary`、`secondary` 的長度由 `window_minutes` 指定）。這是 Codex 的內部紀錄格式，沒有公開文件，改版時可能要跟著調整。
 enum AgentUsageProvider: String, CaseIterable, Sendable {
     case claude, codex
 
@@ -21,12 +21,36 @@ enum AgentUsageProvider: String, CaseIterable, Sendable {
 }
 
 struct AgentUsage: Equatable, Sendable {
+    struct Window: Equatable, Sendable {
+        static let fiveHourMinutes: Double = 300
+        static let weeklyMinutes: Double = 10_080
+
+        let minutes: Double
+        let usage: AgentUsageWindow
+    }
+
     static let staleInterval: TimeInterval = 10 * 60
     let provider: AgentUsageProvider
-    let fiveHour: AgentUsageWindow?
-    let weekly: AgentUsageWindow?
+    let windows: [Window]
     /// 數字最後一次更新的時間（快照或紀錄寫入的時間）。
     let updatedAt: Date
+
+    var fiveHour: AgentUsageWindow? { windows.first { $0.minutes == Window.fiveHourMinutes }?.usage }
+    var weekly: AgentUsageWindow? { windows.first { $0.minutes == Window.weeklyMinutes }?.usage }
+
+    init(provider: AgentUsageProvider, fiveHour: AgentUsageWindow?, weekly: AgentUsageWindow?, updatedAt: Date) {
+        let windows = [
+            fiveHour.map { Window(minutes: Window.fiveHourMinutes, usage: $0) },
+            weekly.map { Window(minutes: Window.weeklyMinutes, usage: $0) },
+        ].compactMap { $0 }
+        self.init(provider: provider, windows: windows, updatedAt: updatedAt)
+    }
+
+    fileprivate init(provider: AgentUsageProvider, windows: [Window], updatedAt: Date) {
+        self.provider = provider
+        self.windows = windows.sorted { $0.minutes < $1.minutes }
+        self.updatedAt = updatedAt
+    }
 
     func isStale(at now: Date) -> Bool {
         now.timeIntervalSince(updatedAt) > Self.staleInterval
@@ -43,11 +67,11 @@ struct AgentUsage: Equatable, Sendable {
         if provider == .codex {
             return updatedAt >= displayed.updatedAt ? self : displayed
         }
-        let merged = windows.keepingFresher(than: displayed.windows)
+        let merged = claudeWindows.keepingFresher(than: displayed.claudeWindows)
         return AgentUsage(provider: provider, fiveHour: merged.fiveHour, weekly: merged.weekly, updatedAt: merged.updatedAt)
     }
 
-    private var windows: AgentUsageWindows {
+    private var claudeWindows: AgentUsageWindows {
         AgentUsageWindows(fiveHour: fiveHour, weekly: weekly, updatedAt: updatedAt)
     }
 }
@@ -60,26 +84,26 @@ enum AgentUsageParser {
     }
 
     /// Codex rollout 紀錄：從檔尾往前找最後一筆有 `rate_limits` 的事件。`primary`／`secondary` 依
-    /// `window_minutes` 分辨 5 小時（300）與每週（10080），沒有分鐘數時照順序當成 5 小時與每週。
+    /// `window_minutes` 保留時段長度，沒有分鐘數時照順序當成 5 小時與每週。
     static func codex(fromRolloutTail text: String, fileDate: Date) -> AgentUsage? {
         for line in text.split(separator: "\n").reversed() where line.contains("\"rate_limits\"") {
             guard let data = line.data(using: .utf8),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let limits = findRateLimits(in: object)
+                  let limits = findRateLimits(in: object),
+                  (limits["limit_id"] as? String ?? "codex") == "codex"
             else { continue }
             let timestamp = (object["timestamp"] as? String).flatMap { ISO8601DateFormatter.withFractionalSeconds.date(from: $0) }
             let observedAt = timestamp ?? fileDate
-            var fiveHour: AgentUsageWindow?
-            var weekly: AgentUsageWindow?
-            for (key, isFirst) in [("primary", true), ("secondary", false)] {
+            let slots = [("primary", AgentUsage.Window.fiveHourMinutes), ("secondary", AgentUsage.Window.weeklyMinutes)]
+            let windows = slots.compactMap { key, defaultMinutes -> AgentUsage.Window? in
                 guard let raw = limits[key] as? [String: Any],
-                      let parsed = window(raw, percentKey: "used_percent", observedAt: observedAt)
-                else { continue }
-                let minutes = (raw["window_minutes"] as? Double) ?? (isFirst ? 300 : 10_080)
-                if minutes <= 24 * 60 { fiveHour = parsed } else { weekly = parsed }
+                      let parsed = window(raw, observedAt: observedAt)
+                else { return nil }
+                let minutes = raw["window_minutes"] as? Double ?? defaultMinutes
+                return AgentUsage.Window(minutes: minutes, usage: parsed)
             }
-            guard fiveHour != nil || weekly != nil else { continue }
-            return AgentUsage(provider: .codex, fiveHour: fiveHour, weekly: weekly, updatedAt: observedAt)
+            guard !windows.isEmpty else { continue }
+            return AgentUsage(provider: .codex, windows: windows, updatedAt: observedAt)
         }
         return nil
     }
@@ -93,8 +117,8 @@ enum AgentUsageParser {
         return nil
     }
 
-    private static func window(_ raw: Any?, percentKey: String, observedAt: Date) -> AgentUsageWindow? {
-        guard let raw = raw as? [String: Any], let percent = raw[percentKey] as? Double else { return nil }
+    private static func window(_ raw: [String: Any], observedAt: Date) -> AgentUsageWindow? {
+        guard let percent = raw["used_percent"] as? Double else { return nil }
         let resetsAt = (raw["resets_at"] as? Double).map(Date.init(timeIntervalSince1970:))
         return AgentUsageWindow(usedPercent: percent, resetsAt: resetsAt, observedAt: observedAt)
     }

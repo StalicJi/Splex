@@ -82,7 +82,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         usageBoxes.alignment = .leading
         usageBoxes.spacing = Spacing.tight
         let usageNote = NSTextField(wrappingLabelWithString: "在標題列顯示 5 小時與每週用量。")
-        usageNote.toolTip = "Claude Code 用量由 Splex 接上的 statusline 提供；Codex 讀 ~/.codex/sessions 的紀錄。"
+        usageNote.toolTip = "Claude Code 用量由 Splex 接上的 statusline 提供；Codex 讀 ~/.codex/sessions 的紀錄。Codex 有哪些時段依訂閱方案而定。"
         usageNote.font = Typography.text
         usageNote.textColor = .secondaryLabelColor
         usageNote.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true

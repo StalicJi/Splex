@@ -125,7 +125,7 @@ final class StatusLegendWindowController: NSWindowController {
             dataRow("子代理 2", "窗格標題列：這是第 2 個子代理"),
             dataRow("1 執行中/3", "Inspector：執行中的子代理／全部"),
             dataRow("新的 N、仍在等你 M", "工具列「需要注意」；Dock 只算新的"),
-            dataRow("Claude 34% 5h", "AI 用量；Claude 要先在標題列或設定裡接上 Claude Code"),
+            dataRow("Claude 34% 5h · 12% 7d", "AI 用量；Claude 要先在標題列或設定裡接上 Claude Code"),
         ]
     }
 
