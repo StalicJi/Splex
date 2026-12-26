@@ -141,6 +141,25 @@ final class SessionStatusTests: XCTestCase {
         }
     }
 
+    func testDarkStatusTextAndSymbolsContrastWithAllChromeBackgrounds() throws {
+        let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        let ghostty = ANSIPalette(red: color(0xCC6666), green: color(0xB5BD68),
+                                  yellow: color(0xF0C674), brightBlack: color(0x666666))
+        let muted = ANSIPalette(red: color(0xA44242), green: color(0x183426),
+                                yellow: color(0x594719), brightBlack: color(0x4A4A4A))
+        for (theme, palette) in [("Ghostty", ghostty), ("偏暗", muted)] {
+            for status in SessionStatus.allCases {
+                let text = StatusColors.color(for: status, palette: palette, appearance: appearance)
+                let symbol = StatusColors.symbolColor(for: status, palette: palette, appearance: appearance)
+                for background in [0x0A0A0A, 0x141414, 0x2B2B2B] {
+                    let label = "\(theme) \(status) / \(String(background, radix: 16))"
+                    XCTAssertGreaterThanOrEqual(text.contrastRatio(with: color(background)), 4.5, "文字 \(label)")
+                    XCTAssertGreaterThanOrEqual(symbol.contrastRatio(with: color(background)), 4.5, "符號 \(label)")
+                }
+            }
+        }
+    }
+
     func testWellContrastedThemeColorIsKeptAsIs() throws {
         let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
         let red = color(0xF38BA8)

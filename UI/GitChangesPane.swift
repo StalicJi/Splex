@@ -91,9 +91,11 @@ final class GitChangesPane: NSObject, NSOutlineViewDataSource, NSOutlineViewDele
         if #available(macOS 11.0, *) { outline.style = .fullWidth }
         outline.dataSource = self
         outline.delegate = self
+        outline.backgroundColor = MainWindowSurface.textPanel
         outline.setAccessibilityLabel("變更檔案")
         let outlineScroll = NSScrollView()
         outlineScroll.documentView = outline
+        outlineScroll.backgroundColor = MainWindowSurface.textPanel
         outlineScroll.hasVerticalScroller = true
         outlineScroll.borderType = .noBorder
         outlineScroll.drawsBackground = false

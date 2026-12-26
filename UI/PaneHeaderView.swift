@@ -320,7 +320,7 @@ final class PaneHeaderView: NSView {
 
     private func applyBackground() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (paneBackground ?? .windowBackgroundColor).cgColor
+            layer?.backgroundColor = (paneBackground ?? MainWindowSurface.windowPanel).cgColor
         }
     }
 

@@ -122,7 +122,7 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         table.allowsMultipleSelection = true
         table.columnAutoresizingStyle = .noColumnAutoresizing
         table.gridStyleMask = []
-        table.backgroundColor = .textBackgroundColor
+        table.backgroundColor = MainWindowSurface.textPanel
         if #available(macOS 11.0, *) { table.style = .plain }
         table.dataSource = self
         table.delegate = self
@@ -144,7 +144,7 @@ final class GitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         horizontalScroller.setAccessibilityLabel("水平捲動")
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = .textBackgroundColor
+        scrollView.backgroundColor = MainWindowSurface.textPanel
 
         messageLabel.textColor = .secondaryLabelColor
         messageLabel.font = Typography.text

@@ -777,12 +777,12 @@ final class GitHistoryViewController: NSViewController {
     }
 }
 
-/// 蓋在終端機上面，需要不透明的背景；用系統視窗背景色，跟著淺色／深色外觀變化。
+/// 蓋在終端機上面，使用隨外觀切換的不透明底色。
 private final class OpaqueBackgroundView: NSView {
     override var isOpaque: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
+        MainWindowSurface.gitHistory.setFill()
         dirtyRect.fill()
     }
 }

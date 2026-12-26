@@ -461,6 +461,73 @@ final class GitHistoryViewTests: XCTestCase {
             .contains { !$0.isHiddenOrHasHiddenAncestor }, "不用系統分段控制")
     }
 
+    func testHistoryPaletteAndScreenshotsInDarkAndLight() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setContentSize(NSSize(width: 1280, height: 640))
+        controller.toggleGitHistory(nil)
+        waitUntil("Commit 詳情載入") { visibleTexts(in: window).contains("1. 第一點") }
+        let savedScope = UserDefaults.standard.object(forKey: "SplexGitChangesScope")
+        defer { UserDefaults.standard.set(savedScope, forKey: "SplexGitChangesScope") }
+        try selectScope(.singleFile, in: window)
+
+        let history = try gitHistory(in: window)
+        let root = history.view
+        let cards = descendants(of: GitPaneCard.self, in: root).filter { !$0.isHiddenOrHasHiddenAncestor }
+        XCTAssertEqual(cards.count, 3)
+        let diff = try XCTUnwrap(descendants(of: GitDiffView.self, in: root).first { !$0.isHiddenOrHasHiddenAncestor })
+        let scroll = try XCTUnwrap(descendants(of: NSScrollView.self, in: diff).first)
+        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
+        waitUntil("假 repo 的 diff 載入") { table.numberOfRows > 0 }
+        diff.show(GitDiff(lines: [
+            GitDiffLine(kind: .hunkHeader, text: "@@ -1,2 +1,2 @@"),
+            GitDiffLine(kind: .deletion, text: "-let n = 2"),
+            GitDiffLine(kind: .addition, text: "+let n = 3"),
+            GitDiffLine(kind: .context, text: " print(n)"),
+        ], isBinary: false, isTruncated: false), path: "Scale.swift")
+        history.beginSearch()
+        XCTAssertFalse(history.branchPicker.view.isHiddenOrHasHiddenAncestor)
+
+        let files = try XCTUnwrap(descendants(of: NSScrollView.self, in: root).first { $0.accessibilityLabel() == "全部變更" })
+        let outlines = descendants(of: NSOutlineView.self, in: root)
+        XCTAssertEqual(outlines.count, 2, "逐檔清單與檔案樹")
+        let fileText = GitTextPane(wraps: false).textView
+        for (name, appearanceName) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+            window.appearance = appearance
+            window.contentView?.layoutSubtreeIfNeeded()
+            let bitmap = try capturePaletteScreenshot(of: root, named: "git-history-\(name)", in: self)
+            let dark = appearanceName == .darkAqua
+            appearance.performAsCurrentDrawingAppearance {
+                let panel = dark ? NSColor(srgbRed: 20 / 255, green: 20 / 255, blue: 20 / 255, alpha: 1)
+                    : NSColor.textBackgroundColor.resolvedSRGB
+                let backdrop = dark ? NSColor(srgbRed: 10 / 255, green: 10 / 255, blue: 10 / 255, alpha: 1)
+                    : NSColor.windowBackgroundColor.resolvedSRGB
+                let inset = Int(3 * CGFloat(bitmap.pixelsWide) / root.bounds.width)
+                var channels = [UInt](repeating: 0, count: bitmap.samplesPerPixel)
+                bitmap.getPixel(&channels, atX: inset, y: inset)
+                let expectedBackdrop = [backdrop.redComponent, backdrop.greenComponent, backdrop.blueComponent]
+                for (actual, expected) in zip(channels, expectedBackdrop) {
+                    XCTAssertEqual(CGFloat(actual) / 255, expected, accuracy: 1 / 255, "\(name) Git 歷史的畫面底色")
+                }
+                for view in (cards.map { $0 as NSView }) + [history.branchPicker.view] {
+                    view.updateLayer()
+                    let color = view.layer?.backgroundColor.flatMap(NSColor.init(cgColor:))
+                    XCTAssertEqual(color?.resolvedSRGB, panel, "\(name) \(type(of: view))")
+                }
+                let listColor = dark ? panel : NSColor.controlBackgroundColor.resolvedSRGB
+                for outline in outlines {
+                    XCTAssertEqual(outline.backgroundColor.resolvedSRGB, listColor)
+                    XCTAssertEqual(outline.enclosingScrollView?.backgroundColor.resolvedSRGB, listColor)
+                }
+                for color in [table.backgroundColor, scroll.backgroundColor, files.backgroundColor, fileText.backgroundColor] {
+                    XCTAssertEqual(color.resolvedSRGB, panel, "\(name) diff、檔案清單與檔案內容使用卡片底色")
+                }
+            }
+        }
+    }
+
     /// 清單有焦點時按 b、選單的「尋找…」（⌘F）都進到標題列的輸入框；選了分支只切換檢視，選 HEAD 回來。
     func testSearchFieldSwitchesBranchAndBack() throws {
         let manager = makeManager()

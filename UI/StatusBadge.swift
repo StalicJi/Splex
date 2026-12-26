@@ -232,10 +232,11 @@ enum StatusColors {
     /// 動態顏色的 provider 不在 main actor 上執行，也要讀得到。
     nonisolated static let minimumTextContrast: CGFloat = 4.5
 
-    /// 狀態符號的顏色：WAIT 的實心圓直接用主題原本的黃（使用者要「黃全滿」，淺色外觀下調到 4.5:1 會變成橄欖色，
-    /// 跟原本的 WAIT 色塊同一個顏色）；其他狀態同 `color(for:)`。
+    /// 淺色外觀的 WAIT 實心圓沿用主題原色（使用者要「黃全滿」）；深色外觀的符號與文字採用相同的對比基準。
     static func symbolColor(for status: SessionStatus, palette: ANSIPalette?, appearance: NSAppearance) -> NSColor {
-        guard status == .waiting else { return color(for: status, palette: palette, appearance: appearance) }
+        guard status == .waiting, !Chrome.isDark(appearance) else {
+            return color(for: status, palette: palette, appearance: appearance)
+        }
         var result = NSColor.labelColor
         appearance.performAsCurrentDrawingAppearance { result = baseColor(of: status, palette: palette).resolvedSRGB }
         return result
@@ -245,7 +246,7 @@ enum StatusColors {
     static func color(for status: SessionStatus, palette: ANSIPalette?, appearance: NSAppearance) -> NSColor {
         var result = NSColor.labelColor
         appearance.performAsCurrentDrawingAppearance {
-            let background = NSColor.windowBackgroundColor.resolvedSRGB
+            let background = Chrome.isDark(appearance) ? Chrome.selected : .windowBackgroundColor
             result = baseColor(of: status, palette: palette).resolvedSRGB
                 .adjusted(toContrast: minimumTextContrast, against: background)
         }

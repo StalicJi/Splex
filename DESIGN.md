@@ -14,18 +14,22 @@ colors:
   tech-accent-dark: "#46D2F0"
   tech-accent-light: "#0E93B8"
   tech-accent-text-light: "#0B6E8A"
-  chrome-titlebar-dark: "#0F131A"
-  chrome-panel-dark: "#0E1218"
-  chrome-statusbar-dark: "#0D1016"
-  chrome-hairline-dark: "#1E2430"
+  chrome-titlebar-dark: "#0A0A0A"
+  chrome-panel-dark: "#141414"
+  chrome-statusbar-dark: "#0A0A0A"
+  chrome-hairline-dark: "#2B2B2B"
   chrome-titlebar-light: "#F3F5F8"
   chrome-panel-light: "#EEF1F5"
   chrome-statusbar-light: "#F3F5F8"
   chrome-hairline-light: "#DADFE6"
-  chrome-selected-dark: "#141A24"
+  chrome-selected-dark: "#2B2B2B"
   chrome-selected-light: "#FFFFFF"
-  chrome-hover-dark: "#11161F"
+  chrome-hover-dark: "#1F1F1F"
   chrome-hover-light: "#F9FAFC"
+  terminal-background-dark: "#141414"
+  git-history-background-dark: "#0A0A0A"
+  git-pane-background-dark: "#141414"
+  issues-background-dark: "#141414"
 typography:
   text:
     fontFamily: "SF Pro Text, -apple-system, system-ui, sans-serif"
@@ -138,7 +142,7 @@ components:
 
 Splex 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。狀態欄位是一欄可以由上而下一眼掃完的狀態圓點：綠色實心＝RUN、空心＝IDLE、黃色實心＝WAIT（使用者 2026-11-22 決定拿掉 WAIT／RUN／IDLE 狀態字），讓「哪個 agent 在等我」一眼看得出來。
 
-外框使用固定色盤，深色外觀用石墨色盤，淺色外觀用淺灰色盤，搭配單一青色強調色 Tech Accent（使用者 2026-12-26 決定）。視窗結構、SF Pro 與 SF Mono 字體、SF Symbols 沿用 macOS 原生樣式，自動跟隨外觀與輔助功能設定。狀態色沿用 Ghostty 主題的 ANSI 色盤與系統色退回規則，RUN 固定用亮綠。外框以 12pt 為主，層次來自字重、大寫、反白、底色明暗與細分隔線。
+主視窗深色外觀採用 BridgeMind 的中性黑灰色盤（使用者 2026-12-27 決定），淺色外觀沿用淺灰色盤，搭配單一青色強調色 Tech Accent（使用者 2026-12-26 決定）。視窗結構、SF Pro 與 SF Mono 字體、SF Symbols 沿用 macOS 原生樣式，自動跟隨外觀與輔助功能設定。狀態色沿用 Ghostty 主題的 ANSI 色盤與系統色退回規則，RUN 固定用亮綠。外框以 12pt 為主，層次來自字重、大寫、反白、底色明暗與細分隔線。
 
 密度高而安靜：開著（RUN、IDLE）是預設狀態，不需要被強調；顏色只出現在狀態與可操作元素上；狀態不畫色塊。
 
@@ -154,10 +158,10 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 外框底色與細線用 Chrome，強調色用 Tech Accent，文字以 macOS 系統語意色為主。狀態色照原有的終端機主題規則解析，終端機卡片與間隙繼續跟隨終端機主題。frontmatter 中的系統色是淺色外觀下的退回值。
 
 ### Primary
-- **Prompt Yellow**（WAIT，主題 ANSI yellow，退回 `systemYellow`）：WAIT 的實心圓直接用主題原色、不做對比調整（淺色外觀下調到 4.5:1 會變成橄欖色，認不出是黃；使用者 2026-11-22 要「黃全滿」），跟原本的 WAIT 色塊同一個顏色；計數數字是文字，照 Legible Text Rule 調整。
+- **Prompt Yellow**（WAIT，主題 ANSI yellow，退回 `systemYellow`）：淺色外觀的 WAIT 實心圓用主題原色（使用者 2026-11-22 要「黃全滿」）。深色外觀的實心圓與兩種外觀的計數數字依 Legible Text Rule 調整。
 
 ### Secondary
-- **Running Green**（RUN，固定色：深色外觀 `#4CD964`、淺色外觀 `#18773A`，不取主題 ANSI green）：Sidebar、Tab 列、窗格標題列、狀態列、Inspector 的 RUN 符號，以及子代理計數與「檢查通過」符號。理由：常見主題（例如 Ghostty 預設）的綠偏橄欖色，小符號看起來接近灰白，認不出在跑。兩個值本身都對 `windowBackgroundColor` 達到 4.5:1。
+- **Running Green**（RUN，固定色：深色外觀 `#4CD964`、淺色外觀 `#18773A`，不取主題 ANSI green）：Sidebar、Tab 列、窗格標題列、狀態列、Inspector 的 RUN 符號，以及子代理計數與「檢查通過」符號。理由：常見主題（例如 Ghostty 預設）的綠偏橄欖色，小符號看起來接近灰白，認不出在跑。兩個值本身都對各自外觀的對比基準達到 4.5:1。
 - **Failure Red**（FAIL，主題 ANSI red，退回 `systemRed`）：啟動失敗與長指令失敗的符號，以及我的單檢視「更新失敗」的符號。
 - **Exited Gray**（IDLE／EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：閒置與已結束的符號。
 
@@ -165,7 +169,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Label**（`labelColor`）：名稱與主要文字，含選取中 Tab 的名稱。
 - **Secondary Label**（`secondaryLabelColor`）：區段標題、branch、路徑、數量、快捷鍵、Tab 編號、工具按鈕圖示。
 - **Quaternary Label**（`quaternaryLabelColor`）：Inspector 分組卡片的底色以此色的一半濃度繪製。
-- **Window Background**（`windowBackgroundColor`）：狀態文字對比的計算基準。
+- **Window Background**（`windowBackgroundColor`）：淺色外觀的狀態文字對比基準。
 ### Tech Accent
 - **Tech Accent**（使用者 2026-12-26 決定）取代 App 裡的 `controlAccentColor`，系統控制項仍使用自己的焦點環。深色用 `#46D2F0`，淺色框線與圖形用 `#0E93B8`，淺色文字用 `#0B6E8A`（對白底 ≥4.5:1）。狀態列的文字按鈕「重新啟動已結束的終端機」用 Tech Accent，只有目前 Workspace 有已結束的終端機時才出現。
 
@@ -174,13 +178,13 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 | 外觀 | 標題列 | Sidebar 與 Inspector（panel） | 狀態列 | 細線（hairline） | 選取 | 滑過 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 深色 | `#0F131A` | `#0E1218` | `#0D1016` | `#1E2430` | `#141A24` | `#11161F` |
+| 深色 | `#0A0A0A` | `#141414` | `#0A0A0A` | `#2B2B2B` | `#2B2B2B` | `#1F1F1F` |
 | 淺色 | `#F3F5F8` | `#EEF1F5` | `#F3F5F8` | `#DADFE6` | `#FFFFFF` | `#F9FAFC` |
 
 ### Named Rules
 **The Borrowed Palette Rule.** 狀態色一律從 `ANSIPalette` 解析（`StatusColors.resolve`），沒有主題時退回對應的系統色。不要為狀態寫死自訂色值。
 
-**The Legible Text Rule.** 狀態符號與計數（WAIT／RUN／IDLE／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。
+**The Legible Text Rule.** 狀態符號與計數（WAIT／RUN／IDLE／EXIT／FAIL）的對比至少 4.5:1。深色是以主視窗最亮的選取底色 `#2B2B2B` 為基準，淺色以 `windowBackgroundColor` 為基準（WAIT 實心圓沿用主題原色）。不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。
 
 **The One Plate Rule.** 狀態一律只用彩色符號，不畫有色色塊（WAIT 原本是唯一的黃色色塊，使用者 2026-11-22 決定拿掉，改成黃色實心圓）。選取中的 Tab 與 Sidebar 選取卡片共用 Chrome 色表的「選取」底色。新增狀態或元件不得引入有色色塊（標題列用量膠囊的淡青色底，以及我的單的藍點與 Closed 膠囊是下文寫明的例外）。
 
@@ -229,7 +233,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 外框的深度來自固定色盤的明暗層次與 1pt 細線。Sidebar 與 Inspector 都用 Chrome 的實色底，快速跳轉面板保留 macOS 選單材質，內容區使用終端機背景。
 
-終端機區域的間隙底色比卡片背景暗一階（淺色外觀疊 6% 黑、深色外觀疊 35% 黑），卡片再加 1pt 外框，靠底色差分出卡片。
+終端機區域的間隙底色比卡片背景暗一階（淺色外觀疊 6% 黑、深色外觀疊 50% 黑，預設底色會得到 `#0A0A0A`，自訂主題也採用相同比例），卡片再加 1pt 外框，靠底色差分出卡片。
 
 **The Accent Glow Rule.** 使用者 2026-12-26 決定將卡片光暈限於多窗格時的作用中窗格卡片、Sidebar 選取卡片與 Inspector 作用中 AI 卡片。光暈使用 Tech Accent，無位移，並指定固定形狀（`shadowPath`），避免依卡片內容做離屏繪製。`shadowRadius` 約為設計稿 CSS blur 的一半。作用中窗格的半徑為 8pt、不透明度 20%，Sidebar 選取卡片為 8pt、12%，Inspector 作用中 AI 卡片為 6pt、14%。RUN、WAIT 狀態圓點以各自的狀態色畫光暈，半徑為 6～8pt。淺色外觀的卡片改畫 3pt、Tech Accent 12% 的實心外圈，狀態圓點改畫 2pt 淡色外圈。
 
@@ -287,7 +291,7 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 - **選取：** 用 Chrome 色表的「選取」底色、1pt 細框及 Accent Glow Rule 的光暈（淺色外觀為外圈）。細框對所在背景至少 3:1，依 Accent Glow Rule 選擇 Tech Accent 或備援色。文字顏色不反白，Sidebar 取得鍵盤焦點時細框從 1pt 加粗為 2pt，深色與淺色外觀相同（使用者 2026-12-26 決定）。
 
 ### Pane Card（終端機窗格，`TerminalAreaView`）
-- **結構：** 窗格標題列（`PaneHeaderView`，32pt）在上、終端機在下，拼成一張 8pt 圓角卡片；卡片背景是終端機主題的背景色，沒有設定時用 `windowBackgroundColor`。
+- **結構：** 窗格標題列（`PaneHeaderView`，32pt）在上、終端機在下，拼成一張 8pt 圓角卡片；窗格標題列與已結束窗格的佔位畫面跟隨終端機背景。Ghostty 未自訂背景或主題時，深色外觀使用 `#141414`，淺色外觀使用淡灰底 `#ECEEF1`。
 - **名稱：** Data 字型（11pt SF Mono）、`secondaryLabelColor`（使用者 2026-11-22 比照 BridgeMind 決定）；作用中窗格的名稱加粗（semibold，`Typography.dataEmphasized`），其他和後面的目錄同樣式。
 - **外框：** 每張卡片都有 1pt `separatorColor` 外框，圓角與卡片一致，蓋在終端機與變暗覆蓋層上面。
 - **作用中窗格：** 有兩個以上窗格時，作用中那張用 1pt 外框（提高對比時為 2pt），對終端機主題背景至少 3:1，依 Accent Glow Rule 選擇 Tech Accent 或備援色。由終端機主題背景的明暗決定採用深色或淺色外觀的候選順序。卡片加上 Accent Glow Rule 的光暈（淺色外觀為外圈），非作用中的終端機蓋上 Ghostty `unfocused-split-opacity` 的半透明顏色；只有一個窗格時不強調。
@@ -338,6 +342,7 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 - **任務列**（內容區頂端）：任務走到哪、下一步做什麼、生命週期動作。進行中是「審閱變更」；審閱中是「繼續修改」＋「合併…」；清理未完成是「重試清理」；⋯ 選單放「丟棄任務…」「只移除紀錄…」。有未貼上的意見時顯示「意見 N」。Focus Mode 只收終端機外框，審閱中任務列保留。`branch ← 基底 · {agent}` 的最後一段是任務的 agent（claude 或 codex），中段截斷，`· {agent}` 保得住。
 - **檢查短句**：直接接在任務狀態字後面，寫成「符號＋短句」（例如 `審閱中 ·` 後面接失敗符號 `xmark.circle.fill` 與「測試失敗」），不另加分隔線、不能點擊，細節看 tooltip。名稱在短句裡最多 12 字（中段截斷，完整名稱在 tooltip）。窄視窗時壓縮優先度是：下一步、錯誤訊息、`branch ← 基底 · {agent}`、檢查短句、任務名稱，狀態字、檢查符號與按鈕不壓縮。任務列不放執行或停止檢查。「意見 N」只算程式碼意見。
 - **審閱畫面**：只負責內容——摘要、並排切換、意見 (N)、「貼到 {agent}」（⌘↩；選單的標題固定為中性的「貼上審閱意見」）、重新整理（⌘R）、檔案清單與 diff。不放任何生命週期動作；離開審閱不丟意見。
+- 任務審閱沿用 Git 歷史的深色底色。摘要列、搜尋欄外圍與簡報面板是 `#0A0A0A`，逐檔清單、全部變更清單與 diff 是 `#141414`。
 - **簡報面板**（`TaskBriefPanel`，審閱畫面右欄，寬 320pt，可收合）：沒有標題，三段用 Subsection Title——任務描述（原文）、驗收條件（沒有時整段隱藏；勾選框清單，右側 `k/N`）、檢查（右側摘要 `k/N 通過`／`檢查中`，過期加「（過期）」，加「執行檢查／停止檢查」）。Project 沒有檢查時只有標題與「編輯檢查…」。每個步驟一列：符號、名稱、右側耗時（`skipped` 寫「略過」，`pending` 留白、名稱轉灰但維持可讀對比）。失敗或逾時的步驟預設展開：指令與結束碼（被訊號結束寫訊號名稱）、輸出尾段（Data 字型、可捲動、最高 150pt）、勾選框「貼到 {agent} 時附上這段」、「完整輸出…」（用系統預設 App 開 log，沒有 log 時停用）；結束碼 127 加一行找不到指令的提示。檢查改了檔案時，步驟清單下方列出至多 5 個路徑（其餘寫「等 N 個」）與一行「合併時會一起帶入；不需要的話加進 .gitignore」。面板正常狀態不顯示說明行，也不放生命週期動作。
 - **簡報面板的顯示與收起**：「顯示方式 › 顯示／隱藏簡報」（⌃⌘B）切換，同一次 App 執行期間記住；「任務 › 執行／停止檢查」是 ⌥⌘K。審閱畫面寬度小於 681pt 時面板自動收起（維持 640pt 最小視窗），不是被裁切；選單開關的狀態不變。
 
@@ -348,8 +353,8 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 - 儲存驗證失敗時保留輸入，紅字提示指出有問題的清單與列，並選取該行。建立任務時的初始化錯誤由新任務表單顯示。
 
 ### Git 歷史（`GitHistoryViewController`）
-唯讀的 commit 歷史，排成三張跟終端機窗格同樣子的卡片（`GitPaneCard`），不用 Fork 式的版型（使用者 2026-11-22 決定）。
-- **卡片：** 32pt 標題列（`PaneHeaderView.height`），標題是 Data Emphasized 的灰色等寬字（`commit <短 SHA>`；日誌卡片沒有標題字，標題列就是輸入框）；8pt 圓角、1pt `separatorColor` 外框；卡片之間與邊緣留 `PaneCard.gap` 8pt。背景是 `textBackgroundColor`，不用終端機主題色：diff 與語法上色照系統外觀設計，主題與系統外觀不一致時會看不清楚。標題列按鈕是 24×24 的純圖示（12pt regular）或 11pt 文字按鈕。
+唯讀的 commit 歷史，排成三張跟終端機窗格同樣子的卡片（`GitPaneCard`），不用 Fork 式的版型（使用者 2026-11-22 決定）。卡片之間的畫面底色在深色外觀是 `#0A0A0A`，淺色是 `windowBackgroundColor`。
+- **卡片：** 32pt 標題列（`PaneHeaderView.height`），標題是 Data Emphasized 的灰色等寬字（`commit <短 SHA>`；日誌卡片沒有標題字，標題列就是輸入框）；8pt 圓角、1pt `separatorColor` 外框；卡片之間與邊緣留 `PaneCard.gap` 8pt。卡片、diff、檔案清單與分支面板的底色在深色外觀是 `#141414`，淺色是 `textBackgroundColor`。diff 的增刪底色與語法上色跟隨系統外觀。標題列按鈕是 24×24 的純圖示（12pt regular）或 11pt 文字按鈕。
 - **排列：** 左邊 `git log`（偏好 440pt，優先權低於 Sidebar 的保持優先權，視窗窄時先縮；拖曳中間的 8pt 間隙調整，最小 240pt）；右上 `commit`，高度跟著內容；右下是「變更／檔案樹」。⌥⌘B 收合日誌卡片，收合按鈕放在 commit 卡片標題列的最左邊，收合後仍看得到。
 - **git log 卡片：** 標題列只有輸入框（見「標題列輸入框」）與重新整理（⌘R）。每筆 commit 一行 26pt：分支圖、短 SHA（灰）、第一個 ref（Data 字型、連結色，本機分支 `⎇ name`、遠端 `origin/name`、tag `tag: name`，可以點；其餘寫灰色 `+N`，完整清單在 tooltip 與 commit 卡片，標題才有空間）、標題（conventional commit 前綴粗體）、作者（80pt 固定欄寬、每列上下對齊，整列放不下才縮；Data 字型灰字，太長截尾，tooltip 有完整名字與 email）、24 小時制時間（`23:12`）。日期分組是 24pt 列、11pt 粗體灰字。分支圖第一條線用強調色，支線輪流用 teal、purple、pink、orange、indigo、brown、cyan，避開黃綠紅（使用者 2026-11-22 決定支線要有顏色）。
 - **commit 卡片：** 標題寫 `commit <短 SHA>`，標題列右側是「複製 hash」（複製後短暫改成「已複製」）、「翻譯」（連結色）、回到終端機（Esc）。內容是標題、一行狀態列式資訊（作者 │ 時間 │ parent │ refs │ N 個檔案，Data 字型、12pt 細分隔線；email 在作者的 tooltip），以及內文。不放作者頭像。
@@ -359,7 +364,7 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 - **跳到 commit：** 在目前檢視的歷史裡就留在原本的分支選取，並捲到日誌最上面（下面內容不夠時捲到底），還沒載入就往下讀到找到為止，標題列寫「正在找 <短 SHA>…（Esc 取消）」；不在就切到包含它的分支（HEAD、本機、遠端的順序）；沒有分支包含就從它自己往回檢視。
 
 ### 我的單檢視（`GitLabViewController`）
-- **位置與層級：** 掛在內容區 column 層，連任務列一起蓋住，整個視窗共用一個開關（不是每個 Workspace 各自開），切換 Workspace 時保持開著，Sidebar 照常可用。開著時底下的終端機外框、Git 歷史、審閱一律隱藏，各自的狀態不動，關掉就依原狀態顯示。背景是 `windowBackgroundColor`，不用卡片包住（內容區不用圓角卡片）。
+- **位置與層級：** 掛在內容區 column 層，連任務列一起蓋住，整個視窗共用一個開關（不是每個 Workspace 各自開），切換 Workspace 時保持開著，Sidebar 照常可用。開著時底下的終端機外框、Git 歷史、審閱一律隱藏，各自的狀態不動，關掉就依原狀態顯示。深色底色是 `#141414`，淺色是 `windowBackgroundColor`，不用卡片包住（內容區不用圓角卡片）。
 - **工具列**（36pt）：左邊用 16pt 的官方標誌表示來源（GitLab 是官方三色狐狸 `#E24329`／`#FC6D26`／`#FCA326`，圖檔本身帶色；GitHub 的官方標誌是單色 template 圖、用 `secondaryLabelColor`；tooltip 與語音名稱是「GitHub」／「GitLab」），隔 8pt 接摘要（`secondaryLabelColor`，張數、時間、`#編號` 用 Data 字型，說明文字與專案名稱用 Text）：GitHub 專案是 GitHub 標誌加「Splex · Issue 2 · 00:41 更新」，GitLab 專案是 GitLab 標誌加「api-v2 · Task 7 · 00:41 更新」；範圍對不到時 Section Header 寫「我的單」（中文不大寫）、摘要留白；範圍判斷超過 300ms 才顯示「我的單」加「讀取中…」，專案資料讀取中寫「Splex · 讀取中…」。專案名稱取篩選後第一張單的 `projectPath` 最後一段，沒有單時取 origin 路徑的最後一段；張數只算篩選後的單，全部 0 張時只寫專案名稱與更新時間。右邊是和 Git 歷史共用的 `ContentHeaderButtons`：兩顆無框的 `secondaryLabelColor` 圖示，`arrow.clockwise`（tooltip「重新整理（⌘R）」，讀取中停用）與 `xmark`（tooltip「關閉（Esc）」）；Git 歷史的 `xmark` tooltip 是「回到終端機（Esc）」。我的單寫「關閉」，因為關掉後回到的可能是審閱或 Git 歷史。清單只顯示目前 Workspace 的 git origin 對得上的單，來源是 GitHub 或設定的 GitLab。
 - **左右分欄**（`NSSplitView`，`autosaveName` 為 `SplexGitLabSplit`）：左欄清單預設 340pt、範圍 260～480pt，右欄詳細內容最小 320pt。
 - **清單列：** 兩層：類型段（Section Header 樣式，`TASK`、`ISSUE`，右側 Data 字型的張數；其他類型依名稱排在後面，0 張的段不顯示；GitHub 的單一律歸 `ISSUE`）→ 單，沒有專案列，單不縮排。段標題是 group row：28pt 的灰底橫條（`InspectorGroup.fill`，6pt 圓角，不用彩色），和選取列同寬，第二段起橫條上方留 12pt 段落間距；不吸在上緣（吸住時系統會加橫幅與底線，和其他段標題不一致）。段標題的張數和單的相對時間右緣對齊。段內先列開著的單、再列已關閉的單（最近 30 天內關閉），各自依更新時間新到舊；段標題的張數只算開著的單。單的每列先顯示標題（Text，最多 2 行、結尾截斷，tooltip 是完整標題），下面是 Data 字型的 `#編號` 與新動態標記，右側是相對時間；已關閉的單標題改 `secondaryLabelColor`；專案名稱在標題列，語音名稱仍念完整的 `專案#編號`。方向鍵跳過段標題與「已關閉」子標題。選取列沿用 Git 歷史清單的無彩灰底（`isEmphasized = false`），不畫卡片。選取只在目前專案的單裡：範圍換到另一個專案時選新清單的第一張（不算已讀）。
@@ -418,7 +423,7 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 ### Do:
 - **Do** 所有狀態顯示都使用 `StatusBadge`，不要另做圓點或彩色標籤（例外：我的單的藍色新動態點、未讀留言紅圈與 Closed 膠囊，見「我的單檢視」）。
 - **Do** 狀態色從 `StatusBadge.palette`（主題 ANSI 色盤）解析，退回系統色。
-- **Do** 狀態符號與計數對 `windowBackgroundColor` 維持 ≥4.5:1。
+- **Do** 狀態符號與計數對深色選取底 `#2B2B2B` 或淺色 `windowBackgroundColor` 維持 ≥4.5:1，WAIT 的淺色實心圓沿用主題原色。
 - **Do** 讓 RUN、IDLE 保持安靜：Tab 列不為它們顯示旗標。
 - **Do** 層次只用字重、大寫、反白與細分隔線，字級固定 12pt（等寬 11pt）。
 - **Do** 每個狀態都搭配 SF Symbol 與文字，並把語音名稱寫進所在列的 accessibility label。

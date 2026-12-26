@@ -39,9 +39,11 @@ final class GitFileTreePane: NSObject, NSOutlineViewDataSource, NSOutlineViewDel
         if #available(macOS 11.0, *) { outline.style = .fullWidth }
         outline.dataSource = self
         outline.delegate = self
+        outline.backgroundColor = MainWindowSurface.textPanel
         outline.setAccessibilityLabel("檔案樹")
         let outlineScroll = NSScrollView()
         outlineScroll.documentView = outline
+        outlineScroll.backgroundColor = MainWindowSurface.textPanel
         outlineScroll.hasVerticalScroller = true
         outlineScroll.borderType = .noBorder
 

@@ -53,7 +53,7 @@ final class GitExpandedChangesList: NSObject {
         scrollView.hasVerticalScroller = true
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = .textBackgroundColor
+        scrollView.backgroundColor = MainWindowSurface.textPanel
         let clip = scrollView.contentView
         NSLayoutConstraint.activate([
             document.topAnchor.constraint(equalTo: clip.topAnchor),

@@ -899,7 +899,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 }
 
-/// 背景是 `windowBackgroundColor`，不用卡片包住。
+/// 使用隨外觀切換的主視窗面板底色。
 @MainActor
 private final class GitLabBackgroundView: NSView {
     override var wantsUpdateLayer: Bool { true }
@@ -916,7 +916,7 @@ private final class GitLabBackgroundView: NSView {
 
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+            layer?.backgroundColor = MainWindowSurface.windowPanel.cgColor
         }
     }
 }
