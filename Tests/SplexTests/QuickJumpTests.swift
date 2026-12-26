@@ -41,6 +41,8 @@ final class QuickJumpTests: XCTestCase {
             controller.window?.orderOut(nil)
         }
         controller.window?.setFrameAutosaveName("")
+        // 先顯示父視窗，避免 AppKit 在顯示子面板時才把焦點交給初次顯示的父視窗。
+        controller.window?.orderFront(nil)
         return controller
     }
 
