@@ -164,7 +164,9 @@ final class WorkspaceContentViewController: NSViewController {
     }
 
     func reserveTabWidthForUsage(_ width: CGFloat) {
-        if tabWidthForUsage.constant != width { tabWidthForUsage.constant = width }
+        let minimumWidth = searchBar.isHidden ? 0 : TabStripView.minimumWidthForSelectedTab
+        let reservedWidth = max(width, minimumWidth)
+        if tabWidthForUsage.constant != reservedWidth { tabWidthForUsage.constant = reservedWidth }
     }
 
     /// Focus Mode：隱藏狀態列；只有一個 Tab 時也隱藏 Tab 列。

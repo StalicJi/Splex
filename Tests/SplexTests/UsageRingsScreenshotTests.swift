@@ -23,18 +23,23 @@ final class UsageRingsScreenshotTests: XCTestCase {
             let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
             split.splitViewItems[0].isCollapsed = false
             split.splitView.setPosition(240, ofDividerAt: 0)
-            try checkTitlebar(usage, output: output, filePrefix: "titlebar-crowded", ringPercents: [42, 60],
-                              texts: ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"])
+            @MainActor func waitForUsageLayout(width: CGFloat, texts: [String]) {
+                waitUntil("寬 \(width)pt 的用量模式已排版") {
+                    window.layoutIfNeeded()
+                    return usage.window === window && self.visibleLabels(in: usage).map(\.stringValue) == texts
+                }
+            }
+
+            let fullTexts = ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"]
+            waitForUsageLayout(width: 1500, texts: fullTexts)
+            try checkTitlebar(usage, output: output, filePrefix: "titlebar-crowded", ringPercents: [42, 60], texts: fullTexts)
 
             let compactForms: [(CGFloat, String, [String])] = [
                 (760, "short", ["Claude 42%", "Codex 60%"]), (640, "rings", []),
             ]
             for (width, suffix, texts) in compactForms {
                 window.setContentSize(NSSize(width: width, height: 640))
-                waitUntil("寬 \(width)pt 的用量模式已排版") {
-                    window.layoutIfNeeded()
-                    return usage.window === window && self.visibleLabels(in: usage).map(\.stringValue) == texts
-                }
+                waitForUsageLayout(width: width, texts: texts)
                 try checkTitlebar(usage, output: output, filePrefix: "titlebar-\(suffix)", ringPercents: [42, 60],
                                   texts: texts, appearances: [("dark", .darkAqua)])
             }

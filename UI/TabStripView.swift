@@ -32,6 +32,7 @@ final class TabStripView: NSView {
     private var springLoad: (tabID: TabID, timer: Timer)?
     private let scrollView = NSScrollView()
     private static let addButtonWidth: CGFloat = 24
+    static let minimumWidthForSelectedTab = TabItemView.minimumWidth + addButtonWidth + Spacing.small
     // 工具列以約 50 的優先度量最小寬度，Tab 的原寬只在實際排版時使用。
     private lazy var preferredViewportWidth = scrollView.widthAnchor.constraint(equalToConstant: 0).withPriority(.init(47))
     private var needsToRevealSelection = false
@@ -358,6 +359,9 @@ private final class TabItemView: NSStackView {
     static let minimumTitleWidth: CGFloat = 48
     static let maximumTitleWidth: CGFloat = 200
     private static let closeButtonWidth: CGFloat = 16
+    private static let contentInsets = NSEdgeInsets(top: 0, left: Spacing.small, bottom: 0, right: Spacing.tight)
+    private static let accessoryWidthWithoutStatus = contentInsets.left + contentInsets.right + closeButtonWidth + Spacing.hairline
+    static let minimumWidth = minimumTitleWidth + accessoryWidthWithoutStatus
     private lazy var titleWidth = selectButton.widthAnchor.constraint(equalToConstant: 0)
     let selectButton = TabSelectButton(title: "", target: nil, action: nil)
     let closeButton = NSButton(
@@ -390,7 +394,7 @@ private final class TabItemView: NSStackView {
 
         setViews([selectButton, badge, closeButton], in: .leading)
         spacing = Spacing.hairline
-        edgeInsets = NSEdgeInsets(top: 0, left: Spacing.small, bottom: 0, right: Spacing.tight)
+        edgeInsets = Self.contentInsets
         heightAnchor.constraint(equalToConstant: 22).isActive = true
         background.wantsLayer = true
         background.layer?.cornerRadius = 6
@@ -407,7 +411,7 @@ private final class TabItemView: NSStackView {
 
     var accessoryWidth: CGFloat {
         let statusWidth = badge.isHidden ? 0 : StatusBadge.size + spacing
-        return edgeInsets.left + edgeInsets.right + Self.closeButtonWidth + spacing + statusWidth
+        return Self.accessoryWidthWithoutStatus + statusWidth
     }
 
     func setTitleWidth(_ width: CGFloat) {

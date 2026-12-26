@@ -260,16 +260,17 @@ final class TitlebarCrowdingTests: XCTestCase {
             try assertUsageVisible(scene)
             XCTAssertLessThanOrEqual(frame(of: bar).maxX, frame(of: scene.usage).minX + 0.5)
 
-            resize(scene.window, to: 800)
-            try assertUsageVisible(scene)
-            XCTAssertEqual(bar.bounds.width, TerminalSearchBar.preferredWidth, accuracy: 1)
-            XCTAssertLessThanOrEqual(frame(of: bar).maxX, frame(of: scene.usage).minX + 0.5)
-
-            resize(scene.window, to: 720)
-            try assertUsageVisible(scene)
-            XCTAssertGreaterThanOrEqual(bar.bounds.width + 0.5, TerminalSearchBar.minimumWidth)
+            let selectedTab = try XCTUnwrap(scene.tabButtons.first { $0.state == .on })
+            for width in [800.0, 720.0] {
+                resize(scene.window, to: width)
+                try assertUsageVisible(scene)
+                XCTAssertTrue(bar.window === scene.window)
+                XCTAssertGreaterThanOrEqual(bar.bounds.width + 0.5, TerminalSearchBar.minimumWidth, "視窗寬 \(width)pt")
+                XCTAssertLessThanOrEqual(bar.bounds.width, TerminalSearchBar.preferredWidth + 0.5, "視窗寬 \(width)pt")
+                try assertTabVisible(selectedTab, scene)
+                XCTAssertLessThanOrEqual(frame(of: bar).maxX, frame(of: scene.usage).minX + 0.5)
+            }
             XCTAssertLessThan(bar.bounds.width, TerminalSearchBar.preferredWidth)
-            XCTAssertLessThanOrEqual(frame(of: bar).maxX, frame(of: scene.usage).minX + 0.5)
 
             resize(scene.window, to: 1500)
             let providers = AgentUsagePreferences.enabledProviders
@@ -277,6 +278,15 @@ final class TitlebarCrowdingTests: XCTestCase {
             waitUntil("關閉用量後工具列移除膠囊") { scene.usage.window == nil }
             layout(scene.window)
             XCTAssertEqual(bar.bounds.width, TerminalSearchBar.preferredWidth, accuracy: 1, "關閉用量時搜尋列仍是偏好寬度")
+
+            resize(scene.window, to: 800)
+            XCTAssertNil(scene.usage.window)
+            XCTAssertTrue(bar.window === scene.window)
+            XCTAssertGreaterThanOrEqual(bar.bounds.width + 0.5, TerminalSearchBar.minimumWidth, "800pt 關閉用量")
+            XCTAssertLessThanOrEqual(bar.bounds.width, TerminalSearchBar.preferredWidth + 0.5, "800pt 關閉用量")
+            try assertTabVisible(selectedTab, scene)
+
+            resize(scene.window, to: 1500)
             AgentUsagePreferences.enabledProviders = providers
             waitUntil("重新顯示用量") { scene.usage.window === scene.window }
             search.end()
