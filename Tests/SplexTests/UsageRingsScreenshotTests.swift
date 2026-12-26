@@ -49,6 +49,7 @@ final class UsageRingsScreenshotTests: XCTestCase {
             XCTAssertFalse(usage.isHiddenOrHasHiddenAncestor)
             XCTAssertEqual(rings.map(\.percent), [42, 60])
             XCTAssertEqual(labels.map(\.stringValue), ["Claude 42% 5h", "Codex 60% 7d"])
+            assertPrimaryTextContrast(labels, in: window.effectiveAppearance, name: filename)
             var titlebar = root.bounds
             let contentFrame = root.convert(window.contentLayoutRect, from: nil)
             titlebar.origin.y = contentFrame.maxY
@@ -72,6 +73,29 @@ final class UsageRingsScreenshotTests: XCTestCase {
             add(attachment)
             if let output {
                 try png.write(to: output.appendingPathComponent(filename).appendingPathExtension("png"), options: .atomic)
+            }
+        }
+    }
+
+    private func assertPrimaryTextContrast(_ labels: [NSTextField], in appearance: NSAppearance, name: String) {
+        appearance.performAsCurrentDrawingAppearance {
+            let background = AgentUsageStatusView.capsuleFillColor.composited(over: Chrome.titlebar)
+            for label in labels {
+                let text = label.attributedStringValue
+                let percent = (text.string as NSString).range(of: "%").location
+                XCTAssertNotEqual(percent, NSNotFound)
+                guard percent != NSNotFound else { continue }
+                let periodColor = text.attribute(.foregroundColor, at: text.length - 1, effectiveRange: nil) as? NSColor
+                XCTAssertEqual(periodColor, NSColor.secondaryLabelColor.usingColorSpace(.sRGB), name)
+                for index in [0, percent] {
+                    guard let foreground = text.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor else {
+                        XCTFail("\(name) \(label.stringValue) 缺少主文字顏色")
+                        continue
+                    }
+                    let ratio = foreground.composited(over: background).contrastRatio(with: background)
+                    XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(name) \(label.stringValue)")
+                    XCTAssertEqual(foreground, NSColor.labelColor.usingColorSpace(.sRGB), name)
+                }
             }
         }
     }

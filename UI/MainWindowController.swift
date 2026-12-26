@@ -1032,6 +1032,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             inspectorItem.animator().isCollapsed = true
             content.isChromeHidden = true
         }
+        usageView.isInFocusMode = isFocusModeOn
         content.focusActiveTerminal(force: true)
     }
 
@@ -1088,6 +1089,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             item.label = "用量"
             item.isBordered = false
             item.visibilityPriority = .low
+            let refresh = NSMenuItem(title: "重新讀取用量", action: #selector(refreshUsage(_:)), keyEquivalent: "")
+            refresh.target = self
+            item.menuFormRepresentation = refresh
             return item
         case Self.gitHistoryToolbarItem:
             // 右側四顆都用 `CompactToolbarItem`，一顆 28pt，icon 大小與間距才一致。

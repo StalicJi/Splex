@@ -250,6 +250,19 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertTrue(view.isHidden, "都沒勾選時整段隱藏")
     }
 
+    func testCheckedCodexWithoutDataLeavesOnlyClaudeRing() throws {
+        AgentUsagePreferences.enabledProviders = [.claude, .codex]
+        let fixture = AgentUsageHomeFixture(home: home)
+        try fixture.writeTitlebarUsage()
+        try FileManager.default.removeItem(at: fixture.titlebarRollout)
+        let view = AgentUsageStatusView(usageSource: fixture.source)
+        refresh(view)
+
+        XCTAssertEqual(AgentUsagePreferences.enabledProviders, [.claude, .codex])
+        XCTAssertEqual(descendants(of: AgentUsageRingView.self, in: view).map(\.percent), [42])
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h"])
+    }
+
     /// 缺少的時段留在 tooltip 與語音標籤中；過期時圓環與文字一起變淡。
     func testMissingWindowKeepsPlaceAndStaleUsageDims() throws {
         let reader = try makeReader()
@@ -306,7 +319,10 @@ final class AgentUsageTests: XCTestCase {
             let periodIndex = title.length - 2
             XCTAssertEqual(title.attribute(.font, at: 0, effectiveRange: nil) as? NSFont, Typography.data)
             XCTAssertEqual(title.attribute(.font, at: periodIndex, effectiveRange: nil) as? NSFont, Typography.data)
-            XCTAssertEqual(title.attribute(.foregroundColor, at: periodIndex, effectiveRange: nil) as? NSColor, .secondaryLabelColor)
+            label.effectiveAppearance.performAsCurrentDrawingAppearance {
+                let periodColor = title.attribute(.foregroundColor, at: periodIndex, effectiveRange: nil) as? NSColor
+                XCTAssertEqual(periodColor, NSColor.secondaryLabelColor.usingColorSpace(.sRGB))
+            }
 
             let usage = try XCTUnwrap(view.usages.first)
             let detail = AgentUsageStatusView.description(of: usage, now: now)
@@ -352,8 +368,20 @@ final class AgentUsageTests: XCTestCase {
         let usageSource = AgentUsageSource(reader: reader, claudeConnection: try makeConnection())
         let view = AgentUsageStatusView(usageSource: usageSource, refreshInterval: 3600, now: { Date(timeIntervalSince1970: 1_792_230_000) })
         refresh(view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 80),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let content = try XCTUnwrap(window.contentView)
+        content.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            view.topAnchor.constraint(equalTo: content.topAnchor),
+        ])
+        refresh(view)
+        window.layoutIfNeeded()
         let button = try XCTUnwrap(view.arrangedSubviews.first as? NSButton, "圓環和文字一起當按鈕")
         XCTAssertEqual(button.accessibilityLabel(), button.toolTip)
+        XCTAssertTrue(window.makeFirstResponder(button))
+        XCTAssertTrue(window.firstResponder === button)
 
         try claudeSnapshot.replacingOccurrences(of: "23.5", with: "61")
             .write(to: reader.claudeSnapshot, atomically: true, encoding: .utf8)
@@ -362,6 +390,14 @@ final class AgentUsageTests: XCTestCase {
         waitUntil("按下後立刻讀到新數字") { view.usages.first?.fiveHour?.usedPercent == 61 }
         XCTAssertTrue((view.arrangedSubviews.first as? NSButton)?.isEnabled == true, "讀完後可以再按")
         XCTAssertEqual(visibleLabelTexts(in: view).first, "Claude 61% 5h")
+        XCTAssertTrue(view.arrangedSubviews.first === button, "更新數字時沿用原本的按鈕")
+        XCTAssertTrue(window.firstResponder === button, "按膠囊重讀後保留焦點")
+        XCTAssertEqual(button.accessibilityLabel(), button.toolTip)
+
+        refresh(view)
+        XCTAssertTrue(view.arrangedSubviews.first === button, "數字相同時也沿用原本的按鈕")
+        XCTAssertTrue(window.firstResponder === button)
+        XCTAssertTrue(button.isEnabled, "讀完後原本的按鈕仍可操作")
 
         AgentUsagePreferences.setEnabled(false, for: .claude)
         AgentUsagePreferences.setEnabled(false, for: .codex)
@@ -432,6 +468,73 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertFalse(controller.validateMenuItem(item))
     }
 
+    func testUsageOverflowMenuRefreshesAndValidates() throws {
+        AgentUsagePreferences.enabledProviders = [.codex]
+        let fixture = AgentUsageHomeFixture(home: home)
+        try fixture.writeTitlebarUsage()
+        let controller = try makeController()
+        let toolbar = try XCTUnwrap(controller.window?.toolbar)
+        let view = try usageView(in: toolbar)
+        refresh(view)
+        let toolbarItem = try XCTUnwrap(toolbar.items.first { $0.view === view })
+        let item = try XCTUnwrap(toolbarItem.menuFormRepresentation)
+        XCTAssertEqual(item.title, "重新讀取用量")
+        XCTAssertTrue(item.target === controller)
+        let menu = NSMenu()
+        menu.addItem(item)
+        menu.update()
+        XCTAssertTrue(item.isEnabled)
+
+        try fixture.writeTitlebarCodexUsage(percent: 76)
+        let action = try XCTUnwrap(item.action)
+        XCTAssertTrue(NSApp.sendAction(action, to: item.target, from: item))
+        waitUntil("從工具列溢位項目更新用量") { visibleLabelTexts(in: view) == ["Codex 76% 7d"] }
+
+        AgentUsagePreferences.enabledProviders = []
+        menu.update()
+        XCTAssertFalse(item.isEnabled)
+    }
+
+    func testFocusModeCollapsesUsageAndRestoresCurrentData() throws {
+        AgentUsagePreferences.enabledProviders = [.claude, .codex]
+        let fixture = AgentUsageHomeFixture(home: home)
+        try fixture.writeTitlebarUsage()
+        let controller = try makeController()
+        let window = try XCTUnwrap(controller.window)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        let view = try usageView(in: toolbar)
+        let item = try XCTUnwrap(toolbar.items.first { $0.view === view })
+        refresh(view)
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h", "Codex 60% 7d"])
+
+        controller.toggleFocusMode(nil)
+        window.layoutIfNeeded()
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.isHidden)
+        XCTAssertEqual(view.frame.width, 0)
+        XCTAssertTrue(toolbar.items.contains { $0 === item })
+
+        try fixture.writeTitlebarCodexUsage(percent: 76)
+        AgentUsagePreferences.enabledProviders = [.codex]
+        refresh(view)
+        XCTAssertEqual(view.usages.first?.weekly?.usedPercent, 76)
+        XCTAssertTrue(view.isHidden, "Focus Mode 期間收到新數字，膠囊仍然收起")
+
+        controller.toggleFocusMode(nil)
+        window.layoutIfNeeded()
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(view.frame.width, 0)
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Codex 76% 7d"])
+
+        controller.toggleFocusMode(nil)
+        AgentUsagePreferences.enabledProviders = []
+        controller.toggleFocusMode(nil)
+        window.layoutIfNeeded()
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.isHidden, "離開 Focus Mode 時採用目前的顯示設定")
+        XCTAssertEqual(view.frame.width, 0)
+    }
+
     func testEmptyToolbarUsageHasZeroWidthAndCanReappear() throws {
         AgentUsagePreferences.enabledProviders = []
         let controller = try makeController()
@@ -488,6 +591,32 @@ final class AgentUsageTests: XCTestCase {
         try fixture.writeTitlebarUsage()
         waitUntil("膠囊隱藏時照樣定時讀取") { !view.isHidden }
         XCTAssertEqual(visibleLabelTexts(in: view), ["Codex 60% 7d"])
+    }
+
+    func testClaudeUsageMenuDoesNotPromptWhenClaudeIsUnchecked() throws {
+        _ = try makeConnection()
+        AgentUsagePreferences.enabledProviders = [.codex]
+        var promptCount = 0
+        let controller = try makeController(usagePrompt: { _ in
+            promptCount += 1
+            return .declined
+        })
+        let toolbar = try XCTUnwrap(controller.window?.toolbar)
+        let view = try usageView(in: toolbar)
+        let item = try viewMenuItem("啟用 Claude 用量…")
+        refresh(view)
+        XCTAssertEqual(view.claudeState, .notConnected)
+        XCTAssertFalse(controller.validateMenuItem(item))
+        try perform(item, on: controller)
+        XCTAssertEqual(promptCount, 0)
+
+        AgentUsagePreferences.enabledProviders = [.claude]
+        refresh(view)
+        XCTAssertTrue(controller.validateMenuItem(item))
+        AgentUsagePreferences.enabledProviders = []
+        XCTAssertFalse(controller.validateMenuItem(item), "取消勾選立即停用，無須等待背景讀取")
+        try perform(item, on: controller)
+        XCTAssertEqual(promptCount, 0)
     }
 
     func testClaudeUsageMenuUsesTheCapsulePromptEvenWhenDismissed() throws {
@@ -701,10 +830,11 @@ final class AgentUsageTests: XCTestCase {
         refresh(view)
         XCTAssertEqual(view.claudeState, .notConnected)
         XCTAssertFalse(view.isHidden)
+        XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 啟用用量"])
         let button = try XCTUnwrap(offerButton(in: view))
         XCTAssertEqual(button.toolTip, "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量")
         XCTAssertFalse(button.isBordered)
-        XCTAssertEqual(button.accessibilityLabel(), "啟用用量")
+        XCTAssertEqual(button.accessibilityLabel(), "Claude 啟用用量")
     }
 
     func testDeclineHidesConnectOffer() throws {
@@ -843,7 +973,7 @@ final class AgentUsageTests: XCTestCase {
     // MARK: - 輔助
 
     private func offerButton(in view: NSView) -> NSButton? {
-        descendants(of: NSButton.self, in: view).first { $0.accessibilityLabel() == "啟用用量" }
+        descendants(of: NSButton.self, in: view).first { $0.accessibilityLabel() == "Claude 啟用用量" }
     }
 
     private func usageView(in toolbar: NSToolbar) throws -> AgentUsageStatusView {

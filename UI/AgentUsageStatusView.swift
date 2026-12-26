@@ -42,12 +42,19 @@ final class AgentUsageStatusView: NSStackView {
     private var timer: Timer?
     private var readTask: Task<Void, Never>?
     private let prompt: (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome
-    private var enabledProviders: [AgentUsageProvider] = []
     private(set) var usages: [AgentUsage] = []
     private(set) var claudeState: ClaudeUsageConnection.State?
     fileprivate static let height: CGFloat = 24
 
     private lazy var capsuleWidth = widthAnchor.constraint(equalToConstant: 0)
+
+    var isInFocusMode = false {
+        didSet { render() }
+    }
+
+    static var capsuleFillColor: NSColor {
+        TechAccent.color.resolvedSRGB.withAlphaComponent(0.12)
+    }
 
     init(
         usageSource: AgentUsageSource, refreshInterval: TimeInterval = 30, now: @escaping () -> Date = Date.init,
@@ -101,7 +108,6 @@ final class AgentUsageStatusView: NSStackView {
                 return (usages, usageSource.claudeConnection.state(hasUsageData: hasClaudeUsage))
             }.value
             guard let self, !Task.isCancelled else { return }
-            self.enabledProviders = providers
             self.claudeState = state
             let displayed = Dictionary(self.usages.map { ($0.provider, $0) }, uniquingKeysWith: { first, _ in first })
             self.usages = usages.map { $0.keepingFresher(than: displayed[$0.provider]) }
@@ -116,12 +122,16 @@ final class AgentUsageStatusView: NSStackView {
     }
 
     @objc private func refreshPressed(_ sender: NSButton) {
-        sender.isEnabled = false
+        // AppKit 會把焦點移離停用的控制項，保留有鍵盤焦點的按鈕。
+        if sender.window?.firstResponder !== sender {
+            sender.isEnabled = false
+        }
         refresh()
     }
 
     var canOfferConnection: Bool {
-        claudeState == .notConnected || claudeState == .ownStatusLine
+        AgentUsagePreferences.enabledProviders.contains(.claude)
+            && (claudeState == .notConnected || claudeState == .ownStatusLine)
     }
 
     /// 膠囊與「顯示方式」選單共用確認流程。按「不要」只收起膠囊的啟用提示。
@@ -136,12 +146,28 @@ final class AgentUsageStatusView: NSStackView {
     // MARK: - 畫面
 
     private func render() {
-        arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let oldButtons = arrangedSubviews.compactMap { $0 as? UsageSegmentButton }
+        let buttonsByProvider = Dictionary(uniqueKeysWithValues: oldButtons.map { ($0.provider, $0) })
         let current = now()
-        let segments = enabledProviders.compactMap { segment(for: $0, now: current) }
-        segments.forEach(addArrangedSubview)
-        capsuleWidth.constant = segments.reduce(0) { $0 + $1.intrinsicContentSize.width }
-        isHidden = segments.isEmpty
+        let providers = isInFocusMode ? [] : AgentUsagePreferences.enabledProviders
+        let buttons = providers.compactMap { provider -> UsageSegmentButton? in
+            guard let segment = segment(for: provider, now: current) else { return nil }
+            let button = buttonsByProvider[provider] ?? UsageSegmentButton(provider: provider)
+            button.target = self
+            button.action = segment.offersConnection ? #selector(connectPressed) : #selector(refreshPressed(_:))
+            button.update(segment)
+            return button
+        }
+
+        // 供應商顯示順序固定。只移除或插入有變動的區段，讓仍在畫面上的按鈕保留焦點。
+        for button in oldButtons where !buttons.contains(button) {
+            button.removeFromSuperview()
+        }
+        for (index, button) in buttons.enumerated() where button.superview == nil {
+            insertArrangedSubview(button, at: index)
+        }
+        capsuleWidth.constant = buttons.reduce(0) { $0 + $1.intrinsicContentSize.width }
+        isHidden = buttons.isEmpty
         needsDisplay = true
     }
 
@@ -150,53 +176,33 @@ final class AgentUsageStatusView: NSStackView {
         guard bounds.width > 0 else { return }
         let accent = TechAccent.color.resolvedSRGB
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 12, yRadius: 12)
-        accent.withAlphaComponent(0.12).setFill()
+        Self.capsuleFillColor.setFill()
         outline.fill()
         accent.withAlphaComponent(0.30).setStroke()
         outline.lineWidth = 1
         outline.stroke()
     }
 
-    private func segment(for provider: AgentUsageProvider, now: Date) -> NSView? {
+    private func segment(for provider: AgentUsageProvider, now: Date) -> UsageSegmentContent? {
         if let usage = usages.first(where: { $0.provider == provider }) {
             let description = Self.description(of: usage, now: now)
             let detail = provider == .claude && claudeState == .overridden
                 ? description + "。statusline 已被改掉，到設定頁重新接上" : description
             let display = Self.displayedWindow(of: usage, now: now)
             let text = "\(usage.provider.title) \(display.percent)%"
-            let segment = makeSegment(text, period: display.period, percent: display.percent, detail: detail)
-            segment.alphaValue = Self.isStale(usage, now: now) ? Self.staleAlpha : 1
-            return segment
+            return UsageSegmentContent(text: text, period: display.period, percent: display.percent,
+                                       detail: detail, alpha: Self.isStale(usage, now: now) ? Self.staleAlpha : 1)
         }
         guard provider == .claude else { return nil }
         switch claudeState {
         case .notConnected where !AgentUsagePreferences.isClaudePromptDismissed:
-            let button = makeSegment("啟用用量", detail: "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量")
-            button.action = #selector(connectPressed)
-            button.setAccessibilityLabel("啟用用量")
-            return button
+            return UsageSegmentContent(text: "Claude 啟用用量", detail: "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量",
+                                       offersConnection: true)
         case .connected(hasData: false):
-            return makeSegment("Claude —", detail: ClaudeUsageConnectionPrompt.connectedWaitingNotice)
+            return UsageSegmentContent(text: "Claude —", detail: ClaudeUsageConnectionPrompt.connectedWaitingNotice)
         default:
             return nil
         }
-    }
-
-    private func makeSegment(_ text: String, period: String? = nil, percent: Int? = nil, detail: String) -> NSButton {
-        let title = NSMutableAttributedString(string: text, attributes: [
-            .font: Typography.data, .foregroundColor: NSColor.labelColor,
-        ])
-        if let period {
-            title.append(NSAttributedString(string: " " + period, attributes: [
-                .font: Typography.data, .foregroundColor: NSColor.secondaryLabelColor,
-            ]))
-        }
-        let button = UsageSegmentButton(title: title, ring: AgentUsageRingView(percent: percent))
-        button.target = self
-        button.action = #selector(refreshPressed(_:))
-        button.toolTip = detail
-        button.setAccessibilityLabel(detail)
-        return button
     }
 
     /// 已重設的時段以 0% 比較。同為 0% 時也要保留實際有資料的時段。
@@ -252,16 +258,29 @@ final class AgentUsageStatusView: NSStackView {
     }
 }
 
+private struct UsageSegmentContent {
+    let text: String
+    var period: String?
+    var percent: Int?
+    let detail: String
+    var alpha: CGFloat = 1
+    var offersConnection = false
+}
+
 @MainActor
 private final class UsageSegmentButton: NSButton {
+    let provider: AgentUsageProvider
+    private let label = NSTextField(labelWithAttributedString: NSAttributedString())
+    private let ring = AgentUsageRingView(percent: nil)
     private let content: NSStackView
+    private var segmentText: (primary: String, period: String?) = ("", nil)
     private static let horizontalPadding: CGFloat = 6
 
-    init(title: NSAttributedString, ring: AgentUsageRingView) {
-        let label = NSTextField(labelWithAttributedString: title)
-        label.setAccessibilityElement(false)
+    init(provider: AgentUsageProvider) {
+        self.provider = provider
         content = NSStackView(views: [ring, label])
         super.init(frame: .zero)
+        label.setAccessibilityElement(false)
         self.title = ""
         isBordered = false
         content.spacing = Spacing.tight
@@ -280,6 +299,39 @@ private final class UsageSegmentButton: NSButton {
         fatalError("UsageSegmentButton 不支援從 Interface Builder 建立")
     }
 
+    func update(_ segment: UsageSegmentContent) {
+        segmentText = (segment.text, segment.period)
+        updateLabel()
+        ring.percent = segment.percent
+        toolTip = segment.detail
+        setAccessibilityLabel(segment.offersConnection ? segment.text : segment.detail)
+        alphaValue = segment.alpha
+        isEnabled = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateLabel()
+    }
+
+    private func updateLabel() {
+        // AppKit 離屏繪製工具列時會把帶動態色的文字繪成同一灰階。先依所在外觀解析並保留透明度。
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let primary = NSColor.labelColor
+            let title = NSMutableAttributedString(string: segmentText.primary, attributes: [
+                .font: Typography.data, .foregroundColor: primary.usingColorSpace(.sRGB) ?? primary,
+            ])
+            if let period = segmentText.period {
+                let secondary = NSColor.secondaryLabelColor
+                title.append(NSAttributedString(string: " " + period, attributes: [
+                    .font: Typography.data, .foregroundColor: secondary.usingColorSpace(.sRGB) ?? secondary,
+                ]))
+            }
+            label.attributedStringValue = title
+        }
+        invalidateIntrinsicContentSize()
+    }
+
     override var intrinsicContentSize: NSSize {
         NSSize(width: ceil(content.fittingSize.width) + 2 * Self.horizontalPadding, height: AgentUsageStatusView.height)
     }
@@ -293,7 +345,11 @@ private final class UsageSegmentButton: NSButton {
 @MainActor
 final class AgentUsageRingView: NSView {
     private static let diameter: CGFloat = 16
-    let percent: Int?
+    var percent: Int? {
+        didSet {
+            if oldValue != percent { needsDisplay = true }
+        }
+    }
 
     init(percent: Int?) {
         self.percent = percent
