@@ -623,16 +623,28 @@ final class AgentUsageTests: XCTestCase {
         let view = try usageView(in: toolbar)
         let sidebarWasVisible = controller.isSidebarVisible
 
+        func toggleFocusModeAndWaitForAnimation() {
+            let completed = expectation(description: "Focus Mode 動畫完成")
+            NSAnimationContext.runAnimationGroup({ _ in
+                controller.toggleFocusMode(nil)
+            }, completionHandler: {
+                completed.fulfill()
+            })
+            wait(for: [completed], timeout: 5)
+        }
+
         func waitForSidebarRestoration() {
             waitUntil("離開 Focus Mode 後還原 Sidebar 和品牌項目") {
                 controller.isSidebarVisible == sidebarWasVisible
                     && toolbar.items.contains { $0.itemIdentifier == MainWindowController.brandToolbarItem } == sidebarWasVisible
+            } onTimeout: {
+                "Sidebar 目前為 \(controller.isSidebarVisible)，原本為 \(sidebarWasVisible)，項目為 \(toolbar.items.map(\.itemIdentifier))"
             }
         }
 
         XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"])
 
-        controller.toggleFocusMode(nil)
+        toggleFocusModeAndWaitForAnimation()
         try assertTabBordersTrailingButtons(in: window)
         XCTAssertTrue(view.isHidden)
         XCTAssertNil(view.window)
@@ -644,19 +656,148 @@ final class AgentUsageTests: XCTestCase {
         AgentUsagePreferences.enabledProviders = [.codex]
         refresh(view)
 
-        controller.toggleFocusMode(nil)
+        toggleFocusModeAndWaitForAnimation()
         waitForSidebarRestoration()
         layoutUsageToolbar(window)
         try assertUsageToolbarOrder(toolbar)
         XCTAssertGreaterThan(view.frame.width, 0)
         XCTAssertEqual(visibleLabelTexts(in: view), ["Codex 76% 7d"])
 
-        controller.toggleFocusMode(nil)
+        toggleFocusModeAndWaitForAnimation()
+        waitUntil("進入 Focus Mode 後 Sidebar 與品牌都收起") {
+            !controller.isSidebarVisible && !toolbar.items.contains { $0.itemIdentifier == MainWindowController.brandToolbarItem }
+        }
         AgentUsagePreferences.enabledProviders = []
-        controller.toggleFocusMode(nil)
+        toggleFocusModeAndWaitForAnimation()
         waitForSidebarRestoration()
         try assertTabBordersTrailingButtons(in: window)
         XCTAssertTrue(view.isHidden, "離開 Focus Mode 時採用目前的顯示設定")
+    }
+
+    func testAllUsageFormsKeepCapsulesActionsAndKeyboardFocus() throws {
+        let fixture = AgentUsageHomeFixture(home: home)
+        try fixture.writeTitlebarUsage()
+        let view = AgentUsageStatusView(usageSource: fixture.source)
+        refresh(view)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 80),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let content = try XCTUnwrap(window.contentView)
+        content.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            view.topAnchor.constraint(equalTo: content.topAnchor),
+        ])
+        window.layoutIfNeeded()
+        let buttons = try view.arrangedSubviews.map { try XCTUnwrap($0 as? NSButton) }
+        let claude = try XCTUnwrap(buttons.first)
+        XCTAssertEqual(buttons.count, 2)
+        XCTAssertTrue(window.makeFirstResponder(claude))
+        let hints = buttons.map(\.toolTip)
+        let spokenLabels = buttons.map { $0.accessibilityLabel() }
+        let cases: [(CGFloat, [String])] = [
+            (800, ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"]),
+            (380, ["Claude 42%", "Codex 60%"]),
+            (220, []),
+        ]
+        for (index, entry) in cases.enumerated() {
+            let (width, labels) = entry
+            try fixture.writeTitlebarCodexUsage(percent: 60)
+            refresh(view)
+            _ = view.fit(in: width)
+            window.layoutIfNeeded()
+            XCTAssertEqual(visibleLabelTexts(in: view), labels)
+            XCTAssertEqual(descendants(of: AgentUsageRingView.self, in: view).map(\.percent), [42, 60])
+            XCTAssertEqual(view.arrangedSubviews, buttons)
+            XCTAssertEqual(buttons.map(\.toolTip), hints)
+            XCTAssertEqual(buttons.map { $0.accessibilityLabel() }, spokenLabels)
+            XCTAssertTrue(window.firstResponder === claude)
+
+            let updated = 70 + index
+            try fixture.writeTitlebarCodexUsage(percent: updated)
+            buttons[index % buttons.count].performClick(nil)
+            waitUntil("以目前的用量形式點擊膠囊可重新讀取") {
+                view.usages.first { $0.provider == .codex }?.weekly?.usedPercent == Double(updated)
+            }
+            XCTAssertTrue(window.firstResponder === claude)
+        }
+    }
+
+    func testClaudeConnectionAndWaitingLabelsInAllUsageForms() throws {
+        AgentUsagePreferences.enabledProviders = [.claude]
+        let connection = try makeConnection()
+        var promptCount = 0
+        let view = makeView(connection: connection, prompt: { _ in
+            promptCount += 1
+            return .failed
+        })
+        refresh(view)
+        let button = try XCTUnwrap(view.arrangedSubviews.first as? NSButton)
+        let tooltip = button.toolTip
+        let spokenLabel = button.accessibilityLabel()
+        let reservations: [CGFloat] = [240, 160, 0]
+        let offerWidths: [CGFloat] = [800, 330, 100]
+        for (index, width) in offerWidths.enumerated() {
+            XCTAssertEqual(view.fit(in: width), reservations[index])
+            XCTAssertEqual(visibleLabelTexts(in: view), index < 2 ? ["Claude 啟用用量"] : [])
+            XCTAssertNil(descendants(of: AgentUsageRingView.self, in: view).first?.percent)
+            XCTAssertEqual(button.toolTip, tooltip)
+            XCTAssertEqual(button.accessibilityLabel(), spokenLabel)
+            button.performClick(nil)
+            XCTAssertEqual(promptCount, index + 1)
+            refresh(view)
+        }
+
+        XCTAssertEqual(ClaudeUsageConnectionPrompt.run(connection: connection, present: { _ in .alertFirstButtonReturn }),
+                       .connected)
+        refresh(view)
+        let waitingWidths: [CGFloat] = [800, 280, 100]
+        for (index, width) in waitingWidths.enumerated() {
+            XCTAssertEqual(view.fit(in: width), reservations[index])
+            XCTAssertEqual(visibleLabelTexts(in: view), index < 2 ? ["Claude —"] : [])
+            XCTAssertNil(descendants(of: AgentUsageRingView.self, in: view).first?.percent)
+            XCTAssertEqual(button.toolTip, ClaudeUsageConnectionPrompt.connectedWaitingNotice)
+            XCTAssertEqual(button.accessibilityLabel(), button.toolTip)
+        }
+    }
+
+    func testUsageToolbarItemsAreIsolatedAcrossWindows() throws {
+        AgentUsagePreferences.enabledProviders = [.claude, .codex]
+        AgentUsagePreferences.isClaudePromptDismissed = true
+        try AgentUsageHomeFixture(home: home).writeTitlebarUsage()
+        let withUsage = try makeController()
+        let firstWindow = try XCTUnwrap(withUsage.window)
+        let firstToolbar = try XCTUnwrap(firstWindow.toolbar)
+        let firstUsage = try usageView(in: firstToolbar)
+        defer { firstUsage.stopPolling() }
+
+        let secondHome = try CodexHomeFixture()
+        defer { secondHome.remove() }
+        let fixture = AgentUsageHomeFixture(home: secondHome.home)
+        try fixture.writeTitlebarUsage()
+        let withoutUsage = try makeController(usageHome: secondHome.home)
+        let secondWindow = try XCTUnwrap(withoutUsage.window)
+        let secondToolbar = try XCTUnwrap(secondWindow.toolbar)
+        let secondUsage = try usageView(in: secondToolbar)
+        defer { secondUsage.stopPolling() }
+        XCTAssertNotEqual(firstToolbar.identifier, secondToolbar.identifier)
+
+        let original = firstToolbar.items.map(\.itemIdentifier)
+        let missingUsage = secondToolbar.items.map(\.itemIdentifier).filter { $0 != MainWindowController.usageToolbarItem }
+        XCTAssertEqual(firstToolbar.items.map(\.itemIdentifier), secondToolbar.items.map(\.itemIdentifier))
+        try FileManager.default.removeItem(at: fixture.source.reader.claudeSnapshot)
+        try FileManager.default.removeItem(at: fixture.titlebarRollout)
+        refresh(secondUsage)
+        XCTAssertEqual(secondToolbar.items.map(\.itemIdentifier), missingUsage)
+        XCTAssertEqual(firstToolbar.items.map(\.itemIdentifier), original)
+
+        withUsage.toggleFocusMode(nil)
+        XCTAssertFalse(firstToolbar.items.contains { $0.itemIdentifier == MainWindowController.usageToolbarItem })
+        XCTAssertEqual(secondToolbar.items.map(\.itemIdentifier), missingUsage)
+        withUsage.toggleFocusMode(nil)
+        waitUntil("離開 Focus Mode 後工具列項目順序恢復") {
+            firstToolbar.items.map(\.itemIdentifier) == original
+        }
+        XCTAssertEqual(secondToolbar.items.map(\.itemIdentifier), missingUsage)
     }
 
     func testEmptyToolbarUsageHasZeroWidthAndCanReappear() throws {
@@ -719,24 +860,39 @@ final class AgentUsageTests: XCTestCase {
         AgentUsagePreferences.enabledProviders = [.claude, .codex]
         let fixture = AgentUsageHomeFixture(home: home)
         try fixture.writeTitlebarUsage()
-        let controller = try makeController(usageRefreshInterval: 0.1)
+        let controller = try makeController(usageRefreshInterval: 0.1, showsIssues: true)
         let window = try XCTUnwrap(controller.window)
         window.orderFront(nil)
         defer { window.orderOut(nil) }
         let toolbar = try XCTUnwrap(window.toolbar)
         let view = try usageView(in: toolbar)
+        waitUntil("調整視窗前用量在工具列上") {
+            window.layoutIfNeeded()
+            return view.window === window
+        }
         XCTAssertTrue(view.window === window)
 
-        window.setContentSize(NSSize(width: 640, height: 480))
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let content = try XCTUnwrap(split.splitViewItems[1].viewController as? WorkspaceContentViewController)
+        split.splitViewItems[0].isCollapsed = false
+        // 窄視窗會縮回 Sidebar。搜尋列加上四顆右側按鈕，讓這個測試的空間確實不足。
+        content.searchBar.showSearch(TerminalSearchState(needle: "abc"))
+        window.minSize = NSSize(width: 610, height: window.minSize.height)
+        window.setContentSize(NSSize(width: 610, height: 480))
+        layoutUsageToolbar(window)
         waitUntil("窄視窗將用量收進工具列溢位選單") {
             window.layoutIfNeeded()
             return view.window == nil
+        } onTimeout: {
+            "視窗寬 \(window.frame.width)pt，Sidebar 寬 \(split.splitViewItems[0].viewController.view.bounds.width)pt，"
+                + "可見項目 \(toolbar.visibleItems?.map { $0.itemIdentifier.rawValue } ?? [])"
         }
         XCTAssertTrue(toolbar.items.contains { $0.view === view }, "進溢位選單時保留用量項目")
         XCTAssertFalse(toolbar.visibleItems?.contains { $0.view === view } ?? false)
 
         try fixture.writeTitlebarCodexUsage(percent: 76)
         waitUntil("用量收進溢位選單時仍會定時讀取") { view.usages.first { $0.provider == .codex }?.weekly?.usedPercent == 76 }
+        content.searchBar.hideSearch()
         window.setContentSize(NSSize(width: 1180, height: 720))
         layoutUsageToolbar(window)
         XCTAssertTrue(view.window === window)
@@ -1173,17 +1329,19 @@ final class AgentUsageTests: XCTestCase {
     }
 
     private func makeController(
+        usageHome: URL? = nil,
         usageRefreshInterval: TimeInterval = 30,
+        showsIssues: Bool = false,
         usagePrompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = { _ in .declined }
     ) throws -> MainWindowController {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil,
             locateConversation: { _ in nil })
         _ = try manager.createWorkspace(name: "Usage", workingDirectory: root.path, linkToProject: false)
-        let issues = makeIssueListDoubles()
+        let issues = makeIssueListDoubles(isGitHubEnabled: showsIssues)
         let gitHub = makeGitHubSettingsDoubles()
         let controller = MainWindowController(
-            manager: manager, agentSources: AgentUsageHomeFixture(home: home).agentSources, logRoot: TestCheckLogs.root,
+            manager: manager, agentSources: AgentUsageHomeFixture(home: usageHome ?? home).agentSources, logRoot: TestCheckLogs.root,
             gitLab: issues.gitLab, gitHub: issues.gitHub, scopeResolver: issues.scopeResolver,
             gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader,
             issueListDefaults: issues.defaults, usageRefreshInterval: usageRefreshInterval, usagePrompt: usagePrompt)

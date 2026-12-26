@@ -28,14 +28,22 @@ final class WorkspaceContentViewController: NSViewController {
     private let tabStrip = TabStripView()
     /// 作用中窗格的捲動緩衝搜尋列，在標題列 Tab 列的右端；只在那個窗格搜尋中時出現。
     let searchBar = TerminalSearchBar()
-    /// 標題列的內容：左邊 Tab 列撐滿剩下的寬度（點擊範圍與以前相同），右邊搜尋列。
-    private lazy var titlebarContent: NSStackView = {
+    var onTitlebarLayout: (() -> Void)?
+    private lazy var tabWidthForUsage: NSLayoutConstraint = {
+        let constraint = tabStrip.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
+        constraint.priority = .init(49)
+        return constraint
+    }()
+    /// 標題列的內容：左邊 Tab 列撐滿剩下的寬度，右邊搜尋列。
+    private lazy var titlebarContent: TitlebarContentView = {
         // 平常寬度為 0；Tab 列隱藏（Git 歷史蓋住、Focus Mode 只有一個 Tab）時由它撐開，搜尋列才會留在右端。
         let spacer = NSView()
         let preferNoSpacer = spacer.widthAnchor.constraint(equalToConstant: 0)
         preferNoSpacer.priority = .init(3)
         NSLayoutConstraint.activate([preferNoSpacer, spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)])
-        let stack = NSStackView(views: [tabStrip, spacer, searchBar])
+        let stack = TitlebarContentView(views: [tabStrip, spacer, searchBar])
+        stack.onLayout = { [weak self] in self?.onTitlebarLayout?() }
+        tabWidthForUsage.isActive = true
         stack.orientation = .horizontal
         stack.distribution = .fill
         stack.alignment = .centerY
@@ -150,6 +158,16 @@ final class WorkspaceContentViewController: NSViewController {
 
     /// Tab 列加搜尋列；由主視窗放進標題列的工具列項目，內容與顯示規則仍由這裡管理。
     var titlebarView: NSView { titlebarContent }
+
+    var minimumTitlebarSearchWidth: CGFloat {
+        searchBar.isHidden ? 0 : TerminalSearchBar.minimumWidth + Spacing.small
+    }
+
+    func reserveTabWidthForUsage(_ width: CGFloat) {
+        let minimumWidth = searchBar.isHidden ? 0 : TabStripView.minimumWidthForSelectedTab
+        let reservedWidth = max(width, minimumWidth)
+        if tabWidthForUsage.constant != reservedWidth { tabWidthForUsage.constant = reservedWidth }
+    }
 
     /// Focus Mode：隱藏狀態列；只有一個 Tab 時也隱藏 Tab 列。
     var isChromeHidden = false {
@@ -789,5 +807,15 @@ extension WorkspaceContentViewController: TerminalDropHandling {
               manager.move(transfer, to: destination, in: workspaceID) else { return false }
         focusActiveTerminal(force: true)
         return true
+    }
+}
+
+@MainActor
+private final class TitlebarContentView: NSStackView {
+    var onLayout: (() -> Void)?
+
+    override func layout() {
+        super.layout()
+        onLayout?()
     }
 }

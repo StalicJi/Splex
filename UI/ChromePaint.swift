@@ -4,6 +4,17 @@ import AppKit
 @MainActor
 final class ChromeWindow: NSWindow {
     var contrastOverride: Bool?
+    var onWillNarrow: ((CGFloat) -> Void)?
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        prepareToNarrow(to: frameRect.width)
+        super.setFrame(frameRect, display: flag)
+    }
+
+    func prepareToNarrow(to width: CGFloat) {
+        let change = max(width, minSize.width) - frame.width
+        if change < 0 { onWillNarrow?(change) }
+    }
 }
 
 /// 全高度側欄在安全區內使用 panel 色，延伸到標題列下的部分使用 titlebar 色。
@@ -39,8 +50,11 @@ final class ChromeSplitView: NSSplitView {
     }
 
     override func drawDivider(in rect: NSRect) {
+        guard let window else { return }
+        let content = convert(window.contentLayoutRect, from: nil)
+        let belowTitlebar = NSRect(x: rect.minX, y: content.minY, width: rect.width, height: content.height)
         Chrome.hairline(increasesContrast: chromeIncreasesContrast).setFill()
-        rect.fill()
+        rect.intersection(belowTitlebar).fill()
     }
 }
 
