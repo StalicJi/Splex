@@ -6,12 +6,6 @@ final class ChromeWindow: NSWindow {
     var contrastOverride: Bool?
     var onWillNarrow: ((CGFloat) -> Void)?
 
-    override func setContentSize(_ size: NSSize) {
-        let nextFrameWidth = frameRect(forContentRect: NSRect(origin: .zero, size: size)).width
-        prepareToNarrow(to: nextFrameWidth)
-        super.setContentSize(size)
-    }
-
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
         prepareToNarrow(to: frameRect.width)
         super.setFrame(frameRect, display: flag)

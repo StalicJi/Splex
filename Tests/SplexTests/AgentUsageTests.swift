@@ -623,6 +623,16 @@ final class AgentUsageTests: XCTestCase {
         let view = try usageView(in: toolbar)
         let sidebarWasVisible = controller.isSidebarVisible
 
+        func toggleFocusModeAndWaitForAnimation() {
+            let completed = expectation(description: "Focus Mode 動畫完成")
+            NSAnimationContext.runAnimationGroup({ _ in
+                controller.toggleFocusMode(nil)
+            }, completionHandler: {
+                completed.fulfill()
+            })
+            wait(for: [completed], timeout: 5)
+        }
+
         func waitForSidebarRestoration() {
             waitUntil("離開 Focus Mode 後還原 Sidebar 和品牌項目") {
                 controller.isSidebarVisible == sidebarWasVisible
@@ -634,7 +644,7 @@ final class AgentUsageTests: XCTestCase {
 
         XCTAssertEqual(visibleLabelTexts(in: view), ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"])
 
-        controller.toggleFocusMode(nil)
+        toggleFocusModeAndWaitForAnimation()
         try assertTabBordersTrailingButtons(in: window)
         XCTAssertTrue(view.isHidden)
         XCTAssertNil(view.window)
@@ -646,19 +656,19 @@ final class AgentUsageTests: XCTestCase {
         AgentUsagePreferences.enabledProviders = [.codex]
         refresh(view)
 
-        controller.toggleFocusMode(nil)
+        toggleFocusModeAndWaitForAnimation()
         waitForSidebarRestoration()
         layoutUsageToolbar(window)
         try assertUsageToolbarOrder(toolbar)
         XCTAssertGreaterThan(view.frame.width, 0)
         XCTAssertEqual(visibleLabelTexts(in: view), ["Codex 76% 7d"])
 
-        controller.toggleFocusMode(nil)
+        toggleFocusModeAndWaitForAnimation()
         waitUntil("進入 Focus Mode 後 Sidebar 與品牌都收起") {
             !controller.isSidebarVisible && !toolbar.items.contains { $0.itemIdentifier == MainWindowController.brandToolbarItem }
         }
         AgentUsagePreferences.enabledProviders = []
-        controller.toggleFocusMode(nil)
+        toggleFocusModeAndWaitForAnimation()
         waitForSidebarRestoration()
         try assertTabBordersTrailingButtons(in: window)
         XCTAssertTrue(view.isHidden, "離開 Focus Mode 時採用目前的顯示設定")

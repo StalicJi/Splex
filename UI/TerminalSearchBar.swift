@@ -219,7 +219,7 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate, TerminalSearchPresen
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.tight)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        // 工具列量最小寬度時只計 200pt。實際排版會先留給 Tab 和用量，再將搜尋框加寬。
+        // 工具列量最小寬度時只計 200pt。實際排版先保留用量形式需要的 Tab 寬度，再縮放 Tab 名稱與捲動區，搜尋框最後才縮。
         let preferredWidth = widthAnchor.constraint(equalToConstant: Self.preferredWidth)
         preferredWidth.priority = .init(48)
         NSLayoutConstraint.activate([

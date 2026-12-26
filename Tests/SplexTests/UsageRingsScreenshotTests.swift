@@ -171,6 +171,8 @@ final class UsageRingsScreenshotTests: XCTestCase {
     private func pixel(in image: NSBitmapImageRep, rect: NSRect, x: CGFloat, y: CGFloat) throws -> NSColor {
         let column = Int((x - rect.minX) * CGFloat(image.pixelsWide) / rect.width)
         let row = Int((rect.maxY - y) * CGFloat(image.pixelsHigh) / rect.height)
+        _ = try XCTUnwrap((0..<image.pixelsWide).contains(column) && (0..<image.pixelsHigh).contains(row) ? true : nil,
+                          "取樣點 (\(x), \(y)) 超出截圖範圍")
         // 已轉成 sRGB，直接讀通道可避免 colorAt 再經過 AppKit 的通用 RGB 空間。
         var channels = [UInt](repeating: 0, count: image.samplesPerPixel)
         image.getPixel(&channels, atX: column, y: row)
@@ -262,28 +264,17 @@ final class UsageRingsScreenshotTests: XCTestCase {
         let codex = try XCTUnwrap(frames.last)
         XCTAssertEqual(codex.minX - claude.maxX, 8, accuracy: 0.5)
 
-        func pixel(x: CGFloat, y: CGFloat) throws -> NSColor {
-            let row = Int((titlebar.maxY - y) * CGFloat(image.pixelsHigh) / titlebar.height)
-            let column = Int((x - titlebar.minX) * CGFloat(image.pixelsWide) / titlebar.width)
-            // 已轉成 sRGB，直接讀通道可避免 colorAt 再經過 AppKit 的通用 RGB 空間。
-        var channels = [UInt](repeating: 0, count: image.samplesPerPixel)
-        image.getPixel(&channels, atX: column, y: row)
-        let scale = CGFloat((1 << image.bitsPerSample) - 1)
-        return NSColor(srgbRed: CGFloat(channels[0]) / scale, green: CGFloat(channels[1]) / scale,
-                       blue: CGFloat(channels[2]) / scale, alpha: 1)
-        }
-
         let gapX = (claude.maxX + codex.minX) / 2
         for frame in [claude, codex] {
             XCTAssertEqual(frame.height, 24, accuracy: 0.5)
             // 只剩圓環時，膠囊的水平中線與圓環重合。往上取樣避開圓環的外緣。
             let fillY = frame.maxY - 3
-            let chrome = try pixel(x: claude.minX - 2, y: fillY)
-            XCTAssertEqual(try pixel(x: gapX, y: fillY), chrome, "間隔顯示標題列底色")
-            XCTAssertEqual(try pixel(x: frame.minX + 1, y: fillY), chrome, "圓角外側顯示標題列底色")
-            let fill = try pixel(x: frame.midX, y: fillY)
+            let chrome = try pixel(in: image, rect: titlebar, x: claude.minX - 2, y: fillY)
+            XCTAssertEqual(try pixel(in: image, rect: titlebar, x: gapX, y: fillY), chrome, "間隔顯示標題列底色")
+            XCTAssertEqual(try pixel(in: image, rect: titlebar, x: frame.minX + 1, y: fillY), chrome, "圓角外側顯示標題列底色")
+            let fill = try pixel(in: image, rect: titlebar, x: frame.midX, y: fillY)
             XCTAssertNotEqual(fill, chrome, "各自有底色")
-            let stroke = try pixel(x: frame.midX, y: frame.maxY - 0.75)
+            let stroke = try pixel(in: image, rect: titlebar, x: frame.midX, y: frame.maxY - 0.75)
             XCTAssertGreaterThan(stroke.contrastRatio(with: chrome), fill.contrastRatio(with: chrome) + 0.05,
                                  "同一顆膠囊的外框比底色更明顯")
         }

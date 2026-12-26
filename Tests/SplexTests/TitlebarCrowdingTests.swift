@@ -118,6 +118,53 @@ final class TitlebarCrowdingTests: XCTestCase {
         }
     }
 
+    func testUsageFollowsWidthOfSeparateToolbarWindow() throws {
+        try withWindow { scene in
+            XCTAssertEqual(labels(in: scene.usage), fullLabels)
+            let toolbar = try XCTUnwrap(scene.window.toolbar)
+            let tabs = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == MainWindowController.tabsToolbarItem }?.view)
+            let fullWidth = scene.usage.bounds.width
+            let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: fullWidth + 350, height: 640),
+                                styleMask: [.borderless], backing: .buffered, defer: false)
+            let root = NSView()
+            // 先卸下原工具列，讓 AppKit 清掉項目容器與自訂 view 之間的排版限制。
+            scene.window.toolbar = nil
+            let row = NSStackView(views: [tabs, scene.usage])
+            row.spacing = 0
+            row.translatesAutoresizingMaskIntoConstraints = false
+            host.contentView = root
+            root.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                row.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            ])
+
+            let sizes: [(CGFloat, [String])] = [
+                (fullWidth + 195, shortLabels), (fullWidth + 350, fullLabels), (fullWidth + 195, shortLabels),
+            ]
+            for (width, expected) in sizes {
+                resize(host, to: width)
+                tabs.needsLayout = true
+                tabs.layoutSubtreeIfNeeded()
+                layout(host)
+                XCTAssertTrue(tabs.window === host && scene.usage.window === host)
+                XCTAssertEqual(labels(in: scene.usage), expected, "工具列宿主寬 \(width)pt")
+            }
+
+            // 整組移回主視窗，保留模擬用的排版，避免重新使用 AppKit 私有的項目容器。
+            host.contentView = nil
+            scene.window.contentViewController = nil
+            scene.window.contentView = root
+            scene.window.delegate?.windowDidExitFullScreen?(
+                Notification(name: NSWindow.didExitFullScreenNotification, object: scene.window))
+            waitUntil("工具列回到主視窗後恢復完整用量") {
+                self.layout(scene.window)
+                return scene.usage.window === scene.window && self.labels(in: scene.usage) == self.fullLabels
+            }
+        }
+    }
+
     func testItemAndSidebarWidthChangesRecalculateUsageForm() throws {
         try withWindow { scene in
             let preferences = GitLabPreferences(defaults: scene.issueDefaults)
@@ -208,17 +255,30 @@ final class TitlebarCrowdingTests: XCTestCase {
             let bar = scene.content.searchBar
             XCTAssertFalse(bar.isHiddenOrHasHiddenAncestor)
             XCTAssertTrue(bar.window === scene.window)
+            XCTAssertEqual(bar.bounds.width, TerminalSearchBar.preferredWidth, accuracy: 1)
             XCTAssertGreaterThanOrEqual(bar.bounds.width + 0.5, TerminalSearchBar.minimumWidth)
             try assertUsageVisible(scene)
             XCTAssertLessThanOrEqual(frame(of: bar).maxX, frame(of: scene.usage).minX + 0.5)
 
             resize(scene.window, to: 800)
             try assertUsageVisible(scene)
+            XCTAssertEqual(bar.bounds.width, TerminalSearchBar.preferredWidth, accuracy: 1)
+            XCTAssertLessThanOrEqual(frame(of: bar).maxX, frame(of: scene.usage).minX + 0.5)
+
+            resize(scene.window, to: 720)
+            try assertUsageVisible(scene)
             XCTAssertGreaterThanOrEqual(bar.bounds.width + 0.5, TerminalSearchBar.minimumWidth)
             XCTAssertLessThan(bar.bounds.width, TerminalSearchBar.preferredWidth)
             XCTAssertLessThanOrEqual(frame(of: bar).maxX, frame(of: scene.usage).minX + 0.5)
 
             resize(scene.window, to: 1500)
+            let providers = AgentUsagePreferences.enabledProviders
+            AgentUsagePreferences.enabledProviders = []
+            waitUntil("關閉用量後工具列移除膠囊") { scene.usage.window == nil }
+            layout(scene.window)
+            XCTAssertEqual(bar.bounds.width, TerminalSearchBar.preferredWidth, accuracy: 1, "關閉用量時搜尋列仍是偏好寬度")
+            AgentUsagePreferences.enabledProviders = providers
+            waitUntil("重新顯示用量") { scene.usage.window === scene.window }
             search.end()
             layout(scene.window)
             XCTAssertTrue(bar.isHidden)

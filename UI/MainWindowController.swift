@@ -55,9 +55,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 視窗太窄時自動收起的 Inspector；變寬時再打開。使用者自己收起的不算。
     private var isInspectorAutoHidden = false
     /// Sidebar 收起或展開時，把品牌項目從工具列拿掉或放回。
-    private var expandedSidebarWidth = MainWindowController.defaultSidebarWidth
-    private weak var usageFocusBeforeSidebarExpansion: NSView?
     private var sidebarCollapseObservation: NSKeyValueObservation?
+    private var expandedSidebarWidth = MainWindowController.defaultSidebarWidth
+    private var usageFocusBeforeSidebarExpansion: (button: NSView, transition: UUID)?
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
     private var lastAttentionCount = 0
     /// Git 歷史的工具列項目；開啟中時 icon 換成強調色（沒有背景可以表示按下狀態）。
@@ -563,6 +563,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         scheduleUsageLayout()
     }
 
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        scheduleUsageLayout()
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        scheduleUsageLayout()
+    }
+
     /// 視窗變窄到終端機區放不下時自動收起 Inspector（不動使用者的開關），變寬後再打開。
     /// 比照審閱畫面的簡報面板：寬度不夠時收起，而不是把內容擠到被裁切。Focus Mode 期間不管。
     func updateInspectorForWindowWidth() {
@@ -1042,13 +1050,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             expandedSidebarWidth = max(sidebarItem.minimumThickness, sidebar.view.bounds.width)
             return
         }
-        guard let window, content.titlebarView.window === window, let root = window.contentView else { return }
-        if let focused = window.firstResponder as? NSView, focused.isDescendant(of: usageView) {
-            usageFocusBeforeSidebarExpansion = focused
+        let tabs = content.titlebarView
+        guard let window, let toolbarWindow = tabs.window, let root = window.contentView else { return }
+        if let focused = toolbarWindow.firstResponder as? NSView, focused.isDescendant(of: usageView) {
+            let transition = UUID()
+            usageFocusBeforeSidebarExpansion = (focused, transition)
+            let animation = NSAnimationContext.current
+            let completion = animation.completionHandler
+            animation.completionHandler = { [weak self] in
+                completion?()
+                RunLoop.afterCurrentEvent { [weak self] in
+                    guard let self, self.usageFocusBeforeSidebarExpansion?.transition == transition else { return }
+                    self.updateUsageLayout()
+                    self.usageFocusBeforeSidebarExpansion = nil
+                }
+            }
         }
         // 展開 Sidebar 會把工具列的起點向右推。先縮膠囊，讓原按鈕一直留在工具列上。
-        let leading = root.convert(root.bounds, to: nil).minX + expandedSidebarWidth + Spacing.small
-        let currentLeading = content.titlebarView.convert(content.titlebarView.bounds, to: nil).minX
+        let leading = window.convertToScreen(root.convert(root.bounds, to: nil)).minX + expandedSidebarWidth + Spacing.small
+        let currentLeading = toolbarWindow.convertToScreen(tabs.convert(tabs.bounds, to: nil)).minX
         updateUsageLayout(widthChange: min(0, currentLeading - leading))
     }
 
@@ -1068,30 +1088,30 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             content.reserveTabWidthForUsage(0)
             return
         }
-        guard let window else { return }
         let tabs = content.titlebarView
-        guard tabs.window === window, tabs.bounds.width > 0 else { return }
+        // 全螢幕工具列會移到另一個視窗，所有項目都用 Tab 列所在的視窗量測。
+        guard let toolbarWindow = tabs.window, tabs.bounds.width > 0 else { return }
         let tabsFrame = tabs.convert(tabs.bounds, to: nil)
         let availableWidth: CGFloat
-        if usageView.window === window {
+        if usageView.window === toolbarWindow {
             // 工具列已扣除 Sidebar、按鈕和項目間距，加回膠囊的現有寬度即可量出共用空間。
             availableWidth = tabsFrame.width + usageView.bounds.width
         } else {
             let trailing = trailingButtons?.subitems.first?.view
             let trailingStart = trailing.flatMap { view in
-                view.window === window ? view.convert(view.bounds, to: nil).minX : nil
+                view.window === toolbarWindow ? view.convert(view.bounds, to: nil).minX : nil
             }
             // 溢位時以 Tab 項目與右側按鈕之間的區間估算，再留出加入用量時新增的間距。
             availableWidth = (trailingStart ?? tabsFrame.maxX) - tabsFrame.minX - Spacing.small
         }
         let minimumTabWidth = usageView.fit(in: availableWidth + widthChange - content.minimumTitlebarSearchWidth)
         content.reserveTabWidthForUsage(minimumTabWidth)
-        if widthChange == 0, let focused = usageFocusBeforeSidebarExpansion {
-            if focused.window === window, window.firstResponder === window {
+        if widthChange == 0, let focused = usageFocusBeforeSidebarExpansion?.button {
+            if focused.window === toolbarWindow, toolbarWindow.firstResponder === toolbarWindow {
                 // AppKit 重排 Sidebar 的品牌項目時可能暫時把焦點交還給視窗。
-                window.makeFirstResponder(focused)
+                toolbarWindow.makeFirstResponder(focused)
                 usageFocusBeforeSidebarExpansion = nil
-            } else if let responder = window.firstResponder, responder !== focused, responder !== window {
+            } else if let responder = toolbarWindow.firstResponder, responder !== focused, responder !== toolbarWindow {
                 usageFocusBeforeSidebarExpansion = nil
             }
         }
@@ -1124,15 +1144,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     ]
 
     @objc func toggleFocusMode(_ sender: Any?) {
-        // Sidebar 的狀態與品牌項目在同一次切換更新，連續切換也能立即還原。
         if let previous = stateBeforeFocusMode {
             stateBeforeFocusMode = nil
-            sidebarItem.isCollapsed = previous.sidebarCollapsed
+            sidebarItem.animator().isCollapsed = previous.sidebarCollapsed
             setInspectorCollapsed(previous.inspectorCollapsed)
             content.isChromeHidden = false
         } else {
             stateBeforeFocusMode = (sidebarItem.isCollapsed, inspectorItem.isCollapsed)
-            sidebarItem.isCollapsed = true
+            sidebarItem.animator().isCollapsed = true
             inspectorItem.animator().isCollapsed = true
             content.isChromeHidden = true
         }

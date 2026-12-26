@@ -33,7 +33,7 @@ final class TabStripView: NSView {
     private let scrollView = NSScrollView()
     private static let addButtonWidth: CGFloat = 24
     // 工具列以約 50 的優先度量最小寬度，Tab 的原寬只在實際排版時使用。
-    private lazy var preferredViewportWidth = scrollView.widthAnchor.constraint(equalToConstant: 0).withPriority(.init(49))
+    private lazy var preferredViewportWidth = scrollView.widthAnchor.constraint(equalToConstant: 0).withPriority(.init(47))
     private var needsToRevealSelection = false
     /// 測試用：目前顯示的 Tab 與各自的旗標（執行中不畫符號，只看 View 分不出來）。
     private(set) var items: [Item] = []
