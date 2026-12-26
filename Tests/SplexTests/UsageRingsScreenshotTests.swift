@@ -32,6 +32,9 @@ final class UsageRingsScreenshotTests: XCTestCase {
         window.setFrameAutosaveName("")
         window.setContentSize(NSSize(width: 1180, height: 640))
         let root = try XCTUnwrap(window.contentView?.superview)
+        waitUntil("讀取假資料後將用量插入工具列") {
+            window.toolbar?.items.contains { $0.itemIdentifier == MainWindowController.usageToolbarItem } == true
+        }
         let usageItem = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == MainWindowController.usageToolbarItem })
         let usage = try XCTUnwrap(usageItem.view as? AgentUsageStatusView)
         let ready = expectation(description: "讀到兩家的測試用量")

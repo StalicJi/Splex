@@ -33,7 +33,7 @@ enum AgentUsagePreferences {
 }
 
 /// 標題列的用量膠囊。每家畫一個圓環，取重設後顯示百分比較高的時段。
-/// 每 30 秒重新讀取，點擊圓環所在的段落可立即更新。空膠囊寬度為 0，仍可定時讀取。
+/// 主視窗開啟期間每 30 秒重新讀取，點擊圓環所在的段落可立即更新。
 @MainActor
 final class AgentUsageStatusView: NSStackView {
     private let usageSource: AgentUsageSource
@@ -47,6 +47,9 @@ final class AgentUsageStatusView: NSStackView {
     fileprivate static let height: CGFloat = 24
 
     private lazy var capsuleWidth = widthAnchor.constraint(equalToConstant: 0)
+
+    var hasSegments: Bool { !arrangedSubviews.isEmpty }
+    var onSegmentPresenceChange: (() -> Void)?
 
     var isInFocusMode = false {
         didSet { render() }
@@ -70,23 +73,31 @@ final class AgentUsageStatusView: NSStackView {
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([capsuleWidth, heightAnchor.constraint(equalToConstant: Self.height)])
         isHidden = true
+    }
+
+    /// 由主視窗控制輪詢，膠囊離開工具列時仍讀取資料，以便有內容時重新顯示。
+    func startPolling() {
+        guard timer == nil else { return }
         NotificationCenter.default.addObserver(
             self, selector: #selector(preferencesChanged), name: AgentUsagePreferences.didChange, object: nil)
+        timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
+                if self.readTask == nil { self.refresh() }
+            }
+        }
         refresh()
     }
 
-    /// 放進視窗時開始定時讀取，離開視窗就停止。暫無內容時，膠囊仍會在下一次讀取後更新。
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
+    func stopPolling() {
         timer?.invalidate()
         timer = nil
-        guard window != nil else { return }
-        if readTask == nil { refresh() }
-        timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                if let self, self.readTask == nil { self.refresh() }
-            }
-        }
+        NotificationCenter.default.removeObserver(self, name: AgentUsagePreferences.didChange, object: nil)
+        readTask?.cancel()
+        readTask = nil
     }
 
     @available(*, unavailable)
@@ -101,6 +112,7 @@ final class AgentUsageStatusView: NSStackView {
         let usageSource = usageSource
         readTask?.cancel()
         readTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             // 判斷接上狀態要讀 settings.json，跟讀用量檔一起在背景做。
             let (usages, state) = await Task.detached(priority: .utility) {
                 let usages = providers.compactMap(usageSource.reader.read)
@@ -146,6 +158,7 @@ final class AgentUsageStatusView: NSStackView {
     // MARK: - 畫面
 
     private func render() {
+        let hadSegments = hasSegments
         let oldButtons = arrangedSubviews.compactMap { $0 as? UsageSegmentButton }
         let buttonsByProvider = Dictionary(uniqueKeysWithValues: oldButtons.map { ($0.provider, $0) })
         let current = now()
@@ -169,6 +182,7 @@ final class AgentUsageStatusView: NSStackView {
         capsuleWidth.constant = buttons.reduce(0) { $0 + $1.intrinsicContentSize.width }
         isHidden = buttons.isEmpty
         needsDisplay = true
+        if hadSegments != hasSegments { onSegmentPresenceChange?() }
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -96,6 +96,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
     /// `agentSources`：讀 Claude Code、Codex 用量與狀態的來源，測試時指向暫存的家目錄。
+    /// `usageRefreshInterval`：主視窗的用量重讀間隔，測試可縮短。
     /// `usagePrompt`：膠囊與選單共用的 Claude 用量確認視窗，測試可注入回應。
     /// `inspectProcess`：取 Codex 程序的啟動時間與目錄，測試時換成假的。
     /// `tasks`：任務紀錄；省略時用不存檔的空白紀錄（測試與沒有任務的情境）。
@@ -125,13 +126,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         issueListDefaults: UserDefaults = .standard,
         issueRefresher: IssueAutoRefresher? = nil,
         increasesContrast: Bool? = nil,
+        usageRefreshInterval: TimeInterval = 30,
         usagePrompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = {
             ClaudeUsageConnectionPrompt.run(connection: $0)
         }
     ) {
         self.manager = manager
         usageSource = agentSources.usage
-        usageView = AgentUsageStatusView(usageSource: agentSources.usage, prompt: usagePrompt)
+        usageView = AgentUsageStatusView(
+            usageSource: agentSources.usage, refreshInterval: usageRefreshInterval, prompt: usagePrompt)
         self.gitHubPreferences = gitHubPreferences
         self.gitHubTokenReader = gitHubTokenReader
         gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
@@ -221,6 +224,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        usageView.onSegmentPresenceChange = { [weak self] in self?.updateUsageItemPresence() }
+        updateUsageItemPresence()
+        usageView.startPolling()
         sidebarCollapseObservation = sidebarItem.observe(\.isCollapsed) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.updateBrandVisibility() }
         }
@@ -315,6 +321,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
+        if window != nil { usageView.startPolling() }
         content.focusActiveTerminal(force: true)
     }
 
@@ -994,6 +1001,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    /// 沒有用量區段時移除整個工具列項目，讓 Tab 列用回這段空間。
+    private func updateUsageItemPresence() {
+        guard let toolbar = window?.toolbar else { return }
+        let currentIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.usageToolbarItem }
+        if !usageView.hasSegments {
+            currentIndex.map(toolbar.removeItem(at:))
+        } else if currentIndex == nil {
+            let followingItems = toolbarDefaultItemIdentifiers(toolbar)
+                .drop(while: { $0 != Self.usageToolbarItem }).dropFirst()
+            let index = toolbar.items.firstIndex { followingItems.contains($0.itemIdentifier) } ?? toolbar.items.count
+            toolbar.insertItem(withItemIdentifier: Self.usageToolbarItem, at: index)
+        }
+    }
+
     private func currentReviewingTaskIDs() -> Set<TaskID> {
         Set(tasks.tasks.filter { $0.state == .reviewing }.map(\.id))
     }
@@ -1039,8 +1060,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 工具列
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.brandToolbarItem, Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.tabsToolbarItem,
-         Self.usageToolbarItem, Self.trailingButtonsToolbarItem]
+        let identifiers: [NSToolbarItem.Identifier] = [
+            Self.brandToolbarItem, Self.sidebarToolbarItem, .sidebarTrackingSeparator, Self.tabsToolbarItem,
+            Self.usageToolbarItem, Self.trailingButtonsToolbarItem,
+        ]
+        return usageView.hasSegments ? identifiers : identifiers.filter { $0 != Self.usageToolbarItem }
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -1183,6 +1207,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         NSApp.terminate(nil)
         return false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        usageView.stopPolling()
     }
 
     // MARK: - 選單指令：Workspace
