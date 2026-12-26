@@ -11,7 +11,21 @@ colors:
   quaternary-label: "#0000001A"
   window-background: "#ECECEC"
   unemphasized-selected-content-background: "#DCDCDC"
-  control-accent: "#007AFF"
+  tech-accent-dark: "#46D2F0"
+  tech-accent-light: "#0E93B8"
+  tech-accent-text-light: "#0B6E8A"
+  chrome-titlebar-dark: "#0F131A"
+  chrome-panel-dark: "#0E1218"
+  chrome-statusbar-dark: "#0D1016"
+  chrome-hairline-dark: "#1E2430"
+  chrome-titlebar-light: "#F3F5F8"
+  chrome-panel-light: "#EEF1F5"
+  chrome-statusbar-light: "#F3F5F8"
+  chrome-hairline-light: "#DADFE6"
+  chrome-selected-dark: "#141A24"
+  chrome-selected-light: "#FFFFFF"
+  chrome-hover-dark: "#11161F"
+  chrome-hover-light: "#F9FAFC"
 typography:
   text:
     fontFamily: "SF Pro Text, -apple-system, system-ui, sans-serif"
@@ -26,6 +40,11 @@ typography:
     fontSize: "12px"
     fontWeight: 600
     letterSpacing: "0.4px"
+  section-header-mono:
+    fontFamily: "SF Mono, ui-monospace, Menlo, monospace"
+    fontSize: "11px"
+    fontWeight: 400
+    letterSpacing: "1.5px"
   subsection-title:
     fontFamily: "SF Pro Text, -apple-system, system-ui, sans-serif"
     fontSize: "12px"
@@ -71,9 +90,9 @@ components:
     padding: "0 4px 0 8px"
     height: "22px"
   tab-hover:
-    backgroundColor: "{colors.quaternary-label}"
+    backgroundColor: "{colors.chrome-hover-light}"
   tab-selected:
-    backgroundColor: "{colors.unemphasized-selected-content-background}"
+    backgroundColor: "{colors.chrome-selected-light}"
     textColor: "{colors.label}"
     typography: "{typography.text-emphasized}"
   section-header:
@@ -84,7 +103,7 @@ components:
     typography: "{typography.text}"
     height: "60px"
   sidebar-card:
-    backgroundColor: "{colors.quaternary-label}"
+    backgroundColor: "{colors.chrome-selected-light}"
     rounded: "10px"
   status-bar:
     typography: "{typography.text}"
@@ -119,20 +138,20 @@ components:
 
 Splex 的外框用終端機自己的語言說話：tmux window list、statusline、固定寬度的等寬狀態欄位。狀態欄位是一欄可以由上而下一眼掃完的狀態圓點：綠色實心＝RUN、空心＝IDLE、黃色實心＝WAIT（使用者 2026-11-22 決定拿掉 WAIT／RUN／IDLE 狀態字），讓「哪個 agent 在等我」一眼看得出來。
 
-外框是系統原生的：半透明側欄材質、系統語意色、SF Pro 與 SF Mono、SF Symbols，自動跟隨淺色／深色外觀與輔助功能設定。狀態色不是 App 自己挑的，而是直接取自使用者 Ghostty 主題的 ANSI 色盤，所以外框與任何終端機配色都屬於同一個世界；沒有主題時退回系統色。外框整體只用一個字級（12pt），層次只靠字重、大寫、反白與細分隔線。
+外框使用固定色盤，深色外觀用石墨色盤，淺色外觀用淺灰色盤，搭配單一青色強調色 Tech Accent（使用者 2026-12-26 決定）。視窗結構、SF Pro 與 SF Mono 字體、SF Symbols 沿用 macOS 原生樣式，自動跟隨外觀與輔助功能設定。狀態色沿用 Ghostty 主題的 ANSI 色盤與系統色退回規則，RUN 固定用亮綠。外框以 12pt 為主，層次來自字重、大寫、反白、底色明暗與細分隔線。
 
 密度高而安靜：開著（RUN、IDLE）是預設狀態，不需要被強調；顏色只出現在狀態與可操作元素上；狀態不畫色塊。
 
 **Key Characteristics:**
-- 單一字級（12pt SF Pro），等寬字（11pt SF Mono）只用於代號與資料。
+- 單一字級（12pt SF Pro），等寬字（11pt SF Mono）用於代號、資料與 WORKSPACES 區段標題。
 - 全 App 共用同一個狀態欄位元件：一顆 SF Symbol，固定寬度上下對齊。
 - 狀態色取自終端機主題 ANSI 色盤（黃＝WAIT、紅＝FAIL、亮黑＝IDLE／EXIT）；RUN 例外，固定用亮綠。
-- 狀態不畫色塊；選取中的 Tab 與 Sidebar 選取卡片是無彩的淺灰底。
-- 原生材質與系統語意色，無自訂陰影、無漸層。
+- 狀態不畫色塊。選取中的 Tab 與 Sidebar 選取卡片共用 Chrome 色表的「選取」底色。
+- 固定色盤搭配單一 Tech Accent。光暈只用在 Accent Glow Rule 列的位置，外框不加漸層、持續動畫或模糊材質。
 
 ## Colors
 
-色盤是借來的：狀態色屬於使用者的終端機主題，其餘全部是 macOS 系統語意色。frontmatter 的數值是淺色外觀下的系統退回值，實際顏色在執行時由主題與外觀解析。
+外框底色與細線用 Chrome，強調色用 Tech Accent，文字以 macOS 系統語意色為主。狀態色照原有的終端機主題規則解析，終端機卡片與間隙繼續跟隨終端機主題。frontmatter 中的系統色是淺色外觀下的退回值。
 
 ### Primary
 - **Prompt Yellow**（WAIT，主題 ANSI yellow，退回 `systemYellow`）：WAIT 的實心圓直接用主題原色、不做對比調整（淺色外觀下調到 4.5:1 會變成橄欖色，認不出是黃；使用者 2026-11-22 要「黃全滿」），跟原本的 WAIT 色塊同一個顏色；計數數字是文字，照 Legible Text Rule 調整。
@@ -143,21 +162,29 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Exited Gray**（IDLE／EXIT，主題 ANSI bright black，退回 `secondaryLabelColor`）：閒置與已結束的符號。
 
 ### Neutral
-- **Label**（`labelColor`）：名稱與主要文字；選取中 Tab 的底色（0.88 不透明度）。
+- **Label**（`labelColor`）：名稱與主要文字，含選取中 Tab 的名稱。
 - **Secondary Label**（`secondaryLabelColor`）：區段標題、branch、路徑、數量、快捷鍵、Tab 編號、工具按鈕圖示。
-- **Quaternary Label**（`quaternaryLabelColor`）：Tab 滑過時的底色；Sidebar 選取卡片的底色。
-- **Tertiary Label**（`tertiaryLabelColor`）：Sidebar 選取卡片的 1pt 細框。
-- **Window Background**（`windowBackgroundColor`）：狀態文字對比的計算基準；選取中 Tab 的文字色。
-- **Control Accent**（`controlAccentColor`）：狀態列「全部重新啟動」這類文字動作；Sidebar 取得鍵盤焦點時選取卡片的細框。
+- **Quaternary Label**（`quaternaryLabelColor`）：Inspector 分組卡片的底色以此色的一半濃度繪製。
+- **Window Background**（`windowBackgroundColor`）：狀態文字對比的計算基準。
+### Tech Accent
+- **Tech Accent**（使用者 2026-12-26 決定）取代 App 裡的 `controlAccentColor`，系統控制項仍使用自己的焦點環。深色用 `#46D2F0`，淺色框線與圖形用 `#0E93B8`，淺色文字用 `#0B6E8A`（對白底 ≥4.5:1）。狀態列的文字按鈕「重新啟動已結束的終端機」用 Tech Accent，只有目前 Workspace 有已結束的終端機時才出現。
+
+### Chrome
+外框色盤使用動態色，依所在 view 的外觀解析。選取中的 Tab 與 Sidebar 選取卡片共用「選取」底色。「滑過」用於滑過的 Tab，色值介於標題列與「選取」底色之間，底色變化小於選取時。
+
+| 外觀 | 標題列 | Sidebar 與 Inspector（panel） | 狀態列 | 細線（hairline） | 選取 | 滑過 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 深色 | `#0F131A` | `#0E1218` | `#0D1016` | `#1E2430` | `#141A24` | `#11161F` |
+| 淺色 | `#F3F5F8` | `#EEF1F5` | `#F3F5F8` | `#DADFE6` | `#FFFFFF` | `#F9FAFC` |
 
 ### Named Rules
 **The Borrowed Palette Rule.** 狀態色一律從 `ANSIPalette` 解析（`StatusColors.resolve`），沒有主題時退回對應的系統色。不要為狀態寫死自訂色值。
 
 **The Legible Text Rule.** 狀態符號與計數（WAIT／RUN／IDLE／EXIT／FAIL）必須對 `windowBackgroundColor` 達到 4.5:1；不足時以 5% 為一步往白（深背景）或黑（淺背景）混色直到達標。理由：終端機色盤是為終端機背景調校的，放在淺色外框上會被沖淡。
 
-**The One Plate Rule.** 狀態一律只用彩色符號，不畫有色色塊（WAIT 原本是唯一的黃色色塊，使用者 2026-11-22 決定拿掉，改成黃色實心圓）。選取中的 Tab 與 Sidebar 選取卡片是無彩的淺灰底；新增狀態或元件不得引入有色色塊（我的單的藍點與 Closed 膠囊是下面寫明的例外）。
+**The One Plate Rule.** 狀態一律只用彩色符號，不畫有色色塊（WAIT 原本是唯一的黃色色塊，使用者 2026-11-22 決定拿掉，改成黃色實心圓）。選取中的 Tab 與 Sidebar 選取卡片共用 Chrome 色表的「選取」底色。新增狀態或元件不得引入有色色塊（標題列用量膠囊的淡青色底，以及我的單的藍點與 Closed 膠囊是下文寫明的例外）。
 
-**The Color Means State Rule.** 顏色只用在狀態與可操作元素上；名稱、標題、資料一律使用系統語意灰階。
+**The Color Means State Rule.** 顏色只用在狀態與可操作元素上；名稱、標題、資料一律使用系統語意灰階。作用中或選取中的元素可以用 Tech Accent 細框。
 
 ## Typography
 
@@ -169,52 +196,56 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Hierarchy
 - **Text**（400，12pt）：Workspace／Tab／終端機名稱、Inspector 卡片的標題與最後回答、狀態列標題、WAIT 通知摘要。
 - **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab；作用中終端機的名稱是等寬字的粗體，見 Pane Card）、Inspector 作用中窗格卡片的標題、Sidebar 群組列的 Project 名稱。
-- **Section Header**（600，12pt，字距 0.4，全大寫，`secondaryLabelColor`）：WORKSPACES，以及 Inspector 分組卡片外的標題（「AI 窗格」這種中文標題不必大寫）。用 SF Pro 而不是等寬字，因為標題不是資料。
+- **Section Header**（SF Pro 600，12pt，字距 0.4pt，`secondaryLabelColor`）沿用共用的 `Typography.sectionHeader`，用於 WORKSPACES 以外的所有區段標題，包含「AI 窗格」等中文標題，以及 `GITLAB`、`TASK`、`ISSUE` 等全大寫英文標題。
+- **Section Header Mono**（SF Mono 400，11pt，字距約 1.5pt，`secondaryLabelColor`）另設 `Typography.sectionHeaderMono`，只用於全大寫的 WORKSPACES（使用者 2026-12-26 決定）。
 - **Subsection Title**（400，12pt，`secondaryLabelColor`，不全大寫，`Typography.subsectionTitle`）：卡片內的 L2 小標（Inspector 的「子代理」）。比 Section Header 低一階，靠字重與大小寫區分，不換字級；右側可放數量。
-- **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號、SSH 列的連線目標（`user@host` 或 Host 別名）。
-- **Token**（SF Mono 600，11pt）：短代號（`SSH`、子代理數、Git 變更狀態、用量百分比）。
+- **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號、SSH 列的連線目標（`user@host` 或 Host 別名）、用量百分比。
+- **Token**（SF Mono 600，11pt）：短代號（`SSH`、子代理數、Git 變更狀態）。
 
 ### Named Rules
 **The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。唯一例外是閱讀區（`ReadingType`）：我的單詳細內容的單標題 18pt semibold、描述與留言內文 13pt（等寬 12pt，行距 1.35 倍）、Markdown 標題依層級 `#` 20pt、`##` 17pt、`###` 15pt（`ReadingType.headingSize`，比照 GitLab，使用者 2026-11-21 決定），因為那裡是讀長文的地方，不是外框；同一區的單號、byline、小標、按鈕仍是 12pt。
 
-**The Mono Is Data Rule.** 等寬字只用在代號與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro。SSH 列的名稱是連線目標，算資料，所以用等寬字。
+**The Mono Is Data Rule.** 等寬字只用在代號與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro，WORKSPACES 區段標題例外，使用 SF Mono。SSH 列的名稱是連線目標，算資料，所以用等寬字。
 
 ## Layout
 
-三欄 `NSSplitViewController`：Sidebar（預設 240pt、最小 220pt）、內容區、Inspector（最小 200pt）；預設視窗 1180×720，最小 640×360，`fullSizeContentView` 讓 Sidebar 材質延伸到標題列下方。
+三欄 `NSSplitViewController`：Sidebar（預設 240pt、最小 220pt）、內容區、Inspector（最小 200pt）；預設視窗 1180×720，最小 640×360，`fullSizeContentView` 讓 Sidebar 延伸到標題列下方。
 
 間距以 4pt 為基準：`hairline` 2、`tight` 4、`small` 8、`gutter` 12、`section` 16。
 
-- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是「Splex」文字（系統標題列字型；使用者 2026-11-22 決定拿掉 App 圖示），不加邊框、沒有膠囊背景；右側由左至右是四顆按鈕（包成一個 `NSToolbarItemGroup`，每顆是 20pt 寬的 `CompactToolbarItem`，相鄰中心相距 28pt；系統單獨的工具列項目一顆至少 36pt，使用者 2026-11-22 決定收緊）：我的單（`list.bullet.rectangle`，tooltip「我的單（⌃⌘G）」，有未讀時接著分 repo 寫「：l1-ems 2、go-device-simulator 1」；按下一律彈出分 repo 的未讀選單（見「我的單檢視」的「分 repo 未讀選單」，使用者 2026-11-16 決定），⌃⌘G 仍直接開關清單；選單「顯示方式 › 我的單 › 全部標為已讀」（無快捷鍵，未讀總數大於 0 才可按）可清掉兩個來源全部未讀，包含沒有對應 Workspace 的專案；設定了 GitLab 網址或勾選了 GitHub 才出現在工具列上，兩個都沒有時不顯示，開著時呈開啟狀態；右上角紅圈顯示全部專案的未讀總數（新單＋未讀留言），0 時不顯示；背景每 5 分鐘更新；這是使用者 2026-11-13 改變的決定，取代 GitLab spec 的「標題列按鈕不帶數字」）、Git 歷史、需要注意（見「需要注意選單」，⌥⌘U 也能叫出）、Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。
-- **Sidebar：** 內容左起點 20pt（列內容比 source list 的 16pt 再內縮 4pt，標題跟著對齊）；Workspace 清單的捲軸只在超出版面時顯示；每個 Workspace 一列 60pt（通知一行放不下、要換兩行時 74pt；一行放得下維持 60pt，Sidebar 拖寬拖窄時重新判斷）、兩行；選取列是自繪的卡片（`SidebarTableRowView`，選取的 Workspace 有 SSH 列時連 SSH 列一起包住，見下一段）：`quaternaryLabelColor` 底、1pt `tertiaryLabelColor` 細框（Sidebar 取得鍵盤焦點時改 `controlAccentColor`）、10pt 圓角、無陰影，離 Sidebar 左右邊緣 4pt、上下內縮 4pt（卡片高 52pt，相鄰兩列留 8pt），卡片內左右留白約 16pt、兩行文字上下置中；第一行為狀態欄位＋名稱＋狀態計數（見 Sidebar Row）＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。列上狀態取彙總，第二行是最新一筆提示，兩者可能不同級（例如 WAIT 色塊配上指令失敗的說明）。
+- **標題列：** 精簡標題列（`unifiedCompact`），高度留給終端機。紅綠燈之後是 Sidebar 切換；內容欄起點（系統標題原本的位置）是「Splex」文字（系統標題列字型；使用者 2026-11-22 決定拿掉 App 圖示），不加邊框、沒有膠囊背景；右側由左至右是四顆按鈕（包成一個 `NSToolbarItemGroup`，每顆是 20pt 寬的 `CompactToolbarItem`，相鄰中心相距 28pt；系統單獨的工具列項目一顆至少 36pt，使用者 2026-11-22 決定收緊）：我的單（`list.bullet.rectangle`，tooltip「我的單（⌃⌘G）」，有未讀時接著分 repo 寫「：l1-ems 2、go-device-simulator 1」；按下一律彈出分 repo 的未讀選單（見「我的單檢視」的「分 repo 未讀選單」，使用者 2026-11-16 決定），⌃⌘G 仍直接開關清單；選單「顯示方式 › 我的單 › 全部標為已讀」（無快捷鍵，未讀總數大於 0 才可按）可清掉兩個來源全部未讀，包含沒有對應 Workspace 的專案；設定了 GitLab 網址或勾選了 GitHub 才出現在工具列上，兩個都沒有時不顯示，開著時呈開啟狀態；右上角紅圈顯示全部專案的未讀總數（新單＋未讀留言），0 時不顯示；背景每 5 分鐘更新；這是使用者 2026-11-13 改變的決定，取代 GitLab spec 的「標題列按鈕不帶數字」）、Git 歷史、需要注意（見「需要注意選單」，⌥⌘U 也能叫出）、Inspector 切換。系統標題文字隱藏；視窗標題仍是目前 Workspace 名稱，只用於「視窗」選單與 Mission Control。分割指令只放在選單列與窗格標題列，工具列不重複。標題列內的用量圓環膠囊放在 Tab 列與右側四顆按鈕之間（使用者 2026-12-26 決定）。
+- **用量圓環膠囊**高 24pt、Tech Accent 12% 底、30% 細框、12pt 圓角，標題列寬度不足時先收起膠囊。Claude 與 Codex 各用一個 16pt 圓環，圓環後面先寫 Data 字型的供應商短名 `Claude` 或 `Codex`，再接 Data 字型的百分比與時段小字（`5h` 或 `7d`），例如 `Claude 42% 5h`。只剩一個圓環時也顯示短名（使用者 2026-12-26 決定）。比較 5 小時與每週用量前，先依既有的 `displayedPercent` 規則將有資料但已重設的時段算成 0%。只比較有資料的時段，再取用量較高的時段決定圓環進度與顏色。圓環在 50% 起用橘色、80% 起用紅色，過期變淡。每家圓環的 tooltip 與語音標籤沿用 `AgentUsageStatusView.description(of:now:)` 的完整內容，包含供應商名稱、5 小時與每週兩個時段的百分比、已重設、重設倒數、更新時間，以及「超過 10 分鐘沒有更新」的過期註記。Claude 的 statusline 被改掉時，接著提示「statusline 已被改掉，到設定頁重新接上」。缺少的時段（例如 Codex Pro 沒有 5 小時用量）在 tooltip 顯示「沒有資料」，語音標籤也念成「沒有資料」。按一下膠囊就重新讀取，也可在「顯示方式」選單按「重新讀取用量」，膠囊收起時仍可使用。「顯示方式」選單也有「啟用 Claude 用量…」，只有 Claude 用量還沒接上時可以按，沿用既有的確認流程，膠囊收起時仍可使用。Claude 的「啟用用量」與等待資料的提示也放在膠囊裡。
+- **Sidebar：** 內容左起點 20pt（列內容比 source list 的 16pt 再內縮 4pt，標題跟著對齊）；Workspace 清單的捲軸只在超出版面時顯示；每個 Workspace 一列 60pt（通知一行放不下、要換兩行時 74pt；一行放得下維持 60pt，Sidebar 拖寬拖窄時重新判斷）、兩行；選取列是自繪的卡片（`SidebarTableRowView`，選取的 Workspace 有 SSH 列時連 SSH 列一起包住，見下一段）：底色、細框與光暈見 Sidebar Row，10pt 圓角，離 Sidebar 左右邊緣 4pt、上下內縮 4pt（卡片高 52pt，相鄰兩列留 8pt），卡片內左右留白約 16pt、兩行文字上下置中；第一行為狀態欄位＋名稱＋狀態計數（見 Sidebar Row）＋⌘N，第二行為 branch／路徑（或 WAIT 時的通知摘要，可換行加高）＋右側數量欄。狀態欄位以 -4pt 外推，讓狀態字（而非色塊邊緣）與標題文字對齊。列上狀態取彙總，第二行是最新一筆提示，兩者可能不同級（例如 WAIT 色塊配上指令失敗的說明）。
 - **快速跳轉面板：** Workspace 選單的「快速跳轉…」（⌘P）和 ⇧⌘O 一樣從視窗中央彈出，Sidebar 收起或開啟 Focus Mode 時也能使用。面板使用 macOS 選單材質、10pt 圓角、系統視窗陰影與系統反白色。上方搜尋框開啟即聚焦，下方依 Workspace、Tab、窗格、SSH 分組，名稱用 Text 字型，所屬 Workspace 用 Secondary Label，狀態沿用 Sidebar 的符號。輸入名稱時，開頭符合的結果先列出，再列出其他符合的結果；同一類別可分別出現在兩批結果中。空白時列出全部，目前 Workspace 排第一。↑↓ 移動選取，Return 或點一下跳轉，Esc 或點面板外回到原本的窗格。
 - **Sidebar 群組列與 SSH 列：** 同一個 Project 有 2 個以上 Workspace 時，成員收在一條群組列底下。任務 Workspace（工作目錄在 `<repo>.worktrees/` 裡）也收進它的專案群組、算在成員數裡，新任務排在群組最後；任務不佔 `⌘` 編號（列上不寫 `⌘N`，編號只給一般 Workspace，開任務、結束任務都不會推動其他 Workspace 的編號），上一個／下一個 Workspace 照文件順序仍會走到任務（使用者 2026-11-16 決定，取代 spec D3「任務不併入群組」）。群組、成員、SSH 三層要一眼分得出來，群組列的樣式參考 Orca 的專案列。群組列高 32pt、一行：`folder.fill` 資料夾圖示（11pt、`secondaryLabelColor`）從狀態欄左緣開始（和 Workspace 列狀態符號的左緣、`WORKSPACES` 標題同一條線），粗體（Text Emphasized）的 Project 名稱緊接在圖示後面，所以群組名稱在成員名稱的左邊（父層在左、子層在右）；右側由左到右是收合時的整組狀態、收合時的狀態計數、Data 字型的成員數（`5 個`）、列尾 chevron。狀態計數和 Workspace 列同一套規則（`StatusTally`，見 Sidebar Row），算的是全部成員的終端機，和成員數之間留 `Spacing.small`；展開時成員各自有計數，群組列不顯示；語音標籤寫「終端機 2 個輪到你、3 個執行中」，加上「終端機」和數 Workspace 的「N 個在等你」區分（使用者 2026-11-16 決定）。整組狀態是全部成員的彙總（`SessionStatus.summary`，WAIT 優先）：顯示最優先的一顆狀態符號，右側接全部成員終端機的計數（規則同 Workspace 列的狀態計數）；展開時成員各自有狀態，這裡不顯示也不留寬。名稱放不下時才截斷名稱尾端，圖示、狀態、成員數、chevron 不壓縮。群組列點一下只展開或收合，不切換 Workspace，不是選取列。收合時整組收起：成員和它們的 SSH 列都不顯示，選取中、WAIT、FAIL 的成員也一樣。群組之間不畫線，靠留白分開：群組列上方、群組最後一列（展開時是最後一個成員或它的最後一條 SSH 列，收合時是群組列本身）下方各留 10pt；兩組相鄰時只留一次（不疊成 20pt），清單第一列是群組列時上方不留。留白算在列高裡，由列框（`SidebarTableRowView`）把 cell 放在留白以外，cell 裡的內容和沒有留白的列相同，選取卡片也不包到留白。成員列沿用 60／74pt，名稱內縮 8pt、中段截斷。Workspace 底下的 SSH 列高 24pt、一行：狀態欄（照留 52pt 的寬，不放狀態符號）、連線圖示、Token 字型的 `SSH` 文字（一律 `secondaryLabelColor`，無框無底色）、名稱（Data 字型、頭部截斷）；`SSH` 與名稱比成員名稱再內縮 12pt（比未分組的名稱多 20pt）。連線圖示是 12pt 的 SF Symbol，在 `SSH` 前 4pt、和 `SSH` 垂直置中：連線中（含未保存的手打 ssh）是 `network`、`labelColor`；未連線是 `network.slash`、`secondaryLabelColor`，名稱也轉灰；遠端響鈴（連線中且狀態是 WAIT，讀 `status(of:)`）時圖示轉成 WAIT 的顏色，和 `StatusBadge` 同一個來源（終端機主題的黃色）。選取卡片包住選取的 Workspace 和它的 SSH 列：各列的列框各畫一段（上、中、下段），接起來是一張卡片，圓角只在整張卡片的上下兩端，段與段之間不畫橫線，焦點外框也照分段畫；沒有 SSH 列時是完整的一張；有 SSH 列時，卡片的下段貼齊最後一條 SSH 列的底。選取的 Workspace 在收合的群組裡時（`⌘` 數字、上一個／下一個 Workspace、`⇧⌘U`、通知、Inspector 卡片都不展開群組），卡片畫在群組列上（上下內縮 2pt），這只是畫面標示：表格沒有選取列，群組列仍然不是選取列，語音標籤加上「含目前的 Workspace」；這時 `↑`／`↓` 從群組列的位置移到上方或下方最近的 Workspace，`→` 展開群組、卡片回到該成員，`←` 不做事。換選取只更新受影響的列框，不重載表格。展開與收合不做動畫。
 - **Tab 列：** 高 28pt，左右內距 8pt，Tab 之間 2pt。
 - **終端機區域：** 每個窗格是一張卡片：上方 32pt 窗格標題列（使用者 2026-11-22 比照 BridgeMind 從 24pt 加高；右側按鈕 24×24、圖示 12pt regular、中心相距 28pt，AI icon 14pt）＋下方終端機。卡片之間、卡片與終端機區域四邊都留 `PaneCard.gap` 8pt 間隙，間隙就是可拖曳的分隔，拖曳範圍再往兩側各多 3pt。Focus Mode 沒有標題列，不畫卡片：終端機滿版貼齊邊緣，窗格之間只留 1pt `separatorColor` 分隔線。
-- **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜目錄｜動作，區段之間以 12pt 高的細分隔線隔開。
+- **狀態列：** 高 24pt，左內距 8pt（加上狀態欄位自身 4pt 內距＝12pt 文字起點），右內距 12pt；左側狀態欄位＋終端機標題，右側 branch｜路徑｜「重新啟動已結束的終端機」（顯示條件見 Status Bar），區段之間以 12pt 高的細分隔線隔開。
 - **Inspector：** 視窗窄到終端機區剩不到 480pt（扣掉 Sidebar 與 Inspector 最小寬度）時自動收起，不動使用者的開關，變寬後再打開；使用者自己按開關時照開，Focus Mode 期間不管（使用者 2026-11-21 決定）。四周 12pt 內距，目前 Workspace 的「待你處理」「待確認草稿」依序排在「AI 窗格」上方，前兩區各自有項目才顯示；沒有選取 Workspace 時三區都隱藏；卡片內距 8pt（精簡版面 4pt）。寬度窄於 260pt 時改用精簡版面（見 Inspector 分組卡片）。
 
 **The Fixed Column Rule.** 狀態欄位固定寬 16pt；沒有終端機時保留寬度但隱藏，同一欄的名稱永遠上下對齊。例外：SSH 列的狀態欄照留 16pt 的寬但不放符號，連線狀態改用 `SSH` 前的圖示（`network`／`network.slash`）；群組列是標題，不佔狀態欄，資料夾圖示從狀態欄左緣開始，收合時的整組狀態放在右側。
 
 ## Elevation & Depth
 
-完全扁平，沒有自訂陰影。深度只來自 macOS 原生材質：Sidebar 與 Inspector 使用 `NSVisualEffectView` 的 `.sidebar` 材質，內容區是終端機背景。分隔靠系統分隔線（`NSBox.separator`）與材質差異。
+外框的深度來自固定色盤的明暗層次與 1pt 細線。Sidebar 與 Inspector 都用 Chrome 的實色底，快速跳轉面板保留 macOS 選單材質，內容區使用終端機背景。
 
-終端機區域的卡片同樣不加陰影：間隙底色比卡片背景暗一階（淺色外觀疊 6% 黑、深色外觀疊 35% 黑），卡片再加 1pt 外框，靠底色差分出卡片。
+終端機區域的間隙底色比卡片背景暗一階（淺色外觀疊 6% 黑、深色外觀疊 35% 黑），卡片再加 1pt 外框，靠底色差分出卡片。
 
-**The Native Depth Rule.** 不加陰影、不加漸層；需要分層時用系統材質或 1pt 分隔線。
+**The Accent Glow Rule.** 使用者 2026-12-26 決定將卡片光暈限於多窗格時的作用中窗格卡片、Sidebar 選取卡片與 Inspector 作用中 AI 卡片，使用 Tech Accent，不位移，模糊 16～24pt，不透明度 12～20%。這三類卡片的外框以候選色與實際背景混色後的結果計算對比，取第一個達到 3:1 的顏色，窗格以終端機主題背景為準。深色外觀依序試 55% 不透明度的 Tech Accent（原設計實測約 3.9:1）、不透明的 Tech Accent、白或黑。淺色外觀依序試不透明的 `#0E93B8`（對白底約 3.6:1）、不透明的 `#0B6E8A`、白或黑。最後一步取白與黑之中對背景反差較大的顏色，一定能達到 3:1，例如背景為 `#707070` 的中灰主題會用到這一步。RUN、WAIT 狀態圓點用各自的狀態色畫光暈，模糊 6～8pt。淺色外觀不畫光暈，卡片改畫 3pt、Tech Accent 12% 的實心外圈，狀態圓點改畫 2pt 淡色外圈。開啟「提高對比」時拿掉光暈與外圈，作用中窗格卡片與 Inspector 作用中 AI 卡片用依本規則選色的 2pt 外框，後者以它取代分組卡片的 `separatorColor` 外框。Sidebar 選取卡片沒有鍵盤焦點時維持 1pt、有鍵盤焦點時維持 2pt。Chrome 底色維持原色，細線改用系統的 `separatorColor`，由系統自動加強。光暈與外圈不能被裁成直邊、在多列卡片的接縫斷開，或蓋到相鄰窗格或列的內容。留白不足時（例如 Sidebar 左右各 4pt、收合的群組列、8pt 的窗格間隙、Inspector 的捲動區），將光暈或外圈縮小到留白內，仍放不下時只畫外框。光暈使用固定形狀（`shadowPath`）繪製，不能造成離屏繪製，也不能加持續動畫或模糊材質。
+
+**The Native Depth Rule.** 不加漸層。自訂陰影只限 Accent Glow Rule 列的位置。
 
 ## Shapes
 
-近乎直角的小圓角，只出現在有底色的元素上：Tab 6pt（選取與滑過時才看得到），Sidebar 選取卡片 10pt。其餘文字列無外框、無圓角容器。
+近乎直角的小圓角出現在有底色的元素上，例如 Tab 6pt（選取與滑過時才看得到）、Sidebar 選取卡片 10pt。標題列用量圓環膠囊用 12pt 圓角。其餘文字列無外框、無圓角容器。
 
-圓角容器只有三種：
+圓角卡片分成三種：
 
 - **終端機窗格卡片：** 8pt 圓角（`PaneCard.cornerRadius`），標題列負責上方兩角、終端機負責下方兩角，非作用中窗格的變暗覆蓋層也跟著圓角。Focus Mode 不做圓角。
 - **Sidebar 選取卡片：** 10pt 圓角（`SidebarTableRowView.cornerRadius`），只有選取的 Workspace（連同它的 SSH 列，圓角只在整張卡片的上下兩端）或選取被收起來時的群組列有，其他列沒有底色與外框。
-- **Inspector 分組卡片：** 8pt 圓角（`InspectorGroup.cornerRadius`），無彩淺灰底、無陰影；提高對比時加 1pt `separatorColor` 外框。作用中窗格的卡片不加底色，只有標題改用 Text Emphasized。
+- **Inspector 分組卡片：** 8pt 圓角（`InspectorGroup.cornerRadius`），無彩淺灰底。作用中 AI 卡片沿用底色與 Text Emphasized 標題，細框與光暈依 The Neutral Container Rule。提高對比時，分組卡片加 1pt `separatorColor` 外框，作用中 AI 卡片則依 Accent Glow Rule 選色並畫 2pt 外框，不畫光暈或外圈。
 
-**The Neutral Container Rule.** Inspector 的分組卡片底色是 `quaternaryLabelColor` 的一半濃度，屬於無彩的灰，跟選取中的 Tab、Sidebar 選取卡片同一類；它表示「這些資訊是一組」或「選取中」，不表示狀態，所以不違反 One Plate Rule。卡片不得改用有色底、不得加陰影；Sidebar 除了選取卡片、內容區除了窗格卡片與我的單的留言卡片（比照 GitLab，使用者 2026-11-21 決定），都不用圓角容器。
+**The Neutral Container Rule.** Inspector 的分組卡片底色是 `quaternaryLabelColor` 的一半濃度，屬於無彩的灰，跟選取中的 Tab、Sidebar 選取卡片同一類；它表示「這些資訊是一組」或「選取中」，不表示狀態，所以不違反 One Plate Rule。Inspector 作用中 AI 卡片可以加對背景至少 3:1 的細框與光暈（淺色外觀為外圈），細框依 Accent Glow Rule 選擇 Tech Accent 或備援色。Inspector 卡片都維持無彩底。Sidebar 除了選取卡片、內容區除了窗格卡片與我的單的留言卡片（比照 GitLab，使用者 2026-11-21 決定），都不用圓角容器。
 
 ## Components
 
@@ -228,7 +259,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **檢查符號**（`TaskCheckSummary`，任務列、Sidebar、合併 sheet 共用，畫法沿用只有符號的樣式，9pt semibold，**不畫色塊**）：進行中 `hourglass` 灰、通過 `checkmark.circle` 綠、失敗 `xmark.circle.fill` 紅（與 FAIL 同色）、未完成 `minus.circle` 灰。通過與失敗在檢查之後內容又變了（過期）時，符號改灰、短句加後綴「（過期）」。顏色在顯示它的 view 的外觀下取，符號之外一定有短句或語音名稱，不只靠顏色。
 - **說明面板：** 「說明 › 狀態與數字說明…」開啟非強制回應的面板（`StatusLegendWindowController`），列出各狀態符號（說明前寫狀態名稱，例如「輪到你：…」）與數量的意思（子代理的 RUN／FAIL 與終端機共用同一套說明），並有一段「檢查」列出四類符號，最後獨立一行說明「（過期）」：過期是通過與失敗的修飾（符號改灰、短句加後綴），不是第五類。
 - **顏色：** 依 Legible Text Rule 調整到 4.5:1。
-- **放在有色底上**（選取中 Tab）：改用 `foregroundOverride`。
+- **光暈**依 Accent Glow Rule 加在 RUN、WAIT 狀態圓點上，淺色外觀改為外圈。其他狀態維持原來的樣式。
+- **前景色覆寫**可用 `foregroundOverride` 配合容器的前景色。
 - **輔助功能：** 元件本身不是無障礙元素，狀態的語音名稱併入所在列的 accessibility label；tooltip 為語音名稱。
 
 ### Subagent Count（`SubagentCountView`）
@@ -237,8 +269,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Tab（tmux window list）
 - **內容：** Data 字型的編號＋名稱，不是 RUN、IDLE 時加只有符號的狀態旗標；關閉鈕僅在選取或滑過時顯示（以透明度切換，不影響排版與鍵盤操作）。
 - **預設：** 無底色，名稱 `labelColor`，編號 `secondaryLabelColor`。
-- **滑過：** `quaternaryLabelColor` 底。
-- **選取：** `unemphasizedSelectedContentBackgroundColor` 底、6pt 圓角與淡陰影，文字維持 `labelColor`，名稱改 600 字重。
+- **滑過：** 用 Chrome 色表的「滑過」底色。
+- **選取：** 用 Chrome 色表的「選取」底色，6pt 圓角、2pt Tech Accent 底線，文字維持 `labelColor`，名稱改 600 字重。
 
 ### Sidebar Row（prompt 式列）
 - **第一行：** 狀態欄位、名稱（選取或 WAIT 時 600）、狀態計數、⌘N 快捷鍵（Data）。
@@ -246,20 +278,20 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **第二行：** branch／路徑（Data，`secondaryLabelColor`）或 WAIT 通知摘要（Text，`labelColor`）；右側數量欄。Workspace 有兩個以上窗格（跨 Tab 合計）時，摘要前面加「窗格名稱 · 」（`WorkspaceManager.attentionLine(in:)`，名稱與 Inspector 卡片同一個來源 `paneName(of:)`，拿掉 AI CLI 的狀態符號），被放大窗格蓋住的窗格在等時也分得出是哪一個；只有一個窗格時不加。同一個 Workspace 有同名窗格（例如兩個都叫 zsh）時，依 Tab 與版面順序加編號（「zsh 2 · 」）。
 - **數量欄：** `還開著/全部`（還開著＝程序活著，RUN 或 IDLE 都算）；全部開著時只顯示總數（`2`），否則顯示 `1/2`。格式只有一個定義（`RunningCount`），只顯示在 Sidebar，不在別處自己拼字串。有 tooltip「還開著／全部終端機」，並寫入該列的 accessibility label。
 - **檢查狀態：** 任務 Workspace 的第二行在任務那一層時，依序是「前段文字（任務狀態＋與任務列相同的短句，例如 `任務 · 審閱中 · 測試失敗`，短句用類別顏色）→ 檢查符號 → 終端機數量」：前段文字太長時在前段裡結尾截斷，符號**不壓縮**、和數量之間留 `Spacing.small`。符號不像任務列那樣放在短句前面，是為了比照提示層、讓 220pt 的 Sidebar 也看得到結果；完整短句寫進 tooltip（文字與符號都有）與語音名稱。第二行在提示那一層（例如 WAIT 的「回答完成」）時，畫面上不寫短句，只放同一個不壓縮的檢查符號；提示層不顯示數量，所以符號在第二行的最尾端，短句只在 tooltip 與語音名稱，WAIT 期間也看得到結果。只顯示進行中、通過、失敗三類；未完成與過期不上 Sidebar。
-- **選取：** 淺灰卡片（見 Layout 的 Sidebar），文字顏色不反白；Sidebar 取得鍵盤焦點時只有細框改成強調色。
+- **選取：** 用 Chrome 色表的「選取」底色、1pt 細框及 Accent Glow Rule 的光暈（淺色外觀為外圈）。細框對所在背景至少 3:1，依 Accent Glow Rule 選擇 Tech Accent 或備援色。文字顏色不反白，Sidebar 取得鍵盤焦點時細框從 1pt 加粗為 2pt，深色與淺色外觀相同（使用者 2026-12-26 決定）。
 
 ### Pane Card（終端機窗格，`TerminalAreaView`）
 - **結構：** 窗格標題列（`PaneHeaderView`，32pt）在上、終端機在下，拼成一張 8pt 圓角卡片；卡片背景是終端機主題的背景色，沒有設定時用 `windowBackgroundColor`。
 - **名稱：** Data 字型（11pt SF Mono）、`secondaryLabelColor`（使用者 2026-11-22 比照 BridgeMind 決定）；作用中窗格的名稱加粗（semibold，`Typography.dataEmphasized`），其他和後面的目錄同樣式。
 - **外框：** 每張卡片都有 1pt `separatorColor` 外框，圓角與卡片一致，蓋在終端機與變暗覆蓋層上面。
-- **作用中窗格：** 有兩個以上窗格時，作用中那張的外框改成 2pt `controlAccentColor`（0.8 不透明度），非作用中的終端機蓋上 Ghostty `unfocused-split-opacity` 的半透明顏色；只有一個窗格時不強調。
+- **作用中窗格：** 有兩個以上窗格時，作用中那張用 1pt 外框（提高對比時為 2pt），對終端機主題背景至少 3:1，依 Accent Glow Rule 選擇 Tech Accent 或備援色。由終端機主題背景的明暗決定採用深色或淺色外觀的候選順序。卡片加上 Accent Glow Rule 的光暈（淺色外觀為外圈），非作用中的終端機蓋上 Ghostty `unfocused-split-opacity` 的半透明顏色；只有一個窗格時不強調。
 - **外觀：** 整個終端機區域的淺色／深色跟著卡片背景的亮度，不跟系統外觀；深色主題配淺色系統時，標題列文字才看得清楚。
-- **Focus Mode：** 不畫卡片，沒有圓角與間隙，終端機滿版；窗格之間是 1pt 分隔線，多窗格時只保留作用中窗格的 2pt 強調外框。
+- **Focus Mode：** 不畫卡片，沒有圓角與間隙，終端機滿版，窗格之間是 1pt 分隔線。多窗格時，作用中窗格保留 2pt 外框，依 Accent Glow Rule 按終端機主題背景的明暗選擇深色或淺色候選順序，外框對背景至少 3:1，不畫光暈或外圈。
 - **標題列動作：** 右側由左至右是更多（…）、放大（tooltip「放大窗格｜還原窗格（⇧⌘↩）」）、分割（SF Symbol `rectangle.righthalf.inset.filled`，語音名稱「向右分割」；不用 `+`，因為 `+` 已經代表新增 Workspace 與 Tab）、關閉（tooltip「關閉窗格（⌘W）」）。
 - **已結束的窗格：** 終端機區換成說明（`SessionPlaceholderView`），標題 12pt Text Emphasized，不另開字級；按鈕「重新啟動這個終端機」。
 
 ### Status Bar（分段狀態列）
-左：狀態欄位＋終端機標題（Text）＋縮放提示；右：branch 群組（符號＋Data）｜路徑（Data，中段截斷，tooltip 完整路徑）｜文字動作（`controlAccentColor`）。區段以 `Rule.vertical` 分隔。
+左側是狀態欄位＋終端機標題（Text）＋縮放提示。右側依序是 branch 群組（符號＋Data）｜路徑（Data，中段截斷，tooltip 為完整路徑）｜「重新啟動已結束的終端機」（Tech Accent 文字，只在目前 Workspace 有已結束的終端機時出現）。區段以 `Rule.vertical` 分隔。
 
 ### Inspector 分組卡片（`InspectorGroupView`）
 - **結構：** 只有圓角卡片與內距（一般 8pt），不帶標題；需要標題時由外層區段放在卡片外（例如「AI 窗格」）。本身不是 accessibility 元素，由裝它的 View 決定怎麼念（`AgentPaneCardView` 整張是一個按鈕）。
@@ -292,7 +324,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 
 ### 說明面板與設定視窗的提示
 - **說明面板**（說明 › 狀態與數字說明…，`StatusLegendWindowController`）：非強制回應的小面板，分「終端機」「檢查」「數字」三段（「檢查」列出四類符號，過期是修飾不是第五類，另起一行說明），用真的 `StatusBadge` 畫，內容由 `SessionStatus.allCases` 與 `StatusIndicator` 產生，新增狀態時不會漏。「說明」選單只放這一個項目。
-- **設定視窗的說明文字：** 每組下面只放一兩句白話（外觀「外框和終端機一起換。」、用量「在狀態列顯示 5 小時與每週用量。」、長指令「背景的指令跑很久，結束時提醒你。」、系統通知勾選框「顯示系統通知」下方寫「Splex 在背景時提醒終端機待辦和新留言。單據指派給你時，前景和背景都會提醒。」），技術細節（statusline、`~/.codex/sessions`、shell integration、Ghostty 設定）放在那句的 tooltip（使用者 2026-11-21 決定）。
+- **設定視窗的說明文字：** 每組下面只放一兩句白話（外觀「外框和終端機一起換。」、用量「在標題列顯示 5 小時與每週用量。」、長指令「背景的指令跑很久，結束時提醒你。」、系統通知勾選框「顯示系統通知」下方寫「Splex 在背景時提醒終端機待辦和新留言。單據指派給你時，前景和背景都會提醒。」），技術細節（statusline、`~/.codex/sessions`、shell integration、Ghostty 設定）放在那句的 tooltip（使用者 2026-11-21 決定）。
 - **我的單：** 「為新指派和相關留言自動擬稿」預設關閉，下方寫「將單據與近期留言交給 Claude Code 或 Codex 擬稿。確認後才送出。」
 - **設定視窗的用量提示：** 用量選項下固定一行說明，勾選 Claude 時再依狀態顯示一行與按鈕：沒有偵測到 Claude Code（`~/.claude` 不存在）、已接上（「中斷連接」；還沒資料時說明 claude 下一次回應後就會出現）、statusline 已被改掉（「重新接上」）、目前由你自己的 statusline 提供（可選「接上 Claude Code」）、還沒接上（「還沒接上 Claude Code。」＋「接上 Claude Code」，按鈕 tooltip 說明會設定 statusline）。Codex 沒有紀錄時另寫一行「還沒有 Codex 的用量紀錄。」，路徑放 tooltip。
 
@@ -340,10 +372,10 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **設定視窗：** 「系統通知」下面一組「GitLab」：勾選框「使用 GitLab（沿用 Keychain 的 gitlab-token）」、下一列網址輸入框（寬約 300pt，沒勾選時不能編輯），再下面一行 `secondaryLabelColor` 狀態與文字動作「重新檢查」。狀態：沒勾選時說明勾選並填網址的用途；勾了沒網址時「填入網址後，標題列會出現「我的單」按鈕。」；有網址時寫 token 的狀態（還沒檢查、檢查中…、讀得到、讀不到），找不到這筆時接著寫「在終端機執行下面的指令，再貼上 token：」，建立指令 `security add-generic-password -a "$USER" -s gitlab-token -w` 自成一行；明文 http 另加一行警告。token 只在勾選或網址改變後與按「重新檢查」時才讀，打開視窗時不讀 Keychain，所以打開時寫「還沒檢查」而不是留白。再下面一組「GitHub」：勾選框「使用 GitHub（沿用 gh 的登入）」與一行 `secondaryLabelColor` 狀態（沒勾選、還沒檢查、檢查中、成功、gh 尚未登入、找不到 gh、無法執行 gh），旁邊文字動作「重新檢查」；只有勾選的當下與按「重新檢查」時才執行 gh。兩組的「重新檢查」不能按時直接隱藏（無框文字按鈕停用時看起來和可按的一樣）；狀態行可選取，方便拷貝裡面的指令。
 
 ### Section Header
-`Typography.sectionHeader`：12pt semibold、全大寫、字距 0.4、`secondaryLabelColor`；右側可放 `+` 工具按鈕或數量。
+`Typography.sectionHeader` 用於 WORKSPACES 以外的所有區段標題，採 SF Pro 12pt semibold、字距 0.4pt、`secondaryLabelColor`。只有全大寫的 WORKSPACES 使用 `Typography.sectionHeaderMono`。區段標題右側可放 `+` 工具按鈕或數量。
 
 ### 未驗證行為
-以下行為存在於程式碼，但淺色／深色驗證截圖未涵蓋，屬未驗證：視窗為 key window 時的材質 vibrancy；Sidebar 取得焦點時選取卡片的強調色細框；提高對比時的 Inspector 分組卡片外框（外框有單元測試，但沒有截圖）。
+淺色／深色驗證截圖未涵蓋 Sidebar 取得焦點時選取卡片的強調色細框，以及提高對比時的 Inspector 分組卡片外框（外框有單元測試）。光暈與外圈在離屏截圖中的呈現以實機為準。
 
 ## Behavior Rules
 
@@ -384,13 +416,14 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Do** 讓 RUN、IDLE 保持安靜：Tab 列不為它們顯示旗標。
 - **Do** 層次只用字重、大寫、反白與細分隔線，字級固定 12pt（等寬 11pt）。
 - **Do** 每個狀態都搭配 SF Symbol 與文字，並把語音名稱寫進所在列的 accessibility label。
-- **Do** 遵守「減少動態效果」與「提高對比」：前者停用動畫，後者為 Inspector 分組卡片加 1pt `separatorColor` 外框。
+- **Do** 在開啟「減少動態效果」時停用動畫。
+- **Do** 開啟「提高對比」時依 Accent Glow Rule 拿掉光暈與外圈。作用中窗格卡片與 Inspector 作用中 AI 卡片用 2pt 外框，Sidebar 選取卡片的外框寬度依鍵盤焦點決定，Chrome 細線改用系統 `separatorColor`。
 
 ### Don't:
-- **Don't** 為狀態引入有色色塊或有色選取底（Sidebar 選取卡片是無彩灰底，焦點只改細框顏色）。
+- **Don't** 為狀態引入有色色塊或有色選取底（Sidebar 選取卡片用 Chrome 的「選取」底色，取得鍵盤焦點時細框加粗至 2pt，深色與淺色外觀相同）。
 - **Don't** 在標題上方加 kicker／eyebrow 小標；Inspector 最上層的標題就是區段標題「待你處理」「待確認草稿」「AI 窗格」。卡片內的 L2 小標（Subsection Title）是區段的標題，不是 eyebrow。
 - **Don't** 把 Inspector 分組卡片的無彩底換成有色底，或在 Inspector 以外的地方套用分組卡片。
-- **Don't** 把等寬字用在標題、名稱或說明文字上。
+- **Don't** 把等寬字用在標題、名稱或說明文字上，WORKSPACES 與作為連線目標的 SSH 名稱依 The Mono Is Data Rule。
 - **Don't** 用字級大小製造層次。
 - **Don't** 覆寫終端機區的字型或配色；外框必須與任意主題相容。
-- **Don't** 加入自訂陰影或漸層。
+- **Don't** 加漸層，或在 Accent Glow Rule 以外的地方加自訂陰影。
