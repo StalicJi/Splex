@@ -1062,7 +1062,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 RunLoop.afterCurrentEvent { [weak self] in
                     guard let self, self.usageFocusBeforeSidebarExpansion?.transition == transition else { return }
                     self.updateUsageLayout()
-                    self.usageFocusBeforeSidebarExpansion = nil
+                    if self.usageFocusBeforeSidebarExpansion?.transition == transition {
+                        // 動畫結束時膠囊可能還在溢位選單，等縮成圓環的寬度排版後再交還焦點。
+                        self.content.titlebarView.window?.layoutIfNeeded()
+                        self.updateUsageLayout()
+                    }
+                    if self.usageFocusBeforeSidebarExpansion?.transition == transition {
+                        self.usageFocusBeforeSidebarExpansion = nil
+                    }
                 }
             }
         }

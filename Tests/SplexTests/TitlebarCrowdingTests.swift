@@ -222,19 +222,34 @@ final class TitlebarCrowdingTests: XCTestCase {
                 XCTAssertTrue(scene.window.firstResponder === claude, "寬 \(width)pt 時焦點留在同一顆膠囊")
             }
 
-            scene.split.toggleSidebar(nil)
+            let sidebar = scene.split.splitViewItems[0]
+            let collapsed = expectation(description: "Sidebar 收合動畫完成")
+            NSAnimationContext.runAnimationGroup({ _ in
+                scene.split.toggleSidebar(nil)
+            }, completionHandler: {
+                collapsed.fulfill()
+            })
+            wait(for: [collapsed], timeout: 5)
             waitUntil("Sidebar 收合後恢復用量文字") {
                 self.layout(scene.window)
-                return !self.labels(in: scene.usage).isEmpty
+                return sidebar.isCollapsed && !self.labels(in: scene.usage).isEmpty
             }
             XCTAssertTrue(scene.window.firstResponder === claude)
+
             scene.split.toggleSidebar(nil)
-            waitUntil("Sidebar 展開後恢復圓環") {
+            waitUntil("Sidebar 展開到定位並恢復圓環") {
                 self.layout(scene.window)
-                return scene.usage.window === scene.window && self.labels(in: scene.usage).isEmpty
+                let sidebarView = sidebar.viewController.view
+                let frame = sidebarView.convert(sidebarView.bounds, to: scene.split.splitView)
+                return !sidebar.isCollapsed && abs(frame.minX) < 0.5
+                    && scene.usage.window === scene.window && self.labels(in: scene.usage).isEmpty
             }
-            XCTAssertTrue(scene.window.firstResponder === claude,
-                          "Sidebar 展開後焦點為 \(type(of: scene.window.firstResponder ?? scene.window))")
+            waitUntil("Sidebar 展開後焦點回到原本的膠囊") {
+                self.layout(scene.window)
+                return scene.window.firstResponder === claude
+            } onTimeout: {
+                "焦點為 \(type(of: scene.window.firstResponder ?? scene.window))"
+            }
         }
     }
 
@@ -294,6 +309,38 @@ final class TitlebarCrowdingTests: XCTestCase {
             XCTAssertTrue(bar.isHidden)
             try assertUsageVisible(scene)
             XCTAssertEqual(labels(in: scene.usage), original)
+        }
+    }
+
+    func testSelectedTabWithWaitingBadgeStaysVisibleDuringSearch() throws {
+        try withWindow { scene in
+            scene.manager.selectTab(atIndex: 0, in: scene.workspace)
+            let tab = try XCTUnwrap(scene.manager.selectedWorkspace?.selectedTab)
+            let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+            let session = try XCTUnwrap(scene.manager.liveSession(sessionID) as? FakeTerminalSession)
+            let pasteboard = NSPasteboard(name: .init("SplexTests.find.\(UUID())"))
+            defer { pasteboard.releaseGlobally() }
+            let search = TerminalSearchController(
+                perform: { _ in }, findPasteboard: TerminalFindPasteboard(pasteboard: pasteboard))
+            session.searchTarget = TerminalSearchTarget(
+                controller: search, terminalFocusView: session.focusView, commandResponder: session.view, onFieldFocus: {})
+            scene.content.reload()
+            scene.manager.setAgentWaiting(AgentWaiting(text: "等你授權", since: Date()), for: sessionID)
+            search.begin(needle: "abc")
+
+            let selected = try XCTUnwrap(scene.tabButtons.first { $0.state == .on })
+            let tabView = try XCTUnwrap(selected.superview)
+            let badge = try XCTUnwrap(Self.descendants(of: StatusBadge.self, in: tabView).first)
+            for width in [720.0, 800.0] {
+                resize(scene.window, to: width)
+                XCTAssertEqual(badge.status, .waiting)
+                XCTAssertFalse(badge.isHiddenOrHasHiddenAncestor)
+                let searchBar = scene.content.searchBar
+                XCTAssertTrue(searchBar.window === scene.window)
+                XCTAssertGreaterThanOrEqual(searchBar.bounds.width + 0.5, TerminalSearchBar.minimumWidth)
+                try assertUsageVisible(scene, "視窗寬 \(width)pt")
+                try assertTabVisible(selected, scene)
+            }
         }
     }
 
