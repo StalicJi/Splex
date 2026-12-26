@@ -40,6 +40,7 @@ final class GitLabSettingsTests: XCTestCase {
     private func makeSettings() -> SettingsWindowController {
         let gitHub = makeGitHubSettingsDoubles()
         let controller = SettingsWindowController(
+            usageSource: AgentUsageHomeFixture.empty,
             authorization: GitLabDeniedAuthorization(), usageReader: { _ in nil },
             gitLabPreferences: preferences, gitLabTokenReader: GitLabFakeTokenReader(counter: counter),
             gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)

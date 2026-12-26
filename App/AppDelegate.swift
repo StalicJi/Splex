@@ -42,7 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (tasks, taskLoadProblem) = makeTaskManager(workspaces: manager)
         taskManager = tasks
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
-        let controller = MainWindowController(manager: manager, tasks: tasks)
+        let usageSource = AgentUsageSource(
+            home: FileManager.default.homeDirectoryForCurrentUser,
+            cliPath: Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex").path)
+        let controller = MainWindowController(manager: manager, usageSource: usageSource, tasks: tasks)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
             controller?.applyTerminalTheme(theme)

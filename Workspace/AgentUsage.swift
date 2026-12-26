@@ -100,6 +100,21 @@ enum AgentUsageParser {
     }
 }
 
+/// 狀態列與設定視窗共用的用量來源，讓快照、對話紀錄和 Claude 連線狀態來自同一個家目錄。
+struct AgentUsageSource: Sendable {
+    let reader: AgentUsageReader
+    let claudeConnection: ClaudeUsageConnection
+
+    init(home: URL, cliPath: String) {
+        self.init(reader: AgentUsageReader(home: home), claudeConnection: ClaudeUsageConnection(home: home, cliPath: cliPath))
+    }
+
+    init(reader: AgentUsageReader, claudeConnection: ClaudeUsageConnection) {
+        self.reader = reader
+        self.claudeConnection = claudeConnection
+    }
+}
+
 /// 讀取各家用量的本機檔案。路徑可以注入，測試時指向暫存目錄。
 struct AgentUsageReader: Sendable {
     let claudeSnapshot: URL
@@ -109,12 +124,7 @@ struct AgentUsageReader: Sendable {
     /// 最新的幾份紀錄不一定有用量事件（例如剛開的 session），往前最多找這麼多份。
     static let codexRolloutLimit = 30
 
-    static let standard: AgentUsageReader = {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return AgentUsageReader(
-            claudeSnapshot: home.appendingPathComponent(".claude/splex-usage.json"),
-            codexSessions: home.appendingPathComponent(".codex/sessions"))
-    }()
+    static let standard = AgentUsageReader(home: FileManager.default.homeDirectoryForCurrentUser)
 
     func read(_ provider: AgentUsageProvider) -> AgentUsage? {
         switch provider {
@@ -166,6 +176,14 @@ struct AgentUsageReader: Sendable {
 
     private func modificationDate(of url: URL) -> Date? {
         (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+}
+
+private extension AgentUsageReader {
+    init(home: URL) {
+        self.init(
+            claudeSnapshot: home.appendingPathComponent(".claude/splex-usage.json"),
+            codexSessions: home.appendingPathComponent(".codex/sessions"))
     }
 }
 

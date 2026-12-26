@@ -38,7 +38,8 @@ final class TaskReviewViewTests: XCTestCase {
         task.lastCheck = lastCheck
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, git: git, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, git: git, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         self.workspaces = workspaces
@@ -72,7 +73,8 @@ final class TaskReviewViewTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

@@ -112,7 +112,8 @@ final class GitLabCoverTests: XCTestCase {
         tasks = TaskManager(workspaces: manager, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         if withComment { try saveComment() }
         let controller = MainWindowController(
-            manager: manager, tasks: tasks, makeGitRepository: { _ in NotARepository() }, reviewComments: book,
+            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, makeGitRepository: { _ in NotARepository() }, reviewComments: book,
             git: git, logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
@@ -266,7 +267,8 @@ final class GitLabCoverTests: XCTestCase {
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { _ in true })
         let controller = MainWindowController(
-            manager: manager, logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver)
+            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver)
         self.controller = controller
         let content = try contentController(of: try XCTUnwrap(controller.window))
 

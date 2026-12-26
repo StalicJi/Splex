@@ -75,7 +75,7 @@ final class IssueListToolbarIconTests: XCTestCase {
             autosaver: nil, directoryExists: { _ in true })
         let doubles = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, logRoot: TestCheckLogs.root,
+            manager: workspaces, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: gitLab, gitHub: gitHub, scopeResolver: doubles.scopeResolver,
             issueRefresher: IssueAutoRefresher(boards: []))
         self.controller = controller
@@ -133,7 +133,7 @@ final class IssueListToolbarIconTests: XCTestCase {
         for (directory, lookup) in origins { probe.set(directory, lookup) }
         let gitHub = makeLoadableBoard(url: "http://gitlab.internal", transport: GitLabFakeTransport())
         let controller = MainWindowController(
-            manager: manager, logRoot: TestCheckLogs.root,
+            manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: gitLab, gitHub: gitHub, scopeResolver: IssueScopeResolver(probe: probe),
             issueRefresher: IssueAutoRefresher(boards: []))
         self.controller = controller

@@ -26,7 +26,7 @@ final class MainWindowLayoutTests: XCTestCase {
 
     private func makeController(_ manager: WorkspaceManager) throws -> (MainWindowController, NSWindow) {
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         return (controller, try XCTUnwrap(controller.window))
@@ -1369,7 +1369,8 @@ final class MainWindowLayoutTests: XCTestCase {
         let runner = FakeTaskCheckRunner()
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
             git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -1415,7 +1416,8 @@ final class MainWindowLayoutTests: XCTestCase {
         let tasks = TaskManager(workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
 
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, tasks: tasks, logRoot: logRoot,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, logRoot: logRoot,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
 
@@ -1450,7 +1452,8 @@ final class MainWindowLayoutTests: XCTestCase {
         runner.finishesOnCancel = false
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
             git: git, makeCheckRunner: { runner }, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -1502,7 +1505,8 @@ final class MainWindowLayoutTests: XCTestCase {
             change: GitFileChange(status: .modified, path: "f0.txt", oldPath: nil), anchor: anchor, body: "處理錯誤"),
             for: task.id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, tasks: tasks, reviewComments: book,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, reviewComments: book,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

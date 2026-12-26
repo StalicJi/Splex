@@ -196,7 +196,7 @@ final class EditMenuUndoTests: XCTestCase {
             autosaver: nil, directoryExists: { $0 == "/work/a" })
         _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: true)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         controller.editWorkspaceSettings(nil)

@@ -38,9 +38,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private let gitHubRow: GitHubSettingsRow
 
     init(
+        usageSource: AgentUsageSource,
         authorization: NotificationAuthorizing = UserNotificationAuthorization(),
-        usageReader: @escaping (AgentUsageProvider) -> AgentUsage? = { AgentUsageReader.standard.read($0) },
-        claudeConnection: ClaudeUsageConnection = .standard,
+        usageReader: ((AgentUsageProvider) -> AgentUsage?)? = nil,
         claudePrompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = {
             ClaudeUsageConnectionPrompt.run(connection: $0)
         },
@@ -51,8 +51,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader()
     ) {
         self.authorization = authorization
-        self.usageReader = usageReader
-        self.claudeConnection = claudeConnection
+        self.usageReader = usageReader ?? usageSource.reader.read
+        claudeConnection = usageSource.claudeConnection
         self.claudePrompt = claudePrompt
         self.claudeErrorPresenter = claudeErrorPresenter
         gitLabRow = GitLabSettingsRow(preferences: gitLabPreferences, tokenReader: gitLabTokenReader)

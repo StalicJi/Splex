@@ -99,7 +99,8 @@ final class ControlServiceAssemblyTests: XCTestCase {
         let workspaces = try restoreLastRun(with: assembly)
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
 
@@ -133,7 +134,8 @@ final class ControlServiceAssemblyTests: XCTestCase {
         let workspaces = try restoreLastRun(with: assembly)
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         assembly.start(workspaces: workspaces, tasks: tasks, window: controller)
@@ -148,7 +150,8 @@ final class ControlServiceAssemblyTests: XCTestCase {
         let workspaces = try restoreLastRun(with: assembly)
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         assembly.start(workspaces: workspaces, tasks: tasks, window: controller)

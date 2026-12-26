@@ -33,7 +33,8 @@ final class QuickJumpTests: XCTestCase {
         _ = NSApplication.shared
         let issueList = makeIssueListDoubles()
         engine.makeFocusView = { TerminalFocusView() }
-        let controller = MainWindowController(manager: manager, makeGitRepository: { _ in NotARepository() },
+        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            makeGitRepository: { _ in NotARepository() },
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         addTeardownBlock { @MainActor in

@@ -73,7 +73,8 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
             codexReader: CodexActivityReader(home: codexFixture.home),
             inspectProcess: { AgentProcess(pid: $0, startedAt: start, workingDirectory: "/work/app.worktrees/fix-login") },
             reviewComments: book, logRoot: TestCheckLogs.root,

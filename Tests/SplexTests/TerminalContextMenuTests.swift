@@ -18,7 +18,8 @@ final class TerminalContextMenuTests: XCTestCase {
         manager = WorkspaceManager(document: WorkspaceDocument(), sessions: sessions, autosaver: nil)
         let issues = makeIssueListDoubles()
         content = WorkspaceContentViewController(
-            manager: manager, reviewComments: ReviewCommentBook(), gitLab: issues.gitLab, gitHub: issues.gitHub,
+            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            reviewComments: ReviewCommentBook(), gitLab: issues.gitLab, gitHub: issues.gitHub,
             scopeResolver: issues.scopeResolver)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 520),
                           styleMask: [.titled], backing: .buffered, defer: false)

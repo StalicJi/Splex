@@ -47,11 +47,10 @@ final class CommandFinishSettingsTests: XCTestCase {
     ) -> SettingsWindowController {
         let gitHub = makeGitHubSettingsDoubles()
         // 不存在的假 HOME：不讀使用者真正的 ~/.claude。
-        let claudeConnection = ClaudeUsageConnection(
-            home: FileManager.default.temporaryDirectory.appending(path: "CommandFinishSettings-\(UUID().uuidString)"),
-            cliPath: "/nonexistent/splex")
+        let usageHome = FileManager.default.temporaryDirectory.appending(path: "CommandFinishSettings-\(UUID().uuidString)")
         let controller = SettingsWindowController(
-            authorization: DeniedAuthorization(), usageReader: usageReader, claudeConnection: claudeConnection,
+            usageSource: AgentUsageHomeFixture(home: usageHome).source,
+            authorization: DeniedAuthorization(), usageReader: usageReader,
             gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader)
         controller.showWindow(nil)
         settings = controller

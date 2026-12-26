@@ -25,7 +25,7 @@ final class WorkspaceContentViewController: NSViewController {
     private lazy var restartAllButton = NSButton(
         title: "重新啟動已結束的終端機", target: self, action: #selector(restartStoppedSessions))
     private var statusBar = NSView()
-    private let agentUsage = AgentUsageStatusView()
+    private let agentUsage: AgentUsageStatusView
     private let agentUsageSeparator = GitInlineSeparator()
     private let tabStrip = TabStripView()
     /// 作用中窗格的捲動緩衝搜尋列，在標題列 Tab 列的右端；只在那個窗格搜尋中時出現。
@@ -118,12 +118,13 @@ final class WorkspaceContentViewController: NSViewController {
     private var column: NSView?
 
     init(
-        manager: WorkspaceManager, terminalBackground: NSColor? = nil,
+        manager: WorkspaceManager, usageSource: AgentUsageSource, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         reviewComments: ReviewCommentBook, gitLab: GitLabBoard, gitHub: GitLabBoard, scopeResolver: IssueScopeResolver,
         issueListDefaults: UserDefaults = .standard
     ) {
         self.manager = manager
+        agentUsage = AgentUsageStatusView(usageSource: usageSource)
         gitLabBoard = gitLab
         gitHubBoard = gitHub
         self.scopeResolver = scopeResolver

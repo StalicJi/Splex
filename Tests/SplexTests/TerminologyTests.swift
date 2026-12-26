@@ -51,7 +51,8 @@ final class TerminologyTests: XCTestCase {
         workspaces.split(firstPane, placement: .right, in: id)
         workspaces.toggleZoom(in: id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
@@ -81,7 +82,8 @@ final class TerminologyTests: XCTestCase {
             workspaces: workspaces, git: git,
             document: TaskDocument(tasks: [makeTask(state: .working, workspaceID: taskWorkspaceID)]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
@@ -111,7 +113,8 @@ final class TerminologyTests: XCTestCase {
         let tasks = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(tasks: [makeTask(state: state)]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, tasks: tasks, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+            tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         return try XCTUnwrap(controller.window)
