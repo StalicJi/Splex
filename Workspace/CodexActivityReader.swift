@@ -33,7 +33,7 @@ actor CodexActivityReader {
 
     private let now: @Sendable () -> Date
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(home: URL, now: @escaping @Sendable () -> Date = { Date() }) {
         database = CodexStateDatabase(home: home)
         self.now = now
     }

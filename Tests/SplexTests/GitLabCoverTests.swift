@@ -100,7 +100,8 @@ final class GitLabCoverTests: XCTestCase {
     ) throws -> (MainWindowController, NSWindow) {
         manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) },
+            locateConversation: { _ in nil })
         appWorkspaceID = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         taskWorkspaceID = try manager.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
@@ -112,7 +113,7 @@ final class GitLabCoverTests: XCTestCase {
         tasks = TaskManager(workspaces: manager, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         if withComment { try saveComment() }
         let controller = MainWindowController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, makeGitRepository: { _ in NotARepository() }, reviewComments: book,
             git: git, logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver)
         self.controller = controller
@@ -265,9 +266,9 @@ final class GitLabCoverTests: XCTestCase {
     func testOpensWithoutAnyWorkspace() throws {
         manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         let controller = MainWindowController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver)
         self.controller = controller
         let content = try contentController(of: try XCTUnwrap(controller.window))

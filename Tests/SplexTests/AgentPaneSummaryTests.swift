@@ -10,7 +10,7 @@ final class AgentPaneSummaryTests: XCTestCase {
     private func makeManager() throws -> (WorkspaceManager, WorkspaceID) {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { $0 == "/work/a" })
+            directoryExists: { $0 == "/work/a" }, locateConversation: { _ in nil })
         let workspaceID = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         return (manager, workspaceID)
     }

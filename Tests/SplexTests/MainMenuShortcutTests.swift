@@ -103,14 +103,15 @@ final class MainMenuShortcutTests: XCTestCase {
         document.projects = [project]
         let manager = WorkspaceManager(
             document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         let alone = try manager.createWorkspace(name: "獨立", workingDirectory: "/a/alone", linkToProject: false)
         let first = try manager.createWorkspace(
             name: "甲", workingDirectory: "/a/l1-ems", linkToProject: false, projectID: project.id)
         _ = try manager.createWorkspace(
             name: "乙", workingDirectory: "/a/l1-ems", linkToProject: false, projectID: project.id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         defer { controller.window?.orderOut(nil) }
 

@@ -155,7 +155,8 @@ final class PaneHeaderTests: XCTestCase {
     func testFocusModeHidesPaneHeaders() throws {
         let (manager, _, firstPane) = try makeWorkspace()
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
@@ -418,7 +419,7 @@ final class PaneHeaderTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { $0 == "/work/app" })
+            directoryExists: { $0 == "/work/app" }, locateConversation: { _ in nil })
         let workspaceID = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
         let pane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
         return (manager, workspaceID, pane)
@@ -426,7 +427,8 @@ final class PaneHeaderTests: XCTestCase {
 
     private func openWindow(_ manager: WorkspaceManager) throws -> NSWindow {
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)

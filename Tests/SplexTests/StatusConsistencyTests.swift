@@ -227,7 +227,7 @@ final class StatusConsistencyTests: XCTestCase {
     private func makeScene(taskState: TaskState? = nil, directoryA: String = "/work/a") throws -> Scene {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { [directoryA, "/work/b"].contains($0) })
+            directoryExists: { [directoryA, "/work/b"].contains($0) }, locateConversation: { _ in nil })
         let a = try workspaces.createWorkspace(name: "A", workingDirectory: directoryA, linkToProject: false)
         workspaces.newTab(in: a)
         let tab = try XCTUnwrap(workspaces.workspace(a)?.selectedTab)
@@ -248,8 +248,11 @@ final class StatusConsistencyTests: XCTestCase {
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(tasks: taskList), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
-            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
+            manager: workspaces,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(home: fixture.home)),
+            tasks: tasks,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

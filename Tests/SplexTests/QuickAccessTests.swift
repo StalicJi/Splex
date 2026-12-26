@@ -11,7 +11,8 @@ final class QuickAccessTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { ["/work/app", "/work/app-ui", "/work/other"].contains($0) })
+            directoryExists: { ["/work/app", "/work/app-ui", "/work/other"].contains($0) },
+            locateConversation: { _ in nil })
     }
 
     // MARK: - git worktree list --porcelain

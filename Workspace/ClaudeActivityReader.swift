@@ -24,7 +24,7 @@ actor ClaudeActivityReader {
     /// 背景 job 的 jobId → 上一輪找到它的程序 pid；下一輪直接讀那個檔，不用再掃整個登記檔資料夾。
     private var jobPids: [String: Int32] = [:]
 
-    init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+    init(home: URL) {
         self.home = home
     }
 

@@ -18,7 +18,8 @@ final class TabAgentLauncherTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { directories.contains($0) || WorkspaceManager.isExistingDirectory($0) })
+            directoryExists: { directories.contains($0) || WorkspaceManager.isExistingDirectory($0) },
+            locateConversation: { _ in nil })
         workspaceA = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         let pane = try XCTUnwrap(manager.workspace(workspaceA)?.selectedTab?.activePaneID)
         origin = TaskOrigin(workspaceID: workspaceA, paneID: pane, workspaceName: "A")

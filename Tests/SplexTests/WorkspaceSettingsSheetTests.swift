@@ -22,10 +22,11 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
             autosaver: nil,
-            directoryExists: { $0 == "/work/a" })
+            directoryExists: { $0 == "/work/a" }, locateConversation: { _ in nil })
         let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)

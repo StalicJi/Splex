@@ -21,7 +21,8 @@ final class TerminologyTests: XCTestCase {
     private func makeWorkspaces() throws -> WorkspaceManager {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) },
+            locateConversation: { _ in nil })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         return workspaces
     }
@@ -51,7 +52,7 @@ final class TerminologyTests: XCTestCase {
         workspaces.split(firstPane, placement: .right, in: id)
         workspaces.toggleZoom(in: id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -82,7 +83,7 @@ final class TerminologyTests: XCTestCase {
             workspaces: workspaces, git: git,
             document: TaskDocument(tasks: [makeTask(state: .working, workspaceID: taskWorkspaceID)]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -113,7 +114,7 @@ final class TerminologyTests: XCTestCase {
         let tasks = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(tasks: [makeTask(state: state)]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

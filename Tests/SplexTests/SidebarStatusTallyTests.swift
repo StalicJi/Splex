@@ -21,7 +21,7 @@ final class SidebarStatusTallyTests: XCTestCase {
     private func makeSidebar(width: CGFloat = 300) throws {
         manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         let busy = try manager.createWorkspace(name: "PJ2603017-茂林案", workingDirectory: "/a/busy", linkToProject: false)
         manager.newTab(in: busy)
         manager.newTab(in: busy)
@@ -111,7 +111,7 @@ final class SidebarStatusTallyTests: XCTestCase {
         document.projects = [project]
         manager = WorkspaceManager(
             document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         let supervisor = try manager.createWorkspace(name: "Supervisor", workingDirectory: "/a/sup", linkToProject: false)
         let mulin = try manager.createWorkspace(
             name: "茂林案", workingDirectory: "/a/l1-ems", linkToProject: false, projectID: project.id)

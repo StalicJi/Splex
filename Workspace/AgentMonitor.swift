@@ -44,13 +44,12 @@ final class AgentMonitor {
     private var previousClaudeJobs: Set<SessionID> = []
 
     init(
-        manager: WorkspaceManager, reader: ClaudeActivityReader = ClaudeActivityReader(),
-        codexReader: CodexActivityReader = CodexActivityReader(),
+        manager: WorkspaceManager, activitySource: AgentActivitySource,
         inspectProcess: @escaping (Int32) -> AgentProcess? = { AgentProcess.inspect(pid: $0) }
     ) {
         self.manager = manager
-        self.reader = reader
-        self.codexReader = codexReader
+        reader = activitySource.claude
+        codexReader = activitySource.codex
         self.inspectProcess = inspectProcess
     }
 

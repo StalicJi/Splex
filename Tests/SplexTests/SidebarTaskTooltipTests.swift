@@ -25,7 +25,8 @@ final class SidebarTaskTooltipTests: XCTestCase {
     private func makeController(existingTasks: [TaskOrigin?] = []) throws -> NSWindow {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { [git] in $0 == Self.repositoryRoot || git.worktrees.contains($0) || $0.hasPrefix("/work/") })
+            directoryExists: { [git] in $0 == Self.repositoryRoot || git.worktrees.contains($0) || $0.hasPrefix("/work/") },
+            locateConversation: { _ in nil })
         _ = try workspaces.createWorkspace(name: "主控", workingDirectory: Self.repositoryRoot, linkToProject: false)
         let records = try existingTasks.enumerated().map { index, origin in
             let path = "/work/task-\(index)"
@@ -39,7 +40,7 @@ final class SidebarTaskTooltipTests: XCTestCase {
             workspaces: workspaces, git: git, document: TaskDocument(tasks: records), save: { _ in },
             directoryExists: { [git] in $0 == Self.repositoryRoot || git.worktrees.contains($0) })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

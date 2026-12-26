@@ -53,7 +53,8 @@ final class ReviewFeedbackFlowTests: XCTestCase {
     ) throws -> (NSWindow, TaskModel, FakeTerminalSession) {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) },
+            locateConversation: { _ in nil })
         appWorkspaceID = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
@@ -73,9 +74,13 @@ final class ReviewFeedbackFlowTests: XCTestCase {
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
-            tasks: tasks, agentReader: ClaudeActivityReader(home: fixture.home),
-            codexReader: CodexActivityReader(home: codexFixture.home),
+            manager: workspaces,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(
+                    claude: ClaudeActivityReader(home: fixture.home),
+                    codex: CodexActivityReader(home: codexFixture.home))),
+            tasks: tasks,
             inspectProcess: { AgentProcess(pid: $0, startedAt: start, workingDirectory: "/work/app.worktrees/fix-login") },
             reviewComments: book, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)

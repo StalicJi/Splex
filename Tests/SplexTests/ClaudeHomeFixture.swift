@@ -6,8 +6,10 @@ struct ClaudeHomeFixture {
     /// 對話紀錄所在的 projects 子資料夾（Claude Code 用工作目錄轉成的名稱，這裡固定）。
     static let projectFolder = "-w"
 
-    init() throws {
-        home = FileManager.default.temporaryDirectory.appendingPathComponent("SplexClaudeHome-\(UUID().uuidString)")
+    init(
+        home: URL = FileManager.default.temporaryDirectory.appendingPathComponent("SplexClaudeHome-\(UUID().uuidString)")
+    ) throws {
+        self.home = home
         try FileManager.default.createDirectory(at: sessionsFolder, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: projectFolder, withIntermediateDirectories: true)
     }

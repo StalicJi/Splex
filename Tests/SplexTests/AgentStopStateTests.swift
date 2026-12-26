@@ -238,7 +238,7 @@ final class AgentStopStateTests: XCTestCase {
         let engine = FakeTerminalEngine()
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { $0 == "/work/a" })
+            directoryExists: { $0 == "/work/a" }, locateConversation: { _ in nil })
         let workspaceID = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         let session = try XCTUnwrap(engine.createdSessions.first)
         let sessionID = try XCTUnwrap(manager.document.workspaces.first?.sessions.keys.first)
@@ -320,7 +320,7 @@ final class AgentStopStateTests: XCTestCase {
         let engine = FakeTerminalEngine()
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { $0 == "/work/a" })
+            directoryExists: { $0 == "/work/a" }, locateConversation: { _ in nil })
         let workspaceID = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         let taskSession = try XCTUnwrap(engine.createdSessions.first)
         let tabPaneInfo = try manager.openBackgroundTab(

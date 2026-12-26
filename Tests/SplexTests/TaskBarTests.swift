@@ -23,11 +23,12 @@ final class TaskBarTests: XCTestCase {
     /// 建立「App」與任務「Fix Login」兩個 Workspace，選取任務那個。
     private func makeController(
         taskState: TaskState = .working, agentType: TaskAgent = .claude,
-        agentReader: ClaudeActivityReader = ClaudeActivityReader()
+        activitySource: AgentActivitySource = AgentUsageHomeFixture.emptyAgentSources.activity
     ) throws -> (MainWindowController, NSWindow, TaskModel) {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) },
+            locateConversation: { _ in nil })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
@@ -38,8 +39,12 @@ final class TaskBarTests: XCTestCase {
         task.agentType = agentType
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
-            tasks: tasks, agentReader: agentReader,
+        let controller = MainWindowController(
+            manager: workspaces,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: activitySource),
+            tasks: tasks,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -204,7 +209,7 @@ final class TaskBarTests: XCTestCase {
 
         let fixture = try ClaudeHomeFixture()
         defer { fixture.remove() }
-        let (controller, window, task) = try makeController(agentReader: ClaudeActivityReader(home: fixture.home))
+        let (controller, window, task) = try makeController(activitySource: AgentActivitySource(home: fixture.home))
         workspaces.newTab(in: task.workspaceID)
         let tab = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTab)
         let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
@@ -304,7 +309,7 @@ final class TaskBarTests: XCTestCase {
         let fixture = try ClaudeHomeFixture()
         defer { fixture.remove() }
         let (controller, window, task) = try makeController(
-            taskState: .reviewing, agentReader: ClaudeActivityReader(home: fixture.home))
+            taskState: .reviewing, activitySource: AgentActivitySource(home: fixture.home))
         let tab = try XCTUnwrap(workspaces.workspace(task.workspaceID)?.selectedTab)
         let session = try XCTUnwrap(workspaces.liveSession(try XCTUnwrap(tab.paneSessions[tab.activePaneID]))
             as? FakeTerminalSession)
@@ -490,7 +495,7 @@ final class TaskBarTests: XCTestCase {
             state: .cleanupFailed(step: .removeWorktree, message: "fatal: locked"), createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [orphan]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         let orphanWindow = try XCTUnwrap(controller?.window)
@@ -514,7 +519,7 @@ final class TaskBarTests: XCTestCase {
             createdAt: Date())
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [lost]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         let window = try XCTUnwrap(controller?.window)

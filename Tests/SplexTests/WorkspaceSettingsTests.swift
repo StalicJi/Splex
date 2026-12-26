@@ -12,7 +12,7 @@ final class WorkspaceSettingsTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { ["/work/a", "/work/a/src", "/work/b"].contains($0) })
+            directoryExists: { ["/work/a", "/work/a/src", "/work/b"].contains($0) }, locateConversation: { _ in nil })
         manager.onChange = { [unowned self] in self.changes.append($0) }
         return manager
     }

@@ -147,7 +147,7 @@ final class TabRenameTests: XCTestCase {
 
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine),
-            autosaver: nil, directoryExists: { _ in true })
+            autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil })
         _ = try openWindow(manager)
         let item = NSMenuItem(title: "", action: #selector(MainWindowController.renameTab(_:)), keyEquivalent: "")
         XCTAssertFalse(try XCTUnwrap(controller).validateMenuItem(item), "沒有 Tab 時停用")
@@ -160,14 +160,15 @@ final class TabRenameTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { ["/work/app", "/work/b"].contains($0) })
+            directoryExists: { ["/work/app", "/work/b"].contains($0) }, locateConversation: { _ in nil })
         let workspaceID = try manager.createWorkspace(name: "Microgrid", workingDirectory: "/work/app", linkToProject: false)
         return (manager, workspaceID)
     }
 
     private func openWindow(_ manager: WorkspaceManager) throws -> NSWindow {
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)

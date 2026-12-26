@@ -18,7 +18,7 @@ final class InspectorViewControllerTests: XCTestCase {
     private func makeManager() -> WorkspaceManager {
         WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/a", "/work/b"].contains($0) })
+            directoryExists: { ["/work/a", "/work/b"].contains($0) }, locateConversation: { _ in nil })
     }
 
     private func markAsAgent(_ session: FakeTerminalSession?, _ agent: CodingAgent, title: String) throws {

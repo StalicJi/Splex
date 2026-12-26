@@ -140,7 +140,7 @@ final class TaskCheckCoordinatorTests: XCTestCase {
         // 假 git 不會真的建資料夾；Workspace 建立時先把它的 worktree 當成存在，coordinator 與 TaskManager 看真的檔案系統。
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { [git] in exists($0) || git.worktrees.contains($0) })
+            directoryExists: { [git] in exists($0) || git.worktrees.contains($0) }, locateConversation: { _ in nil })
         tasks = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(), save: { [unowned self] in saved.append($0) },
             directoryExists: exists, now: { [unowned self] in clock })

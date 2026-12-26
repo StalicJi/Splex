@@ -52,7 +52,8 @@ final class ReviewKeyboardPathTests: XCTestCase {
     ) throws -> (MainWindowController, NSWindow, TaskModel) {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) })
+            directoryExists: { ["/work/app", "/work/app.worktrees/fix-login"].contains($0) },
+            locateConversation: { _ in nil })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let workspaceID = try workspaces.createWorkspace(
             name: "Fix Login", workingDirectory: "/work/app.worktrees/fix-login", linkToProject: false)
@@ -64,7 +65,7 @@ final class ReviewKeyboardPathTests: XCTestCase {
         if lastCheck != nil { workspaces.saveTestCheck(forRepository: "/work/app") }
         tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, reviewComments: book,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)

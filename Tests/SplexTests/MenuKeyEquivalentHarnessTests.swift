@@ -45,10 +45,10 @@ final class MenuKeyEquivalentHarnessTests: XCTestCase {
         try XCTSkipIf(true, "選單快捷鍵在測試環境不穩定，改由實機驗收")
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { $0 == "/work/app" })
+            directoryExists: { $0 == "/work/app" }, locateConversation: { _ in nil })
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             makeGitRepository: { _ in NotARepository() },
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)

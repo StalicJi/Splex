@@ -26,12 +26,13 @@ final class StatusBarTests: XCTestCase {
             document: WorkspaceDocument(),
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
-            directoryExists: { $0 == "/work/app" })
+            directoryExists: { $0 == "/work/app" }, locateConversation: { _ in nil })
         let id = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         let firstPane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
         manager.split(firstPane, placement: .right, in: id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)

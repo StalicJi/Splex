@@ -627,7 +627,7 @@ final class SidebarGroupRowTests: XCTestCase {
         document.selectedWorkspaceID = id
         manager = WorkspaceManager(
             document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         manager.restoreSessionsFromLastRun()
         sidebar = WorkspaceSidebarViewController(manager: manager)
         let window = AlwaysKeyWindow(
@@ -1073,7 +1073,7 @@ final class SidebarGroupRowTests: XCTestCase {
         document.projects = [project, otherProject] + extraProjects
         manager = WorkspaceManager(
             document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         for workspace in workspaces {
             engine.failNextSession = failing.contains(workspace.name)
             let id = try manager.createWorkspace(

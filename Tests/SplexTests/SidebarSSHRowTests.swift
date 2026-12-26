@@ -526,11 +526,12 @@ final class SidebarSSHRowTests: XCTestCase {
     func testClickingSSHRowInMainWindowStartsSSHInNewPane() throws {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         let id = try manager.createWorkspace(name: "部署", workingDirectory: "/a/部署", linkToProject: false)
         try manager.addSSHConnection(name: "autoserver", command: command("autoserver"), to: id)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
         let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
@@ -559,7 +560,7 @@ final class SidebarSSHRowTests: XCTestCase {
         document.projects = project.map { [$0] } ?? []
         manager = WorkspaceManager(
             document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true })
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
         for name in ["站場模擬器", "部署", "splex"] {
             let id = try manager.createWorkspace(
                 name: name, workingDirectory: "/a/\(name)", linkToProject: false,

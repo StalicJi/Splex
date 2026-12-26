@@ -93,7 +93,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// `terminalTheme`：終端機主題的顏色；窗格區域跟著背景色，狀態欄位跟著 ANSI 色盤。
     /// `makeGitRepository`：Git 歷史檢視讀取 repo 的方式，測試時換成假的實作。
-    /// `agentReader`、`codexReader`：讀 Claude Code、Codex 狀態的來源，測試時指向暫存的家目錄。
+    /// `agentSources`：讀 Claude Code、Codex 用量與狀態的來源，測試時指向暫存的家目錄。
     /// `inspectProcess`：取 Codex 程序的啟動時間與目錄，測試時換成假的。
     /// `tasks`：任務紀錄；省略時用不存檔的空白紀錄（測試與沒有任務的情境）。
     /// `reviewComments`：審閱意見；測試時傳入以便預先放好意見。
@@ -106,11 +106,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `scopeResolver`：「我的單」的範圍判斷；省略時用 git 與 `ssh -G`，測試傳入假探測器。
     /// `issueListDefaults`：「我的單」清單自己的偏好（已關閉收合）；測試傳入隔離的 UserDefaults。
     init(
-        manager: WorkspaceManager, usageSource: AgentUsageSource,
+        manager: WorkspaceManager, agentSources: AgentSources,
         tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
-        agentReader: ClaudeActivityReader = ClaudeActivityReader(),
-        codexReader: CodexActivityReader = CodexActivityReader(),
         inspectProcess: @escaping (Int32) -> AgentProcess? = { AgentProcess.inspect(pid: $0) },
         reviewComments: ReviewCommentBook = ReviewCommentBook(),
         git: TaskGit = TaskGitCLI(),
@@ -125,7 +123,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         issueRefresher: IssueAutoRefresher? = nil
     ) {
         self.manager = manager
-        self.usageSource = usageSource
+        usageSource = agentSources.usage
         self.gitHubPreferences = gitHubPreferences
         self.gitHubTokenReader = gitHubTokenReader
         gitLabBoard = gitLab ?? GitLabBoard(environment: .liveGitLab)
@@ -137,7 +135,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         self.tasks = tasks ?? TaskManager(workspaces: manager, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
         self.reviewComments = reviewComments
         agentMonitor = AgentMonitor(
-            manager: manager, reader: agentReader, codexReader: codexReader, inspectProcess: inspectProcess)
+            manager: manager, activitySource: agentSources.activity, inspectProcess: inspectProcess)
         taskChecks = TaskCheckCoordinator(
             tasks: self.tasks, workspaces: manager, git: git, logRoot: logRoot, makeRunner: makeCheckRunner,
             agentPaneStatus: { [agentMonitor] in agentMonitor.paneStatus(of: $0) },
@@ -149,7 +147,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
         content = WorkspaceContentViewController(
-            manager: manager, usageSource: usageSource, terminalBackground: terminalTheme.background,
+            manager: manager, usageSource: agentSources.usage, terminalBackground: terminalTheme.background,
             makeGitRepository: makeGitRepository,
             reviewComments: reviewComments, gitLab: gitLabBoard, gitHub: gitHubBoard,
             scopeResolver: scopeResolver ?? IssueScopeResolver(probe: IssueLocationProbe()),

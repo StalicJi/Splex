@@ -319,12 +319,13 @@ final class AgentUsageTests: XCTestCase {
             .write(to: rollout, atomically: true, encoding: .utf8)
 
         let manager = WorkspaceManager(
-            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil)
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil,
+            locateConversation: { _ in nil })
         _ = try manager.createWorkspace(name: "Usage", workingDirectory: root.path, linkToProject: false)
         let issueList = makeIssueListDoubles()
         let gitHub = makeGitHubSettingsDoubles()
         let controller = MainWindowController(
-            manager: manager, usageSource: fixture.source, logRoot: TestCheckLogs.root,
+            manager: manager, agentSources: fixture.agentSources, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver,
             gitHubPreferences: gitHub.preferences, gitHubTokenReader: gitHub.tokenReader,
             issueListDefaults: issueList.defaults)

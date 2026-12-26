@@ -775,7 +775,7 @@ final class WorktreeSetupTests: XCTestCase {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(projects: registeredProject ? [project] : []),
             sessions: TerminalSessionManager(engine: engine),
-            autosaver: nil)
+            autosaver: nil, locateConversation: { _ in nil })
         let tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in })
         return Fixture(tasks: tasks, workspaces: workspaces, engine: engine)
     }

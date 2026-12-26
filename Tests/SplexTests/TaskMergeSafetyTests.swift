@@ -28,7 +28,8 @@ final class TaskMergeSafetyTests: XCTestCase {
         try run("commit", "-qm", "first")
 
         workspaces = WorkspaceManager(
-            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil)
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil,
+            locateConversation: { _ in nil })
         manager = makeManager(document: TaskDocument())
         id = try await manager.create(TaskManager.Draft(
             repositoryRoot: repository.path, baseBranch: "main", name: "Fix Login", prompt: "把登入修好"))

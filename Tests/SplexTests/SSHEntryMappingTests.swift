@@ -19,6 +19,7 @@ final class SSHEntryMappingTests: XCTestCase {
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
             directoryExists: { ["/work/app", "/work/other"].contains($0) },
+            locateConversation: { _ in nil },
             now: { [clock] in clock.time })
         workspaceID = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
     }

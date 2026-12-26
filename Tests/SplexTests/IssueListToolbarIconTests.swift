@@ -72,10 +72,10 @@ final class IssueListToolbarIconTests: XCTestCase {
     private func makeController(gitLab: GitLabBoard, gitHub: GitLabBoard) throws -> NSToolbarItem {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
-            autosaver: nil, directoryExists: { _ in true })
+            autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil })
         let doubles = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: workspaces, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+            manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: gitLab, gitHub: gitHub, scopeResolver: doubles.scopeResolver,
             issueRefresher: IssueAutoRefresher(boards: []))
         self.controller = controller
@@ -126,14 +126,14 @@ final class IssueListToolbarIconTests: XCTestCase {
     private func makeMenuScene(gitLab: GitLabBoard, origins: [String: OriginLookup]) throws -> MenuScene {
         let manager = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
-            autosaver: nil, directoryExists: { _ in true })
+            autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil })
         let a = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
         let probe = ScopeFakeProbe()
         for (directory, lookup) in origins { probe.set(directory, lookup) }
         let gitHub = makeLoadableBoard(url: "http://gitlab.internal", transport: GitLabFakeTransport())
         let controller = MainWindowController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty, logRoot: TestCheckLogs.root,
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
             gitLab: gitLab, gitHub: gitHub, scopeResolver: IssueScopeResolver(probe: probe),
             issueRefresher: IssueAutoRefresher(boards: []))
         self.controller = controller

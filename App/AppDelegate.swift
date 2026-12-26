@@ -29,7 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 任何終端機啟動前先準備好 socket，還原的終端機才拿得到 token。
         let control = makeControlService()
         controlService = control
-        let (manager, workspaceLoadProblem) = makeWorkspaceManager(sessionEnvironment: control.sessionEnvironment)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let locateConversation = WorkspaceManager.foregroundAgentConversation(home: home)
+        let (manager, workspaceLoadProblem) = makeWorkspaceManager(
+            locateConversation: locateConversation, sessionEnvironment: control.sessionEnvironment)
         workspaceManager = manager
         manager.restoreSessionsFromLastRun()
         if manager.workspaces.isEmpty {
@@ -42,10 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (tasks, taskLoadProblem) = makeTaskManager(workspaces: manager)
         taskManager = tasks
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
-        let usageSource = AgentUsageSource(
-            home: FileManager.default.homeDirectoryForCurrentUser,
-            cliPath: Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex").path)
-        let controller = MainWindowController(manager: manager, usageSource: usageSource, tasks: tasks)
+        let cliPath = Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex").path
+        let agentSources = AgentSources(home: home, cliPath: cliPath)
+        let controller = MainWindowController(manager: manager, agentSources: agentSources, tasks: tasks)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
             controller?.applyTerminalTheme(theme)
@@ -157,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeWorkspaceManager(
+        locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation?,
         sessionEnvironment: @escaping @MainActor (SessionID, [String: String]) -> [String: String]
     ) -> (WorkspaceManager, loadProblem: String?) {
         let sessions = TerminalSessionManager(engine: terminalEngine)
@@ -167,7 +170,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.logger.error("無法建立設定檔目錄：\(error.localizedDescription, privacy: .public)")
             let manager = WorkspaceManager(
                 document: WorkspaceDocument(), sessions: sessions, autosaver: nil, isAppActive: isUserViewingWindow,
-                commandFinishRule: { CommandFinishPreferences.rule }, sessionEnvironment: sessionEnvironment)
+                commandFinishRule: { CommandFinishPreferences.rule },
+                locateConversation: locateConversation, sessionEnvironment: sessionEnvironment)
             return (manager, "無法建立設定檔目錄，這次的 Workspace 變更不會被保存。\n\(error.localizedDescription)")
         }
 
@@ -186,7 +190,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let manager = WorkspaceManager(
             document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository),
             isAppActive: isUserViewingWindow,
-            commandFinishRule: { CommandFinishPreferences.rule }, sessionEnvironment: sessionEnvironment)
+            commandFinishRule: { CommandFinishPreferences.rule },
+            locateConversation: locateConversation, sessionEnvironment: sessionEnvironment)
         return (manager, loadProblem)
     }
 

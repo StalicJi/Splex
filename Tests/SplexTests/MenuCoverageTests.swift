@@ -54,11 +54,11 @@ final class MenuCoverageTests: XCTestCase {
     func testEveryOnScreenActionHasMenuEquivalent() throws {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
-            autosaver: nil, directoryExists: { _ in true })
+            autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil })
         _ = try workspaces.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
         // 勾選 GitHub，工具列才有「我的單」按鈕，一起檢查。
         let issueList = makeIssueListDoubles(isGitHubEnabled: true)
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

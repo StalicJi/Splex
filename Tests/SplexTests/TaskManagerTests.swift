@@ -24,7 +24,7 @@ final class TaskManagerTests: XCTestCase {
     ) -> TaskManager {
         workspaces = WorkspaceManager(
             document: workspaceDocument, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { [unowned self] in exists($0) })
+            directoryExists: { [unowned self] in exists($0) }, locateConversation: { _ in nil })
         return TaskManager(
             workspaces: workspaces, git: git, document: document, save: { [unowned self] in saved.append($0) },
             directoryExists: { [unowned self] in exists($0) }, now: { Self.now }, flush: flush)

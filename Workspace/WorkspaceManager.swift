@@ -144,7 +144,7 @@ final class WorkspaceManager {
         directoryExists: @escaping (String) -> Bool = WorkspaceManager.isExistingDirectory,
         isAppActive: @escaping () -> Bool = { true },
         commandFinishRule: @escaping () -> CommandFinishRule = { .default },
-        locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation? = WorkspaceManager.foregroundAgentConversation,
+        locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation?,
         now: @escaping () -> Date = Date.init,
         sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])? = nil
     ) {
@@ -1763,10 +1763,13 @@ final class WorkspaceManager {
     }
 
     /// 正式版的對話查詢：前景是 AI CLI 時，用它的 pid 讀 CLI 自己的狀態檔。
-    static func foregroundAgentConversation(of session: TerminalSession) -> AgentConversation? {
-        guard let agent = session.codingAgent, let pid = session.foregroundProcessID,
-              let process = AgentProcess.inspect(pid: pid) else { return nil }
-        return AgentConversationLocator().conversation(of: agent, in: process)
+    static func foregroundAgentConversation(home: URL) -> @MainActor (TerminalSession) -> AgentConversation? {
+        let locator = AgentConversationLocator(homeDirectory: home)
+        return { session in
+            guard let agent = session.codingAgent, let pid = session.foregroundProcessID,
+                  let process = AgentProcess.inspect(pid: pid) else { return nil }
+            return locator.conversation(of: agent, in: process)
+        }
     }
 
     /// 上次 App 結束時仍在執行的 Session，重新開啟時已不存在：標記為 terminated。

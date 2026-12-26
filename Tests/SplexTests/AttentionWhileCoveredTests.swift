@@ -21,7 +21,7 @@ final class AttentionWhileCoveredTests: XCTestCase {
             sessions: TerminalSessionManager(engine: engine),
             autosaver: nil,
             directoryExists: { ["/work/a"].contains($0) },
-            isAppActive: { true })
+            isAppActive: { true }, locateConversation: { _ in nil })
         manager.onChange = { [unowned self] in self.changes.append($0) }
         return manager
     }
@@ -110,7 +110,7 @@ final class AttentionWhileCoveredTests: XCTestCase {
             workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty,
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, makeGitRepository: { _ in NotARepository() }, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -133,7 +133,7 @@ final class AttentionWhileCoveredTests: XCTestCase {
         let manager = makeManager()
         let (_, active) = try makeSelectedWorkspace(in: manager)
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: manager, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             makeGitRepository: { _ in NotARepository() },
             logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)

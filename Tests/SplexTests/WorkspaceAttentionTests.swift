@@ -17,6 +17,7 @@ final class WorkspaceAttentionTests: XCTestCase {
             autosaver: nil,
             directoryExists: { ["/work/a", "/work/b", "/work/c", "/work/d"].contains($0) },
             isAppActive: { [unowned self] in self.appIsActive },
+            locateConversation: { _ in nil },
             now: { [unowned self] in
                 self.clockTicks += 1
                 return Date(timeIntervalSince1970: self.clockTicks)

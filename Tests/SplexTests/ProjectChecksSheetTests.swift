@@ -14,7 +14,7 @@ final class ProjectChecksSheetTests: XCTestCase {
         let directories: Set<String> = ["/work/app", "/work/app.worktrees/fix-login"]
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
-            autosaver: nil, directoryExists: { directories.contains($0) })
+            autosaver: nil, directoryExists: { directories.contains($0) }, locateConversation: { _ in nil })
         tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled],
                           backing: .buffered, defer: true)

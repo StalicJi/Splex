@@ -49,7 +49,7 @@ final class ControlServiceAssemblyTests: XCTestCase {
     private func documentFromLastRun() throws -> WorkspaceDocument {
         let previous = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
-            autosaver: nil, directoryExists: { _ in true })
+            autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil })
         _ = try previous.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: false)
         _ = try previous.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
         previous.prepareForTermination()
@@ -60,7 +60,7 @@ final class ControlServiceAssemblyTests: XCTestCase {
     private func restoreLastRun(with assembly: ControlServiceAssembly) throws -> WorkspaceManager {
         let manager = WorkspaceManager(
             document: try documentFromLastRun(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true }, sessionEnvironment: assembly.sessionEnvironment)
+            directoryExists: { _ in true }, locateConversation: { _ in nil }, sessionEnvironment: assembly.sessionEnvironment)
         manager.restoreSessionsFromLastRun()
         return manager
     }
@@ -99,7 +99,7 @@ final class ControlServiceAssemblyTests: XCTestCase {
         let workspaces = try restoreLastRun(with: assembly)
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -134,7 +134,7 @@ final class ControlServiceAssemblyTests: XCTestCase {
         let workspaces = try restoreLastRun(with: assembly)
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller
@@ -150,7 +150,7 @@ final class ControlServiceAssemblyTests: XCTestCase {
         let workspaces = try restoreLastRun(with: assembly)
         let tasks = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
         let issueList = makeIssueListDoubles()
-        let controller = MainWindowController(manager: workspaces, usageSource: AgentUsageHomeFixture.empty,
+        let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
             gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
         self.controller = controller

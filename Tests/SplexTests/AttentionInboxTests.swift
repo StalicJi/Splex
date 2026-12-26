@@ -248,9 +248,13 @@ final class AttentionInboxTests: XCTestCase {
             workspaces: manager, git: git, document: TaskDocument(tasks: records), save: { _ in })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
-            manager: manager, usageSource: AgentUsageHomeFixture.empty,
-            tasks: tasks, agentReader: ClaudeActivityReader(home: home.home),
-            codexReader: CodexActivityReader(home: codex?.home ?? home.home),
+            manager: manager,
+            agentSources: AgentSources(
+                usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(
+                    claude: ClaudeActivityReader(home: home.home),
+                    codex: CodexActivityReader(home: codex?.home ?? home.home))),
+            tasks: tasks,
             inspectProcess: { pid in
                 guard let process = codex?.process, process.pid == pid else { return nil }
                 return process
