@@ -57,6 +57,11 @@ final class GitLabClosedBadge: GitLabPillView {
                    minimumWidth: 0, horizontalPadding: 6)
     }
 
+    override var firstBaselineOffsetFromTop: CGFloat {
+        // 標籤垂直置中，基線偏移要計入膠囊頂端到標籤頂端的距離。
+        (Self.height - label.intrinsicContentSize.height) / 2 + label.firstBaselineOffsetFromTop
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("GitLabClosedBadge 不支援從 Interface Builder 建立")

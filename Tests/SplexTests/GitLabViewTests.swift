@@ -753,6 +753,122 @@ final class GitLabViewTests: XCTestCase {
                                  "詳細內容的 Closed 膠囊被拉寬")
     }
 
+    private func detailHeading() throws -> NSStackView {
+        try XCTUnwrap(descendants(of: NSStackView.self, in: controller.detailView).first { stack in
+            stack.arrangedSubviews.contains { ($0 as? NSTextField)?.stringValue.contains(" 開的 · ") == true }
+        })
+    }
+
+    private func textAlignmentFrameInWindow(_ label: NSTextField) -> NSRect {
+        let frame = label.alignmentRect(forFrame: label.frame)
+        return label.superview?.convert(frame, to: nil) ?? frame
+    }
+
+    private func firstBaselineY(_ label: NSTextField) -> CGFloat {
+        textAlignmentFrameInWindow(label).maxY - label.firstBaselineOffsetFromTop
+    }
+
+    private func lastBaselineY(_ label: NSTextField) -> CGFloat {
+        textAlignmentFrameInWindow(label).minY + label.lastBaselineOffsetFromBottom
+    }
+
+    func testClosedBadgeAlignsWithDetailHeadingText() async throws {
+        expandClosedGroup()
+        serve([issueJSON(id: 1, ref: "web#1", title: "已關閉的單", updated: fetchedAt.addingTimeInterval(-300),
+                         closedAt: fetchedAt.addingTimeInterval(-300))])
+        await makeController()
+        await refreshAndWait()
+
+        let heading = try detailHeading()
+        let badge = try XCTUnwrap(heading.arrangedSubviews.compactMap { $0 as? GitLabClosedBadge }.first)
+        let labels = heading.arrangedSubviews.compactMap { $0 as? NSTextField }
+        XCTAssertEqual(labels.count, 3)
+        let byline = try XCTUnwrap(labels.last)
+        XCTAssertEqual(firstBaselineY(byline), lastBaselineY(byline), accuracy: 0.5, "開單資訊應放在同一行")
+        for label in labels {
+            let difference = abs(firstBaselineY(badge.label) - firstBaselineY(label))
+            XCTAssertLessThan(difference, 1, "Closed 與「\(label.stringValue)」的基線相差 \(difference)pt")
+        }
+
+        let badgeFrame = frameInWindow(badge)
+        let headingFrame = frameInWindow(heading)
+        XCTAssertGreaterThanOrEqual(badgeFrame.minY, headingFrame.minY - 0.5)
+        XCTAssertLessThanOrEqual(badgeFrame.maxY, headingFrame.maxY + 0.5)
+        for button in actionButtons() {
+            XCTAssertGreaterThan(badgeFrame.minY, frameInWindow(button).maxY, "膠囊要在動作按鈕上方")
+        }
+
+        try writeClosedDetailScreenshots()
+    }
+
+    func testClosedBadgeAlignsWithFirstLineOfWrappingByline() async throws {
+        expandClosedGroup()
+        var issue = issueJSON(id: 1, updated: fetchedAt.addingTimeInterval(-300),
+                              closedAt: fetchedAt.addingTimeInterval(-300))
+        issue["author"] = ["id": 1, "username": "alice", "name": "研究與設計團隊的開單人員小明"]
+        serve([issue])
+        await makeController(width: 660)
+        await refreshAndWait()
+
+        let heading = try detailHeading()
+        let badge = try XCTUnwrap(heading.arrangedSubviews.compactMap { $0 as? GitLabClosedBadge }.first)
+        let byline = try XCTUnwrap(heading.arrangedSubviews.last as? NSTextField)
+        XCTAssertGreaterThan(firstBaselineY(byline) - lastBaselineY(byline), 10, "開單資訊應至少換成兩行")
+        XCTAssertLessThan(abs(firstBaselineY(badge.label) - firstBaselineY(byline)), 1, "Closed 應對齊第一行")
+    }
+
+    func testOpenDetailHeadingKeepsSingleLineHeightWithoutClosedBadge() async throws {
+        serve([issueJSON(id: 1, ref: "web#1", updated: fetchedAt.addingTimeInterval(-300))])
+        await makeController()
+        await refreshAndWait()
+
+        let heading = try detailHeading()
+        XCTAssertTrue(descendants(of: GitLabClosedBadge.self, in: controller.detailView).isEmpty)
+        let labels = heading.arrangedSubviews.compactMap { $0 as? NSTextField }
+        XCTAssertEqual(labels.count, 3)
+        let byline = try XCTUnwrap(labels.last)
+        XCTAssertEqual(firstBaselineY(byline), lastBaselineY(byline), accuracy: 0.5)
+        let textFrame = labels.map(textAlignmentFrameInWindow).reduce(NSRect.null) { $0.union($1) }
+        XCTAssertEqual(frameInWindow(heading).height, textFrame.height, accuracy: 0.5, "摘要列維持一行文字的高度")
+    }
+
+    private func writeClosedDetailScreenshots() throws {
+        guard let path = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"], !path.isEmpty else { return }
+        let output = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let root = controller.view
+        let detail = controller.detailView
+
+        for (filename, name) in [("issue-closed-dark.png", NSAppearance.Name.darkAqua), ("issue-closed-light.png", .aqua)] {
+            window.appearance = try XCTUnwrap(NSAppearance(named: name))
+            window.layoutIfNeeded()
+            layOut()
+            root.needsDisplay = true
+            root.displayIfNeeded()
+            let detailRect = detail.convert(detail.bounds, to: root)
+            let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: detailRect))
+            root.effectiveAppearance.performAsCurrentDrawingAppearance {
+                root.cacheDisplay(in: detailRect, to: bitmap)
+            }
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: output.appendingPathComponent(filename), options: .atomic)
+        }
+    }
+
+    func testUnreadBadgeKeepsItsFrameBesideReference() async throws {
+        await makeController()
+        await serveUnreadComments(2)
+        let row = try itemRow(1)
+        let reference = try XCTUnwrap(texts(ofRow: row).first { $0.stringValue == "#1" })
+        let badge = try XCTUnwrap(badgeViews(GitLabUnreadBadge.self, ofRow: row).first)
+        let badgeFrame = frameInWindow(badge)
+        let referenceFrame = textAlignmentFrameInWindow(reference)
+        XCTAssertEqual(badgeFrame.width, 16, accuracy: 0.5)
+        XCTAssertEqual(badgeFrame.height, 16, accuracy: 0.5)
+        XCTAssertEqual(badgeFrame.minX - referenceFrame.maxX, 4, accuracy: 0.5)
+        XCTAssertEqual(badgeFrame.midY, referenceFrame.midY, accuracy: 0.5)
+    }
+
     func testUnreadBadgeKeepsCircleWidthInRow() async throws {
         await makeController()
         await serveUnreadComments(2)
