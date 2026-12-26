@@ -170,6 +170,12 @@ final class SidebarSSHRowView: NSTableCellView {
 
     // MARK: - 滑過
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // 重載後的新 cell 已接上視窗時，就同步保存按鈕，避免等到下一次排版。
+        syncHoverWithMouse()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }

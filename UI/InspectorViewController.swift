@@ -54,12 +54,11 @@ final class InspectorViewController: NSViewController {
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = Spacing.section
+        column.clipsToBounds = false
 
-        // 與 Sidebar 相同的側欄材質，左右兩側欄看起來是同一套。
-        let background = NSVisualEffectView()
-        background.material = .sidebar
-        background.blendingMode = .behindWindow
-        background.state = .followsWindowActiveState
+        let background = ChromePanelView()
+        background.clipsToBounds = true
+        workbench.haloBoundary = background
         column.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(column)
         NSLayoutConstraint.activate([

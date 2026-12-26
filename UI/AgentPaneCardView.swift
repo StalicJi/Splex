@@ -4,7 +4,7 @@ import AppKit
 /// 標題列是主對話（AI icon、標題、狀態），第二行是 `Tab N · 說明`，下面是最後一則回答與執行中、失敗的子代理。
 ///
 /// 資料來自 `AgentPaneSummary`；狀態一律用 `StatusBadge`，與 Sidebar 同一套符號與顏色。
-///作用中的窗格只用標題字重區分，不加底色。
+/// 作用中的窗格用粗體標題與強調色外框標示。
 ///
 /// 整張卡片是一個按鈕：點擊切換到這個終端機；子代理列仍各自是輔助功能元素。
 @MainActor
@@ -86,6 +86,7 @@ final class AgentPaneCardView: NSView {
     /// Inspector 每秒呼叫一次，更新「N 秒前有動作」與子代理的經過時間。
     func show(_ summary: AgentPaneSummary, now: Date) {
         self.summary = summary
+        group.isActiveAgent = summary.isActive
         lastShownDate = now
         let currentDetail = summary.detail(now: now)
         let detail = currentDetail ?? (!showsDetails && summary.activity == nil ? .lastAction("讀不到狀態") : nil)

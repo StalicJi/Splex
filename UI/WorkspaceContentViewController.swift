@@ -211,7 +211,7 @@ final class WorkspaceContentViewController: NSViewController {
             ])
         }
 
-        // 視窗內容會延伸到半透明工具列底下，NSStackView 不會自己避開，
+        // 視窗內容延伸到標題列底下，NSStackView 不會自己避開，
         // 所以上緣貼齊 safe area，任務列與終端機才不會被工具列蓋住。任務列隱藏時 stack 會收起它的空間。
         taskBar.isHidden = true
         taskBar.onAction = { [weak self] action in
@@ -518,7 +518,7 @@ final class WorkspaceContentViewController: NSViewController {
         // 無邊框文字按鈕，高度與文字相同；有邊框的按鈕會把狀態列撐高。
         restartAllButton.isBordered = false
         restartAllButton.font = Typography.text
-        restartAllButton.contentTintColor = .controlAccentColor
+        restartAllButton.contentTintColor = TechAccent.text
 
         // 狀態欄位的符號有 4pt 內距，往左移同樣距離，讓符號對齊 12pt 的內容起點。
         let leading = NSStackView(views: [statusBadge, statusTerminalLabel])
@@ -527,7 +527,7 @@ final class WorkspaceContentViewController: NSViewController {
         // 最右邊是 AI CLI 用量（設定視窗可以選要顯示哪幾家）；沒有資料時整段隱藏，連同前面的分隔線。
         agentUsage.onVisibilityChange = { [weak self] in self?.agentUsageSeparator.isHidden = self?.agentUsage.isHidden ?? true }
         agentUsageSeparator.isHidden = true
-        let bar = NSStackView(views: [leading, NSView(), statusSegments, agentUsageSeparator, agentUsage])
+        let bar = ChromeStatusBar(views: [leading, NSView(), statusSegments, agentUsageSeparator, agentUsage])
         bar.spacing = Spacing.small
         bar.edgeInsets = NSEdgeInsets(
             top: 0, left: Spacing.gutter - Spacing.tight, bottom: 0, right: Spacing.gutter)
@@ -538,10 +538,10 @@ final class WorkspaceContentViewController: NSViewController {
 
     private static let statusBarHeight: CGFloat = 24
 
-    private static func separator() -> NSBox {
-        let box = NSBox()
-        box.boxType = .separator
-        return box
+    private static func separator() -> NSView {
+        let rule = ChromeRuleView()
+        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        return rule
     }
 
     /// 任務審閱中就顯示審閱畫面：終端機只是隱藏（不 resize，agent 繼續執行）；審閱優先，Git 歷史跟著關閉。
@@ -627,7 +627,7 @@ final class WorkspaceContentViewController: NSViewController {
 
     /// 區段之間放細分隔線；內容沒變時不重建，避免狀態列在每次重繪時閃動。
     private func setStatusSegments(_ segments: [NSView]) {
-        let current = statusSegments.arrangedSubviews.filter { !($0 is NSBox) }
+        let current = statusSegments.arrangedSubviews.filter { !($0 is ChromeRuleView) }
         guard current != segments else { return }
         statusSegments.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for (index, segment) in segments.enumerated() {

@@ -312,10 +312,8 @@ final class GitBranchPicker: NSViewController, NSTableViewDataSource, NSTableVie
             label.textColor = .secondaryLabelColor
             return Self.cell(views: [label], label: label, inset: Spacing.tight)
         case .item(let item):
-            let dot = NSView()
-            dot.wantsLayer = true
-            dot.layer?.cornerRadius = 4
-            dot.layer?.backgroundColor = item.isViewing ? NSColor.controlAccentColor.cgColor : nil
+            let dot = GitBranchViewingDot()
+            dot.alphaValue = item.isViewing ? 1 : 0
             NSLayoutConstraint.activate([
                 dot.widthAnchor.constraint(equalToConstant: 8), dot.heightAnchor.constraint(equalToConstant: 8),
             ])
@@ -394,4 +392,11 @@ private final class GitPickerBackgroundView: NSView {
 
     /// 點到清單的空白處或底部說明時吃掉事件，不會落到下面的日誌。
     override func mouseDown(with event: NSEvent) {}
+}
+
+private final class GitBranchViewingDot: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        TechAccent.color.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+    }
 }

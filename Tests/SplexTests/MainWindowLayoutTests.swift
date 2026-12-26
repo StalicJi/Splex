@@ -96,6 +96,11 @@ final class MainWindowLayoutTests: XCTestCase {
         let highlighted = try image("Splex.gitHistory")
         XCTAssertFalse(highlighted.isTemplate, "開啟中仍是強調色")
         XCTAssertEqual(highlighted.size, try expectedSize("arrow.triangle.branch"), "強調時大小不變")
+        let symbol = try XCTUnwrap(NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil))
+        let accentStyle = NSImage.SymbolConfiguration(paletteColors: [TechAccent.color])
+        let expected = try XCTUnwrap(symbol.withSymbolConfiguration(
+            MainWindowController.toolbarIconConfiguration.applying(accentStyle)))
+        XCTAssertEqual(highlighted.symbolConfiguration, expected.symbolConfiguration)
     }
 
     /// 右側按鈕的中心相距 28pt（使用者 2026-11-22 決定；系統工具列項目一顆固定 36pt，排在一起太鬆）。
@@ -1075,7 +1080,7 @@ final class MainWindowLayoutTests: XCTestCase {
         XCTAssertEqual(terminalArea.appearance?.name, .aqua, "淺色背景用淺色外觀的文字顏色")
     }
 
-    /// 選取列是淺灰卡片：只有選取列顯示，文字不反白（Sidebar 取得焦點時也一樣）。
+    /// 只有選取列顯示 Chrome 卡片，Sidebar 取得焦點時文字仍不反白。
     func testSelectedSidebarRowIsNeutralCard() throws {
         let manager = makeManager()
         _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
@@ -1089,7 +1094,41 @@ final class MainWindowLayoutTests: XCTestCase {
         let selected = try XCTUnwrap(rows.first(where: \.isSelected))
         XCTAssertTrue(selected.isShowingCard)
         selected.isEmphasized = true
-        XCTAssertEqual(selected.interiorBackgroundStyle, .normal, "卡片是淺灰底，文字不反白")
+        XCTAssertEqual(selected.interiorBackgroundStyle, .normal, "卡片文字不反白")
+        for (name, expected) in [(NSAppearance.Name.aqua, NSColor.white),
+                                 (.darkAqua, NSColor(srgbRed: 20/255, green: 26/255, blue: 36/255, alpha: 1))] {
+            selected.appearance = NSAppearance(named: name)
+            let card = try XCTUnwrap(selected.subviews.flatMap(\.subviews).first {
+                $0.layer?.cornerRadius == SidebarTableRowView.cornerRadius
+            })
+            let fill = try XCTUnwrap(card.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)))
+            XCTAssertEqual(fill.resolvedSRGB, expected.resolvedSRGB)
+        }
+    }
+
+    func testWorkspacesHeaderUsesMonospacedSectionStyle() throws {
+        let manager = makeManager()
+        _ = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let (controller, window) = try makeController(manager)
+        window.setFrameAutosaveName("")
+        window.setContentSize(NSSize(width: 1280, height: 720))
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController as? WorkspaceSidebarViewController)
+        let workspaces = try XCTUnwrap(descendants(of: NSTextField.self, in: sidebar.view)
+            .first { $0.stringValue == "WORKSPACES" && !$0.isHiddenOrHasHiddenAncestor })
+        let attributes = workspaces.attributedStringValue.attributes(at: 0, effectiveRange: nil)
+        XCTAssertEqual(attributes[.font] as? NSFont, NSFont.monospacedSystemFont(ofSize: 11, weight: .regular))
+        XCTAssertEqual(attributes[.kern] as? Double, 1.5)
+        XCTAssertEqual(attributes[.foregroundColor] as? NSColor, .secondaryLabelColor)
+
+        controller.toggleInspectorPanel(nil)
+        waitForLayout()
+        let heading = try XCTUnwrap(descendants(of: NSTextField.self, in: try inspectorView(in: window))
+            .first { $0.stringValue == "AI 窗格" && !$0.isHiddenOrHasHiddenAncestor })
+        let headingAttributes = heading.attributedStringValue.attributes(at: 0, effectiveRange: nil)
+        XCTAssertEqual(headingAttributes[.font] as? NSFont, NSFont.systemFont(ofSize: 12, weight: .semibold))
+        XCTAssertEqual(headingAttributes[.kern] as? Double, 0.4)
+        XCTAssertEqual(headingAttributes[.foregroundColor] as? NSColor, .secondaryLabelColor)
     }
 
     func testProjectsMenuOpensLinkedWorkspace() throws {

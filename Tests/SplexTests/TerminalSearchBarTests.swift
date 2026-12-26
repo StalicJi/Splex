@@ -177,13 +177,23 @@ final class TerminalSearchBarTests: XCTestCase {
         }
         let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
         let light = try XCTUnwrap(NSAppearance(named: .aqua))
-
+        let window = ChromeWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+        window.contrastOverride = false
+        window.contentView?.addSubview(bar)
         bar.appearance = dark
-        XCTAssertEqual(bar.layer?.backgroundColor, resolved(.windowBackgroundColor, in: dark))
-        XCTAssertEqual(bar.layer?.borderColor, resolved(.separatorColor, in: dark))
+        XCTAssertEqual(bar.layer?.backgroundColor, resolved(Chrome.titlebar, in: dark))
+        XCTAssertEqual(bar.layer?.borderColor, resolved(Chrome.hairline(increasesContrast: false), in: dark))
 
         bar.appearance = light
-        XCTAssertEqual(bar.layer?.backgroundColor, resolved(.windowBackgroundColor, in: light))
+        XCTAssertEqual(bar.layer?.backgroundColor, resolved(Chrome.titlebar, in: light))
+        XCTAssertEqual(bar.layer?.borderColor, resolved(Chrome.hairline(increasesContrast: false), in: light))
+
+        window.contrastOverride = true
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: NSWorkspace.shared)
         XCTAssertEqual(bar.layer?.borderColor, resolved(.separatorColor, in: light))
     }
 }

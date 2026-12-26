@@ -1,6 +1,6 @@
 import AppKit
 
-/// 文字動作按鈕（留言的「重試」「在瀏覽器看全部留言」「回覆」）：無外框、預設 `controlAccentColor` 文字；
+/// 文字動作按鈕（留言的「重試」「在瀏覽器看全部留言」「回覆」）：無外框、預設 `TechAccent.text` 文字；
 /// 「還有 N 則較早的回覆」這類次要的連結用灰字。
 @MainActor
 final class GitLabTextButton: NSButton {
@@ -11,7 +11,7 @@ final class GitLabTextButton: NSButton {
     private let label: String
     private let color: NSColor
 
-    init(title: String, action: Selector?, target: AnyObject? = nil, color: NSColor = .controlAccentColor) {
+    init(title: String, action: Selector?, target: AnyObject? = nil, color: NSColor = TechAccent.text) {
         label = title
         self.color = color
         super.init(frame: .zero)

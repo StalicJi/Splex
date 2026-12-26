@@ -156,6 +156,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.addTableColumn(column)
         tableView.headerView = nil
         tableView.style = .sourceList
+        tableView.backgroundColor = .clear
         // 選取卡片由 WorkspaceTableRowView 自己畫，關掉系統的選取樣式。
         tableView.selectionHighlightStyle = .none
         // 卡片上下各內縮 4pt，卡片高 52pt，兩行文字上下各留約 11pt。
@@ -183,12 +184,13 @@ final class WorkspaceSidebarViewController: NSViewController {
 
         let scrollView = NSScrollView()
         scrollView.documentView = tableView
+        tableView.trackClipView(scrollView.contentView)
         scrollView.hasVerticalScroller = true
         // 系統設定為「一律顯示捲軸」時，Workspace 沒超出版面也會留一條捲軸軌道；只在需要捲動時才顯示。
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
-        let header = Typography.sectionHeader("WORKSPACES")
+        let header = Typography.sectionHeaderMono("WORKSPACES")
         // 沿 responder chain 交給 `MainWindowController.newWorkspace(_:)`，和 ⌘N 一樣先關掉蓋住的 GitLab 清單。
         let addButton = NSButton(
             image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Workspace") ?? NSImage(),
@@ -221,7 +223,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         root.translatesAutoresizingMaskIntoConstraints = false
 
         // Sidebar 是全高的，會延伸到工具列與紅綠燈底下，上緣貼齊 safe area 避開它們。
-        let container = NSView()
+        let container = ChromePanelView()
         container.addSubview(root)
         NSLayoutConstraint.activate([
             root.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
@@ -552,6 +554,21 @@ final class WorkspaceSidebarViewController: NSViewController {
     /// 卡片、焦點外框與群組列的語音只改看得到的列框與 cell，不重載表格（Sidebar 曾因重載閃爍）。
     private func refreshCards() {
         let isFocused = tableView.hasKeyboardFocus
+        if let first = cardSegments.firstIndex(where: { $0 != nil }),
+           let last = cardSegments.lastIndex(where: { $0 != nil }) {
+            let outlineLimit: CGFloat
+            if case .group = rows[first] { outlineLimit = SidebarGroupRowView.cardEndInset }
+            else { outlineLimit = 3 }
+            tableView.selectedCard = (
+                first...last,
+                NSEdgeInsets(top: gaps(atRow: first).topHeight + cardEndInset(atRow: first),
+                             left: SidebarTableRowView.cardSideInset,
+                             bottom: gaps(atRow: last).bottomHeight + cardEndInset(atRow: last),
+                             right: SidebarTableRowView.cardSideInset),
+                outlineLimit)
+        } else {
+            tableView.selectedCard = nil
+        }
         tableView.enumerateAvailableRowViews { rowView, row in
             guard let rowView = rowView as? SidebarTableRowView else { return }
             rowView.cardSegment = cardSegment(atRow: row)
@@ -803,6 +820,14 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
     fileprivate static let groupRowHeight: CGFloat = 32
     fileprivate static let sshRowHeight: CGFloat = 24
 
+    private func cardEndInset(atRow row: Int) -> CGFloat {
+        switch rows[row] {
+        case .workspace: Spacing.tight
+        case .group: SidebarGroupRowView.cardEndInset
+        case .ssh: 0
+        }
+    }
+
     /// 群組列和 SSH 列不是選取列，但也會畫卡片：SSH 列是選取卡片的中段、下段，群組列在選取的成員被收起來時畫卡片。
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let rowView: SidebarTableRowView
@@ -811,10 +836,10 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
             rowView = WorkspaceTableRowView()
         case .group?:
             rowView = SidebarTableRowView()
-            rowView.cardEndInset = SidebarGroupRowView.cardEndInset
         case .ssh?, nil:
             rowView = SidebarTableRowView()
         }
+        if rows.indices.contains(row) { rowView.cardEndInset = cardEndInset(atRow: row) }
         rowView.gaps = gaps(atRow: row)
         rowView.cardSegment = cardSegment(atRow: row)
         rowView.isCardFocused = self.tableView.hasKeyboardFocus
@@ -953,7 +978,75 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 }
 
 /// 按 Return 時把焦點交回終端機的清單。
-private final class SidebarTableView: NSTableView {
+final class SidebarTableView: NSTableView {
+    private let selectionHalo = AccentHaloView()
+    private var contrastOverride: Bool?
+    var increasesContrast: Bool {
+        get { contrastOverride ?? chromeIncreasesContrast }
+        set {
+            contrastOverride = newValue
+            updateSelectionHalo()
+        }
+    }
+    var selectedCard: (rows: ClosedRange<Int>, insets: NSEdgeInsets, outlineLimit: CGFloat)? {
+        didSet { updateSelectionHalo() }
+    }
+
+    func trackClipView(_ clip: NSClipView) {
+        // 只在捲動區邊界裁切；表格本身的高度不一定包含最後一列後方的空白。
+        clipsToBounds = false
+        addSubview(selectionHalo, positioned: .below, relativeTo: nil)
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(clipDidScroll),
+                                               name: NSView.boundsDidChangeNotification, object: clip)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityDisplayOptionsDidChange),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    }
+
+    override func layout() {
+        super.layout()
+        updateSelectionHalo()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateSelectionHalo()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateSelectionHalo()
+    }
+
+    @objc private func clipDidScroll() {
+        updateSelectionHalo()
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange() {
+        updateSelectionHalo()
+    }
+
+    /// 選取卡片的效果畫在列框下方。一張完整形狀跨過所有 SSH 段，裁切只發生在卡片內的底色與細框。
+    private func updateSelectionHalo() {
+        guard let selectedCard, selectedCard.rows.upperBound < numberOfRows else {
+            selectionHalo.isHidden = true
+            return
+        }
+        let insets = selectedCard.insets
+        let rows = rect(ofRow: selectedCard.rows.lowerBound).union(rect(ofRow: selectedCard.rows.upperBound))
+        let card = NSRect(x: rows.minX + insets.left, y: rows.minY + insets.top,
+                          width: rows.width - insets.left - insets.right,
+                          height: rows.height - insets.top - insets.bottom)
+        let clip = enclosingScrollView.map { convert($0.contentView.bounds, from: $0.contentView) } ?? visibleRect
+        let clearance = max(0, min(card.minY - clip.minY, clip.maxY - card.maxY))
+        let style = AccentHaloView.CardStyle.sidebar(visibleClearance: clearance,
+                                                    outlineClearance: min(clearance, selectedCard.outlineLimit))
+        if subviews.first !== selectionHalo { addSubview(selectionHalo, positioned: .below, relativeTo: nil) }
+        selectionHalo.apply(card: card, cornerRadius: SidebarTableRowView.cornerRadius, in: clip, style: style,
+                            appearance: effectiveAppearance, increasesContrast: increasesContrast)
+    }
+
     /// 卡片已標示選單目標，再畫系統外框會出現雙框。這是 AppKit 未公開的方法；
     /// 若未來 macOS 不再呼叫它，唯一影響是系統外框會再次出現。
     @objc(drawContextMenuHighlightForRow:)
@@ -980,7 +1073,7 @@ private final class SidebarTableView: NSTableView {
     /// `becomeFirstResponder` 執行時視窗還沒把 first responder 換過來，所以自己記。
     private var isFirstResponder = false
 
-    /// 清單有鍵盤焦點，選取卡片的細框改用強調色。不靠列框的 `isEmphasized`：AppKit 不保證替非選取列設定它，
+    /// 清單有鍵盤焦點，選取卡片的細框加粗。不靠列框的 `isEmphasized`：AppKit 不保證替非選取列設定它，
     /// 卡片的 SSH 段與群組列（選取被收起來時）會和 Workspace 段不一致。
     var hasKeyboardFocus: Bool { isFirstResponder && window?.isKeyWindow == true }
 

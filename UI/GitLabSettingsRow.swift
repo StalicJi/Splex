@@ -49,7 +49,7 @@ final class GitLabSettingsRow: NSObject, NSTextFieldDelegate {
         statusLine.isSelectable = true
         recheckButton.isBordered = false
         recheckButton.font = Typography.text
-        recheckButton.contentTintColor = .controlAccentColor
+        recheckButton.contentTintColor = TechAccent.text
         recheckButton.target = self
         recheckButton.action = #selector(recheckPressed)
         reload()

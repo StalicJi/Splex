@@ -42,6 +42,17 @@ final class AgentWorkbenchView: NSView {
     private let header: NSStackView
     private let emptyLabel = NSTextField(wrappingLabelWithString: "沒有 Claude Code 或 Codex 窗格。")
     private let cardStack = NSStackView()
+    private let activeCardHalo = AccentHaloView()
+    /// Inspector 的實色面板，工作台的捲動區及留白可以顯示完整光暈。
+    weak var haloBoundary: NSView?
+    private var contrastOverride: Bool?
+    var increasesContrast: Bool {
+        get { contrastOverride ?? chromeIncreasesContrast }
+        set {
+            contrastOverride = newValue
+            updateActiveCardHalo()
+        }
+    }
     private let scroll: VerticalScrollView
     private lazy var minimumScrollHeight: NSLayoutConstraint = {
         let constraint = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -59,6 +70,7 @@ final class AgentWorkbenchView: NSView {
         header = NSStackView(views: [titleLabel, NSView(), countGroup, detailsButton])
         scroll = VerticalScrollView(content: cardStack)
         super.init(frame: frameRect)
+        clipsToBounds = false
 
         titleLabel.attributedStringValue = Typography.sectionHeaderText("AI 窗格")
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -95,7 +107,16 @@ final class AgentWorkbenchView: NSView {
         column.alignment = .centerX
         column.spacing = Spacing.tight
         column.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(activeCardHalo)
         addSubview(column)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateActiveCardHalo),
+                                               name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        observeHaloFrame(of: cardStack)
+        if let document = scroll.documentView { observeHaloFrame(of: document) }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityDisplayOptionsDidChange),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         insetWidthConstraints = [header, emptyLabel].map { $0.widthAnchor.constraint(equalTo: column.widthAnchor) }
         NSLayoutConstraint.activate(insetWidthConstraints + [
             column.topAnchor.constraint(equalTo: topAnchor),
@@ -143,6 +164,7 @@ final class AgentWorkbenchView: NSView {
             needsScrollToActive = active != nil
             needsLayout = true
         }
+        updateActiveCardHalo()
     }
 
     /// 每秒都會呼叫；數量沒變就不重建。
@@ -177,7 +199,47 @@ final class AgentWorkbenchView: NSView {
 
     override func layout() {
         super.layout()
+        updateActiveCardHalo()
         scheduleScrollToActiveCard()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateActiveCardHalo()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateActiveCardHalo()
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange() {
+        updateActiveCardHalo()
+    }
+
+    /// 只替完整可見的卡片畫效果，並把光暈留在捲動區下方，讓它能跨過捲動區邊緣。
+    @objc private func updateActiveCardHalo() {
+        guard let activeSessionID, let card = cardsBySession[activeSessionID],
+              let document = scroll.documentView, !scroll.isHidden else {
+            activeCardHalo.isHidden = true
+            return
+        }
+        let visible = scroll.documentVisibleRect
+        let rect = card.convert(card.bounds, to: document)
+        guard !rect.isEmpty, visible.insetBy(dx: -0.001, dy: -0.001).contains(rect) else {
+            activeCardHalo.isHidden = true
+            return
+        }
+        let drawableBounds = haloBoundary.map { convert($0.bounds, from: $0) } ?? bounds
+        activeCardHalo.apply(card: card.convert(card.bounds, to: self), cornerRadius: InspectorGroup.cornerRadius,
+                             in: drawableBounds, style: .inspector,
+                             appearance: effectiveAppearance, increasesContrast: increasesContrast)
+    }
+
+    private func observeHaloFrame(of view: NSView) {
+        view.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateActiveCardHalo),
+                                               name: NSView.frameDidChangeNotification, object: view)
     }
 
     /// 作用中窗格改變後的排版：排版途中不能再強制排版（巢狀排版曾讓 App 卡住），
@@ -205,6 +267,7 @@ final class AgentWorkbenchView: NSView {
     private func arrangeCards(for sessionIDs: [SessionID]) {
         let remaining = Set(sessionIDs)
         for (sessionID, card) in cardsBySession where !remaining.contains(sessionID) {
+            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: card)
             card.removeFromSuperview()
             cardsBySession[sessionID] = nil
         }
@@ -219,6 +282,7 @@ final class AgentWorkbenchView: NSView {
 
     private func makeCard(for sessionID: SessionID) -> AgentPaneCardView {
         let card = AgentPaneCardView()
+        observeHaloFrame(of: card)
         card.isCompact = isCompact
         card.showsDetails = showsDetails
         card.onActivate = { [weak self] in self?.onReveal?(sessionID) }

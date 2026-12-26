@@ -61,4 +61,25 @@ final class StatusBarTests: XCTestCase {
             XCTAssertNotNil(manager.liveSession(sessionID), "兩個窗格都要有執行中的 session")
         }
     }
+
+    func testUnchangedStatusSegmentsKeepTheirSeparator() throws {
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { $0 == "/work/app" }, locateConversation: { _ in nil })
+        let workspace = try manager.createWorkspace(name: "App", workingDirectory: "/work/app", linkToProject: false)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
+        self.controller = controller
+        manager.terminateSessions(in: workspace)
+        let split = try XCTUnwrap(controller.window?.contentViewController as? NSSplitViewController)
+        let content = try XCTUnwrap(split.splitViewItems.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
+        let bar = try XCTUnwrap(descendants(of: ChromeStatusBar.self, in: content.view).first)
+        let separator = try XCTUnwrap(descendants(of: ChromeRuleView.self, in: bar).first)
+
+        content.reload()
+
+        XCTAssertTrue(descendants(of: ChromeRuleView.self, in: bar).first === separator)
+    }
 }

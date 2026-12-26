@@ -32,6 +32,15 @@ final class TerminalAreaView: NSView {
     private var dividerViews: [SplitTree.Path: SplitDividerView] = [:]
     private var unfocusedOverlays: [PaneID: UnfocusedPaneOverlayView] = [:]
     private var cardBorders: [PaneID: PaneBorderView] = [:]
+    private let activePaneHalo = AccentHaloView()
+    private var contrastOverride: Bool?
+    var increasesContrast: Bool {
+        get { contrastOverride ?? chromeIncreasesContrast }
+        set {
+            contrastOverride = newValue
+            needsLayout = true
+        }
+    }
     private var displayed: (
         layout: SplitTree, panes: [PaneID: PaneContent], headers: [PaneID: PaneHeader], activePane: PaneID
     )?
@@ -60,15 +69,30 @@ final class TerminalAreaView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        clipsToBounds = true
         applyBackground()
         // 終端機只註冊檔案、網址與文字，拖曳終端機時會往上交給這個容器。
         registerForDraggedTypes([TerminalTransfer.pasteboardType])
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityDisplayOptionsDidChange),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
 
     /// layer 的 CGColor 不會跟著淺色／深色模式更新，系統顏色要在外觀改變時重新套用。
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyBackground()
+        needsLayout = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        needsLayout = true
+    }
+
+    @objc private func accessibilityDisplayOptionsDidChange() {
+        needsLayout = true
+        needsDisplay = true
     }
 
     private func applyBackground() {
@@ -400,6 +424,15 @@ final class TerminalAreaView: NSView {
     /// 每張卡片都有細外框；有多個 Pane 時，作用中的那張改用強調色標示。Focus Mode 只留作用中窗格的強調外框。
     private func updateCardBorders(frames: [PaneID: CGRect], activePane: PaneID?) {
         let highlightsActivePane = frames.count > 1
+        if showsCards, highlightsActivePane, !increasesContrast, let activePane, let card = frames[activePane] {
+            // 排好窗格後再把光暈放到底層，遮住所有窗格內側，避免半透明背景透出青色。
+            if subviews.first !== activePaneHalo { addSubview(activePaneHalo, positioned: .below, relativeTo: nil) }
+            activePaneHalo.apply(card: card, cornerRadius: PaneCard.cornerRadius, in: bounds, style: .pane,
+                                 appearance: effectiveAppearance, increasesContrast: increasesContrast)
+            activePaneHalo.maskShadow(in: bounds, excluding: frames.values, cornerRadius: PaneCard.cornerRadius)
+        } else {
+            activePaneHalo.removeFromSuperview()
+        }
         let framed = frames.filter { pane, _ in showsCards || (highlightsActivePane && pane == activePane) }
         for (pane, border) in cardBorders where framed[pane] == nil {
             border.removeFromSuperview()
@@ -408,9 +441,14 @@ final class TerminalAreaView: NSView {
         for (pane, frame) in framed {
             let border = cardBorders[pane] ?? PaneBorderView()
             cardBorders[pane] = border
-            border.isHighlighted = highlightsActivePane && pane == activePane
-            border.layer?.cornerRadius = showsCards ? PaneCard.cornerRadius : 0
             border.frame = frame
+            let appearance = effectiveAppearance
+            appearance.performAsCurrentDrawingAppearance {
+                border.apply(highlighted: highlightsActivePane && pane == activePane,
+                             showsCards: showsCards, background: paneBackground ?? .windowBackgroundColor,
+                             appearance: appearance,
+                             increasesContrast: increasesContrast)
+            }
             // 外框蓋在終端機與變暗覆蓋層上面，才不會被終端機的圓角裁掉。
             addSubview(border, positioned: .above, relativeTo: nil)
         }
@@ -418,14 +456,7 @@ final class TerminalAreaView: NSView {
 }
 
 /// 卡片外框；不攔截滑鼠事件。
-private final class PaneBorderView: NSView {
-    var isHighlighted = false {
-        didSet {
-            guard isHighlighted != oldValue else { return }
-            needsDisplay = true
-        }
-    }
-
+final class PaneBorderView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -436,14 +467,15 @@ private final class PaneBorderView: NSView {
         fatalError("PaneBorderView 不支援從 Interface Builder 建立")
     }
 
-    override var wantsUpdateLayer: Bool { true }
-
-    /// layer 的 CGColor 不會跟著淺色／深色模式更新，在這裡依目前外觀重新套用。
-    override func updateLayer() {
-        layer?.borderWidth = isHighlighted ? 2 : 1
-        layer?.borderColor = (isHighlighted
-            ? NSColor.controlAccentColor.withAlphaComponent(0.8)
-            : NSColor.separatorColor).cgColor
+    func apply(highlighted: Bool, showsCards: Bool, background: NSColor,
+               appearance: NSAppearance, increasesContrast: Bool) {
+        let cornerRadius = showsCards ? PaneCard.cornerRadius : 0
+        layer?.cornerRadius = cornerRadius
+        layer?.borderWidth = highlighted && (!showsCards || increasesContrast) ? 2 : 1
+        let paletteAppearance = background.matchingAppearance ?? appearance
+        layer?.borderColor = highlighted
+            ? TechAccent.border(against: background, in: paletteAppearance).cgColor
+            : NSColor.separatorColor.cgColor
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -466,8 +498,8 @@ private final class DropPreviewView: NSView {
 
     /// layer 的 CGColor 不會跟著淺色／深色模式更新，在這裡依目前外觀重新套用。
     override func updateLayer() {
-        layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.2).cgColor
-        layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.8).cgColor
+        layer?.backgroundColor = TechAccent.color.withAlphaComponent(0.2).cgColor
+        layer?.borderColor = TechAccent.color.withAlphaComponent(0.8).cgColor
         layer?.borderWidth = 2
     }
 

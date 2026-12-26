@@ -27,6 +27,7 @@ final class InspectorGroupViewTests: XCTestCase {
     /// 無彩淺底與圓角，沒有陰影。
     func testCardHasNeutralFillAndRoundedCorners() throws {
         let group = InspectorGroupView(content: fixedHeightContent())
+        group.increasesContrast = false
         group.appearance = NSAppearance(named: .aqua)
         layOut(group)
 
@@ -37,6 +38,7 @@ final class InspectorGroupViewTests: XCTestCase {
         XCTAssertEqual(layer.backgroundColor, expectedFill)
         XCTAssertEqual(layer.cornerRadius, InspectorGroup.cornerRadius)
         XCTAssertEqual(layer.shadowOpacity, 0)
+        XCTAssertTrue(layer.sublayers?.allSatisfy { $0.shadowPath == nil } ?? true)
     }
 
     /// 系統「提高對比」開啟時加 1pt 外框；平常只有無彩底色，沒有外框。
@@ -46,6 +48,11 @@ final class InspectorGroupViewTests: XCTestCase {
         XCTAssertEqual(group.contentBorderWidth, 0)
         group.increasesContrast = true
         XCTAssertEqual(group.contentBorderWidth, InspectorGroup.increasedContrastBorderWidth)
+        group.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let fillLayer = group.subviews.compactMap(\.layer).first { $0.backgroundColor != nil }
+            XCTAssertEqual(fillLayer?.borderColor, NSColor.separatorColor.cgColor)
+            XCTAssertEqual(fillLayer?.shadowOpacity, 0)
+        }
     }
 
     // MARK: - 輔助
