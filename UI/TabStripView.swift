@@ -31,6 +31,10 @@ final class TabStripView: NSView {
     private let insertionIndicator = TabInsertionIndicatorView()
     private var springLoad: (tabID: TabID, timer: Timer)?
     private let scrollView = NSScrollView()
+    private static let addButtonWidth: CGFloat = 24
+    // 工具列以約 50 的優先度量最小寬度，Tab 的原寬只在實際排版時使用。
+    private lazy var preferredViewportWidth = scrollView.widthAnchor.constraint(equalToConstant: 0).withPriority(.init(49))
+    private var needsToRevealSelection = false
     /// 測試用：目前顯示的 Tab 與各自的旗標（執行中不畫符號，只看 View 分不出來）。
     private(set) var items: [Item] = []
     private var selectedID: TabID?
@@ -79,9 +83,8 @@ final class TabStripView: NSView {
             addButton.leadingAnchor.constraint(equalTo: scrollView.trailingAnchor),
             addButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Spacing.small),
             addButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            addButton.widthAnchor.constraint(equalToConstant: 24),
-            // Tab 少時「＋」緊跟在最後一個 Tab 後面；Tab 多時捲動區最多撐到「＋」之前。
-            scrollView.widthAnchor.constraint(equalTo: documentView.widthAnchor).withPriority(.defaultHigh),
+            addButton.widthAnchor.constraint(equalToConstant: Self.addButtonWidth),
+            preferredViewportWidth,
             documentView.topAnchor.constraint(equalTo: clip.topAnchor),
             documentView.bottomAnchor.constraint(equalTo: clip.bottomAnchor),
             documentView.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
@@ -120,9 +123,56 @@ final class TabStripView: NSView {
             tab.menu = contextMenu(for: item.id)
             tab.selectButton.menu = tab.menu
         }
+        updateTabWidths()
+        needsToRevealSelection = true
+        needsLayout = true
         layoutSubtreeIfNeeded()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
+        super.setFrameSize(newSize)
+        if widthChanged {
+            updateTabWidths()
+            needsToRevealSelection = true
+            needsLayout = true
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard needsToRevealSelection else { return }
+        needsToRevealSelection = false
+        scrollView.layoutSubtreeIfNeeded()
         if let selected = tabViews.first(where: \.isSelected) {
             selected.scrollToVisible(selected.bounds)
+        }
+    }
+
+    private func updateTabWidths() {
+        let available = bounds.width - Self.addButtonWidth - Spacing.small
+        let stackInsets = stack.edgeInsets.left + stack.edgeInsets.right
+        let gaps = CGFloat(max(0, tabViews.count - 1)) * stack.spacing
+        let accessories = tabViews.reduce(0) { $0 + $1.accessoryWidth }
+        let widths = tabViews.map(\.naturalTitleWidth)
+        let fixedWidth = stackInsets + gaps + accessories
+        let naturalWidth = widths.reduce(fixedWidth, +)
+        if preferredViewportWidth.constant != naturalWidth { preferredViewportWidth.constant = naturalWidth }
+        var remainingWidth = available - fixedWidth
+        var remainingCount = widths.count
+        var cap = TabItemView.maximumTitleWidth
+        // 先扣掉短名稱的原寬，剩下的長名稱平分可用空間。
+        for width in widths.sorted() {
+            let share = remainingWidth / CGFloat(remainingCount)
+            if width > share {
+                cap = max(TabItemView.minimumTitleWidth, share)
+                break
+            }
+            remainingWidth -= width
+            remainingCount -= 1
+        }
+        for (tab, width) in zip(tabViews, widths) {
+            tab.setTitleWidth(min(width, cap))
         }
     }
 
@@ -305,6 +355,10 @@ private final class TabInsertionIndicatorView: NSView {
 /// 建立成本不低（按鈕要計算尺寸），所以由 `TabStripView` 重複使用，內容以 `configure` 更新。
 @MainActor
 private final class TabItemView: NSStackView {
+    static let minimumTitleWidth: CGFloat = 48
+    static let maximumTitleWidth: CGFloat = 200
+    private static let closeButtonWidth: CGFloat = 16
+    private lazy var titleWidth = selectButton.widthAnchor.constraint(equalToConstant: 0)
     let selectButton = TabSelectButton(title: "", target: nil, action: nil)
     let closeButton = NSButton(
         image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "關閉 Tab") ?? NSImage(),
@@ -325,14 +379,14 @@ private final class TabItemView: NSStackView {
         selectButton.setButtonType(.pushOnPushOff)
         selectButton.lineBreakMode = .byTruncatingMiddle
         selectButton.setAccessibilityRole(.radioButton)
-        selectButton.widthAnchor.constraint(lessThanOrEqualToConstant: 200).isActive = true
+        titleWidth.isActive = true
         selectButton.dragImageView = self
 
         closeButton.isBordered = false
         closeButton.imageScaling = .scaleProportionallyDown
         closeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
         closeButton.toolTip = "關閉 Tab（⌥⌘W）"
-        closeButton.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        closeButton.widthAnchor.constraint(equalToConstant: Self.closeButtonWidth).isActive = true
 
         setViews([selectButton, badge, closeButton], in: .leading)
         spacing = Spacing.hairline
@@ -345,6 +399,19 @@ private final class TabItemView: NSStackView {
         selectionLine.isHidden = true
         background.addSubview(selectionLine)
         addSubview(background, positioned: .below, relativeTo: nil)
+    }
+
+    var naturalTitleWidth: CGFloat {
+        min(Self.maximumTitleWidth, selectButton.intrinsicContentSize.width)
+    }
+
+    var accessoryWidth: CGFloat {
+        let statusWidth = badge.isHidden ? 0 : StatusBadge.size + spacing
+        return edgeInsets.left + edgeInsets.right + Self.closeButtonWidth + spacing + statusWidth
+    }
+
+    func setTitleWidth(_ width: CGFloat) {
+        if titleWidth.constant != width { titleWidth.constant = width }
     }
 
     func configure(item: Item, number: Int, isSelected: Bool) {

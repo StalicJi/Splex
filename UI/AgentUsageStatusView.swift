@@ -36,6 +36,18 @@ enum AgentUsagePreferences {
 /// 主視窗開啟期間每 30 秒重新讀取，點擊任一膠囊可立即更新。
 @MainActor
 final class AgentUsageStatusView: NSStackView {
+    fileprivate enum Form: CaseIterable {
+        case full, short, rings
+
+        var minimumTabWidth: CGFloat {
+            switch self {
+            case .full: 240
+            case .short: 160
+            case .rings: 0
+            }
+        }
+    }
+
     private let usageSource: AgentUsageSource
     private let refreshInterval: TimeInterval
     private let now: () -> Date
@@ -47,6 +59,8 @@ final class AgentUsageStatusView: NSStackView {
     fileprivate static let height: CGFloat = 24
 
     private lazy var capsuleWidth = widthAnchor.constraint(equalToConstant: 0)
+    private var form: Form = .full
+    private var availableWidth: CGFloat = .infinity
 
     var hasSegments: Bool { !arrangedSubviews.isEmpty }
     var onSegmentPresenceChange: (() -> Void)?
@@ -157,6 +171,28 @@ final class AgentUsageStatusView: NSStackView {
 
     // MARK: - 畫面
 
+    /// 接收 Tab 列與用量膠囊能共用的寬度，回傳目前形式留給 Tab 列的寬度。
+    func fit(in width: CGFloat) -> CGFloat {
+        if availableWidth != width {
+            availableWidth = width
+            updateForm(for: arrangedSubviews.compactMap { $0 as? UsageSegmentButton })
+        }
+        return hasSegments ? form.minimumTabWidth : 0
+    }
+
+    private func updateForm(for buttons: [UsageSegmentButton]) {
+        let gapWidth = CGFloat(max(0, buttons.count - 1)) * spacing
+        for candidate in Form.allCases {
+            let width = buttons.reduce(gapWidth) { $0 + $1.width(for: candidate) }
+            if candidate == .rings || width + candidate.minimumTabWidth <= availableWidth {
+                form = candidate
+                for button in buttons { button.form = candidate }
+                if capsuleWidth.constant != width { capsuleWidth.constant = width }
+                return
+            }
+        }
+    }
+
     private func render() {
         let hadSegments = hasSegments
         let oldButtons = arrangedSubviews.compactMap { $0 as? UsageSegmentButton }
@@ -179,8 +215,7 @@ final class AgentUsageStatusView: NSStackView {
         for (index, button) in buttons.enumerated() where button.superview == nil {
             insertArrangedSubview(button, at: index)
         }
-        capsuleWidth.constant = buttons.reduce(0) { $0 + $1.intrinsicContentSize.width }
-            + CGFloat(max(0, buttons.count - 1)) * spacing
+        updateForm(for: buttons)
         isHidden = buttons.isEmpty
         if hadSegments != hasSegments { onSegmentPresenceChange?() }
     }
@@ -295,6 +330,11 @@ private final class UsageSegmentButton: NSButton {
     private let ring = AgentUsageRingView(percent: nil)
     private let content: NSStackView
     private var segment: UsageSegmentContent?
+    var form: AgentUsageStatusView.Form = .full {
+        didSet {
+            if form != oldValue { updateLabel() }
+        }
+    }
     private static let horizontalPadding: CGFloat = 6
 
     init(provider: AgentUsageProvider) {
@@ -347,29 +387,47 @@ private final class UsageSegmentButton: NSButton {
         super.draw(dirtyRect)
     }
 
-    private func updateLabel() {
-        guard let segment else { return }
+    private func title(for form: AgentUsageStatusView.Form) -> NSAttributedString? {
+        guard let segment, form != .rings else { return nil }
         // AppKit 離屏繪製工具列時會把帶動態色的文字繪成同一灰階。先依所在外觀解析並保留透明度。
+        let title = NSMutableAttributedString(string: "")
+        let font = Typography.data
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let font = Typography.data
             func attributes(for color: NSColor) -> [NSAttributedString.Key: Any] {
                 [.font: font, .foregroundColor: color.usingColorSpace(.sRGB) ?? color]
             }
             let primary = attributes(for: .labelColor)
-            let secondary = attributes(for: .secondaryLabelColor)
-            let title = NSMutableAttributedString(string: segment.text, attributes: primary)
-            for (index, window) in segment.windows.enumerated() {
-                if index > 0 { title.append(NSAttributedString(string: " ·", attributes: secondary)) }
-                title.append(NSAttributedString(string: " \(window.percent)%", attributes: primary))
-                title.append(NSAttributedString(string: " \(window.period)", attributes: secondary))
+            title.append(NSAttributedString(string: segment.text, attributes: primary))
+            if form == .short {
+                if let maxPercent = segment.windows.map(\.percent).max() {
+                    title.append(NSAttributedString(string: " \(maxPercent)%", attributes: primary))
+                }
+            } else {
+                let secondary = attributes(for: .secondaryLabelColor)
+                for (index, window) in segment.windows.enumerated() {
+                    if index > 0 { title.append(NSAttributedString(string: " ·", attributes: secondary)) }
+                    title.append(NSAttributedString(string: " \(window.percent)%", attributes: primary))
+                    title.append(NSAttributedString(string: " \(window.period)", attributes: secondary))
+                }
             }
-            label.attributedStringValue = title
         }
+        return title
+    }
+
+    private func updateLabel() {
+        let title = title(for: form)
+        label.isHidden = title == nil
+        if let title { label.attributedStringValue = title }
         invalidateIntrinsicContentSize()
     }
 
+    func width(for form: AgentUsageStatusView.Form) -> CGFloat {
+        let textWidth = title(for: form).map { content.spacing + ceil($0.size().width) } ?? 0
+        return ring.intrinsicContentSize.width + textWidth + 2 * Self.horizontalPadding
+    }
+
     override var intrinsicContentSize: NSSize {
-        NSSize(width: ceil(content.fittingSize.width) + 2 * Self.horizontalPadding, height: AgentUsageStatusView.height)
+        NSSize(width: width(for: form), height: AgentUsageStatusView.height)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

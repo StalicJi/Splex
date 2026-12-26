@@ -201,7 +201,7 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate, TerminalSearchPresen
         inputField.delegate = self
         inputField.onBecomeFirstResponder = { [weak self] in self?.target?.onFieldFocus() }
         inputField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        inputField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        inputField.setContentCompressionResistancePriority(.init(47), for: .horizontal)
 
         counterLabel.font = Self.counterFont
         counterLabel.textColor = .secondaryLabelColor
@@ -219,9 +219,9 @@ final class TerminalSearchBar: NSView, NSTextFieldDelegate, TerminalSearchPresen
         stack.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.gutter, bottom: 0, right: Spacing.tight)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        // 偏好寬度的優先度略高於 Tab 列捲動區的寬度，視窗變窄時 Tab 先開始捲動，搜尋列最後才縮。
+        // 工具列量最小寬度時只計 200pt。實際排版會先留給 Tab 和用量，再將搜尋框加寬。
         let preferredWidth = widthAnchor.constraint(equalToConstant: Self.preferredWidth)
-        preferredWidth.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.defaultHigh.rawValue + 1)
+        preferredWidth.priority = .init(48)
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: Self.height),
             preferredWidth,

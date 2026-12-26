@@ -55,6 +55,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 視窗太窄時自動收起的 Inspector；變寬時再打開。使用者自己收起的不算。
     private var isInspectorAutoHidden = false
     /// Sidebar 收起或展開時，把品牌項目從工具列拿掉或放回。
+    private var expandedSidebarWidth = MainWindowController.defaultSidebarWidth
+    private weak var usageFocusBeforeSidebarExpansion: NSView?
     private var sidebarCollapseObservation: NSKeyValueObservation?
     /// 上次更新 Dock 時的需要注意數量，用來判斷是否有新的提示。
     private var lastAttentionCount = 0
@@ -83,6 +85,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let issueUnreadMenu = IssueUnreadMenu()
     private let usageSource: AgentUsageSource
     private let usageView: AgentUsageStatusView
+    private var usageLayoutPending = false
     private let gitHubPreferences: GitHubPreferences
     private let gitHubTokenReader: any GitLabTokenReading
     private lazy var settingsWindowController = SettingsWindowController(
@@ -218,17 +221,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         super.init(window: window)
 
         window.delegate = self
+        window.onWillNarrow = { [weak self] change in self?.updateUsageLayout(widthChange: change) }
         attachSSHSubmenu()
-        let toolbar = NSToolbar(identifier: "SplexMainToolbar")
+        let toolbar = NSToolbar(identifier: "SplexMainToolbar.\(UUID())")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
+        content.onTitlebarLayout = { [weak self] in self?.scheduleUsageLayout() }
         usageView.onSegmentPresenceChange = { [weak self] in self?.updateUsageItemPresence() }
         updateUsageItemPresence()
         usageView.startPolling()
-        sidebarCollapseObservation = sidebarItem.observe(\.isCollapsed) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.updateBrandVisibility() }
+        sidebarCollapseObservation = sidebarItem.observe(\.isCollapsed, options: [.prior]) { [weak self] _, change in
+            MainActor.assumeIsolated {
+                if change.isPrior {
+                    self?.prepareUsageForSidebarToggle()
+                } else {
+                    self?.updateBrandVisibility()
+                }
+            }
         }
         sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
@@ -539,9 +550,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     static let minimumTerminalWidthWithInspector: CGFloat = 480
     static let defaultSidebarWidth: CGFloat = 240
 
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        // 先縮膠囊再縮視窗，避免 AppKit 暫時把有焦點的按鈕收到溢位選單。
+        (sender as? ChromeWindow)?.prepareToNarrow(to: frameSize.width)
+        return frameSize
+    }
+
     func windowDidResize(_ notification: Notification) {
+        usageFocusBeforeSidebarExpansion = nil
         if let window { quickJumpPanel?.recenter(in: window) }
         updateInspectorForWindowWidth()
+        scheduleUsageLayout()
     }
 
     /// 視窗變窄到終端機區放不下時自動收起 Inspector（不動使用者的開關），變寬後再打開。
@@ -992,6 +1011,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func updateGitLabItemPresence() {
         guard let toolbar = window?.toolbar, let group = trailingButtons else { return }
         let isPresent = group.subitems.contains { $0.itemIdentifier == Self.gitLabToolbarItem }
+        defer { scheduleUsageLayout() }
         if !content.gitLab.isAnySourceEnabled, isPresent {
             group.subitems.removeAll { $0.itemIdentifier == Self.gitLabToolbarItem }
         } else if content.gitLab.isAnySourceEnabled, !isPresent,
@@ -1004,6 +1024,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 沒有用量區段時移除整個工具列項目，讓 Tab 列用回這段空間。
     private func updateUsageItemPresence() {
         guard let toolbar = window?.toolbar else { return }
+        defer { scheduleUsageLayout() }
         let currentIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.usageToolbarItem }
         if !usageView.hasSegments {
             currentIndex.map(toolbar.removeItem(at:))
@@ -1012,6 +1033,67 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 .drop(while: { $0 != Self.usageToolbarItem }).dropFirst()
             let index = toolbar.items.firstIndex { followingItems.contains($0.itemIdentifier) } ?? toolbar.items.count
             toolbar.insertItem(withItemIdentifier: Self.usageToolbarItem, at: index)
+        }
+    }
+
+    private func prepareUsageForSidebarToggle() {
+        usageFocusBeforeSidebarExpansion = nil
+        guard sidebarItem.isCollapsed else {
+            expandedSidebarWidth = max(sidebarItem.minimumThickness, sidebar.view.bounds.width)
+            return
+        }
+        guard let window, content.titlebarView.window === window, let root = window.contentView else { return }
+        if let focused = window.firstResponder as? NSView, focused.isDescendant(of: usageView) {
+            usageFocusBeforeSidebarExpansion = focused
+        }
+        // 展開 Sidebar 會把工具列的起點向右推。先縮膠囊，讓原按鈕一直留在工具列上。
+        let leading = root.convert(root.bounds, to: nil).minX + expandedSidebarWidth + Spacing.small
+        let currentLeading = content.titlebarView.convert(content.titlebarView.bounds, to: nil).minX
+        updateUsageLayout(widthChange: min(0, currentLeading - leading))
+    }
+
+    private func scheduleUsageLayout() {
+        guard !usageLayoutPending else { return }
+        usageLayoutPending = true
+        RunLoop.afterCurrentEvent { [weak self] in
+            guard let self else { return }
+            self.usageLayoutPending = false
+            self.updateUsageLayout()
+        }
+    }
+
+    private func updateUsageLayout(widthChange: CGFloat = 0) {
+        guard usageView.hasSegments else {
+            usageFocusBeforeSidebarExpansion = nil
+            content.reserveTabWidthForUsage(0)
+            return
+        }
+        guard let window else { return }
+        let tabs = content.titlebarView
+        guard tabs.window === window, tabs.bounds.width > 0 else { return }
+        let tabsFrame = tabs.convert(tabs.bounds, to: nil)
+        let availableWidth: CGFloat
+        if usageView.window === window {
+            // 工具列已扣除 Sidebar、按鈕和項目間距，加回膠囊的現有寬度即可量出共用空間。
+            availableWidth = tabsFrame.width + usageView.bounds.width
+        } else {
+            let trailing = trailingButtons?.subitems.first?.view
+            let trailingStart = trailing.flatMap { view in
+                view.window === window ? view.convert(view.bounds, to: nil).minX : nil
+            }
+            // 溢位時以 Tab 項目與右側按鈕之間的區間估算，再留出加入用量時新增的間距。
+            availableWidth = (trailingStart ?? tabsFrame.maxX) - tabsFrame.minX - Spacing.small
+        }
+        let minimumTabWidth = usageView.fit(in: availableWidth + widthChange - content.minimumTitlebarSearchWidth)
+        content.reserveTabWidthForUsage(minimumTabWidth)
+        if widthChange == 0, let focused = usageFocusBeforeSidebarExpansion {
+            if focused.window === window, window.firstResponder === window {
+                // AppKit 重排 Sidebar 的品牌項目時可能暫時把焦點交還給視窗。
+                window.makeFirstResponder(focused)
+                usageFocusBeforeSidebarExpansion = nil
+            } else if let responder = window.firstResponder, responder !== focused, responder !== window {
+                usageFocusBeforeSidebarExpansion = nil
+            }
         }
     }
 
@@ -1042,14 +1124,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     ]
 
     @objc func toggleFocusMode(_ sender: Any?) {
+        // Sidebar 的狀態與品牌項目在同一次切換更新，連續切換也能立即還原。
         if let previous = stateBeforeFocusMode {
             stateBeforeFocusMode = nil
-            sidebarItem.animator().isCollapsed = previous.sidebarCollapsed
+            sidebarItem.isCollapsed = previous.sidebarCollapsed
             setInspectorCollapsed(previous.inspectorCollapsed)
             content.isChromeHidden = false
         } else {
             stateBeforeFocusMode = (sidebarItem.isCollapsed, inspectorItem.isCollapsed)
-            sidebarItem.animator().isCollapsed = true
+            sidebarItem.isCollapsed = true
             inspectorItem.animator().isCollapsed = true
             content.isChromeHidden = true
         }
@@ -1193,6 +1276,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 部署目標低於 macOS 15，沒有 `NSToolbarItem.isHidden`，所以用移除與插入。
     private func updateBrandVisibility() {
         guard let toolbar = window?.toolbar else { return }
+        defer { scheduleUsageLayout() }
         let brandIndex = toolbar.items.firstIndex { $0.itemIdentifier == Self.brandToolbarItem }
         if sidebarItem.isCollapsed {
             brandIndex.map(toolbar.removeItem(at:))
