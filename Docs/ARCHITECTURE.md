@@ -186,6 +186,16 @@ splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─�
 
 建置：`splex-cli` 是 command-line tool target（產物 `splex`），Splex target 依賴它，以 Copy Files 放進 `Splex.app/Contents/Helpers/splex`；`Shared/` 同時屬於兩個 target。
 
+### 部門訊息的送達
+
+`splex dept` 與任務共用協定第 2 版和 Unix socket。`ControlCommandHandler` 驗證終端機的憑證，依該窗格的部門記錄寄件人。`DepartmentCenter` 管理參與者、暫停、次數、用量限制與送達狀態。App 使用背景序列佇列寫入 `departments.json`，結束前等待寫入完成。
+
+Codex 部門新開與接回時都會帶 `features.network_proxy=true`，讓網路代理執行部門的權限規則。沙箱內的指令只可連到 Splex 的 Unix socket。其他 Unix socket、本機 TCP 與外網都會被阻擋。
+
+每輪 `AgentMonitor` 讀完狀態後，`DepartmentChannel` 各取一則符合條件的待送訊息。送出或沿用窗格前會重讀狀態，確認 agent 仍閒置且沒有草稿。可辨識開始時間時，用它和最後一次輸入判斷草稿是否已送出。若整輪落在兩次讀取之間，則以使用者送出鍵搭配新的完成時間或回覆判斷。送達時會把加上寄件人、主題和對話 ID 的文字貼進原窗格，再送出 Return。背景 Tab 維持原有的選取狀態與鍵盤焦點。
+
+送出後若在 15 秒內看到 agent 開始工作、狀態時間更新或回覆改變，即記錄已送達。輪詢延後時，狀態時間仍可證明期限內已開始處理。逾時仍未確認就暫停對話，等待使用者決定。部門處理接到的訊息後，`AgentMonitor` 等主對話與子代理都結束才呼叫一次回答完成回呼。若該輪已回覆別的部門且沒有傳給使用者，會省略窗格提示與系統通知。
+
 ### 物件生命週期與記憶體管理
 
 | 物件 | 建立 | 釋放 | 說明 |
@@ -225,5 +235,5 @@ splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─�
 | Phase 2 | Tabs、Split | `GhosttyTerminalSession.handle(action:)` 目前把 `NEW_TAB`、`NEW_SPLIT` 等 action 交回 libghostty；屆時在 UI 層新增 Workspace / Pane 模型，由 delegate 接收這些要求 |
 | Phase 2 | Sidebar、快捷鍵 | `MainMenu` 與新的 Workspace 視窗控制器 |
 | Phase 3 | Claude Code 偵測、Agent 狀態 | `GhosttyTerminalSession.visibleText()`、`ghostty_surface_foreground_pid`、`PWD` / `SET_TITLE` / `COMMAND_FINISHED` action |
-| Phase 3 | CLI / Unix Socket API：送出指令、讀取輸出 | 開任務、列出、查狀態、等待已完成（見上方 Control 層）；送出指令可建在 `GhosttyTerminalSession.sendText(_:)`、`sendReturnKey()`（目前供整合測試使用），讀取輸出可建在 `visibleText()` |
+| Phase 3 | CLI / Unix Socket API：送出指令、讀取輸出 | 開任務、列出、查狀態與等待，以及部門互傳都已接上控制通道。部門送達使用 `TerminalSession.sendText(_:)` 與 `sendReturnKey()`，未來讀取輸出可使用 `GhosttyTerminalSession.visibleText()`。 |
 | 後續 | 一般終端機重接 | 評估由 tmux 或獨立 Session Host 保留原本的 PTY |

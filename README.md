@@ -189,6 +189,33 @@ Bash(splex tab close:*)
 
 設計細節見 [Docs/specs/2026-10-23-agent-cli-design.md](Docs/specs/2026-10-23-agent-cli-design.md)（任務）與 [Docs/specs/2026-11-17-tab-agent-cli-design.md](Docs/specs/2026-11-17-tab-agent-cli-design.md)（Tab agent）。
 
+## 部門
+
+部門用於跨 Workspace 交接、提問或回覆。每個部門在自己的終端機執行 `splex dept`。先列出收件部門，開啟對話或接續既有對話，傳完就停下來等對方。
+
+| 指令 | 用途 |
+|---|---|
+| `splex dept list` | 列出名稱、職責、agent、狀態，以及哪個部門是自己 |
+| `splex dept send --to <部門\|user> (--topic <主題> \| --thread <對話 ID>) (--message <文字> \| --message-file <路徑\|->) [--kind ask\|reply\|handoff]` | 傳送訊息，回傳對話 ID、目前次數及是否保留中 |
+| `splex dept log <對話 ID>` | 查看自己參與的對話 |
+
+`--topic` 開啟新對話，預設為 `handoff`。`--thread` 接續對話，預設為 `reply`。多行內容可用帶引號的 heredoc 傳入，內文裡的引號與 `$HOME` 都會照原樣送出。
+
+```sh
+splex dept send --to SITE --topic 欄位 --message-file - <<'EOF'
+請確認「地址」欄位。
+範例資料放在 $HOME/examples。
+EOF
+```
+
+`--json` 會輸出一行 JSON。結束碼 0 表示成功、1 表示 Splex 拒絕、2 表示參數錯誤、3 表示連不到 Splex 或服務忙碌。預設輸出以 tab 分欄，文字欄位內的換行與 tab 會跳脫。
+
+部門的同意不是使用者的核准。合併、push 或刪除前，用 `splex dept send --to user --thread <對話 ID> --kind ask --message <問題>` 詢問使用者。
+
+收件部門閒置且沒有正在編輯的草稿時，Splex 才會貼上訊息並送出。每段對話累計 10 次部門傳送後暫停，恢復後可再傳 10 次。參與部門的 agent 若有 5 小時用量資料，達 80% 時也會暫停。送出後若無法確認收件 agent 在 15 秒內開始處理，對話會暫停，由使用者決定如何處理。輪詢即使晚到，仍可依 agent 記下的狀態時間確認送達。
+
+Splex 新開的 Claude 部門會帶 `--allowedTools 'Bash(splex dept:*)'`。沿用自己互動開啟的 Claude 窗格時，Claude 會依現有權限詢問是否允許，也可以在允許清單加入 `Bash(splex dept:*)`。Splex 新開或接回 Codex 部門時會啟用網路代理。沙箱內的指令只可連到 Splex 的 Unix socket，其他 Unix socket、本機 TCP 與外網都會被阻擋。同一目錄只開一個 Codex 部門。
+
 ## 常用快捷鍵
 
 | 功能 | 快捷鍵 |

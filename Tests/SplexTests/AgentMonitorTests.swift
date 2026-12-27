@@ -178,6 +178,118 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(forwarded.count, 1, "同一次回答只轉發一次")
     }
 
+    func testDepartmentTurnSuppressesOnlyPeerRepliesAndStillForwardsEveryAnswer() async throws {
+        enum Scenario: CaseIterable { case peer, user, silent, typed, peerWithSubagent, userWithSubagent }
+        for (index, scenario) in Scenario.allCases.enumerated() {
+            let store = try DepartmentTestScene()
+            let manager = WorkspaceManager(
+                document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+                directoryExists: { _ in true }, isAppActive: { false }, locateConversation: { _ in nil },
+                departments: store.center)
+            let workspace = try manager.createWorkspace(name: "SITE", workingDirectory: "/site", linkToProject: false)
+            let tab = try XCTUnwrap(manager.workspace(workspace)?.selectedTab)
+            let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+            let terminal = try XCTUnwrap(manager.liveSession(sessionID) as? FakeTerminalSession)
+            let pid = Self.pid + Int32(index)
+            let session = "department-\(index)"
+            terminal.codingAgent = .claude
+            terminal.foregroundProcessID = pid
+            let site = try store.center.createDepartment(DepartmentDraft(
+                name: "SITE", duty: "網站", workspaceID: workspace, agentType: .claude, paneID: tab.activePaneID))
+            let ems = try store.add("EMS")
+            let conversation = try store.open(ems, site)
+            let monitor = AgentMonitor(manager: manager, activitySource: AgentActivitySource(home: fixture.home))
+            defer { monitor.stop() }
+            var answered: [SessionID] = []
+            var notifications: [SessionID] = []
+            monitor.onAgentAnswered = { id, _, _ in answered.append(id) }
+            manager.onAttentionRaised = { notifications.append($0.sessionID) }
+            try fixture.register(pid: pid, sessionId: session, status: "idle")
+            await withCheckedContinuation { continuation in monitor.refresh { continuation.resume() } }
+
+            if scenario == .typed {
+                terminal.simulateUserInput()
+            } else {
+                _ = try store.send(conversation, from: .department(ems.id), to: .department(site.id))
+                let channel = try XCTUnwrap(monitor.departmentChannel)
+                let delivered = await channel.deliverNext(to: site.id)
+                XCTAssertTrue(delivered)
+            }
+            try fixture.register(pid: pid, sessionId: session, status: "busy", statusUpdatedAt: 1_792_000_010_000)
+            await withCheckedContinuation { continuation in monitor.refresh { continuation.resume() } }
+            let peerOnly = scenario == .peer || scenario == .peerWithSubagent
+            let hasSubagent = scenario == .peerWithSubagent || scenario == .userWithSubagent
+            if peerOnly || scenario == .user || scenario == .userWithSubagent {
+                let recipient: DepartmentRecipient = peerOnly ? .department(ems.id) : .user
+                _ = try store.send(conversation, from: .department(site.id), to: recipient)
+            }
+            try fixture.appendTranscript(sessionId: session, [ClaudeHomeFixture.assistantText("已完成")])
+            if hasSubagent {
+                try fixture.addSubagent(sessionId: session, id: "background", description: "測試", toolUseId: "t1",
+                                        finished: false, lines: [])
+            }
+            try fixture.register(pid: pid, sessionId: session, status: "idle", statusUpdatedAt: 1_792_000_020_000)
+            await withCheckedContinuation { continuation in monitor.refresh { continuation.resume() } }
+            if hasSubagent {
+                XCTAssertTrue(answered.isEmpty, "背景子代理還在工作")
+                XCTAssertTrue(notifications.isEmpty, "背景子代理還在工作")
+                XCTAssertEqual(manager.attentionCount, 0)
+                try fixture.addSubagent(sessionId: session, id: "background", description: "測試", toolUseId: "t1",
+                                        finished: true, lines: [])
+                await withCheckedContinuation { continuation in monitor.refresh { continuation.resume() } }
+                await withCheckedContinuation { continuation in monitor.refresh { continuation.resume() } }
+            }
+
+            XCTAssertEqual(answered, [sessionID], "\(scenario) 都只轉發一次回答完成")
+            XCTAssertEqual(notifications, peerOnly ? [] : [sessionID], "\(scenario) 的系統通知")
+            XCTAssertEqual(manager.attentionCount, peerOnly ? 0 : 1, "\(scenario) 的窗格提示")
+            let records = try store.conversation(conversation).entries.compactMap { entry -> String? in
+                if case .system(let notice) = entry { return notice.body }
+                return nil
+            }
+            XCTAssertEqual(records, scenario == .silent ? ["SITE 停下來了，沒有傳訊息"] : [])
+        }
+    }
+
+    func testCodexDepartmentClearsSubmittedDraftAfterTurnBetweenPolls() async throws {
+        let codex = try CodexHomeFixture()
+        defer { codex.remove() }
+        let start = Date(timeIntervalSince1970: 1_792_400_000)
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func at(_ t: TimeInterval) -> String { iso.string(from: start.addingTimeInterval(t)) }
+        final class Clock { var now = Date() }
+        let clock = Clock()
+        let store = try DepartmentTestScene()
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil,
+            directoryExists: { _ in true }, isAppActive: { false }, locateConversation: { _ in nil }, now: { clock.now },
+            departments: store.center)
+        let workspace = try manager.createWorkspace(name: "SITE", workingDirectory: "/site", linkToProject: false)
+        let tab = try XCTUnwrap(manager.workspace(workspace)?.selectedTab)
+        let terminal = try XCTUnwrap(manager.liveSession(try XCTUnwrap(tab.paneSessions[tab.activePaneID])) as? FakeTerminalSession)
+        terminal.codingAgent = .codex
+        terminal.foregroundProcessID = 6161
+        let site = try store.center.createDepartment(DepartmentDraft(
+            name: "SITE", duty: "網站", workspaceID: workspace, agentType: .codex, paneID: tab.activePaneID))
+        let ems = try store.add("EMS")
+        let thread = try store.open(ems, site)
+        let rollout = try codex.addThread(id: "th", cwd: "/site", createdAt: start, updatedAt: start.addingTimeInterval(5))
+        try codex.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: at(1)), CodexHomeFixture.taskComplete(at: at(2), lastMessage: "好")])
+        let monitor = AgentMonitor(manager: manager, activitySource: AgentActivitySource(home: codex.home),
+                                   inspectProcess: { AgentProcess(pid: $0, startedAt: start, workingDirectory: "/site") })
+        defer { monitor.stop() }
+        func refresh() async { await withCheckedContinuation { c in monitor.refresh { c.resume() } } }
+        await refresh()
+        clock.now = start.addingTimeInterval(10)
+        terminal.simulateUserInput(submitted: true)
+        try codex.appendRollout(rollout, [CodexHomeFixture.taskStarted(at: at(10.1)), CodexHomeFixture.turnAborted(at: at(10.7))])
+        await refresh()
+        _ = try store.send(thread, from: .department(ems.id), to: .department(site.id))
+        for _ in 0..<5 { await refresh(); await Task.yield(); try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(terminal.sentTexts.count, 1)
+    }
+
     /// 使用者正在看那個窗格時，回答完成仍要轉發，檢查照常觸發。
     func testAnsweredForwardedEvenWhileUserIsViewing() throws {
         let manager = makeManager()

@@ -66,9 +66,18 @@ final class TabAgentLauncher {
         return record
     }
 
-    /// 同目錄是否已有 codex：正在跑的 codex 窗格，或還在啟動中（前景尚未變成 codex）的 codex Tab agent。
-    private func isCodexActive(in directory: String) -> Bool {
-        isCodexRunning(in: directory) || hasLiveCodexTabAgent(in: directory)
+    /// Tab agent 與部門共用同目錄檢查，包含已執行及剛啟動的 Codex。
+    func isCodexActive(in directory: String) -> Bool {
+        hasLaunchingCodexDepartment(in: directory) || isCodexRunning(in: directory) || hasLiveCodexTabAgent(in: directory)
+    }
+
+    private func hasLaunchingCodexDepartment(in directory: String) -> Bool {
+        workspaces.departments?.departments.contains { department in
+            guard department.agentType == .codex, let starting = workspaces.launchingDepartmentDirectory(department) else {
+                return false
+            }
+            return WorkspaceManager.canonicalPath(starting) == directory
+        } ?? false
     }
 
     private func isCodexRunning(in directory: String) -> Bool {

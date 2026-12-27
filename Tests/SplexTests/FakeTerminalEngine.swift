@@ -57,6 +57,7 @@ final class FakeTerminalSession: TerminalSession {
     var searchTarget: TerminalSearchTarget?
     private(set) var closeCount = 0
     private(set) var sentTexts: [String] = []
+    private(set) var sentReturnKeys = 0
 
     var isClosed: Bool { closeCount > 0 }
 
@@ -75,6 +76,10 @@ final class FakeTerminalSession: TerminalSession {
 
     func sendText(_ text: String) {
         sentTexts.append(text)
+    }
+
+    func sendReturnKey() {
+        sentReturnKeys += 1
     }
 
     func close() {
@@ -110,8 +115,8 @@ final class FakeTerminalSession: TerminalSession {
     }
 
     /// 模擬使用者在終端機裡按鍵或貼上。
-    func simulateUserInput() {
-        delegate?.terminalSessionDidReceiveUserInput(self)
+    func simulateUserInput(submitted: Bool = false) {
+        delegate?.terminalSession(self, didReceiveUserInputWithReturn: submitted)
     }
 
     /// 模擬 Shell 自行結束（使用者輸入 exit）。

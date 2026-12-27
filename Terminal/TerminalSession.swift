@@ -67,6 +67,9 @@ protocol TerminalSessionDelegate: AnyObject {
     /// 使用者把輸入送進終端機（按鍵、貼上、拖放）；只按修飾鍵不算。程式用 `sendText` 送的不算。
     func terminalSessionDidReceiveUserInput(_ session: TerminalSession)
 
+    /// 裸按 Return 時提供額外資訊，供部門辨識送出與回應授權。
+    func terminalSession(_ session: TerminalSession, didReceiveUserInputWithReturn submitted: Bool)
+
     /// 回傳 false 表示上層不處理，交回引擎預設行為。
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool
 
@@ -87,6 +90,9 @@ extension TerminalSessionDelegate {
     func terminalSession(_ session: TerminalSession, didChangeWorkingDirectory path: String) {}
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {}
     func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {}
+    func terminalSession(_ session: TerminalSession, didReceiveUserInputWithReturn submitted: Bool) {
+        terminalSessionDidReceiveUserInput(session)
+    }
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool { false }
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool { false }
     func terminalSession(_ session: TerminalSession, didFinishCommand result: CommandResult) {}
@@ -175,6 +181,9 @@ protocol TerminalSession: AnyObject {
 
     /// 以貼上的方式送出文字：遵循 bracketed paste，不會自動執行（不含 Return）。
     func sendText(_ text: String)
+
+    /// 送出一次 Return，程式化輸入不觸發使用者輸入回呼。
+    func sendReturnKey()
 
     /// 結束 Shell 並釋放所有資源。可重複呼叫。
     func close()

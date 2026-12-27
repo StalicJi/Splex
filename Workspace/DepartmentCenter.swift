@@ -3,10 +3,12 @@ import Foundation
 /// 部門、往來紀錄與送達狀態的唯一變更入口。
 @MainActor
 final class DepartmentCenter {
-    private let repository: DepartmentRepository
+    private let save: (DepartmentDocument) throws -> Void
     private let now: () -> Date
     private let usage: (TaskAgent) -> DepartmentUsage?
     private var document: DepartmentDocument
+    private var deliveryAttempts: [DepartmentID: DepartmentDeliveryAddress] = [:]
+    private(set) var recoveryProblem: (reason: String, backupURL: URL?)?
 
     var departments: [Department] { document.departments.elements }
     var conversations: [DepartmentConversation] { document.conversations.elements }
@@ -14,16 +16,26 @@ final class DepartmentCenter {
 
     init(
         repository: DepartmentRepository, now: @escaping () -> Date = Date.init,
-        usage: @escaping (TaskAgent) -> DepartmentUsage? = { _ in nil }
+        usage: @escaping (TaskAgent) -> DepartmentUsage? = { _ in nil },
+        writeInBackground: ((DepartmentDocument) -> Void)? = nil
     ) throws {
-        self.repository = repository
         self.now = now
         self.usage = usage
         switch repository.load(now: now()) {
-        case .empty, .recovered:
+        case .empty:
             document = DepartmentDocument()
+            save = writeInBackground ?? repository.save
+        case .recovered(let reason, let backupURL):
+            document = DepartmentDocument()
+            recoveryProblem = (reason, backupURL)
+            if backupURL == nil, writeInBackground != nil {
+                save = { _ in }
+            } else {
+                save = writeInBackground ?? repository.save
+            }
         case .loaded(let loaded):
             document = loaded
+            save = writeInBackground ?? repository.save
             try change { $0.recoverAfterRestart() }
         }
     }
@@ -58,11 +70,11 @@ final class DepartmentCenter {
         }
     }
 
-    func setPane(_ paneID: PaneID?, for id: DepartmentID, openedBySplex: Bool = false) throws {
+    func setPane(_ paneID: PaneID?, for id: DepartmentID, openedBySplex: Bool? = nil) throws {
         let index = try departmentIndex(id)
         try change { updated in
             updated.departments.elements[index].paneID = paneID
-            updated.departments.elements[index].openedBySplex = openedBySplex
+            if let openedBySplex { updated.departments.elements[index].openedBySplex = openedBySplex }
         }
     }
 
@@ -84,8 +96,16 @@ final class DepartmentCenter {
     func openConversation(
         topic: String, between first: DepartmentID, and second: DepartmentID, openedBy sender: DepartmentSender = .user
     ) throws -> DepartmentConversationID {
-        let topic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...60).contains(topic.count) else { throw DepartmentError.invalidTopic }
+        let conversation = try newConversation(topic: topic, between: first, and: second, openedBy: sender)
+        try change { $0.conversations.elements.append(conversation) }
+        return conversation.id
+    }
+
+    private func newConversation(
+        topic rawTopic: String, between first: DepartmentID, and second: DepartmentID, openedBy sender: DepartmentSender
+    ) throws -> DepartmentConversation {
+        let topic = rawTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...60).contains(topic.count), !Self.hasControlCharacters(rawTopic) else { throw DepartmentError.invalidTopic }
         guard first != second else { throw DepartmentError.participantsMustDiffer }
         let participants = try [first, second].map(participant)
         if case .department(let id) = sender {
@@ -96,11 +116,9 @@ final class DepartmentCenter {
                 throw DepartmentError.conversationAlreadyOpen(existing.id)
             }
         }
-        let conversation = DepartmentConversation(
+        return DepartmentConversation(
             id: DepartmentConversationID(), topic: topic, participants: participants, createdAt: now()
         )
-        try change { $0.conversations.elements.append(conversation) }
-        return conversation.id
     }
 
     func pauseConversation(_ id: DepartmentConversationID) throws {
@@ -150,8 +168,38 @@ final class DepartmentCenter {
         in id: DepartmentConversationID, from sender: DepartmentSender, to recipient: DepartmentRecipient,
         kind: DepartmentMessageKind, body: String
     ) throws -> DepartmentMessage {
-        let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, body.utf8.count <= 16 * 1_024 else { throw DepartmentError.invalidMessageBody }
+        try appendMessage(in: id, from: sender, to: recipient, kind: kind, body: body.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// CLI 傳來的文字保留前後空白與換行，讓 heredoc 和讀檔的內容逐字送達。
+    func relayMessage(
+        in id: DepartmentConversationID, from sender: DepartmentID, to recipient: DepartmentRecipient,
+        kind: DepartmentMessageKind, body: String
+    ) throws -> DepartmentMessage {
+        try appendMessage(in: id, from: .department(sender), to: recipient, kind: kind, body: body)
+    }
+
+    func startWithMessage(
+        topic: String, from sender: DepartmentID, to recipient: DepartmentID, kind: DepartmentMessageKind, body: String
+    ) throws -> (id: DepartmentConversationID, message: DepartmentMessage) {
+        try Self.validateBody(body)
+        var conversation = try newConversation(topic: topic, between: sender, and: recipient, openedBy: .department(sender))
+        let message = try conversation.appendMessage(from: .department(sender), to: .department(recipient), kind: kind,
+                                                      body: body, at: now(), isAllPaused: isAllPaused)
+        try change { $0.conversations.elements.append(conversation) }
+        return (conversation.id, message)
+    }
+
+    private static func validateBody(_ body: String) throws {
+        guard body.utf8.count <= ControlProtocol.maxDepartmentMessageBytes,
+              !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DepartmentError.invalidMessageBody }
+    }
+
+    private func appendMessage(
+        in id: DepartmentConversationID, from sender: DepartmentSender, to recipient: DepartmentRecipient,
+        kind: DepartmentMessageKind, body: String
+    ) throws -> DepartmentMessage {
+        try Self.validateBody(body)
         let timestamp = now()
         return try changeConversation(id) { conversation in
             try conversation.appendMessage(from: sender, to: recipient, kind: kind, body: body,
@@ -161,9 +209,10 @@ final class DepartmentCenter {
 
     func pendingDecisionCount(for id: DepartmentID? = nil) -> Int {
         let sender = id.map(DepartmentSender.department)
-        return conversations.reduce(0) { count, conversation in
+        let existing = Set(departments.map { DepartmentSender.department($0.id) })
+        return conversations.filter { $0.state != .ended }.reduce(0) { count, conversation in
             count + conversation.messages.count(where: {
-                $0.needsUserDecision && (sender == nil || $0.sender == sender)
+                $0.needsUserDecision && existing.contains($0.sender) && (sender == nil || $0.sender == sender)
             })
         }
     }
@@ -205,7 +254,7 @@ final class DepartmentCenter {
         guard !candidates.isEmpty else { return nil }
 
         let timestamp = now()
-        return try change { updated in
+        let delivery: DepartmentDelivery? = try change { updated in
             for (index, candidate) in candidates {
                 let blocked = checkUsage(for: &updated.conversations.elements[index], at: timestamp)
                 if !blocked.isEmpty {
@@ -214,7 +263,7 @@ final class DepartmentCenter {
                     continue
                 }
                 let address = DepartmentDeliveryAddress(
-                    conversationID: conversations[index].id, messageID: candidate.id, recipientID: id
+                    conversationID: conversations[index].id, messageID: candidate.id, recipientID: id, attemptID: UUID()
                 )
                 let message = try updated.conversations.elements[index].changeMessage(candidate.id) {
                     try $0.changeDelivery(for: id, from: .waiting, to: .sending)
@@ -224,11 +273,23 @@ final class DepartmentCenter {
             }
             return nil
         }
+        if let delivery { deliveryAttempts[id] = delivery.address }
+        return delivery
+    }
+
+    func canDeliver(_ address: DepartmentDeliveryAddress) -> Bool {
+        !isAllPaused && deliveryAttempts[address.recipientID] == address
+            && conversations.contains { $0.id == address.conversationID && $0.state == .active }
     }
 
     func reportDelivery(_ address: DepartmentDeliveryAddress, outcome: DepartmentDeliveryOutcome) throws {
+        guard deliveryAttempts[address.recipientID] == address else { throw DepartmentError.invalidDeliveryState }
         try changeConversation(address.conversationID) { conversation in
-            let state: DepartmentDeliveryState = outcome == .delivered ? .delivered : .unconfirmed
+            let state: DepartmentDeliveryState = switch outcome {
+            case .delivered: .delivered
+            case .unconfirmed: .unconfirmed
+            case .deferred: conversation.state == .ended ? .unsent : .waiting
+            }
             try conversation.changeMessage(address.messageID) {
                 try $0.changeDelivery(for: address.recipientID, from: .sending, to: state)
             }
@@ -236,6 +297,7 @@ final class DepartmentCenter {
                 conversation.state = .paused(.unconfirmedDelivery)
             }
         }
+        deliveryAttempts.removeValue(forKey: address.recipientID)
     }
 
     func resolveUnconfirmedDelivery(
@@ -266,13 +328,15 @@ final class DepartmentCenter {
             let key = agent.rawValue
             if let override = conversation.usageOverrides[key], timestamp < override.wrappedValue { continue }
             guard let window = usage(agent) else { continue }
+            // 沒有重置時間的來源，按「繼續」後忽略讀數，直到來源能辨識出新時段。
+            let reset = window.resetsAt ?? .distantPast
             if let expiredReset = conversation.expiredUsageOverrides?[key] {
-                if expiredReset.wrappedValue == window.resetsAt { continue }
+                if expiredReset.wrappedValue == reset { continue }
                 // 讀到新時段就結束略過，即使用量還低於門檻。
                 conversation.expiredUsageOverrides?.removeValue(forKey: key)
             }
             if window.usedPercent >= 80 {
-                resets[key] = DepartmentTimestamp(wrappedValue: window.resetsAt)
+                resets[key] = DepartmentTimestamp(wrappedValue: reset)
             }
         }
         return resets
@@ -328,12 +392,12 @@ final class DepartmentCenter {
         return try change { try edit(&$0.conversations.elements[index]) }
     }
 
-    /// 存檔成功後才公布變更。送達通道拿到訊息時，送出中的狀態已經落盤。
+    /// 先依序排入存檔再公布變更。App 結束前會等所有寫入完成。
     private func change<Result>(_ edit: (inout DepartmentDocument) throws -> Result) throws -> Result {
         var updated = document
         let result = try edit(&updated)
         if updated != document {
-            try repository.save(updated)
+            try save(updated)
             document = updated
         }
         return result

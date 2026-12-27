@@ -59,7 +59,7 @@ struct DepartmentConversation: Codable, Equatable, Identifiable, Sendable {
     var messages: [DepartmentMessage] { entries.compactMap(\.message) }
 }
 
-enum DepartmentSender: Codable, Equatable, Sendable {
+enum DepartmentSender: Codable, Hashable, Sendable {
     case user
     case department(DepartmentID)
 }
@@ -121,6 +121,7 @@ struct DepartmentDeliveryAddress: Equatable, Hashable, Sendable {
     let conversationID: DepartmentConversationID
     let messageID: DepartmentMessageID
     let recipientID: DepartmentID
+    var attemptID: UUID? = nil
 }
 
 struct DepartmentDelivery: Equatable, Sendable {
@@ -129,7 +130,7 @@ struct DepartmentDelivery: Equatable, Sendable {
 }
 
 enum DepartmentDeliveryOutcome: Sendable {
-    case delivered, unconfirmed
+    case delivered, unconfirmed, deferred
 }
 
 enum DepartmentUnconfirmedResolution: Sendable {
@@ -138,7 +139,7 @@ enum DepartmentUnconfirmedResolution: Sendable {
 
 struct DepartmentUsage: Equatable, Sendable {
     let usedPercent: Double
-    let resetsAt: Date
+    let resetsAt: Date?
 }
 
 enum DepartmentError: LocalizedError, Equatable {
@@ -153,7 +154,7 @@ enum DepartmentError: LocalizedError, Equatable {
         switch self {
         case .invalidName: "部門名稱須為 1 至 20 個字元，且不能含控制字元。"
         case .invalidDuty: "職責須為 1 至 60 個字元，且不能含控制字元。"
-        case .invalidTopic: "對話主題須為 1 至 60 個字元。"
+        case .invalidTopic: "對話主題須為 1 至 60 個字元，且不能含換行或控制字元。"
         case .invalidMessageBody: "訊息須有內容，且不能超過 16 KiB。"
         case .duplicateName: "已經有同名的部門。"
         case .reservedName: "這個名稱保留給使用者。"
