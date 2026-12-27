@@ -137,7 +137,14 @@ final class DepartmentChannel {
     }
 
     @discardableResult
-    func deliverNext(to id: DepartmentID, ignoringDraft: Bool = false) async -> Bool {
+    func sendImmediately(_ address: DepartmentDeliveryAddress) async -> Bool {
+        await deliverNext(to: address.recipientID, ignoringDraft: true, matching: address)
+    }
+
+    @discardableResult
+    func deliverNext(
+        to id: DepartmentID, ignoringDraft: Bool = false, matching address: DepartmentDeliveryAddress? = nil
+    ) async -> Bool {
         guard let department = center.departments.first(where: { $0.id == id }),
               let pane = pane(for: department), let session = workspaces.liveSession(pane.sessionID),
               turns[pane.sessionID] == nil, introductions[pane.sessionID] == nil,
@@ -146,7 +153,7 @@ final class DepartmentChannel {
         let inputRevision = workspaces.departmentInputRevision(in: pane.sessionID)
         let delivery: DepartmentDelivery
         do {
-            guard let next = try center.nextDelivery(for: id) else { return false }
+            guard let next = try center.nextDelivery(for: id, matching: address) else { return false }
             delivery = next
         } catch {
             Self.logger.error("取得部門待送訊息失敗：\(error.localizedDescription, privacy: .public)")
@@ -212,7 +219,7 @@ final class DepartmentChannel {
         guard let workspace = workspaces.workspace(workspaceID),
               let sessionID = workspaces.sessionID(for: pane, in: workspaceID),
               let session = workspaces.liveSession(sessionID) else { throw DepartmentLaunchError.paneUnavailable }
-        try validateAdoption(department, session: session, id: sessionID, in: workspace)
+        try validateAdoption(agent: department.agentType, session: session, id: sessionID, in: workspace)
         let pid = session.foregroundProcessID
         let inputRevision = workspaces.departmentInputRevision(in: sessionID)
         guard let activity = await freshActivity(sessionID), activity.isIdle, !Task.isCancelled else {
@@ -226,20 +233,26 @@ final class DepartmentChannel {
               workspaces.liveSession(sessionID) === session, session.foregroundProcessID == pid else {
             throw DepartmentLaunchError.paneUnavailable
         }
-        try validateAdoption(current, session: session, id: sessionID, in: currentWorkspace)
+        try validateAdoption(agent: current.agentType, session: session, id: sessionID, in: currentWorkspace)
         try center.setPane(pane, for: id, openedBySplex: false)
         introductions[sessionID] = (activity, clock() + Self.confirmationInterval)
         session.sendText(DepartmentAgentLaunch.brief(for: current, departments: center.departments))
         session.sendReturnKey()
     }
 
-    private func validateAdoption(_ department: Department, session: TerminalSession, id: SessionID, in workspace: WorkspaceModel) throws {
+    func validateAdoption(of pane: PaneID, in workspace: WorkspaceModel) throws {
+        guard let sessionID = workspaces.sessionID(for: pane, in: workspace.id),
+              let session = workspaces.liveSession(sessionID) else { throw DepartmentLaunchError.paneUnavailable }
+        try validateAdoption(agent: .claude, session: session, id: sessionID, in: workspace)
+    }
+
+    private func validateAdoption(agent: TaskAgent, session: TerminalSession, id: SessionID, in workspace: WorkspaceModel) throws {
         if session.codingAgent == .codex { throw DepartmentLaunchError.codexPane }
         if workspaces.tracksClaudeBackgroundSession(id) || workspace.sessions[id]?.claudeBackgroundJobID != nil
             || session.foregroundArguments.flatMap(ClaudeBackgroundSession.attachJobID) != nil {
             throw DepartmentLaunchError.backgroundClaude
         }
-        guard department.agentType == .claude, session.codingAgent == .claude else { throw DepartmentLaunchError.paneUnavailable }
+        guard agent == .claude, session.codingAgent == .claude else { throw DepartmentLaunchError.paneUnavailable }
         guard !workspaces.departmentHasDraft(in: id) else { throw DepartmentLaunchError.notIdle }
     }
 

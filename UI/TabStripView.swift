@@ -13,6 +13,8 @@ final class TabStripView: NSView {
         let title: String
         /// 作用中窗格的狀態；nil 表示沒有終端機。
         let status: SessionStatus?
+        var indicator: StatusIndicator? = nil
+        var canClose = true
     }
 
     var onSelect: ((TabID) -> Void)?
@@ -20,6 +22,19 @@ final class TabStripView: NSView {
     /// 右鍵選單「重新命名…」或雙擊 Tab。
     var onRename: ((TabID) -> Void)?
     var onNewTab: (() -> Void)?
+    var addTitle = "新增 Tab（⌘T）" {
+        didSet {
+            addButton.toolTip = addTitle
+            addButton.setAccessibilityLabel(addTitle)
+        }
+    }
+    var endTitle: String?
+    var onOpenAddMenu: ((NSView) -> Void)?
+
+    private lazy var addButton = NSButton(
+        image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Tab") ?? NSImage(),
+        target: self, action: #selector(newTab))
+
     /// 把窗格或 Tab 拖到 Tab 列上時，交給它變成新 Tab（或重新排序）。
     weak var dropHandler: TerminalDropHandling?
 
@@ -64,9 +79,6 @@ final class TabStripView: NSView {
         scrollView.verticalScrollElasticity = .none
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
-        let addButton = NSButton(
-            image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Tab") ?? NSImage(),
-            target: self, action: #selector(newTab))
         addButton.isBordered = false
         addButton.contentTintColor = .secondaryLabelColor
         addButton.toolTip = "新增 Tab（⌘T）"
@@ -119,7 +131,7 @@ final class TabStripView: NSView {
             tabViews.append(tab)
         }
         for (index, (tab, item)) in zip(tabViews, items).enumerated() {
-            tab.configure(item: item, number: index + 1, isSelected: item.id == selectedID)
+            tab.configure(item: item, number: index + 1, isSelected: item.id == selectedID, endTitle: endTitle)
             // 掛在整個 Tab 上，右鍵點到文字以外的內距也有選單。
             tab.menu = contextMenu(for: item.id)
             tab.selectButton.menu = tab.menu
@@ -189,9 +201,13 @@ final class TabStripView: NSView {
 
     private func contextMenu(for id: TabID) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(menuItem("重新命名…", #selector(renameTabFromMenu(_:)), for: id))
-        menu.addItem(.separator())
-        menu.addItem(menuItem("關閉 Tab", #selector(closeTabFromMenu(_:)), for: id))
+        if endTitle == nil {
+            menu.addItem(menuItem("重新命名…", #selector(renameTabFromMenu(_:)), for: id))
+            menu.addItem(.separator())
+        }
+        if items.first(where: { $0.id == id })?.canClose == true {
+            menu.addItem(menuItem(endTitle ?? "關閉 Tab", #selector(closeTabFromMenu(_:)), for: id))
+        }
         return menu
     }
 
@@ -228,7 +244,7 @@ final class TabStripView: NSView {
     }
 
     @objc private func newTab() {
-        onNewTab?()
+        if let onOpenAddMenu { onOpenAddMenu(addButton) } else { onNewTab?() }
     }
 
     // MARK: - 拖曳終端機放成新 Tab
@@ -419,7 +435,7 @@ private final class TabItemView: NSStackView {
         if titleWidth.constant != width { titleWidth.constant = width }
     }
 
-    func configure(item: Item, number: Int, isSelected: Bool) {
+    func configure(item: Item, number: Int, isSelected: Bool, endTitle: String?) {
         guard item != self.item || number != self.number || isSelected != self.isSelected else { return }
         self.item = item
         self.number = number
@@ -432,11 +448,14 @@ private final class TabItemView: NSStackView {
         selectButton.toolTip = item.title
         selectButton.setAccessibilityLabel(Self.spokenLabel(for: item))
         closeButton.identifier = identifier
-        closeButton.setAccessibilityLabel("關閉 Tab：\(item.title)")
+        closeButton.setAccessibilityLabel("\(endTitle ?? "關閉 Tab")：\(item.title)")
+        closeButton.isHidden = !item.canClose
+        closeButton.isEnabled = item.canClose
+        closeButton.toolTip = endTitle ?? "關閉 Tab（⌥⌘W）"
 
         // 開著（執行中或閒置）是常態，不標示；其他狀態才在名稱後面加符號。
-        badge.status = item.status?.isAlive == true ? nil : item.status
-        badge.isHidden = badge.status == nil
+        badge.indicator = item.indicator ?? (item.status?.isAlive == true ? nil : item.status?.indicator)
+        badge.isHidden = badge.indicator == nil
 
         selectionLine.isHidden = !isSelected
         applyColors()
@@ -449,6 +468,7 @@ private final class TabItemView: NSStackView {
     }
 
     static func spokenLabel(for item: Item) -> String {
+        if let indicator = item.indicator { return "\(item.title)，\(indicator.spokenName)" }
         guard let status = item.status, !status.isAlive else { return item.title }
         return "\(item.title)，\(status.spokenName)"
     }

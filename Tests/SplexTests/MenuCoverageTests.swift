@@ -51,6 +51,21 @@ final class MenuCoverageTests: XCTestCase {
     private static let taskBarActions: [TaskBarAction] = [.review, .resume, .discard, .retryCleanup, .merge, .forget, .pasteFeedback]
     private static let paneHeaderActions: [PaneHeaderAction] = [.activate, .splitRight, .splitDown, .toggleZoom, .close, .showSubagents]
 
+    func testDepartmentMenuListsWindowActionsWithoutShortcuts() throws {
+        let menu = try XCTUnwrap(MainMenu.make().items.first { $0.submenu?.title == "部門" }?.submenu)
+        let items = menu.items.filter { !$0.isSeparatorItem }
+        let expected: Set<String> = [
+            "顯示往來紀錄", "新增部門…", "新增對話…", "暫停對話", "全部暫停", "插話",
+            "前往終端機", "編輯部門…", "重新開啟分頁", "結束對話…", "移除部門…",
+            "回覆", "已處理", "再送一次", "當作已送達", "立即送出", "有新訊息", "最近結束的對話"
+        ]
+        XCTAssertEqual(Set(items.map(\.title)), expected)
+        XCTAssertEqual(Set(items.map(\.tag)), Set(DepartmentAction.allCases.map(\.rawValue)))
+        XCTAssertTrue(items.allSatisfy {
+            $0.action == #selector(MainWindowController.performDepartmentMenuAction(_:)) && $0.keyEquivalent.isEmpty
+        })
+    }
+
     func testEveryOnScreenActionHasMenuEquivalent() throws {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),

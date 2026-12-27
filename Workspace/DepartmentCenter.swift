@@ -10,6 +10,8 @@ final class DepartmentCenter {
     private var deliveryAttempts: [DepartmentID: DepartmentDeliveryAddress] = [:]
     private(set) var recoveryProblem: (reason: String, backupURL: URL?)?
 
+    var onChange: (() -> Void)?
+
     var departments: [Department] { document.departments.elements }
     var conversations: [DepartmentConversation] { document.conversations.elements }
     var isAllPaused: Bool { document.isAllPaused }
@@ -101,11 +103,29 @@ final class DepartmentCenter {
         return conversation.id
     }
 
+    func startConversation(
+        topic: String, between first: DepartmentID, and second: DepartmentID,
+        firstRecipient: DepartmentID, body: String
+    ) throws -> DepartmentConversationID {
+        let content = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        try Self.validateBody(content)
+        var conversation = try newConversation(topic: topic, between: first, and: second, openedBy: .user)
+        _ = try conversation.appendMessage(from: .user, to: .department(firstRecipient), kind: .assignment,
+                                           body: content, at: now(), isAllPaused: isAllPaused)
+        try change { $0.conversations.elements.append(conversation) }
+        return conversation.id
+    }
+
+    static func validatedTopic(_ rawTopic: String) throws -> String {
+        let topic = rawTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...60).contains(topic.count), !hasControlCharacters(rawTopic) else { throw DepartmentError.invalidTopic }
+        return topic
+    }
+
     private func newConversation(
         topic rawTopic: String, between first: DepartmentID, and second: DepartmentID, openedBy sender: DepartmentSender
     ) throws -> DepartmentConversation {
-        let topic = rawTopic.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...60).contains(topic.count), !Self.hasControlCharacters(rawTopic) else { throw DepartmentError.invalidTopic }
+        let topic = try Self.validatedTopic(rawTopic)
         guard first != second else { throw DepartmentError.participantsMustDiffer }
         let participants = try [first, second].map(participant)
         if case .department(let id) = sender {
@@ -190,7 +210,7 @@ final class DepartmentCenter {
         return (conversation.id, message)
     }
 
-    private static func validateBody(_ body: String) throws {
+    static func validateBody(_ body: String) throws {
         guard body.utf8.count <= ControlProtocol.maxDepartmentMessageBytes,
               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DepartmentError.invalidMessageBody }
     }
@@ -241,17 +261,32 @@ final class DepartmentCenter {
 
     // MARK: - 送達
 
-    func nextDelivery(for id: DepartmentID) throws -> DepartmentDelivery? {
-        guard !isAllPaused, departments.contains(where: { $0.id == id }) else { return nil }
-        guard !conversations.contains(where: { $0.hasInFlightDelivery(for: id) }) else { return nil }
-        let candidates = conversations.indices.compactMap { index -> (index: Int, message: DepartmentMessage)? in
+    private func waitingCandidates(for id: DepartmentID) -> [(index: Int, message: DepartmentMessage)] {
+        guard !isAllPaused, departments.contains(where: { $0.id == id }),
+              !conversations.contains(where: { $0.hasInFlightDelivery(for: id) }) else { return [] }
+        return conversations.indices.compactMap { index -> (index: Int, message: DepartmentMessage)? in
             let conversation = conversations[index]
             guard conversation.state == .active, let message = conversation.nextWaitingMessage(for: id) else {
                 return nil
             }
             return (index, message)
         }.sorted { $0.message.hasDeliveryPriority(over: $1.message) }
-        guard !candidates.isEmpty else { return nil }
+    }
+
+    func nextWaitingAddress(for id: DepartmentID) -> DepartmentDeliveryAddress? {
+        guard let candidate = waitingCandidates(for: id).first else { return nil }
+        return DepartmentDeliveryAddress(conversationID: conversations[candidate.index].id,
+                                         messageID: candidate.message.id, recipientID: id)
+    }
+
+    func nextDelivery(for id: DepartmentID, matching address: DepartmentDeliveryAddress? = nil) throws -> DepartmentDelivery? {
+        var candidates = waitingCandidates(for: id)
+        guard let first = candidates.first else { return nil }
+        if let address {
+            guard address.recipientID == id, address.conversationID == conversations[first.index].id,
+                  address.messageID == first.message.id else { return nil }
+            candidates = [first]
+        }
 
         let timestamp = now()
         let delivery: DepartmentDelivery? = try change { updated in
@@ -344,7 +379,7 @@ final class DepartmentCenter {
 
     // MARK: - 驗證與存檔
 
-    private func validatedName(_ raw: String, excluding id: DepartmentID? = nil) throws -> String {
+    func validatedName(_ raw: String, excluding id: DepartmentID? = nil) throws -> String {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...20).contains(name.count), !Self.hasControlCharacters(raw) else {
             throw DepartmentError.invalidName
@@ -357,7 +392,7 @@ final class DepartmentCenter {
         return name
     }
 
-    private static func validatedDuty(_ raw: String) throws -> String {
+    static func validatedDuty(_ raw: String) throws -> String {
         let duty = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...60).contains(duty.count), !hasControlCharacters(raw) else { throw DepartmentError.invalidDuty }
         return duty
@@ -397,8 +432,10 @@ final class DepartmentCenter {
         var updated = document
         let result = try edit(&updated)
         if updated != document {
+            updated.recordPauses(since: document, at: now())
             try save(updated)
             document = updated
+            onChange?()
         }
         return result
     }

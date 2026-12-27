@@ -17,6 +17,8 @@ import AppKit
 @MainActor
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
+    var onWorkspaceClick: (() -> Void)?
+    private(set) lazy var departmentList: DepartmentSidebarView? = manager.departments.map { _ in DepartmentSidebarView() }
     /// 點 SSH 列、或選單的「連線」「再開一個區塊」，交給主視窗開啟（spec 5.3）。
     var onOpenSSH: ((SSHEntry.ID, WorkspaceID, SSHOpenMode) -> Void)?
 
@@ -209,7 +211,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         orphanedTaskArea.edgeInsets = NSEdgeInsets(
             top: Spacing.small, left: Self.contentLeading, bottom: Spacing.small, right: Self.contentLeading)
         orphanedTaskArea.isHidden = true
-        let root = NSStackView(views: [headerRow, scrollView, orphanedTaskArea])
+        let sections: [NSView] = [departmentList].compactMap { $0 } + [headerRow, scrollView, orphanedTaskArea]
+        let root = NSStackView(views: sections)
         root.orientation = .vertical
         root.alignment = .width
         root.spacing = 0
@@ -220,6 +223,11 @@ final class WorkspaceSidebarViewController: NSViewController {
         }
         // 多出的高度交給 Workspace 清單，其他段維持內容高度。
         scrollView.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
+        if departmentList != nil {
+            let workspaceRoom = scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: tableView.rowHeight * 3)
+            workspaceRoom.priority = .defaultHigh + 1
+            workspaceRoom.isActive = true
+        }
         root.translatesAutoresizingMaskIntoConstraints = false
 
         // Sidebar 是全高的，會延伸到工具列與紅綠燈底下，上緣貼齊 safe area 避開它們。
@@ -311,6 +319,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     @objc private func tableViewClicked() {
         let row = tableView.clickedRow
         guard rows.indices.contains(row), rows[row].id == pressedRowID else { return }
+        if workspaceID(atRow: row) != nil { onWorkspaceClick?() }
         activateRow(row)
     }
 

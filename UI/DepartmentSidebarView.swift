@@ -1,0 +1,181 @@
+import AppKit
+
+struct DepartmentSidebarItem: Equatable {
+    let department: Department
+    let indicator: StatusIndicator
+    let summary: String
+    let pending: Bool
+}
+
+@MainActor
+final class DepartmentSidebarView: NSStackView {
+    static let rowHeight: CGFloat = 56
+    private let global = DepartmentButton("全部暫停", symbol: "pause.fill")
+    private let add = DepartmentButton("新增部門…", symbol: "plus")
+    private let heading = Typography.sectionHeaderMono("DEPARTMENTS")
+    private let scroll = NSScrollView()
+    private let rows = NSStackView()
+    private lazy var rowsHeight = scroll.heightAnchor.constraint(equalToConstant: 0)
+    private lazy var maximumRowsHeight = scroll.heightAnchor.constraint(lessThanOrEqualToConstant: 0)
+    private var items: [DepartmentSidebarItem] = []
+    private var selected: DepartmentID?
+    private var paused = false
+
+    var onAction: ((DepartmentAction, DepartmentActionContext) -> Void)?
+    var onSelect: ((DepartmentID) -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .width
+        spacing = 0
+        add.isBordered = false
+        add.imagePosition = .imageOnly
+        add.toolTip = add.title
+        add.onPress = { [weak self] in self?.onAction?(.newDepartment, .selection) }
+        global.onPress = { [weak self] in self?.onAction?(.toggleAll, .selection) }
+        let header = DepartmentViews.row([heading, DepartmentViews.spacer(), global, add], spacing: Spacing.tight)
+        header.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 4, right: 8)
+        heading.setContentCompressionResistancePriority(.required, for: .horizontal)
+        add.widthAnchor.constraint(equalToConstant: 24).isActive = true
+
+        rows.orientation = .vertical
+        rows.alignment = .width
+        rows.spacing = Spacing.hairline
+        rows.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 4, right: 4)
+        scroll.drawsBackground = false
+        scroll.autohidesScrollers = true
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.documentView = rows
+        rows.translatesAutoresizingMaskIntoConstraints = false
+        rowsHeight.priority = .defaultHigh
+        scroll.setContentHuggingPriority(.required, for: .vertical)
+        NSLayoutConstraint.activate([
+            rows.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            rows.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            rows.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
+            rowsHeight, maximumRowsHeight,
+        ])
+        let line = DepartmentViews.line()
+        for section in [header, scroll, line] {
+            addArrangedSubview(section)
+            section.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+        }
+        configure([], selected: nil, allPaused: false, canAdd: true)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ items: [DepartmentSidebarItem], selected: DepartmentID?, allPaused: Bool, canAdd: Bool) {
+        add.isEnabled = canAdd
+        global.isHidden = items.isEmpty
+        global.toolTip = allPaused ? "全部繼續" : "全部暫停"
+        global.setAccessibilityLabel(global.toolTip)
+        global.image = NSImage(systemSymbolName: allPaused ? "play.fill" : "pause.fill", accessibilityDescription: nil)
+        paused = allPaused
+        updateGlobalTitle()
+        guard self.items != items || self.selected != selected else { return }
+        let offset = scroll.contentView.bounds.origin
+        self.items = items
+        self.selected = selected
+        rows.arrangedSubviews.forEach { rows.removeArrangedSubview($0); $0.removeFromSuperview() }
+        scroll.isHidden = items.isEmpty
+        for item in items {
+            let id = item.department.id
+            let row = DepartmentSidebarRow(item: item, selected: id == selected)
+            row.onPress = { [weak self] in self?.onSelect?(id) }
+            let menu = NSMenu()
+            for action in [DepartmentAction.goToTerminal, .edit, .openTab, .remove] {
+                let entry = action.menuItem(context: .department(id))
+                if action == .edit { entry.title = "編輯…" }
+                if action == .remove { entry.title = "移除…" }
+                menu.addItem(entry)
+            }
+            row.menu = menu
+            rows.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -8).isActive = true
+        }
+        let visible = min(4, items.count)
+        let height = CGFloat(visible) * Self.rowHeight + CGFloat(max(0, visible - 1)) * Spacing.hairline + 4
+        rowsHeight.constant = height
+        maximumRowsHeight.constant = height
+        layoutSubtreeIfNeeded()
+        scroll.contentView.scroll(to: offset)
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateGlobalTitle()
+    }
+
+    private func updateGlobalTitle() {
+        let compact = bounds.width > 0 && bounds.width < 232
+        global.title = compact ? "" : (paused ? "全部繼續" : "全部暫停")
+        global.imagePosition = compact ? .imageOnly : .imageLeading
+    }
+}
+
+@MainActor
+final class DepartmentSidebarRow: DepartmentButton {
+    let summary: NSTextField
+    let duty: NSTextField
+    let badge = StatusBadge()
+    private let attention: Bool
+    private let selected: Bool
+    private let paper = DepartmentSurface(radius: 8)
+
+    init(item: DepartmentSidebarItem, selected: Bool) {
+        self.selected = selected
+        attention = item.pending
+        summary = DepartmentViews.label(item.summary, color: .secondaryLabelColor)
+        duty = DepartmentViews.label(item.department.duty, color: .secondaryLabelColor)
+        super.init("")
+        identifier = NSUserInterfaceItemIdentifier(item.department.id.description)
+        isBordered = false
+        setAccessibilityLabel("\(item.department.name)，\(item.indicator.spokenName)，\(item.summary)，\(item.department.duty)")
+        toolTip = item.department.duty
+        badge.indicator = item.indicator
+        duty.toolTip = item.department.duty
+        duty.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let name = DepartmentViews.label(item.department.name, font: Typography.textEmphasized)
+        let agent = Typography.dataLabel(item.department.agentType.rawValue)
+        agent.setContentCompressionResistancePriority(.required, for: .horizontal)
+        summary.setContentCompressionResistancePriority(.required, for: .horizontal)
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let primary = DepartmentViews.row([badge, name, agent, DepartmentViews.spacer(), summary], spacing: 5)
+        let indent = NSView()
+        indent.widthAnchor.constraint(equalToConstant: StatusBadge.size + 5).isActive = true
+        let content = DepartmentViews.column(
+            [primary, DepartmentViews.row([indent, duty], spacing: 0)], spacing: 4,
+            insets: NSEdgeInsets(top: 8, left: 7, bottom: 8, right: 9))
+        content.setAccessibilityElement(false)
+        DepartmentViews.pin(paper, in: self)
+        DepartmentViews.pin(content, in: paper)
+        heightAnchor.constraint(equalToConstant: DepartmentSidebarView.rowHeight).isActive = true
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            paper.fill = selected ? Chrome.selected : nil
+            paper.stroke = selected ? TechAccent.border(against: Chrome.panel, in: effectiveAppearance) : nil
+            summary.textColor = attention ? StatusColors.color(for: .waiting, palette: StatusBadge.palette,
+                                                               appearance: effectiveAppearance) : .secondaryLabelColor
+        }
+    }
+}
