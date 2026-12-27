@@ -251,7 +251,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 }
             }
         }
-        sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
+        sidebar.onActivateTerminal = { [weak content] in
+            guard let content else { return }
+            if content.isShowingDepartments {
+                content.setDepartmentHistoryVisible(false)
+            } else {
+                content.focusActiveTerminal(force: true)
+            }
+        }
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         content.onGitLabVisibilityChange = { [weak self] in self?.updateGitLabButton() }
@@ -2156,7 +2163,14 @@ extension MainWindowController {
         let action: (DepartmentAction, DepartmentActionContext) -> Void = { [weak self] in self?.performDepartment($0, context: $1) }
         sidebar.departmentList?.onAction = action
         sidebar.departmentList?.onSelect = { [weak self] in self?.showDepartment($0) }
-        sidebar.onWorkspaceClick = { [weak content] in content?.setDepartmentHistoryVisible(false) }
+        sidebar.onWorkspaceClick = { [weak content] in
+            guard content?.isShowingDepartments == true else { return nil }
+            return { [weak content] in
+                guard let content, !content.isShowingGitLab else { return }
+                content.setDepartmentHistoryVisible(false, restoreFocus: false)
+                content.focusUncoveredContent()
+            }
+        }
         inspector.departmentInspector?.onAction = action
         history.onAction = action
         history.onSend = { [weak center] id, recipient, text in
@@ -2199,6 +2213,7 @@ extension MainWindowController {
 
     private func reloadDepartments() {
         guard let center = manager.departments, let history = content.departmentHistory else { return }
+        history.reconcileDeliveryFeedback(in: center.conversations)
         let active = center.conversations.filter { $0.state != .ended }
         let ids = Set(center.departments.map(\.id))
         if let id = selectedDepartmentID, !ids.contains(id) { selectedDepartmentID = nil }
@@ -2474,9 +2489,9 @@ extension MainWindowController {
                       draftBlockedDepartmentDeliveries().contains(address) else { return }
                 content.departmentHistory?.clearFeedback(in: address.conversationID)
                 Task { [weak self] in
-                    if await !channel.sendImmediately(address) {
-                        self?.content.departmentHistory?.showFeedback(
-                            "目前仍未送出。請確認部門已閒置，再試一次。", in: address.conversationID)
+                    if await !channel.sendImmediately(address),
+                       let conversation = center.conversations.first(where: { $0.id == address.conversationID }) {
+                        self?.content.departmentHistory?.showFeedback(for: address, in: conversation)
                     }
                 }
             case .newMessages:

@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 import XCTest
 @testable import Splex
 
@@ -270,7 +271,10 @@ final class DepartmentReworkTests: XCTestCase {
         scene.controller.toggleInspectorPanel(nil)
         scene.window.layoutIfNeeded()
         XCTAssertLessThanOrEqual(gap(history), 3)
-        history.showFeedback("目前仍未送出。", in: try XCTUnwrap(scene.center.conversations.first?.id))
+        let conversation = try XCTUnwrap(scene.center.conversations.first)
+        let message = try XCTUnwrap(conversation.messages.last)
+        history.showFeedback(for: .init(conversationID: conversation.id, messageID: message.id,
+                                        recipientID: scene.departments[0].id), in: conversation)
         scene.window.layoutIfNeeded()
         XCTAssertLessThanOrEqual(gap(history), 3)
     }
@@ -386,6 +390,7 @@ final class DepartmentReworkTests: XCTestCase {
         let send = try scene.menuItem("立即送出")
         XCTAssertTrue(scene.controller.validateMenuItem(send))
         XCTAssertEqual(send.title, "立即送出給 EMS")
+        XCTAssertTrue(send.toolTip?.contains("一起送") == true)
     }
 
     func testCommittedTextIsNotSentDuringComposition() throws {
@@ -444,4 +449,317 @@ final class DepartmentReworkTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         XCTAssertEqual(session.sentReturnKeys, 0)
     }
+
+    private func clickWorkspaceRow(_ index: Int, in scene: DepartmentWindowFixture) throws {
+        let table = try sidebarTable(scene)
+        let row = table.rect(ofRow: index)
+        let point = table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                             timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: scene.window.windowNumber, context: nil,
+                                             eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+
+        // 測試視窗離屏。暫時讓 AppKit 以一般按鍵視窗的規則處理真正的滑鼠事件。
+        let method = try XCTUnwrap(class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.isKeyWindow)))
+        let keyWindow: @convention(block) (NSWindow) -> Bool = { window in window === scene.window }
+        let implementation = imp_implementationWithBlock(keyWindow)
+        let original = method_setImplementation(method, implementation)
+        defer {
+            method_setImplementation(method, original)
+            imp_removeBlock(implementation)
+            NSApp.discardEvents(matching: .leftMouseUp, before: nil)
+        }
+        XCTAssertTrue(scene.window.makeFirstResponder(table))
+        scene.window.postEvent(try event(.leftMouseUp), atStart: false)
+        table.mouseDown(with: try event(.leftMouseDown))
+    }
+
+    private func selectedTerminal(in scene: DepartmentWindowFixture) throws -> NSView {
+        let tab = try XCTUnwrap(scene.manager.selectedWorkspace?.selectedTab)
+        let id = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+        return try XCTUnwrap(scene.manager.liveSession(id)?.focusView)
+    }
+
+    func testMouseSelectingCurrentOrAnotherWorkspaceRestoresContentFocusOnlyFromCover() throws {
+        for covered in [true, false] {
+            for index in 0...1 {
+                let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+                defer { scene.close() }
+                show(scene)
+                if covered { _ = try scene.openHistory() }
+                try clickWorkspaceRow(index, in: scene)
+                XCTAssertEqual(scene.manager.selectedWorkspace?.id, scene.departments[index].workspaceID)
+                XCTAssertFalse(scene.content.isShowingDepartments)
+                if covered {
+                    XCTAssertTrue(scene.window.firstResponder === (try selectedTerminal(in: scene)), "列 " + String(index))
+                } else {
+                    XCTAssertTrue(scene.window.firstResponder === (try sidebarTable(scene)))
+                }
+            }
+        }
+    }
+
+    func testMouseWorkspaceSelectionRestoresRevealedReviewFocus() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles(), extras: ["Task"], taskWorkspace: "Task")
+        defer { scene.close() }
+        show(scene)
+        let task = try XCTUnwrap(scene.controller.tasks.tasks.first)
+        scene.manager.selectWorkspace(task.workspaceID)
+        scene.controller.tasks.startReview(task.id)
+        _ = try scene.openHistory()
+        try clickWorkspaceRow(try sidebarTable(scene).selectedRow, in: scene)
+        XCTAssertFalse(scene.content.isShowingDepartments)
+        XCTAssertTrue((scene.window.firstResponder as? NSView)?.isDescendant(of: scene.content.review.view) == true)
+    }
+
+    func testMouseSelectingWorkspaceWithGitHistoryFocusesItsCommitList() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        show(scene)
+        scene.manager.selectWorkspace(scene.departments[1].workspaceID)
+        scene.controller.toggleGitHistory(nil)
+        let commitList = try XCTUnwrap(scene.window.firstResponder as? NSTableView)
+        scene.manager.selectWorkspace(scene.departments[0].workspaceID)
+        _ = try scene.openHistory()
+        try clickWorkspaceRow(1, in: scene)
+        XCTAssertFalse(scene.content.isShowingDepartments)
+        XCTAssertTrue(scene.content.isShowingGitHistory)
+        XCTAssertTrue(scene.window.firstResponder === commitList)
+    }
+
+    func testReturnOnWorkspaceListClosesCoverAndFocusesTerminal() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        show(scene)
+        _ = try scene.openHistory()
+        XCTAssertTrue(scene.window.makeFirstResponder(try sidebarTable(scene)))
+        scene.window.sendEvent(try scene.returnEvent(command: false))
+        XCTAssertFalse(scene.content.isShowingDepartments)
+        XCTAssertTrue(scene.window.firstResponder === (try selectedTerminal(in: scene)))
+    }
+
+    private func withFailedImmediateSend(
+        _ check: (DepartmentWindowFixture, DepartmentHistoryView, DepartmentDeliveryAddress) throws -> Void
+    ) throws {
+        let claude = try ClaudeHomeFixture()
+        defer { claude.remove() }
+        try claude.register(pid: 4242, sessionId: "ems", status: "busy")
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles(), agentSources: .init(
+            usage: AgentUsageHomeFixture.empty, activity: AgentActivitySource(home: claude.home)))
+        defer { scene.close() }
+        let ems = scene.departments[0]
+        try scene.runAgent(ems, pid: 4242).simulateUserInput()
+        let id = try XCTUnwrap(scene.center.conversations.first?.id)
+        let message = try scene.center.send(in: id, from: .user, to: .department(ems.id), kind: .assignment, body: "待送")
+        let history = try scene.openHistory()
+        try scene.button("立即送出", in: history).performClick(nil)
+        waitUntil("立即送出失敗提示") { self.hasDeliveryFeedback(scene, history) }
+        try check(scene, history, .init(conversationID: id, messageID: message.id, recipientID: ems.id))
+    }
+
+    private func hasDeliveryFeedback(_ scene: DepartmentWindowFixture, _ history: DepartmentHistoryView) -> Bool {
+        scene.labels(in: history).contains { $0.contains("目前仍未送出") }
+    }
+
+    func testFailedImmediateSendFeedbackClearsWhenItsDeliveryFinishes() throws {
+        for outcome in [DepartmentDeliveryOutcome.delivered, .unconfirmed] {
+            try withFailedImmediateSend { scene, history, address in
+                let delivery = try XCTUnwrap(try scene.center.nextDelivery(for: address.recipientID))
+                XCTAssertEqual(delivery.address.messageID, address.messageID)
+                try scene.center.reportDelivery(delivery.address, outcome: outcome)
+                XCTAssertFalse(hasDeliveryFeedback(scene, history))
+                if outcome == .unconfirmed {
+                    try scene.center.resolveUnconfirmedDelivery(address, resolution: .assumeDelivered)
+                    XCTAssertFalse(hasDeliveryFeedback(scene, history))
+                }
+            }
+        }
+    }
+
+    func testFailedImmediateSendFeedbackClearsOnTypingSendingAndEnding() throws {
+        for action in ["typing", "send", "end"] {
+            try withFailedImmediateSend { scene, history, address in
+                switch action {
+                case "typing":
+                    history.focusComposer()
+                    history.composer.insertText("新的字", replacementRange: NSRange(location: NSNotFound, length: 0))
+                case "send":
+                    history.composer.string = "新的字"
+                    history.send.isEnabled = true
+                    history.send.performClick(nil)
+                    XCTAssertEqual(scene.center.conversations.first?.messages.last?.body, "新的字")
+                default:
+                    try scene.center.endConversation(address.conversationID)
+                    // 檢查同一段對話重新開放後也不會看到先前的回饋。
+                    try scene.center.reopenConversation(address.conversationID)
+                }
+                XCTAssertFalse(hasDeliveryFeedback(scene, history), action)
+            }
+        }
+    }
+
+    func testDepartmentSidebarStartsAtFirstRowAndKeepsUserScrollOnUpdate() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles(), departmentCount: 8)
+        defer { scene.close() }
+        show(scene)
+        let sidebar = try XCTUnwrap(scene.views(DepartmentSidebarView.self).first)
+        let scroll = try XCTUnwrap(scene.views(NSScrollView.self, in: sidebar).first)
+        let rows = scene.views(DepartmentSidebarRow.self, in: sidebar)
+        func visible() -> [NSUserInterfaceItemIdentifier?] {
+            scene.views(DepartmentSidebarRow.self, in: sidebar).filter {
+                let rect = $0.convert($0.bounds, to: scroll.contentView)
+                return scroll.contentView.bounds.contains(NSPoint(x: rect.midX, y: rect.midY))
+            }.map { $0.identifier }
+        }
+        XCTAssertEqual(visible(), Array(rows.prefix(4)).map { $0.identifier })
+        XCTAssertEqual(scroll.contentView.documentVisibleRect.minY, 0, accuracy: 0.5,
+                       "開啟時從第一列的文件起點開始")
+        let last = try XCTUnwrap(rows.last)
+        last.scrollToVisible(last.bounds)
+        let origin = scroll.contentView.bounds.origin
+        let lastVisible = visible()
+        XCTAssertEqual(lastVisible.last, last.identifier)
+        _ = try scene.center.relayMessage(in: try XCTUnwrap(scene.center.conversations.first?.id),
+                                          from: scene.departments[0].id, to: .user, kind: .question, body: "請確認")
+        scene.window.layoutIfNeeded()
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, origin.y, accuracy: 0.5)
+        XCTAssertEqual(visible(), lastVisible)
+    }
+
+    func testSidebarSectionFramesMatchSpacingDesignAtBothWidths() throws {
+        for count in [0, 3, 8] {
+            let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles(), departmentCount: count)
+            defer { scene.close() }
+            show(scene)
+            let split = try XCTUnwrap(scene.window.contentViewController as? NSSplitViewController)
+            let root = split.splitViewItems[0].viewController.view
+            let departments = try XCTUnwrap(scene.views(DepartmentSidebarView.self, in: root).first)
+            let divider = try XCTUnwrap(departments.arrangedSubviews.last)
+            let table = try sidebarTable(scene)
+
+            for width: CGFloat in [240, 220] {
+                split.splitView.setPosition(width, ofDividerAt: 0)
+                scene.window.layoutIfNeeded()
+                root.layoutSubtreeIfNeeded()
+                XCTAssertEqual(root.bounds.width, width, accuracy: 0.5)
+                func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: root) }
+                let deptHeading = try XCTUnwrap(scene.views(NSTextField.self, in: departments).first { $0.stringValue == "DEPARTMENTS" })
+                let workspaceHeading = try XCTUnwrap(scene.views(NSTextField.self, in: root).first { $0.stringValue == "WORKSPACES" })
+                let deptHeader = try XCTUnwrap(departments.arrangedSubviews.first)
+                let workspaceHeader = try XCTUnwrap(scene.views(NSStackView.self, in: root).first {
+                    $0.arrangedSubviews.contains { $0 === workspaceHeading }
+                })
+                let firstWorkspace = try XCTUnwrap(table.rowView(atRow: 0, makeIfNecessary: true) as? SidebarTableRowView)
+                firstWorkspace.layoutSubtreeIfNeeded()
+                let card = try XCTUnwrap(firstWorkspace.visibleCardFrame)
+                let workspaceCard = firstWorkspace.convert(card, to: root)
+                XCTAssertEqual(frame(deptHeader).height, 24, accuracy: 0.5)
+                XCTAssertEqual(frame(workspaceHeader).height, 24, accuracy: 0.5)
+                XCTAssertEqual(frame(deptHeader).maxY - frame(deptHeading).midY, 12, accuracy: 0.5)
+                XCTAssertEqual(frame(divider).minY - frame(workspaceHeading).midY, 12, accuracy: 0.5)
+                XCTAssertEqual(frame(divider).minY - workspaceCard.maxY, 28, accuracy: 0.5)
+                XCTAssertEqual(workspaceCard.height, 52, accuracy: 0.5)
+                XCTAssertEqual(table.rect(ofRow: 1).minY - table.rect(ofRow: 0).minY, 60, accuracy: 0.5)
+
+                let rows = scene.views(DepartmentSidebarRow.self, in: departments)
+                if count == 0 {
+                    XCTAssertEqual(frame(deptHeader).minY, frame(divider).maxY, accuracy: 0.5)
+                    XCTAssertTrue(rows.isEmpty)
+                    continue
+                }
+                let first = try XCTUnwrap(rows.first)
+                let lastVisible = rows[min(4, count) - 1]
+                XCTAssertEqual(frame(deptHeader).maxY - frame(first).maxY, 28, accuracy: 0.5)
+                XCTAssertEqual(frame(first).height, 52, accuracy: 0.5)
+                XCTAssertEqual(frame(first).minY - frame(rows[1]).maxY, 8, accuracy: 0.5)
+                XCTAssertEqual(frame(lastVisible).minY - frame(divider).maxY, 12, accuracy: 0.5)
+                let scroll = try XCTUnwrap(scene.views(NSScrollView.self, in: departments).first)
+                XCTAssertEqual(scroll.contentView.bounds.height, CGFloat(min(4, count)) * 60, accuracy: 0.5)
+            }
+        }
+    }
+
+    func testResizingHistoryKeepsTopVisibleMessageAndEndFollowsNewMessages() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        show(scene)
+        let id = try XCTUnwrap(scene.center.conversations.first?.id)
+        let request = try scene.center.relayMessage(
+            in: id, from: scene.departments[0].id, to: .user, kind: .question, body: "請確認")
+        let history = try fillHistory(scene)
+        let document = try XCTUnwrap(history.scroll.documentView)
+        let row = history.history.arrangedSubviews[13]
+        func topRow() -> NSView? {
+            history.history.arrangedSubviews.first {
+                $0.convert($0.bounds, to: document).maxY > history.scroll.contentView.bounds.minY
+            }
+        }
+        let origin = row.convert(row.bounds, to: document).minY + 10
+        history.scroll.contentView.scroll(to: NSPoint(x: 0, y: origin))
+        history.scroll.reflectScrolledClipView(history.scroll.contentView)
+        XCTAssertTrue(topRow() === row)
+        scene.window.setContentSize(NSSize(width: 960, height: 660))
+        scene.window.layoutIfNeeded()
+        XCTAssertTrue(topRow() === row)
+        XCTAssertEqual(history.scroll.contentView.bounds.minY - row.convert(row.bounds, to: document).minY, 10, accuracy: 1)
+        try scene.center.markHandled(request.id, in: id)
+        XCTAssertTrue(topRow() === row)
+        XCTAssertEqual(history.scroll.contentView.bounds.minY - row.convert(row.bounds, to: document).minY, 10, accuracy: 1)
+        history.focusHistory()
+        scene.window.sendEvent(try key(NSEndFunctionKey, 119, scene))
+        _ = try scene.center.send(in: id, from: .user, to: .bothDepartments, kind: .assignment, body: "到底後送達")
+        scene.window.layoutIfNeeded()
+        XCTAssertFalse(history.hasNewMessages)
+        XCTAssertLessThanOrEqual(gap(history), 3)
+
+        history.scroll.contentView.scroll(to: NSPoint(x: 0, y: 250))
+        scene.window.setContentSize(NSSize(width: 1020, height: 690))
+        scene.window.layoutIfNeeded()
+        let bottom = document.bounds.height - history.scroll.contentView.bounds.height
+        history.scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+        _ = try scene.center.send(in: id, from: .user, to: .bothDepartments, kind: .assignment, body: "捲到底後送達")
+        XCTAssertFalse(history.hasNewMessages)
+        XCTAssertLessThanOrEqual(gap(history), 3)
+    }
+
+    func testAttentionOnAlreadyReviewingTaskDismissesTheDepartmentCover() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles(), extras: ["Task"], taskWorkspace: "Task")
+        defer { scene.close() }
+        show(scene)
+        let task = try XCTUnwrap(scene.controller.tasks.tasks.first)
+        scene.manager.selectWorkspace(task.workspaceID)
+        scene.controller.tasks.startReview(task.id)
+        scene.controller.checkStatusProvider = { _ in
+            TaskCheckStatus(phase: .couldNotStart("找不到 make"), isStale: false, modifiedPaths: [], steps: [],
+                            startedAt: nil, finishedAt: nil)
+        }
+        _ = try scene.openHistory()
+        let menu = scene.controller.attentionMenu
+        menu.menuNeedsUpdate(menu.menu)
+        let item = try XCTUnwrap(menu.menu.items.first {
+            $0.isEnabled && $0.action != nil && ($0.attributedTitle?.string ?? $0.title).contains("Task")
+        })
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        XCTAssertFalse(scene.content.isShowingDepartments)
+        XCTAssertFalse(scene.content.review.view.isHiddenOrHasHiddenAncestor)
+    }
+
+    func testMarkingDecisionHandledRedrawsTheSameMessage() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        let id = try XCTUnwrap(scene.center.conversations.first?.id)
+        let request = try scene.center.relayMessage(in: id, from: scene.departments[0].id, to: .user,
+                                                    kind: .question, body: "請你核准")
+        let history = try scene.openHistory()
+        XCTAssertTrue(scene.labels(in: history).contains("等你決定"))
+        try scene.center.markHandled(request.id, in: id)
+        let labels = scene.labels(in: history)
+        XCTAssertTrue(labels.contains(request.body))
+        XCTAssertTrue(labels.contains("提問"))
+        XCTAssertFalse(labels.contains("等你決定"))
+        XCTAssertFalse(labels.contains("合併和 push 只有你能核准"))
+    }
+
 }

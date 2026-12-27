@@ -41,6 +41,11 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         }
     }
 
+    private struct ReadingPosition {
+        let rowIndex: Int
+        let offset: CGFloat
+    }
+
     private struct Draft {
         var text = ""
         var recipient: DepartmentRecipient
@@ -77,9 +82,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     private var conversation: DepartmentConversation?
     private var configuringHistory = false
     private var followsBottom = true
+    private var readingPosition: ReadingPosition?
     private var previousViewport = NSSize.zero
     private var previousDocument = NSSize.zero
-    private var deliveryFeedback: [DepartmentConversationID: String] = [:]
+    private var deliveryFeedback: [DepartmentConversationID: DepartmentDeliveryAddress] = [:]
     private var composerError: String?
     private let dateFormat: DateFormatter = {
         let format = DateFormatter()
@@ -108,6 +114,8 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(scrollBoundsChanged), name: NSView.boundsDidChangeNotification,
             object: scroll.contentView)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollDidMove), name: NSScrollView.didLiveScrollNotification, object: scroll)
         scroll.setContentHuggingPriority(.init(1), for: .vertical)
 
         let live = newMessageBar
@@ -293,14 +301,33 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
 
     func revealNewest() {
         followsBottom = true
+        readingPosition = nil
         setNewMessages(false)
         layoutSubtreeIfNeeded()
         scrollToBottom()
     }
 
-    func showFeedback(_ message: String, in id: DepartmentConversationID) {
-        deliveryFeedback[id] = message
-        if conversation?.id == id { updateFeedback() }
+    func showFeedback(for address: DepartmentDeliveryAddress, in conversation: DepartmentConversation) {
+        guard isAwaitingDelivery(address, in: conversation) else { return }
+        deliveryFeedback[address.conversationID] = address
+        if self.conversation?.id == address.conversationID { updateFeedback() }
+    }
+
+    func reconcileDeliveryFeedback(in conversations: [DepartmentConversation]) {
+        guard !deliveryFeedback.isEmpty else { return }
+        let previous = deliveryFeedback
+        deliveryFeedback = previous.filter { id, address in
+            guard let conversation = conversations.first(where: { $0.id == id }) else { return false }
+            return isAwaitingDelivery(address, in: conversation)
+        }
+        if deliveryFeedback != previous { updateFeedback() }
+    }
+
+    private func isAwaitingDelivery(_ address: DepartmentDeliveryAddress, in conversation: DepartmentConversation) -> Bool {
+        guard conversation.id == address.conversationID, conversation.state != .ended,
+              let message = conversation.messages.first(where: { $0.id == address.messageID }) else { return false }
+        let state = message.deliveryState(for: address.recipientID)
+        return state == .waiting || state == .sending
     }
 
     func clearFeedback(in id: DepartmentConversationID) {
@@ -309,11 +336,13 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     }
 
     private func updateFeedback() {
-        let feedback = composerError ?? conversation.flatMap { deliveryFeedback[$0.id] }
+        let hasDeliveryFeedback = conversation.map { deliveryFeedback[$0.id] != nil } ?? false
+        let deliveryMessage = hasDeliveryFeedback ? "目前仍未送出。請確認部門已閒置，再試一次。" : nil
+        let feedback = composerError ?? deliveryMessage
         guard errorLabel.stringValue != (feedback ?? "") || errorLabel.isHidden != (feedback == nil) else { return }
         errorLabel.stringValue = feedback ?? ""
         errorLabel.isHidden = feedback == nil
-        if followsBottom { needsLayout = true }
+        needsLayout = true
     }
 
     private let composerArea = NSStackView()
@@ -376,6 +405,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
         storeDraft()
         composerError = nil
+        if let id = conversation?.id { clearFeedback(in: id) }
         updateFeedback()
         refreshSend()
     }
@@ -437,6 +467,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
             composerUndo.removeAllActions()
             storeDraft()
             composerError = nil
+            clearFeedback(in: conversation.id)
             updateFeedback()
             refreshSend()
         } catch {
@@ -457,9 +488,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         guard rows != renderedRows || needsRebuild else { return }
         renderedParticipants = participants
         renderedEnded = ended
-        let origin = scroll.contentView.bounds.origin
-        let follow = changedTab || followsBottom
-        if changedTab { followsBottom = true }
+        if changedTab {
+            followsBottom = true
+            readingPosition = nil
+        }
         let hasNew = !changedTab && rows.count > renderedRows.count
         configuringHistory = true
         defer { configuringHistory = false }
@@ -486,18 +518,36 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
             view.widthAnchor.constraint(equalTo: history.widthAnchor).isActive = true
         }
         renderedRows = rows
-        setNewMessages(!follow && (hasNew || hasNewMessages))
+        setNewMessages(!followsBottom && (hasNew || hasNewMessages))
         layoutSubtreeIfNeeded()
-        if follow { scrollToBottom() } else { scroll.contentView.scroll(to: origin) }
-        rememberScrollGeometry()
+        restoreScrollPosition()
         window?.recalculateKeyViewLoop()
     }
 
     override func layout() {
+        guard !configuringHistory, !form.isHidden else {
+            super.layout()
+            return
+        }
+        configuringHistory = true
+        defer { configuringHistory = false }
         super.layout()
-        guard followsBottom, !configuringHistory, !form.isHidden else { return }
         scroll.layoutSubtreeIfNeeded()
-        scrollToBottom()
+        restoreScrollPosition()
+    }
+
+    private func restoreScrollPosition() {
+        if followsBottom {
+            scrollToBottom()
+        } else if let readingPosition, let document = scroll.documentView {
+            let views = history.arrangedSubviews
+            if views.indices.contains(readingPosition.rowIndex) {
+                let row = views[readingPosition.rowIndex]
+                let frame = row.convert(row.bounds, to: document)
+                setScrollOrigin(frame.minY + min(readingPosition.offset, max(0, frame.height - 1)))
+            }
+        }
+        rememberScrollGeometry()
     }
 
     private func scrollToBottom() {
@@ -521,7 +571,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         let target: CGFloat
         switch key {
         case 115: target = 0
-        case 119: target = bottom
+        case 119: revealNewest(); return true
         case 116: target = clip.minY - page
         case 121: target = clip.minY + page
         case 126: target = clip.minY - 20
@@ -529,6 +579,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         default: return false
         }
         setScrollOrigin(max(0, min(bottom, target)))
+        scrollDidMove()
         return true
     }
 
@@ -541,15 +592,37 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
 
     @objc private func scrollBoundsChanged() {
         guard !configuringHistory else { return }
-        // 版面改變時捲動區也會送通知。只有內容與視窗都同尺寸的捲動才會改變跟隨設定。
+        // 重排也會改變 clip bounds。讓 layout 用重排前記下的訊息復原位置。
         let resized = scroll.contentView.bounds.size != previousViewport
             || scroll.documentView?.bounds.size != previousDocument
-        rememberScrollGeometry()
         if resized {
-            if followsBottom { needsLayout = true }
+            needsLayout = true
         } else {
-            followsBottom = isAtBottom
-            if followsBottom && hasNewMessages { setNewMessages(false) }
+            scrollDidMove()
+        }
+    }
+
+    @objc private func scrollDidMove() {
+        guard !configuringHistory, let document = scroll.documentView else { return }
+        rememberScrollGeometry()
+        followsBottom = isAtBottom
+        if followsBottom {
+            readingPosition = nil
+            if hasNewMessages {
+                setNewMessages(false)
+                needsLayout = true
+            }
+            return
+        }
+
+        let clipTop = scroll.contentView.bounds.minY
+        // 紀錄依時間向後追加；同一段對話中，原本的列位置會對應同一則訊息。
+        for (index, row) in history.arrangedSubviews.enumerated() {
+            let frame = row.convert(row.bounds, to: document)
+            if frame.maxY > clipTop {
+                readingPosition = ReadingPosition(rowIndex: index, offset: max(0, clipTop - frame.minY))
+                break
+            }
         }
     }
 
@@ -674,7 +747,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         let button = DepartmentButton(action.title) { [weak self] in self?.onAction?(action, context) }
         button.tag = action.rawValue
         if action == .sendNow {
-            button.toolTip = "立即送出會連窗格裡還沒送出的字一起送。"
+            button.toolTip = DepartmentAction.immediateSendDraftWarning
         }
         return button
     }

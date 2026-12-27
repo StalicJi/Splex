@@ -440,7 +440,7 @@ final class DepartmentWindowFixture {
         agentSources: AgentSources = AgentUsageHomeFixture.emptyAgentSources,
         usage: @escaping (TaskAgent) -> DepartmentUsage? = { _ in nil },
         inspectProcess: @escaping (Int32) -> AgentProcess? = { _ in nil },
-        extras: [String] = [], taskWorkspace: String? = nil
+        extras: [String] = [], taskWorkspace: String? = nil, departmentCount: Int? = nil
     ) throws {
         let center = try DepartmentCenter(repository: DepartmentRepository(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
@@ -454,7 +454,8 @@ final class DepartmentWindowFixture {
             autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil }, departments: center,
             departmentSocketPath: departmentSocketPath)
         self.manager = manager
-        let names = ["EMS", "SITE", "SPLEX"]
+        let count = departmentCount ?? (populated ? 3 : 0)
+        let names = ["EMS", "SITE", "SPLEX"] + (3..<max(3, count)).map { "W" + String($0) }
         let duties = ["能源管理後端與電表匯入", "場站網站前端", "終端機 App 本身"]
         var records: [Department] = []
         var workspaces: [WorkspaceID] = []
@@ -462,9 +463,10 @@ final class DepartmentWindowFixture {
             let id = try manager.createWorkspace(
                 name: name.lowercased(), workingDirectory: "/work/\(name.lowercased())", linkToProject: false)
             workspaces.append(id)
-            if populated {
+            if index < count {
                 records.append(try center.createDepartment(.init(
-                    name: name, duty: duties[index], workspaceID: id, agentType: index == 1 ? .codex : .claude)))
+                    name: name, duty: duties.indices.contains(index) ? duties[index] : "維護專案",
+                    workspaceID: id, agentType: index == 1 ? .codex : .claude)))
             }
         }
         var tasks: TaskManager?
@@ -480,7 +482,7 @@ final class DepartmentWindowFixture {
         }
         manager.selectWorkspace(workspaces[0])
         departments = records
-        if populated {
+        if records.count >= 3 {
             _ = try center.openConversation(topic: "場站代碼欄位", between: records[0].id, and: records[1].id)
             _ = try center.openConversation(topic: "發版前檢查", between: records[1].id, and: records[2].id)
         }

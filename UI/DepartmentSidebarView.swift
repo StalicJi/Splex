@@ -9,11 +9,11 @@ struct DepartmentSidebarItem: Equatable {
 
 @MainActor
 final class DepartmentSidebarView: NSStackView {
-    static let rowHeight: CGFloat = 56
+    static let cardHeight: CGFloat = 52
     private let global = DepartmentButton("全部暫停", symbol: "pause.fill")
     private let add = DepartmentButton("新增部門…", symbol: "plus")
-    private let scroll = NSScrollView()
     private let rows = NSStackView()
+    private lazy var scroll = VerticalScrollView(content: rows)
     private lazy var rowsHeight = scroll.heightAnchor.constraint(equalToConstant: 0)
     private lazy var maximumRowsHeight = scroll.heightAnchor.constraint(lessThanOrEqualToConstant: 0)
     private var items: [DepartmentSidebarItem] = []
@@ -37,27 +37,19 @@ final class DepartmentSidebarView: NSStackView {
 
         rows.orientation = .vertical
         rows.alignment = .width
-        rows.spacing = Spacing.hairline
-        rows.edgeInsets = NSEdgeInsets(top: 2, left: 4, bottom: 4, right: 4)
-        scroll.drawsBackground = false
-        scroll.autohidesScrollers = true
-        scroll.hasVerticalScroller = true
+        rows.spacing = Spacing.small
+        rows.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
         scroll.scrollerStyle = .overlay
-        scroll.documentView = rows
-        rows.translatesAutoresizingMaskIntoConstraints = false
+        scroll.isHidden = true
         rowsHeight.priority = .defaultHigh
         scroll.setContentHuggingPriority(.required, for: .vertical)
-        NSLayoutConstraint.activate([
-            rows.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            rows.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            rows.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
-            rowsHeight, maximumRowsHeight,
-        ])
+        NSLayoutConstraint.activate([rowsHeight, maximumRowsHeight])
         let line = DepartmentViews.line()
         for section in [header, scroll, line] {
             addArrangedSubview(section)
             section.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
+        setCustomSpacing(Spacing.small, after: scroll)
         configure([], selected: nil, allPaused: false, canAdd: true)
     }
 
@@ -72,7 +64,7 @@ final class DepartmentSidebarView: NSStackView {
         paused = allPaused
         updateGlobalTitle()
         guard self.items != items || self.selected != selected else { return }
-        let offset = scroll.contentView.bounds.origin
+        let offset = self.items.isEmpty ? .zero : scroll.contentView.bounds.origin
         let previouslyFocused = (window?.firstResponder as? DepartmentSidebarRow)?.identifier
         var focusReplacement: DepartmentSidebarRow?
         self.items = items
@@ -96,13 +88,13 @@ final class DepartmentSidebarView: NSStackView {
             if row.identifier == previouslyFocused { focusReplacement = row }
         }
         let visible = min(4, items.count)
-        let height = CGFloat(visible) * Self.rowHeight + CGFloat(max(0, visible - 1)) * Spacing.hairline + rows.edgeInsets.top + rows.edgeInsets.bottom
+        let height = CGFloat(visible) * (Self.cardHeight + rows.spacing)
         rowsHeight.constant = height
         maximumRowsHeight.constant = height
         layoutSubtreeIfNeeded()
+        if let focusReplacement { window?.makeFirstResponder(focusReplacement) }
         scroll.contentView.scroll(to: offset)
         scroll.reflectScrolledClipView(scroll.contentView)
-        if let focusReplacement { window?.makeFirstResponder(focusReplacement) }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -150,11 +142,17 @@ final class DepartmentSidebarRow: DepartmentButton {
         indent.widthAnchor.constraint(equalToConstant: StatusBadge.size + Spacing.tight).isActive = true
         let content = DepartmentViews.column(
             [primary, DepartmentViews.row([indent, duty], spacing: 0)], spacing: 4,
-            insets: NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 9))
+            insets: NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 9))
         content.setAccessibilityElement(false)
         DepartmentViews.pin(paper, in: self)
-        DepartmentViews.pin(content, in: paper)
-        heightAnchor.constraint(equalToConstant: DepartmentSidebarView.rowHeight).isActive = true
+        content.translatesAutoresizingMaskIntoConstraints = false
+        paper.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: paper.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: paper.trailingAnchor),
+            content.centerYAnchor.constraint(equalTo: paper.centerYAnchor),
+        ])
+        heightAnchor.constraint(equalToConstant: DepartmentSidebarView.cardHeight).isActive = true
         updateColors()
     }
 

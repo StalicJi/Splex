@@ -518,8 +518,8 @@ final class WorkspaceContentViewController: NSViewController {
         onGitLabVisibilityChange?()
     }
 
-    /// 關掉 GitLab 後焦點不能留在隱藏的清單上：底下是審閱或 Git 歷史就交給它，否則交給作用中終端機。
-    private func focusUncoveredContent() {
+    /// 關掉覆蓋檢視後，焦點交給露出的審閱、Git 歷史或作用中終端機。
+    func focusUncoveredContent() {
         if !review.view.isHidden {
             review.focus()
         } else if !gitHistory.view.isHidden {

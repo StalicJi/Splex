@@ -29,6 +29,8 @@ enum DepartmentAction: Int, CaseIterable {
         }
     }
 
+    static let immediateSendDraftWarning = "立即送出會連窗格裡還沒送出的字一起送。"
+
     var addressesDelivery: Bool {
         self == .retry || self == .assumeDelivered || self == .sendNow
     }
@@ -39,6 +41,7 @@ enum DepartmentAction: Int, CaseIterable {
                               keyEquivalent: "")
         item.tag = rawValue
         item.representedObject = context
+        if self == .sendNow { item.toolTip = Self.immediateSendDraftWarning }
         return item
     }
 }

@@ -17,7 +17,7 @@ import AppKit
 @MainActor
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
-    var onWorkspaceClick: (() -> Void)?
+    var onWorkspaceClick: (() -> (() -> Void)?)?
     private(set) lazy var departmentList: DepartmentSidebarView? = manager.departments.map { _ in DepartmentSidebarView() }
     /// 點 SSH 列、或選單的「連線」「再開一個區塊」，交給主視窗開啟（spec 5.3）。
     var onOpenSSH: ((SSHEntry.ID, WorkspaceID, SSHOpenMode) -> Void)?
@@ -170,11 +170,10 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.menu = makeContextMenu()
         // 連點的第二下不記：群組列會收合又展開；第一下切換 Workspace 讓列移動的話，第二下還會打到別列。
         tableView.onMouseDown = { [weak self] row, clickCount in
-            guard let self else { return }
+            guard let self else { return nil }
             pressedRowID = clickCount == 1 && rows.indices.contains(row) ? rows[row].id : nil
-            if clickCount == 1, let id = workspaceID(atRow: row), id == manager.selectedWorkspace?.id {
-                onWorkspaceClick?()
-            }
+            guard clickCount == 1, workspaceID(atRow: row) != nil else { return nil }
+            return onWorkspaceClick?()
         }
         // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置；
         // 窗格標題列或 Tab 拖到某一列上，則是把終端機搬到那個 Workspace。
@@ -316,7 +315,6 @@ final class WorkspaceSidebarViewController: NSViewController {
     @objc private func tableViewClicked() {
         let row = tableView.clickedRow
         guard rows.indices.contains(row), rows[row].id == pressedRowID else { return }
-        if workspaceID(atRow: row) != nil { onWorkspaceClick?() }
         activateRow(row)
     }
 
@@ -444,7 +442,9 @@ final class WorkspaceSidebarViewController: NSViewController {
             row.spacing = Spacing.tight
             heading.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        row.edgeInsets = NSEdgeInsets(top: Spacing.gutter, left: contentLeading, bottom: Spacing.tight, right: Spacing.small)
+        row.alignment = .centerY
+        row.edgeInsets = NSEdgeInsets(top: 0, left: contentLeading, bottom: 0, right: Spacing.small)
+        row.heightAnchor.constraint(equalToConstant: 24).isActive = true
         return row
     }
 
@@ -1094,7 +1094,7 @@ final class SidebarTableView: NSTableView {
     /// ↑（false）與 ↓（true）；回傳 false 表示沒處理，照表格原本的行為。
     var onVerticalArrow: ((_ isDown: Bool) -> Bool)?
     /// 按下滑鼠時游標下的列與連點次數，在 AppKit 開始追蹤這次點擊之前回報。
-    var onMouseDown: ((_ row: Int, _ clickCount: Int) -> Void)?
+    var onMouseDown: ((_ row: Int, _ clickCount: Int) -> (() -> Void)?)?
     /// 鍵盤焦點改變：成為或不再是 first responder、視窗成為或不再是 key window。
     var onFocusChange: (() -> Void)?
     /// `becomeFirstResponder` 執行時視窗還沒把 first responder 換過來，所以自己記。
@@ -1146,8 +1146,10 @@ final class SidebarTableView: NSTableView {
            rowView.isInGap(convert(point, to: rowView)) {
             return
         }
-        onMouseDown?(row, event.clickCount)
+        // 先記下按住滑鼠時的畫面，等表格完成選取和焦點處理後再把焦點交出去。
+        let afterClick = onMouseDown?(row, event.clickCount)
         super.mouseDown(with: event)
+        afterClick?()
     }
 
     override func keyDown(with event: NSEvent) {
