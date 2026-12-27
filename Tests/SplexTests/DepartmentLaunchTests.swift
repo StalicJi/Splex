@@ -31,18 +31,23 @@ final class DepartmentLaunchTests: XCTestCase {
         XCTAssertTrue(claude[3].contains("--to user"))
         XCTAssertTrue(claude[3].contains("先等待指示"))
         XCTAssertFalse(claude.contains("--bg"))
-        XCTAssertEqual(Array(codex.prefix(8)), [
+        let permissions = [
+            "-c", "features.network_proxy=true",
             "-c", #"default_permissions="splex""#,
             "-c", #"permissions.splex.extends=":workspace""#,
             "-c", "permissions.splex.network.enabled=true",
             "-c", #"permissions.splex.network.unix_sockets={"\#(directory.path)/control \"quoted\".sock"="allow"}"#,
-        ])
-        XCTAssertEqual(codex[8], "-c")
-        XCTAssertTrue(codex[9].hasPrefix("projects={"))
-        XCTAssertTrue(codex[9].contains("repo 有空白"))
-        XCTAssertTrue(codex[9].contains(#"trust_level="trusted""#))
-        XCTAssertEqual(codex[10], "--")
-        XCTAssertTrue(codex[11].contains("你是 Splex 的 SITE 部門"))
+        ]
+        XCTAssertEqual(Array(codex.prefix(permissions.count)), permissions)
+        let remaining = codex.dropFirst(permissions.count)
+        XCTAssertEqual(remaining.count, 4)
+        XCTAssertEqual(remaining.first, "-c")
+        let trust = try XCTUnwrap(remaining.dropFirst().first)
+        XCTAssertTrue(trust.hasPrefix("projects={"))
+        XCTAssertTrue(trust.contains("repo 有空白"))
+        XCTAssertTrue(trust.contains(#"trust_level="trusted""#))
+        XCTAssertEqual(remaining.dropFirst(2).first, "--")
+        XCTAssertTrue(remaining.last?.contains("你是 Splex 的 SITE 部門") == true)
         XCTAssertFalse(codex.contains("--dangerously-bypass-approvals-and-sandbox"))
         XCTAssertEqual(manager.workspaces.map { $0.selectedTab?.id }, selection)
         XCTAssertEqual(manager.workspace(claudeWorkspace)?.tabs.last?.customName, "EMS")
@@ -245,6 +250,7 @@ final class DepartmentLaunchTests: XCTestCase {
                 XCTAssertTrue(command.contains("Bash(splex dept:*)"))
                 XCTAssertTrue(command.contains("--resume"))
             case .codex:
+                XCTAssertTrue(command.contains(#"codex -c "features.network_proxy=true""#))
                 XCTAssertTrue(command.contains("permissions.splex.network.enabled=true"))
                 XCTAssertTrue(command.contains("codex -c"))
                 XCTAssertTrue(command.contains(" resume "))

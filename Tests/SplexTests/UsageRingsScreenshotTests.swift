@@ -195,9 +195,18 @@ final class UsageRingsScreenshotTests: XCTestCase {
     }
 
     private func capture(_ root: NSView, in rect: NSRect, appearance: NSAppearance) throws -> NSBitmapImageRep {
-        let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: rect))
+        let width = Int(ceil(rect.width * 2))
+        let height = Int(ceil(rect.height * 2))
+        // 保留視圖的點尺寸，固定以雙倍像素繪製，避免標誌的細線受螢幕倍率影響。
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = rect.size
         appearance.performAsCurrentDrawingAppearance { root.cacheDisplay(in: rect, to: bitmap) }
-        return try XCTUnwrap(bitmap.converting(to: .sRGB, renderingIntent: .relativeColorimetric))
+        let image = try XCTUnwrap(bitmap.converting(to: .sRGB, renderingIntent: .relativeColorimetric))
+        XCTAssertEqual(image.pixelsWide, Int(ceil(rect.width * 2)), "截圖寬度固定用 2x 繪製")
+        XCTAssertEqual(image.pixelsHigh, Int(ceil(rect.height * 2)), "截圖高度固定用 2x 繪製")
+        return image
     }
 
     private func pixel(in image: NSBitmapImageRep, rect: NSRect, x: CGFloat, y: CGFloat) throws -> NSColor {

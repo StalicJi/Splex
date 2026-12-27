@@ -45,7 +45,8 @@ enum DepartmentAgentLaunch {
             let sockets = socketPath.map { "\(tomlString($0))=\"allow\"" } ?? ""
             environment["SPLEX_DEPARTMENT_SOCKET_POLICY"] = "permissions.splex.network.unix_sockets={\(sockets)}"
             environment[CodexFolderTrust.environmentKey] = CodexFolderTrust.override(for: directory)
-            let settings = #"codex -c "default_permissions=\"splex\"" -c "permissions.splex.extends=\":workspace\"" -c "permissions.splex.network.enabled=true" -c "$SPLEX_DEPARTMENT_SOCKET_POLICY" -c "$SPLEX_CODEX_TRUST""#
+            // 啟用網路代理才會套用部門的網路限制，讓沙箱內的指令只連到指定的 Splex socket。
+            let settings = #"codex -c "features.network_proxy=true" -c "default_permissions=\"splex\"" -c "permissions.splex.extends=\":workspace\"" -c "permissions.splex.network.enabled=true" -c "$SPLEX_DEPARTMENT_SOCKET_POLICY" -c "$SPLEX_CODEX_TRUST""#
             if let conversation {
                 let resume = conversation.id == nil ? "resume" : #"resume "$SPLEX_RESUME_CONVERSATION""#
                 invocation = settings + " " + resume

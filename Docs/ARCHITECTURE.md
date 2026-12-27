@@ -190,6 +190,8 @@ splex（Tools/SplexCLI，target splex-cli）─ Shared/ ─► Unix socket ─�
 
 `splex dept` 與任務共用協定第 2 版和 Unix socket。`ControlCommandHandler` 驗證終端機的憑證，依該窗格的部門記錄寄件人。`DepartmentCenter` 管理參與者、暫停、次數、用量限制與送達狀態。App 使用背景序列佇列寫入 `departments.json`，結束前等待寫入完成。
 
+Codex 部門新開與接回時都會帶 `features.network_proxy=true`，讓網路代理執行部門的權限規則。沙箱內的指令只可連到 Splex 的 Unix socket。其他 Unix socket、本機 TCP 與外網都會被阻擋。
+
 每輪 `AgentMonitor` 讀完狀態後，`DepartmentChannel` 各取一則符合條件的待送訊息。送出或沿用窗格前會重讀狀態，確認 agent 仍閒置且沒有草稿。可辨識開始時間時，用它和最後一次輸入判斷草稿是否已送出。若整輪落在兩次讀取之間，則以使用者送出鍵搭配新的完成時間或回覆判斷。送達時會把加上寄件人、主題和對話 ID 的文字貼進原窗格，再送出 Return。背景 Tab 維持原有的選取狀態與鍵盤焦點。
 
 送出後若在 15 秒內看到 agent 開始工作、狀態時間更新或回覆改變，即記錄已送達。輪詢延後時，狀態時間仍可證明期限內已開始處理。逾時仍未確認就暫停對話，等待使用者決定。部門處理接到的訊息後，`AgentMonitor` 等主對話與子代理都結束才呼叫一次回答完成回呼。若該輪已回覆別的部門且沒有傳給使用者，會省略窗格提示與系統通知。
