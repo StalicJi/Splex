@@ -172,9 +172,9 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.onMouseDown = { [weak self] row, clickCount in
             guard let self else { return nil }
             pressedRowID = clickCount == 1 && rows.indices.contains(row) ? rows[row].id : nil
-            guard clickCount == 1, workspaceID(atRow: row) != nil else { return nil }
-            return onWorkspaceClick?()
+            return workspaceID(atRow: row)
         }
+        tableView.onWorkspaceClick = { [weak self] in self?.onWorkspaceClick?() }
         // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置；
         // 窗格標題列或 Tab 拖到某一列上，則是把終端機搬到那個 Workspace。
         tableView.registerForDraggedTypes([Self.rowDragType, TerminalTransfer.pasteboardType])
@@ -221,7 +221,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         scrollView.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
         if departmentList != nil {
             let workspaceRoom = scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: tableView.rowHeight * 3)
-            workspaceRoom.priority = .defaultHigh + 1
+            workspaceRoom.priority = .windowSizeStayPut - 5
             workspaceRoom.isActive = true
         }
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -426,6 +426,7 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     /// 把鍵盤焦點移到 Workspace 清單；之後可用方向鍵切換，按 Return 回到終端機。
     var hasWorkspaceListFocus: Bool { view.window?.firstResponder === tableView }
+    var isTrackingCoveredWorkspaceClick: Bool { tableView.isTrackingCoveredWorkspaceClick }
 
     static func styleSectionAddButton(_ button: NSButton, hint: String) {
         button.bezelStyle = .accessoryBarAction
@@ -1094,7 +1095,11 @@ final class SidebarTableView: NSTableView {
     /// ↑（false）與 ↓（true）；回傳 false 表示沒處理，照表格原本的行為。
     var onVerticalArrow: ((_ isDown: Bool) -> Bool)?
     /// 按下滑鼠時游標下的列與連點次數，在 AppKit 開始追蹤這次點擊之前回報。
-    var onMouseDown: ((_ row: Int, _ clickCount: Int) -> (() -> Void)?)?
+    var onMouseDown: ((_ row: Int, _ clickCount: Int) -> WorkspaceID?)?
+    var onWorkspaceClick: (() -> (() -> Void)?)?
+    private(set) var isTrackingCoveredWorkspaceClick = false
+    private var didBeginDrag = false
+    private var lastCoveredClick: (workspace: WorkspaceID, finish: () -> Void)?
     /// 鍵盤焦點改變：成為或不再是 first responder、視窗成為或不再是 key window。
     var onFocusChange: (() -> Void)?
     /// `becomeFirstResponder` 執行時視窗還沒把 first responder 換過來，所以自己記。
@@ -1140,16 +1145,36 @@ final class SidebarTableView: NSTableView {
     /// 群組前後的留白算在列高裡，`row(at:)` 會落在留白所屬的那一列，但留白不屬於任何項目：
     /// 點在留白不交給表格，不切換選取，也不觸發那一列的動作（例如未連線的 SSH 項目開始連線、群組收合）。
     override func mouseDown(with event: NSEvent) {
+        let previousClick = lastCoveredClick
+        lastCoveredClick = nil
         let point = convert(event.locationInWindow, from: nil)
         let row = row(at: point)
         if row >= 0, let rowView = rowView(atRow: row, makeIfNecessary: false) as? SidebarTableRowView,
            rowView.isInGap(convert(point, to: rowView)) {
             return
         }
-        // 先記下按住滑鼠時的畫面，等表格完成選取和焦點處理後再把焦點交出去。
-        let afterClick = onMouseDown?(row, event.clickCount)
+        let workspace = onMouseDown?(row, event.clickCount)
+        var finish: (() -> Void)?
+        if let workspace, event.clickCount <= 2 {
+            finish = onWorkspaceClick?()
+            if event.clickCount == 2, previousClick?.workspace == workspace {
+                finish = finish ?? previousClick?.finish
+            }
+        }
+        isTrackingCoveredWorkspaceClick = finish != nil
+        didBeginDrag = false
         super.mouseDown(with: event)
-        afterClick?()
+        isTrackingCoveredWorkspaceClick = false
+        guard !didBeginDrag, let workspace, let finish else { return }
+        if event.clickCount == 1 { lastCoveredClick = (workspace, finish) }
+        finish()
+    }
+
+    override func beginDraggingSession(
+        with items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource
+    ) -> NSDraggingSession {
+        didBeginDrag = true
+        return super.beginDraggingSession(with: items, event: event, source: source)
     }
 
     override func keyDown(with event: NSEvent) {

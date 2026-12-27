@@ -15,6 +15,7 @@ final class DepartmentSidebarView: NSStackView {
     private let rows = NSStackView()
     private lazy var scroll = VerticalScrollView(content: rows)
     private lazy var rowsHeight = scroll.heightAnchor.constraint(equalToConstant: 0)
+    private lazy var minimumRowsHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 0)
     private lazy var maximumRowsHeight = scroll.heightAnchor.constraint(lessThanOrEqualToConstant: 0)
     private var items: [DepartmentSidebarItem] = []
     private var selected: DepartmentID?
@@ -41,9 +42,9 @@ final class DepartmentSidebarView: NSStackView {
         rows.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
         scroll.scrollerStyle = .overlay
         scroll.isHidden = true
-        rowsHeight.priority = .defaultHigh
+        rowsHeight.priority = VerticalScrollView.contentHeightPriority
         scroll.setContentHuggingPriority(.required, for: .vertical)
-        NSLayoutConstraint.activate([rowsHeight, maximumRowsHeight])
+        NSLayoutConstraint.activate([rowsHeight, minimumRowsHeight, maximumRowsHeight])
         let line = DepartmentViews.line()
         for section in [header, scroll, line] {
             addArrangedSubview(section)
@@ -88,13 +89,18 @@ final class DepartmentSidebarView: NSStackView {
             if row.identifier == previouslyFocused { focusReplacement = row }
         }
         let visible = min(4, items.count)
-        let height = CGFloat(visible) * (Self.cardHeight + rows.spacing)
+        let rowHeight = Self.cardHeight + rows.spacing
+        let height = CGFloat(visible) * rowHeight
         rowsHeight.constant = height
+        minimumRowsHeight.constant = items.isEmpty ? 0 : rowHeight
         maximumRowsHeight.constant = height
         layoutSubtreeIfNeeded()
         if let focusReplacement { window?.makeFirstResponder(focusReplacement) }
-        scroll.contentView.scroll(to: offset)
-        scroll.reflectScrolledClipView(scroll.contentView)
+        let clip = scroll.contentView
+        let documentHeight = scroll.documentView?.bounds.height ?? 0
+        let bottom = max(0, documentHeight - clip.bounds.height)
+        clip.scroll(to: NSPoint(x: offset.x, y: max(0, min(offset.y, bottom))))
+        scroll.reflectScrolledClipView(clip)
     }
 
     override func setFrameSize(_ newSize: NSSize) {

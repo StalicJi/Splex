@@ -378,7 +378,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             updateDockAttention()
         }
         if closesDepartmentCover {
-            content.setDepartmentHistoryVisible(false, restoreFocus: !sidebar.hasWorkspaceListFocus)
+            if sidebar.isTrackingCoveredWorkspaceClick {
+                // 滑鼠選取可能接著開始拖曳，等表格確認點擊才移開往來紀錄。
+                workspaceBeforeDepartmentCover = manager.selectedWorkspace?.id
+            } else {
+                content.setDepartmentHistoryVisible(false, restoreFocus: !sidebar.hasWorkspaceListFocus)
+            }
         }
     }
 
@@ -2202,11 +2207,8 @@ extension MainWindowController {
     }
 
     private func selectDepartmentConversation(_ id: DepartmentConversationID) {
-        guard let conversation = manager.departments?.conversations.first(where: { $0.id == id }) else { return }
+        guard manager.departments?.conversations.contains(where: { $0.id == id }) == true else { return }
         selectedDepartmentConversationID = id
-        if selectedDepartmentID.map({ conversation.includes($0) }) != true {
-            selectedDepartmentID = conversation.participants.first?.id
-        }
         content.setDepartmentHistoryVisible(true)
         reloadDepartments()
     }
@@ -2220,7 +2222,15 @@ extension MainWindowController {
         if let id = selectedDepartmentConversationID, !center.conversations.contains(where: { $0.id == id }) {
             selectedDepartmentConversationID = nil
         }
+        if content.isShowingDepartments, selectedDepartmentConversationID == nil {
+            selectedDepartmentConversationID = active.first { thread in
+                selectedDepartmentID.map { thread.includes($0) } ?? true
+            }?.id
+        }
         let conversation = selectedDepartmentConversation
+        if let conversation, selectedDepartmentID.map({ conversation.includes($0) }) != true {
+            selectedDepartmentID = conversation.participants.first { ids.contains($0.id) }?.id
+        }
         let selected = selectedDepartmentID
         let allPaused = center.isAllPaused
         let rows = center.departments.map { department in
@@ -2320,7 +2330,7 @@ extension MainWindowController {
         var message: DepartmentMessage?
         switch context {
         case .selection:
-            if departmentID == nil, let id = manager.selectedWorkspace?.id {
+            if !content.isShowingDepartments, let id = manager.selectedWorkspace?.id {
                 departmentID = center.departments.first { $0.workspaceID == id }?.id
             }
             message = conversation?.messages.last(where: \.needsUserDecision)

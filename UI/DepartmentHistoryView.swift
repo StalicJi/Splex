@@ -493,6 +493,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
             readingPosition = nil
         }
         let hasNew = !changedTab && rows.count > renderedRows.count
+        if hasNew && isAtBottom {
+            followsBottom = true
+            readingPosition = nil
+        }
         configuringHistory = true
         defer { configuringHistory = false }
         guard let conversation else {
@@ -552,21 +556,23 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
 
     private func scrollToBottom() {
         guard let document = scroll.documentView else { return }
-        let bottom = max(0, document.bounds.height - scroll.contentView.bounds.height)
         rememberScrollGeometry()
-        setScrollOrigin(bottom)
+        setScrollOrigin(document.bounds.height)
     }
 
     private func setScrollOrigin(_ y: CGFloat) {
-        guard scroll.contentView.bounds.minY != y else { return }
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        guard let document = scroll.documentView else { return }
+        let clip = scroll.contentView
+        let bottom = max(0, document.bounds.height - clip.bounds.height)
+        let origin = max(0, min(y, bottom))
+        guard clip.bounds.minY != origin else { return }
+        clip.scroll(to: NSPoint(x: 0, y: origin))
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 
     private func scrollFromKeyboard(_ key: UInt16) -> Bool {
-        guard let document = scroll.documentView else { return false }
+        guard scroll.documentView != nil else { return false }
         let clip = scroll.contentView.bounds
-        let bottom = max(0, document.bounds.height - clip.height)
         let page = max(20, clip.height - 20)
         let target: CGFloat
         switch key {
@@ -578,7 +584,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         case 125: target = clip.minY + 20
         default: return false
         }
-        setScrollOrigin(max(0, min(bottom, target)))
+        setScrollOrigin(target)
         scrollDidMove()
         return true
     }
