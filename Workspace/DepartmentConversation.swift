@@ -185,3 +185,34 @@ extension DepartmentMessage {
         destination = .departments(deliveries.mapValues { states.contains($0) ? replacement : $0 })
     }
 }
+
+extension DepartmentPauseReason {
+    var notice: String {
+        switch self {
+        case .user: "使用者暫停了這段對話"
+        case .messageLimit: "已達來回次數上限，對話暫停"
+        case .usage: "5h 用量已達 80%，對話暫停"
+        case .reopenedApp: "Splex 重新開啟，對話暫停"
+        case .unconfirmedDelivery: "沒有確認收到，對話暫停"
+        }
+    }
+}
+
+extension DepartmentDocument {
+    mutating func recordPauses(since previous: Self, at timestamp: Date) {
+        let oldStates = Dictionary(previous.conversations.elements.map { ($0.id, $0.state) },
+                                   uniquingKeysWith: { first, _ in first })
+        for index in conversations.elements.indices {
+            let conversation = conversations.elements[index]
+            guard conversation.state != .ended else { continue }
+            if isAllPaused && !previous.isAllPaused {
+                conversations.elements[index].history.elements.append(.system(.init(
+                    body: "使用者暫停了所有對話", createdAt: timestamp, kind: .allPaused)))
+            }
+            if case .paused(let reason) = conversation.state, conversation.state != oldStates[conversation.id] {
+                conversations.elements[index].history.elements.append(.system(.init(
+                    body: reason.notice, createdAt: timestamp, kind: reason == .user ? .manualPause : .automaticPause)))
+            }
+        }
+    }
+}

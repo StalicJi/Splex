@@ -830,8 +830,14 @@ final class AgentUsageTests: XCTestCase {
 
     func testAllUsageFormsKeepCapsulesActionsAndKeyboardFocus() throws {
         let fixture = AgentUsageHomeFixture(home: home)
-        try fixture.writeTitlebarUsage()
-        let view = AgentUsageStatusView(usageSource: fixture.source)
+        let updatedAt = Date(timeIntervalSince1970: 1_792_230_959)
+        try fixture.writeTitlebarUsage(now: updatedAt)
+        func writeCodexUsage(percent: Int) throws {
+            try fixture.writeTitlebarCodexUsage(percent: percent)
+            try FileManager.default.setAttributes([.modificationDate: updatedAt], ofItemAtPath: fixture.titlebarRollout.path)
+        }
+        try writeCodexUsage(percent: 60)
+        let view = AgentUsageStatusView(usageSource: fixture.source, now: { updatedAt })
         refresh(view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 80),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -856,7 +862,7 @@ final class AgentUsageTests: XCTestCase {
         ]
         for (index, entry) in cases.enumerated() {
             let (width, labels) = entry
-            try fixture.writeTitlebarCodexUsage(percent: 60)
+            try writeCodexUsage(percent: 60)
             refresh(view)
             _ = view.fit(in: width)
             window.layoutIfNeeded()
@@ -879,7 +885,7 @@ final class AgentUsageTests: XCTestCase {
             XCTAssertTrue(window.firstResponder === claude)
 
             let updated = 70 + index
-            try fixture.writeTitlebarCodexUsage(percent: updated)
+            try writeCodexUsage(percent: updated)
             buttons[index % buttons.count].performClick(nil)
             waitUntil("以目前的用量形式點擊膠囊可重新讀取") {
                 view.usages.first { $0.provider == .codex }?.weekly?.usedPercent == Double(updated)

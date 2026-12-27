@@ -17,6 +17,8 @@ import AppKit
 @MainActor
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
+    var onWorkspaceClick: (() -> (() -> Void)?)?
+    private(set) lazy var departmentList: DepartmentSidebarView? = manager.departments.map { _ in DepartmentSidebarView() }
     /// 點 SSH 列、或選單的「連線」「再開一個區塊」，交給主視窗開啟（spec 5.3）。
     var onOpenSSH: ((SSHEntry.ID, WorkspaceID, SSHOpenMode) -> Void)?
 
@@ -39,7 +41,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var measuredTableWidth: CGFloat = 0
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
     /// 標題對齊到同一條線。
-    fileprivate static let contentLeading: CGFloat = 20
+    static let contentLeading: CGFloat = 20
     /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
     static let rowContentIndent = contentLeading - 16
     /// 群組成員的名稱比未分組的 Workspace 名稱多內縮的距離，一眼看得出屬於上面那一列。
@@ -168,9 +170,11 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.menu = makeContextMenu()
         // 連點的第二下不記：群組列會收合又展開；第一下切換 Workspace 讓列移動的話，第二下還會打到別列。
         tableView.onMouseDown = { [weak self] row, clickCount in
-            guard let self else { return }
+            guard let self else { return nil }
             pressedRowID = clickCount == 1 && rows.indices.contains(row) ? rows[row].id : nil
+            return workspaceID(atRow: row)
         }
+        tableView.onWorkspaceClick = { [weak self] in self?.onWorkspaceClick?() }
         // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置；
         // 窗格標題列或 Tab 拖到某一列上，則是把終端機搬到那個 Workspace。
         tableView.registerForDraggedTypes([Self.rowDragType, TerminalTransfer.pasteboardType])
@@ -190,18 +194,12 @@ final class WorkspaceSidebarViewController: NSViewController {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
-        let header = Typography.sectionHeaderMono("WORKSPACES")
-        // 沿 responder chain 交給 `MainWindowController.newWorkspace(_:)`，和 ⌘N 一樣先關掉蓋住的 GitLab 清單。
+        // 沿 responder chain 交給 `MainWindowController.newWorkspace(_:)`，和 ⌘N 一樣先關掉蓋住的檢視。
         let addButton = NSButton(
             image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Workspace") ?? NSImage(),
             target: nil, action: #selector(MainWindowController.newWorkspace(_:)))
-        addButton.bezelStyle = .accessoryBarAction
-        addButton.isBordered = false
-        addButton.toolTip = "新增 Workspace（⌘N）"
-        addButton.contentTintColor = .secondaryLabelColor
-        let headerRow = NSStackView(views: [header, NSView(), addButton])
-        headerRow.edgeInsets = NSEdgeInsets(
-            top: Spacing.gutter, left: Self.contentLeading, bottom: Spacing.tight, right: Spacing.small)
+        Self.styleSectionAddButton(addButton, hint: "新增 Workspace（⌘N）")
+        let headerRow = Self.makeSectionHeader("WORKSPACES", addButton: addButton)
 
         orphanedTaskArea.orientation = .vertical
         orphanedTaskArea.alignment = .leading
@@ -209,7 +207,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         orphanedTaskArea.edgeInsets = NSEdgeInsets(
             top: Spacing.small, left: Self.contentLeading, bottom: Spacing.small, right: Self.contentLeading)
         orphanedTaskArea.isHidden = true
-        let root = NSStackView(views: [headerRow, scrollView, orphanedTaskArea])
+        let sections: [NSView] = [departmentList].compactMap { $0 } + [headerRow, scrollView, orphanedTaskArea]
+        let root = NSStackView(views: sections)
         root.orientation = .vertical
         root.alignment = .width
         root.spacing = 0
@@ -220,6 +219,11 @@ final class WorkspaceSidebarViewController: NSViewController {
         }
         // 多出的高度交給 Workspace 清單，其他段維持內容高度。
         scrollView.setContentHuggingPriority(.defaultLow - 1, for: .vertical)
+        if departmentList != nil {
+            let workspaceRoom = scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: tableView.rowHeight * 3)
+            workspaceRoom.priority = .windowSizeStayPut - 5
+            workspaceRoom.isActive = true
+        }
         root.translatesAutoresizingMaskIntoConstraints = false
 
         // Sidebar 是全高的，會延伸到工具列與紅綠燈底下，上緣貼齊 safe area 避開它們。
@@ -421,6 +425,30 @@ final class WorkspaceSidebarViewController: NSViewController {
     }
 
     /// 把鍵盤焦點移到 Workspace 清單；之後可用方向鍵切換，按 Return 回到終端機。
+    var hasWorkspaceListFocus: Bool { view.window?.firstResponder === tableView }
+    var isTrackingCoveredWorkspaceClick: Bool { tableView.isTrackingCoveredWorkspaceClick }
+
+    static func styleSectionAddButton(_ button: NSButton, hint: String) {
+        button.bezelStyle = .accessoryBarAction
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.toolTip = hint
+        button.contentTintColor = .secondaryLabelColor
+    }
+
+    static func makeSectionHeader(_ title: String, addButton: NSButton, actions: [NSButton] = []) -> NSStackView {
+        let heading = Typography.sectionHeaderMono(title)
+        let row = NSStackView(views: [heading, NSView()] + actions + [addButton])
+        if !actions.isEmpty {
+            row.spacing = Spacing.tight
+            heading.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        row.alignment = .centerY
+        row.edgeInsets = NSEdgeInsets(top: 0, left: contentLeading, bottom: 0, right: Spacing.small)
+        row.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        return row
+    }
+
     func focusWorkspaceList() {
         view.window?.makeFirstResponder(tableView)
     }
@@ -1067,7 +1095,11 @@ final class SidebarTableView: NSTableView {
     /// ↑（false）與 ↓（true）；回傳 false 表示沒處理，照表格原本的行為。
     var onVerticalArrow: ((_ isDown: Bool) -> Bool)?
     /// 按下滑鼠時游標下的列與連點次數，在 AppKit 開始追蹤這次點擊之前回報。
-    var onMouseDown: ((_ row: Int, _ clickCount: Int) -> Void)?
+    var onMouseDown: ((_ row: Int, _ clickCount: Int) -> WorkspaceID?)?
+    var onWorkspaceClick: (() -> (() -> Void)?)?
+    private(set) var isTrackingCoveredWorkspaceClick = false
+    private var didBeginDrag = false
+    private var lastCoveredClick: (workspace: WorkspaceID, finish: () -> Void)?
     /// 鍵盤焦點改變：成為或不再是 first responder、視窗成為或不再是 key window。
     var onFocusChange: (() -> Void)?
     /// `becomeFirstResponder` 執行時視窗還沒把 first responder 換過來，所以自己記。
@@ -1113,14 +1145,36 @@ final class SidebarTableView: NSTableView {
     /// 群組前後的留白算在列高裡，`row(at:)` 會落在留白所屬的那一列，但留白不屬於任何項目：
     /// 點在留白不交給表格，不切換選取，也不觸發那一列的動作（例如未連線的 SSH 項目開始連線、群組收合）。
     override func mouseDown(with event: NSEvent) {
+        let previousClick = lastCoveredClick
+        lastCoveredClick = nil
         let point = convert(event.locationInWindow, from: nil)
         let row = row(at: point)
         if row >= 0, let rowView = rowView(atRow: row, makeIfNecessary: false) as? SidebarTableRowView,
            rowView.isInGap(convert(point, to: rowView)) {
             return
         }
-        onMouseDown?(row, event.clickCount)
+        let workspace = onMouseDown?(row, event.clickCount)
+        var finish: (() -> Void)?
+        if let workspace, event.clickCount <= 2 {
+            finish = onWorkspaceClick?()
+            if event.clickCount == 2, previousClick?.workspace == workspace {
+                finish = finish ?? previousClick?.finish
+            }
+        }
+        isTrackingCoveredWorkspaceClick = finish != nil
+        didBeginDrag = false
         super.mouseDown(with: event)
+        isTrackingCoveredWorkspaceClick = false
+        guard !didBeginDrag, let workspace, let finish else { return }
+        if event.clickCount == 1 { lastCoveredClick = (workspace, finish) }
+        finish()
+    }
+
+    override func beginDraggingSession(
+        with items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource
+    ) -> NSDraggingSession {
+        didBeginDrag = true
+        return super.beginDraggingSession(with: items, event: event, source: source)
     }
 
     override func keyDown(with event: NSEvent) {
