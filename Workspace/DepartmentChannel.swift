@@ -5,28 +5,38 @@ import OSLog
 @MainActor
 final class DepartmentChannel {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Departments")
-    private static let confirmationInterval: TimeInterval = 15
+    nonisolated private static let confirmationInterval: TimeInterval = 15
 
     struct CompletedTurn {
         let alertsUser: Bool
         let alert: AgentAlert
     }
 
+    enum TurnUpdate {
+        case inProgress
+        case completed(CompletedTurn)
+    }
+
     private struct Turn {
         let address: DepartmentDeliveryAddress
         let pid: Int32?
         let baseline: AgentActivity
+        let sentAt: Date
         let deadline: TimeInterval
         let previousOutbound: Set<DepartmentMessageID>
         var confirmed = false
 
-        func hasStarted(_ activity: AgentActivity) -> Bool {
-            activity.sessionId == baseline.sessionId && (
-                activity.status == .busy
-                    || (activity.statusChangedAt != nil && activity.statusChangedAt != baseline.statusChangedAt)
+        func confirmsDelivery(_ activity: AgentActivity, observedAt: TimeInterval) -> Bool {
+            guard activity.sessionId == baseline.sessionId else { return false }
+            let newStatusTime = activity.statusChangedAt.flatMap { $0 == baseline.statusChangedAt ? nil : $0 }
+            if observedAt <= deadline {
+                return activity.status == .busy || newStatusTime != nil
                     || (activity.lastReply != nil && activity.lastReply != baseline.lastReply)
                     || (activity.lastAnswer != nil && activity.lastAnswer != baseline.lastAnswer)
-            )
+            }
+            // 輪詢可能延後。CLI 的時間仍能證明訊息在期限內就已開始處理或處理完畢。
+            guard let changedAt = newStatusTime else { return false }
+            return changedAt >= sentAt && changedAt <= sentAt.addingTimeInterval(DepartmentChannel.confirmationInterval)
         }
     }
 
@@ -34,9 +44,9 @@ final class DepartmentChannel {
     private let workspaces: WorkspaceManager
     private let freshActivity: @MainActor (SessionID) async -> AgentActivity?
     private let clock: () -> TimeInterval
+    private let now: () -> Date
     private let inspectProcess: (Int32) -> AgentProcess?
     private var turns: [SessionID: Turn] = [:]
-    private var lastStatuses: [SessionID: AgentActivity.Status] = [:]
     private var scheduled: [DepartmentID: Task<Void, Never>] = [:]
     private var reservations: [DepartmentID: DepartmentDeliveryAddress] = [:]
     private var introductions: [SessionID: (baseline: AgentActivity, deadline: TimeInterval)] = [:]
@@ -44,28 +54,24 @@ final class DepartmentChannel {
     init(
         center: DepartmentCenter, workspaces: WorkspaceManager,
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        now: @escaping () -> Date = Date.init,
         inspectProcess: @escaping (Int32) -> AgentProcess? = AgentProcess.inspect,
         freshActivity: @escaping @MainActor (SessionID) async -> AgentActivity?
     ) {
         self.center = center
         self.workspaces = workspaces
         self.clock = clock
+        self.now = now
         self.inspectProcess = inspectProcess
         self.freshActivity = freshActivity
     }
 
     /// 先處理上一則的確認與回合結果，再交由 AgentMonitor 決定提示。
-    func observe(_ activities: [SessionID: AgentActivity]) -> [SessionID: CompletedTurn] {
+    func observe(_ activities: [SessionID: AgentActivity]) -> [SessionID: TurnUpdate] {
         let active = Dictionary(uniqueKeysWithValues: center.departments.compactMap { department in
             pane(for: department).map { ($0.sessionID, department) }
         })
-        lastStatuses = lastStatuses.filter { active[$0.key] != nil }
-        for sessionID in active.keys {
-            guard let activity = activities[sessionID], let status = activity.status else { continue }
-            if lastStatuses.updateValue(status, forKey: sessionID) == .idle, status == .busy {
-                workspaces.clearDepartmentDraft(in: sessionID, whenWorkBegan: activity.statusChangedAt)
-            }
-        }
+        workspaces.observeDepartmentDrafts(activities)
         introductions = introductions.filter { sessionID, brief in
             guard active[sessionID] != nil, clock() < brief.deadline else { return false }
             guard let activity = activities[sessionID] else { return true }
@@ -73,14 +79,14 @@ final class DepartmentChannel {
                 && activity.lastReply == brief.baseline.lastReply
         }
 
-        var completed: [SessionID: CompletedTurn] = [:]
+        var updates: [SessionID: TurnUpdate] = [:]
         for (sessionID, var turn) in turns {
             let session = workspaces.liveSession(sessionID)
             let matches = active[sessionID]?.id == turn.address.recipientID && session?.foregroundProcessID == turn.pid
             let activity = matches ? activities[sessionID] : nil
             if !turn.confirmed {
                 let now = clock()
-                if now <= turn.deadline, let activity, turn.hasStarted(activity) {
+                if let activity, turn.confirmsDelivery(activity, observedAt: now) {
                     guard report(turn.address, as: .delivered) else {
                         turns.removeValue(forKey: sessionID)
                         continue
@@ -92,15 +98,16 @@ final class DepartmentChannel {
                     turns.removeValue(forKey: sessionID)
                 }
             }
-            guard turn.confirmed else { continue }
-            if !matches || (activity != nil && activity?.sessionId != turn.baseline.sessionId) {
+            if turn.confirmed, !matches || (activity != nil && activity?.sessionId != turn.baseline.sessionId) {
                 turns.removeValue(forKey: sessionID)
-            } else if let activity, activity.isIdle {
-                completed[sessionID] = finish(turn, activity: activity)
+            } else if turn.confirmed, let activity, activity.isIdle {
+                updates[sessionID] = .completed(finish(turn, activity: activity))
                 turns.removeValue(forKey: sessionID)
+            } else if turns[sessionID] != nil, activity?.sessionId == turn.baseline.sessionId {
+                updates[sessionID] = .inProgress
             }
         }
-        return completed
+        return updates
     }
 
     func scheduleDeliveries(after activities: [SessionID: AgentActivity]) {
@@ -157,7 +164,7 @@ final class DepartmentChannel {
         }
 
         turns[pane.sessionID] = Turn(
-            address: delivery.address, pid: pid, baseline: current, deadline: clock() + Self.confirmationInterval,
+            address: delivery.address, pid: pid, baseline: current, sentAt: now(), deadline: clock() + Self.confirmationInterval,
             previousOutbound: Set(outbound(from: id).map(\.id)))
         session.sendText(DepartmentMessagePrompt.format(delivery.message, in: conversation))
         session.sendReturnKey()
@@ -176,7 +183,9 @@ final class DepartmentChannel {
         guard let workspace = workspaces.workspace(department.workspaceID) else { throw DepartmentLaunchError.missingDepartment }
         guard let socketPath = workspaces.departmentSocketPath else { throw DepartmentLaunchError.missingControlService }
         let directory = workspace.workingDirectory
-        if department.agentType == .codex, codexActive(in: directory) {
+        if department.agentType == .codex,
+           TabAgentLauncher(workspaces: workspaces, inspectProcess: inspectProcess)
+            .isCodexActive(in: WorkspaceManager.canonicalPath(directory)) {
             throw DepartmentLaunchError.codexAlreadyRunning
         }
         let launch = DepartmentAgentLaunch.launch(
@@ -203,9 +212,12 @@ final class DepartmentChannel {
               let session = workspaces.liveSession(sessionID) else { throw DepartmentLaunchError.paneUnavailable }
         try validateAdoption(department, session: session, id: sessionID, in: workspace)
         let pid = session.foregroundProcessID
+        let inputRevision = workspaces.departmentInputRevision(in: sessionID)
         guard let activity = await freshActivity(sessionID), activity.isIdle, !Task.isCancelled else {
             throw DepartmentLaunchError.notIdle
         }
+        // 讀檔期間新輸入可能已送出並被監看清除，仍須重試沿用以取得最新狀態。
+        guard inputRevision == workspaces.departmentInputRevision(in: sessionID) else { throw DepartmentLaunchError.notIdle }
         let current = try availableDepartment(id)
         guard let currentWorkspace = workspaces.workspace(workspaceID),
               workspaces.sessionID(for: pane, in: workspaceID) == sessionID,
@@ -233,25 +245,10 @@ final class DepartmentChannel {
         guard let department = center.departments.first(where: { $0.id == id }) else {
             throw DepartmentLaunchError.missingDepartment
         }
-        if pane(for: department) != nil || isStillLaunching(department) { throw DepartmentLaunchError.alreadyRunning }
-        return department
-    }
-
-    private func isStillLaunching(_ department: Department) -> Bool {
-        guard department.openedBySplex, let pane = department.paneID,
-              let id = workspaces.sessionID(for: pane, in: department.workspaceID),
-              let session = workspaces.liveSession(id) else { return false }
-        return session.codingAgent == nil && !session.isForegroundIdle
-    }
-
-    private func codexActive(in directory: String) -> Bool {
-        let canonical = WorkspaceManager.canonicalPath(directory)
-        if TabAgentLauncher(workspaces: workspaces, inspectProcess: inspectProcess).isCodexActive(in: canonical) { return true }
-        return center.departments.contains { department in
-            guard department.agentType == .codex, let workspace = workspaces.workspace(department.workspaceID),
-                  WorkspaceManager.canonicalPath(workspace.workingDirectory) == canonical else { return false }
-            return isStillLaunching(department)
+        if pane(for: department) != nil || workspaces.launchingDepartmentDirectory(department) != nil {
+            throw DepartmentLaunchError.alreadyRunning
         }
+        return department
     }
 
     private func report(_ address: DepartmentDeliveryAddress, as outcome: DepartmentDeliveryOutcome) -> Bool {

@@ -84,6 +84,90 @@ final class DepartmentLaunchTests: XCTestCase {
         XCTAssertTrue(terminal.sentTexts.first?.contains("你是 Splex 的 EMS 部門") == true)
     }
 
+    func testRejectsAdoptionWhenPaneIsBusyOrUserHasADraft() async throws {
+        enum Blocker: CaseIterable { case busy, existingDraft, typingDuringReread, typingThenFinishingDuringReread }
+        for blocker in Blocker.allCases {
+            let store = try DepartmentTestScene()
+            let engine = FakeTerminalEngine()
+            let manager = makeManager(engine: engine, center: store.center)
+            let workspace = try manager.createWorkspace(name: "EMS", workingDirectory: "/ems", linkToProject: false)
+            let pane = try XCTUnwrap(manager.workspace(workspace)?.selectedTab?.activePaneID)
+            let session = try XCTUnwrap(manager.sessionID(for: pane, in: workspace))
+            let terminal = try XCTUnwrap(engine.createdSessions.first)
+            terminal.codingAgent = .claude
+            let department = try store.add("EMS", workspaceID: workspace, agent: .claude)
+            if blocker == .existingDraft { terminal.simulateUserInput() }
+            let channel = DepartmentChannel(center: store.center, workspaces: manager) { _ in
+                if blocker == .typingDuringReread { terminal.simulateUserInput() }
+                if blocker == .typingThenFinishingDuringReread {
+                    terminal.simulateUserInput(submitted: true)
+                    manager.observeDepartmentDrafts([session: AgentActivity(
+                        sessionId: "claude", status: .idle, statusChangedAt: Date().addingTimeInterval(1),
+                        lastAnswer: "完成", subagents: [])])
+                    XCTAssertFalse(manager.departmentHasDraft(in: session), "讀取期間已看到草稿送出的證據")
+                }
+                return AgentActivity(sessionId: "claude", status: blocker == .busy ? .busy : .idle,
+                                     statusChangedAt: nil, lastAnswer: nil, subagents: [])
+            }
+
+            do {
+                try await channel.adoptPane(pane, for: department.id)
+                XCTFail("應拒絕沿用：\(blocker)")
+            } catch DepartmentLaunchError.notIdle {}
+            XCTAssertNil(manager.department(at: pane, in: workspace))
+            XCTAssertTrue(terminal.sentTexts.isEmpty)
+            XCTAssertEqual(terminal.sentReturnKeys, 0)
+        }
+    }
+
+    func testStartingCodexDepartmentBlocksAnotherCodexTabUntilShellReturns() throws {
+        let store = try DepartmentTestScene()
+        let engine = FakeTerminalEngine()
+        let manager = makeManager(engine: engine, center: store.center)
+        let workspace = try manager.createWorkspace(name: "SITE", workingDirectory: "/site", linkToProject: false)
+        let pane = try XCTUnwrap(manager.workspace(workspace)?.selectedTab?.activePaneID)
+        let department = try store.add("SITE", workspaceID: workspace, agent: .codex)
+        let channel = DepartmentChannel(center: store.center, workspaces: manager) { _ in nil }
+        try channel.openTab(for: department.id)
+        let terminal = try XCTUnwrap(engine.createdSessions.last)
+        let launcher = TabAgentLauncher(workspaces: manager)
+        let origin = TaskOrigin(workspaceID: workspace, paneID: pane, workspaceName: "SITE")
+        let request = TabAgentRequest(name: "另一個", prompt: "測試", agentType: .codex, workingDirectory: "/site")
+
+        XCTAssertThrowsError(try launcher.launch(request, by: origin)) {
+            guard case TabAgentLaunchError.codexAlreadyRunning = $0 else { return XCTFail("應拒絕同目錄的 Codex") }
+        }
+        XCTAssertEqual(engine.createdSessions.count, 2)
+        terminal.isAtShellPrompt = true
+        XCTAssertNoThrow(try launcher.launch(request, by: origin))
+    }
+
+    func testUnassignedClaudeCanBeAdoptedAfterItsDraftIsSubmitted() async throws {
+        let store = try DepartmentTestScene()
+        let engine = FakeTerminalEngine()
+        let manager = makeManager(engine: engine, center: store.center)
+        let workspace = try manager.createWorkspace(name: "EMS", workingDirectory: "/ems", linkToProject: false)
+        let tab = try XCTUnwrap(manager.workspace(workspace)?.selectedTab)
+        let session = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+        let terminal = try XCTUnwrap(engine.createdSessions.first)
+        terminal.codingAgent = .claude
+        let department = try store.add("EMS", workspaceID: workspace, agent: .claude)
+        let beforeInput = Date()
+        let idle = AgentActivity(sessionId: "claude", status: .idle, statusChangedAt: beforeInput.addingTimeInterval(2),
+                                 lastAnswer: "完成", subagents: [])
+        let channel = DepartmentChannel(center: store.center, workspaces: manager) { _ in idle }
+        _ = channel.observe([session: AgentActivity(sessionId: "claude", status: .idle, statusChangedAt: beforeInput,
+                                                     lastAnswer: nil, subagents: [])])
+        terminal.simulateUserInput()
+        terminal.simulateUserInput(submitted: true)
+        _ = channel.observe([session: idle])
+
+        try await channel.adoptPane(tab.activePaneID, for: department.id)
+
+        XCTAssertEqual(manager.department(at: tab.activePaneID, in: workspace)?.id, department.id)
+        XCTAssertEqual(terminal.sentReturnKeys, 1)
+    }
+
     func testCannotOpenCodexDepartmentInDirectoryWithRunningCodex() throws {
         let store = try DepartmentTestScene()
         let engine = FakeTerminalEngine()

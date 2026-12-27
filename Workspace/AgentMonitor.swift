@@ -270,9 +270,17 @@ final class AgentMonitor {
             }
             manager.setAgentWaiting(agentWaiting(of: activity, agent: agent, sessionID: sessionID), for: sessionID)
             manager.setAgentIdle(activity.isIdle, for: sessionID)
-            let departmentTurn = departmentTurns[sessionID]
+            let turnUpdate = departmentTurns[sessionID]
+            let departmentTurn: DepartmentChannel.CompletedTurn? = if case .completed(let completed) = turnUpdate {
+                completed
+            } else { nil }
             var alerts = activity.alerts(after: previous[sessionID])
-            if let departmentTurn { alerts.insert(departmentTurn.alert) }
+            if turnUpdate != nil {
+                alerts = alerts.filter { alert in
+                    if case .answered = alert { return false }
+                    return true
+                }
+            }
             defer { knownAlerts[sessionID] = alerts }
             // 第一次對應到時 `knownAlerts` 還沒有紀錄會提早結束這一輪，所以在忙的通知要放在那之前。
             if activity.status?.isWorking == true, let workspaceID = workspaceID(of: sessionID) {
@@ -280,12 +288,14 @@ final class AgentMonitor {
             }
             guard let known = knownAlerts[sessionID] ?? (departmentTurn == nil ? nil : []) else { continue }
             for alert in alerts.subtracting(known).sorted(by: { $0.summary < $1.summary }) {
-                if case .answered = alert {
-                    if departmentTurn?.alertsUser != false { manager.raiseAgentAlert(alert, for: sessionID) }
-                    if let workspaceID = workspaceID(of: sessionID) { onAgentAnswered?(sessionID, agent, workspaceID) }
-                } else {
-                    manager.raiseAgentAlert(alert, for: sessionID)
+                manager.raiseAgentAlert(alert, for: sessionID)
+                if case .answered = alert, let workspaceID = workspaceID(of: sessionID) {
+                    onAgentAnswered?(sessionID, agent, workspaceID)
                 }
+            }
+            if let departmentTurn {
+                if departmentTurn.alertsUser { manager.raiseAgentAlert(departmentTurn.alert, for: sessionID) }
+                if let workspaceID = workspaceID(of: sessionID) { onAgentAnswered?(sessionID, agent, workspaceID) }
             }
             if !alerts.contains(where: \.isWaiting) {
                 manager.withdrawAgentWaiting(for: sessionID)

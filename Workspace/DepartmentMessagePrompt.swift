@@ -3,8 +3,8 @@ import Foundation
 enum DepartmentMessagePrompt {
     static func format(_ message: DepartmentMessage, in conversation: DepartmentConversation) -> String {
         let sender = singleLine(conversation.senderName(message.sender))
-        let topic = singleLine(conversation.topic)
-        let source = message.sender == .user ? "使用者插話" : "部門訊息｜寄件人 \(sender)"
+        let topic = headerField(singleLine(conversation.topic))
+        let source = message.sender == .user ? "使用者插話" : "部門訊息｜寄件人 \(headerField(sender))"
         let header = "Splex \(source)｜主題 \(topic)｜對話 ID \(conversation.id)"
         let body = sanitized(message.body).components(separatedBy: "\n").map { "> \($0)" }.joined(separator: "\n")
         let instruction: String
@@ -23,10 +23,15 @@ enum DepartmentMessagePrompt {
         sanitized(text).components(separatedBy: "\n").joined(separator: " ").replacingOccurrences(of: "\t", with: " ")
     }
 
+    private static func headerField(_ text: String) -> String {
+        text.replacingOccurrences(of: "｜", with: #"\u{FF5C}"#)
+            .replacingOccurrences(of: "|", with: #"\u{7C}"#)
+    }
+
     private static func sanitized(_ text: String) -> String {
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
         let scalars = normalized.unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
-            if scalar == "\t" { return scalar }
+            if scalar == "\t" || scalar == "\u{200D}" { return scalar }
             if CharacterSet.newlines.contains(scalar) { return "\n" }
             return CharacterSet.controlCharacters.contains(scalar) ? nil : scalar
         }

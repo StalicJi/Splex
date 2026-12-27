@@ -378,7 +378,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitForLine(in: session, description: "拖進來的文字原樣輸入") { $0 == "dropped-text" }
     }
 
-    /// 使用預設登入 Shell，確認它能執行指令並從 PATH 找到隔離的 Claude 替身。
+    /// 使用預設登入 Shell 載入暫存設定，確認它能從設定檔加進 PATH 的目錄找到替身。
     func testDefaultLoginShellHasUserPath() throws {
         let configDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("SplexClaudeVersion-\(UUID().uuidString)", isDirectory: true)
@@ -388,6 +388,9 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         try "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf '%s\\n' 'Claude Code fixture'\n"
             .write(to: stub, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+        try #"export PATH="$CLAUDE_CONFIG_DIR:$PATH""#
+            .appending("\n")
+            .write(to: configDirectory.appending(path: ".zprofile"), atomically: true, encoding: .utf8)
         let configuration = TerminalSessionConfiguration(environment: [
             "HOME": configDirectory.path, "ZDOTDIR": configDirectory.path,
             "CLAUDE_CONFIG_DIR": configDirectory.path,
@@ -397,7 +400,7 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         run("echo \"Hello Splex\"", in: session)
         waitForLine(in: session, timeout: 30, description: "預設 Shell 啟動並執行指令") { $0 == "Hello Splex" }
 
-        run(#"PATH="$CLAUDE_CONFIG_DIR:$PATH"; if [ "$(command -v claude)" = "$CLAUDE_CONFIG_DIR/claude" ]; then claude --version; fi"#, in: session)
+        run(#"if [ "$(command -v claude)" = "$CLAUDE_CONFIG_DIR/claude" ]; then claude --version; fi"#, in: session)
         waitForLine(in: session, timeout: 30, description: "透過 PATH 執行假 claude --version") { $0 == "Claude Code fixture" }
     }
 

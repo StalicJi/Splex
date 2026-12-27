@@ -130,7 +130,7 @@ final class WorkspaceManager {
     private let sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])?
     let departments: DepartmentCenter?
     let departmentSocketPath: String?
-    private var departmentDraftInput: [SessionID: Date] = [:]
+    private var departmentDrafts = DepartmentDraftTracker()
     /// 每次 `refreshStatuses()` 結束都會呼叫，狀態沒變也一樣；供等待中的請求每一輪重新檢查。
     var afterStatusRefresh: (() -> Void)?
     /// 每個 Session 上次查對話的時間：標題變動很頻繁（AI CLI 工作中會一直更新），不必每次都讀狀態檔。
@@ -1578,7 +1578,7 @@ final class WorkspaceManager {
         let launchedCount = launchedSSH.count
         launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
         reconnectableSessions = reconnectableSessions.filter(sessions.isLive)
-        departmentDraftInput = departmentDraftInput.filter { sessions.isLive($0.key) }
+        departmentDrafts.retainLiveSessions(sessions.isLive)
         resumesInProgress = resumesInProgress.filter { sessions.isLive($0.key) }
         claudeBackgroundSessions = claudeBackgroundSessions.filter(sessions.isLive)
         commandTracker.retain { sessions.isLive($0) }
@@ -1874,9 +1874,16 @@ extension WorkspaceManager: TerminalSessionDelegate {
     /// 使用者在終端機裡輸入就是回應了它，連回答完成也清掉（The Answered Rule）。
     /// 按過鍵的 Shell 也不能再被重用；這和有沒有提示無關，所以要在判斷提示之前處理。
     func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {
+        terminalSession(session, didReceiveUserInputWithReturn: false)
+    }
+
+    func terminalSession(_ session: TerminalSession, didReceiveUserInputWithReturn submitted: Bool) {
         guard let (workspaceID, sessionID) = location(of: session) else { return }
-        if let paneID = pane(of: sessionID, in: workspaceID), department(at: paneID, in: workspaceID) != nil {
-            departmentDraftInput[sessionID] = now()
+        if departments != nil {
+            let assigned = pane(of: sessionID, in: workspaceID).flatMap { department(at: $0, in: workspaceID) }
+            if assigned != nil || session.codingAgent == .claude {
+                departmentDrafts.record(in: sessionID, at: now(), submitted: submitted)
+            }
         }
         reconnectableSessions.remove(sessionID)
         guard pendingAttention.remove(sessionID) else { return }
@@ -1887,13 +1894,22 @@ extension WorkspaceManager: TerminalSessionDelegate {
         departments?.departments.first { $0.workspaceID == workspace && $0.paneID == pane }
     }
 
-    func departmentHasDraft(in session: SessionID) -> Bool { departmentDraftInput[session] != nil }
+    /// 部門已開出窗格，但 CLI 尚未成為前景程序。回到 Shell 提示字元時不再佔用目錄。
+    func launchingDepartmentDirectory(_ department: Department) -> String? {
+        guard department.openedBySplex, let pane = department.paneID, let workspace = workspace(department.workspaceID),
+              let id = sessionID(for: pane, in: workspace.id), let session = liveSession(id),
+              session.codingAgent == nil, !session.isForegroundIdle else { return nil }
+        return workingDirectory(ofPane: pane, in: workspace) ?? workspace.workingDirectory
+    }
 
-    func clearDepartmentDraft(in session: SessionID, whenWorkBegan startedAt: Date?) {
-        guard let inputAt = departmentDraftInput[session] else { return }
-        // 工作開始到下一輪讀取之間，使用者仍可能輸入下一段文字。
-        if let startedAt, inputAt >= startedAt { return }
-        departmentDraftInput.removeValue(forKey: session)
+    func departmentHasDraft(in session: SessionID) -> Bool { departmentDrafts.hasDraft(in: session) }
+
+    func departmentInputRevision(in session: SessionID) -> Int { departmentDrafts.inputRevision(in: session) }
+
+    func observeDepartmentDrafts(_ activities: [SessionID: AgentActivity]) {
+        for (sessionID, activity) in activities where sessions.isLive(sessionID) {
+            departmentDrafts.observe(activity, in: sessionID)
+        }
     }
 
     /// claude 窗格送的桌面通知（閒置、等授權）不標示：`AgentMonitor` 讀登記檔已經提出回答完成與在等你，

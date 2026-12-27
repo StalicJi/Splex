@@ -48,8 +48,14 @@ final class GhosttyTerminalSession: TerminalSession {
         }
         surfaceView.onUserInput = { [weak self] in
             guard let self else { return }
-            self.delegate?.terminalSessionDidReceiveUserInput(self)
+            self.delegate?.terminalSession(self, didReceiveUserInputWithReturn: self.isSubmittingInput)
         }
+    }
+
+    private var isSubmittingInput: Bool {
+        guard let event = NSApp.currentEvent, event.type == .keyDown, !surfaceView.hasMarkedText(),
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        return Int(event.keyCode) == kVK_Return || Int(event.keyCode) == kVK_ANSI_KeypadEnter
     }
 
     deinit {
