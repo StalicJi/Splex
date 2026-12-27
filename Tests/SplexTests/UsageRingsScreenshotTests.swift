@@ -31,15 +31,14 @@ final class UsageRingsScreenshotTests: XCTestCase {
             try fixture.writeTitlebarCodexUsage(percent: 64)
             refresh(usage)
             let output = try screenshotOutput()
-            let dark = [("dark", NSAppearance.Name.darkAqua)]
             try checkTitlebar(usage, in: window, output: output, filePrefix: "titlebar-logo-high", ringPercents: [82, 64],
-                              texts: ["5h 82%  7d 56%", "7d 64%"], appearances: dark)
+                              texts: ["5h 82%  7d 56%", "7d 64%"])
 
             try FileManager.default.removeItem(at: snapshot)
             refresh(usage)
             XCTAssertEqual(usage.claudeState, .notConnected)
             try checkTitlebar(usage, in: window, output: output, filePrefix: "titlebar-logo-connect", ringPercents: [nil, 64],
-                              texts: ["啟用用量", "7d 64%"], appearances: dark)
+                              texts: ["啟用用量", "7d 64%"])
         }
     }
 
@@ -259,9 +258,9 @@ final class UsageRingsScreenshotTests: XCTestCase {
             XCTAssertFalse(usage.isHiddenOrHasHiddenAncestor)
             XCTAssertEqual(rings.map(\.percent), ringPercents)
             XCTAssertEqual(labels.map(\.stringValue), texts)
-            var logos: [NSImageView] = []
+            var logos: [AgentUsageLogoView] = []
             for (ring, agent) in zip(rings, [CodingAgent.claude, .codex]) {
-                let logo = try XCTUnwrap(descendants(of: NSImageView.self, in: ring).first)
+                let logo = try XCTUnwrap(descendants(of: AgentUsageLogoView.self, in: ring).first)
                 XCTAssertEqual(try XCTUnwrap(logo.image), try XCTUnwrap(agent.icon), filename)
                 XCTAssertFalse(logo.isHiddenOrHasHiddenAncestor, filename)
                 let logoFrame = logo.convert(logo.bounds, to: ring)
@@ -297,7 +296,48 @@ final class UsageRingsScreenshotTests: XCTestCase {
 
             let image = try capture(root, in: titlebar, appearance: window.effectiveAppearance)
             try assertCapsulePixels(in: image, titlebar: titlebar, root: root, usage: usage)
+            try assertLogoColors(in: image, titlebar: titlebar, root: root, logos: logos, codexLabel: labels.last, name: filename)
             try save(image, as: filename, output: output)
+        }
+    }
+
+    private func assertLogoColors(
+        in image: NSBitmapImageRep, titlebar: NSRect, root: NSView, logos: [NSView], codexLabel: NSTextField?, name: String
+    ) throws {
+        var codexColor = NSColor.labelColor
+        root.effectiveAppearance.performAsCurrentDrawingAppearance {
+            let background = AgentUsageStatusView.capsuleFillColor.composited(over: Chrome.titlebar)
+            codexColor = NSColor.labelColor.composited(over: background)
+        }
+        let colors = [NSColor(srgbRed: 217 / 255, green: 119 / 255, blue: 87 / 255, alpha: 1), codexColor]
+        let names = ["Claude 標誌", "OpenAI 標誌"]
+        let scale = CGFloat(image.pixelsWide) / titlebar.width
+
+        // 搜尋每個字形覆蓋最完整的像素，避開抗鋸齒邊緣與圓環的進度色。
+        func closestColor(in frame: NSRect, to color: NSColor, label: String) throws {
+            var best = CGFloat.infinity
+            var sample: NSColor?
+            for y in stride(from: frame.minY + 0.5 / scale, to: frame.maxY, by: 1 / scale) {
+                for x in stride(from: frame.minX + 0.5 / scale, to: frame.maxX, by: 1 / scale) {
+                    let candidate = try pixel(in: image, rect: titlebar, x: x, y: y)
+                    let error = max(abs(candidate.redComponent - color.redComponent),
+                                    abs(candidate.greenComponent - color.greenComponent),
+                                    abs(candidate.blueComponent - color.blueComponent))
+                    if error < best {
+                        best = error
+                        sample = candidate
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(best, 0.08, "\(name) \(label)，預期 \(color)，最接近的像素 \(String(describing: sample))")
+        }
+
+        for (index, logo) in logos.enumerated() {
+            let frame = logo.convert(logo.bounds, to: root)
+            try closestColor(in: frame, to: colors[index], label: names[index])
+        }
+        if let codexLabel {
+            try closestColor(in: codexLabel.convert(codexLabel.bounds, to: root), to: codexColor, label: "Codex 百分比")
         }
     }
 

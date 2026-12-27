@@ -449,8 +449,6 @@ final class AgentUsageRingView: NSView {
     static let diameter: CGFloat = 18
     private static let logoSize: CGFloat = 10
     private static let lineWidth: CGFloat = 2
-    private let agent: CodingAgent
-    private let logo = NSImageView()
     var percent: Int? {
         didSet {
             if oldValue != percent { needsDisplay = true }
@@ -458,12 +456,9 @@ final class AgentUsageRingView: NSView {
     }
 
     init(agent: CodingAgent) {
-        self.agent = agent
         super.init(frame: .zero)
         setAccessibilityElement(false)
-        logo.setAccessibilityElement(false)
-        logo.image = agent.icon
-        logo.imageScaling = .scaleProportionallyUpOrDown
+        let logo = AgentUsageLogoView(agent: agent)
         logo.translatesAutoresizingMaskIntoConstraints = false
         addSubview(logo)
         NSLayoutConstraint.activate([
@@ -472,7 +467,6 @@ final class AgentUsageRingView: NSView {
             logo.widthAnchor.constraint(equalToConstant: Self.logoSize),
             logo.heightAnchor.constraint(equalToConstant: Self.logoSize),
         ])
-        updateLogoTint()
     }
 
     @available(*, unavailable)
@@ -486,16 +480,7 @@ final class AgentUsageRingView: NSView {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateLogoTint()
         needsDisplay = true
-    }
-
-    private func updateLogoTint() {
-        // 工具列可離屏繪製，依圓環所在的外觀先解析 template 圖的顏色。
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let tint = agent.iconTint
-            logo.contentTintColor = tint.usingColorSpace(.sRGB) ?? tint
-        }
     }
 
     func strokeColor() -> NSColor {
@@ -525,5 +510,43 @@ final class AgentUsageRingView: NSView {
         arc.lineWidth = Self.lineWidth
         arc.lineCapStyle = .round
         arc.stroke()
+    }
+}
+
+@MainActor
+final class AgentUsageLogoView: NSView {
+    private let agent: CodingAgent
+    let image: NSImage?
+
+    init(agent: CodingAgent) {
+        self.agent = agent
+        image = agent.icon
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("AgentUsageLogoView 不支援從 Interface Builder 建立")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image, let context = NSGraphicsContext.current?.cgContext else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let tint = agent.iconTint
+            let color = tint.usingColorSpace(.sRGB) ?? tint
+            // 在目前的顯示倍率繪製向量圖，再用其透明度遮罩填色，避免工具列替 template 圖套用灰階。
+            context.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil)
+            image.draw(in: bounds)
+            context.setBlendMode(.sourceIn)
+            context.setFillColor(color.cgColor)
+            context.fill(bounds)
+            context.endTransparencyLayer()
+        }
     }
 }

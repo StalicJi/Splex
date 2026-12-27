@@ -344,7 +344,7 @@ final class AgentUsageTests: XCTestCase {
             XCTAssertEqual(labelFrame.minX - ringFrame.maxX, 4, accuracy: 0.5)
             XCTAssertEqual(button.bounds.maxX - labelFrame.maxX, 6, accuracy: 0.5)
 
-            let logo = try XCTUnwrap(descendants(of: NSImageView.self, in: ring).first)
+            let logo = try XCTUnwrap(descendants(of: AgentUsageLogoView.self, in: ring).first)
             XCTAssertEqual(try XCTUnwrap(logo.image), try XCTUnwrap(agent.icon))
             XCTAssertFalse(logo.isHiddenOrHasHiddenAncestor)
             let logoFrame = logo.convert(logo.bounds, to: ring)
@@ -369,7 +369,7 @@ final class AgentUsageTests: XCTestCase {
                 let ring = try XCTUnwrap(descendants(of: AgentUsageRingView.self, in: button).first)
                 XCTAssertNil(ring.percent)
                 XCTAssertTrue(button.accessibilityLabel()?.localizedCaseInsensitiveContains("Claude") == true)
-                let logo = try XCTUnwrap(descendants(of: NSImageView.self, in: ring).first)
+                let logo = try XCTUnwrap(descendants(of: AgentUsageLogoView.self, in: ring).first)
                 XCTAssertEqual(try XCTUnwrap(logo.image), try XCTUnwrap(CodingAgent.claude.icon))
                 XCTAssertFalse(logo.isHiddenOrHasHiddenAncestor)
             }
@@ -389,10 +389,19 @@ final class AgentUsageTests: XCTestCase {
         let view = AgentUsageStatusView(usageSource: fixture.source, now: { now })
         view.appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
         refresh(view)
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 48))
+        host.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            view.centerYAnchor.constraint(equalTo: host.centerYAnchor),
+        ])
+        host.layoutSubtreeIfNeeded()
         let rings = descendants(of: AgentUsageRingView.self, in: view)
         XCTAssertEqual(rings.count, 2)
-        let logos = try rings.map { try XCTUnwrap(descendants(of: NSImageView.self, in: $0).first) }
-        let darkCodex = try XCTUnwrap(logos.last?.contentTintColor)
+        let claude = try XCTUnwrap(descendants(of: AgentUsageLogoView.self, in: rings.first).first)
+        let codex = try XCTUnwrap(descendants(of: AgentUsageLogoView.self, in: rings.last).first)
+        let darkCodex = try renderedLogoColor(codex)
+        let darkClaude = try renderedLogoColor(claude)
 
         for (percent, expectedStroke) in [(49, TechAccent.color), (50, NSColor.systemOrange),
                                           (80, NSColor.systemRed), (100, NSColor.systemRed)] {
@@ -400,18 +409,45 @@ final class AgentUsageTests: XCTestCase {
             refresh(view)
             XCTAssertEqual(rings.last?.percent, percent)
             XCTAssertEqual(rings.last?.strokeColor(), expectedStroke)
-            XCTAssertEqual(logos.last?.contentTintColor, darkCodex)
-            XCTAssertEqual(logos.first?.contentTintColor, CodingAgent.claude.iconTint.usingColorSpace(.sRGB))
+            XCTAssertEqual(try renderedLogoColor(codex), darkCodex)
+            XCTAssertEqual(try renderedLogoColor(claude), darkClaude)
         }
 
         view.appearance = try XCTUnwrap(NSAppearance(named: .aqua))
-        let lightCodex = try XCTUnwrap(logos.last?.contentTintColor)
+        let lightCodex = try renderedLogoColor(codex)
         XCTAssertGreaterThan(darkCodex.relativeLuminance, 0.5)
         XCTAssertLessThan(lightCodex.relativeLuminance, 0.5)
-        XCTAssertEqual(logos.first?.contentTintColor, CodingAgent.claude.iconTint.usingColorSpace(.sRGB))
-        view.effectiveAppearance.performAsCurrentDrawingAppearance {
-            XCTAssertEqual(lightCodex, NSColor.labelColor.usingColorSpace(.sRGB))
+        XCTAssertEqual(try renderedLogoColor(claude), darkClaude)
+        XCTAssertEqual(darkClaude.redComponent, 217 / 255, accuracy: 0.03)
+        XCTAssertEqual(darkClaude.greenComponent, 119 / 255, accuracy: 0.03)
+        XCTAssertEqual(darkClaude.blueComponent, 87 / 255, accuracy: 0.03)
+    }
+
+    private func renderedLogoColor(_ logo: AgentUsageLogoView) throws -> NSColor {
+        let width = Int(logo.bounds.width * 2)
+        let height = Int(logo.bounds.height * 2)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        context.cgContext.scaleBy(x: 2, y: 2)
+        context.cgContext.clear(logo.bounds)
+        logo.draw(logo.bounds)
+
+        var sample = NSColor.clear
+        for y in 0..<height {
+            for x in 0..<width {
+                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                   color.alphaComponent > sample.alphaComponent {
+                    sample = color
+                }
+            }
         }
+        XCTAssertGreaterThan(sample.alphaComponent, 0.5, "標誌有實際繪製的像素")
+        return sample.resolvedSRGB
     }
 
     func testStatusViewShowsEnabledProvidersOnly() throws {
@@ -829,7 +865,7 @@ final class AgentUsageTests: XCTestCase {
             XCTAssertEqual(rings.map(\.percent), [42, 60])
             assertCapsuleProviders([.claude, .codex], in: view)
             for (button, ring) in zip(buttons, rings) {
-                XCTAssertTrue(descendants(of: NSImageView.self, in: ring).first?.isHiddenOrHasHiddenAncestor == false)
+                XCTAssertTrue(descendants(of: AgentUsageLogoView.self, in: ring).first?.isHiddenOrHasHiddenAncestor == false)
                 if labels.isEmpty {
                     XCTAssertEqual(button.bounds.width, 24, accuracy: 0.5)
                     XCTAssertEqual(button.bounds.height, 24, accuracy: 0.5)
