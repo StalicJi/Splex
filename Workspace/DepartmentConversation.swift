@@ -189,7 +189,7 @@ extension DepartmentMessage {
 extension DepartmentPauseReason {
     var notice: String {
         switch self {
-        case .user: "你暫停了這段對話"
+        case .user: "使用者暫停了這段對話"
         case .messageLimit: "已達來回次數上限，對話暫停"
         case .usage: "5h 用量已達 80%，對話暫停"
         case .reopenedApp: "Splex 重新開啟，對話暫停"
@@ -205,13 +205,13 @@ extension DepartmentDocument {
         for index in conversations.elements.indices {
             let conversation = conversations.elements[index]
             guard conversation.state != .ended else { continue }
-            var notices: [String] = []
-            if isAllPaused && !previous.isAllPaused { notices.append("你暫停了所有對話") }
-            if case .paused(let reason) = conversation.state, conversation.state != oldStates[conversation.id] {
-                notices.append(reason.notice)
+            if isAllPaused && !previous.isAllPaused {
+                conversations.elements[index].history.elements.append(.system(.init(
+                    body: "使用者暫停了所有對話", createdAt: timestamp, kind: .allPaused)))
             }
-            for body in notices {
-                conversations.elements[index].history.elements.append(.system(.init(body: body, createdAt: timestamp)))
+            if case .paused(let reason) = conversation.state, conversation.state != oldStates[conversation.id] {
+                conversations.elements[index].history.elements.append(.system(.init(
+                    body: reason.notice, createdAt: timestamp, kind: reason == .user ? .manualPause : .automaticPause)))
             }
         }
     }

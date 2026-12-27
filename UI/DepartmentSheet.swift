@@ -18,6 +18,11 @@ final class DepartmentSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         case conversation([Department])
     }
 
+    private enum LaunchChoice {
+        case newTab(TaskAgent)
+        case pane(PaneID)
+    }
+
     enum Submission {
         case create(DepartmentDraft)
         case edit(DepartmentID, name: String, duty: String)
@@ -63,7 +68,13 @@ final class DepartmentSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         case .create(let workspaces):
             panel.title = "新增部門"
             save.title = "建立"
-            workspace.addItems(withTitles: workspaces.map(\.workspace.name))
+            let duplicateNames = Dictionary(grouping: workspaces, by: \.workspace.name)
+            for choice in workspaces {
+                let model = choice.workspace
+                let title = duplicateNames[model.name, default: []].count > 1
+                    ? "\(model.name) · \(model.workingDirectory)" : model.name
+                appendChoice(title, value: model.id, to: workspace)
+            }
             fields = [field("名稱", name, issue: nameIssue), field("職責", duty, issue: dutyIssue),
                       field("Workspace", workspace), field("執行方式", launch, issue: launchIssue)]
             loadWorkspace()
@@ -76,9 +87,13 @@ final class DepartmentSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         case .conversation(let departments):
             panel.title = "新增對話"
             save.title = "開始對話"
-            first.addItems(withTitles: departments.map(\.name))
-            second.addItems(withTitles: departments.map(\.name))
-            second.selectItem(at: 1)
+            for department in departments {
+                appendChoice(department.name, value: department.id, to: first)
+                appendChoice(department.name, value: department.id, to: second)
+            }
+            if let id = departments.dropFirst().first?.id {
+                second.select(second.itemArray.first { $0.representedObject as? DepartmentID == id })
+            }
             loadRecipients()
             let editor = NSScrollView()
             editor.borderType = .bezelBorder
@@ -134,18 +149,50 @@ final class DepartmentSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         refresh()
     }
 
+    private func appendChoice(_ title: String, value: Any, to popup: NSPopUpButton) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.representedObject = value
+        popup.menu?.addItem(item)
+        if popup.selectedItem == nil { popup.select(item) }
+    }
+
+    private var selectedWorkspace: WorkspaceChoice? {
+        guard case .create(let choices) = mode, let id = workspace.selectedItem?.representedObject as? WorkspaceID else {
+            return nil
+        }
+        return choices.first { $0.workspace.id == id }
+    }
+
+    private var chosenLaunch: LaunchChoice? { launch.selectedItem?.representedObject as? LaunchChoice }
+
+    private var participants: (first: DepartmentID, second: DepartmentID)? {
+        guard let a = first.selectedItem?.representedObject as? DepartmentID,
+              let b = second.selectedItem?.representedObject as? DepartmentID, a != b else { return nil }
+        return (a, b)
+    }
+
     private func loadWorkspace() {
-        guard case .create(let choices) = mode, choices.indices.contains(workspace.indexOfSelectedItem) else { return }
-        let selected = choices[workspace.indexOfSelectedItem]
-        if !editedName { name.stringValue = selected.project }
+        guard let selectedWorkspace else { return }
+        if !editedName { name.stringValue = selectedWorkspace.project }
         launch.removeAllItems()
-        launch.addItems(withTitles: ["新分頁 claude", "新分頁 codex"] + selected.panes.map { "沿用 · \($0.title)" })
+        appendChoice("新分頁 claude", value: LaunchChoice.newTab(.claude), to: launch)
+        appendChoice("新分頁 codex", value: LaunchChoice.newTab(.codex), to: launch)
+        for pane in selectedWorkspace.panes {
+            appendChoice("沿用 · \(pane.title)", value: LaunchChoice.pane(pane.id), to: launch)
+        }
     }
 
     private func loadRecipients() {
+        let previous = recipient.selectedItem?.representedObject as? DepartmentID
         recipient.removeAllItems()
-        if let title = first.titleOfSelectedItem { recipient.addItem(withTitle: title) }
-        if let title = second.titleOfSelectedItem, title != first.titleOfSelectedItem { recipient.addItem(withTitle: title) }
+        var inserted = Set<DepartmentID>()
+        for item in [first.selectedItem, second.selectedItem].compactMap({ $0 }) {
+            guard let id = item.representedObject as? DepartmentID, inserted.insert(id).inserted else { continue }
+            appendChoice(item.title, value: id, to: recipient)
+        }
+        if let item = recipient.itemArray.first(where: { $0.representedObject as? DepartmentID == previous }) {
+            recipient.select(item)
+        }
     }
 
     private func field(_ title: String, _ input: NSView, issue: NSTextField? = nil) -> NSView {
@@ -182,9 +229,8 @@ final class DepartmentSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
                 _ = try DepartmentCenter.validatedDuty(duty.stringValue)
             }
             let validPane = check(launchIssue, visible: true) {
-                if case .create(let choices) = mode, choices.indices.contains(workspace.indexOfSelectedItem) {
-                    let selected = choices[workspace.indexOfSelectedItem]
-                    if let pane = selectedPane(in: selected) { try validatePane(pane, selected.workspace) }
+                if let selectedWorkspace, case .pane(let pane) = chosenLaunch {
+                    try validatePane(pane, selectedWorkspace.workspace)
                 }
             }
             valid = validName && validDuty && validPane && submission != nil
@@ -192,8 +238,8 @@ final class DepartmentSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             let validTopic = check(nameIssue, visible: !name.stringValue.isEmpty) {
                 _ = try DepartmentCenter.validatedTopic(name.stringValue)
             }
-            let validBody = check(bodyIssue, visible: !body.string.isEmpty || first.indexOfSelectedItem == second.indexOfSelectedItem) {
-                guard first.indexOfSelectedItem != second.indexOfSelectedItem else { throw DepartmentError.participantsMustDiffer }
+            let validBody = check(bodyIssue, visible: !body.string.isEmpty || participants == nil) {
+                guard participants != nil else { throw DepartmentError.participantsMustDiffer }
                 try DepartmentCenter.validateBody(body.string)
             }
             valid = validTopic && validBody && submission != nil
@@ -202,27 +248,24 @@ final class DepartmentSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         fit()
     }
 
-    private func selectedPane(in workspace: WorkspaceChoice) -> PaneID? {
-        let index = launch.indexOfSelectedItem - 2
-        return workspace.panes.indices.contains(index) ? workspace.panes[index].id : nil
-    }
-
     private var submission: Submission? {
         switch mode {
-        case .create(let choices):
-            guard choices.indices.contains(workspace.indexOfSelectedItem), launch.indexOfSelectedItem >= 0 else { return nil }
-            let choice = choices[workspace.indexOfSelectedItem]
-            return .create(DepartmentDraft(name: name.stringValue, duty: duty.stringValue, workspaceID: choice.workspace.id,
-                                           agentType: launch.indexOfSelectedItem == 1 ? .codex : .claude,
-                                           paneID: selectedPane(in: choice)))
+        case .create:
+            guard let choice = selectedWorkspace, let chosenLaunch else { return nil }
+            var draft = DepartmentDraft(name: name.stringValue, duty: duty.stringValue, workspaceID: choice.workspace.id,
+                                        agentType: .claude)
+            switch chosenLaunch {
+            case .newTab(let agent): draft.agentType = agent
+            case .pane(let id): draft.paneID = id
+            }
+            return .create(draft)
         case .edit(let department):
             return .edit(department.id, name: name.stringValue, duty: duty.stringValue)
-        case .conversation(let departments):
-            let a = first.indexOfSelectedItem
-            let b = second.indexOfSelectedItem
-            guard departments.indices.contains(a), departments.indices.contains(b), a != b else { return nil }
-            return .conversation(topic: name.stringValue, first: departments[a].id, second: departments[b].id,
-                                 recipient: departments[recipient.indexOfSelectedItem == 0 ? a : b].id, body: body.string)
+        case .conversation:
+            guard let participants, let next = recipient.selectedItem?.representedObject as? DepartmentID,
+                  next == participants.first || next == participants.second else { return nil }
+            return .conversation(topic: name.stringValue, first: participants.first, second: participants.second,
+                                 recipient: next, body: body.string)
         }
     }
 

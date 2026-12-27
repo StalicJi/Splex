@@ -12,7 +12,6 @@ final class DepartmentSidebarView: NSStackView {
     static let rowHeight: CGFloat = 56
     private let global = DepartmentButton("全部暫停", symbol: "pause.fill")
     private let add = DepartmentButton("新增部門…", symbol: "plus")
-    private let heading = Typography.sectionHeaderMono("DEPARTMENTS")
     private let scroll = NSScrollView()
     private let rows = NSStackView()
     private lazy var rowsHeight = scroll.heightAnchor.constraint(equalToConstant: 0)
@@ -29,20 +28,17 @@ final class DepartmentSidebarView: NSStackView {
         orientation = .vertical
         alignment = .width
         spacing = 0
-        add.isBordered = false
-        add.imagePosition = .imageOnly
-        add.toolTip = add.title
+        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "新增部門")
+        add.symbolConfiguration = nil
+        WorkspaceSidebarViewController.styleSectionAddButton(add, hint: add.title)
         add.onPress = { [weak self] in self?.onAction?(.newDepartment, .selection) }
         global.onPress = { [weak self] in self?.onAction?(.toggleAll, .selection) }
-        let header = DepartmentViews.row([heading, DepartmentViews.spacer(), global, add], spacing: Spacing.tight)
-        header.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 4, right: 8)
-        heading.setContentCompressionResistancePriority(.required, for: .horizontal)
-        add.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        let header = WorkspaceSidebarViewController.makeSectionHeader("DEPARTMENTS", addButton: add, actions: [global])
 
         rows.orientation = .vertical
         rows.alignment = .width
         rows.spacing = Spacing.hairline
-        rows.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 4, right: 4)
+        rows.edgeInsets = NSEdgeInsets(top: 2, left: 4, bottom: 4, right: 4)
         scroll.drawsBackground = false
         scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
@@ -73,11 +69,12 @@ final class DepartmentSidebarView: NSStackView {
         global.isHidden = items.isEmpty
         global.toolTip = allPaused ? "全部繼續" : "全部暫停"
         global.setAccessibilityLabel(global.toolTip)
-        global.image = NSImage(systemSymbolName: allPaused ? "play.fill" : "pause.fill", accessibilityDescription: nil)
         paused = allPaused
         updateGlobalTitle()
         guard self.items != items || self.selected != selected else { return }
         let offset = scroll.contentView.bounds.origin
+        let previouslyFocused = (window?.firstResponder as? DepartmentSidebarRow)?.identifier
+        var focusReplacement: DepartmentSidebarRow?
         self.items = items
         self.selected = selected
         rows.arrangedSubviews.forEach { rows.removeArrangedSubview($0); $0.removeFromSuperview() }
@@ -96,14 +93,16 @@ final class DepartmentSidebarView: NSStackView {
             row.menu = menu
             rows.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -8).isActive = true
+            if row.identifier == previouslyFocused { focusReplacement = row }
         }
         let visible = min(4, items.count)
-        let height = CGFloat(visible) * Self.rowHeight + CGFloat(max(0, visible - 1)) * Spacing.hairline + 4
+        let height = CGFloat(visible) * Self.rowHeight + CGFloat(max(0, visible - 1)) * Spacing.hairline + rows.edgeInsets.top + rows.edgeInsets.bottom
         rowsHeight.constant = height
         maximumRowsHeight.constant = height
         layoutSubtreeIfNeeded()
         scroll.contentView.scroll(to: offset)
         scroll.reflectScrolledClipView(scroll.contentView)
+        if let focusReplacement { window?.makeFirstResponder(focusReplacement) }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -115,6 +114,7 @@ final class DepartmentSidebarView: NSStackView {
         let compact = bounds.width > 0 && bounds.width < 232
         global.title = compact ? "" : (paused ? "全部繼續" : "全部暫停")
         global.imagePosition = compact ? .imageOnly : .imageLeading
+        global.setSpacedSymbol(paused ? "play.fill" : "pause.fill", spacing: compact ? 0 : 4)
     }
 }
 
@@ -145,12 +145,12 @@ final class DepartmentSidebarRow: DepartmentButton {
         agent.setContentCompressionResistancePriority(.required, for: .horizontal)
         summary.setContentCompressionResistancePriority(.required, for: .horizontal)
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let primary = DepartmentViews.row([badge, name, agent, DepartmentViews.spacer(), summary], spacing: 5)
+        let primary = DepartmentViews.row([badge, name, agent, DepartmentViews.spacer(), summary], spacing: Spacing.tight)
         let indent = NSView()
-        indent.widthAnchor.constraint(equalToConstant: StatusBadge.size + 5).isActive = true
+        indent.widthAnchor.constraint(equalToConstant: StatusBadge.size + Spacing.tight).isActive = true
         let content = DepartmentViews.column(
             [primary, DepartmentViews.row([indent, duty], spacing: 0)], spacing: 4,
-            insets: NSEdgeInsets(top: 8, left: 7, bottom: 8, right: 9))
+            insets: NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 9))
         content.setAccessibilityElement(false)
         DepartmentViews.pin(paper, in: self)
         DepartmentViews.pin(content, in: paper)

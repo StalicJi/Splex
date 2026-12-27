@@ -25,8 +25,12 @@ enum DepartmentAction: Int, CaseIterable {
         case .assumeDelivered: "當作已送達"
         case .sendNow: "立即送出"
         case .newMessages: "有新訊息"
-        case .recentConversations: "最近結束的對話"
+        case .recentConversations: "最近的對話"
         }
+    }
+
+    var addressesDelivery: Bool {
+        self == .retry || self == .assumeDelivered || self == .sendNow
     }
 
     @MainActor
@@ -45,4 +49,9 @@ enum DepartmentActionContext {
     case conversation(DepartmentConversationID)
     case message(DepartmentConversationID, DepartmentMessageID)
     case delivery(DepartmentDeliveryAddress)
+}
+
+/// 保留使用者在選單上看到的對象，點擊時沿用同一個收件者及訊息。
+struct DepartmentDeliveryMenuChoice {
+    let address: DepartmentDeliveryAddress
 }

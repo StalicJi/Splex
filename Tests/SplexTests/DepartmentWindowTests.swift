@@ -216,7 +216,8 @@ final class DepartmentWindowTests: XCTestCase {
         }
         XCTAssertTrue(scene.controller.validateMenuItem(try scene.menuItem("新增部門…")))
         let history = try scene.openHistory()
-        XCTAssertFalse(try scene.button("新增對話…", in: history).isEnabled)
+        XCTAssertTrue(try scene.button("新增部門…", in: history).isEnabled)
+        XCTAssertTrue(scene.views(NSButton.self, in: history).filter { $0.title == "新增對話…" }.isEmpty)
         XCTAssertTrue(scene.labels(in: scene.window.contentView).contains("WORKSPACES"))
         XCTAssertTrue(scene.labels(in: scene.window.contentView).contains("DEPARTMENTS"))
         XCTAssertTrue(scene.views(DepartmentSidebarRow.self).isEmpty)

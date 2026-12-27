@@ -103,8 +103,13 @@ struct DepartmentMessage: Codable, Equatable, Identifiable, Sendable {
 }
 
 struct DepartmentSystemNotice: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        case manualPause, allPaused, automaticPause, stoppedWithoutMessage
+    }
+
     let body: String
     @DepartmentTimestamp var createdAt: Date
+    var kind: Kind? = nil
 }
 
 enum DepartmentConversationEntry: Codable, Equatable, Sendable {

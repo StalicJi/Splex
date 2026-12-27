@@ -41,7 +41,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var measuredTableWidth: CGFloat = 0
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
     /// 標題對齊到同一條線。
-    fileprivate static let contentLeading: CGFloat = 20
+    static let contentLeading: CGFloat = 20
     /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
     static let rowContentIndent = contentLeading - 16
     /// 群組成員的名稱比未分組的 Workspace 名稱多內縮的距離，一眼看得出屬於上面那一列。
@@ -172,6 +172,9 @@ final class WorkspaceSidebarViewController: NSViewController {
         tableView.onMouseDown = { [weak self] row, clickCount in
             guard let self else { return }
             pressedRowID = clickCount == 1 && rows.indices.contains(row) ? rows[row].id : nil
+            if clickCount == 1, let id = workspaceID(atRow: row), id == manager.selectedWorkspace?.id {
+                onWorkspaceClick?()
+            }
         }
         // 拖曳列可以調整 Workspace 順序，拖曳時其他列讓出空位標示放開後的位置；
         // 窗格標題列或 Tab 拖到某一列上，則是把終端機搬到那個 Workspace。
@@ -192,18 +195,12 @@ final class WorkspaceSidebarViewController: NSViewController {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
 
-        let header = Typography.sectionHeaderMono("WORKSPACES")
-        // 沿 responder chain 交給 `MainWindowController.newWorkspace(_:)`，和 ⌘N 一樣先關掉蓋住的 GitLab 清單。
+        // 沿 responder chain 交給 `MainWindowController.newWorkspace(_:)`，和 ⌘N 一樣先關掉蓋住的檢視。
         let addButton = NSButton(
             image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Workspace") ?? NSImage(),
             target: nil, action: #selector(MainWindowController.newWorkspace(_:)))
-        addButton.bezelStyle = .accessoryBarAction
-        addButton.isBordered = false
-        addButton.toolTip = "新增 Workspace（⌘N）"
-        addButton.contentTintColor = .secondaryLabelColor
-        let headerRow = NSStackView(views: [header, NSView(), addButton])
-        headerRow.edgeInsets = NSEdgeInsets(
-            top: Spacing.gutter, left: Self.contentLeading, bottom: Spacing.tight, right: Spacing.small)
+        Self.styleSectionAddButton(addButton, hint: "新增 Workspace（⌘N）")
+        let headerRow = Self.makeSectionHeader("WORKSPACES", addButton: addButton)
 
         orphanedTaskArea.orientation = .vertical
         orphanedTaskArea.alignment = .leading
@@ -430,6 +427,27 @@ final class WorkspaceSidebarViewController: NSViewController {
     }
 
     /// 把鍵盤焦點移到 Workspace 清單；之後可用方向鍵切換，按 Return 回到終端機。
+    var hasWorkspaceListFocus: Bool { view.window?.firstResponder === tableView }
+
+    static func styleSectionAddButton(_ button: NSButton, hint: String) {
+        button.bezelStyle = .accessoryBarAction
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.toolTip = hint
+        button.contentTintColor = .secondaryLabelColor
+    }
+
+    static func makeSectionHeader(_ title: String, addButton: NSButton, actions: [NSButton] = []) -> NSStackView {
+        let heading = Typography.sectionHeaderMono(title)
+        let row = NSStackView(views: [heading, NSView()] + actions + [addButton])
+        if !actions.isEmpty {
+            row.spacing = Spacing.tight
+            heading.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        row.edgeInsets = NSEdgeInsets(top: Spacing.gutter, left: contentLeading, bottom: Spacing.tight, right: Spacing.small)
+        return row
+    }
+
     func focusWorkspaceList() {
         view.window?.makeFirstResponder(tableView)
     }

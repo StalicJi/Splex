@@ -106,6 +106,20 @@ final class DepartmentSurface: NSView {
 @MainActor
 class DepartmentButton: NSButton {
     var onPress: (() -> Void)?
+    var isProminent = false {
+        didSet {
+            guard isProminent != oldValue else { return }
+            updateProminentStyle()
+        }
+    }
+
+    override var isEnabled: Bool {
+        didSet {
+            if isProminent && isEnabled != oldValue { updateProminentStyle() }
+        }
+    }
+
+    private var spacedSymbol: String?
 
     init(_ title: String, symbol: String? = nil, action: (() -> Void)? = nil) {
         self.onPress = action
@@ -128,12 +142,59 @@ class DepartmentButton: NSButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func setSpacedSymbol(_ name: String, spacing: CGFloat = 4) {
+        let key = "\(name):\(spacing)"
+        guard spacedSymbol != key else { return }
+        spacedSymbol = key
+        let source = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        guard let source else { return }
+        let padded = NSImage(size: NSSize(width: source.size.width + spacing, height: source.size.height),
+                             flipped: false) { _ in
+            source.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+            return true
+        }
+        padded.isTemplate = true
+        symbolConfiguration = nil
+        imageHugsTitle = true
+        image = padded
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let size = super.intrinsicContentSize
+        guard isProminent && isEnabled else { return size }
+        return NSSize(width: size.width + 12, height: max(24, size.height))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isProminent && isEnabled {
+            let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
+            TechAccent.color.withAlphaComponent(isHighlighted ? 0.22 : 0.12).setFill()
+            outline.fill()
+            TechAccent.color.withAlphaComponent(0.50).setStroke()
+            outline.stroke()
+        }
+        super.draw(dirtyRect)
+    }
+
+    private func updateProminentStyle() {
+        let accented = isProminent && isEnabled
+        isBordered = !accented
+        contentTintColor = accented ? TechAccent.text : nil
+        attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: Typography.text, .foregroundColor: accented ? TechAccent.text : NSColor.labelColor,
+        ])
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
     @objc private func press() { onPress?() }
 }
 
 @MainActor
 final class DepartmentFocusStack: NSStackView {
     var onEscape: (() -> Void)?
+    var onScrollKey: ((UInt16) -> Bool)?
     override var acceptsFirstResponder: Bool { true }
 
     override func cancelOperation(_ sender: Any?) {
@@ -151,7 +212,7 @@ final class DepartmentFocusStack: NSStackView {
         case 53:
             onEscape?()
         default:
-            super.keyDown(with: event)
+            if onScrollKey?(event.keyCode) != true { super.keyDown(with: event) }
         }
     }
 }

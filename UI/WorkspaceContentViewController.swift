@@ -465,7 +465,7 @@ final class WorkspaceContentViewController: NSViewController {
         }
         reload()
         if visible {
-            gitHistory.focusCommitList()
+            if !isShowingDepartments { gitHistory.focusCommitList() }
         } else {
             focusActiveTerminal(force: true)
         }
