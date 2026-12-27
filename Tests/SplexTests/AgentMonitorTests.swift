@@ -178,6 +178,64 @@ final class AgentMonitorTests: XCTestCase {
         XCTAssertEqual(forwarded.count, 1, "同一次回答只轉發一次")
     }
 
+    func testDepartmentTurnSuppressesOnlyPeerRepliesAndStillForwardsEveryAnswer() async throws {
+        enum Scenario: CaseIterable { case peer, user, silent, typed }
+        for (index, scenario) in Scenario.allCases.enumerated() {
+            let store = try DepartmentTestScene()
+            let manager = WorkspaceManager(
+                document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+                directoryExists: { _ in true }, isAppActive: { false }, locateConversation: { _ in nil },
+                departments: store.center)
+            let workspace = try manager.createWorkspace(name: "SITE", workingDirectory: "/site", linkToProject: false)
+            let tab = try XCTUnwrap(manager.workspace(workspace)?.selectedTab)
+            let sessionID = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
+            let terminal = try XCTUnwrap(manager.liveSession(sessionID) as? FakeTerminalSession)
+            let pid = Self.pid + Int32(index)
+            let session = "department-\(index)"
+            terminal.codingAgent = .claude
+            terminal.foregroundProcessID = pid
+            let site = try store.center.createDepartment(DepartmentDraft(
+                name: "SITE", duty: "網站", workspaceID: workspace, agentType: .claude, paneID: tab.activePaneID))
+            let ems = try store.add("EMS")
+            let conversation = try store.open(ems, site)
+            let monitor = AgentMonitor(manager: manager, activitySource: AgentActivitySource(home: fixture.home))
+            defer { monitor.stop() }
+            var answered: [SessionID] = []
+            var notifications: [SessionID] = []
+            monitor.onAgentAnswered = { id, _, _ in answered.append(id) }
+            manager.onAttentionRaised = { notifications.append($0.sessionID) }
+            try fixture.register(pid: pid, sessionId: session, status: "idle")
+            await withCheckedContinuation { continuation in monitor.refresh { continuation.resume() } }
+
+            if scenario == .typed {
+                terminal.simulateUserInput()
+            } else {
+                _ = try store.send(conversation, from: .department(ems.id), to: .department(site.id))
+                let channel = try XCTUnwrap(monitor.departmentChannel)
+                let delivered = await channel.deliverNext(to: site.id)
+                XCTAssertTrue(delivered)
+            }
+            try fixture.register(pid: pid, sessionId: session, status: "busy", statusUpdatedAt: 1_792_000_010_000)
+            await withCheckedContinuation { continuation in monitor.refresh { continuation.resume() } }
+            if scenario == .peer || scenario == .user {
+                let recipient: DepartmentRecipient = scenario == .peer ? .department(ems.id) : .user
+                _ = try store.send(conversation, from: .department(site.id), to: recipient)
+            }
+            try fixture.appendTranscript(sessionId: session, [ClaudeHomeFixture.assistantText("已完成")])
+            try fixture.register(pid: pid, sessionId: session, status: "idle", statusUpdatedAt: 1_792_000_020_000)
+            await withCheckedContinuation { continuation in monitor.refresh { continuation.resume() } }
+
+            XCTAssertEqual(answered, [sessionID], "\(scenario) 都要轉發回答完成")
+            XCTAssertEqual(notifications, scenario == .peer ? [] : [sessionID], "\(scenario) 的系統通知")
+            XCTAssertEqual(manager.attentionCount, scenario == .peer ? 0 : 1, "\(scenario) 的窗格提示")
+            let records = try store.conversation(conversation).entries.compactMap { entry -> String? in
+                if case .system(let notice) = entry { return notice.body }
+                return nil
+            }
+            XCTAssertEqual(records, scenario == .silent ? ["SITE 停下來了，沒有傳訊息"] : [])
+        }
+    }
+
     /// 使用者正在看那個窗格時，回答完成仍要轉發，檢查照常觸發。
     func testAnsweredForwardedEvenWhileUserIsViewing() throws {
         let manager = makeManager()

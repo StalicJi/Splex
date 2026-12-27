@@ -1,6 +1,25 @@
 import Foundation
+import OSLog
 
 typealias DepartmentRepository = VersionedJSONFile<DepartmentDocument>
+
+struct DepartmentWriteQueue {
+    private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "Departments")
+    private let queue = DispatchQueue(label: "Splex.DepartmentRepository", qos: .utility)
+    let repository: DepartmentRepository
+
+    func save(_ document: DepartmentDocument) {
+        queue.async {
+            do {
+                try repository.save(document)
+            } catch {
+                Self.logger.error("部門紀錄寫檔失敗：\(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    func flush() { queue.sync {} }
+}
 
 extension VersionedJSONFile where Document == DepartmentDocument {
     static func defaultFileURL() throws -> URL {

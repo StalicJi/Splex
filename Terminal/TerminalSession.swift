@@ -176,6 +176,9 @@ protocol TerminalSession: AnyObject {
     /// 以貼上的方式送出文字：遵循 bracketed paste，不會自動執行（不含 Return）。
     func sendText(_ text: String)
 
+    /// 送出一次 Return，程式化輸入不觸發使用者輸入回呼。
+    func sendReturnKey()
+
     /// 結束 Shell 並釋放所有資源。可重複呼叫。
     func close()
 }

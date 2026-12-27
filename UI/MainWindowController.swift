@@ -46,6 +46,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let inspector: InspectorViewController
     /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
     private let agentMonitor: AgentMonitor
+    var departmentChannel: DepartmentChannel? { agentMonitor.departmentChannel }
+
+    func departmentPaneStatus(of department: Department) -> AgentPaneStatus {
+        agentMonitor.paneStatus(of: department)
+    }
+
+    func stopAgentMonitor() { agentMonitor.stop() }
     /// 任務的專案檢查：agent 回答完成時自動執行，合併與 App 結束時停止。
     let taskChecks: TaskCheckCoordinator
     private let sidebarItem: NSSplitViewItem

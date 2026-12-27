@@ -3,7 +3,8 @@ import Foundation
 /// App 與 `splex` CLI 共用的協定常數。兩邊編譯同一份檔案，版本永遠一致。
 enum ControlProtocol {
     static let version = 2
-    static let cliVersion = "0.3.0"
+    static let cliVersion = "0.4.0"
+    static let maxDepartmentMessageBytes = 16 * 1_024
     static let maxRequestBytes = 262_144
     static let maxPromptBytes = 65_536
     static let maxWaitIDs = 32
@@ -82,6 +83,50 @@ struct TabNewArguments: Sendable, Equatable {
     var fullAccess = false
 }
 
+struct DepartmentSendArguments: Codable, Sendable, Equatable {
+    enum Kind: String, Codable, Sendable {
+        case ask, reply, handoff
+    }
+
+    var to: String
+    var topic: String?
+    var thread: String?
+    var message: String
+    var kind: Kind?
+}
+
+struct ControlDepartmentSummary: Codable, Sendable, Equatable {
+    var name: String
+    var duty: String
+    var agentType: String
+    var status: String
+    var isSelf: Bool
+}
+
+struct ControlDepartmentSent: Codable, Sendable, Equatable {
+    var thread: String
+    var count: Int
+    var held: Bool
+}
+
+struct ControlDepartmentLog: Codable, Sendable, Equatable {
+    struct Entry: Codable, Sendable, Equatable {
+        var sender: String
+        var kind: String
+        var status: String
+        var message: String
+        var createdAt: String
+    }
+
+    var thread: String
+    var topic: String
+    var entries: [Entry]
+}
+
+struct ControlDepartmentList: Codable, Sendable, Equatable {
+    var departments: [ControlDepartmentSummary]
+}
+
 /// 編碼成 `command` 字串與 `arguments` 物件兩個鍵（spec 4.5）。
 enum ControlCommand: Codable, Sendable, Equatable {
     case taskNew(TaskNewArguments)
@@ -94,6 +139,10 @@ enum ControlCommand: Codable, Sendable, Equatable {
     case tabStatus(id: String)
     case tabClose(id: String)
     case tabWait(ids: [String], timeout: Int)
+
+    case departmentList
+    case departmentSend(DepartmentSendArguments)
+    case departmentLog(id: String)
 
     private enum CodingKeys: String, CodingKey {
         case command, arguments
@@ -115,6 +164,9 @@ enum ControlCommand: Codable, Sendable, Equatable {
         case .tabStatus: "tab.status"
         case .tabClose: "tab.close"
         case .tabWait: "tab.wait"
+        case .departmentList: "dept.list"
+        case .departmentSend: "dept.send"
+        case .departmentLog: "dept.log"
         }
     }
 
@@ -137,7 +189,15 @@ enum ControlCommand: Codable, Sendable, Equatable {
             self = .tabList
             return
         }
-        guard ["task.new", "task.status", "task.wait", "task.discard", "tab.new", "tab.status", "tab.close", "tab.wait"].contains(name) else {
+        if name == "dept.list" {
+            self = .departmentList
+            return
+        }
+        if name == "dept.send" {
+            self = .departmentSend(try container.decode(DepartmentSendArguments.self, forKey: .arguments))
+            return
+        }
+        guard ["dept.log", "task.new", "task.status", "task.wait", "task.discard", "tab.new", "tab.status", "tab.close", "tab.wait"].contains(name) else {
             throw ControlDecodingError.unsupportedCommand(name)
         }
         let arguments = try container.nestedContainer(keyedBy: ArgumentKeys.self, forKey: .arguments)
@@ -168,6 +228,8 @@ enum ControlCommand: Codable, Sendable, Equatable {
                 agentType: agentType,
                 fullAccess: try arguments.decodeIfPresent(Bool.self, forKey: .fullAccess) ?? false
             ))
+        case "dept.log":
+            self = .departmentLog(id: try arguments.decode(String.self, forKey: .id))
         case "task.status":
             self = .taskStatus(id: try arguments.decode(String.self, forKey: .id))
         case "tab.status":
@@ -192,6 +254,10 @@ enum ControlCommand: Codable, Sendable, Equatable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(wireName, forKey: .command)
+        if case .departmentSend(let send) = self {
+            try container.encode(send, forKey: .arguments)
+            return
+        }
         var arguments = container.nestedContainer(keyedBy: ArgumentKeys.self, forKey: .arguments)
         switch self {
         case .taskNew(let newTask):
@@ -202,9 +268,9 @@ enum ControlCommand: Codable, Sendable, Equatable {
             try arguments.encode(newTask.agentType.rawValue, forKey: .agentType)
             // 只在 true 時寫出：舊版 App 讀不到這個鍵也照常開（只是沒有完整權限）。
             if newTask.fullAccess { try arguments.encode(true, forKey: .fullAccess) }
-        case .taskList, .tabList:
+        case .taskList, .tabList, .departmentList, .departmentSend:
             break
-        case .taskStatus(let id), .taskDiscard(let id), .tabStatus(let id), .tabClose(let id):
+        case .departmentLog(let id), .taskStatus(let id), .taskDiscard(let id), .tabStatus(let id), .tabClose(let id):
             try arguments.encode(id, forKey: .id)
         case .taskWait(let ids, let timeout), .tabWait(let ids, let timeout):
             try arguments.encode(ids, forKey: .ids)
@@ -503,6 +569,9 @@ enum ControlResponse: Encodable, Sendable, Equatable {
     case tabAgents([ControlTabAgentSummary])
     case tabWait(ControlTabWaitResult)
     case tabClosed(ControlTabClosed)
+    case departmentList(ControlDepartmentList)
+    case departmentSent(ControlDepartmentSent)
+    case departmentLog(ControlDepartmentLog)
     case failure(ControlErrorCode, String)
 
     private enum CodingKeys: String, CodingKey {
@@ -531,6 +600,12 @@ enum ControlResponse: Encodable, Sendable, Equatable {
             return .failure(ControlErrorCode(rawValue: failure.code) ?? .internal, failure.message)
         }
         switch command {
+        case .departmentList:
+            return .departmentList(try decoder.decode(Success<ControlDepartmentList>.self, from: line).result)
+        case .departmentSend:
+            return .departmentSent(try decoder.decode(Success<ControlDepartmentSent>.self, from: line).result)
+        case .departmentLog:
+            return .departmentLog(try decoder.decode(Success<ControlDepartmentLog>.self, from: line).result)
         case .taskNew, .taskStatus:
             return .task(try decoder.decode(Success<ControlTaskSummary>.self, from: line).result)
         case .taskList:
@@ -598,6 +673,15 @@ enum ControlResponse: Encodable, Sendable, Equatable {
         case .tabClosed(let closed):
             try container.encode(true, forKey: .ok)
             try container.encode(closed, forKey: .result)
+        case .departmentList(let result):
+            try container.encode(true, forKey: .ok)
+            try container.encode(result, forKey: .result)
+        case .departmentSent(let result):
+            try container.encode(true, forKey: .ok)
+            try container.encode(result, forKey: .result)
+        case .departmentLog(let result):
+            try container.encode(true, forKey: .ok)
+            try container.encode(result, forKey: .result)
         case .failure(let code, let message):
             try container.encode(false, forKey: .ok)
             var error = container.nestedContainer(keyedBy: ErrorKeys.self, forKey: .error)

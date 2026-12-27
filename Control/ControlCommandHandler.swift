@@ -154,13 +154,15 @@ final class ControlCommandHandler {
     private let refreshAgents: (@escaping () -> Void) -> Void
     private let log: ControlAuditLog
     private let activity: ActivityHolding
+    private let departmentCommands: ControlDepartmentCommands
 
     /// `activity` 要和兩個 `AgentWaitCoordinator` 共用同一個 `ProcessActivityHolder`（以計數決定何時釋放）。
     init(
         registry: SessionTokenRegistry, workspaces: WorkspaceManager, tasks: TaskManager, summaries: AgentSummaries,
         taskWaits: AgentWaitCoordinator<TaskID, ControlTaskSummary>,
         tabWaits: AgentWaitCoordinator<TabAgentID, ControlTabAgentSummary>, launcher: TabAgentLauncher, closer: TabAgentCloser,
-        discarder: TaskDiscarder, refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog, activity: ActivityHolding
+        discarder: TaskDiscarder, refreshAgents: @escaping (@escaping () -> Void) -> Void, log: ControlAuditLog, activity: ActivityHolding,
+        departmentStatus: @escaping (Department) -> AgentPaneStatus = { _ in .none }
     ) {
         self.registry = registry
         self.workspaces = workspaces
@@ -174,6 +176,7 @@ final class ControlCommandHandler {
         self.refreshAgents = refreshAgents
         self.log = log
         self.activity = activity
+        departmentCommands = ControlDepartmentCommands(workspaces: workspaces, status: departmentStatus)
     }
 
     func handle(_ request: ControlRequest) async -> ControlResponse {
@@ -181,7 +184,11 @@ final class ControlCommandHandler {
         do {
             requester = try authorize(request)
         } catch {
-            return Self.rejection(for: error).response
+            let response = Self.rejection(for: error).response
+            if case .departmentSend(let arguments) = request.command {
+                ControlDepartmentCommands.auditSend(arguments, requester: nil, response: response)
+            }
+            return response
         }
         switch request.command {
         case .taskNew(let arguments):
@@ -200,6 +207,14 @@ final class ControlCommandHandler {
             return tabStatus(id)
         case .tabClose(let id):
             return await closeTab(id, peerPID: request.peerPID, by: requester)
+        case .departmentList:
+            return departmentCommands.list(requester: requester.origin)
+        case .departmentSend(let arguments):
+            let response = departmentCommands.send(arguments, by: requester.origin)
+            ControlDepartmentCommands.auditSend(arguments, requester: requester.sessionID, response: response)
+            return response
+        case .departmentLog(let id):
+            return departmentCommands.log(id, for: requester.origin)
         case .taskWait, .tabWait:
             return await startWait(request).1.value
         }

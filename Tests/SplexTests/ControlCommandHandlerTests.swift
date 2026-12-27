@@ -51,17 +51,19 @@ final class ControlCommandHandlerTests: XCTestCase {
     private var requesterWorkspace: WorkspaceID!
     private var requesterPane: PaneID!
     private var token: String!
+    private var departmentStore: DepartmentTestScene!
 
     private func exists(_ path: String) -> Bool {
         directories.contains(path) || git.worktrees.contains(path)
     }
 
     override func setUp() async throws {
+        departmentStore = try DepartmentTestScene()
         git.mainWorktreeRoots = [Self.repositoryRoot: Self.repositoryRoot, Self.requesterDirectory: Self.repositoryRoot]
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             claudeStopRunner: claudeStop, directoryExists: { [unowned self] in exists($0) },
-            locateConversation: { _ in nil })
+            locateConversation: { _ in nil }, departments: departmentStore.center)
         tasks = TaskManager(
             workspaces: workspaces, git: git, document: TaskDocument(), save: { _ in },
             directoryExists: { [unowned self] in exists($0) }, now: { Self.now })
@@ -111,6 +113,57 @@ final class ControlCommandHandlerTests: XCTestCase {
                 if let monitor { monitor.refresh(completion: completion) } else { completion() }
             },
             log: audit, activity: activity)
+    }
+
+    func testDepartmentCommandsDeriveSenderFromTokenAndRestrictConversationAccess() async throws {
+        let center = departmentStore.center
+        let ems = try center.createDepartment(DepartmentDraft(
+            name: "EMS", duty: "欄位", workspaceID: requesterWorkspace, agentType: .claude, paneID: requesterPane))
+        let site = try departmentStore.add("SITE")
+        let splex = try departmentStore.add("SPLEX")
+        let privateThread = try departmentStore.open(site, splex)
+        let tab = try XCTUnwrap(workspaces.workspace(requesterWorkspace)?.selectedTab)
+        let otherSession = try XCTUnwrap(tab.paneSessions.first { $0.key != requesterPane }?.value)
+        let otherToken = try XCTUnwrap(registry.issue(for: otherSession))
+
+        let newMessage = ControlCommand.departmentSend(.init(to: "SITE", topic: "欄位", message: "請檢查"))
+        let nonDepartment = await handler.handle(request(newMessage, token: otherToken))
+        assertFailure(nonDepartment, .forbidden, containing: "這個終端機不是部門")
+        let privateSend = await handler.handle(request(.departmentSend(.init(
+            to: "SITE", thread: privateThread.description, message: "嘗試插話"))))
+        assertFailure(privateSend, .forbidden)
+        let privateLog = await handler.handle(request(.departmentLog(id: privateThread.description)))
+        assertFailure(privateLog, .forbidden)
+        let selfSend = await handler.handle(request(.departmentSend(.init(to: "ems", topic: "測試", message: "自己"))))
+        assertFailure(selfSend, .invalidDraft)
+        for refusal in [nonDepartment, privateSend, privateLog, selfSend] {
+            XCTAssertEqual(ControlCommandLine.render(refusal, json: false).exitCode, 1)
+        }
+        XCTAssertTrue(try departmentStore.conversation(privateThread).messages.isEmpty)
+
+        let encoded = try ControlProtocol.makeEncoder().encode(request(newMessage))
+        var envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var arguments = try XCTUnwrap(envelope["arguments"] as? [String: Any])
+        arguments["sender"] = splex.id.description
+        envelope["arguments"] = arguments
+        let forged = try JSONDecoder().decode(ControlRequest.self, from: JSONSerialization.data(withJSONObject: envelope))
+        guard case .departmentSent(let sent) = await handler.handle(forged) else { return XCTFail("應以憑證上的 EMS 寄出") }
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertFalse(sent.held)
+        XCTAssertEqual(center.conversations.last?.messages.first?.sender, .department(ems.id))
+        XCTAssertEqual(center.conversations.last?.messages.first?.kind, .assignment)
+        guard case .departmentLog(let log) = await handler.handle(request(.departmentLog(id: sent.thread))) else {
+            return XCTFail("EMS 應能查自己的對話")
+        }
+        XCTAssertEqual(log.entries.map(\.sender), ["EMS"])
+
+        guard case .departmentList(let unbound) = await handler.handle(request(.departmentList, token: otherToken)),
+              case .departmentList(let bound) = await handler.handle(request(.departmentList)) else {
+            return XCTFail("所有授權的終端機都能列出部門")
+        }
+        XCTAssertEqual(unbound.departments.count, 3)
+        XCTAssertFalse(unbound.departments.contains(where: \.isSelf))
+        XCTAssertEqual(bound.departments.filter(\.isSelf).map(\.name), ["EMS"])
     }
 
     private func request(_ command: ControlCommand, token: String? = nil, cwd: String = requesterDirectory) -> ControlRequest {

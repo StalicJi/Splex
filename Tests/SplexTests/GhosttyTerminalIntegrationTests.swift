@@ -378,22 +378,27 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         waitForLine(in: session, description: "拖進來的文字原樣輸入") { $0 == "dropped-text" }
     }
 
-    /// 使用者預設的登入 Shell（含個人設定與 PATH）。claude 未安裝時只驗證 Shell 可用。
+    /// 使用預設登入 Shell，確認它能執行指令並從 PATH 找到隔離的 Claude 替身。
     func testDefaultLoginShellHasUserPath() throws {
         let configDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("SplexClaudeVersion-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: configDirectory) }
-        let configuration = TerminalSessionConfiguration(environment: ["CLAUDE_CONFIG_DIR": configDirectory.path])
+        let stub = configDirectory.appending(path: "claude")
+        try "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\nprintf '%s\\n' 'Claude Code fixture'\n"
+            .write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
+        let configuration = TerminalSessionConfiguration(environment: [
+            "HOME": configDirectory.path, "ZDOTDIR": configDirectory.path,
+            "CLAUDE_CONFIG_DIR": configDirectory.path,
+        ])
         let session = try startSession(configuration)
 
         run("echo \"Hello Splex\"", in: session)
         waitForLine(in: session, timeout: 30, description: "預設 Shell 啟動並執行指令") { $0 == "Hello Splex" }
 
-        run("command -v claude >/dev/null && claude --version || echo claude-not-installed", in: session)
-        waitForLine(in: session, timeout: 30, description: "claude --version 或未安裝訊息") { line in
-            line == "claude-not-installed" || line.contains("Claude Code")
-        }
+        run(#"PATH="$CLAUDE_CONFIG_DIR:$PATH"; if [ "$(command -v claude)" = "$CLAUDE_CONFIG_DIR/claude" ]; then claude --version; fi"#, in: session)
+        waitForLine(in: session, timeout: 30, description: "透過 PATH 執行假 claude --version") { $0 == "Claude Code fixture" }
     }
 
     /// 右側窗格被拖到最窄（10%）時，終端機畫面要裁切在窗格內，格線也不能比窗格寬。

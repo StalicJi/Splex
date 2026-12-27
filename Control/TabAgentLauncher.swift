@@ -67,7 +67,7 @@ final class TabAgentLauncher {
     }
 
     /// 同目錄是否已有 codex：正在跑的 codex 窗格，或還在啟動中（前景尚未變成 codex）的 codex Tab agent。
-    private func isCodexActive(in directory: String) -> Bool {
+    func isCodexActive(in directory: String) -> Bool {
         isCodexRunning(in: directory) || hasLiveCodexTabAgent(in: directory)
     }
 

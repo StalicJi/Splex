@@ -1,6 +1,13 @@
 import Foundation
 
 extension DepartmentConversation {
+    func senderName(_ sender: DepartmentSender) -> String {
+        switch sender {
+        case .user: "使用者"
+        case .department(let id): participants.first { $0.id == id }?.name ?? id.description
+        }
+    }
+
     func includes(_ id: DepartmentID) -> Bool {
         participants.contains { $0.id == id }
     }
@@ -140,7 +147,7 @@ extension DepartmentMessage {
         return createdAt < other.createdAt
     }
 
-    fileprivate var isHeld: Bool {
+    var isHeld: Bool {
         switch destination {
         case .user(_, let held): held
         case .departments(let states): states.values.contains(.held)
