@@ -10,6 +10,8 @@ struct DepartmentDraft: Equatable, Sendable {
 }
 
 struct Department: Codable, Equatable, Identifiable, Sendable {
+    static let markNumbers = 1...8
+
     let id: DepartmentID
     var name: String
     var duty: String
@@ -18,6 +20,7 @@ struct Department: Codable, Equatable, Identifiable, Sendable {
     var paneID: PaneID?
     var openedBySplex: Bool
     @DepartmentTimestamp var createdAt: Date
+    @DepartmentMarkNumber var markNumber: Int? = nil
 }
 
 extension TaskAgent: Codable {}
@@ -25,10 +28,40 @@ extension TaskAgent: Codable {}
 struct DepartmentParticipant: Codable, Equatable, Sendable {
     let id: DepartmentID
     var name: String
+    @DepartmentMarkNumber var markNumber: Int? = nil
 
     init(_ department: Department) {
         id = department.id
         name = department.name
+        markNumber = department.markNumber
+    }
+}
+
+/// 舊存檔可以省略編號。編號格式損壞時，保留整筆部門或對話，讓載入流程補值。
+@propertyWrapper
+struct DepartmentMarkNumber: Codable, Equatable, Sendable {
+    var wrappedValue: Int?
+
+    init(wrappedValue: Int? = nil) { self.wrappedValue = wrappedValue }
+
+    init(from decoder: Decoder) throws {
+        wrappedValue = try? decoder.singleValueContainer().decode(Int.self)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try wrappedValue.encode(to: encoder)
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decode(_ type: DepartmentMarkNumber.Type, forKey key: Key) throws -> DepartmentMarkNumber {
+        try decodeIfPresent(type, forKey: key) ?? DepartmentMarkNumber()
+    }
+}
+
+private extension KeyedEncodingContainer {
+    mutating func encode(_ number: DepartmentMarkNumber, forKey key: Key) throws {
+        try encodeIfPresent(number.wrappedValue, forKey: key)
     }
 }
 

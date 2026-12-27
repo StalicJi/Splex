@@ -28,6 +28,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         let entry: DepartmentConversationEntry
         let recipients: [DepartmentID]
         let deliveries: [DeliveryDetail]
+        var senderMarkNumber: Int? = nil
         let canRevealSender: Bool
 
         static func == (lhs: Self, rhs: Self) -> Bool {
@@ -35,6 +36,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
                 return a.id == b.id && a.sender == b.sender && a.kind == b.kind && a.body == b.body
                     && a.createdAt == b.createdAt && a.needsUserDecision == b.needsUserDecision
                     && lhs.recipients == rhs.recipients && lhs.deliveries == rhs.deliveries
+                    && lhs.senderMarkNumber == rhs.senderMarkNumber
                     && lhs.canRevealSender == rhs.canRevealSender
             }
             return lhs.entry == rhs.entry
@@ -239,9 +241,14 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
                                           blocked: pendingDrafts.contains(id), closed: closed)
                 }
             }
-            let canReveal: Bool = if case .department(let id) = message.sender { visiblePanes.contains(id) } else { false }
+            let author = if case .department(let id) = message.sender {
+                conversation.participants.first { $0.id == id }
+            } else {
+                nil as DepartmentParticipant?
+            }
             return Row(entry: entry, recipients: recipients, deliveries: deliveries,
-                       canRevealSender: message.needsUserDecision && canReveal)
+                       senderMarkNumber: author?.markNumber,
+                       canRevealSender: message.needsUserDecision && author.map { visiblePanes.contains($0.id) } == true)
         }
         replaceRows(displayed, changedTab: changedTab)
     }
@@ -484,7 +491,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     private func replaceRows(_ rows: [Row], changedTab: Bool) {
         let participants = conversation?.participants ?? []
         let ended = conversation?.state == .ended
-        let needsRebuild = changedTab || renderedParticipants != participants || renderedEnded != ended
+        let sameParticipantNames = renderedParticipants.elementsEqual(participants) {
+            $0.id == $1.id && $0.name == $1.name
+        }
+        let needsRebuild = changedTab || !sameParticipantNames || renderedEnded != ended
         guard rows != renderedRows || needsRebuild else { return }
         renderedParticipants = participants
         renderedEnded = ended
@@ -683,6 +693,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         }
         let time = Typography.dataLabel(dateFormat.string(from: message.createdAt))
         time.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        let mark = DepartmentMarkView(number: state.senderMarkNumber, size: 24)
         let who = DepartmentViews.label("", font: Typography.textEmphasized)
         let author = NSMutableAttributedString(
             string: sender, attributes: [.font: Typography.textEmphasized,
@@ -704,11 +715,11 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
             let context = DepartmentActionContext.message(conversation.id, message.id)
             let reveal = button(.goToTerminal, .department(author))
             reveal.isEnabled = state.canRevealSender
-            let actions = DepartmentViews.row([button(.reply, context), reveal, button(.handled, context)], spacing: 4)
             let waiting = StatusBadge()
             waiting.status = .waiting
-            let approval = DepartmentViews.row(
-                [waiting, DepartmentViews.wrapped("合併和 push 只有你能核准"), DepartmentViews.spacer(), actions])
+            let approval = DepartmentMessageActionsView(
+                label: DepartmentViews.wrapped("合併和 push 只有你能核准"), badge: waiting,
+                buttons: [button(.reply, context), reveal, button(.handled, context)], buttonSpacing: 4)
             let card = DepartmentSurface(fill: Chrome.hover, stroke: Chrome.hairline(increasesContrast: Chrome.increasesContrast), radius: 6)
             DepartmentViews.pin(approval, in: card, inset: 6)
             sections.append(card)
@@ -718,15 +729,18 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         }
         let text = DepartmentViews.column(sections, spacing: 5)
         let content = NSView()
-        for view in [time, text] {
+        for view in [time, mark, text] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
         NSLayoutConstraint.activate([
             time.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
             time.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            mark.topAnchor.constraint(equalTo: time.topAnchor),
+            mark.leadingAnchor.constraint(equalTo: time.trailingAnchor, constant: 8),
+            mark.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -8),
             text.topAnchor.constraint(equalTo: time.topAnchor),
-            text.leadingAnchor.constraint(equalTo: time.trailingAnchor, constant: 8),
+            text.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: 8),
             text.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             text.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
         ])
@@ -746,7 +760,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
                 conversationID: conversation.id, messageID: message.id, recipientID: person.id))
             return detail.actions.map { button($0, context) }
         } ?? []
-        return DepartmentViews.row([label, DepartmentViews.spacer()] + actions, spacing: 5)
+        guard !actions.isEmpty else {
+            return DepartmentViews.row([label, DepartmentViews.spacer()], spacing: 5)
+        }
+        return DepartmentMessageActionsView(label: label, buttons: actions, buttonSpacing: 5)
     }
 
     private func button(_ action: DepartmentAction, _ context: DepartmentActionContext) -> DepartmentButton {
@@ -765,6 +782,126 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
 
     private func updatePaperBorder() {
         paper.stroke = TechAccent.border(against: Chrome.panel, in: effectiveAppearance)
+    }
+}
+
+@MainActor
+private final class DepartmentMessageActionsView: NSView {
+    private let heading: NSStackView
+    private let headingWidth: CGFloat
+    private let actions = NSView()
+    private let buttons: [DepartmentButton]
+    private let buttonWidths: [CGFloat]
+    private let buttonSpacing: CGFloat
+    private let spacing: CGFloat
+    private lazy var actionsWidth = actions.widthAnchor.constraint(equalToConstant: 0)
+    private lazy var inlineConstraints: [NSLayoutConstraint] = {
+        let fitHeight = heightAnchor.constraint(equalToConstant: 0)
+        fitHeight.priority = .fittingSizeCompression
+        return [
+            heading.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -2 * spacing),
+            heading.centerYAnchor.constraint(equalTo: centerYAnchor),
+            actions.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heading.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+            actions.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+            fitHeight,
+        ]
+    }()
+    private lazy var stackedConstraints = [
+        heading.trailingAnchor.constraint(equalTo: trailingAnchor),
+        heading.topAnchor.constraint(equalTo: topAnchor),
+        actions.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: spacing),
+        actions.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ]
+    private var actionConstraints: [NSLayoutConstraint] = []
+    private var lines: [Range<Int>] = []
+    private var stacked = false
+
+    init(label: NSTextField, badge: StatusBadge? = nil, buttons: [DepartmentButton], buttonSpacing: CGFloat) {
+        heading = DepartmentViews.row([badge, label].compactMap { $0 }, spacing: Spacing.small)
+        headingWidth = ceil(label.attributedStringValue.size().width) + 4
+            + (badge == nil ? 0 : StatusBadge.size + Spacing.small)
+        self.buttons = buttons
+        buttonWidths = buttons.map { ceil($0.intrinsicContentSize.width) }
+        self.buttonSpacing = buttonSpacing
+        spacing = badge == nil ? buttonSpacing : Spacing.small
+        super.init(frame: .zero)
+        for view in [heading, actions] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        for button in buttons {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            actions.addSubview(button)
+        }
+        actionsWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            heading.leadingAnchor.constraint(equalTo: leadingAnchor),
+            actions.trailingAnchor.constraint(equalTo: trailingAnchor),
+            actions.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
+            actionsWidth,
+        ] + inlineConstraints)
+        arrange(for: .infinity)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        if bounds.width > 0 { arrange(for: bounds.width) }
+        super.layout()
+    }
+
+    private func lineWidth(_ line: Range<Int>) -> CGFloat {
+        buttonWidths[line].reduce(0, +) + CGFloat(line.count - 1) * buttonSpacing
+    }
+
+    private func arrange(for width: CGFloat) {
+        let allButtons = buttons.indices
+        let stacked = headingWidth + spacing * 2 + lineWidth(allButtons) > width
+        var lines: [Range<Int>] = []
+        var start = 0
+        if stacked {
+            for index in allButtons.dropFirst() where lineWidth(start..<(index + 1)) > width {
+                lines.append(start..<index)
+                start = index
+            }
+        }
+        lines.append(start..<buttons.count)
+        if stacked != self.stacked {
+            NSLayoutConstraint.deactivate(self.stacked ? stackedConstraints : inlineConstraints)
+            self.stacked = stacked
+            NSLayoutConstraint.activate(stacked ? stackedConstraints : inlineConstraints)
+        }
+        guard lines != self.lines else { return }
+        self.lines = lines
+        NSLayoutConstraint.deactivate(actionConstraints)
+        actionConstraints = []
+        actionsWidth.constant = lines.map(lineWidth).max() ?? 0
+        var top = actions.topAnchor
+        var gap: CGFloat = 0
+        for line in lines {
+            let first = buttons[line.lowerBound]
+            let last = buttons[line.upperBound - 1]
+            actionConstraints += [
+                first.topAnchor.constraint(equalTo: top, constant: gap),
+                last.trailingAnchor.constraint(equalTo: actions.trailingAnchor),
+            ]
+            for index in line {
+                let button = buttons[index]
+                actionConstraints.append(button.widthAnchor.constraint(equalToConstant: buttonWidths[index]))
+                if index > line.lowerBound {
+                    actionConstraints += [
+                        button.leadingAnchor.constraint(equalTo: buttons[index - 1].trailingAnchor, constant: buttonSpacing),
+                        button.centerYAnchor.constraint(equalTo: first.centerYAnchor),
+                    ]
+                }
+            }
+            top = first.bottomAnchor
+            gap = buttonSpacing
+        }
+        actionConstraints.append(actions.bottomAnchor.constraint(equalTo: top))
+        NSLayoutConstraint.activate(actionConstraints)
     }
 }
 

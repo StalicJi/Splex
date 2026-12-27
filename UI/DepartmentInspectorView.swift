@@ -66,7 +66,7 @@ final class DepartmentInspectorView: NSView {
                 pair("Workspace", workspace),
                 pair("分頁", tab),
                 DepartmentViews.row([reveal, button(.edit, department.id), DepartmentViews.spacer()], spacing: 4),
-            ])
+            ], department: department)
         } else {
             selected = card("選到的部門", [DepartmentViews.wrapped("尚未選取部門", color: .secondaryLabelColor)])
         }
@@ -81,8 +81,15 @@ final class DepartmentInspectorView: NSView {
         }
     }
 
-    private func card(_ title: String, _ views: [NSView]) -> NSView {
-        let stack = DepartmentViews.column([DepartmentViews.label(title, font: Typography.textEmphasized)] + views)
+    private func card(_ title: String, _ views: [NSView], department: Department? = nil) -> NSView {
+        let label = DepartmentViews.label(title, font: Typography.textEmphasized)
+        let heading: NSView = if let department {
+            DepartmentViews.row([DepartmentMarkView(number: department.markNumber, size: 16), label,
+                                 DepartmentViews.spacer()])
+        } else {
+            label
+        }
+        let stack = DepartmentViews.column([heading] + views)
         return InspectorGroupView(content: stack)
     }
 
