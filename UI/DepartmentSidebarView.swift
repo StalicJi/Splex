@@ -122,7 +122,7 @@ final class DepartmentSidebarView: NSStackView {
 final class DepartmentSidebarRow: DepartmentButton {
     let summary: NSTextField
     let duty: NSTextField
-    let badge = StatusBadge()
+    let badge: DepartmentSidebarStatusBadge
     private let attention: Bool
     private let selected: Bool
     private let paper = DepartmentSurface(radius: 8)
@@ -130,6 +130,7 @@ final class DepartmentSidebarRow: DepartmentButton {
     init(item: DepartmentSidebarItem, selected: Bool) {
         self.selected = selected
         attention = item.pending
+        badge = DepartmentSidebarStatusBadge(indicator: item.indicator)
         summary = DepartmentViews.label(item.summary, color: .secondaryLabelColor)
         duty = DepartmentViews.label(item.department.duty, color: .secondaryLabelColor)
         super.init("")
@@ -137,7 +138,6 @@ final class DepartmentSidebarRow: DepartmentButton {
         isBordered = false
         setAccessibilityLabel("\(item.department.name)，\(item.indicator.spokenName)，\(item.summary)，\(item.department.duty)")
         toolTip = item.department.duty
-        badge.indicator = item.indicator
         duty.toolTip = item.department.duty
         duty.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let name = DepartmentViews.label(item.department.name, font: Typography.textEmphasized)
@@ -150,8 +150,7 @@ final class DepartmentSidebarRow: DepartmentButton {
         text.setAccessibilityElement(false)
         let mark = DepartmentMarkView(number: item.department.markNumber, size: 28)
         let badgeBackground = DepartmentSidebarBadgeBackground(selected: selected)
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        badgeBackground.addSubview(badge)
+        DepartmentViews.pin(badge, in: badgeBackground)
         DepartmentViews.pin(paper, in: self)
         for view in [mark, text, badgeBackground] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -165,13 +164,10 @@ final class DepartmentSidebarRow: DepartmentButton {
             text.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: Spacing.small),
             text.trailingAnchor.constraint(equalTo: paper.trailingAnchor, constant: -9),
             text.centerYAnchor.constraint(equalTo: paper.centerYAnchor),
-            badgeBackground.centerXAnchor.constraint(equalTo: mark.trailingAnchor, constant: -8),
-            badgeBackground.centerYAnchor.constraint(equalTo: mark.bottomAnchor, constant: -6),
-            badgeBackground.widthAnchor.constraint(equalToConstant: StatusBadge.size + 2),
+            badgeBackground.centerXAnchor.constraint(equalTo: mark.trailingAnchor, constant: -5),
+            badgeBackground.centerYAnchor.constraint(equalTo: mark.bottomAnchor, constant: -4),
+            badgeBackground.widthAnchor.constraint(equalToConstant: 14),
             badgeBackground.heightAnchor.constraint(equalTo: badgeBackground.widthAnchor),
-            // StatusBadge 的符號靠欄位右側，底色圓盤跟著符號置中。
-            badge.centerXAnchor.constraint(equalTo: badgeBackground.centerXAnchor, constant: -2),
-            badge.centerYAnchor.constraint(equalTo: badgeBackground.centerYAnchor),
         ])
         heightAnchor.constraint(equalToConstant: DepartmentSidebarView.cardHeight).isActive = true
         updateColors()
@@ -195,6 +191,88 @@ final class DepartmentSidebarRow: DepartmentButton {
             paper.stroke = selected ? TechAccent.border(against: Chrome.panel, in: effectiveAppearance) : nil
             summary.textColor = attention ? StatusColors.color(for: .waiting, palette: StatusBadge.palette,
                                                                appearance: effectiveAppearance) : .secondaryLabelColor
+        }
+    }
+}
+
+@MainActor
+final class DepartmentSidebarStatusBadge: NSView {
+    private static let glyphSize: CGFloat = 10
+    private let indicator: StatusIndicator
+    private let glyph = NSImageView()
+    private let halo = AccentHalo()
+    private var contrastOverride: Bool?
+
+    var symbolName: String { indicator.symbolName }
+    var increasesContrast: Bool {
+        get { contrastOverride ?? chromeIncreasesContrast }
+        set {
+            contrastOverride = newValue
+            updateHalo()
+        }
+    }
+
+    init(indicator: StatusIndicator) {
+        self.indicator = indicator
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+        toolTip = indicator.spokenName
+        wantsLayer = true
+        layer?.addSublayer(halo.layer)
+        let symbol = NSImage(systemSymbolName: indicator.symbolName, accessibilityDescription: nil)
+        glyph.image = symbol?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+        glyph.imageScaling = .scaleProportionallyDown
+        glyph.setAccessibilityElement(false)
+        glyph.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glyph)
+        NSLayoutConstraint.activate([
+            glyph.widthAnchor.constraint(equalToConstant: Self.glyphSize),
+            glyph.heightAnchor.constraint(equalTo: glyph.widthAnchor),
+            glyph.centerXAnchor.constraint(equalTo: centerXAnchor),
+            glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateColors), name: StatusBadge.paletteDidChange, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateHalo), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil)
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    override func layout() {
+        super.layout()
+        updateHalo()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateHalo()
+    }
+
+    @objc private func updateColors() {
+        glyph.contentTintColor = StatusColors.symbolColor(for: indicator.tone, palette: StatusBadge.palette,
+                                                          appearance: effectiveAppearance)
+        updateHalo()
+    }
+
+    @objc private func updateHalo() {
+        let appearance = effectiveAppearance
+        let isDot = indicator == SessionStatus.running.indicator || indicator == SessionStatus.waiting.indicator
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        halo.layer.frame = bounds
+        appearance.performAsCurrentDrawingAppearance {
+            halo.applyDot(to: halo.layer, color: glyph.contentTintColor ?? .clear, radius: Self.glyphSize / 2,
+                          dark: Chrome.isDark(appearance), enabled: isDot && !increasesContrast)
         }
     }
 }

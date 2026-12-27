@@ -76,7 +76,9 @@ final class DepartmentMarkWindowTests: XCTestCase {
                         XCTAssertGreaterThan(frame(glyph).midY, frame(mark).minY)
                         XCTAssertLessThan(frame(glyph).midY, frame(mark).midY)
                         let ring = try XCTUnwrap(row.badge.superview)
-                        XCTAssertTrue(frame(ring).contains(frame(glyph)))
+                        let glyphParent = try XCTUnwrap(glyph.superview)
+                        let glyphAlignment = glyphParent.convert(glyph.alignmentRect(forFrame: glyph.frame), to: sidebar)
+                        XCTAssertTrue(frame(ring).contains(glyphAlignment))
                         XCTAssertLessThan(frame(ring).minY, frame(mark).minY)
                         XCTAssertGreaterThan(frame(ring).maxX, frame(mark).maxX)
                         XCTAssertEqual(row.badge.symbolName, item.indicator.symbolName)
@@ -96,7 +98,7 @@ final class DepartmentMarkWindowTests: XCTestCase {
         }
     }
 
-    func testSidebarPaintedStatusStaysAtTheCornerWithClearanceFromDuty() throws {
+    func testSidebarPaintedStatusesAreCenteredInFourteenPointDiscsAtBothScales() throws {
         let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
         defer { scene.close() }
         let split = try XCTUnwrap(scene.window.contentViewController as? NSSplitViewController)
@@ -119,47 +121,77 @@ final class DepartmentMarkWindowTests: XCTestCase {
                     row.badge.increasesContrast = false
                     row.layoutSubtreeIfNeeded()
                     let mark = try XCTUnwrap(marks(in: row, scene: scene).first)
-                    let pixels = try paintedStatus(in: row, dark: appearance == .darkAqua)
                     let markFrame = mark.convert(mark.bounds, to: row)
+                    let disc = try XCTUnwrap(row.badge.superview)
+                    let discFrame = disc.convert(disc.bounds, to: row)
                     let dutyParent = try XCTUnwrap(row.duty.superview)
                     let duty = dutyParent.convert(row.duty.alignmentRect(forFrame: row.duty.frame), to: row)
                     let context = "\(appearance.rawValue) \(indicator.symbolName) 選取 \(selected != nil)"
-                    XCTAssertLessThanOrEqual(pixels.maxX, markFrame.maxX + 1, context)
-                    XCTAssertGreaterThanOrEqual(pixels.minY, markFrame.minY - 1, context)
-                    XCTAssertGreaterThanOrEqual(duty.minX - pixels.maxX, 6, context)
+                    XCTAssertEqual(discFrame.width, 14, accuracy: 0.01, context)
+                    XCTAssertEqual(discFrame.height, 14, accuracy: 0.01, context)
+                    XCTAssertEqual(discFrame.midX, markFrame.maxX - 5, accuracy: 0.01, context)
+                    let lowerCornerY = row.isFlipped ? markFrame.maxY - 4 : markFrame.minY + 4
+                    XCTAssertEqual(discFrame.midY, lowerCornerY, accuracy: 0.01, context)
+                    for scale: CGFloat in [1, 2] {
+                        let center = CGPoint(x: discFrame.midX, y: discFrame.midY)
+                        let paintedDisc = try paintedBounds(of: disc, in: row, scale: scale, center: center, alpha: 0.025) {
+                            NSGraphicsContext.saveGraphicsState()
+                            defer { NSGraphicsContext.restoreGraphicsState() }
+                            NSGraphicsContext.current = NSGraphicsContext(cgContext: $0, flipped: disc.isFlipped)
+                            disc.effectiveAppearance.performAsCurrentDrawingAppearance { disc.draw(disc.bounds) }
+                        }
+                        let layer = try XCTUnwrap(row.badge.layer)
+                        scene.window.displayIfNeeded()
+                        CATransaction.flush()
+                        // 深色柔光不是符號邊緣，淺色則計入實際畫出的外圈。
+                        let alpha: CGFloat = appearance == .darkAqua ? 0.17 : 0.025
+                        let painted = try paintedBounds(of: row.badge, in: row, scale: scale, center: center, alpha: alpha) {
+                            layer.render(in: $0)
+                        }
+                        let label = "\(context) \(Int(scale))x"
+                        XCTAssertEqual(paintedDisc.frame.width, 14, accuracy: 0.01, label)
+                        XCTAssertEqual(paintedDisc.frame.height, 14, accuracy: 0.01, label)
+                        XCTAssertEqual(paintedDisc.frame.midX, center.x, accuracy: 0.01, label)
+                        XCTAssertEqual(paintedDisc.frame.midY, center.y, accuracy: 0.01, label)
+                        // SF Symbol 點陣化的抗鋸齒可能讓可見邊緣偏半點。
+                        XCTAssertEqual(painted.frame.midX, center.x, accuracy: 0.5, label)
+                        XCTAssertEqual(painted.frame.midY, center.y, accuracy: 0.5, label)
+                        XCTAssertLessThanOrEqual(painted.radius, 7 + 0.5 / scale, label)
+                        XCTAssertGreaterThanOrEqual(duty.minX - painted.frame.maxX, 4, label)
+                    }
                 }
             }
         }
     }
 
-    private func paintedStatus(in row: DepartmentSidebarRow, dark: Bool) throws -> CGRect {
-        let sample = row.badge.bounds.insetBy(dx: -8, dy: -8)
-        let scale: CGFloat = 2
+    private func paintedBounds(
+        of view: NSView, in row: DepartmentSidebarRow, scale: CGFloat, center: CGPoint, alpha: CGFloat,
+        draw: (CGContext) -> Void
+    ) throws -> (frame: CGRect, radius: CGFloat) {
+        let sample = view.bounds.insetBy(dx: -8, dy: -8)
         let context = try XCTUnwrap(CGContext(
             data: nil, width: Int(sample.width * scale), height: Int(sample.height * scale),
             bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -sample.minX, y: -sample.minY)
-        row.window?.displayIfNeeded()
-        CATransaction.flush()
-        let layer = try XCTUnwrap(row.badge.layer)
-        layer.render(in: context)
+        draw(context)
         let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
         var bounds = CGRect.null
-        // 深色的柔光不算符號邊緣，淺色要計入實際畫出的外圈。
-        let threshold: CGFloat = dark ? 0.17 : 0.025
+        var radius: CGFloat = 0
         for y in 0..<bitmap.pixelsHigh {
             for x in 0..<bitmap.pixelsWide {
-                if (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > threshold {
-                    bounds = bounds.union(CGRect(x: sample.minX + CGFloat(x) / scale,
-                                                  y: sample.maxY - CGFloat(y + 1) / scale,
-                                                  width: 1 / scale, height: 1 / scale))
+                if (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > alpha {
+                    let pixel = CGRect(x: sample.minX + CGFloat(x) / scale,
+                                       y: sample.maxY - CGFloat(y + 1) / scale, width: 1 / scale, height: 1 / scale)
+                    bounds = bounds.union(pixel)
+                    let midpoint = view.convert(CGPoint(x: pixel.midX, y: pixel.midY), to: row)
+                    radius = max(radius, hypot(midpoint.x - center.x, midpoint.y - center.y))
                 }
             }
         }
-        bounds = try XCTUnwrap(bounds.isNull ? nil : bounds, "應從點陣圖找到狀態符號")
-        return row.badge.convert(bounds, to: row)
+        bounds = try XCTUnwrap(bounds.isNull ? nil : bounds, "應從點陣圖找到填色範圍")
+        return (view.convert(bounds, to: row), radius)
     }
 
     func testHistoryAndInspectorShowMatchingMarksAndReuseExistingRows() throws {
