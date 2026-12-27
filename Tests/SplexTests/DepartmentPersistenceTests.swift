@@ -31,6 +31,59 @@ final class DepartmentPersistenceTests: XCTestCase {
         XCTAssertEqual(try scene.reload().conversations, reloaded.conversations)
     }
 
+    func testRestartPausesActiveConversationWithOnlyUnconfirmedDelivery() throws {
+        let scene = try DepartmentTestScene()
+        let ems = try scene.add("EMS")
+        let site = try scene.add("SITE")
+        let conversation = try scene.open(ems, site)
+        let center = scene.center
+
+        let message = try scene.send(conversation, from: .user, to: .department(site.id))
+        let delivery = try XCTUnwrap(try center.nextDelivery(for: site.id))
+        try center.reportDelivery(delivery.address, outcome: .unconfirmed)
+        try center.resumeConversation(conversation)
+        let active = try scene.conversation(conversation)
+        XCTAssertEqual(active.state, .active)
+        XCTAssertEqual(active.messages.map(\.id), [message.id])
+        XCTAssertEqual(active.messages.first?.deliveryState(for: site.id), .unconfirmed)
+
+        let reloaded = try scene.reload()
+        XCTAssertEqual(try scene.conversation(conversation, in: reloaded).state, .paused(.reopenedApp))
+        XCTAssertNil(try reloaded.nextDelivery(for: site.id))
+    }
+
+    func testResumingWithExpiredUsageSkipsSameReadingAcrossRestartUntilResetChanges() throws {
+        let scene = try DepartmentTestScene()
+        let ems = try scene.add("EMS", agent: .claude)
+        let site = try scene.add("SITE")
+        let conversation = try scene.open(ems, site)
+        let center = scene.center
+        let expiredReset = scene.now.addingTimeInterval(-60)
+        let newReset = scene.now.addingTimeInterval(300)
+        scene.usage[.claude] = DepartmentUsage(usedPercent: 85, resetsAt: expiredReset)
+
+        let first = try scene.send(conversation, from: .user, to: .department(site.id), kind: .interjection)
+        XCTAssertNil(try center.nextDelivery(for: site.id))
+        XCTAssertEqual(try scene.conversation(conversation).state, .paused(.usage))
+        try center.resumeConversation(conversation)
+        let resumed = try XCTUnwrap(try center.nextDelivery(for: site.id))
+        XCTAssertEqual(resumed.message.id, first.id)
+        try center.reportDelivery(resumed.address, outcome: .delivered)
+
+        let reloaded = try scene.reload()
+        let second = try reloaded.send(in: conversation, from: .user, to: .department(site.id),
+                                       kind: .interjection, body: "重開後的插話")
+        let afterRestart = try XCTUnwrap(try reloaded.nextDelivery(for: site.id))
+        XCTAssertEqual(afterRestart.message.id, second.id)
+        try reloaded.reportDelivery(afterRestart.address, outcome: .delivered)
+
+        scene.usage[.claude] = DepartmentUsage(usedPercent: 80, resetsAt: newReset)
+        _ = try reloaded.send(in: conversation, from: .user, to: .department(site.id),
+                              kind: .interjection, body: "新時段的插話")
+        XCTAssertNil(try reloaded.nextDelivery(for: site.id))
+        XCTAssertEqual(try scene.conversation(conversation, in: reloaded).state, .paused(.usage))
+    }
+
     func testRoundTripDropsBadDepartmentAndBacksUpCorruptFile() throws {
         let scene = try DepartmentTestScene()
         let ems = try scene.add("EMS", agent: .claude)

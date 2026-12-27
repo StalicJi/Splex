@@ -19,9 +19,19 @@ extension DepartmentConversation {
         participants[index].name = name
     }
 
-    mutating func resume(keepingHeld: Bool) {
+    mutating func resume(keepingHeld: Bool, at timestamp: Date) {
         if departmentMessageCount >= messageLimit { messageLimit += 10 }
-        usageOverrides.merge(usagePauseResets) { _, latest in latest }
+        var expiredOverrides = expiredUsageOverrides ?? [:]
+        for (agent, reset) in usagePauseResets {
+            if timestamp < reset.wrappedValue {
+                usageOverrides[agent] = reset
+                expiredOverrides.removeValue(forKey: agent)
+            } else {
+                expiredOverrides[agent] = reset
+                usageOverrides.removeValue(forKey: agent)
+            }
+        }
+        expiredUsageOverrides = expiredOverrides.isEmpty ? nil : expiredOverrides
         usagePauseResets.removeAll()
         state = .active
         if !keepingHeld { releaseHeldMessages() }

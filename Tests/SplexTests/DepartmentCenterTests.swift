@@ -156,6 +156,26 @@ final class DepartmentCenterTests: XCTestCase {
         XCTAssertNil(try center.nextDelivery(for: site.id))
     }
 
+    func testResumingOneConversationDuringGlobalPauseKeepsMessagesHeld() throws {
+        let scene = try DepartmentTestScene()
+        let ems = try scene.add("EMS")
+        let site = try scene.add("SITE")
+        let conversation = try scene.open(ems, site)
+        let center = scene.center
+
+        try center.pauseConversation(conversation)
+        let held = try scene.send(conversation, from: .department(site.id), to: .department(ems.id))
+        try center.setAllPaused(true)
+        try center.resumeConversation(conversation)
+        XCTAssertEqual(try scene.conversation(conversation).state, .active)
+        XCTAssertEqual(try scene.message(held.id, in: conversation).deliveryState(for: ems.id), .held)
+        XCTAssertNil(try center.nextDelivery(for: ems.id))
+
+        try center.setAllPaused(false)
+        XCTAssertEqual(try scene.message(held.id, in: conversation).deliveryState(for: ems.id), .waiting)
+        XCTAssertEqual(try center.nextDelivery(for: ems.id)?.message.id, held.id)
+    }
+
     func testUserDecisionsAreScopedBySenderAndConversationAndStoppingAddsSystemNotice() throws {
         let scene = try DepartmentTestScene()
         let ems = try scene.add("EMS")
@@ -234,6 +254,25 @@ final class DepartmentCenterTests: XCTestCase {
         XCTAssertEqual(try scene.conversation(noUsageLimit).state, .active)
     }
 
+    func testUsageOverrideExpiresAtTheExactResetTime() throws {
+        let scene = try DepartmentTestScene()
+        let ems = try scene.add("EMS", agent: .claude)
+        let site = try scene.add("SITE")
+        let conversation = try scene.open(ems, site)
+        let center = scene.center
+        let reset = scene.now.addingTimeInterval(300)
+        scene.usage[.claude] = DepartmentUsage(usedPercent: 85, resetsAt: reset)
+
+        _ = try scene.send(conversation, from: .user, to: .department(site.id), kind: .interjection)
+        XCTAssertNil(try center.nextDelivery(for: site.id))
+        XCTAssertEqual(try scene.conversation(conversation).state, .paused(.usage))
+        try center.resumeConversation(conversation)
+
+        scene.now = reset
+        XCTAssertNil(try center.nextDelivery(for: site.id))
+        XCTAssertEqual(try scene.conversation(conversation).state, .paused(.usage))
+    }
+
     func testUnconfirmedDeliveryCanBeRetriedOrManuallyConfirmed() throws {
         let scene = try DepartmentTestScene()
         let ems = try scene.add("EMS")
@@ -260,6 +299,21 @@ final class DepartmentCenterTests: XCTestCase {
         XCTAssertNil(try center.nextDelivery(for: ems.id))
         XCTAssertEqual(try center.nextDelivery(for: site.id)?.message.id, message.id)
         XCTAssertEqual(try scene.conversation(conversation).messages.count, 1)
+    }
+
+    func testLateUnconfirmedDeliveryDoesNotReopenEndedConversation() throws {
+        let scene = try DepartmentTestScene()
+        let ems = try scene.add("EMS")
+        let site = try scene.add("SITE")
+        let conversation = try scene.open(ems, site)
+        let center = scene.center
+
+        let message = try scene.send(conversation, from: .user, to: .department(site.id))
+        let delivery = try XCTUnwrap(try center.nextDelivery(for: site.id))
+        try center.endConversation(conversation)
+        try center.reportDelivery(delivery.address, outcome: .unconfirmed)
+        XCTAssertEqual(try scene.message(message.id, in: conversation).deliveryState(for: site.id), .unconfirmed)
+        XCTAssertEqual(try scene.conversation(conversation).state, .ended)
     }
 
     func testEndingReopeningAndWorkspaceRemovalPreserveHistory() throws {

@@ -53,6 +53,7 @@ struct DepartmentConversation: Codable, Equatable, Identifiable, Sendable {
     var history = LossyArray<DepartmentConversationEntry>()
     var usagePauseResets: [String: DepartmentTimestamp] = [:]
     var usageOverrides: [String: DepartmentTimestamp] = [:]
+    var expiredUsageOverrides: [String: DepartmentTimestamp]? = nil
 
     var entries: [DepartmentConversationEntry] { history.elements }
     var messages: [DepartmentMessage] { entries.compactMap(\.message) }

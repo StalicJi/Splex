@@ -114,7 +114,7 @@ final class DepartmentCenter {
         try changeConversation(id) { conversation in
             try conversation.requireOpen()
             guard case .paused = conversation.state else { return }
-            conversation.resume(keepingHeld: isAllPaused)
+            conversation.resume(keepingHeld: isAllPaused, at: now())
         }
     }
 
@@ -207,7 +207,7 @@ final class DepartmentCenter {
         let timestamp = now()
         return try change { updated in
             for (index, candidate) in candidates {
-                let blocked = usageBlocking(conversations[index], at: timestamp)
+                let blocked = checkUsage(for: &updated.conversations.elements[index], at: timestamp)
                 if !blocked.isEmpty {
                     updated.conversations.elements[index].state = .paused(.usage)
                     updated.conversations.elements[index].usagePauseResets = blocked
@@ -256,8 +256,8 @@ final class DepartmentCenter {
         }
     }
 
-    private func usageBlocking(
-        _ conversation: DepartmentConversation, at timestamp: Date
+    private func checkUsage(
+        for conversation: inout DepartmentConversation, at timestamp: Date
     ) -> [String: DepartmentTimestamp] {
         let participants = Set(conversation.participants.map(\.id))
         let agents = Set(departments.filter { participants.contains($0.id) }.map(\.agentType))
@@ -265,7 +265,13 @@ final class DepartmentCenter {
         for agent in agents {
             let key = agent.rawValue
             if let override = conversation.usageOverrides[key], timestamp < override.wrappedValue { continue }
-            if let window = usage(agent), window.usedPercent >= 80 {
+            guard let window = usage(agent) else { continue }
+            if let expiredReset = conversation.expiredUsageOverrides?[key] {
+                if expiredReset.wrappedValue == window.resetsAt { continue }
+                // 讀到新時段就結束略過，即使用量還低於門檻。
+                conversation.expiredUsageOverrides?.removeValue(forKey: key)
+            }
+            if window.usedPercent >= 80 {
                 resets[key] = DepartmentTimestamp(wrappedValue: window.resetsAt)
             }
         }
