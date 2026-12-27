@@ -10,6 +10,7 @@ struct DepartmentSidebarItem: Equatable {
 @MainActor
 final class DepartmentSidebarView: NSStackView {
     static let cardHeight: CGFloat = 52
+    fileprivate static let cardInset: CGFloat = 4
     private let global = DepartmentButton("全部暫停", symbol: "pause.fill")
     private let add = DepartmentButton("新增部門…", symbol: "plus")
     private let rows = NSStackView()
@@ -39,7 +40,8 @@ final class DepartmentSidebarView: NSStackView {
         rows.orientation = .vertical
         rows.alignment = .width
         rows.spacing = Spacing.small
-        rows.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+        let inset = Self.cardInset
+        rows.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
         scroll.scrollerStyle = .overlay
         scroll.isHidden = true
         rowsHeight.priority = VerticalScrollView.contentHeightPriority
@@ -85,7 +87,7 @@ final class DepartmentSidebarView: NSStackView {
             }
             row.menu = menu
             rows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -8).isActive = true
+            row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -2 * Self.cardInset).isActive = true
             if row.identifier == previouslyFocused { focusReplacement = row }
         }
         let visible = min(4, items.count)
@@ -143,20 +145,27 @@ final class DepartmentSidebarRow: DepartmentButton {
         agent.setContentCompressionResistancePriority(.required, for: .horizontal)
         summary.setContentCompressionResistancePriority(.required, for: .horizontal)
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let primary = DepartmentViews.row([badge, name, agent, DepartmentViews.spacer(), summary], spacing: Spacing.tight)
-        let indent = NSView()
-        indent.widthAnchor.constraint(equalToConstant: StatusBadge.size + Spacing.tight).isActive = true
-        let content = DepartmentViews.column(
-            [primary, DepartmentViews.row([indent, duty], spacing: 0)], spacing: 4,
-            insets: NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 9))
-        content.setAccessibilityElement(false)
+        let primary = DepartmentViews.row([name, agent, DepartmentViews.spacer(), summary], spacing: Spacing.tight)
+        let text = DepartmentViews.column([primary, duty], spacing: 4)
+        text.setAccessibilityElement(false)
+        let mark = DepartmentMarkView(number: item.department.markNumber, size: 28)
+        let badgeBackground = DepartmentSidebarBadgeBackground(selected: selected)
+        DepartmentViews.pin(badge, in: badgeBackground)
         DepartmentViews.pin(paper, in: self)
-        content.translatesAutoresizingMaskIntoConstraints = false
-        paper.addSubview(content)
+        for view in [mark, text, badgeBackground] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            paper.addSubview(view)
+        }
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: paper.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: paper.trailingAnchor),
-            content.centerYAnchor.constraint(equalTo: paper.centerYAnchor),
+            mark.leadingAnchor.constraint(
+                equalTo: paper.leadingAnchor,
+                constant: WorkspaceSidebarViewController.contentLeading - DepartmentSidebarView.cardInset),
+            mark.centerYAnchor.constraint(equalTo: paper.centerYAnchor),
+            text.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: Spacing.small),
+            text.trailingAnchor.constraint(equalTo: paper.trailingAnchor, constant: -9),
+            text.centerYAnchor.constraint(equalTo: paper.centerYAnchor),
+            badgeBackground.centerXAnchor.constraint(equalTo: mark.trailingAnchor, constant: -2),
+            badgeBackground.centerYAnchor.constraint(equalTo: mark.bottomAnchor, constant: -2),
         ])
         heightAnchor.constraint(equalToConstant: DepartmentSidebarView.cardHeight).isActive = true
         updateColors()
@@ -181,5 +190,29 @@ final class DepartmentSidebarRow: DepartmentButton {
             summary.textColor = attention ? StatusColors.color(for: .waiting, palette: StatusBadge.palette,
                                                                appearance: effectiveAppearance) : .secondaryLabelColor
         }
+    }
+}
+
+@MainActor
+private final class DepartmentSidebarBadgeBackground: NSView {
+    private let selected: Bool
+
+    init(selected: Bool) {
+        self.selected = selected
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (selected ? Chrome.selected : Chrome.panel).setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
     }
 }

@@ -28,6 +28,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         let entry: DepartmentConversationEntry
         let recipients: [DepartmentID]
         let deliveries: [DeliveryDetail]
+        var senderMarkNumber: Int? = nil
         let canRevealSender: Bool
 
         static func == (lhs: Self, rhs: Self) -> Bool {
@@ -35,6 +36,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
                 return a.id == b.id && a.sender == b.sender && a.kind == b.kind && a.body == b.body
                     && a.createdAt == b.createdAt && a.needsUserDecision == b.needsUserDecision
                     && lhs.recipients == rhs.recipients && lhs.deliveries == rhs.deliveries
+                    && lhs.senderMarkNumber == rhs.senderMarkNumber
                     && lhs.canRevealSender == rhs.canRevealSender
             }
             return lhs.entry == rhs.entry
@@ -239,9 +241,14 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
                                           blocked: pendingDrafts.contains(id), closed: closed)
                 }
             }
-            let canReveal: Bool = if case .department(let id) = message.sender { visiblePanes.contains(id) } else { false }
+            let author = if case .department(let id) = message.sender {
+                conversation.participants.first { $0.id == id }
+            } else {
+                nil as DepartmentParticipant?
+            }
             return Row(entry: entry, recipients: recipients, deliveries: deliveries,
-                       canRevealSender: message.needsUserDecision && canReveal)
+                       senderMarkNumber: author?.markNumber,
+                       canRevealSender: message.needsUserDecision && author.map { visiblePanes.contains($0.id) } == true)
         }
         replaceRows(displayed, changedTab: changedTab)
     }
@@ -484,7 +491,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     private func replaceRows(_ rows: [Row], changedTab: Bool) {
         let participants = conversation?.participants ?? []
         let ended = conversation?.state == .ended
-        let needsRebuild = changedTab || renderedParticipants != participants || renderedEnded != ended
+        let sameParticipantNames = renderedParticipants.elementsEqual(participants) {
+            $0.id == $1.id && $0.name == $1.name
+        }
+        let needsRebuild = changedTab || !sameParticipantNames || renderedEnded != ended
         guard rows != renderedRows || needsRebuild else { return }
         renderedParticipants = participants
         renderedEnded = ended
@@ -683,6 +693,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         }
         let time = Typography.dataLabel(dateFormat.string(from: message.createdAt))
         time.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        let mark = DepartmentMarkView(number: state.senderMarkNumber, size: 24)
         let who = DepartmentViews.label("", font: Typography.textEmphasized)
         let author = NSMutableAttributedString(
             string: sender, attributes: [.font: Typography.textEmphasized,
@@ -718,15 +729,18 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         }
         let text = DepartmentViews.column(sections, spacing: 5)
         let content = NSView()
-        for view in [time, text] {
+        for view in [time, mark, text] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
         NSLayoutConstraint.activate([
             time.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
             time.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            mark.topAnchor.constraint(equalTo: time.topAnchor),
+            mark.leadingAnchor.constraint(equalTo: time.trailingAnchor, constant: 8),
+            mark.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -8),
             text.topAnchor.constraint(equalTo: time.topAnchor),
-            text.leadingAnchor.constraint(equalTo: time.trailingAnchor, constant: 8),
+            text.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: 8),
             text.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             text.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
         ])

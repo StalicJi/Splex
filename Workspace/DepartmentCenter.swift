@@ -50,10 +50,14 @@ final class DepartmentCenter {
         guard !departments.contains(where: { $0.workspaceID == draft.workspaceID }) else {
             throw DepartmentError.workspaceAlreadyHasDepartment
         }
-        guard departments.count < 8 else { throw DepartmentError.departmentLimitReached }
+        let assigned = Set(departments.compactMap(\.markNumber))
+        guard departments.count < Department.markNumbers.count,
+              let markNumber = Department.markNumbers.first(where: { !assigned.contains($0) })
+        else { throw DepartmentError.departmentLimitReached }
         let department = Department(
             id: DepartmentID(), name: name, duty: duty, workspaceID: draft.workspaceID,
-            agentType: draft.agentType, paneID: draft.paneID, openedBySplex: draft.openedBySplex, createdAt: now()
+            agentType: draft.agentType, paneID: draft.paneID, openedBySplex: draft.openedBySplex,
+            createdAt: now(), markNumber: markNumber
         )
         try change { $0.departments.elements.append(department) }
         return department
@@ -443,6 +447,7 @@ final class DepartmentCenter {
 
 private extension DepartmentDocument {
     mutating func recoverAfterRestart() {
+        recoverMarks()
         conversations.elements.removeAll { conversation in
             conversation.participants.count != 2 || conversation.participants[0].id == conversation.participants[1].id
         }
@@ -452,6 +457,34 @@ private extension DepartmentDocument {
         let existing = Set(departments.elements.map(\.id))
         endConversations { conversation in
             conversation.participants.contains { !existing.contains($0.id) }
+        }
+    }
+
+    mutating func recoverMarks() {
+        var assigned: Set<Int> = []
+        var unassigned: [Int] = []
+        // 先保留第一筆合法編號，再依存檔順序補值，以免舊資料占用後面已有的編號。
+        for (index, department) in departments.elements.enumerated() {
+            guard let number = department.markNumber, Department.markNumbers.contains(number),
+                  assigned.insert(number).inserted else {
+                unassigned.append(index)
+                continue
+            }
+        }
+        var freeNumbers = Department.markNumbers.filter { !assigned.contains($0) }.makeIterator()
+        for index in unassigned {
+            departments.elements[index].markNumber = freeNumbers.next()
+        }
+        var marksByID: [DepartmentID: Int] = [:]
+        for department in departments.elements {
+            marksByID[department.id] = department.markNumber
+        }
+        for index in conversations.elements.indices {
+            for position in conversations.elements[index].participants.indices {
+                let participant = conversations.elements[index].participants[position]
+                if let number = participant.markNumber, Department.markNumbers.contains(number) { continue }
+                conversations.elements[index].participants[position].markNumber = marksByID[participant.id]
+            }
         }
     }
 

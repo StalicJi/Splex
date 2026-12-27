@@ -10,6 +10,8 @@ struct DepartmentDraft: Equatable, Sendable {
 }
 
 struct Department: Codable, Equatable, Identifiable, Sendable {
+    static let markNumbers = 1...8
+
     let id: DepartmentID
     var name: String
     var duty: String
@@ -18,6 +20,7 @@ struct Department: Codable, Equatable, Identifiable, Sendable {
     var paneID: PaneID?
     var openedBySplex: Bool
     @DepartmentTimestamp var createdAt: Date
+    var markNumber: Int? = nil
 }
 
 extension TaskAgent: Codable {}
@@ -25,10 +28,12 @@ extension TaskAgent: Codable {}
 struct DepartmentParticipant: Codable, Equatable, Sendable {
     let id: DepartmentID
     var name: String
+    var markNumber: Int?
 
     init(_ department: Department) {
         id = department.id
         name = department.name
+        markNumber = department.markNumber
     }
 }
 
