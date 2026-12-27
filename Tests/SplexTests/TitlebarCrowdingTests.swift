@@ -8,8 +8,8 @@ final class TitlebarCrowdingTests: XCTestCase {
         "整合測試與搜尋列排版回歸檢查和版面尺寸追蹤", "重構用量圓環與供應商狀態及各時段的顯示方式", "檢查工具列與側邊欄縮放後的位置與使用者操作", "Git", "zsh", "log", "CI", "QA",
     ]
     private var titles: [String] { Self.crowdedTabTitles }
-    private let fullLabels = ["Claude 42% 5h · 18% 7d", "Codex 60% 7d"]
-    private let shortLabels = ["Claude 42%", "Codex 60%"]
+    private let fullLabels = ["5h 42%  7d 18%", "7d 60%"]
+    private let shortLabels = ["42%", "60%"]
 
     func testEightTabsAndFullUsageFitAt1500() throws {
         try withWindow { scene in
@@ -69,7 +69,10 @@ final class TitlebarCrowdingTests: XCTestCase {
                 XCTAssertEqual(labels(in: scene.usage), initialLabels)
             }
 
-            resize(scene.window, to: 640)
+            resize(scene.window, to: 700)
+            XCTAssertEqual(labels(in: scene.usage), shortLabels)
+            scene.content.searchBar.showSearch(TerminalSearchState(needle: "abc"))
+            layout(scene.window)
             try assertTabVisible(try XCTUnwrap(scene.tabButtons.last(where: { $0.state == .on })), scene)
             try assertUsageVisible(scene)
             XCTAssertEqual(labels(in: scene.usage), [])
@@ -78,13 +81,29 @@ final class TitlebarCrowdingTests: XCTestCase {
             layout(scene.window)
             XCTAssertEqual(scene.tabButtons.count, 23)
             try assertTabVisible(try XCTUnwrap(scene.tabButtons.last(where: { $0.state == .on })), scene)
+            XCTAssertEqual(labels(in: scene.usage), shortLabels)
+            scene.content.searchBar.showSearch(TerminalSearchState(needle: "abc"))
+            layout(scene.window)
+            try assertUsageVisible(scene)
             XCTAssertEqual(labels(in: scene.usage), [])
         }
     }
 
     func testResizeChangesFormInBothDirectionsWithoutOverflow() throws {
         try withWindow { scene in
-            let widths = Array(stride(from: 1500, through: 640, by: -20))
+            for isVisible in [true, false] {
+                scene.controller.toggleInspectorPanel(nil)
+                waitUntil(isVisible ? "展開 Inspector" : "收合 Inspector") {
+                    self.layout(scene.window)
+                    return scene.controller.isInspectorVisible == isVisible
+                }
+                try assertUsageVisible(scene)
+                XCTAssertEqual(labels(in: scene.usage), fullLabels)
+            }
+
+            // 數字文字縮短後，窄視窗加上搜尋列才會用到只剩圓環的形式。
+            scene.content.searchBar.showSearch(TerminalSearchState(needle: "abc"))
+            let widths = Array(stride(from: 1500, through: 700, by: -20))
             var forms: [Int: [String]] = [:]
             var transitions: [[String]] = []
             for width in widths + Array(widths.reversed()) {
@@ -102,7 +121,7 @@ final class TitlebarCrowdingTests: XCTestCase {
             }
             XCTAssertEqual(transitions, [fullLabels, shortLabels, [], shortLabels, fullLabels])
 
-            resize(scene.window, to: 640)
+            resize(scene.window, to: 700)
             XCTAssertEqual(labels(in: scene.usage), [])
             scene.split.splitViewItems[0].isCollapsed = true
             waitUntil("收合 Sidebar 後有空間顯示文字") {
@@ -114,6 +133,10 @@ final class TitlebarCrowdingTests: XCTestCase {
                 self.layout(scene.window)
                 return self.labels(in: scene.usage).isEmpty
             }
+            try assertUsageVisible(scene)
+            scene.content.searchBar.hideSearch()
+            layout(scene.window)
+            XCTAssertEqual(labels(in: scene.usage), shortLabels)
             try assertUsageVisible(scene)
         }
     }
@@ -149,6 +172,7 @@ final class TitlebarCrowdingTests: XCTestCase {
                 tabs.layoutSubtreeIfNeeded()
                 layout(host)
                 XCTAssertTrue(tabs.window === host && scene.usage.window === host)
+                assertCapsuleProviders(scene.usage)
                 XCTAssertEqual(labels(in: scene.usage), expected, "工具列宿主寬 \(width)pt")
             }
 
@@ -167,9 +191,10 @@ final class TitlebarCrowdingTests: XCTestCase {
 
     func testItemAndSidebarWidthChangesRecalculateUsageForm() throws {
         try withWindow { scene in
+            scene.content.searchBar.showSearch(TerminalSearchState(needle: "abc"))
             let preferences = GitLabPreferences(defaults: scene.issueDefaults)
             let host = try XCTUnwrap(URL(string: "https://gitlab.example.test"))
-            let widths = stride(from: 760, through: 990, by: 5)
+            let widths = stride(from: 850, through: 1150, by: 5)
             let threshold = try XCTUnwrap(widths.first { width in
                 resize(scene.window, to: CGFloat(width))
                 return labels(in: scene.usage) == fullLabels
@@ -177,7 +202,7 @@ final class TitlebarCrowdingTests: XCTestCase {
             XCTAssertEqual(scene.window.frame.width, CGFloat(threshold), accuracy: 0.5)
 
             preferences.save(host)
-            waitUntil("右側新增按鈕後切成短名") {
+            waitUntil("右側新增按鈕後切成只列最高用量") {
                 self.layout(scene.window)
                 return self.labels(in: scene.usage) == self.shortLabels
             }
@@ -188,13 +213,17 @@ final class TitlebarCrowdingTests: XCTestCase {
                 return self.labels(in: scene.usage) == self.fullLabels
             }
 
-            scene.split.splitView.setPosition(300, ofDividerAt: 0)
-            waitUntil("拉寬 Sidebar 後切成短名") {
+            let sidebar = scene.split.splitViewItems[0].viewController.view
+            let sidebarWidth = sidebar.bounds.width
+            scene.split.splitView.setPosition(sidebarWidth + 60, ofDividerAt: 0)
+            waitUntil("拉寬 Sidebar 後切成只列最高用量") {
                 self.layout(scene.window)
                 return self.labels(in: scene.usage) == self.shortLabels
+            } onTimeout: {
+                "視窗 \(scene.window.frame.width)pt，Sidebar \(sidebar.bounds.width)pt（原為 \(sidebarWidth)pt）"
             }
             try assertUsageVisible(scene)
-            scene.split.splitView.setPosition(240, ofDividerAt: 0)
+            scene.split.splitView.setPosition(sidebarWidth, ofDividerAt: 0)
             waitUntil("縮回 Sidebar 後恢復完整形式") {
                 self.layout(scene.window)
                 return self.labels(in: scene.usage) == self.fullLabels
@@ -205,16 +234,18 @@ final class TitlebarCrowdingTests: XCTestCase {
             scene.usage.refresh { refreshed.fulfill() }
             wait(for: [refreshed], timeout: 5)
             layout(scene.window)
-            XCTAssertEqual(labels(in: scene.usage), ["Claude 100%", "Codex 100%"])
+            XCTAssertEqual(labels(in: scene.usage), ["100%", "100%"])
             try assertUsageVisible(scene)
         }
     }
 
     func testToolbarUsageKeepsKeyboardFocusAcrossWindowResize() throws {
         try withWindow { scene in
+            scene.content.searchBar.showSearch(TerminalSearchState(needle: "abc"))
+            layout(scene.window)
             let claude = try XCTUnwrap(scene.usage.arrangedSubviews.first)
             XCTAssertTrue(scene.window.makeFirstResponder(claude))
-            let sizes: [(CGFloat, [String])] = [(760, shortLabels), (640, []), (1500, fullLabels), (640, [])]
+            let sizes: [(CGFloat, [String])] = [(850, shortLabels), (700, []), (1500, fullLabels), (700, [])]
             for (width, expected) in sizes {
                 resize(scene.window, to: width)
                 try assertUsageVisible(scene)
@@ -346,6 +377,7 @@ final class TitlebarCrowdingTests: XCTestCase {
 
     @MainActor
     private struct Scene {
+        let controller: MainWindowController
         let window: NSWindow
         let manager: WorkspaceManager
         let workspace: WorkspaceID
@@ -396,7 +428,7 @@ final class TitlebarCrowdingTests: XCTestCase {
                                    as? AgentUsageStatusView)
         defer { usage.stopPolling() }
         layout(window)
-        try check(Scene(window: window, manager: manager, workspace: workspace, engine: engine, split: split,
+        try check(Scene(controller: controller, window: window, manager: manager, workspace: workspace, engine: engine, split: split,
                         content: content, strip: strip, usage: usage, issueDefaults: issues.defaults, fixture: fixture))
     }
 
@@ -426,6 +458,25 @@ final class TitlebarCrowdingTests: XCTestCase {
         let trailing = try XCTUnwrap(toolbar.flattenedItems.first { $0.itemIdentifier == MainWindowController.gitHistoryToolbarItem }?.view)
         XCTAssertLessThanOrEqual(frame(of: scene.strip).maxX, frame(of: scene.usage).minX + 0.5, file: file, line: line)
         XCTAssertLessThanOrEqual(frame(of: scene.usage).maxX, frame(of: trailing).minX + 0.5, file: file, line: line)
+        assertCapsuleProviders(scene.usage, file: file, line: line)
+        for capsule in scene.usage.arrangedSubviews {
+            let rings = Self.descendants(of: AgentUsageRingView.self, in: capsule)
+            let labels = Self.descendants(of: NSTextField.self, in: capsule).filter { !$0.isHiddenOrHasHiddenAncestor }
+            for view in (rings as [NSView]) + labels {
+                let displayed = view.convert(view.bounds, to: capsule)
+                XCTAssertFalse(displayed.isEmpty, message, file: file, line: line)
+                XCTAssertTrue(capsule.bounds.insetBy(dx: -0.5, dy: -0.5).contains(displayed), message, file: file, line: line)
+            }
+            for label in labels {
+                XCTAssertGreaterThanOrEqual(label.bounds.width + 0.5, label.attributedStringValue.size().width,
+                                            message, file: file, line: line)
+            }
+        }
+    }
+
+    private func assertCapsuleProviders(_ usage: AgentUsageStatusView, file: StaticString = #filePath, line: UInt = #line) {
+        let labels = usage.arrangedSubviews.compactMap { ($0 as? NSButton)?.accessibilityLabel() }
+        XCTAssertEqual(labels.map { $0.components(separatedBy: "：").first }, ["Claude", "Codex"], file: file, line: line)
     }
 
     private func assertTabVisible(_ button: NSButton, _ scene: Scene, file: StaticString = #filePath, line: UInt = #line) throws {
