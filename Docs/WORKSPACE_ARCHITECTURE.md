@@ -197,3 +197,15 @@ Workspace（我在哪個工作環境？）
 - AI Agent 只是 Session 中執行的工作負載。`SessionMetadata.configuration.command` 已能指定啟動指令（例如 `claude`），不需要特殊型別。
 - `WorkspaceModel` 是 `Codable` 且有 `schemaVersion`。新增 `missions` 欄位時，透過遷移步驟補上預設值即可。
 - Workspace 核心不依賴 Mission：Mission 應作為獨立模組讀取 `WorkspaceManager` 的資料，而不是讓 `WorkspaceModel` 依賴 Mission 型別。
+
+## 9. 部門
+
+`DepartmentCenter` 是部門資料的變更入口，所有操作都在 `@MainActor` 上執行。部門記錄名稱、職責、`WorkspaceID`、agent 種類、可選的 `PaneID`、分頁來源及建立時間。一個 Workspace 最多有一個部門，全體最多八個。窗格重啟時會換 `SessionID`，部門仍以原來的 `PaneID` 識別。
+
+一段對話固定由兩個部門參與，記錄主題、狀態、部門訊息次數與上限。刪除部門或其 Workspace 時，相關的未結束對話會結束，參與部門的名稱和往來紀錄會保留。已結束的對話保留最近結束的 50 段。往來紀錄依加入順序收錄訊息與系統紀錄，每個收件部門各有一份送達狀態。中心會優先安排使用者的訊息，每個收件部門同時最多有一則送出中。傳給使用者的訊息則列在「等你決定」。
+
+單段暫停與全部暫停分開保存。按全部繼續後，單段暫停仍要個別繼續。每累計十則部門訊息就暫停對話，使用者繼續時再增加十則額度。取下一則訊息時也會檢查參與部門的 5 小時用量，達 80% 就暫停。使用者在重置前按繼續時，該時段的用量會略過到重置時間為止。若按繼續時重置時間已到，會略過重置時間相同的讀數，直到讀到不同的重置時間。這項設定在重新開啟 Splex 後仍會保留。
+
+`departments.json` 位於 `~/Library/Application Support/<bundle id>/`，與 `tasks.json` 同資料夾。每次變更會透過 `VersionedJSONFile` 原子寫入。解碼時會略過無法讀取的個別部門、對話和往來紀錄。若有對話因部門資料無法讀取而缺少參與部門，會保留紀錄並結束該段對話。整份檔案無法讀取時，會備份成 `departments.unreadable-<時間>.json` 並從空白資料開始。
+
+重新開啟 Splex 時，「送出中」的訊息會改成「沒有確認收到」。進行中的對話只要仍有等待送出、保留中或沒有確認收到的訊息，就會以「重新開啟 Splex」為原因暫停。使用者可對沒有確認收到的訊息選擇重送或視為已送達，並另行繼續已暫停的對話。
