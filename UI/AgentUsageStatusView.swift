@@ -37,12 +37,12 @@ enum AgentUsagePreferences {
 @MainActor
 final class AgentUsageStatusView: NSStackView {
     fileprivate enum Form: CaseIterable {
-        case full, short, rings
+        case full, highestUsage, rings
 
         var minimumTabWidth: CGFloat {
             switch self {
             case .full: 240
-            case .short: 160
+            case .highestUsage: 160
             case .rings: 0
             }
         }
@@ -228,16 +228,16 @@ final class AgentUsageStatusView: NSStackView {
             let windows = usage.windows.map {
                 UsageSegmentContent.Window(period: $0.shortTitle, percent: Self.displayedPercent($0.usage, now: now))
             }
-            return UsageSegmentContent(text: usage.provider.title, windows: windows,
+            return UsageSegmentContent(windows: windows,
                                        detail: detail, alpha: Self.isStale(usage, now: now) ? Self.staleAlpha : 1)
         }
         guard provider == .claude else { return nil }
         switch claudeState {
         case .notConnected where !AgentUsagePreferences.isClaudePromptDismissed:
-            return UsageSegmentContent(text: "Claude 啟用用量", detail: "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量",
+            return UsageSegmentContent(placeholder: "啟用用量", detail: "讓 Splex 接上 Claude Code 的 statusline，就能在這裡看到 5 小時與每週用量",
                                        offersConnection: true)
         case .connected(hasData: false):
-            return UsageSegmentContent(text: "Claude —", detail: ClaudeUsageConnectionPrompt.connectedWaitingNotice)
+            return UsageSegmentContent(placeholder: "—", detail: ClaudeUsageConnectionPrompt.connectedWaitingNotice)
         default:
             return nil
         }
@@ -316,8 +316,9 @@ private struct UsageSegmentContent {
         let percent: Int
     }
 
-    let text: String
+    var placeholder: String?
     var windows: [Window] = []
+    var highestPercent: Int? { windows.map(\.percent).max() }
     let detail: String
     var alpha: CGFloat = 1
     var offersConnection = false
@@ -327,18 +328,21 @@ private struct UsageSegmentContent {
 private final class UsageSegmentButton: NSButton {
     let provider: AgentUsageProvider
     private let label = NSTextField(labelWithAttributedString: NSAttributedString())
-    private let ring = AgentUsageRingView(percent: nil)
+    private let ring: AgentUsageRingView
     private let content: NSStackView
+    private lazy var trailingConstraint = content.trailingAnchor.constraint(equalTo: trailingAnchor)
     private var segment: UsageSegmentContent?
     var form: AgentUsageStatusView.Form = .full {
         didSet {
             if form != oldValue { updateLabel() }
         }
     }
-    private static let horizontalPadding: CGFloat = 6
+    private static let ringInset = (AgentUsageStatusView.height - AgentUsageRingView.diameter) / 2
+    private static let textInset: CGFloat = 6
 
     init(provider: AgentUsageProvider) {
         self.provider = provider
+        ring = AgentUsageRingView(agent: provider == .claude ? .claude : .codex)
         content = NSStackView(views: [ring, label])
         super.init(frame: .zero)
         label.setAccessibilityElement(false)
@@ -349,8 +353,8 @@ private final class UsageSegmentButton: NSButton {
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalPadding),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalPadding),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.ringInset),
+            trailingConstraint,
             content.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -363,9 +367,13 @@ private final class UsageSegmentButton: NSButton {
     func update(_ segment: UsageSegmentContent) {
         self.segment = segment
         updateLabel()
-        ring.percent = segment.windows.map(\.percent).max()
+        ring.percent = segment.highestPercent
         toolTip = segment.detail
-        setAccessibilityLabel(segment.offersConnection ? segment.text : segment.detail)
+        if segment.offersConnection, let placeholder = segment.placeholder {
+            setAccessibilityLabel("\(provider.title) \(placeholder)")
+        } else {
+            setAccessibilityLabel(segment.detail)
+        }
         alphaValue = segment.alpha
         isEnabled = true
     }
@@ -397,17 +405,16 @@ private final class UsageSegmentButton: NSButton {
                 [.font: font, .foregroundColor: color.usingColorSpace(.sRGB) ?? color]
             }
             let primary = attributes(for: .labelColor)
-            title.append(NSAttributedString(string: segment.text, attributes: primary))
-            if form == .short {
-                if let maxPercent = segment.windows.map(\.percent).max() {
-                    title.append(NSAttributedString(string: " \(maxPercent)%", attributes: primary))
-                }
+            if let placeholder = segment.placeholder {
+                title.append(NSAttributedString(string: placeholder, attributes: primary))
+            } else if form == .highestUsage, let percent = segment.highestPercent {
+                title.append(NSAttributedString(string: "\(percent)%", attributes: primary))
             } else {
                 let secondary = attributes(for: .secondaryLabelColor)
                 for (index, window) in segment.windows.enumerated() {
-                    if index > 0 { title.append(NSAttributedString(string: " ·", attributes: secondary)) }
-                    title.append(NSAttributedString(string: " \(window.percent)%", attributes: primary))
-                    title.append(NSAttributedString(string: " \(window.period)", attributes: secondary))
+                    let gap = index == 0 ? "" : "  "
+                    title.append(NSAttributedString(string: "\(gap)\(window.period) ", attributes: secondary))
+                    title.append(NSAttributedString(string: "\(window.percent)%", attributes: primary))
                 }
             }
         }
@@ -418,12 +425,13 @@ private final class UsageSegmentButton: NSButton {
         let title = title(for: form)
         label.isHidden = title == nil
         if let title { label.attributedStringValue = title }
+        trailingConstraint.constant = -(title == nil ? Self.ringInset : Self.textInset)
         invalidateIntrinsicContentSize()
     }
 
     func width(for form: AgentUsageStatusView.Form) -> CGFloat {
-        let textWidth = title(for: form).map { content.spacing + ceil($0.size().width) } ?? 0
-        return ring.intrinsicContentSize.width + textWidth + 2 * Self.horizontalPadding
+        guard let title = title(for: form) else { return AgentUsageStatusView.height }
+        return Self.ringInset + AgentUsageRingView.diameter + content.spacing + ceil(title.size().width) + Self.textInset
     }
 
     override var intrinsicContentSize: NSSize {
@@ -438,17 +446,27 @@ private final class UsageSegmentButton: NSButton {
 
 @MainActor
 final class AgentUsageRingView: NSView {
-    private static let diameter: CGFloat = 16
+    static let diameter: CGFloat = 18
+    private static let logoSize: CGFloat = 10
+    private static let lineWidth: CGFloat = 2
     var percent: Int? {
         didSet {
             if oldValue != percent { needsDisplay = true }
         }
     }
 
-    init(percent: Int?) {
-        self.percent = percent
+    init(agent: CodingAgent) {
         super.init(frame: .zero)
         setAccessibilityElement(false)
+        let logo = AgentUsageLogoView(agent: agent)
+        logo.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(logo)
+        NSLayoutConstraint.activate([
+            logo.centerXAnchor.constraint(equalTo: centerXAnchor),
+            logo.centerYAnchor.constraint(equalTo: centerYAnchor),
+            logo.widthAnchor.constraint(equalToConstant: Self.logoSize),
+            logo.heightAnchor.constraint(equalToConstant: Self.logoSize),
+        ])
     }
 
     @available(*, unavailable)
@@ -460,6 +478,11 @@ final class AgentUsageRingView: NSView {
         NSSize(width: Self.diameter, height: Self.diameter)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     func strokeColor() -> NSColor {
         switch percent ?? 0 {
         case 80...: .systemRed
@@ -469,9 +492,10 @@ final class AgentUsageRingView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let track = NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1))
+        let inset = Self.lineWidth / 2
+        let track = NSBezierPath(ovalIn: bounds.insetBy(dx: inset, dy: inset))
         TechAccent.color.resolvedSRGB.withAlphaComponent(0.30).setStroke()
-        track.lineWidth = 2
+        track.lineWidth = Self.lineWidth
         track.stroke()
 
         guard let percent, percent > 0 else { return }
@@ -481,10 +505,48 @@ final class AgentUsageRingView: NSView {
             return
         }
         let arc = NSBezierPath()
-        arc.appendArc(withCenter: NSPoint(x: bounds.midX, y: bounds.midY), radius: Self.diameter / 2 - 1,
+        arc.appendArc(withCenter: NSPoint(x: bounds.midX, y: bounds.midY), radius: Self.diameter / 2 - inset,
                       startAngle: 90, endAngle: 90 - 360 * CGFloat(percent) / 100, clockwise: true)
-        arc.lineWidth = 2
+        arc.lineWidth = Self.lineWidth
         arc.lineCapStyle = .round
         arc.stroke()
+    }
+}
+
+@MainActor
+final class AgentUsageLogoView: NSView {
+    private let agent: CodingAgent
+    let image: NSImage?
+
+    init(agent: CodingAgent) {
+        self.agent = agent
+        image = agent.icon
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("AgentUsageLogoView 不支援從 Interface Builder 建立")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let image, let context = NSGraphicsContext.current?.cgContext else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let tint = agent.iconTint
+            let color = tint.usingColorSpace(.sRGB) ?? tint
+            // 在目前的顯示倍率繪製向量圖，再用其透明度遮罩填色，避免工具列替 template 圖套用灰階。
+            context.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil)
+            image.draw(in: bounds)
+            context.setBlendMode(.sourceIn)
+            context.setFillColor(color.cgColor)
+            context.fill(bounds)
+            context.endTransparencyLayer()
+        }
     }
 }
