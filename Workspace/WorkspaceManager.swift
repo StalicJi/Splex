@@ -58,15 +58,17 @@ struct SessionLaunch: Equatable, Sendable {
     var environment: [String: String]
     var initialInput: String?
     var tracksClaudeBackgroundSession: Bool
+    var tracksDepartmentStartup: Bool
 
     init(
         command: String?, environment: [String: String], initialInput: String? = nil,
-        tracksClaudeBackgroundSession: Bool = false
+        tracksClaudeBackgroundSession: Bool = false, tracksDepartmentStartup: Bool = false
     ) {
         self.command = command
         self.environment = environment
         self.initialInput = initialInput
         self.tracksClaudeBackgroundSession = tracksClaudeBackgroundSession
+        self.tracksDepartmentStartup = tracksDepartmentStartup
     }
 }
 
@@ -131,6 +133,7 @@ final class WorkspaceManager {
     let departments: DepartmentCenter?
     let departmentSocketPath: String?
     private var departmentDrafts = DepartmentDraftTracker()
+    private var startingDepartmentSessions: Set<SessionID> = []
     /// 每次 `refreshStatuses()` 結束都會呼叫，狀態沒變也一樣；供等待中的請求每一輪重新檢查。
     var afterStatusRefresh: (() -> Void)?
     /// 每個 Session 上次查對話的時間：標題變動很頻繁（AI CLI 工作中會一直更新），不必每次都讀狀態檔。
@@ -1211,6 +1214,7 @@ final class WorkspaceManager {
     /// 重算所有終端機的狀態，和上一輪不同時通知 UI。`AgentMonitor` 每一輪讀完呼叫。
     func refreshStatuses() {
         defer { afterStatusRefresh?() }
+        for sessionID in startingDepartmentSessions { observeDepartmentStartup(in: sessionID) }
         let statuses = document.workspaces.reduce(into: [SessionID: SessionStatus]()) { statuses, workspace in
             for sessionID in workspace.tabs.flatMap(\.paneSessions.values) {
                 statuses[sessionID] = status(of: sessionID, in: workspace.id)
@@ -1579,6 +1583,7 @@ final class WorkspaceManager {
         launchedSSH = launchedSSH.filter { sessions.isLive($0.key) }
         reconnectableSessions = reconnectableSessions.filter(sessions.isLive)
         departmentDrafts.retainLiveSessions(sessions.isLive)
+        startingDepartmentSessions = startingDepartmentSessions.filter(sessions.isLive)
         resumesInProgress = resumesInProgress.filter { sessions.isLive($0.key) }
         claudeBackgroundSessions = claudeBackgroundSessions.filter(sessions.isLive)
         commandTracker.retain { sessions.isLive($0) }
@@ -1667,6 +1672,10 @@ final class WorkspaceManager {
             _ = try sessions.start(sessionID, configuration: configuration, delegate: self)
             if launch?.tracksClaudeBackgroundSession == true {
                 claudeBackgroundSessions.insert(sessionID)
+            }
+            if launch?.tracksDepartmentStartup == true {
+                startingDepartmentSessions.insert(sessionID)
+                observeDepartmentStartup(in: sessionID)
             }
             mutateSession(sessionID, in: workspaceID) {
                 $0.state = .running
@@ -1838,6 +1847,7 @@ extension WorkspaceManager: TerminalSessionDelegate {
     /// AI CLI 啟動、結束或工作中都會改標題，順便更新它的對話；App 當掉時重開才接得回最近的對話。
     func terminalSession(_ session: TerminalSession, didChangeTitle title: String) {
         guard let (workspaceID, sessionID) = location(of: session) else { return }
+        observeDepartmentStartup(in: sessionID)
         mutateSession(sessionID, in: workspaceID) {
             $0.lastTitle = title
             $0.lastActivityAt = Date()
@@ -1879,6 +1889,7 @@ extension WorkspaceManager: TerminalSessionDelegate {
 
     func terminalSession(_ session: TerminalSession, didReceiveUserInputWithReturn submitted: Bool) {
         guard let (workspaceID, sessionID) = location(of: session) else { return }
+        observeDepartmentStartup(in: sessionID)
         if departments != nil {
             let assigned = pane(of: sessionID, in: workspaceID).flatMap { department(at: $0, in: workspaceID) }
             if assigned != nil || session.codingAgent == .claude {
@@ -1897,9 +1908,16 @@ extension WorkspaceManager: TerminalSessionDelegate {
     /// 部門已開出窗格，但 CLI 尚未成為前景程序。回到 Shell 提示字元時不再佔用目錄。
     func launchingDepartmentDirectory(_ department: Department) -> String? {
         guard department.openedBySplex, let pane = department.paneID, let workspace = workspace(department.workspaceID),
-              let id = sessionID(for: pane, in: workspace.id), let session = liveSession(id),
-              session.codingAgent == nil, !session.isForegroundIdle else { return nil }
+              let id = sessionID(for: pane, in: workspace.id) else { return nil }
+        observeDepartmentStartup(in: id)
+        guard startingDepartmentSessions.contains(id) else { return nil }
         return workingDirectory(ofPane: pane, in: workspace) ?? workspace.workingDirectory
+    }
+
+    private func observeDepartmentStartup(in id: SessionID) {
+        guard startingDepartmentSessions.contains(id) else { return }
+        if let session = liveSession(id), session.codingAgent == nil, !session.isAtShellPrompt { return }
+        startingDepartmentSessions.remove(id)
     }
 
     func departmentHasDraft(in session: SessionID) -> Bool { departmentDrafts.hasDraft(in: session) }

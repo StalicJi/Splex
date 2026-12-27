@@ -68,7 +68,7 @@ final class TabAgentLauncher {
 
     /// Tab agent 與部門共用同目錄檢查，包含已執行及剛啟動的 Codex。
     func isCodexActive(in directory: String) -> Bool {
-        isCodexRunning(in: directory) || hasLiveCodexTabAgent(in: directory) || hasLaunchingCodexDepartment(in: directory)
+        hasLaunchingCodexDepartment(in: directory) || isCodexRunning(in: directory) || hasLiveCodexTabAgent(in: directory)
     }
 
     private func hasLaunchingCodexDepartment(in directory: String) -> Bool {

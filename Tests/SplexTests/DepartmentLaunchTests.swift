@@ -147,6 +147,54 @@ final class DepartmentLaunchTests: XCTestCase {
         XCTAssertNoThrow(try launcher.launch(request, by: origin))
     }
 
+    func testCodexDepartmentReleasesDirectoryWhenAgentAppearsOrShellReturns() throws {
+        for restored in [false, true] {
+            for reachedAgent in [false, true] {
+                let store = try DepartmentTestScene()
+                var engine = FakeTerminalEngine()
+                var manager = makeManager(engine: engine, center: store.center)
+                let workspace = try manager.createWorkspace(name: "SITE", workingDirectory: "/site", linkToProject: false)
+                let pane = try XCTUnwrap(manager.workspace(workspace)?.selectedTab?.activePaneID)
+                let department = try store.add("SITE", workspaceID: workspace, agent: .codex)
+                try DepartmentChannel(center: store.center, workspaces: manager) { _ in nil }.openTab(for: department.id)
+                if restored {
+                    let previous = try XCTUnwrap(engine.createdSessions.last)
+                    previous.codingAgent = .codex
+                    manager.prepareForTermination()
+                    let saved = manager.document
+                    engine = FakeTerminalEngine()
+                    manager = makeManager(saved, engine: engine, center: try store.reload())
+                    manager.restoreSessionsFromLastRun()
+                }
+
+                let bound = try XCTUnwrap(manager.departments?.departments.first?.paneID)
+                let id = try XCTUnwrap(manager.sessionID(for: bound, in: workspace))
+                let terminal = try XCTUnwrap(manager.liveSession(id) as? FakeTerminalSession)
+                let launcher = TabAgentLauncher(workspaces: manager, inspectProcess: { pid in
+                    AgentProcess(pid: pid, startedAt: Date(), workingDirectory: "/site")
+                })
+                let origin = TaskOrigin(workspaceID: workspace, paneID: pane, workspaceName: "SITE")
+                let request = TabAgentRequest(name: "另一個", prompt: "測試", agentType: .codex, workingDirectory: "/site")
+                XCTAssertThrowsError(try launcher.launch(request, by: origin)) {
+                    guard case TabAgentLaunchError.codexAlreadyRunning = $0 else { return XCTFail("啟動中仍要占用目錄") }
+                }
+                if reachedAgent {
+                    terminal.codingAgent = .codex
+                    terminal.foregroundProcessID = 909
+                    XCTAssertTrue(launcher.isCodexActive(in: "/site"), "正在前景執行的 Codex 仍要占用目錄")
+                } else {
+                    terminal.isAtShellPrompt = true
+                    manager.refreshStatuses()
+                }
+
+                terminal.codingAgent = nil
+                terminal.isAtShellPrompt = false
+                terminal.foregroundArguments = ["/usr/bin/make", "serve"]
+                XCTAssertNoThrow(try launcher.launch(request, by: origin), "重開=\(restored)，agent 曾上線=\(reachedAgent)")
+            }
+        }
+    }
+
     func testUnassignedClaudeCanBeAdoptedAfterItsDraftIsSubmitted() async throws {
         let store = try DepartmentTestScene()
         let engine = FakeTerminalEngine()

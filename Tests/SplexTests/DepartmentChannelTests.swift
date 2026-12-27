@@ -153,6 +153,27 @@ final class DepartmentChannelTests: XCTestCase {
         XCTAssertTrue(sent)
     }
 
+    func testTypingAfterSubmissionAndBeforeBusyPreservesTheNextDraft() async throws {
+        for typedNextDraft in [false, true] {
+            let scene = try ChannelScene()
+            let message = try scene.enqueue()
+            scene.observe(.idle)
+            scene.store.now = Date(timeIntervalSince1970: 2)
+            scene.terminal.simulateUserInput(submitted: true)
+            if typedNextDraft {
+                scene.store.now = Date(timeIntervalSince1970: 3)
+                scene.terminal.simulateUserInput()
+            }
+            scene.observe(.busy, at: 4)
+            scene.observe(.idle, at: 5)
+
+            let sent = await scene.channel.deliverNext(to: scene.site.id)
+
+            XCTAssertEqual(sent, !typedNextDraft)
+            XCTAssertEqual(try scene.state(of: message), typedNextDraft ? .waiting : .sending)
+        }
+    }
+
     func testPermissionReturnDoesNotCreateOrEraseAnExistingWorkingDraft() async throws {
         for typedDraft in [false, true] {
             let scene = try ChannelScene()
@@ -168,6 +189,26 @@ final class DepartmentChannelTests: XCTestCase {
             scene.observe(.idle, at: 6)
 
             let sent = await scene.channel.deliverNext(to: scene.site.id)
+            XCTAssertEqual(sent, !typedDraft)
+        }
+    }
+
+    func testOtherPermissionKeysDoNotCreateOrEraseAnExistingDraft() async throws {
+        for typedDraft in [false, true] {
+            let scene = try ChannelScene()
+            _ = try scene.enqueue()
+            scene.observe(.idle)
+            scene.observe(.busy, at: 2)
+            scene.store.now = Date(timeIntervalSince1970: 2.5)
+            if typedDraft { scene.terminal.simulateUserInput() }
+            scene.observe(.waiting("permission prompt"), at: 3)
+            scene.store.now = Date(timeIntervalSince1970: 4)
+            scene.terminal.simulateUserInput()
+            scene.observe(.busy, at: 5)
+            scene.observe(.idle, at: 6)
+
+            let sent = await scene.channel.deliverNext(to: scene.site.id)
+
             XCTAssertEqual(sent, !typedDraft)
         }
     }
@@ -243,6 +284,29 @@ final class DepartmentChannelTests: XCTestCase {
         XCTAssertFalse(sent)
         XCTAssertTrue(scene.terminal.sentTexts.isEmpty)
         XCTAssertEqual(try scene.state(of: message), .waiting)
+    }
+
+    func testRereadDefersDeliveryWhenNewInputWasAlreadySubmittedAndCleared() async throws {
+        for immediate in [false, true] {
+            let scene = try ChannelScene()
+            let message = try scene.enqueue()
+            scene.observe(.idle)
+            scene.onRead = { [unowned scene] in
+                scene.store.now = Date(timeIntervalSince1970: 2)
+                scene.terminal.simulateUserInput()
+                scene.terminal.simulateUserInput(submitted: true)
+                scene.observe(.idle, at: 3)
+                XCTAssertFalse(scene.workspaces.departmentHasDraft(in: scene.session), "重讀期間已觀察到使用者的回合結束")
+            }
+
+            let sent = if immediate { await scene.channel.sendImmediately(to: scene.site.id) }
+                else { await scene.channel.deliverNext(to: scene.site.id) }
+
+            XCTAssertFalse(sent, "立即送出=\(immediate)")
+            XCTAssertTrue(scene.terminal.sentTexts.isEmpty)
+            XCTAssertEqual(scene.terminal.sentReturnKeys, 0)
+            XCTAssertEqual(try scene.state(of: message), .waiting)
+        }
     }
 
     func testConfirmationTimeoutPausesConversationWithoutRepasting() async throws {

@@ -55,7 +55,7 @@ enum DepartmentAgentLaunch {
             }
         }
         let command = #""${SHELL:-/bin/zsh}" -lic '\#(invocation); unset SPLEX_DEPARTMENT_BRIEF SPLEX_RESUME_CONVERSATION SPLEX_DEPARTMENT_SOCKET_POLICY SPLEX_CODEX_TRUST; exec "${SHELL:-/bin/zsh}" -l'"#
-        return SessionLaunch(command: command, environment: environment)
+        return SessionLaunch(command: command, environment: environment, tracksDepartmentStartup: true)
     }
 
     static func shellArgument(_ value: String) -> String {

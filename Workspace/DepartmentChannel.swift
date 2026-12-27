@@ -143,6 +143,7 @@ final class DepartmentChannel {
               turns[pane.sessionID] == nil, introductions[pane.sessionID] == nil,
               ignoringDraft || !workspaces.departmentHasDraft(in: pane.sessionID) else { return false }
         let pid = session.foregroundProcessID
+        let inputRevision = workspaces.departmentInputRevision(in: pane.sessionID)
         let delivery: DepartmentDelivery
         do {
             guard let next = try center.nextDelivery(for: id) else { return false }
@@ -157,6 +158,7 @@ final class DepartmentChannel {
         reservations.removeValue(forKey: id)
         guard let current, current.isIdle, !Task.isCancelled,
               self.pane(for: department) == pane, session.foregroundProcessID == pid,
+              inputRevision == workspaces.departmentInputRevision(in: pane.sessionID),
               center.canDeliver(delivery.address), ignoringDraft || !workspaces.departmentHasDraft(in: pane.sessionID),
               let conversation = center.conversations.first(where: { $0.id == delivery.address.conversationID }) else {
             _ = report(delivery.address, as: .deferred)

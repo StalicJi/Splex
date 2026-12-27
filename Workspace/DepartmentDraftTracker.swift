@@ -4,6 +4,7 @@ struct DepartmentDraftTracker {
     private struct Input {
         let at: Date
         let submitted: Bool
+        let revision: Int
     }
 
     private enum TurnBeginning {
@@ -23,20 +24,38 @@ struct DepartmentDraftTracker {
 
     private struct Pane {
         var input: Input?
+        var pendingSubmission: Input?
         var inputRevision = 0
         var activity: AgentActivity?
         var turnBeginning: TurnBeginning?
         var sawBusy = false
+
+        mutating func consume(_ matches: (Input) -> Bool) {
+            guard let input, matches(pendingSubmission ?? input) else { return }
+            // 開始時間可能晚於使用者接著打字的時間。這一輪只會吃掉先前按 Return 的內容。
+            if pendingSubmission == nil || input.submitted { self.input = nil }
+            pendingSubmission = nil
+        }
+
+        mutating func consumeAtTurnBeginning() {
+            guard let turnBeginning, let revision = input?.revision else { return }
+            consume { turnBeginning.consumed($0, revision: revision) }
+        }
     }
 
     private var panes: [SessionID: Pane] = [:]
 
     mutating func record(in session: SessionID, at date: Date, submitted: Bool) {
-        // 等授權時按 Return 會回應提示，輸入框裡原有的草稿仍要保留。
-        if submitted, case .waiting = panes[session]?.activity?.status { return }
         var pane = panes[session] ?? Pane()
-        pane.input = Input(at: date, submitted: submitted)
         pane.inputRevision += 1
+        // 授權按鍵仍算使用者輸入，供送達前的重讀檢查用。原本的草稿維持原狀。
+        if case .waiting(let reason) = pane.activity?.status, reason == "permission prompt" || submitted {
+            panes[session] = pane
+            return
+        }
+        let input = Input(at: date, submitted: submitted, revision: pane.inputRevision)
+        pane.input = input
+        if submitted { pane.pendingSubmission = input }
         panes[session] = pane
     }
 
@@ -56,24 +75,20 @@ struct DepartmentDraftTracker {
         if status.isWorking {
             if !continuingTurn {
                 pane.turnBeginning = status == .busy ? .busy(activity.statusChangedAt)
-                    : .waiting(activity.statusChangedAt, inputRevision: pane.inputRevision)
+                    : .waiting(activity.statusChangedAt, inputRevision: pane.input?.revision ?? 0)
                 pane.sawBusy = false
             }
             if status == .busy, !pane.sawBusy {
-                if let input = pane.input, pane.turnBeginning?.consumed(input, revision: pane.inputRevision) == true {
-                    pane.input = nil
-                }
+                pane.consumeAtTurnBeginning()
                 // 確認開始後，接下來的輸入屬於持續中的工作或下一輪草稿。
                 pane.sawBusy = true
             }
         } else {
-            if let input = pane.input {
-                if continuingTurn {
-                    if !pane.sawBusy, pane.turnBeginning?.consumed(input, revision: pane.inputRevision) == true {
-                        pane.input = nil
-                    }
-                } else if input.submitted, finishedBetweenReads(activity, after: input, previous: previous) {
-                    pane.input = nil
+            if continuingTurn {
+                if !pane.sawBusy { pane.consumeAtTurnBeginning() }
+            } else {
+                pane.consume { input in
+                    input.submitted && finishedBetweenReads(activity, after: input, previous: previous)
                 }
             }
             pane.turnBeginning = nil
