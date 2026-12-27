@@ -475,15 +475,18 @@ private extension DepartmentDocument {
         for index in unassigned {
             departments.elements[index].markNumber = freeNumbers.next()
         }
-        var marksByID: [DepartmentID: Int] = [:]
+        var marksByID: [DepartmentID: Int?] = [:]
         for department in departments.elements {
-            marksByID[department.id] = department.markNumber
+            marksByID.updateValue(department.markNumber, forKey: department.id)
         }
         for index in conversations.elements.indices {
             for position in conversations.elements[index].participants.indices {
                 let participant = conversations.elements[index].participants[position]
-                if let number = participant.markNumber, Department.markNumbers.contains(number) { continue }
-                conversations.elements[index].participants[position].markNumber = marksByID[participant.id]
+                if let current = marksByID[participant.id] {
+                    conversations.elements[index].participants[position].markNumber = current
+                } else if let number = participant.markNumber, !Department.markNumbers.contains(number) {
+                    conversations.elements[index].participants[position].markNumber = nil
+                }
             }
         }
     }

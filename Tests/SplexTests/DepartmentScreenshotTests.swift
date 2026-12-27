@@ -73,6 +73,12 @@ final class DepartmentScreenshotTests: XCTestCase {
         try capture(scene, "departments-running-dark", appearance: .darkAqua, width: 1360, height: 800, inspector: true)
         try capture(scene, "departments-running-light", appearance: .aqua, width: 1360, height: 800, inspector: true)
         try capture(scene, "departments-narrow-dark", appearance: .darkAqua, width: 900, height: 600, inspector: false)
+        let minimumWidth = NSSize(width: scene.window.minSize.width, height: 600)
+        try scene.withWidestSidebar(in: minimumWidth) { _, fittedWidth in
+            try capture(scene, "departments-minimum-dark", appearance: .darkAqua,
+                        width: Int(minimumWidth.width), height: Int(minimumWidth.height), inspector: false,
+                        pinnedSidebarWidth: fittedWidth)
+        }
 
         scene.clock.setTime(hour: 10, minute: 20)
         try scene.center.pauseConversation(id)
@@ -100,7 +106,7 @@ final class DepartmentScreenshotTests: XCTestCase {
 
     private func capture(
         _ scene: DepartmentWindowFixture, _ filename: String, appearance: NSAppearance.Name,
-        width: Int, height: Int, inspector: Bool
+        width: Int, height: Int, inspector: Bool, pinnedSidebarWidth: CGFloat? = nil
     ) throws {
         let window = scene.window
         window.appearance = try XCTUnwrap(NSAppearance(named: appearance))
@@ -111,13 +117,17 @@ final class DepartmentScreenshotTests: XCTestCase {
         }
         split.splitViewItems.last?.isCollapsed = !inspector
         window.layoutIfNeeded()
-        split.splitView.setPosition(width == 900 ? 220 : 240, ofDividerAt: 0)
+        if pinnedSidebarWidth == nil { split.splitView.setPosition(width == 900 ? 220 : 240, ofDividerAt: 0) }
         let root = try XCTUnwrap(window.contentView?.superview)
         root.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         let rect = root.bounds
         XCTAssertEqual(Int(rect.width), width)
         XCTAssertEqual(Int(rect.height), height)
+        if let pinnedSidebarWidth {
+            XCTAssertEqual(try XCTUnwrap(split.splitViewItems.first).viewController.view.bounds.width,
+                           pinnedSidebarWidth, accuracy: 0.5)
+        }
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: width * 2, pixelsHigh: height * 2, bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))

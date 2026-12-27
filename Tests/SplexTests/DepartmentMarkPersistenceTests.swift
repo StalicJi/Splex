@@ -83,6 +83,72 @@ final class DepartmentMarkPersistenceTests: XCTestCase {
         XCTAssertEqual(try scene.reload().conversations, loaded.conversations)
     }
 
+    func testSynchronizesLivingParticipantsAfterRepairAcrossActiveAndEndedConversations() throws {
+        let scene = try DepartmentTestScene()
+        let ems = try scene.add("EMS")
+        let site = try scene.add("SITE")
+        let retired = try scene.add("舊部門")
+        let active = try scene.open(ems, site)
+        let ended = try scene.open(site, retired)
+        try scene.center.removeDepartment(retired.id)
+        try editJSON(scene) { json in
+            var departments = try records(json["departments"])
+            departments[1]["markNumber"] = 1
+            json["departments"] = departments
+            var conversations = try records(json["conversations"])
+            for index in conversations.indices {
+                var participants = try records(conversations[index]["participants"])
+                let siteIndex = try XCTUnwrap(participants.firstIndex { $0["name"] as? String == "SITE" })
+                participants[siteIndex]["markNumber"] = 1
+                conversations[index]["participants"] = participants
+            }
+            json["conversations"] = conversations
+        }
+
+        let loaded = try scene.reload()
+        XCTAssertEqual(loaded.departments.map(\.markNumber), [1, 2])
+        XCTAssertEqual(try scene.conversation(active, in: loaded).participants.map(\.markNumber), [1, 2])
+        XCTAssertEqual(try scene.conversation(ended, in: loaded).participants.map(\.markNumber), [2, 3])
+        XCTAssertEqual(try scene.reload().conversations, loaded.conversations)
+    }
+
+    func testInvalidMarkTypesPreserveDepartmentConversationAndMessages() throws {
+        let scene = try DepartmentTestScene()
+        let ems = try scene.add("EMS")
+        let site = try scene.add("SITE")
+        let retired = try scene.add("舊部門")
+        let active = try scene.open(ems, site)
+        let ended = try scene.open(site, retired)
+        let first = try scene.send(active, from: .department(ems.id), to: .user)
+        let last = try scene.send(ended, from: .department(retired.id), to: .user)
+        try scene.center.removeDepartment(retired.id)
+        try editJSON(scene) { json in
+            var departments = try records(json["departments"])
+            departments[0]["markNumber"] = 2.5
+            departments[1]["markNumber"] = "2"
+            json["departments"] = departments
+            var conversations = try records(json["conversations"])
+            for index in conversations.indices {
+                var participants = try records(conversations[index]["participants"])
+                participants[0]["markNumber"] = "1"
+                participants[1]["markNumber"] = 2.5
+                conversations[index]["participants"] = participants
+            }
+            json["conversations"] = conversations
+        }
+
+        let loaded = try scene.reload()
+        XCTAssertEqual(loaded.departments.map(\.id), [ems.id, site.id])
+        XCTAssertEqual(loaded.departments.map(\.markNumber), [1, 2])
+        let loadedActive = try scene.conversation(active, in: loaded)
+        let loadedEnded = try scene.conversation(ended, in: loaded)
+        XCTAssertEqual(loadedActive.messages, [first])
+        XCTAssertEqual(loadedActive.participants.map(\.markNumber), [1, 2])
+        XCTAssertEqual(loadedEnded.messages, [last])
+        XCTAssertEqual(loadedEnded.participants.map(\.markNumber), [2, nil])
+        XCTAssertEqual(try scene.reload().conversations, loaded.conversations)
+    }
+
     private func records(_ value: Any?) throws -> [[String: Any]] {
         try XCTUnwrap(value as? [[String: Any]])
     }

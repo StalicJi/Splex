@@ -96,6 +96,72 @@ final class DepartmentMarkWindowTests: XCTestCase {
         }
     }
 
+    func testSidebarPaintedStatusStaysAtTheCornerWithClearanceFromDuty() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        let split = try XCTUnwrap(scene.window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(scene.views(DepartmentSidebarView.self).first)
+        let department = scene.departments[0]
+        let unknown = StatusIndicator(token: "UNKNOWN", symbolName: "questionmark.circle", spokenName: "狀態未知", tone: .exited)
+        let indicators = [SessionStatus.waiting.indicator, SessionStatus.running.indicator, SessionStatus.idle.indicator,
+                          DepartmentViews.pause, SessionStatus.exited.indicator, unknown]
+        scene.window.alphaValue = 0
+        scene.window.orderBack(nil)
+        split.splitView.setPosition(220, ofDividerAt: 0)
+        for appearance: NSAppearance.Name in [.darkAqua, .aqua] {
+            scene.window.appearance = NSAppearance(named: appearance)
+            for selected in [nil, department.id] {
+                for indicator in indicators {
+                    let item = DepartmentSidebarItem(department: department, indicator: indicator, summary: "狀態", pending: false)
+                    sidebar.configure([item], selected: selected, allPaused: false, canAdd: false)
+                    scene.window.layoutIfNeeded()
+                    let row = try XCTUnwrap(scene.views(DepartmentSidebarRow.self, in: sidebar).first)
+                    row.badge.increasesContrast = false
+                    row.layoutSubtreeIfNeeded()
+                    let mark = try XCTUnwrap(marks(in: row, scene: scene).first)
+                    let pixels = try paintedStatus(in: row, dark: appearance == .darkAqua)
+                    let markFrame = mark.convert(mark.bounds, to: row)
+                    let dutyParent = try XCTUnwrap(row.duty.superview)
+                    let duty = dutyParent.convert(row.duty.alignmentRect(forFrame: row.duty.frame), to: row)
+                    let context = "\(appearance.rawValue) \(indicator.symbolName) 選取 \(selected != nil)"
+                    XCTAssertLessThanOrEqual(pixels.maxX, markFrame.maxX + 1, context)
+                    XCTAssertGreaterThanOrEqual(pixels.minY, markFrame.minY - 1, context)
+                    XCTAssertGreaterThanOrEqual(duty.minX - pixels.maxX, 6, context)
+                }
+            }
+        }
+    }
+
+    private func paintedStatus(in row: DepartmentSidebarRow, dark: Bool) throws -> CGRect {
+        let sample = row.badge.bounds.insetBy(dx: -8, dy: -8)
+        let scale: CGFloat = 2
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: Int(sample.width * scale), height: Int(sample.height * scale),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -sample.minX, y: -sample.minY)
+        row.window?.displayIfNeeded()
+        CATransaction.flush()
+        let layer = try XCTUnwrap(row.badge.layer)
+        layer.render(in: context)
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        var bounds = CGRect.null
+        // 深色的柔光不算符號邊緣，淺色要計入實際畫出的外圈。
+        let threshold: CGFloat = dark ? 0.17 : 0.025
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                if (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > threshold {
+                    bounds = bounds.union(CGRect(x: sample.minX + CGFloat(x) / scale,
+                                                  y: sample.maxY - CGFloat(y + 1) / scale,
+                                                  width: 1 / scale, height: 1 / scale))
+                }
+            }
+        }
+        bounds = try XCTUnwrap(bounds.isNull ? nil : bounds, "應從點陣圖找到狀態符號")
+        return row.badge.convert(bounds, to: row)
+    }
+
     func testHistoryAndInspectorShowMatchingMarksAndReuseExistingRows() throws {
         let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
         defer { scene.close() }
@@ -159,6 +225,93 @@ final class DepartmentMarkWindowTests: XCTestCase {
         try checkInspector(2, scene: scene)
     }
 
+    func testDecisionAndDeliveryButtonsFitMinimumWindowAndPreserveReadingPosition() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        let window = scene.window
+        window.alphaValue = 0
+        window.orderBack(nil)
+        let history = try scene.openHistory()
+        let id = try XCTUnwrap(scene.center.conversations.first?.id)
+        let ems = scene.departments[0].id
+        let site = scene.departments[1].id
+        _ = try scene.center.relayMessage(in: id, from: site, to: .user, kind: .question, body: "請核准合併")
+        _ = try scene.center.send(in: id, from: .user, to: .department(ems), kind: .assignment, body: "確認送達")
+        let attempt = try XCTUnwrap(try scene.center.nextDelivery(for: ems))
+        try scene.center.reportDelivery(attempt.address, outcome: .unconfirmed)
+        let draft = try scene.center.send(in: id, from: .user, to: .department(site), kind: .assignment, body: "遇到草稿")
+        for index in 0..<15 {
+            _ = try scene.center.send(in: id, from: .user, to: .department(site), kind: .assignment, body: "閱讀位置 \(index)")
+        }
+        var thread = try XCTUnwrap(scene.center.conversations.first { $0.id == id })
+        try thread.changeMessage(draft.id) { $0.destination = .departments([site: .waiting]) }
+        thread.state = .active
+        history.configure(thread, allPaused: false, count: 3, pending: 1,
+                          blocked: [.init(conversationID: id, messageID: draft.id, recipientID: site)],
+                          visiblePanes: [site], canAddDepartment: false)
+
+        func resize(_ size: NSSize) {
+            window.setContentSize(size)
+            window.layoutIfNeeded()
+            history.layoutSubtreeIfNeeded()
+        }
+        let wide = NSSize(width: 1360, height: 600)
+        resize(wide)
+        let rows = history.history.arrangedSubviews
+        func row(with body: String) throws -> NSView {
+            try XCTUnwrap(rows.first { scene.labels(in: $0).contains(body) }, body)
+        }
+        let groups = [
+            (row: try row(with: "請核准合併"), description: "合併和 push 只有你能核准", buttons: ["回覆", "前往終端機", "已處理"]),
+            (row: try row(with: "確認送達"), description: "EMS · 沒有確認收到", buttons: ["再送一次", "當作已送達"]),
+            (row: try row(with: "遇到草稿"), description: "SITE · 你在它的窗格打過字，立即送出會連那些字一起送", buttons: ["立即送出"]),
+        ]
+        let heights = groups.map { $0.row.bounds.height }
+        func checkButtons(wrapped: Bool) throws {
+            for group in groups {
+                let label = try XCTUnwrap(scene.views(NSTextField.self, in: group.row).first {
+                    $0.stringValue == group.description
+                }, "\(group.description)；列內容 \(scene.labels(in: group.row))")
+                let description = label.convert(label.bounds, to: group.row)
+                var previous = CGRect.null
+                for title in group.buttons {
+                    let button = try scene.button(title, in: group.row)
+                    let frame = button.convert(button.bounds, to: group.row)
+                    XCTAssertGreaterThanOrEqual(button.bounds.width, button.intrinsicContentSize.width - 0.5, title)
+                    XCTAssertTrue(group.row.bounds.contains(frame), title)
+                    XCTAssertFalse(frame.intersects(previous), title)
+                    if wrapped {
+                        XCTAssertLessThanOrEqual(frame.maxY, description.minY, title)
+                    } else {
+                        XCTAssertEqual(frame.midY, description.midY, accuracy: 1, title)
+                        XCTAssertGreaterThanOrEqual(frame.minX, description.maxX, title)
+                    }
+                    previous = frame
+                }
+            }
+        }
+        try checkButtons(wrapped: false)
+        let clip = history.scroll.contentView
+        let document = try XCTUnwrap(history.scroll.documentView)
+        let readingRow = rows[7]
+        let offset: CGFloat = 4
+        func readingRowTop() -> CGFloat { readingRow.convert(readingRow.bounds, to: document).minY }
+        clip.scroll(to: NSPoint(x: 0, y: readingRowTop() + offset))
+        history.scroll.reflectScrolledClipView(clip)
+        try scene.withWidestSidebar(in: window.minSize) { sidebar, fittedWidth in
+            history.layoutSubtreeIfNeeded()
+            XCTAssertEqual(window.frame.width, window.minSize.width, accuracy: 0.5)
+            XCTAssertEqual(sidebar.viewController.view.bounds.width, fittedWidth, accuracy: 0.5)
+            try checkButtons(wrapped: true)
+            for (group, height) in zip(groups, heights) { XCTAssertGreaterThan(group.row.bounds.height, height) }
+            XCTAssertEqual(clip.bounds.minY - readingRowTop(), offset, accuracy: 1)
+            XCTAssertTrue(zip(rows, history.history.arrangedSubviews).allSatisfy { $0 === $1 })
+            resize(wide)
+            try checkButtons(wrapped: false)
+            XCTAssertEqual(clip.bounds.minY - readingRowTop(), offset, accuracy: 1)
+        }
+    }
+
     private func checkInspector(_ number: Int, scene: DepartmentWindowFixture) throws {
         scene.window.layoutIfNeeded()
         let inspector = try XCTUnwrap(scene.views(DepartmentInspectorView.self).first)
@@ -176,4 +329,22 @@ final class DepartmentMarkWindowTests: XCTestCase {
         scene.views(NSView.self, in: root).filter { $0.identifier?.rawValue.hasPrefix("department-mark-") == true }
     }
 
+}
+
+extension DepartmentWindowFixture {
+    func withWidestSidebar(in size: NSSize, _ check: (NSSplitViewItem, CGFloat) throws -> Void) throws {
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first)
+        let width = sidebar.viewController.view.widthAnchor.constraint(equalToConstant: sidebar.maximumThickness)
+        width.isActive = true
+        defer { width.isActive = false }
+        window.setContentSize(size)
+        window.layoutIfNeeded()
+        // AppKit 會放大視窗以容納主內容。等量縮回 Sidebar，取得指定寬度能容納的最寬 Sidebar。
+        let excess = max(0, window.frame.width - size.width)
+        width.constant = max(sidebar.minimumThickness, sidebar.maximumThickness - excess)
+        window.setContentSize(size)
+        window.layoutIfNeeded()
+        try check(sidebar, width.constant)
+    }
 }

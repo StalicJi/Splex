@@ -150,7 +150,8 @@ final class DepartmentSidebarRow: DepartmentButton {
         text.setAccessibilityElement(false)
         let mark = DepartmentMarkView(number: item.department.markNumber, size: 28)
         let badgeBackground = DepartmentSidebarBadgeBackground(selected: selected)
-        DepartmentViews.pin(badge, in: badgeBackground)
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badgeBackground.addSubview(badge)
         DepartmentViews.pin(paper, in: self)
         for view in [mark, text, badgeBackground] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -164,8 +165,13 @@ final class DepartmentSidebarRow: DepartmentButton {
             text.leadingAnchor.constraint(equalTo: mark.trailingAnchor, constant: Spacing.small),
             text.trailingAnchor.constraint(equalTo: paper.trailingAnchor, constant: -9),
             text.centerYAnchor.constraint(equalTo: paper.centerYAnchor),
-            badgeBackground.centerXAnchor.constraint(equalTo: mark.trailingAnchor, constant: -2),
-            badgeBackground.centerYAnchor.constraint(equalTo: mark.bottomAnchor, constant: -2),
+            badgeBackground.centerXAnchor.constraint(equalTo: mark.trailingAnchor, constant: -8),
+            badgeBackground.centerYAnchor.constraint(equalTo: mark.bottomAnchor, constant: -6),
+            badgeBackground.widthAnchor.constraint(equalToConstant: StatusBadge.size + 2),
+            badgeBackground.heightAnchor.constraint(equalTo: badgeBackground.widthAnchor),
+            // StatusBadge 的符號靠欄位右側，底色圓盤跟著符號置中。
+            badge.centerXAnchor.constraint(equalTo: badgeBackground.centerXAnchor, constant: -2),
+            badge.centerYAnchor.constraint(equalTo: badgeBackground.centerYAnchor),
         ])
         heightAnchor.constraint(equalToConstant: DepartmentSidebarView.cardHeight).isActive = true
         updateColors()
