@@ -1497,7 +1497,7 @@ final class GitLabViewTests: XCTestCase {
             (IssueLocation(directory: nil, isSSHPane: false), .noWorkspace, "還沒有任何 Workspace。", nil),
             (IssueLocation(directory: "/repo/web", isSSHPane: true), .sshPane,
              "SSH 窗格裡的專案不支援，請切到本機的終端機。", nil),
-            (location("/nr"), .notRepository, "這個 Workspace 不是 git repository。", nil),
+            (location("/nr"), .notRepository, "檢查的資料夾 /nr 不是 git repository。", "Workspace 設定…"),
             (location("/no"), .noOrigin, "這個 repository 沒有 origin remote。", nil),
             (location("/gu"), .gitUnavailable, "找不到可用的 git（需要 Xcode Command Line Tools）。", nil),
             (location("/bb"), .unsupportedHost(host: "bitbucket.org", path: "team/app"),
@@ -1514,7 +1514,7 @@ final class GitLabViewTests: XCTestCase {
             XCTAssertNil(toolbarSourceIcon(), "\(scope)：還不知道來源，不顯示標誌")
             XCTAssertTrue(controller.splitView.isHidden)
             XCTAssertNil(controller.currentBoard)
-            for title in ["打開設定", "重試"] {
+            for title in ["打開設定", "重試", "Workspace 設定…"] {
                 XCTAssertEqual(findButton(title, in: controller.view) != nil, title == buttonTitle, "\(scope) 的「\(title)」")
             }
         }
@@ -1547,6 +1547,112 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertEqual(toolbarTexts(), ["我的單"])
         try button("打開設定", in: controller.view).performClick(nil)
         XCTAssertEqual(openSettingsCount, 2)
+    }
+
+    private static let notRepositoryHint = "切到專案資料夾後會自動更新；在原地建立 repository 後請按 ⌘R。"
+
+    private func notRepositoryMessage(for path: String) -> String {
+        "檢查的資料夾 \(path) 不是 git repository。"
+    }
+
+    private func messageLabel(_ text: String) throws -> NSTextField {
+        try XCTUnwrap(descendants(of: NSTextField.self, in: controller.view).first {
+            $0.stringValue == text && !$0.isHiddenOrHasHiddenAncestor
+        }, text)
+    }
+
+    func testNotRepositoryMessageUsesDataFontAndAbbreviatesHome() async throws {
+        let homePath = NSHomeDirectory() + "/splex-test/plain"
+        let outsidePath = "/work/plain"
+        await makeController(location: nil)
+        controller.open()
+
+        for (directory, displayPath) in [(homePath, "~/splex-test/plain"), (outsidePath, outsidePath)] {
+            probe.set(directory, .notRepository)
+            await show(IssueLocation(directory: directory, isSSHPane: false))
+            let text = try messageLabel(notRepositoryMessage(for: displayPath)).attributedStringValue
+            let range = (text.string as NSString).range(of: displayPath)
+            var fontRange = NSRange()
+            XCTAssertEqual(text.attribute(.font, at: range.location, effectiveRange: &fontRange) as? NSFont, Typography.data)
+            XCTAssertEqual(fontRange, range)
+            _ = try messageLabel(Self.notRepositoryHint)
+            XCTAssertTrue(try button("Workspace 設定…", in: controller.view).isEnabled)
+        }
+    }
+
+    func testNotRepositoryMessageKeepsAppliedPathDuringUncachedSwitch() async throws {
+        let first = IssueLocation(directory: "/plain/first", isSSHPane: false)
+        let second = IssueLocation(directory: "/plain/second", isSSHPane: false)
+        await makeController(location: first)
+
+        XCTAssertNil(controller.cachedScope(for: second))
+        controller.setLocation(second)
+        board.onChange?()
+        XCTAssertTrue(controller.isScopePending)
+        _ = try messageLabel(notRepositoryMessage(for: "/plain/first"))
+        XCTAssertTrue(try button("Workspace 設定…", in: controller.view).isEnabled)
+
+        await waitUntil { !self.controller.isScopePending }
+        _ = try messageLabel(notRepositoryMessage(for: "/plain/second"))
+    }
+
+    func testNotRepositoryMessageUpdatesImmediatelyOnCacheHit() async throws {
+        let first = IssueLocation(directory: "/plain/first", isSSHPane: false)
+        let second = IssueLocation(directory: "/plain/second", isSSHPane: false)
+        await makeController(location: first)
+        let cached = await controller.scope(for: second)
+        XCTAssertEqual(cached, .notRepository)
+
+        controller.setLocation(second)
+
+        XCTAssertFalse(controller.isScopePending)
+        _ = try messageLabel(notRepositoryMessage(for: "/plain/second"))
+    }
+
+    func testNotRepositoryMessageFollowsBackgroundRecheckAndRefresh() async throws {
+        await makeController(location: IssueLocation(directory: "/plain/first", isSSHPane: false))
+        let cached = await controller.scope(for: Self.webLocation)
+        XCTAssertEqual(cached, .project(.gitLab, path: "group/web"))
+        probe.set("/repo/web", .notRepository)
+
+        controller.setLocation(Self.webLocation)
+        XCTAssertEqual(controller.scope, cached)
+        await waitUntil { self.controller.scope == .notRepository }
+        _ = try messageLabel(notRepositoryMessage(for: "/repo/web"))
+
+        // 模擬在原地 git init 後按 ⌘R，目錄相同但已有 repository。
+        probe.set("/repo/web", .noOrigin)
+        controller.refresh()
+        await waitUntil { !self.controller.isScopePending }
+        XCTAssertEqual(controller.scope, .noOrigin)
+        _ = try messageLabel("這個 repository 沒有 origin remote。")
+        XCTAssertNil(findButton("Workspace 設定…", in: controller.view))
+    }
+
+    func testNotRepositoryLongPathFitsInDarkAndLight() async throws {
+        let path = "/work" + String(repeating: "/workspace-with-a-long-folder-name", count: 5)
+        await makeController(width: 660, location: IssueLocation(directory: path, isSSHPane: false), backingScaleFactor: 2)
+        let explanation = try messageLabel(notRepositoryMessage(for: path))
+        let hint = try messageLabel(Self.notRepositoryHint)
+        let settingsButton = try button("Workspace 設定…", in: controller.view)
+        let root = controller.view
+
+        for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+            window.appearance = try XCTUnwrap(NSAppearance(named: appearance))
+            layOut()
+
+            let frames = [explanation, hint, settingsButton].map { $0.convert($0.bounds, to: root) }
+            for frame in frames {
+                XCTAssertFalse(frame.isEmpty, name)
+                XCTAssertTrue(root.bounds.contains(frame), name)
+            }
+            XCTAssertGreaterThan(frames[0].height, frames[1].height, "\(name) 路徑應換行")
+            XCTAssertGreaterThan(frames[0].minY, frames[1].maxY, name)
+            XCTAssertGreaterThan(frames[1].minY, frames[2].maxY, name)
+            let bitmap = try capturePaletteScreenshot(of: root, named: "not-repo-message-\(name)", in: self)
+            XCTAssertEqual(bitmap.pixelsWide, Int(root.bounds.width * 2))
+            XCTAssertEqual(bitmap.pixelsHigh, Int(root.bounds.height * 2))
+        }
     }
 
     func testEmptyProjectAndTruncationNote() async throws {
