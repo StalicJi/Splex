@@ -4,6 +4,7 @@ import OSLog
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Splex", category: "App")
+    nonisolated static let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
 
     private let terminalEngine: TerminalEngine
     private var workspaceManager: WorkspaceManager?
@@ -255,9 +256,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.messageText = "Splex 資料未能還原"
         alert.informativeText = message
         alert.beginSheetModal(for: window)
-    }
-
-    private static var isRunningUnitTests: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
 }
