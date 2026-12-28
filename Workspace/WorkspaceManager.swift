@@ -29,11 +29,13 @@ enum SSHConnectionError: Error, Equatable {
 enum WorkspaceManagerError: LocalizedError, Equatable {
     case directoryNotFound(String)
     case workspaceNotFound
+    case relinkTargetChanged
 
     var errorDescription: String? {
         switch self {
         case .directoryNotFound(let path): "找不到工作目錄：\(path)"
         case .workspaceNotFound: "找不到指定的 Workspace。"
+        case .relinkTargetChanged: "要改關聯的 Project 已變動，請重新開啟 Workspace 設定。"
         }
     }
 }
@@ -684,23 +686,53 @@ final class WorkspaceManager {
             ?? ProjectSettingsDraft(name: (standardized as NSString).lastPathComponent, environment: [:])
     }
 
+    /// 只有目錄確實在原 Project 範圍外時才有改關聯對象。
+    func relinkTarget(outside original: ProjectModel, directory: String) -> ProjectRelinkTarget? {
+        guard directoryExists(directory), !WorkspaceOrdering.contains(directory, in: original) else { return nil }
+        let existing = document.projects.filter { WorkspaceOrdering.contains(directory, in: $0) }.max {
+            Self.canonicalPath($0.rootDirectory).count < Self.canonicalPath($1.rootDirectory).count
+        }
+        return existing.map { .existing($0.id) } ?? .new(rootDirectory: directory)
+    }
+
     /// 與這個 Workspace 關聯同一個 Project 的其他 Workspace 名稱，修改 Project 設定時會一併影響它們。
     func otherWorkspaceNames(sharingProjectWith id: WorkspaceID) -> [String] {
-        guard let projectID = workspace(id)?.projectID else { return [] }
+        otherWorkspaceNames(sharing: workspace(id)?.projectID, excluding: id)
+    }
+
+    func otherWorkspaceNames(sharing projectID: ProjectID?, excluding id: WorkspaceID) -> [String] {
+        guard let projectID else { return [] }
         return document.workspaces.filter { $0.id != id && $0.projectID == projectID }.map(\.name)
     }
 
     /// 套用設定。只影響之後啟動的終端機，執行中的程序不會被中斷。
     ///
     /// - 名稱空白時保留原名；指令空白表示使用登入 Shell。
-    /// - 已關聯的 Workspace 改目錄時維持原本的 Project（Workspace 可以指向 Project 的子目錄）；
-    ///   新關聯時沿用同目錄的既有 Project。解除關聯不刪除 Project。
-    func applySettings(_ draft: WorkspaceSettingsDraft, to id: WorkspaceID) throws {
+    /// - 改關聯時使用畫面選定的對象，只有真的為此新建 Project 才回傳它的 ID。
+    ///   其餘情況沿用舊關聯，首次關聯時沿用同目錄的既有 Project，解除關聯時保留 Project。
+    @discardableResult
+    func applySettings(_ draft: WorkspaceSettingsDraft, to id: WorkspaceID) throws -> ProjectID? {
         guard let workspace = workspace(id) else { throw WorkspaceManagerError.workspaceNotFound }
         let directory = (draft.workingDirectory as NSString).standardizingPath
         guard directoryExists(directory) else { throw WorkspaceManagerError.directoryNotFound(directory) }
 
-        let projectID = draft.project.map { _ in workspace.projectID ?? projectID(forDirectory: directory) }
+        let previousGroup = groupID(of: id)
+        let projectID: ProjectID?
+        var createdProjectID: ProjectID?
+        switch (draft.project, draft.relinkTarget) {
+        case (nil, _):
+            projectID = nil
+        case (_, .existing(let target)):
+            guard project(target) != nil else { throw WorkspaceManagerError.relinkTargetChanged }
+            projectID = target
+        case (_, .new(let rootDirectory)):
+            guard project(forRepository: rootDirectory) == nil else { throw WorkspaceManagerError.relinkTargetChanged }
+            let created = self.projectID(forDirectory: rootDirectory)
+            projectID = created
+            createdProjectID = created
+        case (_, nil):
+            projectID = workspace.projectID ?? self.projectID(forDirectory: directory)
+        }
         if let projectID, let projectDraft = draft.project,
            let index = document.projects.firstIndex(where: { $0.id == projectID }) {
             let name = projectDraft.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -709,7 +741,6 @@ final class WorkspaceManager {
             document.projects[index].environment = projectDraft.environment
         }
 
-        let wasGroupMember = groupID(of: id) != nil
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = draft.defaultCommand.trimmingCharacters(in: .whitespacesAndNewlines)
         mutateWorkspace(id) { workspace in
@@ -722,8 +753,9 @@ final class WorkspaceManager {
             workspace.projectID = projectID
         }
         // 原本就在群組內的成員只靠攏、不排到最後，否則改名等設定會讓 ⌘ 編號無故改變。
-        keepGroupsAdjacent(joining: wasGroupMember ? nil : id)
+        keepGroupsAdjacent(joining: previousGroup != nil && previousGroup == projectID ? nil : id)
         commit([.list, .content(id)])
+        return createdProjectID
     }
 
     /// 結束 Workspace 內所有 Session，但保留 Workspace 與版面，之後可以重新啟動。

@@ -143,6 +143,33 @@ final class WorkspaceGroupingManagerTests: XCTestCase {
         XCTAssertEqual(names(manager), ["x", "g1", "g2", "o"])
     }
 
+    func testRelinkingToAnotherCollapsedGroupJoinsAtItsEnd() throws {
+        let other = ProjectModel(id: ProjectID(), name: "B", rootDirectory: "/a/b")
+        var b1 = model("B1", directory: other.rootDirectory)
+        b1.projectID = other.id
+        var b2 = model("B2", directory: other.rootDirectory)
+        b2.projectID = other.id
+        let moving = model("W")
+        var document = WorkspaceDocument()
+        document.projects = [project, other]
+        document.workspaces = [model("A1"), moving, model("X", inProject: false), b1, b2]
+        document.collapsedProjectIDs = [project.id, other.id]
+        let manager = WorkspaceManager(
+            document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
+
+        var draft = try XCTUnwrap(manager.settingsDraft(for: moving.id))
+        draft.workingDirectory = other.rootDirectory
+        draft.relinkTarget = .existing(other.id)
+        draft.project = ProjectSettingsDraft(name: "B", environment: [:])
+        try manager.applySettings(draft, to: moving.id)
+
+        XCTAssertEqual(names(manager), ["A1", "X", "B1", "B2", "W"])
+        XCTAssertNil(manager.groupID(of: document.workspaces[0].id))
+        XCTAssertFalse(manager.isGroupCollapsed(project.id))
+        XCTAssertTrue(manager.isGroupCollapsed(other.id))
+    }
+
     func testLoadNormalizesAndKeepsAdjacentOrder() {
         let scattered = makeManager(workspaces: [model("g1"), model("x", inProject: false), model("g2")])
         XCTAssertEqual(names(scattered), ["g1", "g2", "x"])

@@ -7,8 +7,11 @@ enum WorkspaceOrdering {
     /// 任務收進專案群組是使用者 2026-11-16 的決定（取代 spec D3「任務不併入群組」）。
     /// 比對路徑元件而不是字串前綴，`/a/l1-ems2` 不算在 `/a/l1-ems` 底下。
     nonisolated static func isMember(_ workspace: WorkspaceModel, of project: ProjectModel) -> Bool {
-        guard workspace.projectID == project.id else { return false }
-        let directory = pathComponents(workspace.workingDirectory)
+        workspace.projectID == project.id && contains(workspace.workingDirectory, in: project)
+    }
+
+    nonisolated static func contains(_ workingDirectory: String, in project: ProjectModel) -> Bool {
+        let directory = pathComponents(workingDirectory)
         return startsWith(directory, pathComponents(project.rootDirectory)) || isInsideWorktrees(directory, of: project)
     }
 
@@ -31,7 +34,10 @@ enum WorkspaceOrdering {
         let root = pathComponents(project.rootDirectory)
         guard let name = root.last, root.count > 1 else { return false }
         let worktrees = Array(root.dropLast()) + ["\(name).worktrees"]
-        return directory.count > worktrees.count && startsWith(directory, worktrees)
+        // 目錄已刪除時可能無法解開 symlink，所以也保留組出來的原始路徑。
+        if directory.count > worktrees.count && startsWith(directory, worktrees) { return true }
+        let resolved = pathComponents(NSString.path(withComponents: worktrees))
+        return directory.count > resolved.count && startsWith(directory, resolved)
     }
 
     private nonisolated static func startsWith(_ path: [String], _ prefix: [String]) -> Bool {

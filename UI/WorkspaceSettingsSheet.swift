@@ -5,27 +5,42 @@ import AppKit
 /// 不使用 NSAlert：環境變數格式錯誤或目錄不存在時，要在 sheet 內顯示錯誤並保留輸入內容，
 /// 而 NSAlert 按下按鈕後一定會關閉。
 @MainActor
-final class WorkspaceSettingsSheet: NSObject {
+final class WorkspaceSettingsSheet: NSObject, NSTextFieldDelegate {
     /// sheet 顯示期間保留參照，關閉後釋放。
     private static var presented: WorkspaceSettingsSheet?
 
     private let workspaceID: WorkspaceID
     private let manager: WorkspaceManager
+    private let tasks: TaskManager?
     private let panel: NSPanel
+    private let originalProject: ProjectModel?
+    private let initialDirectory: String
+
+    private struct ProjectInput {
+        let name: String
+        let environment: String
+    }
+
+    private var projectInputs: [ProjectRelinkTarget: ProjectInput] = [:]
+    private var displayedProject: ProjectRelinkTarget?
+    private var manualRelinkChoice: Bool?
 
     private let nameField = NSTextField(string: "")
     private let directoryField = NSTextField(string: "")
     private let commandField = NSTextField(string: "")
     private let environmentEditor = EnvironmentEditor()
     private let linkProjectCheckbox = NSButton(checkboxWithTitle: "關聯 Project", target: nil, action: nil)
+    private let relinkWarning = NSTextField(wrappingLabelWithString: "")
+    private let relinkCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    private var relinkRow: NSGridRow?
     private let projectNameField = NSTextField(string: "")
     private let projectEnvironmentEditor = EnvironmentEditor()
     private let sharedProjectLabel = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
 
-    static func present(for workspaceID: WorkspaceID, manager: WorkspaceManager, window: NSWindow) {
+    static func present(for workspaceID: WorkspaceID, manager: WorkspaceManager, tasks: TaskManager?, window: NSWindow) {
         guard presented == nil, let draft = manager.settingsDraft(for: workspaceID) else { return }
-        let sheet = WorkspaceSettingsSheet(workspaceID: workspaceID, manager: manager, draft: draft)
+        let sheet = WorkspaceSettingsSheet(workspaceID: workspaceID, manager: manager, tasks: tasks, draft: draft)
         presented = sheet
         window.beginSheet(sheet.panel) { _ in
             presented = nil
@@ -33,14 +48,19 @@ final class WorkspaceSettingsSheet: NSObject {
         sheet.panel.makeFirstResponder(sheet.nameField)
     }
 
-    private init(workspaceID: WorkspaceID, manager: WorkspaceManager, draft: WorkspaceSettingsDraft) {
+    private init(workspaceID: WorkspaceID, manager: WorkspaceManager, tasks: TaskManager?, draft: WorkspaceSettingsDraft) {
         self.workspaceID = workspaceID
         self.manager = manager
+        self.tasks = tasks
+        let project = manager.project(manager.workspace(workspaceID)?.projectID)
+        originalProject = project
+        displayedProject = project.map { .existing($0.id) }
+        initialDirectory = (draft.workingDirectory as NSString).standardizingPath
         panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
         super.init()
         panel.contentView = makeContentView()
         fill(with: draft)
-        resizeToFit()
+        updateRelink()
     }
 
     /// 內容高度會隨錯誤訊息、Project 說明顯示與否而改變。
@@ -60,8 +80,22 @@ final class WorkspaceSettingsSheet: NSObject {
         let directoryRow = NSStackView(views: [directoryField, chooseButton])
         commandField.placeholderString = "使用登入 Shell"
         nameField.placeholderString = "名稱"
+        directoryField.delegate = self
         linkProjectCheckbox.target = self
         linkProjectCheckbox.action = #selector(linkProjectChanged)
+        relinkCheckbox.target = self
+        relinkCheckbox.action = #selector(relinkChoiceChanged)
+        relinkCheckbox.lineBreakMode = .byTruncatingMiddle
+        styleHint(relinkWarning)
+        let relinkNote = hint("已開啟的終端機會留在原本的資料夾；之後從那裡開的新終端機，也會使用新 Project 的環境變數。")
+        let relinkSection = NSStackView(views: [relinkWarning, relinkCheckbox, relinkNote])
+        relinkSection.orientation = .vertical
+        relinkSection.alignment = .leading
+        relinkSection.spacing = 6
+        relinkSection.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        for view in [relinkWarning, relinkCheckbox, relinkNote] as [NSView] {
+            view.widthAnchor.constraint(equalTo: relinkSection.widthAnchor).isActive = true
+        }
 
         let grid = NSGridView(views: [
             [label("名稱："), nameField],
@@ -72,6 +106,7 @@ final class WorkspaceSettingsSheet: NSObject {
             [label("環境變數："), environmentEditor.view],
             [NSGridCell.emptyContentView, hint("每行一個 NAME=value，# 開頭為註解。同名時優先於 Project 的設定。")],
             [NSGridCell.emptyContentView, linkProjectCheckbox],
+            [NSGridCell.emptyContentView, relinkSection],
             [label("Project 名稱："), projectNameField],
             [label("Project 環境變數："), projectEnvironmentEditor.view],
             [NSGridCell.emptyContentView, sharedProjectLabel],
@@ -81,14 +116,13 @@ final class WorkspaceSettingsSheet: NSObject {
         grid.rowAlignment = .firstBaseline
         // 關聯 Project 的勾選框前多留一點距離，區隔 Workspace 與 Project 的設定。
         grid.row(at: 7).topPadding = 10
+        relinkRow = grid.row(at: 8)
 
         for field in [nameField, commandField, projectNameField] {
             field.widthAnchor.constraint(equalToConstant: 380).isActive = true
         }
         directoryField.widthAnchor.constraint(equalToConstant: 300).isActive = true
-        sharedProjectLabel.textColor = .secondaryLabelColor
-        sharedProjectLabel.font = .systemFont(ofSize: 11)
-        sharedProjectLabel.preferredMaxLayoutWidth = 380
+        styleHint(sharedProjectLabel)
 
         let footnote = hint("設定只套用到之後啟動的終端機，執行中的終端機不受影響。")
         errorLabel.textColor = .systemRed
@@ -120,10 +154,14 @@ final class WorkspaceSettingsSheet: NSObject {
 
     private func hint(_ text: String) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: text)
+        styleHint(field)
+        return field
+    }
+
+    private func styleHint(_ field: NSTextField) {
         field.textColor = .secondaryLabelColor
         field.font = .systemFont(ofSize: 11)
         field.preferredMaxLayoutWidth = 380
-        return field
     }
 
     // MARK: - 內容
@@ -137,10 +175,13 @@ final class WorkspaceSettingsSheet: NSObject {
         if let project = draft.project {
             fillProject(project)
         }
-        let sharing = manager.otherWorkspaceNames(sharingProjectWith: workspaceID)
+        updateSharing(for: originalProject?.id)
+    }
+
+    private func updateSharing(for projectID: ProjectID?) {
+        let sharing = manager.otherWorkspaceNames(sharing: projectID, excluding: workspaceID)
         sharedProjectLabel.stringValue = sharing.isEmpty
             ? "" : "這個 Project 也被「\(sharing.joined(separator: "」、「"))」使用，修改會一併影響它們。"
-        updateProjectFieldsEnabled()
     }
 
     private func fillProject(_ project: ProjectSettingsDraft) {
@@ -153,6 +194,62 @@ final class WorkspaceSettingsSheet: NSObject {
         projectNameField.isEnabled = linked
         projectEnvironmentEditor.isEnabled = linked
         sharedProjectLabel.isHidden = !linked || sharedProjectLabel.stringValue.isEmpty
+    }
+
+    private func updateRelink() {
+        let directory = (directoryField.stringValue as NSString).standardizingPath
+        let linked = linkProjectCheckbox.state == .on
+        let target = originalProject.flatMap { original in
+            linked && tasks?.task(forWorkspace: workspaceID) == nil
+                ? manager.relinkTarget(outside: original, directory: directory) : nil
+        }
+        relinkRow?.isHidden = target == nil
+        // AppKit 的文字欄位外框會比版面對齊範圍多 2pt，提醒出現時替外框預留空間。
+        relinkRow?.gridView?.column(at: 1).trailingPadding = target == nil ? 0 : 2
+        if let originalProject, let target {
+            let path = (originalProject.rootDirectory as NSString).abbreviatingWithTildeInPath
+            relinkWarning.stringValue = "工作目錄不在 Project「\(originalProject.name)」的資料夾（\(path)）底下。"
+            relinkCheckbox.title = "改關聯到「\(projectInput(for: target).name)」的 Project"
+            relinkCheckbox.state = (manualRelinkChoice ?? (directory != initialDirectory)) ? .on : .off
+        } else {
+            relinkCheckbox.state = .off
+        }
+
+        let original = originalProject.map { ProjectRelinkTarget.existing($0.id) }
+        switchProject(to: relinkCheckbox.state == .on ? target : original)
+        updateProjectFieldsEnabled()
+        resizeToFit()
+    }
+
+    private func projectInput(for target: ProjectRelinkTarget) -> ProjectInput {
+        switch target {
+        case .existing(let id):
+            let project = manager.project(id)
+            return ProjectInput(name: project?.name ?? "", environment: EnvironmentText.format(project?.environment ?? [:]))
+        case .new(let directory):
+            return ProjectInput(name: (directory as NSString).lastPathComponent, environment: "")
+        }
+    }
+
+    private func switchProject(to target: ProjectRelinkTarget?) {
+        guard let target, target != displayedProject else { return }
+        // 開啟目錄選擇器時，Project 名稱可能還在 field editor 裡。先結束編輯，再保存舊文字並換入新對象的內容。
+        if projectNameField.currentEditor() != nil {
+            panel.makeFirstResponder(nil)
+        }
+        if let displayedProject {
+            projectInputs[displayedProject] = ProjectInput(
+                name: projectNameField.stringValue, environment: projectEnvironmentEditor.text)
+        }
+        displayedProject = target
+        let input = projectInputs[target] ?? projectInput(for: target)
+        projectNameField.stringValue = input.name
+        projectEnvironmentEditor.text = input.environment
+        if case .existing(let id) = target {
+            updateSharing(for: id)
+        } else {
+            updateSharing(for: nil)
+        }
     }
 
     /// 從表單組回設定；環境變數格式錯誤時回傳 nil 並顯示錯誤。
@@ -170,7 +267,8 @@ final class WorkspaceSettingsSheet: NSObject {
                 workingDirectory: directoryField.stringValue,
                 defaultCommand: commandField.stringValue,
                 environment: environment,
-                project: project)
+                project: project,
+                relinkTarget: relinkCheckbox.state == .on ? displayedProject : nil)
         } catch {
             showError(error.localizedDescription)
             return nil
@@ -196,11 +294,19 @@ final class WorkspaceSettingsSheet: NSObject {
 
     @objc private func linkProjectChanged() {
         // 勾選時帶入既有 Project（或依目錄建議的新 Project）；取消勾選時保留已輸入的內容，再次勾選可以還原。
-        if linkProjectCheckbox.state == .on && projectNameField.stringValue.isEmpty {
+        if linkProjectCheckbox.state == .on && projectNameField.stringValue.isEmpty && projectInputs.isEmpty {
             fillProject(manager.projectDraft(forLinking: workspaceID, directory: directoryField.stringValue))
         }
-        updateProjectFieldsEnabled()
-        resizeToFit()
+        updateRelink()
+    }
+
+    @objc private func relinkChoiceChanged() {
+        manualRelinkChoice = relinkCheckbox.state == .on
+        updateRelink()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        updateRelink()
     }
 
     @objc private func chooseDirectory() {
@@ -211,19 +317,34 @@ final class WorkspaceSettingsSheet: NSObject {
         openPanel.directoryURL = URL(fileURLWithPath: directoryField.stringValue)
         openPanel.beginSheetModal(for: panel) { [weak self] response in
             guard response == .OK, let url = openPanel.url else { return }
-            self?.directoryField.stringValue = url.path
+            self?.applyDirectorySelection(url)
         }
+    }
+
+    func applyDirectorySelection(_ url: URL) {
+        directoryField.stringValue = url.path
+        updateRelink()
     }
 
     @objc private func save() {
         guard let draft = makeDraft() else { return }
         do {
-            try manager.applySettings(draft, to: workspaceID)
+            if let created = try manager.applySettings(draft, to: workspaceID) {
+                linkTaskWorkspaces(to: created)
+            }
         } catch {
             showError(error.localizedDescription)
             return
         }
         close()
+    }
+
+    private func linkTaskWorkspaces(to projectID: ProjectID) {
+        guard let tasks else { return }
+        // 用解開 symlink 的路徑找到 Project，補關聯時沿用任務紀錄裡的 repository 字串。
+        for root in Set(tasks.tasks.map(\.repositoryRoot)) where manager.project(forRepository: root)?.id == projectID {
+            tasks.linkTaskWorkspaces(ofRepository: root, toProject: projectID)
+        }
     }
 
     @objc private func cancel() {

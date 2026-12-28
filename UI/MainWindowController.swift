@@ -1349,7 +1349,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func editWorkspaceSettings(_ sender: Any?) {
         guard let window, let id = manager.selectedWorkspace?.id else { return }
-        WorkspaceActions.editSettings(id, manager: manager, window: window)
+        WorkspaceActions.editSettings(id, manager: manager, tasks: tasks, window: window)
     }
 
     @objc func closeWorkspace(_ sender: Any?) {

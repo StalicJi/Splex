@@ -218,4 +218,54 @@ final class EditMenuUndoTests: XCTestCase {
         XCTAssertEqual(editor.string, "", "前提：內容被換掉")
         XCTAssertEqual(editor.undoManager?.canUndo, false)
     }
+
+    func testSettingsEditorForgetsUndoWhenRelinkTargetChanges() throws {
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
+            autosaver: nil, directoryExists: { _ in true }, locateConversation: { _ in nil })
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: true)
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: true, select: false)
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
+            gitLab: issueList.gitLab, gitHub: issueList.gitHub, scopeResolver: issueList.scopeResolver)
+        self.controller = controller
+        controller.editWorkspaceSettings(nil)
+        let sheet = try XCTUnwrap(controller.window?.attachedSheet)
+        let directory = try XCTUnwrap(descendants(of: NSTextField.self, in: sheet.contentView).first { $0.stringValue == "/work/a" })
+        let editor = try XCTUnwrap(descendants(of: NSTextView.self, in: sheet.contentView).last { !$0.isFieldEditor })
+        sheet.makeFirstResponder(editor)
+        type("A_ONLY=先前的內容", in: editor)
+        XCTAssertEqual(editor.undoManager?.canUndo, true)
+
+        let delegate = try XCTUnwrap(directory.delegate as? WorkspaceSettingsSheet)
+        let input = URL(fileURLWithPath: "/work/b")
+        delegate.applyDirectorySelection(input)
+        let checkbox = try XCTUnwrap(descendants(of: NSButton.self, in: sheet.contentView).first { $0.title.hasPrefix("改關聯到") })
+        XCTAssertEqual(checkbox.state, .on)
+        XCTAssertEqual(editor.string, "")
+        XCTAssertEqual(editor.undoManager?.canUndo, false)
+        try choose(item("z", .command), from: editor)
+        XCTAssertEqual(editor.string, "")
+
+        checkbox.performClick(nil)
+        XCTAssertEqual(editor.string, "A_ONLY=先前的內容")
+
+        let name = try XCTUnwrap(descendants(of: NSTextField.self, in: sheet.contentView).first {
+            $0.isEditable && $0.stringValue == "a"
+        })
+        name.selectText(nil)
+        let originalNameEditor = try XCTUnwrap(name.currentEditor() as? NSTextView)
+        type("A 草稿", in: originalNameEditor)
+        XCTAssertEqual(originalNameEditor.string, "A 草稿")
+        XCTAssertEqual(originalNameEditor.undoManager?.canUndo, true)
+
+        checkbox.performClick(nil)
+        name.selectText(nil)
+        let targetNameEditor = try XCTUnwrap(name.currentEditor() as? NSTextView)
+        try choose(item("z", .command), from: targetNameEditor)
+        XCTAssertEqual(targetNameEditor.string, "b")
+        checkbox.performClick(nil)
+        XCTAssertEqual(name.stringValue, "A 草稿")
+    }
 }

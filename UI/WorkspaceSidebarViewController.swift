@@ -748,7 +748,7 @@ final class WorkspaceSidebarViewController: NSViewController {
 
     @objc private func editClickedWorkspaceSettings() {
         guard let id = clickedWorkspaceID, let window = view.window else { return }
-        WorkspaceActions.editSettings(id, manager: manager, window: window)
+        WorkspaceActions.editSettings(id, manager: manager, tasks: tasks, window: window)
     }
 
     @objc private func closeClickedWorkspace() {
