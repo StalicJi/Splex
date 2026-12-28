@@ -28,6 +28,7 @@ final class DepartmentCardStatusView: NSView {
     let dots: DepartmentCardActivityDots?
     private let status: DepartmentActivity.Status
     private let prefix: NSTextField
+    private static let ellipsisWidth = DepartmentViews.label("…").intrinsicContentSize.width
     let suffix: NSTextField?
 
     init(_ activity: DepartmentActivity) {
@@ -43,35 +44,10 @@ final class DepartmentCardStatusView: NSView {
         dots = activity.status.showsActivity ? DepartmentCardActivityDots() : nil
         super.init(frame: .zero)
         setAccessibilityElement(false)
-        peerName.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let ellipsisWidth = DepartmentViews.label("…").intrinsicContentSize.width
-        let minimumName = peerName.widthAnchor.constraint(greaterThanOrEqualToConstant: ellipsisWidth)
-        minimumName.priority = .defaultHigh + 10
-        minimumName.isActive = true
-        for label in [prefix, suffix, other].compactMap({ $0 }) {
-            label.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-
-        var flow: [NSView] = [prefix, mark, peerName]
-        if let suffix { flow.append(suffix) }
-        if let dots { flow.append(dots) }
-        for view in flow + [other].compactMap({ $0 }) {
-            view.translatesAutoresizingMaskIntoConstraints = false
+        for view in [prefix, mark, peerName, suffix, dots, other] as [NSView?] {
+            guard let view else { continue }
             view.setAccessibilityElement(false)
             addSubview(view)
-            view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
-        }
-        prefix.leadingAnchor.constraint(equalTo: leadingAnchor).isActive = true
-        for (left, right) in zip(flow, flow.dropFirst()) {
-            let gap = right === dots ? Spacing.tight : Spacing.hairline
-            right.leadingAnchor.constraint(equalTo: left.trailingAnchor, constant: gap).isActive = true
-        }
-        let tail = dots.map { $0 as NSView } ?? suffix ?? peerName
-        if let other {
-            other.trailingAnchor.constraint(equalTo: trailingAnchor).isActive = true
-            tail.trailingAnchor.constraint(lessThanOrEqualTo: other.leadingAnchor, constant: -Spacing.hairline).isActive = true
-        } else {
-            tail.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor).isActive = true
         }
         heightAnchor.constraint(equalToConstant: 16).isActive = true
         NotificationCenter.default.addObserver(
@@ -87,23 +63,51 @@ final class DepartmentCardStatusView: NSView {
         updateColors()
     }
 
-    func inCardLine() -> NSView {
-        let line = NSView()
-        translatesAutoresizingMaskIntoConstraints = false
-        line.addSubview(self)
-        // 和第一行對齊。空間最窄時借用列內留白，讓對象至少能保留刪節號。
-        let alignedStart = leadingAnchor.constraint(equalTo: line.leadingAnchor)
-        alignedStart.priority = .defaultHigh + 1
-        let alignedEnd = trailingAnchor.constraint(equalTo: line.trailingAnchor)
-        alignedEnd.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            alignedStart, alignedEnd,
-            leadingAnchor.constraint(greaterThanOrEqualTo: line.leadingAnchor, constant: -Spacing.tight),
-            trailingAnchor.constraint(lessThanOrEqualTo: line.trailingAnchor, constant: Spacing.small),
-            topAnchor.constraint(equalTo: line.topAnchor),
-            bottomAnchor.constraint(equalTo: line.bottomAnchor),
-        ])
-        return line
+    override func layout() {
+        super.layout()
+
+        let prefixSize = prefix.intrinsicContentSize
+        let markSize = mark.fittingSize
+        let nameSize = peerName.intrinsicContentSize
+        let suffixSize = suffix.map { $0.intrinsicContentSize } ?? .zero
+        let dotsSize = dots.map { $0.intrinsicContentSize } ?? .zero
+        let otherSize = other.map { $0.intrinsicContentSize } ?? .zero
+        let suffixGap = suffix == nil ? 0 : Spacing.hairline
+        let dotsGap = dots == nil ? 0 : Spacing.tight
+        let countGap = other == nil ? 0 : (dots == nil ? Spacing.hairline : Spacing.tight + Spacing.hairline)
+        let prefixWidth = prefixSize.width + Spacing.hairline
+        let remaining = bounds.width - markSize.width - suffixSize.width - suffixGap
+            - dotsSize.width - dotsGap - otherSize.width - countGap
+
+        // 先保留固定欄位。名稱截到放不下刪節號才收起，接著才省略開頭的「和」。
+        prefix.isHidden = prefix.stringValue == "和" && remaining < prefixWidth
+        let nameWidth = min(nameSize.width, remaining - prefixWidth - Spacing.hairline)
+        peerName.isHidden = prefix.isHidden || nameWidth < min(nameSize.width, Self.ellipsisWidth)
+
+        func place(_ view: NSView, size: NSSize, x: CGFloat) {
+            let alignment = NSRect(x: x, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+            view.frame = view.frame(forAlignmentRect: alignment)
+        }
+
+        var x = bounds.minX
+        if !prefix.isHidden {
+            place(prefix, size: prefixSize, x: x)
+            x += prefixWidth
+        }
+        place(mark, size: markSize, x: x)
+        x += markSize.width
+        if !peerName.isHidden {
+            x += Spacing.hairline
+            place(peerName, size: NSSize(width: nameWidth, height: nameSize.height), x: x)
+            x += nameWidth
+        }
+        if let suffix {
+            x += suffixGap
+            place(suffix, size: suffixSize, x: x)
+            x += suffixSize.width
+        }
+        if let dots { place(dots, size: dotsSize, x: x + dotsGap) }
+        if let other { place(other, size: otherSize, x: bounds.maxX - otherSize.width) }
     }
 
     @objc private func updateColors() {
@@ -118,13 +122,15 @@ final class DepartmentCardStatusView: NSView {
 final class DepartmentCardActivityDots: NSView {
     private static let diameter: CGFloat = 4
     private static let gap = Spacing.hairline
+    private static let size = NSSize(width: diameter * 3 + gap * 2, height: diameter)
     private static let animationKey = "department-turn"
     private let dots = (0..<3).map { _ in CALayer() }
 
     var isAnimating: Bool { dots.contains { $0.animation(forKey: Self.animationKey) != nil } }
+    override var intrinsicContentSize: NSSize { Self.size }
 
     init() {
-        super.init(frame: .zero)
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
         setAccessibilityElement(false)
         wantsLayer = true
         for (index, dot) in dots.enumerated() {
@@ -134,10 +140,6 @@ final class DepartmentCardActivityDots: NSView {
             dot.opacity = 0.65
             layer?.addSublayer(dot)
         }
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: Self.diameter),
-            widthAnchor.constraint(equalToConstant: Self.diameter * 3 + Self.gap * 2),
-        ])
         updateColor()
     }
 

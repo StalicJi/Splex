@@ -209,7 +209,7 @@ final class DepartmentSidebarRow: DepartmentButton {
         summary.setContentCompressionResistancePriority(.required, for: .horizontal)
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let primary = DepartmentViews.row([name, agent, DepartmentViews.spacer(), summary], spacing: Spacing.tight)
-        let text = DepartmentViews.column([primary, activityView?.inCardLine() ?? duty], spacing: Spacing.tight)
+        let text = DepartmentViews.column([primary, activityView ?? duty], spacing: Spacing.tight)
         text.setAccessibilityElement(false)
         let mark = DepartmentMarkView(number: item.department.markNumber, size: 28)
         let badgeBackground = DepartmentSidebarBadgeBackground(selected: selected)
