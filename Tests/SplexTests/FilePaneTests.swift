@@ -144,11 +144,11 @@ final class FilePaneTests: XCTestCase {
 
         let destination = try newWorkspace(manager, name: "B")
         let target = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
-        XCTAssertTrue(try manager.transfer(.tab(tab.id), to: destination))
+        XCTAssertTrue(manager.transfer(.tab(tab.id), to: destination))
         XCTAssertEqual(manager.selectedWorkspace?.selectedTab, tab)
-        XCTAssertTrue(try manager.transfer(.pane(tab.activePaneID), to: source))
+        XCTAssertTrue(manager.transfer(.pane(tab.activePaneID), to: source))
         XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.filePane, tab.filePane)
-        XCTAssertTrue(try manager.transfer(.pane(tab.activePaneID), to: destination))
+        XCTAssertTrue(manager.transfer(.pane(tab.activePaneID), to: destination))
 
         var moved = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
         XCTAssertTrue(manager.move(.tab(moved.id), to: .beside(target, .right), in: destination))
@@ -163,6 +163,46 @@ final class FilePaneTests: XCTestCase {
         XCTAssertTrue(manager.move(.tab(moved.id), to: .beside(target, .down), in: destination))
         XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.id, targetID)
         XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.filePane, tab.filePane)
+    }
+
+    func testInvalidWorkspaceTransferKeepsFilePaneAndCachedContents() async throws {
+        let manager = makeManager()
+        let source = try newWorkspace(manager)
+        let destination = try manager.createWorkspace(name: "B", workingDirectory: directory.path, linkToProject: false, select: false)
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        let document = try file("moving.md", "原本的檔案內容")
+        open(document.lastPathComponent, in: tab.id, manager: manager)
+        try await eventually { manager.selectedWorkspace?.selectedTab?.filePane?.path == document.path }
+        manager.setFilePaneMode(.source, in: source)
+        manager.updateFilePane(FilePaneSnapshot(path: document.path, content: .missing), in: tab.id, path: document.path)
+        manager.saveFilePaneViewport(CGPoint(x: 0, y: 480), in: tab.id, path: document.path)
+        let original = manager.document
+        let filePane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.filePane)
+        let cached = manager.contents(ofFilePaneIn: tab.id)
+        XCTAssertEqual(cached.latest?.content, .missing)
+        XCTAssertNotNil(cached.lastText)
+        XCTAssertEqual(cached.viewport, CGPoint(x: 0, y: 480))
+
+        for invalidTarget in [source, WorkspaceID()] {
+            for transfer: TerminalTransfer in [.tab(tab.id), .pane(tab.activePaneID)] {
+                XCTAssertFalse(manager.transfer(transfer, to: invalidTarget))
+                XCTAssertEqual(manager.document, original)
+                let remaining = manager.contents(ofFilePaneIn: tab.id)
+                XCTAssertEqual(remaining.latest, cached.latest)
+                XCTAssertEqual(remaining.lastText, cached.lastText)
+                XCTAssertEqual(remaining.viewport, cached.viewport)
+            }
+        }
+
+        XCTAssertTrue(manager.transfer(.pane(tab.activePaneID), to: destination))
+        let moved = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        XCTAssertNotEqual(moved.id, tab.id)
+        XCTAssertEqual(moved.filePane, filePane)
+        let movedCache = manager.contents(ofFilePaneIn: moved.id)
+        XCTAssertEqual(movedCache.latest, cached.latest)
+        XCTAssertEqual(movedCache.lastText, cached.lastText)
+        XCTAssertEqual(movedCache.viewport, cached.viewport)
+        XCTAssertNil(manager.contents(ofFilePaneIn: tab.id).latest)
     }
 
     func testFileZoomPreservesBellAndAgentPromptUntilTerminalReappears() async throws {
