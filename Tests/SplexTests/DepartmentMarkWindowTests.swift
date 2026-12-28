@@ -132,6 +132,14 @@ final class DepartmentMarkWindowTests: XCTestCase {
                     XCTAssertEqual(discFrame.midX, markFrame.maxX - 5, accuracy: 0.01, context)
                     let lowerCornerY = row.isFlipped ? markFrame.maxY - 4 : markFrame.minY + 4
                     XCTAssertEqual(discFrame.midY, lowerCornerY, accuracy: 0.01, context)
+                    let badge = row.badge
+                    let glyph = try XCTUnwrap(scene.views(NSImageView.self, in: badge).first)
+                    let cell = try XCTUnwrap(glyph.cell)
+                    let layer = try XCTUnwrap(badge.layer)
+                    scene.window.displayIfNeeded()
+                    CATransaction.flush()
+                    let glyphLayer = try XCTUnwrap(glyph.layer)
+                    let glyphFrame = glyph.convert(glyph.bounds, to: badge)
                     for scale: CGFloat in [1, 2] {
                         let center = CGPoint(x: discFrame.midX, y: discFrame.midY)
                         let paintedDisc = try paintedBounds(of: disc, in: row, scale: scale, center: center, alpha: 0.025) {
@@ -140,24 +148,47 @@ final class DepartmentMarkWindowTests: XCTestCase {
                             NSGraphicsContext.current = NSGraphicsContext(cgContext: $0, flipped: disc.isFlipped)
                             disc.effectiveAppearance.performAsCurrentDrawingAppearance { disc.draw(disc.bounds) }
                         }
-                        let layer = try XCTUnwrap(row.badge.layer)
-                        scene.window.displayIfNeeded()
-                        CATransaction.flush()
                         // 深色柔光不是符號邊緣，淺色則計入實際畫出的外圈。
                         let alpha: CGFloat = appearance == .darkAqua ? 0.17 : 0.025
-                        let painted = try paintedBounds(of: row.badge, in: row, scale: scale, center: center, alpha: alpha) {
-                            layer.render(in: $0)
+                        let painted = try paintedBounds(
+                            of: badge, in: row, scale: scale, center: center, alpha: alpha
+                        ) { graphics in
+                            // 用點陣圖的倍率繪製原生圖示，避免把目前螢幕已取樣過的圖示再取樣。
+                            for decoration in layer.sublayers ?? [] where decoration !== glyphLayer {
+                                graphics.saveGState()
+                                graphics.translateBy(x: decoration.frame.minX, y: decoration.frame.minY)
+                                decoration.render(in: graphics)
+                                graphics.restoreGState()
+                            }
+                            graphics.saveGState()
+                            defer { graphics.restoreGState() }
+                            graphics.translateBy(x: glyphFrame.minX, y: glyphFrame.minY)
+                            NSGraphicsContext.saveGraphicsState()
+                            defer { NSGraphicsContext.restoreGraphicsState() }
+                            NSGraphicsContext.current = NSGraphicsContext(cgContext: graphics, flipped: glyph.isFlipped)
+                            glyph.effectiveAppearance.performAsCurrentDrawingAppearance {
+                                cell.draw(withFrame: glyph.bounds, in: glyph)
+                            }
                         }
                         let label = "\(context) \(Int(scale))x"
                         XCTAssertEqual(paintedDisc.frame.width, 14, accuracy: 0.01, label)
                         XCTAssertEqual(paintedDisc.frame.height, 14, accuracy: 0.01, label)
                         XCTAssertEqual(paintedDisc.frame.midX, center.x, accuracy: 0.01, label)
                         XCTAssertEqual(paintedDisc.frame.midY, center.y, accuracy: 0.01, label)
-                        // SF Symbol 點陣化的抗鋸齒可能讓可見邊緣偏半點。
-                        XCTAssertEqual(painted.frame.midX, center.x, accuracy: 0.5, label)
-                        XCTAssertEqual(painted.frame.midY, center.y, accuracy: 0.5, label)
-                        XCTAssertLessThanOrEqual(painted.radius, 7 + 0.5 / scale, label)
-                        XCTAssertGreaterThanOrEqual(duty.minX - painted.frame.maxX, 4, label)
+                        func checkBadge(_ paint: (frame: CGRect, radius: CGFloat), label: String) {
+                            // SF Symbol 點陣化的抗鋸齒可能讓可見邊緣偏半點。
+                            XCTAssertEqual(paint.frame.midX, center.x, accuracy: 0.5, label)
+                            XCTAssertEqual(paint.frame.midY, center.y, accuracy: 0.5, label)
+                            XCTAssertLessThanOrEqual(paint.radius, 7 + 0.5 / scale, label)
+                            XCTAssertGreaterThanOrEqual(duty.minX - paint.frame.maxX, 4, label)
+                        }
+                        checkBadge(painted, label: label)
+                        if scale == scene.window.backingScaleFactor {
+                            let native = try paintedBounds(
+                                of: badge, in: row, scale: scale, center: center, alpha: alpha
+                            ) { layer.render(in: $0) }
+                            checkBadge(native, label: "\(label) 螢幕圖層")
+                        }
                     }
                 }
             }

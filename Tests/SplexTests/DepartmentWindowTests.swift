@@ -426,6 +426,7 @@ final class DepartmentWindowFixture {
     let departments: [Department]
     let engine: FakeTerminalEngine
     let clock = Clock()
+    private let zoomDefaults: ReadingZoomDefaults?
 
     @MainActor
     final class Clock {
@@ -440,8 +441,12 @@ final class DepartmentWindowFixture {
         agentSources: AgentSources = AgentUsageHomeFixture.emptyAgentSources,
         usage: @escaping (TaskAgent) -> DepartmentUsage? = { _ in nil },
         inspectProcess: @escaping (Int32) -> AgentProcess? = { _ in nil },
-        extras: [String] = [], taskWorkspace: String? = nil, departmentCount: Int? = nil
+        extras: [String] = [], taskWorkspace: String? = nil, departmentCount: Int? = nil,
+        readingZoomDefaults: UserDefaults? = nil
     ) throws {
+        let zoomDefaults = try readingZoomDefaults == nil ? ReadingZoomDefaults() : nil
+        self.zoomDefaults = zoomDefaults
+        let defaults = try XCTUnwrap(readingZoomDefaults ?? zoomDefaults?.defaults)
         let center = try DepartmentCenter(repository: DepartmentRepository(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
             now: { [clock] in clock.instant }, usage: usage, writeInBackground: { _ in })
@@ -488,7 +493,8 @@ final class DepartmentWindowFixture {
         }
         let controller = MainWindowController(
             manager: manager, agentSources: agentSources, tasks: tasks, inspectProcess: inspectProcess, logRoot: TestCheckLogs.root,
-            gitLab: issues.gitLab, gitHub: issues.gitHub, scopeResolver: issues.scopeResolver)
+            gitLab: issues.gitLab, gitHub: issues.gitHub, scopeResolver: issues.scopeResolver,
+            issueListDefaults: defaults, readingZoom: ReadingZoom(defaults: defaults))
         self.controller = controller
         window = try XCTUnwrap(controller.window)
         window.setFrameAutosaveName("")
@@ -555,6 +561,7 @@ final class DepartmentWindowFixture {
         controller.stopAgentMonitor()
         if let sheet = window.attachedSheet { window.endSheet(sheet) }
         window.orderOut(nil)
+        zoomDefaults?.remove()
     }
 }
 

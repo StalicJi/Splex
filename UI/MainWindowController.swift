@@ -137,6 +137,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitHubPreferences: GitHubPreferences = GitHubPreferences(),
         gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader(),
         issueListDefaults: UserDefaults = .standard,
+        readingZoom: ReadingZoom = ReadingZoom(),
         issueRefresher: IssueAutoRefresher? = nil,
         increasesContrast: Bool? = nil,
         usageRefreshInterval: TimeInterval = 30,
@@ -175,7 +176,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             makeGitRepository: makeGitRepository,
             reviewComments: reviewComments, gitLab: gitLabBoard, gitHub: gitHubBoard,
             scopeResolver: scopeResolver ?? IssueScopeResolver(probe: IssueLocationProbe()),
-            issueListDefaults: issueListDefaults)
+            issueListDefaults: issueListDefaults, readingZoom: readingZoom)
         inspector = InspectorViewController(manager: manager, agentActivity: { [agentMonitor] in agentMonitor.activity(for: $0) })
 
         let splitViewController = NSSplitViewController()

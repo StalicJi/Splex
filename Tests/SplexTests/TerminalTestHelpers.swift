@@ -42,6 +42,7 @@ extension XCTestCase {
             if condition() { return }
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
+        if condition() { return }
         XCTFail("逾時（\(timeout) 秒）：\(description)\n\(onTimeout())", file: file, line: line)
     }
 }
