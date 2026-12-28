@@ -43,3 +43,37 @@ final class BotSidebarTests: XCTestCase {
         XCTAssertEqual(enabled(), [true, true, true, true, false, true])
     }
 }
+
+extension BotSidebarTests {
+    func testBotSelectionAlignsWithWorkspaceCardAndOwnsItsAccent() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        try fixture.center.send("模擬摘要", to: bot.id)
+        let runner = try await fixture.runner(0)
+        defer { runner.finish(.stopped) }
+        let host = try botTestWindow(center: fixture.center)
+        let root = try XCTUnwrap(host.window.contentView)
+        let table = try XCTUnwrap(botViews(SidebarTableView.self, in: root).first)
+        let workspace = try XCTUnwrap(table.rowView(atRow: table.selectedRow, makeIfNecessary: true))
+        let halo = try XCTUnwrap(botViews(AccentHaloView.self, in: table).first)
+        XCTAssertFalse(halo.isHidden)
+        host.controller.showBot(bot.id)
+        root.layoutSubtreeIfNeeded()
+        XCTAssertTrue(halo.isHidden)
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: root).first)
+        let botRow = try XCTUnwrap(botViews(NSButton.self, in: sidebar).first { $0.menu != nil })
+        let botFrame = botRow.convert(botRow.bounds, to: root)
+        let workspaceFrame = workspace.convert(workspace.bounds.insetBy(dx: SidebarTableRowView.cardSideInset, dy: 0), to: root)
+        XCTAssertEqual(botFrame.minX, workspaceFrame.minX, accuracy: 1)
+        XCTAssertEqual(botFrame.maxX, workspaceFrame.maxX, accuracy: 1)
+        let timestamp = try XCTUnwrap(botViews(NSTextField.self, in: botRow).first {
+            $0.stringValue.contains(":")
+        })
+        // NSTextField 的外框含文字內距，靠右對齊比對 Auto Layout 使用的對齊框。
+        let parent = try XCTUnwrap(timestamp.superview)
+        let aligned = parent.convert(timestamp.alignmentRect(forFrame: timestamp.frame), to: botRow)
+        XCTAssertEqual(aligned.maxX, botRow.bounds.maxX - Spacing.small, accuracy: 1)
+        host.controller.toggleBot(nil)
+        XCTAssertFalse(halo.isHidden)
+    }
+}

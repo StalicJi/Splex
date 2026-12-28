@@ -122,3 +122,41 @@ final class BotChatViewTests: XCTestCase {
         XCTAssertEqual(clip.bounds.maxY, documentView.bounds.height, accuracy: 2)
     }
 }
+
+extension BotChatViewTests {
+    func testQueueFeedbackReflowKeepsHistoryAtBottomAndScrolledPosition() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        var document = BotDocument()
+        document.bots = [bot]
+        document.conversations[bot.directConversationID] = (1...20).map { fixture.message(bot, content: "模擬歷史 \($0)") }
+        try fixture.repository.save(document)
+        let center = fixture.makeCenter()
+        let host = try botTestWindow(center: center)
+        host.controller.showBot(bot.id)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        try center.send("執行中的訊息", to: bot.id)
+        let runner = try await fixture.runner(0)
+        defer { runner.finish(.stopped) }
+        let scroll = chat.history
+        let clip = scroll.contentView
+        let history = try XCTUnwrap(scroll.documentView)
+        chat.layoutSubtreeIfNeeded()
+        clip.scroll(to: NSPoint(x: 0, y: history.bounds.height - clip.bounds.height))
+        scroll.reflectScrolledClipView(clip)
+        let oldHeight = clip.bounds.height
+
+        chat.composer.string = "等待中的訊息"
+        chat.textDidChange(Notification(name: NSText.didChangeNotification))
+        chat.sendButton.performClick(nil)
+        chat.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(clip.bounds.height, oldHeight)
+        XCTAssertEqual(clip.bounds.maxY, history.bounds.height, accuracy: 1, "等待說明換行排版後仍看到最後一則")
+
+        clip.scroll(to: NSPoint(x: 0, y: 160))
+        scroll.reflectScrolledClipView(clip)
+        center.stop(bot.directConversationID)
+        chat.layoutSubtreeIfNeeded()
+        XCTAssertEqual(clip.bounds.minY, 160, accuracy: 1, "等待說明消失時維持閱讀位置")
+    }
+}

@@ -93,10 +93,10 @@ private final class BotButton: NSButton {
 
 @MainActor
 final class BotAvatar: NSView {
-    private let name: String
+    private var initial: String
 
     init(_ name: String) {
-        self.name = String(name.prefix(1))
+        initial = String(name.prefix(1))
         super.init(frame: .zero)
         NSLayoutConstraint.activate([
             widthAnchor.constraint(equalToConstant: 28),
@@ -107,10 +107,17 @@ final class BotAvatar: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    func show(_ name: String) {
+        let next = String(name.prefix(1))
+        guard initial != next else { return }
+        initial = next
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         BotPalette.avatar.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
-        let text = NSAttributedString(string: name, attributes: [
+        let text = NSAttributedString(string: initial, attributes: [
             .font: Typography.textEmphasized, .foregroundColor: NSColor.labelColor,
         ])
         let size = text.size()

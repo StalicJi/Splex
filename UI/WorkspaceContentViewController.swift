@@ -538,7 +538,7 @@ final class WorkspaceContentViewController: NSViewController {
         reload()
     }
 
-    func hideBotChat() {
+    func hideBotChat(restoreFocus: Bool = true) {
         guard isShowingBotChat else { return }
         isShowingBotChat = false
         if let chat = botChat, let window = view.window,
@@ -551,7 +551,7 @@ final class WorkspaceContentViewController: NSViewController {
         NSLayoutConstraint.activate(flexibleColumnSize)
         column?.isHidden = hasWindowCover
         reload()
-        if !hasWindowCover { focusUncoveredContent() }
+        if restoreFocus && !hasWindowCover { focusUncoveredContent() }
     }
 
     /// 關掉 GitLab 後焦點不能留在隱藏的清單上：底下是審閱或 Git 歷史就交給它，否則交給作用中終端機。

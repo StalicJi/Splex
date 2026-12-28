@@ -246,3 +246,37 @@ extension BotWindowTests {
         XCTAssertFalse(try botContent(host.window).isTerminalCovered)
     }
 }
+
+extension BotWindowTests {
+    func testSidebarArrowLeavesBotAndKeepsFocusUntilReturn() throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let host = try botTestWindow(center: fixture.center, workspaceCount: 2)
+        let sidebar = try XCTUnwrap(botViews(SidebarTableView.self, in: host.window.contentView).first)
+        let content = try botContent(host.window)
+        let first = try XCTUnwrap(host.manager.workspaces.first)
+        let second = try XCTUnwrap(host.manager.workspaces.last)
+        host.manager.selectWorkspace(second.id)
+        host.controller.showBot(bot.id)
+        host.controller.focusWorkspaceList(nil)
+        XCTAssertTrue(host.window.firstResponder === sidebar)
+
+        let up = String(try XCTUnwrap(UnicodeScalar(NSUpArrowFunctionKey)))
+        let arrow = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                                                  timestamp: 0, windowNumber: host.window.windowNumber, context: nil,
+                                                  characters: up, charactersIgnoringModifiers: up,
+                                                  isARepeat: false, keyCode: 126))
+        sidebar.keyDown(with: arrow)
+        XCTAssertEqual(host.manager.selectedWorkspace?.id, first.id)
+        XCTAssertFalse(content.isShowingBotChat)
+        XCTAssertTrue(host.window.firstResponder === sidebar)
+
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                  windowNumber: host.window.windowNumber, context: nil,
+                                                  characters: "\r", charactersIgnoringModifiers: "\r",
+                                                  isARepeat: false, keyCode: 36))
+        sidebar.keyDown(with: enter)
+        let terminalID = try XCTUnwrap(first.selectedTab?.paneSessions.values.first)
+        XCTAssertTrue(host.window.firstResponder === host.manager.liveSession(terminalID)?.focusView)
+    }
+}

@@ -253,7 +253,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             self?.hideBot()
             self?.content.focusActiveTerminal(force: true)
         }
-        sidebar.onSelectWorkspaceRow = { [weak self] in self?.hideBot() }
+        sidebar.onSelectWorkspaceRow = { [weak self] activatesTerminal in
+            guard let self, content.isShowingBotChat else { return }
+            hideBot(restoreFocus: activatesTerminal)
+            if !activatesTerminal { sidebar.focusWorkspaceList() }
+        }
         sidebar.botSidebar?.onSelect = { [weak self] in self?.showBot($0) }
         sidebar.botSidebar?.onAction = { [weak self] action, id in self?.performBotAction(action, on: id) }
         content.onBotChatCoveredByGitLab = { [weak self] in self?.hideBot() }
@@ -2179,6 +2183,7 @@ extension MainWindowController {
         guard let botChat, let bot = botCenter?.bots.first(where: { $0.id == id }) else { return }
         if !content.isShowingBotChat {
             content.showBotChat(botChat)
+            sidebar.isBotChatVisible = true
             if isFocusModeOn { toggleFocusMode(nil) }
             inspectorBeforeBot = (inspectorItem.isCollapsed, isInspectorAutoHidden)
             let fits = window.map { canFitInspector(in: $0) } ?? false
@@ -2194,9 +2199,10 @@ extension MainWindowController {
         botChat.focus()
     }
 
-    private func hideBot() {
+    private func hideBot(restoreFocus: Bool = true) {
         guard content.isShowingBotChat else { return }
         botChat?.close()
+        sidebar.isBotChatVisible = false
         if let previous = inspectorBeforeBot {
             inspectorBeforeBot = nil
             inspectorItem.isCollapsed = previous.collapsed
@@ -2204,7 +2210,7 @@ extension MainWindowController {
             updateInspectorForWindowWidth()
         }
         inspector.showBot(nil, editMemory: {})
-        content.hideBotChat()
+        content.hideBotChat(restoreFocus: restoreFocus)
         updateGitHistoryButton()
         if let botCenter { sidebar.botSidebar?.show(botCenter, selected: nil) }
     }
@@ -2213,11 +2219,24 @@ extension MainWindowController {
         guard let botCenter else { return }
         if let bot = selectedBot {
             botChat?.show(bot)
-            inspector.showBot(bot) { [weak self] in self?.editBotMemory(nil) }
+            inspector.showBot(bot, projectName: manager.project(bot.projectID)?.name) { [weak self] in self?.editBotMemory(nil) }
         } else if content.isShowingBotChat {
             hideBot()
         }
         sidebar.botSidebar?.show(botCenter, selected: botChat?.botID)
+        (window?.attachedSheet?.windowController as? BotConfigurationSheet)?.refreshProviderLock()
+    }
+
+    private struct BotPersistenceWarning: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
+    }
+
+    private func presentBotPersistenceWarning(_ message: String?) {
+        guard let message, let window else { return }
+        // 核心的同一欄位也會保留部分復原成功的備份通知。
+        guard message.contains("無法儲存 bots.json。") || message.contains("備份失敗，已停止存檔。") else { return }
+        WorkspaceActions.presentError(BotPersistenceWarning(reason: message), window: window)
     }
 
     private func performBotAction(_ action: BotAction, on id: BotID? = nil) {
@@ -2237,13 +2256,28 @@ extension MainWindowController {
                 if let editing { return try botCenter.edit(editing.id, configuration: configuration) }
                 return try botCenter.create(configuration)
             }
-            sheet.afterDismiss = { [weak self, weak sheet] in
+            if let editing {
+                sheet.readLockedConfiguration = {
+                    let status = botCenter.status(in: editing.directConversationID)
+                    guard status.isWorking || status.hasQueuedMessage else { return nil }
+                    return botCenter.bots.first { $0.id == editing.id }?.configuration
+                }
+                sheet.refreshProviderLock()
+            }
+            sheet.readPersistenceWarning = { botCenter.persistenceError }
+            sheet.afterSave = { [weak self, weak sheet] warning in
                 if action == .create, let id = sheet?.savedBot?.id { self?.showBot(id) }
+                self?.presentBotPersistenceWarning(warning)
             }
             sheet.present(on: window, focusing: sheet.name)
         case .editMemory:
             guard let bot else { return }
-            let sheet = BotMemorySheet(memory: bot.memory) { try botCenter.rewriteMemory(bot.id, memory: $0) }
+            let sheet = BotMemorySheet(memory: bot.memory, readMemory: {
+                guard let current = botCenter.bots.first(where: { $0.id == bot.id }) else { throw BotActionError.missingBot }
+                return current.memory
+            }) { try botCenter.rewriteMemory(bot.id, memory: $0) }
+            sheet.readPersistenceWarning = { botCenter.persistenceError }
+            sheet.afterSave = { [weak self] warning in self?.presentBotPersistenceWarning(warning) }
             sheet.present(on: window, focusing: sheet.textView)
         case .stop:
             if let bot { botCenter.stop(bot.directConversationID) }
@@ -2260,6 +2294,7 @@ extension MainWindowController {
                 do {
                     try botCenter.delete(bot.id)
                     self?.botChat?.forgetDraft(for: bot.id)
+                    self?.presentBotPersistenceWarning(botCenter.persistenceError)
                 } catch {
                     WorkspaceActions.presentError(error, window: window)
                 }

@@ -6,6 +6,7 @@ final class BotSidebarView: NSStackView {
     var onAction: ((BotAction, BotID) -> Void)?
     private let rows = BotUI.column(spacing: Spacing.hairline)
     private var entries: [Entry] = []
+    private var rowWidth: NSLayoutDimension?
 
     private struct Entry: Equatable {
         let bot: BotID
@@ -28,8 +29,10 @@ final class BotSidebarView: NSStackView {
         add.toolTip = "新增 Bot"
         let header = NSStackView(views: [Typography.sectionHeaderMono("BOTS"), NSView(), add])
         header.edgeInsets = NSEdgeInsets(top: Spacing.gutter, left: leading, bottom: Spacing.tight, right: Spacing.small)
-        rows.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.small, bottom: 0, right: Spacing.small)
+        let inset = SidebarTableRowView.cardSideInset
+        rows.edgeInsets = NSEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
         let scroll = VerticalScrollView(content: rows)
+        scroll.scrollerStyle = .overlay
         scroll.setAccessibilityLabel("Bot 清單")
         scroll.prefersContentHeight()
         addArrangedSubview(header)
@@ -43,6 +46,8 @@ final class BotSidebarView: NSStackView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func alignRows(to width: NSLayoutDimension) { rowWidth = width }
 
     func show(_ center: BotCenter, selected: BotID?) {
         let updated = center.bots.map { bot in
@@ -63,7 +68,8 @@ final class BotSidebarView: NSStackView {
             row.onSelect = { [weak self] in self?.onSelect?(entry.bot) }
             row.onAction = { [weak self] action in self?.onAction?(action, entry.bot) }
             rows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -Spacing.small * 2).isActive = true
+            row.widthAnchor.constraint(equalTo: rowWidth ?? rows.widthAnchor,
+                                       constant: -SidebarTableRowView.cardSideInset * 2).isActive = true
         }
     }
 }
@@ -92,9 +98,11 @@ private final class BotSidebarRow: NSButton {
         let title = BotUI.label(name)
         title.font = Typography.textEmphasized
         let stamp = Typography.dataLabel(timeText)
+        stamp.alignment = .right
         stamp.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         title.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
         let top = NSStackView(views: [title, stamp])
+        top.distribution = .fill
         top.spacing = Spacing.tight
         let detail = BotUI.label(summary, subdued: true)
         let text = BotUI.column([top, detail], spacing: Spacing.hairline)
@@ -102,8 +110,12 @@ private final class BotSidebarRow: NSButton {
         detail.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor).isActive = true
         let content = NSStackView(views: [BotAvatar(name), text])
         content.alignment = .centerY
+        content.distribution = .fill
         content.spacing = Spacing.small
+        content.edgeInsets = NSEdgeInsets(top: 0, left: Spacing.tight, bottom: 0, right: Spacing.tight)
         BotUI.embed(content, in: self, inset: Spacing.tight)
+        text.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -Spacing.tight).isActive = true
+        stamp.trailingAnchor.constraint(equalTo: top.trailingAnchor).isActive = true
         heightAnchor.constraint(equalToConstant: 44).isActive = true
         let menu = NSMenu()
         for (title, action) in [("編輯 Bot…", #selector(editBot)), ("刪除 Bot…", #selector(deleteBot))] {
@@ -120,13 +132,33 @@ private final class BotSidebarRow: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        let radius = SidebarTableRowView.cornerRadius
         if selected || isHighlighted {
             (selected ? Chrome.selected : Chrome.hover).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        }
+        if selected {
+            TechAccent.border(against: Chrome.selected, in: effectiveAppearance).setStroke()
+            let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                                       xRadius: radius, yRadius: radius)
+            outline.lineWidth = 1
+            outline.stroke()
         }
     }
 
     @objc private func selectBot() { onSelect?() }
     @objc private func editBot() { onAction?(.edit) }
     @objc private func deleteBot() { onAction?(.delete) }
+}
+
+
+@MainActor
+final class BotInactiveWorkspaceCard: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        Chrome.selected.setFill()
+        let radius = SidebarTableRowView.cornerRadius
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

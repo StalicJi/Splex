@@ -390,10 +390,11 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 
 ### Bot
 
-- Sidebar 在 WORKSPACES 上方用 Section Header Mono 顯示 BOTS。頭像用 `BotPalette.avatar` 與名字首字，列內顯示摘要和時間。Bot 清單獨立捲動，保留 Workspace 清單前三列的空間。
+- Sidebar 在 WORKSPACES 上方用 Section Header Mono 顯示 BOTS。頭像用 `BotPalette.avatar` 與名字首字，列內顯示摘要，時間靠右。Bot 清單獨立捲動，保留 Workspace 清單前三列的空間。兩區選取卡片左右對齊。Bot 對話開啟時，Bot 卡片用 Tech Accent 細框，Workspace 卡片用無彩選取底色。
+- 新增與編輯表單高度隨內容調整，職責至少顯示四行。新增時主按鈕為「新增」，編輯時為「儲存」。有訊息正在處理或等待時保留原 AI 與專案，在表單說明原因。
 - 對話沿用 Chrome 底色、分隔線與 ReadingType 內文字級。文字可以選取與拷貝，直接顯示原文。最新訊息在底部時跟著捲動，使用者向上閱讀時保留位置。各 Bot 的草稿獨立保留。
-- Bot 對話與我的單互斥。覆蓋期間維持終端機原本尺寸，Inspector 換成記憶與權限並依視窗寬度開合。離開後還原 Inspector，焦點交給當下可見的內容。
-- 點 Workspace 或 SSH、跳轉到終端機、開我的單或 Git 歷史、新增 Workspace 或新任務，會離開 Bot。也可以按 Esc 或從「Bot」選單切換。
+- Bot 對話與我的單互斥。覆蓋期間維持終端機原本尺寸，Inspector 上方顯示頭像、名字、AI、專案及職責，下方顯示記憶與權限，並依視窗寬度開合。修改記憶遇到較新的內容時保留草稿，顯示目前的記憶供確認。離開後還原 Inspector，焦點交給當下可見的內容。
+- 點 Workspace 或 SSH、跳轉到終端機、開我的單或 Git 歷史、新增 Workspace 或新任務，會離開 Bot。也可以按 Esc 或從「Bot」選單切換。用方向鍵切換 Workspace 時，焦點留在清單，按 Return 才進入終端機。
 
 ### Section Header
 `Typography.sectionHeader` 用於 BOTS、WORKSPACES 以外的所有區段標題，採 SF Pro 12pt semibold、字距 0.4pt、`secondaryLabelColor`。Sidebar 全大寫的 BOTS 與 WORKSPACES 使用 `Typography.sectionHeaderMono`。區段標題右側可放 `+` 工具按鈕或數量。

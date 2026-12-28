@@ -92,20 +92,21 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     func show(_ bot: Bot) {
         let switching = botID != bot.id
-        if switching {
-            saveDraft()
-            botID = bot.id
-            composer.string = drafts[bot.id] ?? ""
-            actionError = nil
+        preservingHistoryPosition(forceBottom: switching) {
+            if switching {
+                saveDraft()
+                botID = bot.id
+                composer.string = drafts[bot.id] ?? ""
+                actionError = nil
+            }
+            title.stringValue = bot.name
+            composer.placeholder = "傳訊息給\(bot.name)"
+            provider.stringValue = bot.agent.botDisplayName
+            startedAt = center.status(in: bot.directConversationID).startedAt
+            render(center.messages(in: bot.directConversationID), name: bot.name, reset: switching)
+            updateClock()
+            updateComposer()
         }
-        title.stringValue = bot.name
-        composer.placeholder = "傳訊息給\(bot.name)"
-        provider.stringValue = bot.agent.botDisplayName
-        let status = center.status(in: bot.directConversationID)
-        startedAt = status.startedAt
-        render(center.messages(in: bot.directConversationID), name: bot.name, reset: switching)
-        updateClock()
-        updateComposer()
     }
 
     func close() {
@@ -121,7 +122,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     func textDidChange(_ notification: Notification) {
         actionError = nil
-        updateComposer()
+        preservingHistoryPosition { updateComposer() }
     }
 
     func send() {
@@ -134,7 +135,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         } catch {
             actionError = error.localizedDescription
         }
-        updateComposer()
+        preservingHistoryPosition { updateComposer() }
     }
 
     private func saveDraft() {
@@ -155,10 +156,6 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     private func render(_ turns: [BotMessage], name: String, reset: Bool) {
         guard reset || rendered != turns || renderedName != name else { return }
-        let clip = history.contentView
-        let origin = clip.bounds.origin
-        let oldHeight = history.documentView?.bounds.height ?? 0
-        let follows = reset || oldHeight - clip.bounds.maxY < 2
         let shared = reset || renderedName != name ? 0 : zip(rendered, turns).prefix { $0.0 == $0.1 }.count
         // 保留未變動的列及其文字選取。往上閱讀時維持捲動位置。
         messages.arrangedSubviews.dropFirst(shared + 1).forEach { $0.removeFromSuperview() }
@@ -171,6 +168,15 @@ final class BotChatView: NSView, NSTextViewDelegate {
             messages.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: messages.widthAnchor, constant: -Spacing.section * 2).isActive = true
         }
+    }
+
+    private func preservingHistoryPosition(forceBottom: Bool = false, _ update: () -> Void) {
+        let clip = history.contentView
+        let origin = clip.bounds.origin
+        let oldHeight = history.documentView?.bounds.height ?? 0
+        let follows = forceBottom || oldHeight - clip.bounds.maxY < 2
+        update()
+        // 等訊息與輸入區都完成排版後，歷史區才有正確的捲動高度。
         layoutSubtreeIfNeeded()
         history.layoutSubtreeIfNeeded()
         let bottom = max(0, (history.documentView?.bounds.height ?? 0) - clip.bounds.height)
@@ -231,7 +237,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         actionError = nil
         do { try center.retry(turn.id, in: BotConversationID(turn.botID.rawValue)) }
         catch { actionError = error.localizedDescription }
-        updateComposer()
+        preservingHistoryPosition { updateComposer() }
     }
 
     private func updateClock() {

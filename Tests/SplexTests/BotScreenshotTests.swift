@@ -31,6 +31,8 @@ final class BotScreenshotTests: XCTestCase {
         try captureWindows(host.window, root: root, count: 8)
         for (mode, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             let form = BotConfigurationSheet(bot: nil, projects: projects, save: fixture.center.create)
+            form.name.stringValue = "模擬助理"
+            form.responsibility.string = "檢查模擬輸入\n核對匯入資料\n列出差異\n記錄待確認事項"
             let sheet = try XCTUnwrap(form.window)
             sheet.appearance = try XCTUnwrap(NSAppearance(named: name))
             let content = try XCTUnwrap(sheet.contentView)

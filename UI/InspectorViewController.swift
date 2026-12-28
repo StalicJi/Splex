@@ -78,7 +78,7 @@ final class InspectorViewController: NSViewController {
         view.setAccessibilityLabel("Inspector")
     }
 
-    func showBot(_ bot: Bot?, editMemory: @escaping () -> Void) {
+    func showBot(_ bot: Bot?, projectName: String? = nil, editMemory: @escaping () -> Void) {
         let background = view
         workspaceColumn?.isHidden = bot != nil
         guard let bot else {
@@ -92,7 +92,7 @@ final class InspectorViewController: NSViewController {
             botInspector = panel
         }
         panel.onEditMemory = editMemory
-        panel.show(bot)
+        panel.show(bot, projectName: projectName)
         panel.isHidden = false
     }
 
