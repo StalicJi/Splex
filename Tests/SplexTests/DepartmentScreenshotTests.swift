@@ -99,6 +99,174 @@ final class DepartmentScreenshotTests: XCTestCase {
         try capture(empty, "departments-empty-dark", appearance: .darkAqua, width: 1360, height: 800, inspector: true)
     }
 
+    func testConversationCardsFitAtBothSidebarWidthsAndAppearances() async throws {
+        let cards = try DepartmentCardFixture(issues: makeIssueListDoubles(), departmentCount: 8)
+        let scene = cards.scene
+        defer { cards.close() }
+        let departments = scene.departments
+        let siteName = String(repeating: "場站管理", count: 5)
+        try cards.center.updateDepartment(cards.site.id, name: siteName, duty: cards.site.duty)
+        let app = departments[2]
+        let docs = departments[3]
+        try cards.center.updateDepartment(app.id, name: "APP", duty: app.duty)
+        try cards.center.updateDepartment(docs.id, name: "DOCS", duty: docs.duty)
+        let appThread = try cards.center.openConversation(topic: "APP", between: cards.ems.id, and: app.id)
+        let outbound = try cards.send(from: cards.ems, to: app, in: appThread)
+        try cards.deliverWithoutTurn(to: app.id, message: outbound)
+        let documentThread = try cards.center.openConversation(topic: "文件", between: app.id, and: docs.id)
+        _ = try cards.send(from: app, to: docs, in: documentThread)
+        let attempt = try XCTUnwrap(cards.center.nextDelivery(for: docs.id))
+        try cards.center.reportDelivery(attempt.address, outcome: .unconfirmed)
+        try cards.center.resumeConversation(documentThread)
+
+        let quietPeer = departments[5]
+        let quietThread = try cards.center.openConversation(topic: "場站覆核", between: cards.site.id, and: quietPeer.id)
+        let request = try cards.send(from: cards.site, to: quietPeer, in: quietThread)
+        try cards.deliverWithoutTurn(to: quietPeer.id, message: request)
+        try cards.center.recordStoppedWithoutMessage(quietPeer.id, in: quietThread)
+
+        let longPeer = departments[4]
+        let dataName = String(repeating: "資料交換", count: 5)
+        try cards.center.updateDepartment(longPeer.id, name: dataName, duty: longPeer.duty)
+        let incoming = try cards.center.openConversation(topic: "接手文件", between: longPeer.id, and: docs.id)
+        _ = try cards.send(from: longPeer, to: docs, in: incoming)
+        let docsPID: Int32 = 4184
+        try scene.runAgent(docs, pid: docsPID)
+        try cards.home.register(pid: docsPID, sessionId: "docs", status: "idle")
+        let sentToDocs = await cards.channel.deliverNext(to: docs.id)
+        XCTAssertTrue(sentToDocs)
+        try cards.home.register(pid: docsPID, sessionId: "docs", status: "waiting", waitingFor: "input needed",
+                                statusUpdatedAt: Date().timeIntervalSince1970 * 1_000)
+
+        try cards.registerEMS("idle")
+        _ = try cards.send(from: cards.site, to: cards.ems)
+        try await cards.startTurn()
+        try await cards.refreshEMS("busy")
+        try cards.check(cards.site, "\(quietPeer.name) 停下了，沒有回覆", summary: "沒有執行", topic: "場站覆核")
+        try cards.check(app, "DOCS 沒有確認收到", summary: "沒有執行", topic: "文件")
+        try cards.check(docs, "和 \(dataName) · 等你回答", summary: "來回 1/10", topic: "接手文件")
+        try cards.row(cards.ems).performClick(nil)
+
+        scene.window.setContentSize(NSSize(width: 1360, height: 800))
+        scene.window.alphaValue = 0
+        scene.window.orderBack(nil)
+        let split = try XCTUnwrap(scene.window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController.view)
+        let pinnedWidth = sidebar.widthAnchor.constraint(equalToConstant: 220)
+        pinnedWidth.isActive = true
+        defer { pinnedWidth.isActive = false }
+        for width: CGFloat in [220, 240] {
+            pinnedWidth.constant = width
+            for (appearance, name) in [(NSAppearance.Name.darkAqua, "dark"), (.aqua, "light")] {
+                try capture(scene, "department-cards-\(Int(width))-\(name)", appearance: appearance,
+                            width: 1360, height: 800, inspector: false, pinnedSidebarWidth: width)
+                XCTAssertEqual(scene.views(DepartmentSidebarRow.self).count, 8)
+                XCTAssertEqual(try cards.row(app).activityView?.suffix?.stringValue, "沒有確認收到")
+                XCTAssertEqual(try cards.row(docs).activityView?.suffix?.stringValue, "· 等你回答")
+                if width == 240 {
+                    XCTAssertEqual(try cards.row(cards.site).activityView?.suffix?.stringValue, "停下了，沒有回覆")
+                }
+                for row in scene.views(DepartmentSidebarRow.self) {
+                    XCTAssertEqual(row.bounds.height, 52, accuracy: 0.5)
+                    guard let activity = row.activityView else { continue }
+                    XCTAssertEqual(activity.mark.bounds.size, NSSize(width: 16, height: 16))
+                    let primary = try XCTUnwrap(scene.views(NSStackView.self, in: row).first {
+                        $0.arrangedSubviews.contains { $0 === row.summary }
+                    })
+                    let firstLine = primary.convert(primary.bounds, to: row)
+                    let secondLine = activity.convert(activity.bounds, to: row)
+                    XCTAssertEqual(secondLine.minX, firstLine.minX, accuracy: 0.1, activity.statusText)
+                    XCTAssertEqual(secondLine.maxX, firstLine.maxX, accuracy: 0.1, activity.statusText)
+                    if let dots = activity.dots, let other = activity.other {
+                        let count = activity.convert(other.alignmentRect(forFrame: other.frame), to: row)
+                        XCTAssertEqual(dots.bounds.size, NSSize(width: 16, height: 4), activity.statusText)
+                        XCTAssertEqual(count.maxX, firstLine.maxX, accuracy: 0.1, activity.statusText)
+                        XCTAssertGreaterThanOrEqual(count.minX - dots.convert(dots.bounds, to: row).maxX, 6, activity.statusText)
+                    }
+                    for field in [activity.suffix, activity.other].compactMap({ $0 }) {
+                        XCTAssertGreaterThanOrEqual(field.bounds.width + 0.5, field.intrinsicContentSize.width)
+                    }
+                    let views: [NSView?] = [activity.mark, activity.peerName, activity.suffix, activity.dots, activity.other]
+                    for view in views.compactMap({ $0 }) {
+                        let frameInCard: NSRect
+                        if let field = view as? NSTextField, let parent = field.superview {
+                            frameInCard = parent.convert(field.alignmentRect(forFrame: field.frame), to: row)
+                        } else {
+                            frameInCard = view.convert(view.bounds, to: row)
+                        }
+                        XCTAssertTrue(row.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frameInCard),
+                                      "\(Int(width))pt \(name) \(activity.statusText)：\(frameInCard)")
+                    }
+                    if [siteName, dataName].contains(activity.peerName.stringValue) {
+                        XCTAssertFalse(activity.peerName.isHidden)
+                        XCTAssertGreaterThan(activity.peerName.bounds.width, 0)
+                        XCTAssertLessThan(activity.peerName.bounds.width, activity.peerName.intrinsicContentSize.width)
+                        XCTAssertEqual(activity.peerName.lineBreakMode, .byTruncatingTail)
+                    }
+                }
+            }
+        }
+    }
+
+    func testLongestCardStatusHidesNameBeforePrefixAndKeepsFullAccessibleName() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        let split = try XCTUnwrap(scene.window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(scene.views(DepartmentSidebarView.self).first)
+        let department = scene.departments[0]
+        var peer = scene.departments[1]
+        peer.name = String(repeating: "場站管理", count: 5)
+        let activity = DepartmentActivity(
+            conversationID: DepartmentConversationID(), topic: "測試窄版", partner: DepartmentParticipant(peer),
+            status: .incoming, otherCount: 7, isPaused: false, messageCount: 1, messageLimit: 10, hasMessages: true)
+        let item = DepartmentSidebarItem(department: department, indicator: SessionStatus.idle.indicator,
+                                         summary: "來回 1/10", pending: false, activity: activity)
+        let sidebarRoot = try XCTUnwrap(split.splitViewItems.first?.viewController.view)
+        let width = sidebarRoot.widthAnchor.constraint(equalToConstant: 220)
+        scene.window.setContentSize(NSSize(width: 1360, height: 800))
+        scene.window.alphaValue = 0
+        scene.window.orderBack(nil)
+        width.isActive = true
+        defer { width.isActive = false }
+        sidebar.configure([item], selected: department.id, allPaused: false, canAdd: false)
+        let row = try XCTUnwrap(scene.views(DepartmentSidebarRow.self, in: sidebar).first)
+        let status = try XCTUnwrap(row.activityView)
+        let count = try XCTUnwrap(status.other)
+        let suffix = try XCTUnwrap(status.suffix)
+        let prefix = try XCTUnwrap(scene.views(NSTextField.self, in: status).first { $0.stringValue == "和" })
+        let primary = try XCTUnwrap(scene.views(NSStackView.self, in: row).first {
+            $0.arrangedSubviews.contains { $0 === row.summary }
+        })
+
+        for (sidebarWidth, showsName, showsPrefix) in [(220.0, false, false), (224.0, false, true), (240.0, true, true)] {
+            width.constant = sidebarWidth
+            scene.window.layoutIfNeeded()
+            sidebar.layoutSubtreeIfNeeded()
+            XCTAssertEqual(sidebar.bounds.width, sidebarWidth, accuracy: 0.1)
+            let firstLine = primary.convert(primary.bounds, to: row)
+            let secondLine = status.convert(status.bounds, to: row)
+            XCTAssertEqual(secondLine.minX, firstLine.minX, accuracy: 0.1)
+            XCTAssertEqual(secondLine.maxX, firstLine.maxX, accuracy: 0.1)
+            XCTAssertEqual(!status.peerName.isHidden, showsName, "\(sidebarWidth)pt")
+            XCTAssertEqual(!prefix.isHidden, showsPrefix, "\(sidebarWidth)pt")
+            let mark = status.mark.convert(status.mark.bounds, to: row)
+            XCTAssertEqual(mark.size, NSSize(width: 16, height: 16))
+            XCTAssertGreaterThanOrEqual(mark.minX, firstLine.minX - 0.1)
+            if !showsPrefix {
+                XCTAssertEqual(mark.minX, firstLine.minX, accuracy: 0.1)
+            }
+            for field in [suffix, count] {
+                let frame = status.convert(field.alignmentRect(forFrame: field.frame), to: row)
+                XCTAssertGreaterThanOrEqual(frame.width + 0.1, field.intrinsicContentSize.width)
+                XCTAssertLessThanOrEqual(frame.maxX, firstLine.maxX + 0.1)
+            }
+            XCTAssertEqual(suffix.stringValue, "· 有訊息待處理")
+            XCTAssertEqual(count.stringValue, "另 7 段")
+            XCTAssertTrue(row.toolTip?.contains(peer.name) == true)
+            XCTAssertTrue(row.accessibilityLabel()?.contains(peer.name) == true)
+        }
+    }
+
     private func deliver(to recipient: DepartmentID, in scene: DepartmentWindowFixture) throws {
         let delivery = try XCTUnwrap(try scene.center.nextDelivery(for: recipient))
         try scene.center.reportDelivery(delivery.address, outcome: .delivered)

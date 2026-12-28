@@ -25,6 +25,9 @@ final class DepartmentChannel {
         let deadline: TimeInterval
         let previousOutbound: Set<DepartmentMessageID>
         var confirmed = false
+        var waitingFor: DepartmentActiveTurn.WaitingFor? = nil
+
+        var activity: DepartmentActiveTurn { .init(address: address, waitingFor: waitingFor) }
 
         func confirmsDelivery(_ activity: AgentActivity, observedAt: TimeInterval) -> Bool {
             guard activity.sessionId == baseline.sessionId else { return false }
@@ -41,6 +44,7 @@ final class DepartmentChannel {
     }
 
     let center: DepartmentCenter
+    var onTurnChange: (() -> Void)?
     private let workspaces: WorkspaceManager
     private let freshActivity: @MainActor (SessionID) async -> AgentActivity?
     private let clock: () -> TimeInterval
@@ -66,6 +70,13 @@ final class DepartmentChannel {
         self.freshActivity = freshActivity
     }
 
+    func activeTurn(for department: Department) -> DepartmentActiveTurn? {
+        guard let pane = pane(for: department), let turn = turns[pane.sessionID],
+              turn.address.recipientID == department.id,
+              workspaces.liveSession(pane.sessionID)?.foregroundProcessID == turn.pid else { return nil }
+        return turn.activity
+    }
+
     /// 先處理上一則的確認與回合結果，再交由 AgentMonitor 決定提示。
     func observe(_ activities: [SessionID: AgentActivity]) -> [SessionID: TurnUpdate] {
         let active = Dictionary(uniqueKeysWithValues: center.departments.compactMap { department in
@@ -79,6 +90,7 @@ final class DepartmentChannel {
                 && activity.lastReply == brief.baseline.lastReply
         }
 
+        let previousTurns = turns.mapValues(\.activity)
         var updates: [SessionID: TurnUpdate] = [:]
         for (sessionID, var turn) in turns {
             let session = workspaces.liveSession(sessionID)
@@ -101,12 +113,20 @@ final class DepartmentChannel {
             if turn.confirmed, !matches || (activity != nil && activity?.sessionId != turn.baseline.sessionId) {
                 turns.removeValue(forKey: sessionID)
             } else if turn.confirmed, let activity, activity.isIdle {
-                updates[sessionID] = .completed(finish(turn, activity: activity))
                 turns.removeValue(forKey: sessionID)
-            } else if turns[sessionID] != nil, activity?.sessionId == turn.baseline.sessionId {
-                updates[sessionID] = .inProgress
+                updates[sessionID] = .completed(finish(turn, activity: activity))
+            } else if turns[sessionID] != nil {
+                let matchesTurn = activity?.sessionId == turn.baseline.sessionId
+                if matchesTurn { updates[sessionID] = .inProgress }
+                if matchesTurn, case .waiting(let reason) = activity?.status {
+                    turn.waitingFor = reason == "permission prompt" ? .authorization : .answer
+                } else {
+                    turn.waitingFor = nil
+                }
+                turns[sessionID] = turn
             }
         }
+        if previousTurns != turns.mapValues(\.activity) { onTurnChange?() }
         return updates
     }
 
@@ -177,6 +197,7 @@ final class DepartmentChannel {
             previousOutbound: Set(outbound(from: id).map(\.id)))
         session.sendText(DepartmentMessagePrompt.format(delivery.message, in: conversation))
         session.sendReturnKey()
+        onTurnChange?()
         return true
     }
 

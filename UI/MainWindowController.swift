@@ -246,8 +246,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             MainActor.assumeIsolated {
                 if change.isPrior {
                     self?.prepareUsageForSidebarToggle()
-                } else {
-                    self?.updateBrandVisibility()
+                } else if let self {
+                    self.sidebar.departmentList?.setCollapsed(self.sidebarItem.isCollapsed)
+                    self.updateBrandVisibility()
                 }
             }
         }
@@ -2167,7 +2168,10 @@ extension MainWindowController {
         guard let center = manager.departments, let history = content.departmentHistory else { return }
         let action: (DepartmentAction, DepartmentActionContext) -> Void = { [weak self] in self?.performDepartment($0, context: $1) }
         sidebar.departmentList?.onAction = action
-        sidebar.departmentList?.onSelect = { [weak self] in self?.showDepartment($0) }
+        sidebar.departmentList?.onSelect = { [weak self] item in
+            self?.showDepartment(item.department.id, conversationID: item.activity?.conversationID)
+        }
+        departmentChannel?.onTurnChange = { [weak self] in self?.reloadDepartmentCards() }
         sidebar.onWorkspaceClick = { [weak content] in
             guard content?.isShowingDepartments == true else { return nil }
             return { [weak content] in
@@ -2196,11 +2200,11 @@ extension MainWindowController {
         center.onChange = { [weak self] in self?.reloadDepartments() }
     }
 
-    private func showDepartment(_ id: DepartmentID) {
+    private func showDepartment(_ id: DepartmentID, conversationID: DepartmentConversationID? = nil) {
         guard let center = manager.departments else { return }
         selectedDepartmentID = id
         let relevant = center.conversations.filter { $0.includes(id) }
-        selectedDepartmentConversationID = relevant.filter { $0.state != .ended }.reversed()
+        selectedDepartmentConversationID = conversationID ?? relevant.filter { $0.state != .ended }.reversed()
             .max(by: { $0.createdAt < $1.createdAt })?.id ?? relevant.last?.id
         content.setDepartmentHistoryVisible(true)
         reloadDepartments()
@@ -2233,42 +2237,7 @@ extension MainWindowController {
         }
         let selected = selectedDepartmentID
         let allPaused = center.isAllPaused
-        let rows = center.departments.map { department in
-            let running = departmentPaneStatus(of: department)
-            let relevant = active.filter { $0.includes(department.id) }
-            let latest = relevant.last(where: { !$0.messages.isEmpty }) ?? relevant.last
-            let displayed = conversation.flatMap { $0.includes(department.id) && $0.state != .ended ? $0 : nil } ?? latest
-            let pending = center.pendingDecisionCount(for: department.id)
-            let summary: String
-            if pending > 0 {
-                summary = "\(pending) 件等你"
-            } else if running == .none {
-                summary = "沒有執行"
-            } else if let displayed, !displayed.messages.isEmpty || running == .busy {
-                summary = "來回 \(displayed.departmentMessageCount)/\(displayed.messageLimit)"
-            } else if running.isUnknown {
-                summary = "狀態未知"
-            } else {
-                summary = running == .busy ? "執行中" : "閒置"
-            }
-            let indicator: StatusIndicator
-            if allPaused || displayed?.isPaused(allPaused: false) == true {
-                indicator = DepartmentViews.pause
-            } else if pending > 0 {
-                indicator = SessionStatus.waiting.indicator
-            } else {
-                indicator = switch running {
-                case .none: SessionStatus.exited.indicator
-                case .waiting: SessionStatus.waiting.indicator
-                case .busy: SessionStatus.running.indicator
-                case .idle: SessionStatus.idle.indicator
-                case .unknown: .init(token: "UNKNOWN", symbolName: "questionmark.circle", spokenName: "狀態未知", tone: .exited)
-                }
-            }
-            return DepartmentSidebarItem(department: department, indicator: indicator, summary: summary, pending: pending > 0)
-        }
-        sidebar.departmentList?.configure(rows, selected: content.isShowingDepartments ? selected : nil,
-                                          allPaused: allPaused, canAdd: canCreateDepartment)
+        reloadDepartmentCards()
         guard content.isShowingDepartments else { return }
         let displayed = active + [conversation].compactMap { $0 }.filter { $0.state == .ended }
         let tabs = displayed.map { thread in
@@ -2289,7 +2258,7 @@ extension MainWindowController {
         let reachable = Set(center.departments.compactMap { record in
             departmentChannel?.pane(for: record) == nil ? nil : record.id
         })
-        history.configure(conversation, allPaused: allPaused, count: rows.count,
+        history.configure(conversation, allPaused: allPaused, count: center.departments.count,
                           pending: center.pendingDecisionCount(), blocked: draftBlockedDepartmentDeliveries(),
                           visiblePanes: reachable, canAddDepartment: canCreateDepartment)
         let department = center.departments.first { $0.id == selected }
@@ -2307,6 +2276,50 @@ extension MainWindowController {
             workspace: workspace?.name ?? "—",
             tab: tabTitle ?? "—",
             canReveal: pane != nil)
+    }
+
+    private func reloadDepartmentCards() {
+        guard let center = manager.departments else { return }
+        let allPaused = center.isAllPaused
+        let departments = center.departments
+        let conversations = center.conversations
+        let rows = departments.map { department in
+            let running = departmentPaneStatus(of: department)
+            let activity = DepartmentActivity.primary(
+                for: department.id, conversations: conversations, departments: departments,
+                turn: departmentChannel?.activeTurn(for: department), allPaused: allPaused)
+            let pending = center.pendingDecisionCount(for: department.id)
+            let summary: String
+            if pending > 0 {
+                summary = "\(pending) 件等你"
+            } else if running == .none {
+                summary = "沒有執行"
+            } else if let activity, activity.hasMessages || running == .busy {
+                summary = "來回 \(activity.messageCount)/\(activity.messageLimit)"
+            } else if running.isUnknown {
+                summary = "狀態未知"
+            } else {
+                summary = running == .busy ? "執行中" : "閒置"
+            }
+            let indicator: StatusIndicator
+            if allPaused || activity?.isPaused == true {
+                indicator = DepartmentViews.pause
+            } else if pending > 0 {
+                indicator = SessionStatus.waiting.indicator
+            } else {
+                indicator = switch running {
+                case .none: SessionStatus.exited.indicator
+                case .waiting: SessionStatus.waiting.indicator
+                case .busy: SessionStatus.running.indicator
+                case .idle: SessionStatus.idle.indicator
+                case .unknown: .init(token: "UNKNOWN", symbolName: "questionmark.circle", spokenName: "狀態未知", tone: .exited)
+                }
+            }
+            return DepartmentSidebarItem(department: department, indicator: indicator, summary: summary,
+                                         pending: pending > 0, activity: activity)
+        }
+        sidebar.departmentList?.configure(rows, selected: content.isShowingDepartments ? selectedDepartmentID : nil,
+                                          allPaused: allPaused, canAdd: canCreateDepartment)
     }
 
     private var canCreateDepartment: Bool {
