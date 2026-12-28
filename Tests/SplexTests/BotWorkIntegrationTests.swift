@@ -57,6 +57,34 @@ final class BotWorkIntegrationTests: XCTestCase {
         await f.coordinator.willReleaseWorktree(try f.task(planned.id).id)
     }
 
+    func testWorkNoticesPersistFiveKindsInConversation() async throws {
+        let f = try await BotWorkFixture()
+        let id = try f.plan()
+        try await f.runner(0).develop()
+        try await f.runner(1).review(.returnForChanges, reason: "補上一行")
+        let retry = try await f.runner(2)
+        f.coordinator.stop(id)
+        retry.finish(.stopped)
+        await f.coordinator.willReleaseWorktree(try f.task(id).id)
+        try f.coordinator.resume(id)
+        try await f.runner(3).develop()
+        try await f.runner(4).review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+
+        let file = try Data(contentsOf: f.botStore.fileURL)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: file) as? [String: Any])
+        let conversations = try XCTUnwrap(root["conversations"] as? [String: [[String: Any]]])
+        let messages = try XCTUnwrap(conversations[f.group.conversationID.description])
+        XCTAssertEqual(messages.compactMap { $0["workNoticeKind"] as? String },
+                       ["dispatch", "check", "returned", "needsAttention", "check", "approved"])
+        XCTAssertTrue(messages.filter { $0["workNoticeKind"] != nil }.allSatisfy { $0["workID"] as? String == id.description })
+        f.reload()
+        let loaded = f.center.messages(in: f.group.conversationID)
+        XCTAssertEqual(loaded.compactMap(\.workNoticeKind),
+                       [.dispatch, .check, .returned, .needsAttention, .check, .approved])
+        XCTAssertTrue(loaded.contains { $0.workID == id && $0.workNoticeKind == nil })
+    }
+
     func testDetachedAndFailedPersistenceDoNotStartDevelopment() async throws {
         let f = try await BotWorkFixture()
         try await f.run("checkout", "--detach", "-q")

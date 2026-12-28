@@ -83,6 +83,8 @@ struct BotWork: Codable, Equatable, Sendable, Identifiable {
     }
 
     var stateText: String { reason.map { "\(state.label) · \($0)" } ?? state.label }
+
+    var continuationNotes: String { rounds.compactMap(\.continuationNote).joined(separator: "\n") }
 }
 
 struct BotWorkRound: Codable, Equatable, Sendable {
@@ -90,12 +92,14 @@ struct BotWorkRound: Codable, Equatable, Sendable {
     var finishedAt: Date?
     var developerReply: String?
     var check: BotCheckOutcome?
+    var checkWasStale: Bool?
     var checkApplies: Bool?
     var changes: [BotReviewFile]?
     var reviewReply: String?
     var verdict: BotReviewReply.Verdict?
     var reason: String?
     var issue: String?
+    var continuationNote: String?
 }
 
 enum BotCheckOutcome: Codable, Equatable, Sendable {

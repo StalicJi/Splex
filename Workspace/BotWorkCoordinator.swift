@@ -29,10 +29,15 @@ final class BotWorkCoordinator {
     func ineligibility(of id: BotID, as role: BotGroupRole, with other: BotID? = nil) async -> String? {
         if let reason = memberProblem(id, as: role, with: other) { return reason }
         guard let projectID = bot(id)?.projectID, let project = workspaces.project(projectID),
-              (try? await reviewSource.git.mainWorktreeRoot(containing: project.rootDirectory)) != nil else {
+              let root = try? await reviewSource.git.mainWorktreeRoot(containing: project.rootDirectory) else {
             return "Bot 的專案必須是 Git repository。"
         }
-        guard workspaces.project(projectID)?.rootDirectory == project.rootDirectory else { return "Bot 的專案已變更。" }
+        guard WorkspaceManager.canonicalPath(project.rootDirectory) == WorkspaceManager.canonicalPath(root) else {
+            return "專案目錄必須是 Git 主工作樹的根目錄，請選擇主工作樹。"
+        }
+        guard bot(id)?.projectID == projectID, workspaces.project(projectID)?.rootDirectory == project.rootDirectory else {
+            return "Bot 的專案已變更。"
+        }
         return memberProblem(id, as: role, with: other)
     }
 
@@ -192,7 +197,7 @@ final class BotWorkCoordinator {
         if let dispatch, activeWorkIDs[group.id] == nil {
             do { try start(dispatch.id) } catch { attention(dispatch.id, reason: error.localizedDescription) }
         } else if let dispatch {
-            update(dispatch.id, notice: "小組正在處理另一件工作，已儲存為規劃。") { _ in }
+            update(dispatch.id, notice: .init(kind: .dispatch, text: "小組正在處理另一件工作，已儲存為規劃。")) { _ in }
         }
     }
 
@@ -212,17 +217,18 @@ final class BotWorkCoordinator {
         }
 
         activeWorkIDs[group.id] = work.id
-        jobs[work.id] = Task { await run(work.id, group: group, note: note) }
+        jobs[work.id] = Task { await run(work.id, group: group) }
         update(work.id) { current in
             if note != nil || current.state == .awaitingDecision { current.nextStep = .develop }
             current.reason = nil
             current.state = current.taskID == nil ? .dispatching : Self.state(for: current.nextStep)
-            let previousCheck = current.nextStep == .review ? current.rounds.last?.check : nil
-            current.rounds.append(BotWorkRound(startedAt: Date(), check: previousCheck))
+            let previousReviewRound = current.nextStep == .review ? current.rounds.last : nil
+            current.rounds.append(BotWorkRound(startedAt: Date(), check: previousReviewRound?.check,
+                                               checkWasStale: previousReviewRound?.checkWasStale, continuationNote: note))
         }
     }
 
-    private func run(_ id: BotWorkID, group: BotGroup, note: String?) async {
+    private func run(_ id: BotWorkID, group: BotGroup) async {
         defer {
             activeWorkIDs[group.id] = nil
             jobs[id] = nil
@@ -235,14 +241,12 @@ final class BotWorkCoordinator {
             } else if !center.updateWorks({ _ in }) {
                 throw denied(center.persistenceError ?? "無法儲存任務連結。")
             }
-            var developmentNote = note
             while true {
                 let work = try activeWork(id)
                 let task = try requiredTask(work)
                 switch work.nextStep {
                 case .develop:
-                    try await develop(work, group: group, task: task, note: developmentNote)
-                    developmentNote = nil
+                    try await develop(work, group: group, task: task)
                 case .check:
                     try await check(work, task: task)
                 case .review:
@@ -271,7 +275,7 @@ final class BotWorkCoordinator {
         if hasUncommittedChanges {
             message += "主工作目錄有未提交的修改，開發者拿不到這些修改。"
         }
-        guard update(work.id, notice: message, {
+        guard update(work.id, notice: .init(kind: .dispatch, text: message), {
             $0.taskID = taskID
             $0.base = BotWork.Base(branch: task.baseBranch, commit: task.baseCommit, hasUncommittedChanges: hasUncommittedChanges)
         }) else {
@@ -280,7 +284,7 @@ final class BotWorkCoordinator {
         _ = try activeWork(work.id)
     }
 
-    private func develop(_ work: BotWork, group: BotGroup, task: TaskModel, note: String?) async throws {
+    private func develop(_ work: BotWork, group: BotGroup, task: TaskModel) async throws {
         update(work.id) { $0.state = .developing }
         let feedback = work.rounds.compactMap { $0.verdict == .returnForChanges ? $0.reason : nil }.joined(separator: "\n")
         guard let developer = bot(group.developerID) else { throw BotActionError.missingBot }
@@ -292,7 +296,7 @@ final class BotWorkCoordinator {
         派工基底：\(BotPrompt.quoted(work.base?.branch ?? task.baseBranch)) \(work.base?.commit ?? task.baseCommit)。\(warning)
         派工內容：\(BotPrompt.quoted(work.brief.text))
         之前的退回理由：\(BotPrompt.quoted(feedback))
-        使用者續作指示：\(BotPrompt.quoted(note ?? ""))
+        使用者續作指示（依時間排序，以較新的指示為準）：\(BotPrompt.quoted(work.continuationNotes))
         """
         let data = try await runTurn(
             work, in: group, task: task, botID: group.developerID, title: "開發", prompt: prompt,
@@ -312,10 +316,13 @@ final class BotWorkCoordinator {
         pendingChecks[work.id] = request
         if (try? activeWork(work.id)) == nil { checks.stop(task.id) }
         checksDidChange()
-        let outcome = await request.wait()
+        let result = await request.wait()
         pendingChecks[work.id] = nil
-        update(work.id, notice: outcome.statusText) {
-            $0.rounds[$0.rounds.count - 1].check = outcome
+        let text = result.isStale ? "檢查結果已過期（\(result.outcome.statusText)）" : result.outcome.statusText
+        update(work.id, notice: .init(kind: .check, text: text)) {
+            let index = $0.rounds.count - 1
+            $0.rounds[index].check = result.outcome
+            $0.rounds[index].checkWasStale = result.isStale
         }
         _ = try activeWork(work.id)
         update(work.id) { $0.nextStep = .review }
@@ -328,18 +335,19 @@ final class BotWorkCoordinator {
         _ = try activeWork(work.id)
         let files = try await reviewSource.files(in: fingerprint, repository: task.repositoryRoot)
         let current = try activeWork(work.id)
-        let applies = current.rounds.last?.check?.run.map { $0.endFingerprint == fingerprint.tree }
-        let inapplicable = applies == false ? "檢查結果不適用於這份差異。" : nil
+        let round = current.rounds.last
+        let applies = round?.check?.run.map { round?.checkWasStale != true && $0.endFingerprint == fingerprint.tree }
+        let inapplicable = applies == false ? BotWorkNotice(kind: .check, text: "檢查結果不適用於這份差異。") : nil
         update(work.id, notice: inapplicable) {
             let index = $0.rounds.count - 1
             $0.rounds[index].changes = files
             $0.rounds[index].checkApplies = applies
         }
         guard !files.contains(where: \.isBinary) else { throw denied("差異包含二進位檔，請手動審查。") }
+        guard !BotReviewBrief.exceedsDiffLimit(files) else { throw BotReviewBrief.oversizeDiffError }
         _ = try activeWork(work.id)
         let diff = try await reviewSource.patch(in: fingerprint, repository: task.repositoryRoot)
         _ = try activeWork(work.id)
-        guard diff.count <= BotReviewBrief.diffLimit else { throw denied("差異超過 60,000 字，請手動審查。") }
         guard let lead = bot(group.leadID) else { throw BotActionError.missingBot }
         let prompt = BotReviewBrief.prompt(bot: lead, work: current, diff: diff, checkApplies: applies)
         let data = try await runTurn(
@@ -368,7 +376,7 @@ final class BotWorkCoordinator {
         }
 
         if reply.verdict == .pass {
-            update(work.id, notice: "審查已通過，等你決定是否合併。") {
+            update(work.id, notice: .init(kind: .approved, text: "審查已通過，等你決定是否合併。")) {
                 $0.approvedFingerprint = fingerprint
                 $0.state = .awaitingDecision
                 $0.rounds[$0.rounds.count - 1].finishedAt = Date()
@@ -379,7 +387,8 @@ final class BotWorkCoordinator {
 
         guard !reason.isEmpty else { throw denied("審查退回時須提供理由。") }
         let count = current.rejectionCount + 1
-        update(work.id, notice: "第 \(count) 次退回：\(reason)") {
+        update(work.id, notice: .init(kind: .returned, text: "第 \(count) 次退回：\(reason)")) {
+            $0.approvedFingerprint = nil
             $0.rejectionCount = count
             $0.nextStep = .develop
             $0.rounds[$0.rounds.count - 1].finishedAt = Date()
@@ -452,16 +461,16 @@ final class BotWorkCoordinator {
     }
 
     @discardableResult
-    private func update(_ id: BotWorkID, notice: String? = nil, _ change: (inout BotWork) -> Void) -> Bool {
+    private func update(_ id: BotWorkID, notice: BotWorkNotice? = nil, _ change: (inout BotWork) -> Void) -> Bool {
         guard let work = work(id) else { return false }
-        let notice = notice.flatMap { text in group(work.groupID).map { ($0, id, text) } }
+        let notice = notice.flatMap { event in group(work.groupID).map { ($0, id, event) } }
         return center.updateWorks({ works in
             if let index = works.firstIndex(where: { $0.id == id }) { change(&works[index]) }
         }, notice: notice)
     }
 
     private func attention(_ id: BotWorkID, reason: String) {
-        update(id, notice: reason) {
+        update(id, notice: .init(kind: .needsAttention, text: reason)) {
             $0.state = .needsAttention
             $0.reason = reason
             if let index = $0.rounds.indices.last {

@@ -105,7 +105,7 @@ final class TaskCheckCoordinator {
     }
 
     func resolveBotCheckIfInactive(_ request: BotCheckRequest) {
-        guard request.outcome == nil,
+        guard request.result == nil,
               !activeChecks.values.contains(where: { $0.botRequests.contains { $0 === request } }),
               !queues.values.joined().contains(where: { $0.botRequests.contains { $0 === request } })
         else { return }
@@ -368,8 +368,9 @@ final class TaskCheckCoordinator {
             // Ruling 8：過期的意思是「之後又有變更」；內容沒變，結果仍然有效，清掉過期標記。
             // 但算指紋期間 agent 又被看到在工作時，剛算的指紋已不代表現在的內容，不清。
             // 「附上檢查失敗」不跟著恢復（Ruling 11）：使用者可能已手動取消勾選，分不出來。
-            if !agentWorked(during: check) { staleTaskIDs.remove(current.id) }
-            return release(check, in: projectID, outcome: .reused(last))
+            let isStale = agentWorked(during: check)
+            if !isStale { staleTaskIDs.remove(current.id) }
+            return release(check, in: projectID, outcome: .reused(last), isStale: isStale)
         }
 
         let plan = makePlan(for: current, settings: settings)
@@ -416,7 +417,7 @@ final class TaskCheckCoordinator {
         case .cancelled, .interrupted: .stopped
         default: .finished(run)
         }
-        release(check, in: projectID, outcome: outcome)
+        release(check, in: projectID, outcome: outcome, isStale: isStale)
     }
 
     /// worktree 不見時不呼叫 runner，直接記為無法開始；舊的 log 已不屬於這筆結果，一起刪掉。
@@ -439,9 +440,13 @@ final class TaskCheckCoordinator {
         onChange?()
     }
 
-    private func release(_ check: ActiveCheck, in projectID: ProjectID, outcome: BotCheckOutcome = .stopped) {
+    private func release(
+        _ check: ActiveCheck, in projectID: ProjectID, outcome: BotCheckOutcome = .stopped, isStale: Bool = false
+    ) {
         guard isActive(check, in: projectID) else { return }
-        check.botRequests.forEach { $0.finish(check.isStopRequested ? .stopped : outcome) }
+        check.botRequests.forEach {
+            $0.finish(check.isStopRequested ? .stopped : outcome, isStale: !check.isStopRequested && isStale)
+        }
         deactivate(projectID)
         if check.rerunsAfterward, queues[projectID]?.contains(where: { $0.taskID == check.taskID }) != true {
             queues[projectID, default: []].append(QueueEntry(taskID: check.taskID, isManual: false))

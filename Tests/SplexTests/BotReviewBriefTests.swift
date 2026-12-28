@@ -40,6 +40,129 @@ final class BotReviewBriefTests: XCTestCase {
         f.center.onChange = nil
     }
 
+    func testStaleCheckWithMatchingTreeIsStillInapplicableDuringReview() async throws {
+        let settings = ProjectCheckSettings(checks: [.init(id: CheckID(), name: "檢查", command: "true")])
+        let f = try await BotWorkFixture(settings: settings)
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        let task = try f.task(id)
+        f.tasks.onChange = {
+            guard f.tasks.task(task.id)?.lastCheck?.outcome == .running else { return }
+            f.tasks.onChange = nil
+            f.checks.botStartedWork(task.id)
+        }
+        try developer.develop()
+        let review = try await f.runner(1)
+        let round = try XCTUnwrap(f.coordinator.work(id)?.rounds.last)
+        let tree = try await f.git.worktreeFingerprint(worktree: task.worktreePath)
+        XCTAssertEqual(round.check?.run?.endFingerprint, tree)
+        XCTAssertTrue(f.checks.status(of: task.id).isStale)
+        XCTAssertEqual(round.checkApplies, false)
+        XCTAssertTrue(review.request?.prompt.contains("檢查結果不適用") == true)
+        try review.review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+    }
+
+    func testReusedCheckBecomesInapplicableIfAgentStartsWhileFingerprinting() async throws {
+        let settings = ProjectCheckSettings(checks: [.init(id: CheckID(), name: "檢查", command: "exit 99")])
+        let f = try await BotWorkFixture(settings: settings)
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        let task = try f.task(id)
+        let tree = try await f.git.worktreeFingerprint(worktree: task.worktreePath)
+        let old = TaskCheckRun(startFingerprint: tree, endFingerprint: tree, startedAt: Date(timeIntervalSince1970: 1),
+                               finishedAt: Date(timeIntervalSince1970: 2), steps: [], outcome: .passed)
+        f.tasks.recordCheck(old, for: task.id)
+        let notify = f.checks.onChange
+        f.checks.onChange = {
+            notify?()
+            guard f.checks.isRunningOrQueued(task.id) else { return }
+            f.checks.onChange = notify
+            f.checks.botStartedWork(task.id)
+        }
+        try developer.develop()
+        let review = try await f.runner(1)
+        let round = try XCTUnwrap(f.coordinator.work(id)?.rounds.last)
+        XCTAssertEqual(round.check, .reused(old))
+        XCTAssertEqual(round.checkWasStale, true)
+        XCTAssertEqual(round.checkApplies, false)
+        XCTAssertTrue(review.request?.prompt.contains("檢查結果不適用") == true)
+        try review.review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+    }
+
+    func testPatchCountsUnicodeCharactersAndRejectsOversizeSingleLine() async throws {
+        let f = try await BotWorkFixture()
+        let id = try await f.tasks.createBotTask(repository: f.repository.path, name: "差異", prompt: "示範", botName: "主程")
+        let task = try XCTUnwrap(f.tasks.task(id))
+        let directory = URL(fileURLWithPath: task.worktreePath)
+        let source = BotReviewSource(git: f.git)
+        let graphemes = String(repeating: "a\u{0300}\u{0301}\u{0302}", count: 40_000)
+        try f.write("new.txt", graphemes + "\n", in: directory)
+        let captured = try await source.fingerprint(of: task)
+        let patch = try await source.patch(in: captured, repository: task.repositoryRoot)
+        XCTAssertTrue(patch.contains(graphemes))
+        XCTAssertLessThanOrEqual(patch.count, 60_000)
+        XCTAssertGreaterThan(patch.utf8.count, 240_000)
+
+        try f.write("new.txt", String(repeating: "x", count: 450_000) + "\n", in: directory)
+        let oversize = try await source.fingerprint(of: task)
+        do {
+            _ = try await source.patch(in: oversize, repository: task.repositoryRoot)
+            XCTFail("單行差異超過字數上限")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, BotReviewBrief.oversizeDiffError.localizedDescription)
+        }
+    }
+
+    func testOversizeLineCountsSkipPatchQuery() async throws {
+        let f = try await BotWorkFixture()
+        let wrapper = f.directory.url.appendingPathComponent("git-wrapper")
+        let marker = wrapper.appendingPathExtension("patch-called")
+        try f.directory.executable(wrapper, """
+        #!/bin/sh
+        for arg in "$@"; do
+            if [ "$arg" = "--patch" ]; then
+                : > "$0.patch-called"
+            fi
+        done
+        exec /usr/bin/git "$@"
+        """)
+        f.reload(gitRunner: GitCommandRunner(executable: wrapper))
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        try f.write("new.txt", String(repeating: "x\n", count: 31_000), in: developer.request?.directory)
+        try developer.develop()
+        try await f.waitForState(.needsAttention, id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue(f.coordinator.work(id)?.reason?.contains("60,000") == true)
+        XCTAssertEqual(f.coordinator.work(id)?.rounds.last?.changes,
+                       [BotReviewFile(path: "new.txt", insertions: 31_000, deletions: 0)])
+    }
+
+    func testFileStatisticsFromSnapshotIgnoreDifferentLivePathsAndLineCounts() async throws {
+        let f = try await BotWorkFixture()
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        let directory = try XCTUnwrap(developer.request?.directory)
+        let task = try f.task(id)
+        let source = BotReviewSource(git: f.git)
+        try f.write("sample.txt", "一\n二\n三\n", in: directory)
+        try f.write("captured.txt", "已收進快照\n下一行\n", in: directory)
+        let captured = try await source.fingerprint(of: task)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("captured.txt"))
+        try f.write("sample.txt", "不同內容\n", in: directory)
+        try f.write("only-live.txt", "只有現場有\n", in: directory)
+        let files = try await source.files(in: captured, repository: task.repositoryRoot)
+        XCTAssertEqual(files, [
+            BotReviewFile(path: "captured.txt", insertions: 2, deletions: 0),
+            BotReviewFile(path: "sample.txt", insertions: 3, deletions: 1),
+        ])
+        f.coordinator.stop(id)
+        developer.finish(.stopped)
+        await f.coordinator.willReleaseWorktree(task.id)
+    }
+
     func testSimulatedAIReviewDiffBoundaryAndBinaryBlock() async throws {
         for size in [60_000, 60_001, 0] {
             let f = try await BotWorkFixture()
@@ -58,7 +181,8 @@ final class BotReviewBriefTests: XCTestCase {
                 let bytes = try await source.patch(in: seed, repository: task.repositoryRoot).count
                 try f.write("new.txt", String(repeating: "x", count: size - bytes + seedCount) + "\n", in: directory)
                 let fingerprint = try await source.fingerprint(of: task)
-                let actual = try await source.patch(in: fingerprint, repository: task.repositoryRoot).count
+                let actual = try await GitCommandRunner().run(
+                    ["diff", "--no-renames", fingerprint.base, fingerprint.tree, "--"], in: task.repositoryRoot).text.count
                 XCTAssertEqual(actual, size)
             }
             try developer.develop()

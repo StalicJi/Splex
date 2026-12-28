@@ -20,13 +20,13 @@ final class BotCenter {
     }
 
     @discardableResult
-    func updateWorks(_ change: (inout [BotWork]) -> Void, notice: (BotGroup, BotWorkID, String)? = nil) -> Bool {
+    func updateWorks(_ change: (inout [BotWork]) -> Void, notice: (BotGroup, BotWorkID, BotWorkNotice)? = nil) -> Bool {
         change(&document.works)
-        if let (group, workID, text) = notice {
+        if let (group, workID, event) = notice {
             document.conversations[group.conversationID, default: []].append(BotMessage(
                 id: BotMessageID(), botID: group.leadID,
                 sender: BotSender(id: "system", name: "Splex", kind: .system),
-                content: text, time: Date(), state: .completed, workID: workID))
+                content: event.text, time: Date(), state: .completed, workID: workID, workNoticeKind: event.kind))
         }
         return publish()
     }
@@ -65,6 +65,7 @@ final class BotCenter {
     private var pendingRecoveryRows = 0
     private var recoveryNotice: String?
     private var blockedAfterRecovery = false
+    private var hasUnsavedChanges = false
 
     init(repository: BotRepository, projectDirectory: @escaping (ProjectID) -> URL?,
          makeRunner: @escaping () -> any BotTurnRunning = { BotTurnRunner() }) {
@@ -233,6 +234,7 @@ final class BotCenter {
 
     func prepareForTermination() {
         terminating = true
+        let changesMessages = !pending.isEmpty || active.values.contains { $0.executionID != nil }
         let deadline = DispatchTime.now() + BotTurnRunner.terminationWait
         for conversation in Array(pending.keys) { stopPending(conversation) }
         let cleanups = Array(active.keys).compactMap { conversation in
@@ -241,7 +243,8 @@ final class BotCenter {
         }
         for cleanup in cleanups { _ = cleanup.wait(timeout: deadline) }
         updateActivity()
-        publish()
+        // 閒置時可能是另一個 Splex 最後寫入 bots.json，結束時保留磁碟上的內容。
+        if changesMessages || hasUnsavedChanges { publish() } else { onChange?() }
     }
 
     static let memoryLimit = 8_000
@@ -447,6 +450,7 @@ final class BotCenter {
 
     @discardableResult
     private func save() -> Bool {
+        hasUnsavedChanges = true
         if pendingRecoveryRows > 0 {
             backUpPartialRecovery(pendingRecoveryRows)
             pendingRecoveryRows = 0
@@ -454,6 +458,7 @@ final class BotCenter {
         guard !blockedAfterRecovery else { return false }
         do {
             try repository.save(document)
+            hasUnsavedChanges = false
             persistenceError = recoveryNotice
             return true
         } catch {

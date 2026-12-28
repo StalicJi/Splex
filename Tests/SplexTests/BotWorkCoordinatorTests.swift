@@ -43,6 +43,59 @@ final class BotWorkCoordinatorTests: XCTestCase {
         XCTAssertEqual(try f.task(id).state, .reviewing)
     }
 
+    func testResumeNoteSurvivesInterruptedDevelopmentAndIsUsedInReview() async throws {
+        let f = try await BotWorkFixture()
+        let id = try f.plan()
+        let first = try await f.runner(0)
+        f.coordinator.stop(id)
+        first.finish(.stopped)
+        let task = try f.task(id)
+        await f.coordinator.willReleaseWorktree(task.id)
+        let note = "續作時補上秒數換算"
+        try f.coordinator.resume(id, note: note)
+        let interrupted = try await f.runner(1)
+        XCTAssertTrue(interrupted.request?.prompt.contains(note) == true)
+        XCTAssertTrue(String(decoding: try Data(contentsOf: f.botStore.fileURL), as: UTF8.self).contains(note))
+
+        f.center.prepareForTermination()
+        interrupted.finish(.stopped)
+        await f.coordinator.willReleaseWorktree(task.id)
+        f.reload()
+        f.coordinator.reconcileOnLaunch()
+        try f.coordinator.resume(id)
+        let continued = try await f.runner(2)
+        XCTAssertTrue(continued.request?.prompt.contains(note) == true)
+        try continued.develop()
+        let review = try await f.runner(3)
+        XCTAssertTrue(review.request?.prompt.contains(note) == true)
+        try review.review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+        XCTAssertEqual(try f.task(id).id, task.id)
+    }
+
+    func testReturnAfterApprovalRevokesMergeFingerprint() async throws {
+        let f = try await BotWorkFixture()
+        let id = try f.plan()
+        try await f.runner(0).develop()
+        try await f.runner(1).review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+        XCTAssertNotNil(f.coordinator.work(id)?.approvedFingerprint)
+
+        try f.coordinator.resume(id, note: "重新核對")
+        try await f.runner(2).develop()
+        try await f.runner(3).review(.returnForChanges, reason: "補一項")
+        let developer = try await f.runner(4)
+        XCTAssertNil(f.coordinator.work(id)?.approvedFingerprint)
+        f.coordinator.stop(id)
+        developer.finish(.stopped)
+        let task = try f.task(id)
+        await f.coordinator.willReleaseWorktree(task.id)
+        _ = try await f.tasks.beginMerge(task.id)
+        let result = await f.coordinator.reviewBeforeMerge(task.id)
+        XCTAssertEqual(result, .neverApproved)
+        try await f.tasks.cancelMerge(task.id)
+    }
+
     func testStartupReconcilesFromTasksFileAndResumesTheRecordedStep() async throws {
         let f = try await BotWorkFixture()
         var interrupted: [BotWork] = []

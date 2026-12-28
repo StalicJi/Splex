@@ -36,6 +36,27 @@ final class BotGroupTests: XCTestCase {
         XCTAssertNoThrow(try f.center.delete(developer.id))
     }
 
+    func testRejectsSubdirectoryAndLinkedWorktreeProjects() async throws {
+        let f = try await BotWorkFixture()
+        let child = f.repository.appendingPathComponent("child")
+        let linked = f.directory.url.appendingPathComponent("linked")
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false)
+        try await f.run("worktree", "add", "-qb", "linked", linked.path)
+        for (index, path) in [child, linked].enumerated() {
+            let project = f.workspaces.saveCheckSettings(.init(), forRepository: path.path)
+            let lead = try f.makeBot("候選負責人 \(index)", project: project)
+            let developer = try f.makeBot("候選開發者 \(index)", project: project)
+            let reason = await f.coordinator.ineligibility(of: lead.id, as: .lead, with: developer.id)
+            XCTAssertTrue(reason?.contains("主工作樹的根目錄") == true)
+            do {
+                _ = try await f.coordinator.createGroup(name: "不合格專案", leadID: lead.id, developerID: developer.id)
+                XCTFail("不應接受 \(path.lastPathComponent)")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, reason)
+            }
+        }
+    }
+
     func testRoutingAndReadonlyRepliesUseRoleSpecificSchema() async throws {
         let f = try await BotWorkFixture(leadName: "主程", developerName: "主程二")
         XCTAssertEqual(f.coordinator.recipient(of: "要 @主程二 幫忙", in: f.group.id)?.id, f.group.leadID)

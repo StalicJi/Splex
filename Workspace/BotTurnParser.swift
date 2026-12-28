@@ -86,13 +86,31 @@ struct BotTurnParser {
     func failure(_ reason: String) -> BotTurnResult {
         // 截到半行可能把憑證的引號或結束標記切掉，只使用保留完整的 stderr 行。
         let end = errorsTruncated ? (errors.lastIndex(of: 10) ?? errors.startIndex) : errors.endIndex
-        let standardError = String(decoding: errors[..<end], as: UTF8.self)
-        var details = [terminalReason, eventError, standardError].compactMap { $0 }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if details.isEmpty, let fallback = malformedOutput ? lastOutputLine : reply ?? lastOutputLine {
-            details.append(String(decoding: fallback, as: UTF8.self))
+        let standardError = diagnosticLines(String(decoding: errors[..<end], as: UTF8.self))
+        let diagnostics = [terminalReason, eventError].compactMap { $0 }.map(diagnosticLines).filter { !$0.isEmpty }
+        var details = diagnostics
+        if let output = malformedOutput ? lastOutputLine : reply {
+            details.append(String(decoding: output, as: UTF8.self))
+        } else if diagnostics.isEmpty, standardError.isEmpty, let lastOutputLine {
+            details.append(diagnosticLines(String(decoding: lastOutputLine, as: UTF8.self)))
         }
-        return .failed(Self.redactedExcerpt(([reason] + details).joined(separator: "\n")))
+        details.append(standardError)
+
+        let parts = ([reason] + details).map(Self.redactedExcerpt).filter { !$0.isEmpty }
+        var remaining = 500 - max(parts.count - 1, 0)
+        let excerpts = parts.enumerated().map { index, part in
+            let excerpt = part.prefix(remaining / (parts.count - index))
+            remaining -= excerpt.count
+            return excerpt
+        }
+        return .failed(excerpts.joined(separator: "\n"))
+    }
+
+    private func diagnosticLines(_ text: String) -> String {
+        let lines = text.split(whereSeparator: \.isNewline)
+        return lines.filter {
+            agent != .codex || !$0.contains("Untrusted project-local configuration is disabled")
+        }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func redactedExcerpt(_ text: String) -> String {

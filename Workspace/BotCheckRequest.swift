@@ -1,19 +1,25 @@
 import Foundation
 
+struct BotCheckResult: Sendable {
+    let outcome: BotCheckOutcome
+    let isStale: Bool
+}
+
 @MainActor
 final class BotCheckRequest {
-    private(set) var outcome: BotCheckOutcome?
-    private var waiter: CheckedContinuation<BotCheckOutcome, Never>?
+    private(set) var result: BotCheckResult?
+    private var waiter: CheckedContinuation<BotCheckResult, Never>?
 
-    func wait() async -> BotCheckOutcome {
-        if let outcome { return outcome }
+    func wait() async -> BotCheckResult {
+        if let result { return result }
         return await withCheckedContinuation { waiter = $0 }
     }
 
-    func finish(_ outcome: BotCheckOutcome) {
-        guard self.outcome == nil else { return }
-        self.outcome = outcome
-        waiter?.resume(returning: outcome)
+    func finish(_ outcome: BotCheckOutcome, isStale: Bool = false) {
+        guard result == nil else { return }
+        let result = BotCheckResult(outcome: outcome, isStale: isStale)
+        self.result = result
+        waiter?.resume(returning: result)
         waiter = nil
     }
 }
