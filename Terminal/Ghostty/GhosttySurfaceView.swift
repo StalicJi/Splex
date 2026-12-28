@@ -618,8 +618,20 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         return GhosttyClipboard.pasteboard(for: location)
     }
 
+    func recordUserInteraction() {
+        hasUserInteraction = true
+    }
+
     func performBindingAction(_ action: String) {
         guard let surface else { return }
+        // 這些動作也會從編輯選單沿 responder chain 直接送到 View。
+        switch action {
+        case "copy_to_clipboard", "select_all", "clear_screen", "start_search", "search_selection",
+             "navigate_search:next", "navigate_search:previous":
+            recordUserInteraction()
+        default:
+            break
+        }
         let succeeded = action.withCString { ghostty_surface_binding_action(surface, $0, UInt(action.utf8.count)) }
         if !succeeded {
             GhosttyRuntime.logger.warning("Ghostty binding action 執行失敗：\(action, privacy: .public)")

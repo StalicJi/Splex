@@ -106,6 +106,7 @@ final class GhosttyTerminalSession: TerminalSession {
 
     func perform(_ command: TerminalCommand) {
         guard surfaceView.hasSurface else { return }
+        surfaceView.recordUserInteraction()
         switch command {
         case .copy:
             surfaceView.copy(nil)

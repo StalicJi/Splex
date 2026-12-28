@@ -97,6 +97,37 @@ final class ClaudeTrustTerminalTests: XCTestCase {
         }
     }
 
+    func testUserMenuActionsMarkInteractionWithoutReportingInput() throws {
+        let actions: [(String, @MainActor (TrustPTYFixture) -> Void)] = [
+            ("拷貝", { $0.surface.copy(nil) }),
+            ("全選", { $0.surface.selectAll(nil) }),
+            ("清除畫面", { $0.surface.clearScreen(nil) }),
+            ("上一個提示列", { $0.session.perform(.previousPrompt) }),
+            ("下一個提示列", { $0.session.perform(.nextPrompt) }),
+            ("尋找", { ($0.session.view as? GhosttyTerminalContainerView)?.startSearch(nil) }),
+            ("尋找選取範圍", { ($0.session.view as? GhosttyTerminalContainerView)?.searchSelection(nil) }),
+            ("開啟連結", { $0.session.perform(.openLink(.init(open: {}))) }),
+        ]
+        for (name, action) in actions {
+            try withTerminal { terminal in
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                terminal.surface.standardPasteboardOverride = board
+                var callbacks = 0
+                terminal.surface.onUserInput = { callbacks += 1 }
+                _ = terminal.session.visibleText()
+                _ = terminal.session.activeScreenText()
+                XCTAssertFalse(terminal.session.hasUserInteraction)
+                action(terminal)
+                XCTAssertTrue(terminal.session.hasUserInteraction, name)
+                XCTAssertEqual(callbacks, 0, name)
+                terminal.advance(5, check: terminal.makeAttempt())
+                XCTAssertEqual(terminal.stop, .userInput, name)
+                XCTAssertTrue(terminal.received.isEmpty, name)
+            }
+        }
+    }
+
     private func withTerminal(
         binding: String? = nil, selectYes: Bool = false, _ body: (TrustPTYFixture) throws -> Void
     ) throws {

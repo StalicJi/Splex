@@ -490,3 +490,114 @@ extension ClaudeTrustPromptTests {
         }
     }
 }
+
+extension ClaudeTrustPromptTests {
+    func testCopiedWorktreeWithAnExistingBacklinkIsRejected() throws {
+        let fixture = try TrustFolderFixture()
+        let repo = try fixture.committedRepository("repo")
+        let original = fixture.root.appendingPathComponent("original")
+        let copy = fixture.root.appendingPathComponent("copy")
+        try fixture.git(["-C", repo.path, "worktree", "add", "-q", "--detach", original.path])
+        try FileManager.default.copyItem(at: original, to: copy)
+
+        XCTAssertEqual(ClaudeTrustTarget.resolve(directory: original.path, home: fixture.root.path)?.repositoryPath, repo.path)
+        XCTAssertNil(ClaudeTrustTarget.resolve(directory: copy.path, home: fixture.root.path))
+
+        let agents = NewWorkspaceAgents(home: fixture.root, defaults: nil)
+        let form = CreateWorkspaceForm(defaultDirectory: copy.path, agents: agents)
+        form.agentMenu.selectItem(withTitle: "claude")
+        form.changeAgent()
+        XCTAssertEqual(form.trustNote.stringValue, "")
+        XCTAssertNil(form.trustNote.toolTip)
+    }
+
+    func testTrustActivityIsHeldUntilEachKindOfAttemptEnds() throws {
+        let reasons: [ClaudeTrustAttempt.Stop] = [
+            .expired, .closed, .userInput, .processChanged, .targetChanged, .binding, .downLimit, .confirmed, .appTermination,
+        ]
+        for reason in reasons {
+            let h = try TrustAttemptFixture()
+            let activity = RecordingTrustActivity()
+            let automation = ClaudeTrustAutomation(
+                clock: { h.now }, startDate: { _ in Date(timeIntervalSince1970: 1) },
+                workingDirectory: { _ in h.workingDirectory }, activity: activity)
+            defer { automation.stop() }
+            let id = SessionID()
+            h.session.trustScreenText = reason == .downLimit ? h.no : h.yes
+            automation.start(id: id, session: h.session, target: h.target, startedAt: h.now, isLive: { _ in h.isLive })
+            XCTAssertTrue(activity.isHeld, reason.rawValue)
+
+            h.now += 0.25
+            automation.checkAttempts()
+            switch reason {
+            case .expired: h.now = 30
+            case .closed: h.isLive = false
+            case .userInput: h.session.hasUserInteraction = true
+            case .processChanged: h.session.foregroundProcessID = 82
+            case .targetChanged:
+                try FileManager.default.moveItem(at: h.folder, to: h.fixture.root.appendingPathComponent("old"))
+                _ = try h.fixture.directory("folder")
+            case .binding: h.session.blockedTrustKey = .return
+            case .appTermination: automation.stop()
+            case .downLimit, .confirmed: break
+            }
+            for _ in 0..<24 {
+                h.now += 0.25
+                automation.checkAttempts()
+            }
+            XCTAssertFalse(activity.isHeld, reason.rawValue)
+            XCTAssertEqual(activity.begins, 1, reason.rawValue)
+            XCTAssertEqual(activity.ends, 1, reason.rawValue)
+        }
+    }
+
+    func testTrustActivityStaysHeldUntilTheLastAttemptEnds() throws {
+        let h = try TrustAttemptFixture()
+        let activity = RecordingTrustActivity()
+        let automation = ClaudeTrustAutomation(
+            clock: { h.now }, startDate: { _ in Date(timeIntervalSince1970: 1) },
+            workingDirectory: { _ in h.folder.path }, activity: activity)
+        defer { automation.stop() }
+        let second = FakeTerminalSession(configuration: .init())
+        automation.start(id: SessionID(), session: h.session, target: h.target, startedAt: h.now, isLive: { _ in true })
+        automation.start(id: SessionID(), session: second, target: h.target, startedAt: h.now, isLive: { _ in true })
+        XCTAssertEqual(activity.begins, 1)
+        XCTAssertTrue(activity.isHeld)
+
+        h.session.hasUserInteraction = true
+        automation.checkAttempts()
+        XCTAssertTrue(activity.isHeld)
+        XCTAssertEqual(activity.ends, 0)
+
+        second.hasUserInteraction = true
+        automation.checkAttempts()
+        XCTAssertFalse(activity.isHeld)
+        XCTAssertEqual(activity.ends, 1)
+    }
+
+    func testRealTimerDrivesTheAutomation() throws {
+        let h = try TrustAttemptFixture()
+        h.session.trustScreenText = h.yes
+        let automation = ClaudeTrustAutomation(
+            startDate: { _ in Date(timeIntervalSince1970: 1) }, workingDirectory: { _ in h.folder.path })
+        defer { automation.stop() }
+        let startedAt = ClaudeTrustAutomation.now()
+        automation.start(id: SessionID(), session: h.session, target: h.target, startedAt: startedAt, isLive: { _ in true })
+        while h.session.trustKeys.isEmpty, ClaudeTrustAutomation.now() - startedAt < 2.5 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.025))
+        }
+        XCTAssertEqual(h.session.trustKeys, [.return])
+        XCTAssertGreaterThanOrEqual(ClaudeTrustAutomation.now() - startedAt, 1)
+    }
+}
+
+@MainActor
+private final class RecordingTrustActivity: ActivityHolding {
+    private(set) var begins = 0
+    private(set) var ends = 0
+
+    var isHeld: Bool { begins > ends }
+
+    func begin() { begins += 1 }
+    func end() { ends += 1 }
+}

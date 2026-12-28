@@ -29,7 +29,7 @@ struct ClaudeTrustTarget: Equatable {
 
     var folderPath: String { folder.path }
     var repositoryPath: String? { repository?.path }
-    var disclosedRepositoryPath: String? { repositoryPath == folderPath || isHome ? nil : repositoryPath }
+    var disclosedRepositoryPath: String? { repositoryPath == folderPath ? nil : repositoryPath }
 
     func isStillCurrent() -> Bool {
         self == Self.resolve(directory: enteredDirectory, home: homeDirectory)
@@ -364,6 +364,7 @@ final class ClaudeTrustAutomation {
     private let dialogs = ClaudeTrustDialogs()
     private var attempts: [SessionID: ClaudeTrustAttempt] = [:]
     private var timer: Timer?
+    private let activity: ActivityHolding
     let clock: () -> TimeInterval
     private let startDate: (pid_t) -> Date?
     private let workingDirectory: (pid_t) -> String?
@@ -371,11 +372,13 @@ final class ClaudeTrustAutomation {
     init(
         clock: @escaping () -> TimeInterval = ClaudeTrustAutomation.now,
         startDate: @escaping (pid_t) -> Date? = ProcessDetails.startDate,
-        workingDirectory: @escaping (pid_t) -> String? = ProcessDetails.workingDirectory
+        workingDirectory: @escaping (pid_t) -> String? = ProcessDetails.workingDirectory,
+        activity: ActivityHolding = ProcessActivityHolder()
     ) {
         self.clock = clock
         self.startDate = startDate
         self.workingDirectory = workingDirectory
+        self.activity = activity
     }
 
     nonisolated static func now() -> TimeInterval {
@@ -396,6 +399,7 @@ final class ClaudeTrustAutomation {
             MainActor.assumeIsolated { self?.checkAttempts() }
         }
         self.timer = timer
+        activity.begin()
         RunLoop.main.add(timer, forMode: .common)
     }
 
@@ -410,8 +414,10 @@ final class ClaudeTrustAutomation {
     }
 
     private func stopTimer() {
-        timer?.invalidate()
-        timer = nil
+        guard let timer else { return }
+        timer.invalidate()
+        self.timer = nil
+        activity.end()
     }
 
     func stop() {

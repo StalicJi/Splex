@@ -206,6 +206,7 @@ final class NewWorkspaceAgentsTests: XCTestCase {
         parent.isReleasedWhenClosed = false
         defer { parent.close() }
         var sizes: [NSSize] = []
+        var rows: [[CGFloat]] = []
         for (scene, appearance, agent, model) in [
             ("dark", NSAppearance.Name.darkAqua, NewWorkspaceAgents.Agent.codex, longModel as String?),
             ("light", .aqua, .codex, longModel),
@@ -214,6 +215,7 @@ final class NewWorkspaceAgentsTests: XCTestCase {
         ] {
             agents.remember(.init(agent: agent, model: model))
             let form = CreateWorkspaceForm(defaultDirectory: child.path, agents: agents)
+            XCTAssertEqual(form.view.frame.height, 168)
             let alert = form.makeAlert()
             parent.appearance = NSAppearance(named: appearance)
             alert.beginSheetModal(for: parent)
@@ -227,6 +229,8 @@ final class NewWorkspaceAgentsTests: XCTestCase {
             }
             view.layoutSubtreeIfNeeded()
             sizes.append(view.bounds.size)
+            rows.append([form.nameField, form.directoryField, form.agentMenu, form.modelMenu, form.trustNote]
+                .map { $0.convert($0.bounds, to: view).midY })
             XCTAssertEqual(form.agentMenu.frame.width, form.modelMenu.frame.width, accuracy: 0.5)
             XCTAssertEqual(form.modelMenu.isEnabled, agent != .terminal)
             XCTAssertTrue(view.bounds.contains(form.modelMenu.convert(form.modelMenu.bounds, to: view)))
@@ -236,6 +240,12 @@ final class NewWorkspaceAgentsTests: XCTestCase {
             try capturePaletteScreenshot(of: view, named: "new-workspace-agent-\(scene)", in: self)
         }
         XCTAssertTrue(sizes.allSatisfy { $0 == sizes.first })
+        let firstRows = try XCTUnwrap(rows.first)
+        for positions in rows.dropFirst() {
+            for (actual, expected) in zip(positions, firstRows) {
+                XCTAssertEqual(actual, expected, accuracy: 0.5)
+            }
+        }
     }
 
     private func makeAgents(_ fixture: TrustFolderFixture) -> (NewWorkspaceAgents, UserDefaults) {
@@ -481,5 +491,20 @@ extension NewWorkspaceAgentsTests {
             }
             XCTAssertTrue(engine.createdSessions.allSatisfy { $0.trustKeys.isEmpty }, action)
         }
+    }
+}
+
+extension NewWorkspaceAgentsTests {
+    func testSelectedHomeInsideRepositoryDisclosesTheParentRepository() throws {
+        let fixture = try TrustFolderFixture()
+        try fixture.git(["init", "-q", fixture.root.path])
+        let home = try fixture.directory("home")
+        let form = CreateWorkspaceForm(
+            defaultDirectory: home.path, agents: NewWorkspaceAgents(home: home, defaults: nil))
+        form.agentMenu.selectItem(withTitle: "claude")
+        form.changeAgent()
+
+        XCTAssertEqual(form.trustNote.stringValue, "claude 會信任整個 repo：\(fixture.root.path)")
+        XCTAssertEqual(form.trustNote.toolTip, fixture.root.path)
     }
 }

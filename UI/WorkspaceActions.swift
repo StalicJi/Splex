@@ -200,7 +200,7 @@ final class CreateWorkspaceForm: NSObject, NSTextFieldDelegate {
         grid.rowSpacing = 8
         grid.column(at: 0).xPlacement = .trailing
         grid.column(at: 1).xPlacement = .leading
-        grid.frame = NSRect(x: 0, y: 0, width: 420, height: 178)
+        grid.frame = NSRect(x: 0, y: 0, width: 420, height: 168)
         view = grid
         super.init()
 
