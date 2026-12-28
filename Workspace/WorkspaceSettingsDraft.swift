@@ -11,6 +11,13 @@ struct WorkspaceSettingsDraft: Equatable {
     var environment: [String: String]
     /// nil 表示不關聯 Project。
     var project: ProjectSettingsDraft?
+    /// 改關聯時由畫面選定；nil 沿用原本的關聯規則。
+    var relinkTarget: ProjectRelinkTarget? = nil
+}
+
+enum ProjectRelinkTarget: Hashable {
+    case existing(ProjectID)
+    case new(rootDirectory: String)
 }
 
 struct ProjectSettingsDraft: Equatable {

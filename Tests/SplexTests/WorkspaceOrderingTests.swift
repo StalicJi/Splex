@@ -105,6 +105,27 @@ final class WorkspaceOrderingTests: XCTestCase {
         XCTAssertEqual(names(result), ["g1", "g2", "g3", "x", "y"])
     }
 
+    func testSymlinkedWorktreeParentCountsForMembershipAndShortcuts() throws {
+        let files = FileManager.default
+        let temp = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let repo = temp.appendingPathComponent("repo")
+        let storage = temp.appendingPathComponent("storage")
+        let worktrees = temp.appendingPathComponent("repo.worktrees")
+        let branch = storage.appendingPathComponent("branch")
+        try files.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: temp) }
+        try files.createDirectory(at: branch, withIntermediateDirectories: true)
+        try files.createSymbolicLink(at: worktrees, withDestinationURL: storage)
+        let project = ProjectModel(id: ProjectID(), name: "repo", rootDirectory: repo.path)
+        let task = workspace("t", dir: worktrees.appendingPathComponent("branch").path, project: project)
+
+        XCTAssertTrue(WorkspaceOrdering.isMember(task, of: project))
+        XCTAssertEqual(WorkspaceOrdering.shortcutOrder(workspaces: [task], projects: [project]), [])
+
+        try files.removeItem(at: branch)
+        XCTAssertTrue(WorkspaceOrdering.isMember(task, of: project), "仍能辨識已刪除的 worktree")
+    }
+
     func testNormalizedLeavesAlreadyAdjacentDocumentUnchanged() {
         let document = [workspace("a"), member("g1"), member("g2"), workspace("b"), member("g3")]
         let otherProject = ProjectModel(id: ProjectID(), name: "o", rootDirectory: "/a/o")
