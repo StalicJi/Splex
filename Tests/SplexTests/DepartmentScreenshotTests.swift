@@ -4,6 +4,68 @@ import XCTest
 
 @MainActor
 final class DepartmentScreenshotTests: XCTestCase {
+    func testMinimumHistoryShowsMessageAndComposerWithLongDepartmentNames() throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        let first = scene.departments[0]
+        let second = scene.departments[1]
+        try scene.center.updateDepartment(first.id, name: "場站資料交換部門", duty: first.duty)
+        try scene.center.updateDepartment(second.id, name: "電表資料處理部門", duty: second.duty)
+        let id = try XCTUnwrap(scene.center.conversations.first?.id)
+        scene.clock.setTime(hour: 10, minute: 8)
+        try scene.center.pauseConversation(id)
+        let message = "請先確認資料"
+        _ = try scene.center.send(in: id, from: .user, to: .department(first.id), kind: .interjection, body: message)
+        let history = try scene.openHistory()
+        let window = scene.window
+        window.setContentSize(NSSize(width: 900, height: 560))
+        window.alphaValue = 0
+        window.orderBack(nil)
+        for _ in 0..<15 { try ZoomKey.increase.assertHandled(in: window) }
+        waitUntil("插話區已放大到 28pt", timeout: 1) { history.composer.font?.pointSize == 28 }
+
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first)
+        let width = sidebar.viewController.view.widthAnchor.constraint(equalToConstant: sidebar.minimumThickness)
+        width.isActive = true
+        defer { width.isActive = false }
+        let minimum = NSSize(width: 640, height: 360)
+        window.setContentSize(NSSize(width: minimum.width, height: 560))
+        window.layoutIfNeeded()
+        let hint = try XCTUnwrap(scene.views(NSTextField.self, in: history).first {
+            $0.stringValue == "按「繼續」後，會先送出你的插話"
+        })
+        let recipientFrame = history.recipient.convert(history.recipient.bounds, to: history)
+        let hintFrame = hint.convert(hint.bounds, to: history)
+        XCTAssertFalse(hint.isHiddenOrHasHiddenAncestor)
+        XCTAssertLessThanOrEqual(hintFrame.maxY, recipientFrame.minY, "提示應移到收件者的下一列")
+        XCTAssertGreaterThan(hintFrame.width, recipientFrame.width, "提示應使用整列寬度")
+        let editor = try XCTUnwrap(history.composer.enclosingScrollView)
+        let roomyEditorHeight = editor.contentSize.height
+
+        try capture(scene, "history-zoom-28-minimum-long-names-dark", appearance: .darkAqua,
+                    width: Int(minimum.width), height: Int(minimum.height), inspector: false,
+                    pinnedSidebarWidth: sidebar.minimumThickness)
+        let document = try XCTUnwrap(history.scroll.documentView)
+        let clip = history.scroll.documentVisibleRect
+        let author = try XCTUnwrap(scene.views(NSTextField.self, in: history.history).first {
+            $0.stringValue.contains(" → ")
+        })
+        let body = try XCTUnwrap(scene.views(NSTextField.self, in: history.history).first { $0.stringValue == message })
+        let firstLine = try XCTUnwrap(body.font).boundingRectForFont.height
+        XCTAssertLessThanOrEqual(clip.minY, author.convert(author.bounds, to: document).minY, "必須看得到寄件列")
+        XCTAssertGreaterThanOrEqual(clip.maxY + 1, body.convert(body.bounds, to: document).minY + firstLine,
+                                    "必須看得到第一行內文")
+        XCTAssertGreaterThan(editor.contentSize.height, 0)
+        XCTAssertLessThan(editor.contentSize.height, roomyEditorHeight)
+        XCTAssertTrue(editor.hasVerticalScroller)
+        XCTAssertTrue(hint.isHiddenOrHasHiddenAncestor)
+
+        window.setContentSize(NSSize(width: minimum.width, height: 560))
+        window.layoutIfNeeded()
+        XCTAssertFalse(hint.isHiddenOrHasHiddenAncestor, "視窗恢復高度後，提示應重新顯示")
+    }
+
     func testHistoryZoomScreensAtFixedTwoTimesScale() throws {
         for narrow in [false, true] { try captureHistoryZoom(narrow: narrow) }
     }

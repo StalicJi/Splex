@@ -70,8 +70,24 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         }
     }
 
+    private struct MessageText {
+        let byline: NSView
+        let body: NSTextField
+    }
+
+    @MainActor
+    private struct ComposerSpacing {
+        let gap: CGFloat
+        let insets: NSEdgeInsets
+        var verticalPadding: CGFloat { insets.top + insets.bottom + gap }
+
+        static let regular = Self(gap: 6, insets: NSEdgeInsets(top: 8, left: 12, bottom: 10, right: 12))
+        static let tight = Self(gap: 2, insets: NSEdgeInsets(top: 2, left: 12, bottom: 2, right: 12))
+    }
+
     private struct ScalableView {
         let view: NSView
+        var messageText: MessageText? = nil
         let applyFonts: (HistoryFonts) -> Void
     }
 
@@ -103,6 +119,8 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     private let emptyMessage = DepartmentViews.label("", color: .secondaryLabelColor)
     private let emptyAction = DepartmentButton("")
     private let paper = DepartmentSurface(fill: Chrome.panel, radius: 8)
+    private lazy var header = DepartmentViews.row([badge, participants, topic, DepartmentViews.spacer(), progress, pause])
+    private lazy var footer = DepartmentViews.row([footerBadge, footerStatus, DepartmentViews.spacer(), footerCount])
     private let readingZoom: ReadingZoom
     private var zoomObservation: AnyCancellable?
     private var fonts: HistoryFonts
@@ -137,7 +155,6 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         identifier = NSUserInterfaceItemIdentifier("department-history")
         setAccessibilityLabel("往來紀錄")
 
-        let header = DepartmentViews.row([badge, participants, topic, DepartmentViews.spacer(), progress, pause])
         topic.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         header.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 10)
         pause.onPress = { [weak self] in self?.onAction?(.togglePause, .selection) }
@@ -160,7 +177,6 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         live.isHidden = true
 
         let composerArea = makeComposer()
-        let footer = DepartmentViews.row([footerBadge, footerStatus, DepartmentViews.spacer(), footerCount])
         footer.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
         footerStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let footerSurface = DepartmentSurface(fill: Chrome.statusBar)
@@ -205,7 +221,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         applyComposerFonts()
         zoomObservation = readingZoom.$pointSize
             .dropFirst()
-            .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
+            .throttle(for: .milliseconds(120), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] size in self?.applyZoom(size) }
     }
 
@@ -414,6 +430,9 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     private let composerArea = NSStackView()
     private let editor = NSScrollView()
     private lazy var editorHeight = editor.heightAnchor.constraint(equalToConstant: 48)
+    private let recipientTitle = DepartmentViews.label("插話給", font: Typography.textEmphasized)
+    private lazy var composerTarget = DepartmentViews.row([recipientTitle, recipient, DepartmentViews.spacer(), hint])
+    private lazy var separateHintWidth = hint.widthAnchor.constraint(equalTo: composerTarget.widthAnchor)
 
     private func makeComposer() -> NSStackView {
         composer.textColor = .labelColor
@@ -450,15 +469,12 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         send.onPress = { [weak self] in self?.submit() }
         send.toolTip = "插話（⌘↩）"
         errorLabel.isHidden = true
-        let target = DepartmentViews.row([DepartmentViews.label("插話給", font: Typography.textEmphasized),
-                                          recipient, DepartmentViews.spacer(), hint])
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         hint.wrapForZoom(true)
         composerArea.orientation = .vertical
         composerArea.alignment = .width
-        composerArea.spacing = 6
-        composerArea.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 10, right: 12)
-        for section in [target, DepartmentViews.row([input, send]), errorLabel] {
+        setComposerSpacing(.regular)
+        for section in [composerTarget, DepartmentViews.row([input, send]), errorLabel] {
             composerArea.addArrangedSubview(section)
             section.widthAnchor.constraint(equalTo: composerArea.widthAnchor, constant: -24).isActive = true
         }
@@ -471,15 +487,103 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         composer.needsDisplay = true
         hint.font = fonts.metadata
         errorLabel.font = fonts.body
-        updateComposerHeight()
+        participants.setContentCompressionResistancePriority(fonts.enlarged ? .defaultLow : .defaultHigh, for: .horizontal)
+        updateComposerLayout()
     }
 
-    private func updateComposerHeight() {
-        let twoLines = (composer.layoutManager?.defaultLineHeight(for: fonts.body) ?? fonts.body.pointSize) * 2
+    private func updateComposerLayout() {
+        let lineHeight = composer.layoutManager?.defaultLineHeight(for: fonts.body) ?? fonts.body.pointSize
+        let verticalInset = 2 * composer.textContainerInset.height
+        let twoLines = ceil(2 * lineHeight + verticalInset)
         let placeholder = composer.placeholderHeight(forWidth: editor.contentSize.width)
         let minimum = 48 + (fonts.body.pointSize - ReadingType.bodySize) * 2
-        let height = max(minimum, ceil(max(twoLines, placeholder) + 2 * composer.textContainerInset.height))
+        let preferred = max(minimum, twoLines, ceil(placeholder + verticalInset))
+        let targetWidth = bounds.width - form.edgeInsets.left - form.edgeInsets.right
+            - composerArea.edgeInsets.left - composerArea.edgeInsets.right
+        let height: CGFloat
+        if fonts.enlarged, targetWidth > 0 {
+            height = compactComposerHeight(preferred: preferred, twoLines: twoLines, targetWidth: targetWidth)
+        } else {
+            setComposerSpacing(.regular)
+            positionComposerHint(onSeparateLine: false, visible: true)
+            height = preferred
+        }
         if editorHeight.constant != height { editorHeight.constant = height }
+        composer.showsPlaceholder = height >= ceil(placeholder + verticalInset)
+    }
+
+    private func compactComposerHeight(preferred: CGFloat, twoLines: CGFloat, targetWidth: CGFloat) -> CGFloat {
+        let title = recipientTitle.intrinsicContentSize
+        let control = recipient.intrinsicContentSize
+        let hintText = hint.attributedStringValue
+        let singleLine = hintText.size()
+        let separate = title.width + control.width + 3 * composerTarget.spacing + ceil(singleLine.width) + 4 > targetWidth
+        let targetHeight = max(title.height, control.height)
+        let regular = ComposerSpacing.regular
+        let hintCost: CGFloat
+        if separate {
+            let availableWidth = max(1, targetWidth - 4)
+            let wrapped = hintText.boundingRect(
+                with: NSSize(width: availableWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading])
+            hintCost = ceil(wrapped.height) + regular.gap
+        } else {
+            hintCost = max(0, ceil(singleLine.height) - targetHeight)
+        }
+
+        // 按照收件者控制項、內距與其他固定內容計算文字框的可用高度。
+        let liveHeight = newMessageBar.isHidden ? 0 : newMessageBar.fittingSize.height
+        let sharedHeight = bounds.height - form.edgeInsets.top - form.edgeInsets.bottom - form.spacing
+            - header.fittingSize.height - footer.fittingSize.height - liveHeight - 2
+        guard sharedHeight > 0 else { return preferred }
+        let errorHeight = errorLabel.isHidden ? 0 : errorLabel.bounds.height + regular.gap
+        let editorBudget = floor(sharedHeight - minimumReadableHistoryHeight() - targetHeight
+                                 - regular.verticalPadding - errorHeight - 2)
+        // 先把文字框縮到兩行。仍放不下時才移除提示，把空間讓給訊息。
+        let showHint = hintCost == 0 || editorBudget - hintCost >= twoLines
+        let oneLine = twoLines / 2 + composer.textContainerInset.height
+        let spacing: ComposerSpacing = !showHint && editorBudget < oneLine ? .tight : .regular
+        setComposerSpacing(spacing)
+        positionComposerHint(onSeparateLine: separate, visible: showHint)
+        let room = editorBudget + regular.verticalPadding - spacing.verticalPadding - (showHint ? hintCost : 0)
+        return min(preferred, max(20, room))
+    }
+
+    private func setComposerSpacing(_ spacing: ComposerSpacing) {
+        if composerArea.spacing == spacing.gap && composerArea.edgeInsets.top == spacing.insets.top { return }
+        composerArea.spacing = spacing.gap
+        composerArea.edgeInsets = spacing.insets
+    }
+
+    private func positionComposerHint(onSeparateLine: Bool, visible: Bool) {
+        let separate = composerArea.arrangedSubviews.contains(hint)
+        if separate != onSeparateLine {
+            separateHintWidth.isActive = false
+            (separate ? composerArea : composerTarget).removeArrangedSubview(hint)
+            hint.removeFromSuperview()
+            if onSeparateLine {
+                composerArea.insertArrangedSubview(hint, at: 1)
+            } else {
+                composerTarget.addArrangedSubview(hint)
+            }
+        }
+        if hint.isHidden == visible { hint.isHidden = !visible }
+        let needsWidth = onSeparateLine && visible
+        if separateHintWidth.isActive != needsWidth { separateHintWidth.isActive = needsWidth }
+    }
+
+    private func minimumReadableHistoryHeight() -> CGFloat {
+        guard !rowViews.isEmpty else { return 0 }
+        let index = readingPosition?.rowIndex ?? rowViews.count - 1
+        let rows = rowViews.prefix(index + 1)
+        guard let row = rows.last(where: { $0.messageText != nil }) ?? rowViews.first(where: { $0.messageText != nil }),
+              let text = row.messageText, text.body.bounds.height > 0 else { return 0 }
+        let byline = text.byline.convert(text.byline.bounds, to: row.view)
+        let body = text.body.convert(text.body.bounds, to: row.view)
+        let distance = row.view.isFlipped ? body.minY - byline.minY : byline.maxY - body.maxY
+        let firstLine = composer.layoutManager?.defaultLineHeight(for: fonts.body) ?? fonts.body.pointSize
+        // 跟隨底端時，訊息底部的留白也會佔用可見範圍。
+        return ceil(distance + firstLine + (followsBottom ? 13 : 0))
     }
 
     @objc private func recipientChanged() { storeDraft() }
@@ -620,14 +724,14 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     override func layout() {
         guard !configuringHistory, !form.isHidden else {
             super.layout()
-            if !form.isHidden && !composerArea.isHidden { updateComposerHeight() }
+            if !form.isHidden && !composerArea.isHidden { updateComposerLayout() }
             return
         }
         configuringHistory = true
         defer { configuringHistory = false }
         super.layout()
-        if !composerArea.isHidden { updateComposerHeight() }
         scroll.layoutSubtreeIfNeeded()
+        if !composerArea.isHidden { updateComposerLayout() }
         restoreScrollPosition()
     }
 
@@ -835,7 +939,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         ])
         let panel = DepartmentSurface(fill: userMessage ? TechAccent.color.withAlphaComponent(0.07) : nil)
         DepartmentViews.pin(DepartmentViews.column([content, DepartmentViews.line()], spacing: 0), in: panel)
-        return ScalableView(view: panel) { fonts in
+        return ScalableView(view: panel, messageText: MessageText(byline: byline, body: body)) { fonts in
             time.font = fonts.time
             timeWidth.constant = fonts.timeWidth
             who.font = fonts.author
@@ -912,7 +1016,10 @@ private final class DepartmentHistoryByline: NSStackView {
     required init?(coder: NSCoder) { fatalError() }
 
     func useEnlargedFonts(_ enlarged: Bool) {
-        for label in labels { label.wrapForZoom(enlarged) }
+        for label in labels {
+            label.wrapForZoom(enlarged)
+            label.setContentCompressionResistancePriority(enlarged ? .defaultLow : .defaultHigh, for: .horizontal)
+        }
         inlineWidth = enlarged
             ? labels.reduce(0) { $0 + ceil($1.attributedStringValue.size().width) + 4 }
                 + spacing * CGFloat(labels.count)

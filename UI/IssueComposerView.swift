@@ -6,6 +6,7 @@ import AppKit
 final class IssueComposerTextView: NSTextView {
     var placeholder = "" { didSet { needsDisplay = true } }
     var wrapsPlaceholder = false
+    var showsPlaceholder = true { didSet { if showsPlaceholder != oldValue { needsDisplay = true } } }
     var onCommandReturn: (() -> Void)?
     var onCancel: (() -> Void)?
 
@@ -42,7 +43,7 @@ final class IssueComposerTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard string.isEmpty, !placeholder.isEmpty else { return }
+        guard showsPlaceholder, string.isEmpty, !placeholder.isEmpty else { return }
         let origin = NSPoint(x: placeholderIndent, y: textContainerInset.height)
         let width = bounds.width - 2 * origin.x
         if wrapsPlaceholder, width > 0, placeholder.size(withAttributes: placeholderAttributes).width > width {

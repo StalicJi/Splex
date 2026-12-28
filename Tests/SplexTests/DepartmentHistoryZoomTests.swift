@@ -201,6 +201,37 @@ final class DepartmentHistoryZoomTests: XCTestCase {
         XCTAssertEqual(scene.manager.workspaces, workspaces)
     }
 
+    func testHoldingZoomUpdatesBeforeTheKeyIsReleased() async throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        try fillHistory(in: scene, count: 1)
+        let history = try scene.openHistory()
+        var visibleSizes: [CGFloat] = []
+        var previous: CGFloat = 13
+        var lastChange = ProcessInfo.processInfo.systemUptime
+        var longestGap: TimeInterval = 0
+        for index in 0..<15 {
+            let event = try ZoomKey.plus.event(in: scene.window, isRepeat: index > 0)
+            XCTAssertTrue(scene.window.performKeyEquivalent(with: event))
+            try await Task.sleep(for: .milliseconds(30))
+            let size = try bodySize(in: scene, history: history)
+            if size > previous {
+                visibleSizes.append(size)
+                previous = size
+                let now = ProcessInfo.processInfo.systemUptime
+                longestGap = max(longestGap, now - lastChange)
+                lastChange = now
+            }
+        }
+        XCTAssertGreaterThanOrEqual(visibleSizes.count, 3, "持續按著時應定期重排")
+        XCTAssertLessThan(visibleSizes.count, 15, "連續按鍵仍應合併重排")
+        // 每 30ms 讀取畫面一次，將取樣誤差留在 150ms 的更新上限外。
+        XCTAssertLessThanOrEqual(longestGap, 0.18)
+        print(String(format: "長按縮放觀察到 %d 次更新，最長間隔 %.1f ms", visibleSizes.count, longestGap * 1_000))
+        try await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(try bodySize(in: scene, history: history), 28)
+    }
+
     func testTenZoomKeysKeepFiveHundredMessagesResponsive() throws {
         let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
         defer { scene.close() }
@@ -313,7 +344,7 @@ private final class MainThreadDelay {
 enum ZoomKey: CaseIterable {
     case increase, plus, decrease, reset
 
-    func event(in window: NSWindow, zhuyin: Bool = true) throws -> NSEvent {
+    func event(in window: NSWindow, zhuyin: Bool = true, isRepeat: Bool = false) throws -> NSEvent {
         let (keyCode, latin, phonetic): (UInt16, String, String) = switch self {
         case .increase: (24, "=", "=")
         case .plus: (24, "+", "＋")
@@ -324,7 +355,7 @@ enum ZoomKey: CaseIterable {
         return try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: self == .plus ? [.command, .shift] : .command,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: keyCode))
     }
 
     func assertHandled(in window: NSWindow, file: StaticString = #filePath, line: UInt = #line) throws {
