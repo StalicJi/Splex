@@ -481,6 +481,105 @@ final class SidebarSSHRowTests: XCTestCase {
                 proposedDropOperation: .on), [], "終端機已經在這個 Workspace")
     }
 
+    func testDepartmentTabDropUsesTheTargetWorkspaceForWorkspaceAndSSHRows() throws {
+        let store = try DepartmentTestScene()
+        try makeSidebar(departments: store.center)
+        let source = try XCTUnwrap(ids["站場模擬器"])
+        let occupied = try XCTUnwrap(ids["部署"])
+        let taskWorkspace = try XCTUnwrap(ids["splex"])
+        let tab = try XCTUnwrap(manager.workspace(source)?.selectedTab)
+        _ = try store.center.createDepartment(DepartmentDraft(
+            name: "PM-NCU", duty: "測試", workspaceID: source, agentType: .claude, paneID: tab.activePaneID))
+        _ = try store.add("目標部門", workspaceID: occupied)
+        let task = TaskModel(
+            id: TaskID(), name: "任務", prompt: "測試", repositoryRoot: "/fixture", baseBranch: "main",
+            baseCommit: String(repeating: "a", count: 40), branch: "task/fixture",
+            worktreePath: "/fixture/task", workspaceID: taskWorkspace, state: .working, createdAt: Date())
+        let tasks = TaskManager(workspaces: manager, git: FakeTaskGit(), document: TaskDocument(tasks: [task]), save: { _ in })
+        sidebar.tasks = tasks
+        manager.isTaskWorkspace = { [weak tasks] in tasks?.task(forWorkspace: $0) != nil }
+        sidebar.reload()
+
+        let mainWindow = try XCTUnwrap(window)
+        var presented: [NSAlert] = []
+        sidebar.presentTransferError = { [weak mainWindow] error, parent in
+            XCTAssertTrue(parent === mainWindow)
+            guard let block = error as? DepartmentTransferBlock else {
+                XCTFail("應說明不能搬移的原因")
+                return
+            }
+            presented.append(WorkspaceSidebarViewController.departmentTransferAlert(for: block))
+        }
+        var activations = 0
+        sidebar.onActivateTerminal = { activations += 1 }
+        let drag = try tabDrag(tab.id)
+        let occupiedMessage = "這個 Workspace 已有部門 目標部門。一個 Workspace 只能有一個部門。"
+        let taskMessage = "這是任務的 Workspace，不能放部門。"
+        let restrictedRows = [
+            ("部署", "部署", occupiedMessage), ("autoserver", "部署", occupiedMessage),
+            ("splex", "splex", taskMessage), ("dev@10.0.0.5", "splex", taskMessage),
+        ]
+        for (rowName, workspaceName, message) in restrictedRows {
+            let row = try rowIndex(of: rowName)
+            XCTAssertEqual(
+                table.dataSource?.tableView?(table, validateDrop: drag, proposedRow: row, proposedDropOperation: .on),
+                .move)
+            XCTAssertEqual(table.dataSource?.tableView?(table, acceptDrop: drag, row: row, dropOperation: .on), false)
+            let alert = try XCTUnwrap(presented.popLast())
+            XCTAssertEqual(alert.messageText, "PM-NCU 不能移到「\(workspaceName)」")
+            XCTAssertEqual(alert.informativeText, message)
+            XCTAssertEqual(alert.buttons.map(\.title), ["好"])
+            XCTAssertEqual(manager.selectedWorkspace?.id, source)
+            XCTAssertTrue(paneIDs(in: source).contains(tab.activePaneID))
+        }
+        XCTAssertEqual(activations, 0)
+
+        _ = try store.add("任務內的部門", workspaceID: taskWorkspace)
+        let taskRow = try rowIndex(of: "splex")
+        XCTAssertEqual(table.dataSource?.tableView?(table, acceptDrop: drag, row: taskRow, dropOperation: .on), false)
+        XCTAssertEqual(try XCTUnwrap(presented.popLast()).informativeText, taskMessage)
+
+        let target = try manager.createWorkspace(
+            name: "可搬移", workingDirectory: "/fixture", linkToProject: false, select: false)
+        let allowedRow = try rowIndex(of: "可搬移")
+        XCTAssertEqual(table.dataSource?.tableView?(
+            table, validateDrop: drag, proposedRow: allowedRow, proposedDropOperation: .on), .move)
+        XCTAssertEqual(table.dataSource?.tableView?(table, acceptDrop: drag, row: allowedRow, dropOperation: .on), true)
+        XCTAssertTrue(presented.isEmpty)
+        XCTAssertEqual(activations, 1)
+        XCTAssertEqual(manager.selectedWorkspace?.id, target)
+        XCTAssertEqual(manager.department(at: tab.activePaneID, in: target)?.name, "PM-NCU")
+        XCTAssertNotNil(tasks.task(forWorkspace: taskWorkspace))
+    }
+
+    func testDepartmentTabDropReportsSaveFailureWithoutChangingSelection() throws {
+        let store = try DepartmentTestScene()
+        let failure = CocoaError(.fileWriteNoPermission)
+        let center = try DepartmentCenter(repository: store.repository, writeImmediately: { _ in throw failure })
+        try makeSidebar(departments: center)
+        let source = try XCTUnwrap(ids["站場模擬器"])
+        let tab = try XCTUnwrap(manager.workspace(source)?.selectedTab)
+        _ = try center.createDepartment(DepartmentDraft(
+            name: "PM-NCU", duty: "測試", workspaceID: source, agentType: .claude, paneID: tab.activePaneID))
+        let mainWindow = try XCTUnwrap(window)
+        var errors: [CocoaError.Code] = []
+        sidebar.presentTransferError = { [weak mainWindow] error, parent in
+            XCTAssertTrue(parent === mainWindow)
+            if let error = error as? CocoaError { errors.append(error.code) }
+        }
+        sidebar.onActivateTerminal = { XCTFail("存檔失敗不應切換終端機") }
+
+        let drag = try tabDrag(tab.id)
+        let row = try rowIndex(of: "部署")
+        XCTAssertEqual(
+            table.dataSource?.tableView?(table, validateDrop: drag, proposedRow: row, proposedDropOperation: .on), .move)
+        XCTAssertEqual(table.dataSource?.tableView?(table, acceptDrop: drag, row: row, dropOperation: .on), false)
+
+        XCTAssertEqual(errors, [failure.code])
+        XCTAssertEqual(manager.selectedWorkspace?.id, source)
+        XCTAssertEqual(manager.department(at: tab.activePaneID, in: source)?.name, "PM-NCU")
+    }
+
     // MARK: - 列變動
 
     func testSSHRowAppearingAboveSelectionKeepsSelection() throws {
@@ -554,13 +653,14 @@ final class SidebarSSHRowTests: XCTestCase {
     /// 列：0 站場模擬器、1 部署、2 autoserver、3 pj2603018-1、4 splex、5 dev@10.0.0.5。
     /// 有 `project` 時站場模擬器與部署是它的成員，最上面多一條群組列，其餘列往下一列。
     private func makeSidebar(
-        selecting selected: String = "站場模擬器", width: CGFloat = 260, groupedIn project: ProjectModel? = nil
+        selecting selected: String = "站場模擬器", width: CGFloat = 260, groupedIn project: ProjectModel? = nil,
+        departments: DepartmentCenter? = nil
     ) throws {
         var document = WorkspaceDocument()
         document.projects = project.map { [$0] } ?? []
         manager = WorkspaceManager(
             document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
-            directoryExists: { _ in true }, locateConversation: { _ in nil })
+            directoryExists: { _ in true }, locateConversation: { _ in nil }, departments: departments)
         for name in ["站場模擬器", "部署", "splex"] {
             let id = try manager.createWorkspace(
                 name: name, workingDirectory: "/a/\(name)", linkToProject: false,
@@ -732,12 +832,21 @@ final class SidebarSSHRowTests: XCTestCase {
     }
 
     /// 從窗格標題列或 Tab 拖來的終端機。
-    private func transferDrag(_ transfer: TerminalTransfer) -> SSHRowFakeDraggingInfo {
+    private func transferDrag(_ transfer: TerminalTransfer, source: NSDraggingSource? = nil) -> SSHRowFakeDraggingInfo {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("SplexDragTest-\(UUID().uuidString)"))
         addTeardownBlock { pasteboard.releaseGlobally() }
         pasteboard.clearContents()
         pasteboard.writeObjects([transfer.pasteboardItem])
-        return SSHRowFakeDraggingInfo(pasteboard: pasteboard, source: nil)
+        return SSHRowFakeDraggingInfo(pasteboard: pasteboard, source: source)
+    }
+
+    private func tabDrag(_ id: TabID) throws -> SSHRowFakeDraggingInfo {
+        let strip = TabStripView()
+        strip.update(items: [TabStripView.Item(id: id, title: "部門", status: nil)], selectedID: id)
+        let tabButton = try XCTUnwrap(descendants(of: NSButton.self, in: strip).first {
+            $0.identifier?.rawValue == id.description && $0.accessibilityRole() == .radioButton
+        } as? NSDraggingSource)
+        return transferDrag(.tab(id), source: tabButton)
     }
 
     private func descendants<View: NSView>(of type: View.Type, in root: NSView?) -> [View] {

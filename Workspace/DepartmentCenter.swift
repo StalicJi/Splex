@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class DepartmentCenter {
     private let save: (DepartmentDocument) throws -> Void
+    private let saveImmediately: (DepartmentDocument) throws -> Void
     private let now: () -> Date
     private let usage: (TaskAgent) -> DepartmentUsage?
     private var document: DepartmentDocument
@@ -19,10 +20,12 @@ final class DepartmentCenter {
     init(
         repository: DepartmentRepository, now: @escaping () -> Date = Date.init,
         usage: @escaping (TaskAgent) -> DepartmentUsage? = { _ in nil },
-        writeInBackground: ((DepartmentDocument) -> Void)? = nil
+        writeInBackground: ((DepartmentDocument) -> Void)? = nil,
+        writeImmediately: ((DepartmentDocument) throws -> Void)? = nil
     ) throws {
         self.now = now
         self.usage = usage
+        saveImmediately = writeImmediately ?? repository.save
         switch repository.load(now: now()) {
         case .empty:
             document = DepartmentDocument()
@@ -81,6 +84,26 @@ final class DepartmentCenter {
         try change { updated in
             updated.departments.elements[index].paneID = paneID
             if let openedBySplex { updated.departments.elements[index].openedBySplex = openedBySplex }
+        }
+    }
+
+    func relocateDepartment(
+        _ id: DepartmentID, to workspace: WorkspaceModel, isTaskWorkspace: Bool,
+        afterSaving: () -> Void = {}
+    ) throws {
+        let index = try departmentIndex(id)
+        let department = departments[index]
+        if isTaskWorkspace {
+            throw DepartmentTransferBlock(
+                departmentName: department.name, workspaceName: workspace.name, reason: .taskWorkspace)
+        }
+        if let occupant = departments.first(where: { $0.workspaceID == workspace.id && $0.id != id }) {
+            throw DepartmentTransferBlock(
+                departmentName: department.name, workspaceName: workspace.name,
+                reason: .occupied(departmentName: occupant.name))
+        }
+        try change(savingWith: saveImmediately, afterSaving: afterSaving) {
+            $0.departments.elements[index].workspaceID = workspace.id
         }
     }
 
@@ -433,13 +456,18 @@ final class DepartmentCenter {
     }
 
     /// 先依序排入存檔再公布變更。App 結束前會等所有寫入完成。
-    private func change<Result>(_ edit: (inout DepartmentDocument) throws -> Result) throws -> Result {
+    private func change<Result>(
+        savingWith write: ((DepartmentDocument) throws -> Void)? = nil,
+        afterSaving: () -> Void = {},
+        _ edit: (inout DepartmentDocument) throws -> Result
+    ) throws -> Result {
         var updated = document
         let result = try edit(&updated)
         if updated != document {
             updated.recordPauses(since: document, at: now())
-            try save(updated)
+            try (write ?? save)(updated)
             document = updated
+            afterSaving()
             onChange?()
         }
         return result

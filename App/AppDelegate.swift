@@ -39,6 +39,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             locateConversation: locateConversation, sessionEnvironment: control.sessionEnvironment,
             departments: departments, departmentSocketPath: control.socketPath)
         workspaceManager = manager
+        let (tasks, taskLoadProblem) = makeTaskManager(workspaces: manager)
+        taskManager = tasks
+        manager.isTaskWorkspace = { [weak tasks] in tasks?.task(forWorkspace: $0) != nil }
         manager.restoreSessionsFromLastRun()
         if manager.workspaces.isEmpty {
             createDefaultWorkspace(in: manager)
@@ -47,8 +50,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // CLI 路徑可能因 App 搬位置而失效，背景修復 statusline 轉接腳本，不擋啟動。
         Task.detached(priority: .utility) { ClaudeUsageConnection.standard.repairScriptIfNeeded() }
 
-        let (tasks, taskLoadProblem) = makeTaskManager(workspaces: manager)
-        taskManager = tasks
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
         let controller = MainWindowController(manager: manager, agentSources: agentSources, tasks: tasks)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
@@ -257,7 +258,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let window = usageReader.read(agent == .claude ? .claude : .codex)?.fiveHour,
                       !window.isReset(at: Date()) else { return nil }
                 return DepartmentUsage(usedPercent: window.usedPercent, resetsAt: window.resetsAt)
-            }, writeInBackground: writes.save)
+            }, writeInBackground: writes.save, writeImmediately: { document in
+                // 搬移要等部門存檔確認成功；先完成背景寫入，避免舊版本稍後覆蓋新位置。
+                writes.flush()
+                try repository.save(document)
+            })
             departmentWrites = writes
             let problem = center.recoveryProblem.map {
                 Self.recoveryMessage("部門紀錄", reason: $0.reason, backupURL: $0.backupURL, fileURL: repository.fileURL)

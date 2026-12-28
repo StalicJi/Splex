@@ -15,7 +15,7 @@ struct Department: Codable, Equatable, Identifiable, Sendable {
     let id: DepartmentID
     var name: String
     var duty: String
-    let workspaceID: WorkspaceID
+    var workspaceID: WorkspaceID
     let agentType: TaskAgent
     var paneID: PaneID?
     var openedBySplex: Bool

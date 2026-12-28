@@ -388,7 +388,7 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertTrue(manager.canTransfer(.pane(movedPane), to: b))
         XCTAssertFalse(manager.canTransfer(.pane(movedPane), to: a), "放回自己所在的 Workspace 不算搬移")
 
-        XCTAssertTrue(manager.transfer(.pane(movedPane), to: b))
+        XCTAssertTrue(try manager.transfer(.pane(movedPane), to: b))
 
         let source = try XCTUnwrap(manager.workspace(a))
         XCTAssertEqual(source.tabs.count, 1)
@@ -422,7 +422,7 @@ final class WorkspaceManagerTests: XCTestCase {
         let splitLayout = try XCTUnwrap(manager.workspace(a)?.selectedTab?.layout)
         let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
 
-        XCTAssertTrue(manager.transfer(.tab(splitTab.id), to: b))
+        XCTAssertTrue(try manager.transfer(.tab(splitTab.id), to: b))
         XCTAssertEqual(manager.workspace(a)?.tabs.map(\.id), [firstTab.id])
         XCTAssertEqual(manager.workspace(a)?.selectedTabID, firstTab.id, "原本選取的 Tab 被搬走時改選旁邊的")
         let moved = try XCTUnwrap(manager.workspace(b)?.selectedTab)
@@ -430,11 +430,11 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertEqual(moved.layout, splitLayout, "整個 Tab 連同分割版面一起搬")
         XCTAssertEqual(manager.runningSessionCount(in: b), 3)
 
-        XCTAssertTrue(manager.transfer(.pane(firstTab.activePaneID), to: b))
+        XCTAssertTrue(try manager.transfer(.pane(firstTab.activePaneID), to: b))
         XCTAssertEqual(manager.workspace(a)?.tabs.count, 0, "最後一個窗格搬走後 Tab 關閉")
         XCTAssertNotNil(manager.workspace(a), "Workspace 本身保留")
         XCTAssertFalse(engine.createdSessions.contains { $0.isClosed })
-        XCTAssertFalse(manager.transfer(.tab(TabID()), to: a), "找不到來源時不動作")
+        XCTAssertFalse(try manager.transfer(.tab(TabID()), to: a), "找不到來源時不動作")
     }
 
     // MARK: - 在 Workspace 裡拖曳搬移
@@ -694,7 +694,7 @@ final class WorkspaceManagerTests: XCTestCase {
     func testTransferKeepsTabAgentRecord() throws {
         let fixture = try makeManagerWithTabAgent()
         let other = try fixture.manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
-        XCTAssertTrue(fixture.manager.transfer(.pane(fixture.pane), to: other))
+        XCTAssertTrue(try fixture.manager.transfer(.pane(fixture.pane), to: other))
         XCTAssertEqual(fixture.manager.tabAgents, [fixture.record])
     }
 
@@ -859,7 +859,7 @@ final class WorkspaceManagerTests: XCTestCase {
             manager.location(ofTabAgent: opened.record),
             TabAgentLocation(workspaceID: a, workspaceName: "A", tabNumber: 3, sessionID: opened.pane.sessionID))
         let tabID = try XCTUnwrap(manager.workspace(a)?.tabs.last?.id)
-        XCTAssertTrue(manager.transfer(.tab(tabID), to: b))
+        XCTAssertTrue(try manager.transfer(.tab(tabID), to: b))
 
         XCTAssertEqual(
             manager.location(ofTabAgent: opened.record),

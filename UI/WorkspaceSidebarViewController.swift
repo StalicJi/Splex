@@ -18,6 +18,7 @@ import AppKit
 final class WorkspaceSidebarViewController: NSViewController {
     var onActivateTerminal: (() -> Void)?
     var onWorkspaceClick: (() -> (() -> Void)?)?
+    var presentTransferError: @MainActor (Error, NSWindow) -> Void = WorkspaceSidebarViewController.showTransferError
     private(set) lazy var departmentList: DepartmentSidebarView? = manager.departments.map { _ in DepartmentSidebarView() }
     /// 點 SSH 列、或選單的「連線」「再開一個區塊」，交給主視窗開啟（spec 5.3）。
     var onOpenSSH: ((SSHEntry.ID, WorkspaceID, SSHOpenMode) -> Void)?
@@ -769,6 +770,28 @@ final class WorkspaceSidebarViewController: NSViewController {
         return alert
     }
 
+    private static func showTransferError(_ error: Error, on window: NSWindow) {
+        if let block = error as? DepartmentTransferBlock {
+            departmentTransferAlert(for: block).beginSheetModal(for: window)
+        } else {
+            WorkspaceActions.presentError(error, window: window)
+        }
+    }
+
+    static func departmentTransferAlert(for block: DepartmentTransferBlock) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(block.departmentName) 不能移到「\(block.workspaceName)」"
+        switch block.reason {
+        case .taskWorkspace:
+            alert.informativeText = "這是任務的 Workspace，不能放部門。"
+        case .occupied(let name):
+            alert.informativeText = "這個 Workspace 已有部門 \(name)。一個 Workspace 只能有一個部門。"
+        }
+        alert.addButton(withTitle: "好")
+        return alert
+    }
+
     @objc private func renameClickedWorkspace() {
         guard let id = clickedWorkspaceID, let window = view.window else { return }
         WorkspaceActions.renameWorkspace(id, manager: manager, window: window)
@@ -971,8 +994,13 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
         if let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard) {
-            guard let target = transferTarget(proposedRow: row), manager.transfer(transfer, to: target.workspaceID)
-            else { return false }
+            guard let target = transferTarget(proposedRow: row) else { return false }
+            do {
+                guard try manager.transfer(transfer, to: target.workspaceID) else { return false }
+            } catch {
+                if let window = view.window { presentTransferError(error, window) }
+                return false
+            }
             onActivateTerminal?()
             return true
         }

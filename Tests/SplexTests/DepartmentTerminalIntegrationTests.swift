@@ -103,6 +103,108 @@ final class DepartmentTerminalIntegrationTests: XCTestCase {
         XCTAssertTrue(nativeWindow.firstResponder === activeSession.focusView)
     }
 
+    func testTransferredDepartmentKeepsGhosttySessionAndRealCLI() async throws {
+        for movesTab in [false, true] {
+            try await verifyTransferredDepartment(movesTab: movesTab)
+        }
+    }
+
+    private func verifyTransferredDepartment(movesTab: Bool) async throws {
+        let directory = try ControlSocketTestSupport.makeTemporaryDirectory()
+        let home = URL(fileURLWithPath: directory, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let claude = try ClaudeHomeFixture(home: home)
+        let cli = Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex")
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: cli.path))
+        let control = ControlServiceAssembly(
+            preparation: ControlEndpoint.prepare(directory: home.appending(path: "control")),
+            helpersPath: cli.deletingLastPathComponent().path, processPath: "/usr/bin:/bin")
+        let socket = try XCTUnwrap(control.socketPath)
+        let sessions = TerminalSessionManager(engine: GhosttyTerminalEngine(configSource: .files([])))
+        defer {
+            control.stop()
+            sessions.shutdown()
+            control.closeSocket()
+        }
+        let repository = DepartmentRepository(fileURL: home.appending(path: "departments.json"))
+        let center = try DepartmentCenter(repository: repository)
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: sessions, autosaver: nil,
+            locateConversation: { _ in nil }, sessionEnvironment: control.sessionEnvironment,
+            departments: center, departmentSocketPath: socket)
+        let shell = SessionLaunch(command: "/bin/zsh -f", environment: ["HOME": home.path, "ZDOTDIR": home.path])
+        func workspace(_ name: String) throws -> WorkspaceID {
+            try manager.createWorkspace(name: name, workingDirectory: home.path, linkToProject: false, firstLaunch: shell)
+        }
+        let peer = try workspace("EMS")
+        let source = try workspace("SITE")
+        let target = try workspace("接手")
+        let mockAgent = home.appending(path: "mock-agent.pl")
+        try Self.mockAgent.write(to: mockAgent, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            at: home.appending(path: "claude"), withDestinationURL: URL(fileURLWithPath: "/usr/bin/perl"))
+        let ems = try openAgent("EMS", in: peer, home: home, mockAgent: mockAgent, manager: manager, center: center)
+        let site = try openAgent("SITE", in: source, home: home, mockAgent: mockAgent, manager: manager, center: center)
+        let pane = try XCTUnwrap(site.paneID)
+        let session = try XCTUnwrap(manager.sessionID(for: pane, in: source))
+        let terminal = try XCTUnwrap(manager.liveSession(session))
+        let tab = try XCTUnwrap(manager.workspace(source)?.tabs.first { $0.layout.paneIDs.contains(pane) })
+        let sibling = try XCTUnwrap(manager.split(pane, placement: .right, in: source, launch: shell))
+
+        let tasks = TaskManager(workspaces: manager, git: FakeTaskGit(), document: TaskDocument(), save: { _ in })
+        let issues = makeIssueListDoubles()
+        let window = MainWindowController(
+            manager: manager, agentSources: AgentSources(usage: AgentUsageHomeFixture.empty,
+                activity: AgentActivitySource(home: claude.home)), tasks: tasks, logRoot: TestCheckLogs.root,
+            gitLab: issues.gitLab, gitHub: issues.gitHub, scopeResolver: issues.scopeResolver)
+        defer {
+            window.stopAgentMonitor()
+            window.window?.orderOut(nil)
+        }
+        control.start(workspaces: manager, tasks: tasks, window: window)
+        try await waitFor(window, description: "原本的 agent 已閒置", diagnostics: { "" }) {
+            window.departmentPaneStatus(of: ems) == .idle && window.departmentPaneStatus(of: site) == .idle
+        }
+        let pid = try XCTUnwrap(terminal.foregroundProcessID)
+        let thread = try center.openConversation(topic: "拖放驗證", between: ems.id, and: site.id)
+        let bodies = ["第一則待送", "第二則待送"]
+        let messages = try bodies.map {
+            try center.send(in: thread, from: .user, to: .department(site.id), kind: .assignment, body: $0)
+        }
+        XCTAssertEqual(messages.map { $0.deliveryState(for: site.id) }, [.waiting, .waiting])
+
+        XCTAssertTrue(try manager.transfer(movesTab ? .tab(tab.id) : .pane(pane), to: target))
+
+        let moved = try XCTUnwrap(center.departments.first { $0.id == site.id })
+        XCTAssertEqual(window.departmentPaneStatus(of: moved), .idle)
+        XCTAssertEqual(manager.sessionID(for: pane, in: target), session)
+        XCTAssertTrue(manager.liveSession(session) === terminal)
+        XCTAssertNotNil(manager.workspace(movesTab ? target : source)?.sessions[sibling])
+        try Data().write(to: home.appending(path: "list-request"), options: .atomic)
+        let list = home.appending(path: "SITE.list")
+        try await waitFor(window, description: "搬移後兩則訊息均送達，且原終端機可執行部門指令", diagnostics: {
+            "送達狀態與寄件人為 \(center.conversations.first?.messages.map { ($0.destination, $0.sender) } ?? [])"
+        }) {
+            guard let conversation = center.conversations.first else { return false }
+            return conversation.messages.filter { $0.sender == .user }.map { $0.deliveryState(for: site.id) }
+                == [.delivered, .delivered]
+                && conversation.messages.filter { $0.sender == .department(site.id) }.count == 2
+                && FileManager.default.fileExists(atPath: list.path)
+                && FileManager.default.fileExists(atPath: home.appending(path: "SITE.exit").path)
+        }
+        XCTAssertEqual(terminal.foregroundProcessID, pid)
+        let rows = try String(contentsOf: list, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(rows.first, "name\tduty\tagentType\tstatus\tself")
+        let selfRow = try XCTUnwrap(rows.first { $0.hasPrefix("SITE\t") })
+        XCTAssertEqual(selfRow.split(separator: "\t").last, "true")
+        XCTAssertFalse(selfRow.contains("\texited\t"))
+        XCTAssertEqual(try String(contentsOf: home.appending(path: "SITE.exit"), encoding: .utf8), "0")
+        let received = try String(contentsOf: home.appending(path: "SITE.received"), encoding: .utf8)
+        XCTAssertEqual(received.components(separatedBy: "\n").filter { $0.hasPrefix("> ") }, bodies.map { "> \($0)" })
+        let restored = try DepartmentCenter(repository: repository)
+        XCTAssertEqual(restored.departments.first { $0.id == site.id }?.workspaceID, target)
+    }
+
     private func openAgent(
         _ name: String, in workspace: WorkspaceID, home: URL, mockAgent: URL, manager: WorkspaceManager, center: DepartmentCenter
     ) throws -> Department {
@@ -181,9 +283,18 @@ final class DepartmentTerminalIntegrationTests: XCTestCase {
         status('idle');
         my $select = IO::Select->new(\*STDIN);
         my $started = 0;
+        my $listed = 0;
         my $buffer = '';
         my $received = '';
         while (1) {
+            if ($name eq 'SITE' && !$listed && -f "$home/list-request") {
+                $listed = 1;
+                open my $list, '-|', $ENV{SPLEX_CLI}, 'dept', 'list' or die $!;
+                local $/;
+                my $rows = <$list> // '';
+                close $list or die 'dept list';
+                save("$home/SITE.list", $rows);
+            }
             if ($name eq 'EMS' && !$started && -f $outbound) {
                 $started = 1;
                 open my $body, '<:raw', $outbound or die $!;
