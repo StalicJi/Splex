@@ -2068,8 +2068,9 @@ extension WorkspaceManager: TerminalSessionDelegate {
             setActivePane(pane, in: workspaceID)
             focusAdjacentPane(target, in: workspaceID)
         case .resizeSplit(let direction, let amount):
-            // 終端機 View 的父 View 是終端機區域，以它的大小換算比例；還沒放進畫面時無法調整。
-            guard let bounds = session.view.superview?.bounds, !bounds.isEmpty else { return false }
+            guard let container = session.view.superview else { return false }
+            let bounds = (container as? TerminalSplitBoundsProviding)?.terminalBounds ?? container.bounds
+            guard !bounds.isEmpty else { return false }
             setActivePane(pane, in: workspaceID)
             resizeSplit(direction, by: CGFloat(amount), in: bounds, workspaceID: workspaceID)
         case .equalizeSplits:

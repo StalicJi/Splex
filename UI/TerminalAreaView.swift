@@ -17,7 +17,7 @@ enum PaneContent {
 /// 調整 frame，不會把 View 移到別的父 View。這樣 Shell 不受影響，焦點與輸入法狀態也不會遺失。
 /// 不在畫面上的終端機會設定 `isVisible = false`，讓引擎暫停繪製。
 @MainActor
-final class TerminalAreaView: NSView {
+final class TerminalAreaView: NSView, TerminalSplitBoundsProviding {
     var onDividerDrag: ((SplitTree.Path, Double) -> Void)?
     var onRestartPane: ((PaneID) -> Void)?
     var onPaneAction: ((PaneID, PaneHeaderAction) -> Void)?

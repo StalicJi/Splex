@@ -274,7 +274,7 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
         renderRequest = request
         let preparation = Task.detached(priority: .userInitiated) { () -> Prepared in
             switch input.mode {
-            case .preview: .preview(GitLabMarkdown.prepare(input.text))
+            case .preview: .preview(GitLabMarkdown.prepare(input.text, trimOnlyBareWebLinks: true))
             case .source: .source(FilePaneSourceLayout(input.text, path: input.path))
             }
         }
@@ -323,6 +323,8 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
         text.layoutManager?.replaceTextStorage(storage)
         documentStorage = storage
         text.setLineNumbers(lineStarts, sparseLayout: sparseLayout)
+        gutter.labels = []
+        gutter.isHidden = lineStarts.isEmpty
         if NSMaxRange(selection) <= attributed.length, text.selectedRange() != selection {
             text.setSelectedRange(selection)
         }

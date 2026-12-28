@@ -111,6 +111,131 @@ final class FilePaneWindowTests: XCTestCase {
         XCTAssertTrue(descendants(NSSegmentedControl.self, in: code.header).allSatisfy(\.isHidden))
     }
 
+    func testPreviewLinksKeepChinesePathsAndOnlyTrimBareWebURLs() async throws {
+        try makeScene()
+        let docs = directory.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try "# 中文指南正文".write(to: docs.appendingPathComponent("指南.md"), atomically: true, encoding: .utf8)
+        let explicit = "https://example.com/指南"
+        let multiline = "https://example.com/另一份"
+        let doc = try file("links.md", """
+        [docs/指南.md](docs/指南.md)
+
+        [\(explicit)](\(explicit))
+
+        [
+        \(multiline)
+        ](\(multiline))
+
+        看 https://example.com/changes補充說明
+        """)
+        var externalActions: [URL] = []
+        content.fileLinkOpener = TerminalLinkOpener(
+            open: { externalActions.append($0) }, confirm: { _, url, _ in externalActions.append(url) },
+            block: { _, target in XCTFail("預覽連結應有安全、可讀取的目標 \(target)") })
+        let pane = try await open(doc, waitFor: "補充說明")
+        let storage = try XCTUnwrap(pane.text.textStorage)
+        let string = storage.string as NSString
+        let documentRange = NSRange(location: 0, length: storage.length)
+        var localRange = NSRange()
+        let label = string.range(of: "docs/指南.md")
+        let localURL = try XCTUnwrap(storage.attribute(
+            .link, at: label.location, longestEffectiveRange: &localRange, in: documentRange) as? URL)
+        XCTAssertEqual(localRange, label)
+        XCTAssertEqual(localURL.path, "docs/指南.md")
+        var explicitRange = NSRange()
+        let web = string.range(of: explicit)
+        let webURL = storage.attribute(.link, at: web.location, longestEffectiveRange: &explicitRange, in: documentRange) as? URL
+        XCTAssertEqual(webURL, URL(string: explicit))
+        XCTAssertEqual(explicitRange, web)
+        let multilineWeb = string.range(of: multiline)
+        guard multilineWeb.location != NSNotFound else { return XCTFail("跨行連結應保留完整顯示文字") }
+        XCTAssertEqual(storage.attribute(.link, at: NSMaxRange(multilineWeb) - 1, effectiveRange: nil) as? URL,
+                       URL(string: multiline))
+        let bare = string.range(of: "https://example.com/changes")
+        XCTAssertEqual(storage.attribute(.link, at: bare.location, effectiveRange: nil) as? URL,
+                       URL(string: "https://example.com/changes"))
+        XCTAssertNil(storage.attribute(.link, at: NSMaxRange(bare), effectiveRange: nil))
+
+        XCTAssertTrue(pane.textView(pane.text, clickedOnLink: localURL, at: label.location))
+        try await waitFor("相對連結開啟中文檔名", timeout: 2) { pane.text.string.contains("中文指南正文") }
+        XCTAssertTrue(externalActions.isEmpty)
+    }
+
+    func testSwitchingFromSourceClearsGutterBeforeContentIsAvailable() async throws {
+        try makeScene()
+        let source = try file("main.swift", "let answer = 42\n")
+        let view = try await open(source, waitFor: "let answer")
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+        view.reader = FilePaneReader(read: { _, _ in nil })
+        let states: [(String, FilePaneSnapshot.Content?, String)] = [
+            ("waiting.swift", nil, "正在讀取檔案"),
+            ("large.swift", .tooLarge(FilePaneReader.byteLimit + 1), "檔案太大"),
+            ("unreadable.swift", .unreadable, "無法讀取檔案"),
+            ("missing.swift", .missing, "找不到檔案"),
+        ]
+        for (name, snapshot, notice) in states {
+            _ = try await open(source, waitFor: "let answer")
+            // 在離屏視窗先排好這一行，確保切換前真的有可見的舊行號。
+            view.text.layoutManager?.ensureLayout(forCharacterRange: NSRange(location: 0, length: view.text.string.utf16.count))
+            view.needsLayout = true
+            try await waitFor("原始碼行號已顯示", timeout: 2) {
+                view.layoutSubtreeIfNeeded()
+                return view.text.showsLineNumbers && view.gutter.labels.first?.number == 1
+            }
+
+            let path = directory.appendingPathComponent(name).path
+            var contents = FilePaneContents()
+            if let snapshot { contents.update(with: FilePaneSnapshot(path: path, content: snapshot)) }
+            view.configure(FilePaneState(path: path, mode: .source), tabID: tab,
+                           focused: false, contents: contents, visible: true)
+            XCTAssertTrue(view.text.string.isEmpty, name)
+            XCTAssertFalse(view.text.showsLineNumbers, name)
+            XCTAssertTrue(view.gutter.isHidden, name)
+            XCTAssertTrue(view.gutter.labels.isEmpty, name)
+            view.layoutSubtreeIfNeeded()
+            XCTAssertTrue(hasNotice(notice, in: view))
+        }
+    }
+
+    func testGutterDoesNotPaintOutsideItsBoundsWhenDirtyRectIsLarger() throws {
+        let gutter = FilePaneGutter(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.cgContext.clear(NSRect(x: 0, y: 0, width: 40, height: 40))
+        context.cgContext.translateBy(x: 5, y: 10)
+        gutter.draw(NSRect(x: 0, y: -8, width: 10, height: 26))
+        NSGraphicsContext.restoreGraphicsState()
+
+        let paintedRows = (0..<40).filter { (bitmap.colorAt(x: 14, y: $0)?.alphaComponent ?? 0) > 0 }
+        XCTAssertEqual(paintedRows.count, 10, "分隔線前後都應落在行號區內")
+    }
+
+    func testGhosttyResizeRequestMatchesMenuDistanceWithFilePaneOpen() async throws {
+        try makeScene()
+        let first = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        manager.split(first.activePaneID, placement: .right, in: workspace)
+        let session = try XCTUnwrap(engine.createdSessions.last)
+        let view = try await open(try file("README.md", "# 可調寬度"), waitFor: "可調寬度")
+        let area = try XCTUnwrap(view.superview as? TerminalAreaView)
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        XCTAssertLessThan(area.terminalBounds.width, area.bounds.width)
+
+        controller.resizePane(direction(.right))
+        let menuRatio = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.layout.ratio(at: []))
+        XCTAssertEqual(menuRatio, 0.5 + 10 / area.terminalBounds.width, accuracy: 0.0001)
+
+        manager.setSplitRatio(0.5, at: [], tab: tab.id, in: workspace)
+        XCTAssertTrue(session.delegate?.terminalSession(session, didRequest: .resizeSplit(.right, amount: 10)) == true)
+        let ghosttyRatio = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.layout.ratio(at: []))
+        XCTAssertEqual(ghosttyRatio, menuRatio, accuracy: 0.0001)
+    }
+
     func testFocusNavigationSearchZoomSplitAndCloseUseMainWindowCommands() async throws {
         try makeScene()
         let initial = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
@@ -509,6 +634,12 @@ final class FilePaneWindowTests: XCTestCase {
         XCTAssertGreaterThan(pane.frame.height, root.bounds.height - 115)
         for button in descendants(NSButton.self, in: pane.header).filter({ !$0.isHidden }) {
             XCTAssertTrue(pane.header.bounds.contains(button.frame), "\(state) \(button.toolTip ?? "") \(button.frame)")
+        }
+        if pane.gutter.isHidden {
+            XCTAssertTrue(pane.gutter.labels.isEmpty, state)
+        } else {
+            XCTAssertTrue(pane.gutter.clipsToBounds, state)
+            XCTAssertTrue(pane.scroll.frame.contains(pane.gutter.frame), state)
         }
         let rect = root.bounds
         let bitmap = try XCTUnwrap(NSBitmapImageRep(

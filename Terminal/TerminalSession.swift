@@ -30,6 +30,12 @@ enum TerminalSessionRequest: Equatable {
     case closeTab
 }
 
+/// 終端機容器提供分割版面的實際範圍，供引擎回報的縮放指令換算距離。
+@MainActor
+protocol TerminalSplitBoundsProviding: AnyObject {
+    var terminalBounds: CGRect { get }
+}
+
 /// 終端機要求使用者注意的事件：響鈴（BEL）或程式送出的桌面通知（OSC 9 / OSC 777）。
 enum TerminalAttention: Equatable {
     case bell

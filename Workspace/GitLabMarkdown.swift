@@ -32,7 +32,7 @@ enum GitLabMarkdown {
         fileprivate let blocks: [Block]?
     }
 
-    nonisolated static func prepare(_ markdown: String) -> Prepared {
+    nonisolated static func prepare(_ markdown: String, trimOnlyBareWebLinks: Bool = false) -> Prepared {
         let text = removingImageAttributes(from: convertingHTMLImages(in: markdown.replacingOccurrences(of: "\r\n", with: "\n")))
         var options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
@@ -41,7 +41,12 @@ enum GitLabMarkdown {
         )
         options.appliesSourcePositionAttributes = true
         let parsed = try? AttributedString(markdown: text, options: options)
-        return Prepared(text: text, sourceLines: text.components(separatedBy: "\n"), blocks: parsed.map(blocks))
+        let sourceLines = text.components(separatedBy: "\n")
+        let bareLinks = trimOnlyBareWebLinks
+            ? BareWebLinkSource(lines: sourceLines, mayContainExplicitLinks: text.contains("[") || text.contains("<"))
+            : nil
+        let parsedBlocks = parsed.map { blocks(of: $0, bareLinks: bareLinks) }
+        return Prepared(text: text, sourceLines: sourceLines, blocks: parsedBlocks)
     }
 
     static func render(_ prepared: Prepared, resolveLink: @escaping (String) -> URL?) -> NSAttributedString {
@@ -324,7 +329,7 @@ enum GitLabMarkdown {
         var runs: [InlineRun] = []
     }
 
-    nonisolated private static func blocks(of text: AttributedString) -> [Block] {
+    nonisolated private static func blocks(of text: AttributedString, bareLinks: BareWebLinkSource?) -> [Block] {
         var blocks: [Block] = []
         for run in text.runs {
             let components = run.presentationIntent?.components ?? []
@@ -348,7 +353,8 @@ enum GitLabMarkdown {
                 sourcePosition: run.markdownSourcePosition,
                 tableCell: tableCellPosition(in: components)
             )
-            blocks[blocks.count - 1].runs.append(contentsOf: splittingAutolink(whole))
+            blocks[blocks.count - 1].runs.append(
+                contentsOf: splittingAutolink(whole, bareLinks: bareLinks))
         }
         return blocks
     }
@@ -356,11 +362,15 @@ enum GitLabMarkdown {
     /// 中文裡直接貼的網址，解析器會把後面緊接的「。合併等使用者確認。」一起算進連結（GFM 只在空白處斷開）。
     /// 比照 GitLab，自動連結（顯示的字就是網址本身）停在第一個全形標點或中日韓文字之前，後面當一般文字。
     /// 自己寫的 `[文字](網址)` 顯示的字跟網址不同，不受影響。
-    nonisolated private static func splittingAutolink(_ run: InlineRun) -> [InlineRun] {
+    nonisolated private static func splittingAutolink(_ run: InlineRun, bareLinks: BareWebLinkSource?) -> [InlineRun] {
         guard let link = run.link, run.imageReference == nil,
               (link.removingPercentEncoding ?? link) == run.text,
               let cut = run.text.firstIndex(where: endsAutolink), cut > run.text.startIndex
         else { return [run] }
+        if let bareLinks {
+            let scheme = URL(string: link)?.scheme?.lowercased()
+            guard (scheme == "http" || scheme == "https"), bareLinks.contains(run) else { return [run] }
+        }
         let url = String(run.text[..<cut])
         let rest = String(run.text[cut...])
         return [
@@ -369,6 +379,22 @@ enum GitLabMarkdown {
             InlineRun(text: rest, intent: run.intent, link: nil, imageReference: nil,
                       sourcePosition: run.sourcePosition, tableCell: run.tableCell),
         ]
+    }
+
+    private struct BareWebLinkSource {
+        let lines: [String]
+        let mayContainExplicitLinks: Bool
+
+        nonisolated func contains(_ run: InlineRun) -> Bool {
+            // 表格裡的裸網址和跨行的手寫連結可能沒有來源位置，有歧義時保留完整目標。
+            guard let position = run.sourcePosition else { return !mayContainExplicitLinks }
+            guard lines.indices.contains(position.startLine - 1), position.startColumn > 0 else { return false }
+            let bytes = lines[position.startLine - 1].utf8
+            // GFM 補的裸網址把來源位置標在網址前一個位元組。手寫連結的標記也可能在此。
+            let prefix = bytes.prefix(position.startColumn - 1)
+            return prefix.last != UInt8(ascii: "[") && prefix.last != UInt8(ascii: "<")
+                && bytes.dropFirst(position.startColumn).starts(with: run.text.utf8)
+        }
     }
 
     /// 全形標點與符號（U+3000–303F、U+FF00–FFEF）、中日韓文字（漢字、假名、諺文）。

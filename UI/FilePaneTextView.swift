@@ -157,11 +157,24 @@ final class FilePaneGutter: NSView {
 
     var labels: [Label] = [] { didSet { needsDisplay = true } }
     override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("不支援從 Interface Builder 建立") }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.separatorColor.setFill()
-        CGRect(x: bounds.maxX - 1, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
+        let separator = CGRect(x: bounds.maxX - 1, y: bounds.minY, width: 1, height: bounds.height)
+        let visibleSeparator = separator.intersection(dirtyRect)
+        if !visibleSeparator.isEmpty {
+            NSColor.separatorColor.setFill()
+            visibleSeparator.fill()
+        }
         let attributes: [NSAttributedString.Key: Any] = [
             .font: Typography.data, .foregroundColor: NSColor.secondaryLabelColor,
         ]
