@@ -31,7 +31,8 @@ final class BotLiveTurnTests: XCTestCase {
             defer { center.prepareForTermination() }
             let bot = try center.create(.init(name: "測試 Bot", responsibility: "讀取合成專案的數字",
                                               agent: agent, projectID: projectID))
-            let id = try center.send("讀取 number.txt，請把檔案裡的數字原樣放在 reply。", to: bot.id)
+            let id = try center.send("讀取 number.txt，請把檔案裡的數字原樣放在 reply。", to: bot.id,
+                                     options: .init(timeout: .seconds(120)))
             let deadline = ContinuousClock.now + .seconds(130)
             while center.status(in: bot.directConversationID).isWorking, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(100))

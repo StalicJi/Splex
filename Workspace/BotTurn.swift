@@ -24,12 +24,14 @@ struct BotReply: Codable, Equatable, Sendable {
 }
 
 struct BotTurnRequest: Sendable {
+    static let defaultTimeout: Duration = .seconds(600)
+
     let agent: TaskAgent
     var permission: BotPermission = .readOnly
     let directory: URL
     let prompt: String
     var schema: BotTurnSchema = .botReply
-    var timeout: Duration = .seconds(120)
+    var timeout: Duration = Self.defaultTimeout
 }
 
 enum BotTurnResult: Equatable, Sendable {
@@ -42,4 +44,14 @@ enum BotTurnResult: Equatable, Sendable {
 protocol BotTurnRunning: Sendable {
     func run(_ request: BotTurnRequest, onTimeout: @escaping @Sendable () -> Void) async -> BotTurnResult
     func stop(force: Bool)
+
+    /// 立即送出強制停止，讓 App 能先通知所有回合，再共用收尾期限。
+    func requestForceStop() -> DispatchGroup?
+}
+
+extension BotTurnRunning {
+    func requestForceStop() -> DispatchGroup? {
+        stop(force: true)
+        return nil
+    }
 }

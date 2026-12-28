@@ -48,6 +48,64 @@ final class BotTurnParserTests: XCTestCase {
         XCTAssertNotNil(parser.violation)
     }
 
+    func testSimulatedTerminalReasonPrecedesErrorsAndStderrAndRedactsDecodedFields() throws {
+        let nested = #"驗證失敗 {\"access_token\":\"FAKEVALUE123\"}"#
+        let error = #"{"type":"error","message":"短暫重連"}"#
+        let terminal = try JSONSerialization.data(withJSONObject: [
+            "type": "turn.failed", "error": ["message": nested],
+        ])
+        let result = parse(.codex, [error, String(decoding: terminal, as: UTF8.self)],
+                           stderr: String(repeating: "警告：測試環境\n", count: 100))
+        guard case .failed(let reason) = result else { return XCTFail("\(result)") }
+        XCTAssertTrue(reason.contains("驗證失敗"))
+        XCTAssertTrue(reason.contains("[已遮蔽]"))
+        XCTAssertFalse(reason.contains("FAKEVALUE123"))
+        XCTAssertFalse(reason.contains(#""type":"turn.failed""#))
+        XCTAssertLessThanOrEqual(reason.count, 500)
+    }
+
+    func testSimulatedDiagnosticRedactsEscapedCredentialWithoutStderr() throws {
+        let sample = #"失敗 {\"api_key\":\"FAKEVALUE123\"}"#
+        let event = try JSONSerialization.data(withJSONObject: ["type": "turn.failed", "message": sample])
+        let result = parse(.codex, [String(decoding: event, as: UTF8.self)])
+        guard case .failed(let reason) = result else { return XCTFail("預期失敗") }
+        XCTAssertTrue(reason.contains("[已遮蔽]"))
+        XCTAssertFalse(reason.contains("FAKEVALUE123"))
+        XCTAssertFalse(reason.contains(#""type":"turn.failed""#))
+    }
+
+    func testSimulatedErrorEventExplainsNonzeroExitWithoutTerminalEvent() {
+        let result = parse(.codex, [#"{"type":"error","message":"無法連線"}"#], exitCode: 1,
+                           stderr: String(repeating: "警告\n", count: 300))
+        guard case .failed(let reason) = result else { return XCTFail("\(result)") }
+        XCTAssertTrue(reason.contains("無法連線"))
+        XCTAssertFalse(reason.contains(#""type":"error""#))
+    }
+
+    func testSimulatedClaudeImageEventsFitProductionLimitsAndScaleWithBytes() {
+        func run(lineMiB: Int, count: Int) -> Duration {
+            var parser = BotTurnParser(agent: .claude, schema: .botReply)
+            let chunk = Data(repeating: 65, count: 16_384)
+            let start = ContinuousClock.now
+            parser.append(Data((BotEvents.claudeInit + "\n").utf8), stderr: false)
+            for _ in 0..<count {
+                parser.append(Data(#"{"type":"tool_result","image":""#.utf8), stderr: false)
+                for _ in 0..<(lineMiB * 64 - 1) {
+                    parser.append(chunk, stderr: false)
+                }
+                parser.append(Data("\"}\n".utf8), stderr: false)
+            }
+            parser.append(Data(BotEvents.claudeResult.utf8), stderr: false)
+            let result = parser.finish(exitCode: 0)
+            if case .completed = result {} else { XCTFail("\(result)") }
+            return start.duration(to: .now)
+        }
+        let half = run(lineMiB: 8, count: 4)
+        let full = run(lineMiB: 16, count: 4)
+        print("合成圖片事件解析耗時，約 32 MiB \(half)，約 64 MiB \(full)")
+        XCTAssertLessThan(full, half * 3.5 + .milliseconds(100))
+    }
+
     private func parse(_ agent: TaskAgent, _ events: [String], exitCode: Int32 = 0, stderr: String = "") -> BotTurnResult {
         var parser = BotTurnParser(agent: agent, schema: .botReply)
         let stdout = Data(events.joined(separator: "\n").utf8)

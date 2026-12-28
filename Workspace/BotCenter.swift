@@ -30,6 +30,9 @@ final class BotCenter {
     private var active: [BotConversationID: Active] = [:]
     private var activity: IdleSleepActivity?
     private var terminating = false
+    private var pendingRecoveryRows = 0
+    private var recoveryNotice: String?
+    private var blockedAfterRecovery = false
 
     init(repository: BotRepository, projectDirectory: @escaping (ProjectID) -> URL?,
          makeRunner: @escaping () -> any BotTurnRunning = { BotTurnRunner() }) {
@@ -55,6 +58,10 @@ final class BotCenter {
                 }
             }
             document = stored
+            pendingRecoveryRows = stored.discardedRows
+            if pendingRecoveryRows > 0 {
+                persistenceError = "bots.json 有 \(pendingRecoveryRows) 筆資料無法還原。下次存檔前會先備份原檔。"
+            }
             if changed { save() }
         }
     }
@@ -101,7 +108,7 @@ final class BotCenter {
                 pending[conversation] = nil
             }
             if conversation == bot.directConversationID || active[conversation]?.botID == id {
-                stopActive(conversation, force: false)
+                stopActive(conversation)
             }
             if conversation == bot.directConversationID {
                 document.conversations[conversation] = nil
@@ -152,23 +159,30 @@ final class BotCenter {
 
     func stop(_ conversation: BotConversationID) {
         stopPending(conversation)
-        stopActive(conversation, force: false)
+        stopActive(conversation)
         publish()
     }
 
     func stopAll() {
-        stopAll(force: false)
+        for conversation in Array(pending.keys) { stopPending(conversation) }
+        for conversation in Array(active.keys) { stopActive(conversation) }
         publish()
     }
 
     func prepareForTermination() {
         terminating = true
-        stopAll(force: true)
+        let deadline = DispatchTime.now() + BotTurnRunner.terminationWait
+        for conversation in Array(pending.keys) { stopPending(conversation) }
+        let cleanups = Array(active.keys).compactMap { conversation in
+            settle(conversation, result: .stopped)
+            return active[conversation]?.runner.requestForceStop()
+        }
+        for cleanup in cleanups { _ = cleanup.wait(timeout: deadline) }
         updateActivity()
         publish()
     }
 
-    private static let memoryLimit = 8_000
+    static let memoryLimit = 8_000
 
     private func startNext(in conversation: BotConversationID) {
         guard !terminating, active[conversation] == nil, let next = pending.removeValue(forKey: conversation) else { return }
@@ -263,20 +277,15 @@ final class BotCenter {
         return (true, nil)
     }
 
-    private func stopAll(force: Bool) {
-        for conversation in Array(pending.keys) { stopPending(conversation) }
-        for conversation in Array(active.keys) { stopActive(conversation, force: force) }
-    }
-
     private func stopPending(_ conversation: BotConversationID) {
         guard let message = pending.removeValue(forKey: conversation)?.message else { return }
         update(message.id, in: conversation) { $0.state = .stopped }
     }
 
-    private func stopActive(_ conversation: BotConversationID, force: Bool) {
-        guard let work = active[conversation], force || work.executionID != nil else { return }
+    private func stopActive(_ conversation: BotConversationID) {
+        guard let work = active[conversation], work.executionID != nil else { return }
         settle(conversation, result: .stopped)
-        work.runner.stop(force: force)
+        work.runner.stop(force: false)
     }
 
     private func fail(_ id: BotMessageID, in conversation: BotConversationID, reason: String) {
@@ -332,12 +341,29 @@ final class BotCenter {
         deinit { ProcessInfo.processInfo.endActivity(token) }
     }
 
+    private func backUpPartialRecovery(_ count: Int) {
+        do {
+            let backup = try repository.backUpPartialRecovery()
+            recoveryNotice = "bots.json 有 \(count) 筆資料無法還原。原檔已備份為 \(backup.lastPathComponent)。"
+        } catch {
+            blockedAfterRecovery = true
+            recoveryNotice = "bots.json 有 \(count) 筆資料無法還原，備份失敗，已停止存檔。\n\(error.localizedDescription)"
+        }
+        persistenceError = recoveryNotice
+    }
+
     private func save() {
+        if pendingRecoveryRows > 0 {
+            backUpPartialRecovery(pendingRecoveryRows)
+            pendingRecoveryRows = 0
+        }
+        guard !blockedAfterRecovery else { return }
         do {
             try repository.save(document)
-            persistenceError = nil
+            persistenceError = recoveryNotice
         } catch {
-            persistenceError = "無法儲存 bots.json。\(error.localizedDescription)"
+            let reason = "無法儲存 bots.json。\(error.localizedDescription)"
+            persistenceError = recoveryNotice.map { $0 + "\n" + reason } ?? reason
         }
     }
 

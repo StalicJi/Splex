@@ -1,4 +1,5 @@
 import Darwin
+import os
 import XCTest
 @testable import Splex
 
@@ -141,11 +142,54 @@ final class BotTurnRunnerTests: XCTestCase {
         }
     }
 
+    func testSimulatedCodexReconnectContinuesUntilSuccessfulResult() async throws {
+        let fixture = try BotCLIFixture()
+        let reconnect = #"{"type":"error","message":"Reconnecting... 1/5"}"#
+        try fixture.install(.codex, body: BotCLIFixture.emit([reconnect]) +
+                            "\nselect(undef, undef, undef, 0.1);\n" + BotCLIFixture.emit(BotEvents.codex))
+        let result = await fixture.runner().run(fixture.request(.codex), onTimeout: {})
+        guard case .completed(let payload) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(try JSONDecoder().decode(BotReply.self, from: payload).reply, "答案")
+    }
+
+    func testSimulatedForceStopReturnsWhileGroupIsStillEnding() async throws {
+        let fixture = try BotCLIFixture()
+        try fixture.install(.codex, body: BotCLIFixture.stubborn + """
+        \nprint $record "$$ $child $ENV{TMPDIR}";
+        close $record;
+        sleep 25;
+        """)
+        let deliver = OSAllocatedUnfairLock(initialState: false)
+        let signals = ProcessGroupSignals(send: { id, signal in
+            if deliver.withLock({ $0 }) { ProcessGroupSignals.system.send(id, signal) }
+        }, hasLiveMembers: ProcessGroupSignals.system.hasLiveMembers)
+        let runner = BotTurnRunner(environment: fixture.environment, temporaryRoot: fixture.root, group: signals)
+        let request = fixture.request(.codex, timeout: .seconds(10))
+        let work = Task { await runner.run(request, onTimeout: {}) }
+        defer {
+            deliver.withLock { $0 = true }
+            runner.stop(force: true)
+        }
+        let record = try await fixture.processRecord()
+        // 延後 SIGKILL 模擬核心仍在等待 I/O。保底會放行，讓舊版也能結束測試。
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(3)) {
+            deliver.withLock { $0 = true }
+        }
+        let start = ContinuousClock.now
+        runner.stop(force: true)
+        XCTAssertLessThan(start.duration(to: .now), .milliseconds(2_500))
+        XCTAssertTrue(ProcessGroupSignals.system.hasLiveMembers(record.leader))
+        deliver.withLock { $0 = true }
+        let result = await work.value
+        XCTAssertEqual(result, .stopped)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: record.temporaryDirectory))
+    }
+
     func testSimulatedCLIOutputLimitEndsTheProcessAndKeepsDiagnostic() async throws {
         let fixture = try BotCLIFixture()
         for output in [
-            #"print "CLI 單行 " . ("a" x (257 * 1024));"#,
-            #"print STDERR "CLI 總量\n"; for (1..33) { print STDERR ("a" x (64 * 1024)), "\n"; }"#,
+            #"print STDERR "CLI 單行\n"; print ("a" x (16 * 1024 * 1024 + 1));"#,
+            #"print STDERR "CLI 總量\n"; for (1..65) { print STDERR ("a" x (1024 * 1024)), "\n"; }"#,
         ] {
             try fixture.install(.codex, body: output + "\nsleep 25;")
             let started = ContinuousClock.now

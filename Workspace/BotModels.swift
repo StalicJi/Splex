@@ -22,6 +22,34 @@ struct Bot: Codable, Equatable, Sendable, Identifiable {
     var directConversationID: BotConversationID { BotConversationID(id.rawValue) }
 }
 
+extension BotConfiguration {
+    private enum CodingKeys: String, CodingKey { case name, responsibility, agent, projectID }
+
+    fileprivate static var recoveredDefault: Self {
+        Self(name: "未命名 Bot", responsibility: "", agent: .claude, projectID: ProjectID())
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self = Self.recoveredDefault
+        name = (try? fields.decode(String.self, forKey: .name)) ?? name
+        responsibility = (try? fields.decode(String.self, forKey: .responsibility)) ?? responsibility
+        agent = (try? fields.decode(TaskAgent.self, forKey: .agent)) ?? agent
+        projectID = (try? fields.decode(ProjectID.self, forKey: .projectID)) ?? projectID
+    }
+}
+
+extension Bot {
+    private enum CodingKeys: String, CodingKey { case id, configuration, memory }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(BotID.self, forKey: .id)
+        configuration = (try? fields.decode(BotConfiguration.self, forKey: .configuration)) ?? .recoveredDefault
+        memory = (try? fields.decode(String.self, forKey: .memory)) ?? ""
+    }
+}
+
 struct BotSender: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable { case user, bot, system }
 
@@ -61,7 +89,7 @@ struct BotTurnOptions: Sendable {
     var permission: BotPermission = .readOnly
     var schema: BotTurnSchema?
     var prompt: String?
-    var timeout: Duration = .seconds(120)
+    var timeout: Duration = BotTurnRequest.defaultTimeout
 }
 
 enum BotActionError: LocalizedError, Equatable {

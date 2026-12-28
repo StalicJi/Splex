@@ -50,6 +50,70 @@ final class BotRepositoryTests: XCTestCase {
         XCTAssertEqual(center.messages(in: bot.directConversationID), [valid])
     }
 
+    func testMalformedBotFieldsKeepKnownIdentityConfigurationAndMemory() async throws {
+        let fixture = try BotCenterFixture()
+        var first = try fixture.createBot("甲")
+        first.memory = "保留的記憶"
+        let second = try fixture.createBot("乙")
+        let encoded = try BotRepository.encode(BotDocument(bots: [first, second]))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var bots = try XCTUnwrap(json["bots"] as? [[String: Any]])
+        var configuration = try XCTUnwrap(bots[0]["configuration"] as? [String: Any])
+        configuration["agent"] = "未支援的 AI"
+        bots[0]["configuration"] = configuration
+        bots[1].removeValue(forKey: "memory")
+        json["bots"] = bots
+        try fixture.repository.write(JSONSerialization.data(withJSONObject: json))
+
+        let center = fixture.makeCenter()
+        XCTAssertEqual(center.bots.map(\.id), [first.id, second.id])
+        let recovered = try XCTUnwrap(center.bots.first)
+        XCTAssertEqual(recovered.name, first.name)
+        XCTAssertEqual(recovered.responsibility, first.responsibility)
+        XCTAssertEqual(recovered.projectID, first.projectID)
+        XCTAssertEqual(recovered.memory, first.memory)
+        XCTAssertEqual(recovered.agent, .claude)
+        XCTAssertEqual(center.bots.last?.memory, "")
+    }
+
+    func testDiscardedRowsBackUpOriginalBeforeSaveAndExposeRecoveryNotice() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let encoded = try BotRepository.encode(BotDocument(bots: [bot]))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        var bots = try XCTUnwrap(json["bots"] as? [[String: Any]])
+        bots.append(["memory": "無法對應至識別碼的記憶"])
+        json["bots"] = bots
+        let raw = try JSONSerialization.data(withJSONObject: json)
+        try fixture.repository.write(raw)
+
+        let center = fixture.makeCenter()
+        XCTAssertEqual(center.bots, [bot])
+        XCTAssertNotNil(center.persistenceError)
+        try center.create(fixture.configuration("之後新增"))
+        let files = try FileManager.default.contentsOfDirectory(at: fixture.directory.url, includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("bots.partial-") })
+        XCTAssertEqual(try Data(contentsOf: backup), raw)
+        XCTAssertTrue(center.persistenceError?.contains(backup.lastPathComponent) == true)
+        XCTAssertNotEqual(try Data(contentsOf: fixture.repository.fileURL), raw)
+    }
+
+    func testFailedRecoveryBackupProtectsOriginalFromLaterWrites() async throws {
+        let fixture = try BotCenterFixture()
+        let raw = Data(#"{"schemaVersion":1,"bots":[{"memory":"缺少識別碼"}],"conversations":{}}"#.utf8)
+        try fixture.repository.write(raw)
+        let folder = fixture.directory.url.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+
+        let center = fixture.makeCenter()
+        try center.create(fixture.configuration())
+        XCTAssertTrue(center.persistenceError?.contains("備份失敗") == true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder)
+        try center.create(fixture.configuration("第二位"))
+        XCTAssertEqual(try Data(contentsOf: fixture.repository.fileURL), raw)
+    }
+
     func testWriteFailureIsVisibleThroughCenterAndChangeNotification() async throws {
         let fixture = try BotCenterFixture()
         let parent = fixture.directory.url.appendingPathComponent("檔案")

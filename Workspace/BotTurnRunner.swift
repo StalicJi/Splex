@@ -3,6 +3,8 @@ import Foundation
 import os
 
 final class BotTurnRunner: BotTurnRunning {
+    static let terminationWait: DispatchTimeInterval = .seconds(2)
+
     private struct State: Sendable {
         var child: pid_t?
         var cleanup: DispatchGroup?
@@ -36,7 +38,14 @@ final class BotTurnRunner: BotTurnRunning {
     }
 
     func stop(force: Bool) {
-        let cleanup = state.withLock { state in
+        let cleanup = signalStop(force: force)
+        if force { _ = cleanup?.wait(timeout: .now() + Self.terminationWait) }
+    }
+
+    func requestForceStop() -> DispatchGroup? { signalStop(force: true) }
+
+    private func signalStop(force: Bool) -> DispatchGroup? {
+        state.withLock { state in
             if !state.stopped, !state.timedOut { state.stopped = true }
             if force || state.killAt == nil {
                 if let child = state.child { group.send(child, force ? SIGKILL : SIGTERM) }
@@ -44,7 +53,6 @@ final class BotTurnRunner: BotTurnRunning {
             }
             return state.cleanup
         }
-        if force { cleanup?.wait() }
     }
 
     private func runBlocking(_ request: BotTurnRequest, onTimeout: @escaping @Sendable () -> Void) -> BotTurnResult {
@@ -59,6 +67,10 @@ final class BotTurnRunner: BotTurnRunning {
             cleanup.leave()
         }
         do {
+            try state.withLock { state in
+                guard !state.stopped else { throw BotProcessFailure.stopped }
+                state.cleanup = cleanup
+            }
             try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: 0o700])
             let arguments = try Self.arguments(for: request, temporary: temporary)
@@ -71,7 +83,6 @@ final class BotTurnRunner: BotTurnRunning {
                 let child = try BotTurnProcess.spawn(arguments: arguments, environment: variables,
                                                      directory: request.directory, io: descriptors)
                 state.child = child
-                state.cleanup = cleanup
                 return child
             }
             io.closeChildEnds()

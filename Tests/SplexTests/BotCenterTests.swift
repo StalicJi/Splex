@@ -3,6 +3,24 @@ import XCTest
 
 @MainActor
 final class BotCenterTests: XCTestCase {
+    func testMemoryLimitIsAvailableToChatUI() async {
+        XCTAssertEqual(BotCenter.memoryLimit, 8_000)
+    }
+
+    func testSimulatedDirectChatDefaultsToTenMinutesAndAllowsExplicitTimeout() async throws {
+        let fixture = try BotCenterFixture()
+        let center = fixture.center
+        let bot = try fixture.createBot()
+        try center.send("預設", to: bot.id)
+        let first = try await fixture.runner(0)
+        XCTAssertEqual(first.request?.timeout, .seconds(600))
+        try center.send("自訂", to: bot.id, options: .init(timeout: .seconds(42)))
+        first.finish(.stopped)
+        let second = try await fixture.runner(1)
+        XCTAssertEqual(second.request?.timeout, .seconds(42))
+        second.finish(.stopped)
+    }
+
     func testSimulatedStopIgnoresLateReplyAndRetainsSlotUntilCleanup() async throws {
         let fixture = try BotCenterFixture()
         let center = fixture.center
