@@ -58,6 +58,19 @@ final class FakeTerminalSession: TerminalSession {
     private(set) var closeCount = 0
     private(set) var sentTexts: [String] = []
 
+    var trustScreenText = ""
+    var hasUserInteraction = false
+    var blockedTrustKey: TerminalPromptKey?
+    private(set) var trustKeys: [TerminalPromptKey] = []
+
+    func activeScreenText() -> String { trustScreenText }
+
+    func sendPromptKey(_ key: TerminalPromptKey) -> Bool {
+        guard blockedTrustKey != key else { return false }
+        trustKeys.append(key)
+        return true
+    }
+
     var isClosed: Bool { closeCount > 0 }
 
     init(configuration: TerminalSessionConfiguration, view: NSView = NSView(), focusView: NSView? = nil) {

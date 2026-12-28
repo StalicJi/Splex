@@ -70,3 +70,54 @@ final class CodexFolderTrustTests: XCTestCase {
         return text
     }
 }
+
+extension CodexFolderTrustTests {
+    func testManualWorkspaceOverridePreservesUntrustedProjectsAndAmbiguousConfig() throws {
+        let fixture = try TrustFolderFixture()
+        let directory = try fixture.directory("parent/proj '雙\" 引號")
+        let parent = directory.deletingLastPathComponent()
+        let config = try fixture.directory(".codex").appendingPathComponent("config.toml")
+        let alias = fixture.root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: directory)
+        let quoted = directory.path.replacingOccurrences(of: "\"", with: "\\\"")
+        let direct = "[projects.\"\(quoted)\"]\ntrust_level = \"untrusted\""
+        XCTAssertTrue(CodexFolderTrust.allowsWorkspaceOverride(for: directory.path, config: config))
+        let cases: [(String, Bool)] = [
+            (direct, false),
+            ("[projects.\"\(quoted)/\"]\ntrust_level = \"untrusted\"", false),
+            ("[projects.\"\(parent.path)\"]\ntrust_level = \"untrusted\"", false),
+            ("[projects.\"\(quoted)2\"]\ntrust_level = \"untrusted\"", true),
+            ("projects = {test = { trust_level = \"untrusted\" }}", false),
+            ("[projects.'\(parent.path)']\ntrust_level = \"untrusted\"", false),
+            ("something = 1 # untrusted", false),
+            ("# trust_level = \"untrusted\" " + #"\u \U \x """ '''"#, true),
+            ("approval_policy = \"untrusted\"", true),
+            (#"trust_level="\u0075ntrusted""#, false),
+            (#"trust_level="\U00000075ntrusted""#, false),
+            (#"trust_level="\x75ntrusted""#, false),
+            ("trust_level = \"\"\"\\\n untrusted\"\"\"", false),
+            ("notes = \"\"\"\n[projects.\"\(quoted)2\"]\n\"\"\"\n" + direct, false),
+            (direct + "\nnotes = '''\n[projects.\"\(quoted)2\"]\n'''", false),
+            ("notes = \"\"\"only plain words\"\"\"", false),
+            ("notes = '''only plain words'''", false),
+        ]
+        let agents = NewWorkspaceAgents(home: fixture.root, defaults: nil)
+        for (content, allowed) in cases {
+            try content.write(to: config, atomically: true, encoding: .utf8)
+            XCTAssertEqual(CodexFolderTrust.allowsWorkspaceOverride(for: directory.path, config: config), allowed, content)
+            let launch = try XCTUnwrap(agents.launch(.init(agent: .codex, model: nil), directory: directory.path))
+            XCTAssertEqual(launch.environment[CodexFolderTrust.environmentKey],
+                           allowed ? CodexFolderTrust.override(for: directory.path) : nil)
+            XCTAssertEqual(try XCTUnwrap(launch.command).contains(#"-c "$SPLEX_CODEX_TRUST""#), allowed)
+            XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), content)
+        }
+        try direct.write(to: config, atomically: true, encoding: .utf8)
+        XCTAssertFalse(CodexFolderTrust.allowsWorkspaceOverride(for: alias.path, config: config))
+        try "[projects.\"\(alias.path)\"]\ntrust_level = \"untrusted\""
+            .write(to: config, atomically: true, encoding: .utf8)
+        XCTAssertFalse(CodexFolderTrust.allowsWorkspaceOverride(for: alias.path, config: config))
+        try FileManager.default.removeItem(at: config)
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: false)
+        XCTAssertFalse(CodexFolderTrust.allowsWorkspaceOverride(for: directory.path, config: config))
+    }
+}

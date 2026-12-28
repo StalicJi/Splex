@@ -47,6 +47,55 @@ enum CodexFolderTrust {
         return "projects={\(entries.joined(separator: ","))}"
     }
 
+    /// 手動新增 Workspace 時，設定檔若有無法確定範圍的拒絕信任，就交由 codex 自行詢問。
+    static func allowsWorkspaceOverride(for workingDirectory: String, config: URL) -> Bool {
+        var info = stat()
+        if lstat(config.path, &info) != 0 { return errno == ENOENT }
+        guard stat(config.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              let text = try? String(contentsOf: config, encoding: .utf8) else { return false }
+
+        let standardized = (workingDirectory as NSString).standardizingPath
+        let entered = (workingDirectory as NSString).expandingTildeInPath
+        let original = URL(fileURLWithPath: entered).standardizedFileURL.path
+        var paths = [entered, original, standardized]
+        if let resolved = realpath(standardized, nil) {
+            paths.append(String(cString: resolved))
+            free(resolved)
+        }
+
+        // 只辨認 codex 寫出的表頭與單行設定。跳脫與多行字串一律交給 codex。
+        let projectHeader = try! NSRegularExpression(pattern: #"^\[projects\.("(?:[^"\\]|\\["\\])*")\]$"#)
+        let deny = #"^trust_level[ \t]*=[ \t]*"untrusted"$"#
+        let approval = #"^approval_policy[ \t]*=[ \t]*"untrusted"$"#
+        let ambiguous = [#"\u"#, #"\U"#, #"\x"#, "\"\"\"", String(repeating: "'", count: 3)]
+        var project: String?
+        for line in text.split(whereSeparator: \.isNewline) {
+            let line = line.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#") { continue }
+            if ambiguous.contains(where: line.contains) { return false }
+            if line.hasPrefix("[") {
+                let range = NSRange(line.startIndex..., in: line)
+                if let match = projectHeader.firstMatch(in: line, range: range),
+                   let value = Range(match.range(at: 1), in: line) {
+                    project = try? JSONDecoder().decode(String.self, from: Data(line[value].utf8))
+                } else {
+                    project = nil
+                }
+            }
+            guard line.contains("untrusted") else { continue }
+            if line.range(of: approval, options: .regularExpression) != nil { continue }
+            guard line.range(of: deny, options: .regularExpression) != nil, let project, project.hasPrefix("/") else {
+                return false
+            }
+            let projectPaths = [project, URL(fileURLWithPath: project).standardizedFileURL.path]
+            if projectPaths.contains(where: { root in
+                let prefix = root.hasSuffix("/") ? root : root + "/"
+                return paths.contains { ($0 + "/").hasPrefix(prefix) }
+            }) { return false }
+        }
+        return true
+    }
+
     /// TOML basic string：反斜線、雙引號與控制字元要跳脫。
     private static func tomlString(_ text: String) -> String {
         var escaped = ""

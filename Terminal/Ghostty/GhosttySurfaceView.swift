@@ -25,6 +25,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     var onApplicationDidBecomeActive: (() -> Void)?
     /// 使用者把輸入送進終端機時呼叫：按鍵（只按修飾鍵不算）、貼上、拖放。
     var onUserInput: (() -> Void)?
+    private(set) var hasUserInteraction = false
     var makeContextMenu: ((_ link: TerminalLink?, _ hadSelection: Bool) -> NSMenu?)?
     var standardPasteboardOverride: NSPasteboard?
 
@@ -232,6 +233,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     override func mouseDown(with event: NSEvent) {
+        hasUserInteraction = true
         sendMouseButton(GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_LEFT, event: event)
     }
 
@@ -240,6 +242,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        hasUserInteraction = true
         window?.makeFirstResponder(self)
         let captured = isMouseCaptured
         rightClickBypassedCapture = captured && canShowContextMenu(for: event, mouseCaptured: captured)
@@ -269,6 +272,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        if event.type == .rightMouseDown { hasUserInteraction = true }
         guard event.type == .rightMouseDown, hasSurface, let makeContextMenu,
               canShowContextMenu(for: event, mouseCaptured: isMouseCaptured) else { return nil }
         window?.makeFirstResponder(self)
@@ -285,6 +289,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     override func otherMouseDown(with event: NSEvent) {
+        hasUserInteraction = true
         let button = GhosttyInput.mouseButton(fromButtonNumber: event.buttonNumber)
         sendMouseButton(GHOSTTY_MOUSE_PRESS, button: button, event: event)
     }
@@ -322,6 +327,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        hasUserInteraction = true
         guard let surface else { return }
         var deltaX = event.scrollingDeltaX
         var deltaY = event.scrollingDeltaY
@@ -402,6 +408,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     // MARK: - 鍵盤
 
     override func keyDown(with event: NSEvent) {
+        hasUserInteraction = true
         guard let surface else {
             interpretKeyEvents([event])
             return
@@ -552,6 +559,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     /// 以貼上的方式送出（遵循 bracketed paste），不會自動執行。
     @discardableResult
     func insertDroppedContent(from pasteboard: NSPasteboard) -> Bool {
+        hasUserInteraction = true
         guard let surface, let text = TerminalDropContent.text(from: pasteboard) else { return false }
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
         window?.makeFirstResponder(self)
@@ -566,6 +574,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     @objc func paste(_ sender: Any?) {
+        hasUserInteraction = true
         performBindingAction("paste_from_clipboard")
         onUserInput?()
     }
@@ -622,6 +631,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
 extension GhosttySurfaceView: @preconcurrency NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
+        hasUserInteraction = true
         let text: String
         switch string {
         case let attributed as NSAttributedString: text = attributed.string
