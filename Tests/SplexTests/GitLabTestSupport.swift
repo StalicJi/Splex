@@ -111,22 +111,31 @@ final class GitLabFakeTransport: GitLabTransport, @unchecked Sendable {
         return held.filter { $0.key == key }.count
     }
 
-    func release(_ key: String, json: String) {
+    func release(_ key: String, json: String, status: Int = 200, headers: [String: String] = [:]) {
         lock.lock()
         // 清單的兩個 scope 是接連送出的：放行第一個後，第二個直接照同樣內容回應。
-        rules[key] = .respond(json)
+        rules[key] = status == 200 ? .respond(json) : .status(status)
         let released = held.filter { $0.key == key }
         held.removeAll { $0.key == key }
         lock.unlock()
         for entry in released {
-            entry.continuation.resume(returning: Self.response(json))
+            entry.continuation.resume(returning: GitLabResponse(status: status, headers: headers, body: Data(json.utf8)))
         }
     }
 
     static func key(for url: URL) -> String {
         let path = url.path
         if path.hasSuffix("/user") { return "user" }
-        if path.hasSuffix("/issues") { return "issues" }
+        if path.hasSuffix("/issues") {
+            let encoded = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? path
+            for prefix in ["/projects/", "/repos/"] {
+                if let start = encoded.range(of: prefix)?.upperBound {
+                    let project = String(encoded[start...].dropLast("/issues".count))
+                    return "project-issues/\(project.removingPercentEncoding ?? project)"
+                }
+            }
+            return "issues"
+        }
         if path.hasSuffix("/discussions") {
             let parts = path.split(separator: "/")
             return "discussions/\(parts[parts.count - 2])"
@@ -202,12 +211,12 @@ enum GitLabJSON {
 
     static func issue(
         id: Int, kind: String = "task", updated: Int = 1, project: String = "g/p",
-        closedAt: String? = nil, comments: Int = 0
+        closedAt: String? = nil, comments: Int = 0, title: String? = nil, description: String = ""
     ) -> String {
         let closedFields = closedAt.map { #""state":"closed","closed_at":"\#($0)","# } ?? #""state":"opened","#
         return """
-        {"id":\(id),"iid":\(id),"project_id":42,"title":"t\(id)","issue_type":"\(kind)",\(closedFields)"user_notes_count":\(comments),
-        "web_url":"http://gitlab.internal/\(project)/-/issues/\(id)",
+        {"id":\(id),"iid":\(id),"project_id":42,"title":"\(title ?? "t\(id)")","issue_type":"\(kind)",\(closedFields)"user_notes_count":\(comments),
+        "web_url":"http://gitlab.internal/\(project)/-/issues/\(id)","description":"\(description)",
         "updated_at":"2026-01-\(String(format: "%02d", updated))T00:00:00Z",
         "author":{"id":1,"username":"alice"},"assignees":[],"labels":[]}
         """
@@ -221,9 +230,9 @@ enum GitLabJSON {
     }
 
     static func note(
-        id: Int, body: String, system: Bool = false, created: String = "2026-01-01T00:00:00Z"
+        id: Int, body: String, system: Bool = false, created: String = "2026-01-01T00:00:00Z", authorID: Int = 1
     ) -> String {
-        #"{"id":\#(id),"body":"\#(body)","system":\#(system),"created_at":"\#(created)","author":{"id":1,"username":"alice"}}"#
+        #"{"id":\#(id),"body":"\#(body)","system":\#(system),"created_at":"\#(created)","author":{"id":\#(authorID),"username":"alice"}}"#
     }
 
     static func thread(id: String, notes: [String]) -> String {

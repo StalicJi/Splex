@@ -49,10 +49,15 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 不同的置中說明；相同就不重建。
     private enum Message: Equatable {
         case loading
-        case empty(isTruncated: Bool)
+        case empty(String)
         case failure(GitLabError, IssueSource)
         /// 範圍說明同時比較 GitLab host 與文案顯示的資料夾。
         case scope(IssueScope, gitLabHost: String?, directory: String?)
+    }
+
+    private struct RefreshRequest {
+        var busyRelatedSource: IssueSource?
+        var busyProjectScope: IssueScope?
     }
 
     private enum ScopeAction {
@@ -89,6 +94,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 主視窗最後交來的作用中終端機位置。
     private(set) var location = IssueLocation(directory: nil, isSSHPane: false)
     private var isOpen = false
+    private(set) var filter: IssueListFilter
     /// 每次重新判斷就加一；結果回來時編號已變（位置又換了、清單關了）就不套用，舊結果仍會寫進 resolver 的快取。
     private var scopeGeneration = 0
     private var pendingTimer: Task<Void, Never>?
@@ -98,6 +104,9 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     let listView = GitLabListView()
     private(set) lazy var detailView = GitLabDetailView(openURL: openURL)
     private let messageView = NSView()
+    private var messageTopWithControls: NSLayoutConstraint?
+    private var messageTopWithoutControls: NSLayoutConstraint?
+    private var controlsWidth: NSLayoutConstraint?
     private let titleLabel = Typography.sectionHeader("GITLAB")
     /// 知道來源時取代標題文字；顏色由 `setSource` 依來源決定。
     private let sourceIcon = NSImageView()
@@ -128,6 +137,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         self.openWorkspaceSettings = openWorkspaceSettings
         self.pendingDelay = pendingDelay
         self.defaults = defaults
+        self.filter = IssueListFilter(defaults: defaults)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -144,6 +154,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         buildToolbar()
         buildBody(in: root)
         wireCallbacks()
+        gitLabBoard.setFilter(filter)
+        gitHubBoard.setFilter(filter)
         gitLabBoard.onChange = { [weak self] in self?.render() }
         gitHubBoard.onChange = { [weak self] in self?.render() }
         render()
@@ -209,16 +221,30 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
-        for subview in [splitView, messageView] {
+        let controls = listView.controls
+        for subview in [controls, splitView, messageView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             body.addSubview(subview)
-            NSLayoutConstraint.activate([
-                subview.leadingAnchor.constraint(equalTo: body.leadingAnchor),
-                subview.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-                subview.topAnchor.constraint(equalTo: body.topAnchor),
-                subview.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-            ])
         }
+        let controlWidth = controls.widthAnchor.constraint(equalToConstant: listView.frame.width)
+        controlsWidth = controlWidth
+        let projectMessageTop = messageView.topAnchor.constraint(equalTo: controls.bottomAnchor)
+        let scopeMessageTop = messageView.topAnchor.constraint(equalTo: body.topAnchor)
+        messageTopWithControls = projectMessageTop
+        messageTopWithoutControls = scopeMessageTop
+        NSLayoutConstraint.activate([
+            controls.topAnchor.constraint(equalTo: body.topAnchor),
+            controls.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            controlWidth,
+            splitView.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            splitView.topAnchor.constraint(equalTo: controls.bottomAnchor),
+            splitView.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            messageView.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            messageView.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            messageView.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+            scopeMessageTop,
+        ])
         NSLayoutConstraint.activate([
             toolbarView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbarView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -240,6 +266,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         listView.onClose = { [weak self] in self?.onClose?() }
         listView.onToggleClosed = { [weak self] kind in self?.toggleClosedCollapsed(for: kind) }
         listView.onSearchChange = { [weak self] in self?.render() }
+        listView.onFilterChange = { [weak self] filter in self?.selectFilter(filter) }
         detailView.onRetryNotes = { [weak self] in self?.currentBoard?.retryNotes() }
         detailView.onPost = { [weak self] target, body in self?.post(body, to: target) }
         detailView.onExpandThread = { [weak self] id in self?.setExpandedThread(id) }
@@ -271,7 +298,11 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 待定期間畫面上的單不一定屬於目前位置，所以沒有選取（⌘↩、⌥⌘C、拷貝連結跟著停用）。
     var selectedItem: GitLabItem? { isScopePending ? nil : currentBoard?.selectedItem }
 
-    var canRefresh: Bool { isOpen && !(currentBoard?.isLoading ?? false) }
+    var canRefresh: Bool {
+        guard isOpen else { return false }
+        guard let board = currentBoard else { return true }
+        return !board.isLoading || (filter == .all && !board.isProjectLoading)
+    }
 
     /// 選單「新增留言…」：我的單開著、有選取中的單時才可按。
     var canAddComment: Bool { isOpen && selectedItem != nil }
@@ -324,7 +355,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     /// 打開清單：判斷目前位置的範圍，範圍是專案時重新整理該來源（只限目前來源）。
     func open() {
         isOpen = true
-        resolveScope(refreshesSource: true, rechecksOrigin: true)
+        resolveScope(refresh: RefreshRequest(), rechecksOrigin: true)
     }
 
     func close() {
@@ -337,9 +368,13 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     /// ↻ 與「重試」：清掉目前目錄的 remote 快取重新判斷，範圍是專案時重新整理該來源。
     func refresh() {
-        guard isOpen else { return }
+        guard canRefresh else { return }
+        let board = currentBoard
+        let request = RefreshRequest(
+            busyRelatedSource: board?.isLoading == true ? board?.source : nil,
+            busyProjectScope: board?.isProjectLoading == true ? scope : nil)
         resolver.clearCache(for: location)
-        resolveScope(refreshesSource: true)
+        resolveScope(refresh: request)
     }
 
     /// 標題列選單用：只看快取，不執行任何程式；沒有足夠的快取時為 nil。和清單共用同一份快取與設定。
@@ -357,28 +392,40 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         guard location != self.location else { return }
         self.location = location
         guard isOpen else { return }
-        resolveScope(refreshesSource: false, rechecksOrigin: true)
+        resolveScope(rechecksOrigin: true)
     }
 
     /// GitLab 網址或 GitHub 勾選改變後重算範圍：先用快取的 remote（不重跑 git），沒有快取才完整判斷。
     func settingsDidChange() {
         guard isOpen else { return }
-        resolveScope(refreshesSource: false)
+        resolveScope()
     }
 
     func focusList() {
         view.window?.makeFirstResponder(listView.table)
     }
 
+    func selectFilter(_ filter: IssueListFilter) {
+        guard isOpen, filter != self.filter else { return }
+        self.filter = filter
+        defaults.set(filter.rawValue, forKey: IssueListFilter.defaultsKey)
+        gitLabBoard.setFilter(filter)
+        gitHubBoard.setFilter(filter)
+        render()
+    }
+
     func revealIssue(_ target: IssueCommentTarget) async -> Bool {
         let board = board(for: target.source)
-        if !board.visibleItems.contains(where: { $0.id == target.itemID }) {
+        if board.relatedItemInProject(withID: target.itemID) == nil {
             await board.waitForRefresh()
         }
         guard !Task.isCancelled, isOpen, !isScopePending,
               case .project(let source, let path) = scope, source == target.source,
               path.caseInsensitiveCompare(target.projectPath) == .orderedSame,
-              let item = board.visibleItems.first(where: { $0.id == target.itemID }) else { return false }
+              let item = board.relatedItemInProject(withID: target.itemID) else { return false }
+        if filter == .assignedToMe, !board.visibleItems.contains(where: { $0.id == item.id }) {
+            selectFilter(.related)
+        }
         listView.clearSearch()
         if item.isClosed { storeClosedCollapsed(false, for: [item.kind]) }
         board.select(item.id, byUser: true)
@@ -457,18 +504,18 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     ///
     /// `rechecksOrigin`：快取可能是舊的（Splex 開著時 remote 被改掉），所以切到 Workspace 或打開清單時，
     /// 先用快取顯示，同時在背景重新問一次 git，結果不同才換畫面。
-    private func resolveScope(refreshesSource: Bool, rechecksOrigin: Bool = false) {
+    private func resolveScope(refresh: RefreshRequest? = nil, rechecksOrigin: Bool = false) {
         cancelScopeResolution()
         let generation = scopeGeneration
         let location = location
         let settings = settings()
         if let cached = resolver.cachedScope(for: location, settings: settings) {
-            apply(cached, refreshesSource: refreshesSource)
+            apply(cached, refresh: refresh)
             guard rechecksOrigin else { return }
             Task { [weak self, resolver] in
                 let rechecked = await resolver.recheckedScope(for: location, settings: settings)
                 guard let self, generation == self.scopeGeneration, rechecked != self.scope else { return }
-                self.apply(rechecked, refreshesSource: refreshesSource)
+                self.apply(rechecked, refresh: refresh)
             }
             return
         }
@@ -485,7 +532,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             guard let self, generation == self.scopeGeneration else { return }
             self.cancelPendingTimer()
             self.isScopePending = false
-            self.apply(resolved, refreshesSource: refreshesSource)
+            self.apply(resolved, refresh: refresh)
         }
     }
 
@@ -502,7 +549,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     /// 專案範圍：該來源只看那個專案，還沒抓過（或打開清單、↻）就抓；另一個來源一張都不看。
     /// 其他範圍兩個來源都不看，畫面顯示說明。
-    private func apply(_ newScope: IssueScope, refreshesSource: Bool) {
+    private func apply(_ newScope: IssueScope, refresh: RefreshRequest?) {
         // 搜尋文字只對原本那個專案有意義，換範圍就清掉。
         if newScope != scope { listView.clearSearch() }
         scope = newScope
@@ -510,8 +557,9 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         if case .project(let source, let path) = newScope {
             let target = board(for: source)
             board(for: source == .gitLab ? .gitHub : .gitLab).setVisibility(.hidden)
-            target.setVisibility(.project(path))
-            if refreshesSource || target.state == .idle { target.refresh() }
+            target.setVisibility(.project(path), projectListIsActive: isOpen)
+            if target.state == .idle || (refresh != nil && refresh?.busyRelatedSource != source) { target.refresh() }
+            if refresh != nil && refresh?.busyProjectScope != newScope { target.refreshProject() }
         } else {
             gitLabBoard.setVisibility(.hidden)
             gitHubBoard.setVisibility(.hidden)
@@ -528,7 +576,15 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private func render() {
         guard isViewLoaded else { return }
         detailView.setActionsEnabled(!isScopePending)
-        refreshButton.isEnabled = !(currentBoard?.isLoading ?? false)
+        refreshButton.isEnabled = canRefresh
+        let hasProject = currentBoard != nil
+        listView.controls.isHidden = !hasProject
+        listView.filterControl.selectedSegment = filter.rawValue
+        if messageTopWithControls?.isActive != hasProject {
+            messageTopWithControls?.isActive = false
+            messageTopWithoutControls?.isActive = !hasProject
+            messageTopWithControls?.isActive = hasProject
+        }
         guard case .project(let source, let path) = scope, let board = currentBoard else {
             setTitle("我的單")
             if scope == .resolving {
@@ -543,24 +599,38 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         }
         setSource(source)
         let projectName = Self.lastPathComponent(board.visibleItems.first?.projectPath ?? path)
-        switch board.state {
-        case .idle, .loading(previous: nil):
+        let related = board.state
+        let project = filter == .all ? board.projectState : .idle
+        let isLoading = board.isLoading || (filter == .all && board.isProjectLoading)
+        let fetchedAt = [related.snapshot?.fetchedAt, project.snapshot?.fetchedAt].compactMap { $0 }.min()
+        let firstProjectFailure = project.snapshot == nil ? project.error : nil
+        let error = related.error ?? project.error
+
+        if !board.visibleItems.isEmpty {
+            showContent(in: board)
+        } else if isLoading || (related == .idle && project == .idle) {
             showMessage(.loading)
-            setSummary("讀取中…", projectName: projectName)
-        case .loading(previous: let snapshot?):
-            showItems(of: snapshot, in: board)
-            setSummary("讀取中…", projectName: projectName)
-        case .loaded(let snapshot):
-            showItems(of: snapshot, in: board)
-            setSummary(GitLabDisplayText.summary(
-                projectName: projectName, sections: board.visibleSections, fetchedAt: snapshot.fetchedAt))
-        case .failed(let error, previous: nil):
+        } else if let error, fetchedAt == nil || firstProjectFailure != nil {
             showMessage(.failure(error, source))
+        } else {
+            showMessage(.empty(filter.emptyMessage(isTruncated: board.visibleListIsTruncated, hasAccount: board.me != nil)))
+        }
+
+        if isLoading || (related == .idle && project == .idle) {
+            setSummary("讀取中…", projectName: projectName)
+        } else if let firstProjectFailure {
+            let reason = firstProjectFailure.presentation(for: source).message
+            let summary = "全部的單讀取失敗：\(Self.shortReason(of: reason))，目前只列出與你有關的單"
+            setSummary(summary)
+            failBadge.isHidden = false
+            summaryLabel.toolTip = reason
+        } else if let error, let fetchedAt {
+            setFailureSummary(error.presentation(for: source).message, projectName: projectName, fetchedAt: fetchedAt)
+        } else if error != nil {
             setSummary("讀取失敗")
-        case .failed(let error, previous: let snapshot?):
-            showItems(of: snapshot, in: board)
-            setFailureSummary(error.presentation(for: source).message, projectName: projectName,
-                              fetchedAt: snapshot.fetchedAt)
+        } else if let fetchedAt {
+            setSummary(GitLabDisplayText.summary(
+                projectName: projectName, sections: board.visibleSections, fetchedAt: fetchedAt))
         }
     }
 
@@ -569,17 +639,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         path.split(separator: "/").last.map(String.init) ?? path
     }
 
-    /// 來源有單但這個專案沒有時，顯示說明而不是空清單。
-    private func showItems(of snapshot: GitLabBoard.Snapshot, in board: GitLabBoard) {
-        if board.visibleItems.isEmpty {
-            showMessage(.empty(isTruncated: snapshot.isTruncated))
-        } else {
-            showContent(of: snapshot, in: board)
-        }
-    }
-
-    /// 清單顯示搜尋篩選後的單；有搜尋文字時已關閉的單一律展開（不改存的收合狀態），符合的已關閉單才看得到。
-    private func showContent(of snapshot: GitLabBoard.Snapshot, in board: GitLabBoard) {
+    /// 有搜尋文字時暫時展開已關閉的單，讓符合的結果看得到。
+    private func showContent(in board: GitLabBoard) {
         let query = listView.searchText
         let sections = IssueSearch.sections(of: board.visibleItems, matching: query)
         let isSearchActive = IssueSearch.isActive(query)
@@ -590,11 +651,15 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             board.select(selection, byUser: false)
             return
         }
+        if sections.isEmpty, board.visibleListIsTruncated {
+            showMessage(.empty(filter.emptyMessage(isTruncated: true, hasAccount: board.me != nil)))
+            return
+        }
         splitView.isHidden = false
         messageView.isHidden = true
         shownMessage = nil
         let now = Date()
-        listView.apply(sections: sections, collapsesClosed: collapsesClosed, isTruncated: snapshot.isTruncated,
+        listView.apply(sections: sections, collapsesClosed: collapsesClosed, isTruncated: board.visibleListIsTruncated,
                        selectedID: board.selectedID, isFresh: { [board] in board.isFresh($0) },
                        unreadCommentCount: { [board] in board.unreadCommentCount($0) }, now: now)
         let item = board.selectedItem
@@ -728,12 +793,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         switch message {
         case .loading:
             stack.addArrangedSubview(Self.centeredLabel("讀取中…", color: .secondaryLabelColor))
-        case .empty(let isTruncated):
-            stack.addArrangedSubview(Self.centeredLabel("這個專案沒有指派給你或你開的單。", color: .secondaryLabelColor))
-            if isTruncated {
-                stack.addArrangedSubview(Self.centeredLabel(
-                    "只抓了最近更新的 100 筆，這個專案的單可能沒有全部列出。", color: .secondaryLabelColor))
-            }
+        case .empty(let text):
+            stack.addArrangedSubview(Self.centeredLabel(text, color: .secondaryLabelColor))
         case .failure(let error, let source):
             addFailure(error.presentation(for: source), to: stack)
         case .scope(let scope, let gitLabHost, let directory):
@@ -923,6 +984,10 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 
     func splitView(_ splitView: NSSplitView, canCollapseSubview subview: NSView) -> Bool { false }
+
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        controlsWidth?.constant = listView.frame.width
+    }
 
     /// 視窗大小改變時清單欄保持原寬（第一次排版用預設寬），多出來或不足的給詳細內容。
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {

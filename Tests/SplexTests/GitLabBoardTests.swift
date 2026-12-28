@@ -48,6 +48,7 @@ final class GitLabBoardTests: XCTestCase {
             now: { Date(timeIntervalSince1970: 5_000) })
         configure(&environment)
         board = GitLabBoard(environment: environment)
+        board.setFilter(.related)
         board.setVisibility(.all)
         board.onChange = { [unowned self] in changeCount += 1 }
     }
@@ -650,6 +651,8 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertNil(board.notesState(for: 1))
         XCTAssertEqual(board.visibility, .project("group/a"))
         XCTAssertEqual(defaults.dictionary(forKey: "SplexGitLabSeen") as? [String: Double], seenBefore)
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 99, project: "group/a")])))
+        await refreshAndWait()
         XCTAssertTrue(board.isFresh(GitLabTestFixtures.item(id: 99)), "基準還在，沒看過的單仍算新動態")
     }
 
@@ -746,7 +749,7 @@ final class GitLabBoardTests: XCTestCase {
         XCTAssertEqual(transport.postCount(comments), 0)
     }
 
-    private func loadSuggestedReply() async {
+    private func loadSuggestedReply(updated: Int = 1) async {
         board.onIssueComment = { _ in }
         board.isAutoDraftEnabled = { true }
         board.issueDrafter = IssueReplyDrafter(usage: { provider in
@@ -756,7 +759,7 @@ final class GitLabBoardTests: XCTestCase {
         transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
         transport.set("discussions/1", .respond("[]"))
         await refreshAndWait()
-        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, comments: 1)])))
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1, updated: updated, comments: 1)])))
         transport.set("discussions/1", .respond(JSON.discussions("請 @me 核對版本")))
         await refreshAndWait()
         await waitUntil { self.board.canAdoptSuggestion(for: 1) }
@@ -962,5 +965,312 @@ final class GitLabBoardTests: XCTestCase {
 
     private func JSON_item(updated: Int) -> GitLabItem {
         GitLabTestFixtures.item(id: 1, updatedAt: Date(timeIntervalSince1970: TimeInterval(updated)))
+    }
+}
+
+private actor HeldProjectIssueProvider: IssueProvider {
+    private(set) var paths: [String] = []
+    private var pending: [Int: CheckedContinuation<GitLabItemList, Never>] = [:]
+
+    func projectItems(projectPath: String) async throws(GitLabError) -> GitLabItemList {
+        await withCheckedContinuation { continuation in
+            pending[paths.count] = continuation
+            paths.append(projectPath)
+        }
+    }
+
+    func release(_ index: Int, itemID: Int) {
+        guard let continuation = pending.removeValue(forKey: index) else { return }
+        let item = GitLabTestFixtures.item(id: itemID, projectPath: paths[index])
+        continuation.resume(returning: GitLabItemList(items: [item], isTruncated: false))
+    }
+
+    func currentUser() async throws(GitLabError) -> GitLabUser {
+        GitLabUser(id: 9, username: "me", name: nil)
+    }
+
+    func openItems() async throws(GitLabError) -> GitLabItemList {
+        GitLabItemList(items: [], isTruncated: false)
+    }
+
+    func recentNotes(for item: GitLabItem) async throws(GitLabError) -> GitLabNotes {
+        GitLabNotes(notes: [], hasMore: false)
+    }
+
+    func postComment(_ body: String, on item: GitLabItem, to target: IssueReplyTarget) async throws(GitLabError) {}
+}
+
+extension GitLabBoardTests {
+    private func showAllProjectIssues(_ path: String = "g/p") {
+        board.setFilter(.all)
+        board.setVisibility(.project(path), projectListIsActive: true)
+    }
+
+    func testAllUsesRelatedVersionForSeenAndRejectsOutdatedAdoptedDraft() async {
+        board.setVisibility(.project("g/p"))
+        await loadSuggestedReply(updated: 2)
+        let target = IssueReplyTarget.thread("d1")
+        XCTAssertEqual(board.adoptSuggestion(for: 1), target)
+        let endpoint = "discussions/1/d1/notes"
+        transport.set("project-issues/g/p", .respond(JSON.list([
+            JSON.issue(id: 1, updated: 5, comments: 12, description: "專案清單較新的說明"),
+        ])))
+        showAllProjectIssues()
+        await waitUntil { !self.board.isProjectLoading }
+
+        XCTAssertEqual(board.visibleItems.map(\.id), [1])
+        XCTAssertEqual(board.selectedItem?.description, "")
+        XCTAssertEqual(board.selectedItem?.commentCount, 1)
+        if let item = board.selectedItem {
+            XCTAssertTrue(board.isFresh(item))
+            XCTAssertEqual(board.unreadCommentCount(item), 1)
+        }
+        board.select(1, byUser: true)
+        let seenTimes = defaults.dictionary(forKey: "SplexGitLabSeen")
+        let related = loadedSnapshot()?.items.first
+        XCTAssertEqual(seenTimes?["1"] as? Double, related?.updatedAt.timeIntervalSince1970)
+        XCTAssertEqual(defaults.dictionary(forKey: "SplexGitLabSeenComments")?["1"] as? Int, 1)
+
+        transport.set("issues", .respond(JSON.list([
+            JSON.issue(id: 1, updated: 6, comments: 1, description: "重新整理後的說明"),
+        ])))
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedItem?.description, "重新整理後的說明")
+        let posted = await board.post("使用舊說明的草稿", to: target)
+        XCTAssertFalse(posted)
+        XCTAssertEqual(board.postState(for: IssueReplyKey(itemID: 1, target: target)), .failed(.replyDraftOutdated))
+        XCTAssertEqual(transport.postCount(endpoint), 0)
+    }
+
+    func testAllProjectItemsStayOutsideUnreadAndActivity() async throws {
+        var notices: [IssueCommentNotice] = []
+        board.onIssueComment = { notices.append($0) }
+        let drafts = Counter()
+        board.isAutoDraftEnabled = { true }
+        board.issueDrafter = IssueReplyDrafter(usage: { source in
+            AgentUsage(provider: source, fiveHour: AgentUsageWindow(usedPercent: 20, resetsAt: nil),
+                       weekly: nil, updatedAt: Date())
+        }, run: { _, _ in
+            drafts.increment()
+            return #"{"body":"測試草稿","toConfirm":""}"#
+        })
+        let otherProject = JSON.issue(id: 2, project: "g/other")
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1), otherProject])))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond("[]"))
+        await refreshAndWait()
+        XCTAssertEqual(board.unreadTotal, 0)
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1), otherProject, JSON.issue(id: 3)])))
+        await refreshAndWait()
+        let otherItem = try XCTUnwrap(loadedSnapshot()?.items.first { $0.id == 2 })
+        let originalUnread = board.unreadProjects
+        XCTAssertEqual(board.unreadTotal, 1)
+
+        let closedAt = Date().addingTimeInterval(-60).ISO8601Format()
+        let projectOnly = (10...20).map { id in
+            JSON.issue(id: id, updated: 12, closedAt: id == 20 ? closedAt : nil, comments: 5)
+        }
+        transport.set("discussions/20", .respond(JSON.discussions("請 @me 核對")))
+        transport.set("project-issues/g/p", .respond(JSON.list(projectOnly)))
+        showAllProjectIssues()
+        await waitUntil { !self.board.isProjectLoading }
+        let closed = try XCTUnwrap(board.visibleItems.first { $0.id == 20 })
+        XCTAssertFalse(board.isFresh(closed))
+        XCTAssertEqual(board.unreadCommentCount(closed), 0)
+        XCTAssertFalse(board.isFresh(otherItem))
+        XCTAssertEqual(board.unreadTotal, 1)
+        XCTAssertEqual(board.unreadProjects, originalUnread)
+
+        board.select(20, byUser: true)
+        await waitUntil { self.isLoaded(20) }
+        XCTAssertNil(defaults.dictionary(forKey: "SplexGitLabSeen")?["20"])
+        XCTAssertNil(defaults.dictionary(forKey: "SplexGitLabSeenComments")?["20"])
+        XCTAssertEqual(board.unreadProjects, originalUnread)
+        XCTAssertTrue(notices.isEmpty)
+        XCTAssertEqual(drafts.count, 0)
+        XCTAssertTrue(board.itemsWithReadyDrafts.isEmpty)
+        XCTAssertNil(board.suggestion(for: 20))
+    }
+
+    func testRefreshPreservesProjectOnlySelectionNotesAndDraftAndCanPost() async throws {
+        var notices: [IssueCommentNotice] = []
+        board.onIssueComment = { notices.append($0) }
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
+        transport.set("discussions/1", .respond("[]"))
+        await refreshAndWait()
+        transport.set("project-issues/g/p", .respond(JSON.list([JSON.issue(id: 2, comments: 5)])))
+        transport.set("discussions/2", .hold)
+        showAllProjectIssues()
+        await waitUntil { !self.board.isProjectLoading }
+        let key = IssueReplyKey(itemID: 2, target: .newComment)
+        board.select(2, byUser: true)
+        board.setDraft("我補上驗證結果", for: key)
+        await waitUntil { self.transport.heldCount("discussions/2") == 1 }
+        let relatedRequestCount = transport.requestCount("issues")
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 2)
+        XCTAssertEqual(board.draft(for: key), "我補上驗證結果")
+        XCTAssertEqual(board.notesState(for: 2), .loading)
+        XCTAssertGreaterThan(transport.requestCount("issues"), relatedRequestCount)
+        XCTAssertEqual(transport.requestCount("discussions/2"), 1)
+        let oldNotes = (1...5).map { JSON.note(id: $0, body: "先前留言 \($0)", created: "1970-01-01T00:00:00Z") }
+        let history = JSON.discussion(id: "d1", notes: oldNotes)
+        transport.release("discussions/2", json: history)
+        await waitUntil { self.isLoaded(2) }
+        let loaded = board.notesState(for: 2)
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 2)
+        XCTAssertEqual(board.draft(for: key), "我補上驗證結果")
+        XCTAssertEqual(board.notesState(for: 2), loaded)
+        XCTAssertEqual(transport.requestCount("discussions/2"), 1)
+
+        transport.set("notes/2", .status(201))
+        let posted = await board.post("我補上驗證結果", to: .newComment)
+        XCTAssertTrue(posted)
+        XCTAssertEqual(transport.postCount("notes/2"), 1)
+        let request = try XCTUnwrap(transport.lastPost("notes/2"))
+        XCTAssertTrue(request.url.path.hasSuffix("/projects/42/issues/2/notes"))
+        let json = try JSONSerialization.jsonObject(with: request.json) as? [String: String]
+        XCTAssertEqual(json?["body"], "我補上驗證結果")
+
+        let ownNote = JSON.note(id: 6, body: "我補上驗證結果", authorID: 9)
+        transport.set("discussions/2", .respond(JSON.discussion(id: "d1", notes: oldNotes + [ownNote])))
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1), JSON.issue(id: 2, comments: 6)])))
+        await refreshAndWait()
+        await settle()
+        XCTAssertEqual(board.unreadTotal, 1, "進入相關清單時是一張新單")
+        XCTAssertEqual(board.selectedItem.map(board.unreadCommentCount), 0)
+        XCTAssertTrue(notices.isEmpty, "自己的留言未通知")
+
+        let newNote = JSON.note(id: 7, body: "我來複查結果", created: "2026-01-02T00:00:00Z")
+        transport.set("discussions/2", .respond(JSON.discussion(id: "d1", notes: oldNotes + [ownNote, newNote])))
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1), JSON.issue(id: 2, comments: 7)])))
+        await refreshAndWait()
+        await waitUntil { notices.count == 1 }
+        XCTAssertEqual(notices.map(\.note.id), [7])
+        XCTAssertEqual(board.selectedItem.map(board.unreadCommentCount), 1)
+    }
+
+    private enum ProjectInterruption: CaseIterable {
+        case changeProject, changeFilter, close, disable, resetURL
+
+        var restarts: Bool { self != .disable && self != .resetURL }
+    }
+
+    private func interruptProjectLoad(_ interruption: ProjectInterruption) {
+        switch interruption {
+        case .changeProject:
+            board.setVisibility(.project("g/other"), projectListIsActive: true)
+            board.setVisibility(.project("g/p"), projectListIsActive: true)
+        case .changeFilter:
+            board.setFilter(.related)
+            XCTAssertFalse(board.isProjectLoading)
+            board.refreshProject()
+            XCTAssertFalse(board.isProjectLoading)
+            board.setFilter(.all)
+        case .close:
+            board.cancelAll()
+            board.refreshProject()
+            XCTAssertFalse(board.isProjectLoading)
+            board.setVisibility(.project("g/p"), projectListIsActive: true)
+        case .disable:
+            GitLabPreferences(defaults: defaults).setEnabled(false)
+            board.clearData()
+        case .resetURL:
+            GitLabPreferences(defaults: defaults).save(URL(string: "http://changed.internal"))
+            board.reset()
+        }
+    }
+
+    func testCancelledProjectRequestsIgnoreLateProviderResultsAfterReturningToSameProject() async {
+        for interruption in ProjectInterruption.allCases {
+            let provider = HeldProjectIssueProvider()
+            makeBoard(baseURL: URL(string: "http://gitlab.internal")) { environment in
+                environment.makeProvider = { _, _, _ in provider }
+            }
+            GitLabPreferences(defaults: defaults).setEnabled(true)
+            showAllProjectIssues()
+            await waitForProjectProvider(provider, count: 1)
+
+            if interruption == .changeProject {
+                board.setVisibility(.project("g/other"), projectListIsActive: true)
+                await waitForProjectProvider(provider, count: 2)
+                await provider.release(1, itemID: 30)
+                await waitUntil { self.board.visibleItems.map(\.id) == [30] }
+                board.setVisibility(.project("g/p"), projectListIsActive: true)
+            } else {
+                interruptProjectLoad(interruption)
+            }
+            if interruption.restarts {
+                let index = interruption == .changeProject ? 2 : 1
+                await waitForProjectProvider(provider, count: index + 1)
+                await provider.release(index, itemID: 20)
+                await waitUntil { self.board.visibleItems.map(\.id) == [20] }
+            }
+            await provider.release(0, itemID: 10)
+            await settle()
+            XCTAssertEqual(board.visibleItems.map(\.id), interruption.restarts ? [20] : [], "\(interruption)")
+            XCTAssertFalse(board.isProjectLoading)
+        }
+    }
+
+    private func waitForProjectProvider(_ provider: HeldProjectIssueProvider, count: Int) async {
+        for _ in 0..<400 {
+            if await provider.paths.count == count { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        let paths = await provider.paths
+        XCTAssertEqual(paths.count, count)
+    }
+
+    func testCancelledProjectRequestsDoNotFetchNextPage() async {
+        for interruption in ProjectInterruption.allCases {
+            makeBoard(baseURL: URL(string: "http://gitlab.internal"))
+            GitLabPreferences(defaults: defaults).setEnabled(true)
+            let key = "project-issues/g/p"
+            let previousCount = transport.requestCount(key)
+            transport.set(key, .hold)
+            transport.set("project-issues/g/other", .respond("[]"))
+            showAllProjectIssues()
+            await waitUntil { self.transport.heldCount(key) == 1 }
+
+            transport.set(key, .respond(JSON.list([JSON.issue(id: 20)])))
+            interruptProjectLoad(interruption)
+            if interruption.restarts {
+                await waitUntil { self.board.visibleItems.map(\.id) == [20] }
+            }
+            transport.release(key, json: JSON.list([JSON.issue(id: 10)]), headers: ["x-next-page": "2"])
+            await settle()
+            XCTAssertEqual(transport.requestCount(key) - previousCount, interruption.restarts ? 3 : 1, "\(interruption)")
+            XCTAssertEqual(board.visibleItems.map(\.id), interruption.restarts ? [20] : [], "\(interruption)")
+        }
+    }
+
+    func testAccountChangeClearsProjectAndNotesButFirstAccountDoesNot() async {
+        makeBoard(baseURL: URL(string: "http://gitlab.internal")) { $0.refetchesUserEachRefresh = true }
+        transport.set("issues", .respond(JSON.list([JSON.issue(id: 1)])))
+        transport.set("project-issues/g/p", .respond(JSON.list([JSON.issue(id: 2)])))
+        transport.set("discussions/1", .respond("[]"))
+        transport.set("discussions/2", .respond(JSON.discussions("甲的留言")))
+        showAllProjectIssues()
+        await waitUntil { self.firstBody(2) == "甲的留言" }
+        XCTAssertNil(board.me)
+        await refreshAndWait()
+        XCTAssertEqual(board.me?.id, 9)
+        XCTAssertEqual(board.visibleItems.map(\.id), [1, 2])
+        XCTAssertEqual(board.selectedID, 2)
+        XCTAssertEqual(firstBody(2), "甲的留言")
+        XCTAssertEqual(transport.requestCount("project-issues/g/p"), 2)
+
+        transport.set("user", .respond(JSON.user(id: 21)))
+        transport.set("project-issues/g/p", .status(500))
+        await refreshAndWait()
+        await waitUntil { !self.board.isProjectLoading }
+        XCTAssertEqual(board.me?.id, 21)
+        XCTAssertNotNil(board.projectState.error)
+        XCTAssertNil(board.projectState.snapshot)
+        XCTAssertEqual(board.visibleItems.map(\.id), [1])
+        XCTAssertNil(board.notesState(for: 2))
+        XCTAssertEqual(transport.requestCount("project-issues/g/p"), 3)
     }
 }

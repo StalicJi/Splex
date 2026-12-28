@@ -39,6 +39,7 @@ final class GitLabCoverTests: XCTestCase {
         try await super.setUp()
         suiteName = "SplexTests-\(UUID())"
         defaults = UserDefaults(suiteName: suiteName)
+        defaults.set(IssueListFilter.related.rawValue, forKey: IssueListFilter.defaultsKey)
         preferences = GitLabPreferences(defaults: defaults)
         preferences.save(Self.gitLabURL)
         transport = GitLabFakeTransport()
@@ -115,7 +116,8 @@ final class GitLabCoverTests: XCTestCase {
         let controller = MainWindowController(
             manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, makeGitRepository: { _ in NotARepository() }, reviewComments: book,
-            git: git, logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver)
+            git: git, logRoot: TestCheckLogs.root, gitLab: board, gitHub: gitHubBoard, scopeResolver: scopeResolver,
+            issueListDefaults: defaults)
         self.controller = controller
         let window = try XCTUnwrap(controller.window)
         window.setFrameAutosaveName("")
@@ -829,6 +831,14 @@ final class GitLabCoverTests: XCTestCase {
         XCTAssertTrue(content.isShowingGitLab)
         XCTAssertEqual(content.gitLab.selectedItem?.id, 502)
         XCTAssertTrue(opened.isEmpty)
+
+        content.gitLab.selectFilter(.assignedToMe)
+        XCTAssertNil(content.gitLab.selectedItem)
+        await controller.revealIssueComment(target)
+        XCTAssertEqual(content.gitLab.filter, .related)
+        XCTAssertEqual(content.gitLab.selectedItem?.id, 502)
+        XCTAssertEqual(IssueListFilter(defaults: defaults), .related)
+        XCTAssertTrue(opened.isEmpty)
     }
 
     func testInspectorDraftMatchesWorkspaceProjectAndOpensExactIssue() async throws {
@@ -882,6 +892,16 @@ final class GitLabCoverTests: XCTestCase {
         XCTAssertTrue(content.isShowingGitLab)
         XCTAssertEqual(content.gitLab.selectedItem?.id, 2)
         XCTAssertEqual(transport.postCount("discussions/2/d1/notes"), 0)
+        XCTAssertTrue(opened.isEmpty)
+
+        content.gitLab.selectFilter(.assignedToMe)
+        XCTAssertNil(content.gitLab.selectedItem)
+        try XCTUnwrap(draftButton()).performClick(nil)
+        let filteredDeadline = Date().addingTimeInterval(5)
+        while content.gitLab.selectedItem?.id != 2, Date() < filteredDeadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(content.gitLab.filter, .related)
+        XCTAssertEqual(content.gitLab.selectedItem?.id, 2)
+        XCTAssertEqual(IssueListFilter(defaults: defaults), .related)
         XCTAssertTrue(opened.isEmpty)
     }
 
@@ -1086,4 +1106,136 @@ private struct NotARepository: GitRepository {
     func diff(of change: GitFileChange, in commit: GitCommit) async throws -> GitDiff { throw GitError.notARepository }
     func tree(sha: String, directory: String) async throws -> [GitTreeEntry] { throw GitError.notARepository }
     func fileContent(sha: String, path: String) async throws -> GitFileContent { throw GitError.notARepository }
+}
+
+extension GitLabCoverTests {
+    func testIssueFilterAtMinimumWindowWidthWithSidebar() async throws {
+        defaults.removeObject(forKey: IssueListFilter.defaultsKey)
+        transport.set("issues", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1, title: "更新部署檢查清單")])))
+        transport.set("project-issues/g/p", .respond(GitLabJSON.list([
+            GitLabJSON.issue(id: 2, title: "補上回滾步驟", description: "驗證測試環境的部署和回滾流程。"),
+        ])))
+        transport.set("discussions/2", .respond("[]"))
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        split.splitViewItems.first?.isCollapsed = false
+        XCTAssertTrue(controller.isSidebarVisible)
+        window.setContentSize(NSSize(width: window.minSize.width, height: 470))
+        controller.toggleGitLab(nil)
+        try await waitForIssueFilterState { self.board.projectState.snapshot != nil && !self.board.isLoading }
+        board.select(2, byUser: false)
+        try await waitForIssueFilterState {
+            if case .loaded? = self.board.notesState(for: 2) { return true }
+            return false
+        }
+        window.layoutIfNeeded()
+
+        let root = try XCTUnwrap(window.contentView)
+        let issues = content.gitLab
+        let list = issues.listView
+        XCTAssertEqual(window.frame.width, window.minSize.width, accuracy: 1)
+        XCTAssertEqual(list.frame.width, GitLabLayout.listMinimumWidth, accuracy: 1)
+        XCTAssertFalse(issues.splitView.isHidden)
+        XCTAssertEqual(Set(board.visibleItems.map(\.id)), [1, 2])
+        XCTAssertEqual(list.filterControl.accessibilityLabel(), "我的單篩選")
+        let labels = (0..<list.filterControl.segmentCount).compactMap { list.filterControl.label(forSegment: $0) }
+        XCTAssertEqual(labels, ["全部", "指派給我", "與我有關"])
+
+        for (name, appearance) in [("all-dark", NSAppearance.Name.darkAqua), ("all-light", .aqua)] {
+            window.appearance = try XCTUnwrap(NSAppearance(named: appearance))
+            root.layoutSubtreeIfNeeded()
+            assertIssueFilterLayout(content: issues, in: root)
+            try writeIssueFilterScreenshot(name, of: root)
+        }
+
+        window.appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        transport.set("issues", .respond("[]"))
+        transport.set("project-issues/g/p", .respond("[]"))
+        controller.refreshGitLab(nil)
+        try await waitForIssueFilterState { !self.board.isLoading && !self.board.isProjectLoading && self.board.visibleItems.isEmpty }
+        root.layoutSubtreeIfNeeded()
+        XCTAssertTrue(issues.splitView.isHidden)
+        assertIssueFilterLayout(content: issues, in: root, message: "這個專案沒有開著或最近關閉的單。")
+        try writeIssueFilterScreenshot("empty-dark", of: root)
+
+        board.reset()
+        transport.set("issues", .fail(URLError(.cannotConnectToHost)))
+        transport.set("project-issues/g/p", .fail(URLError(.cannotConnectToHost)))
+        controller.refreshGitLab(nil)
+        try await waitForIssueFilterState { self.board.projectState.error != nil && self.board.state.error != nil }
+        root.layoutSubtreeIfNeeded()
+        XCTAssertTrue(issues.splitView.isHidden)
+        assertIssueFilterLayout(
+            content: issues, in: root, message: GitLabError.unreachable(host: "gitlab.internal").message,
+            button: "打開隱私權與安全性設定")
+        try writeIssueFilterScreenshot("error-dark", of: root)
+    }
+
+    private func waitForIssueFilterState(_ condition: () -> Bool) async throws {
+        for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(condition())
+    }
+
+    private func assertIssueFilterLayout(
+        content: GitLabViewController, in root: NSView, message: String? = nil, button: String? = nil,
+        line: UInt = #line
+    ) {
+        let search = content.listView.searchField
+        let filter = content.listView.filterControl
+        let searchRect = search.convert(search.bounds, to: root)
+        let filterRect = filter.convert(filter.bounds, to: root)
+        let coverRect = content.view.convert(content.view.bounds, to: root).insetBy(dx: -0.5, dy: -0.5)
+        XCTAssertFalse(search.isHiddenOrHasHiddenAncestor, line: line)
+        XCTAssertFalse(filter.isHiddenOrHasHiddenAncestor, line: line)
+        XCTAssertTrue(coverRect.contains(searchRect), line: line)
+        XCTAssertTrue(coverRect.contains(filterRect), line: line)
+        XCTAssertFalse(searchRect.intersects(filterRect), line: line)
+        XCTAssertGreaterThanOrEqual(filterRect.width, filter.intrinsicContentSize.width, line: line)
+        if !content.splitView.isHidden {
+            let listRect = content.listView.convert(content.listView.bounds, to: root)
+            XCTAssertFalse(listRect.intersects(filterRect), line: line)
+        }
+
+        if let message {
+            let label = descendants(of: NSTextField.self, in: content.view).first {
+                !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == message
+            }
+            XCTAssertNotNil(label, line: line)
+            if let label {
+                let labelRect = label.convert(label.bounds, to: root)
+                XCTAssertTrue(coverRect.contains(labelRect), line: line)
+                XCTAssertFalse(filterRect.intersects(labelRect), line: line)
+                XCTAssertGreaterThanOrEqual(labelRect.height + 1, label.fittingSize.height, line: line)
+            }
+        }
+        if let button {
+            let action = descendants(of: NSButton.self, in: content.view).first {
+                !$0.isHiddenOrHasHiddenAncestor && $0.title == button
+            }
+            XCTAssertNotNil(action, line: line)
+            if let action {
+                let actionRect = action.convert(action.bounds, to: root)
+                XCTAssertTrue(coverRect.contains(actionRect), line: line)
+                XCTAssertGreaterThanOrEqual(actionRect.width + 1, action.intrinsicContentSize.width, line: line)
+            }
+        }
+    }
+
+    private func writeIssueFilterScreenshot(_ name: String, of root: NSView) throws {
+        guard let path = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"], !path.isEmpty else { return }
+        let size = root.bounds.size
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = size
+        root.displayIfNeeded()
+        root.effectiveAppearance.performAsCurrentDrawingAppearance {
+            root.cacheDisplay(in: root.bounds, to: bitmap)
+        }
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("issue-filter-\(name).png")
+        try png.write(to: url, options: .atomic)
+    }
 }
