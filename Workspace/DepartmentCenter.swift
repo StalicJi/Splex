@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class DepartmentCenter {
     private let save: (DepartmentDocument) throws -> Void
+    private let saveImmediately: (DepartmentDocument) throws -> Void
     private let now: () -> Date
     private let usage: (TaskAgent) -> DepartmentUsage?
     private var document: DepartmentDocument
@@ -19,10 +20,12 @@ final class DepartmentCenter {
     init(
         repository: DepartmentRepository, now: @escaping () -> Date = Date.init,
         usage: @escaping (TaskAgent) -> DepartmentUsage? = { _ in nil },
-        writeInBackground: ((DepartmentDocument) -> Void)? = nil
+        writeInBackground: ((DepartmentDocument) -> Void)? = nil,
+        writeImmediately: ((DepartmentDocument) throws -> Void)? = nil
     ) throws {
         self.now = now
         self.usage = usage
+        saveImmediately = writeImmediately ?? repository.save
         switch repository.load(now: now()) {
         case .empty:
             document = DepartmentDocument()
@@ -82,6 +85,69 @@ final class DepartmentCenter {
             updated.departments.elements[index].paneID = paneID
             if let openedBySplex { updated.departments.elements[index].openedBySplex = openedBySplex }
         }
+    }
+
+    func relocateDepartment(
+        containing panes: Set<PaneID>, to workspace: WorkspaceModel, isTaskWorkspace: Bool,
+        afterSaving: () -> Void
+    ) throws {
+        let moving = departments.filter { $0.paneID.map(panes.contains) == true }
+        guard let department = moving.first else {
+            afterSaving()
+            return
+        }
+        if let reason = transferBlock(for: department.id, to: workspace.id, isTaskWorkspace: isTaskWorkspace) {
+            throw DepartmentTransferBlock(departmentName: department.name, workspaceName: workspace.name, reason: reason)
+        }
+        guard moving.count == 1 else { throw DepartmentError.workspaceAlreadyHasDepartment }
+        guard department.workspaceID != workspace.id else {
+            afterSaving()
+            return
+        }
+        let index = try departmentIndex(department.id)
+        try change(savingWith: saveImmediately, afterSaving: afterSaving) {
+            $0.departments.elements[index].workspaceID = workspace.id
+        }
+    }
+
+    func repairWorkspaceRegistrations(
+        destinationFor: (Department) -> WorkspaceID?, isTaskWorkspace: @MainActor (WorkspaceID) -> Bool
+    ) throws {
+        var relocations: [DepartmentID: WorkspaceID] = [:]
+        for department in departments {
+            relocations[department.id] = destinationFor(department)
+        }
+
+        // 以整批搬完後的位置判斷佔用。每次排除不能搬的部門，再檢查它們會留下的登記位置。
+        // 仍可搬的部門一起存檔，讓連鎖搬移和位置互換都能在這次啟動完成。
+        while !relocations.isEmpty {
+            let proposed = relocations
+            relocations = proposed.filter { id, target in
+                transferBlock(for: id, to: target, isTaskWorkspace: isTaskWorkspace(target), proposed: proposed) == nil
+            }
+            if relocations.count == proposed.count { break }
+        }
+
+        guard !relocations.isEmpty else { return }
+        try change(savingWith: saveImmediately) { updated in
+            for index in updated.departments.elements.indices {
+                let id = updated.departments.elements[index].id
+                if let target = relocations[id] {
+                    updated.departments.elements[index].workspaceID = target
+                }
+            }
+        }
+    }
+
+    private func transferBlock(
+        for id: DepartmentID, to target: WorkspaceID, isTaskWorkspace: Bool,
+        proposed: [DepartmentID: WorkspaceID] = [:]
+    ) -> DepartmentTransferBlock.Reason? {
+        if isTaskWorkspace { return .taskWorkspace }
+        let occupant = departments.first {
+            $0.id != id && (proposed[$0.id] ?? $0.workspaceID) == target
+        }
+        return occupant.map { .occupied(departmentName: $0.name) }
     }
 
     func removeDepartment(_ id: DepartmentID) throws {
@@ -433,13 +499,18 @@ final class DepartmentCenter {
     }
 
     /// 先依序排入存檔再公布變更。App 結束前會等所有寫入完成。
-    private func change<Result>(_ edit: (inout DepartmentDocument) throws -> Result) throws -> Result {
+    private func change<Result>(
+        savingWith write: ((DepartmentDocument) throws -> Void)? = nil,
+        afterSaving: () -> Void = {},
+        _ edit: (inout DepartmentDocument) throws -> Result
+    ) throws -> Result {
         var updated = document
         let result = try edit(&updated)
         if updated != document {
             updated.recordPauses(since: document, at: now())
-            try save(updated)
+            try (write ?? save)(updated)
             document = updated
+            afterSaving()
             onChange?()
         }
         return result

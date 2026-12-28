@@ -132,6 +132,7 @@ final class WorkspaceManager {
     private let sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])?
     let departments: DepartmentCenter?
     let departmentSocketPath: String?
+    var isTaskWorkspace: @MainActor (WorkspaceID) -> Bool = { _ in false }
     private var departmentDrafts = DepartmentDraftTracker()
     private var startingDepartmentSessions: Set<SessionID> = []
     /// 每次 `refreshStatuses()` 結束都會呼叫，狀態沒變也一樣；供等待中的請求每一輪重新檢查。
@@ -891,7 +892,7 @@ final class WorkspaceManager {
 
     // MARK: - 搬到別的 Workspace
 
-    /// 能不能把終端機放到 `target`：來源存在，而且不在 `target` 裡。拖曳經過 Sidebar 時用來決定是否接受。
+    /// 來源存在且目標是另一個 Workspace 時，Sidebar 可接收放開事件。部門的限制在放下時檢查。
     func canTransfer(_ transfer: TerminalTransfer, to target: WorkspaceID) -> Bool {
         guard let source = workspaceID(containing: transfer) else { return false }
         return source != target && workspace(target) != nil
@@ -900,26 +901,34 @@ final class WorkspaceManager {
     /// 把終端機搬到 `target` 的新 Tab（整個 Tab 時沿用原本的 Tab 與版面），Shell 持續執行、不重新啟動。
     /// 來源 Tab 搬空時關閉，Workspace 保留；之後切到 `target` 並選取搬過去的 Tab。
     @discardableResult
-    func transfer(_ transfer: TerminalTransfer, to target: WorkspaceID) -> Bool {
-        guard canTransfer(transfer, to: target), let source = workspaceID(containing: transfer) else { return false }
-        var moved: (tab: TerminalTabModel, sessions: [SessionMetadata])?
-        mutateWorkspace(source) { workspace in
-            guard let tab = workspace.detachTab(for: transfer) else { return }
-            moved = (tab, tab.paneSessions.values.compactMap { workspace.sessions.removeValue(forKey: $0) })
-        }
-        guard let moved else { return false }
-        mutateWorkspace(target) { workspace in
-            for var metadata in moved.sessions {
-                metadata.workspaceID = target
-                metadata.sshConnectionID = nil
-                launchedSSH.removeValue(forKey: metadata.id)
-                workspace.sessions[metadata.id] = metadata
+    func transfer(_ transfer: TerminalTransfer, to target: WorkspaceID) throws -> Bool {
+        guard let source = workspaceID(containing: transfer), source != target,
+              var origin = workspace(source), let destination = workspace(target),
+              let moved = origin.detachTab(for: transfer) else { return false }
+        let movedSessions = moved.paneSessions.values.compactMap { origin.sessions.removeValue(forKey: $0) }
+        let applyMove = {
+            self.mutateWorkspace(source) { $0 = origin }
+            self.mutateWorkspace(target) { workspace in
+                for var metadata in movedSessions {
+                    metadata.workspaceID = target
+                    metadata.sshConnectionID = nil
+                    self.launchedSSH.removeValue(forKey: metadata.id)
+                    workspace.sessions[metadata.id] = metadata
+                }
+                workspace.tabs.append(moved)
+                workspace.selectedTabID = moved.id
             }
-            workspace.tabs.append(moved.tab)
-            workspace.selectedTabID = moved.tab.id
+            self.pendingAttention.reassign(Set(moved.paneSessions.values), to: target)
+            self.document.selectedWorkspaceID = target
         }
-        pendingAttention.reassign(Set(moved.tab.paneSessions.values), to: target)
-        document.selectedWorkspaceID = target
+        if let departments {
+            // 部門存檔成功後才搬窗格，讓部門的變更通知能在新位置找到同一個 Session。
+            try departments.relocateDepartment(
+                containing: Set(moved.paneSessions.keys), to: destination, isTaskWorkspace: isTaskWorkspace(target),
+                afterSaving: applyMove)
+        } else {
+            applyMove()
+        }
         commit([.list, .content(source), .content(target)])
         return true
     }
@@ -1040,11 +1049,24 @@ final class WorkspaceManager {
 
     /// 開啟 App 時呼叫：上次結束（或當掉）時還在執行的終端機自動重新啟動，當時有 AI 對話的接回對話。
     func restoreSessionsFromLastRun() {
+        repairDepartmentWorkspaces()
         for workspace in document.workspaces {
             let panes = workspace.tabs.flatMap { tab in
                 tab.paneSessions.filter { workspace.sessions[$0.value]?.restartsOnLaunch == true }.map(\.key)
             }
             panes.forEach { restart($0, in: workspace.id, resumingConversation: true) }
+        }
+    }
+
+    private func repairDepartmentWorkspaces() {
+        do {
+            try departments?.repairWorkspaceRegistrations(destinationFor: { department in
+                guard let pane = department.paneID,
+                      workspace(department.workspaceID)?.tabIndex(containing: pane) == nil else { return nil }
+                return workspaceID(containing: .pane(pane))
+            }, isTaskWorkspace: isTaskWorkspace)
+        } catch {
+            Self.logger.error("修復部門的 Workspace 失敗：\(error.localizedDescription, privacy: .public)")
         }
     }
 

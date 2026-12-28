@@ -102,7 +102,7 @@ final class WorkspaceAttentionTests: XCTestCase {
         let tab = try XCTUnwrap(manager.workspace(a)?.selectedTab?.id)
 
         appIsActive = false
-        XCTAssertTrue(manager.transfer(.tab(tab), to: c))
+        XCTAssertTrue(try manager.transfer(.tab(tab), to: c))
 
         XCTAssertNil(manager.latestAttention(in: a))
         XCTAssertEqual(manager.latestAttention(in: c)?.reason, .terminal(.bell))
@@ -384,7 +384,7 @@ final class WorkspaceAttentionTests: XCTestCase {
         let c = try createWorkspace("C", in: manager)
         let tab = try XCTUnwrap(manager.workspace(a)?.selectedTab?.id)
 
-        XCTAssertTrue(manager.transfer(.tab(tab), to: c))
+        XCTAssertTrue(try manager.transfer(.tab(tab), to: c))
 
         XCTAssertEqual(manager.attentionCount, 0, "搬過去後選取並顯示它，提示算看過")
         XCTAssertEqual(manager.status(ofWorkspace: c), .waiting)

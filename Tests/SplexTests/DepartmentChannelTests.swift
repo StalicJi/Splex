@@ -3,6 +3,254 @@ import XCTest
 
 @MainActor
 final class DepartmentChannelTests: XCTestCase {
+    func testStaleDepartmentFollowsPaneAndDeliversWaitingMessage() async throws {
+        let scene = try ChannelScene(staleRegistration: true)
+        let target = try scene.makeWorkspace("可搬移")
+        let message = try scene.enqueueAssignment("搬移後仍可送達")
+
+        XCTAssertTrue(try scene.workspaces.transfer(.pane(scene.pane), to: target))
+
+        XCTAssertEqual(scene.workspaces.department(at: scene.pane, in: target)?.id, scene.site.id,
+                       "登記位置過期的部門也應跟著窗格搬移")
+        XCTAssertEqual(try scene.store.reload().departments.first { $0.id == scene.site.id }?.workspaceID, target)
+        XCTAssertTrue(scene.workspaces.liveSession(scene.session) === scene.terminal)
+        let sent = await scene.channel.deliverNext(to: scene.site.id)
+        XCTAssertTrue(sent, "搬移後應送出等待的訊息")
+        scene.observe(.busy)
+        XCTAssertEqual(try scene.state(of: message), .delivered)
+        XCTAssertEqual(scene.terminal.sentReturnKeys, 1)
+    }
+
+    func testStaleDepartmentCannotMoveTabIntoOccupiedOrTaskWorkspace() throws {
+        for reason: DepartmentTransferBlock.Reason in [.occupied(departmentName: "目標部門"), .taskWorkspace] {
+            let scene = try ChannelScene(staleRegistration: true)
+            let target = try scene.makeWorkspace("受限目標")
+            if reason == .taskWorkspace {
+                scene.workspaces.isTaskWorkspace = { $0 == target }
+            } else {
+                _ = try scene.store.add("目標部門", workspaceID: target)
+            }
+            let tab = try XCTUnwrap(scene.workspaces.workspace(scene.paneWorkspace)?.selectedTab)
+            let workspaces = scene.workspaces.document
+            let departmentData = try Data(contentsOf: scene.store.repository.fileURL)
+
+            XCTAssertThrowsError(try scene.workspaces.transfer(.tab(tab.id), to: target),
+                                 "登記位置過期的部門也應受目的地限制") { error in
+                XCTAssertEqual((error as? DepartmentTransferBlock)?.reason, reason)
+            }
+
+            XCTAssertEqual(scene.workspaces.document, workspaces)
+            XCTAssertEqual(try Data(contentsOf: scene.store.repository.fileURL), departmentData)
+        }
+    }
+
+    func testStaleDepartmentCanReturnToRegisteredWorkspaceWithoutSavingDepartment() throws {
+        let scene = try ChannelScene(staleRegistration: true)
+        let target = scene.site.workspaceID
+        let departmentData = try Data(contentsOf: scene.store.repository.fileURL)
+        var departmentChanges = 0
+        scene.store.center.onChange = { departmentChanges += 1 }
+
+        XCTAssertTrue(try scene.workspaces.transfer(.pane(scene.pane), to: target))
+
+        XCTAssertNil(scene.workspaces.sessionID(for: scene.pane, in: scene.paneWorkspace))
+        XCTAssertEqual(scene.workspaces.sessionID(for: scene.pane, in: target), scene.session,
+                       "部門登記無須變更時仍應真正搬移原窗格")
+        XCTAssertEqual(scene.workspaces.department(at: scene.pane, in: target), scene.site)
+        XCTAssertEqual(try Data(contentsOf: scene.store.repository.fileURL), departmentData)
+        XCTAssertEqual(departmentChanges, 0)
+    }
+
+    func testDepartmentFollowsPaneAndSplitTabWithTwoWaitingMessages() async throws {
+        for movesTab in [false, true] {
+            let scene = try ChannelScene()
+            let source = scene.site.workspaceID
+            let target = try scene.makeWorkspace("接手")
+            let first = try scene.enqueueAssignment("第一則")
+            let second = try scene.enqueueAssignment("第二則")
+            XCTAssertEqual(try scene.state(of: first), .waiting)
+            XCTAssertEqual(try scene.state(of: second), .waiting)
+            let split = try XCTUnwrap(scene.workspaces.split(scene.pane, placement: .right, in: source))
+            let tab = try XCTUnwrap(scene.workspaces.workspace(source)?.selectedTab)
+            let transfer: TerminalTransfer = movesTab ? .tab(tab.id) : .pane(scene.pane)
+            var expectedDepartment = scene.site
+            expectedDepartment.workspaceID = target
+
+            XCTAssertTrue(try scene.workspaces.transfer(transfer, to: target))
+
+            let moved = try XCTUnwrap(scene.store.center.departments.first { $0.id == scene.site.id })
+            XCTAssertEqual(moved.workspaceID, target, "部門應該跟原窗格搬到目標 Workspace")
+            XCTAssertEqual(moved, expectedDepartment)
+            XCTAssertTrue(scene.workspaces.liveSession(scene.session) === scene.terminal)
+            XCTAssertEqual(scene.workspaces.sessionID(for: scene.pane, in: target), scene.session)
+            XCTAssertEqual(scene.workspaces.workspace(movesTab ? target : source)?.sessions[split]?.id, split)
+            XCTAssertEqual(try scene.store.reload().departments.first { $0.id == moved.id }?.workspaceID, target)
+
+            for (index, message) in [first, second].enumerated() {
+                let sent = await scene.channel.deliverNext(to: scene.site.id)
+                XCTAssertTrue(sent, "搬移後應送出待送訊息")
+                scene.observe(.busy, at: Double(index * 2 + 2))
+                XCTAssertEqual(try scene.state(of: message), .delivered)
+                scene.observe(.idle, at: Double(index * 2 + 3))
+                scene.fresh = scene.activity(.idle, at: Double(index * 2 + 3))
+            }
+            XCTAssertEqual(scene.terminal.sentTexts.flatMap { $0.components(separatedBy: "\n").filter { $0.hasPrefix("> ") } },
+                           ["> 第一則", "> 第二則"])
+            XCTAssertEqual(scene.terminal.sentReturnKeys, 2)
+        }
+    }
+
+    func testTransferWhileRereadingDefersAndSendsOnceOnNextPass() async throws {
+        let scene = try ChannelScene()
+        let target = try scene.makeWorkspace("接手")
+        let message = try scene.enqueueAssignment("讀取狀態時搬移")
+        scene.onRead = { [unowned scene] in
+            do {
+                let moved = try scene.workspaces.transfer(.pane(scene.pane), to: target)
+                XCTAssertTrue(moved)
+            } catch {
+                XCTFail("重讀期間搬移失敗：\(error.localizedDescription)")
+            }
+        }
+
+        let initial = await scene.channel.deliverNext(to: scene.site.id)
+        XCTAssertFalse(initial)
+        XCTAssertEqual(try scene.state(of: message), .waiting)
+        XCTAssertTrue(scene.terminal.sentTexts.isEmpty)
+        scene.onRead = nil
+
+        let following = await scene.channel.deliverNext(to: scene.site.id)
+        XCTAssertTrue(following)
+        scene.observe(.busy)
+        XCTAssertEqual(try scene.state(of: message), .delivered)
+        XCTAssertEqual(try scene.store.conversation(scene.thread).state, .active)
+        XCTAssertEqual(scene.terminal.sentTexts.count, 1)
+        XCTAssertEqual(scene.terminal.sentReturnKeys, 1)
+    }
+
+    func testTransferAfterPastingKeepsDeliveryConfirmation() async throws {
+        let scene = try ChannelScene()
+        let target = try scene.makeWorkspace("接手")
+        let message = try scene.enqueueAssignment("確認送達前搬移")
+
+        let sent = await scene.channel.deliverNext(to: scene.site.id)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(try scene.state(of: message), .sending)
+        XCTAssertTrue(try scene.workspaces.transfer(.pane(scene.pane), to: target))
+        scene.observe(.busy)
+
+        XCTAssertEqual(try scene.state(of: message), .delivered)
+        XCTAssertEqual(try scene.store.conversation(scene.thread).state, .active)
+        XCTAssertEqual(scene.terminal.sentTexts.count, 1)
+        XCTAssertEqual(scene.terminal.sentReturnKeys, 1)
+    }
+
+    func testDeletingWorkspacesUsesDepartmentLocationAfterTransfer() async throws {
+        let scene = try ChannelScene()
+        let source = scene.site.workspaceID
+        let target = try scene.makeWorkspace("接手")
+        let message = try scene.enqueueAssignment("保留紀錄")
+        XCTAssertTrue(try scene.workspaces.transfer(.pane(scene.pane), to: target))
+
+        scene.workspaces.deleteWorkspace(source)
+
+        XCTAssertTrue(scene.store.center.departments.contains { $0.id == scene.site.id })
+        XCTAssertEqual(try scene.store.conversation(scene.thread).state, .active)
+        let sent = await scene.channel.deliverNext(to: scene.site.id)
+        XCTAssertTrue(sent)
+        scene.observe(.busy)
+
+        scene.workspaces.deleteWorkspace(target)
+
+        XCTAssertFalse(scene.store.center.departments.contains { $0.id == scene.site.id })
+        let history = try scene.store.conversation(scene.thread)
+        XCTAssertEqual(history.state, .ended)
+        XCTAssertEqual(history.messages.map(\.id), [message.id])
+        XCTAssertEqual(history.messages.map(\.body), ["保留紀錄"])
+    }
+
+    func testOccupiedAndTaskWorkspacesBlockDepartmentAndStillAcceptOrdinaryTerminal() async throws {
+        let targets: [(runningDepartment: Bool?, reason: DepartmentTransferBlock.Reason)] = [
+            (true, .occupied(departmentName: "目標部門")),
+            (false, .occupied(departmentName: "目標部門")),
+            (nil, .taskWorkspace),
+        ]
+        for (runningDepartment, reason) in targets {
+            let scene = try ChannelScene(persistWorkspaces: true)
+            let target = try scene.makeWorkspace("受限目標")
+            if let runningDepartment {
+                let targetPane = try XCTUnwrap(scene.workspaces.workspace(target)?.selectedTab?.activePaneID)
+                _ = try scene.store.center.createDepartment(DepartmentDraft(
+                    name: "目標部門", duty: "測試", workspaceID: target, agentType: .claude,
+                    paneID: runningDepartment ? targetPane : nil))
+                if runningDepartment {
+                    let id = try XCTUnwrap(scene.workspaces.sessionID(for: targetPane, in: target))
+                    try XCTUnwrap(scene.workspaces.liveSession(id) as? FakeTerminalSession).codingAgent = .claude
+                }
+            } else {
+                scene.workspaces.isTaskWorkspace = { $0 == target }
+            }
+            let source = scene.site.workspaceID
+            let tab = try XCTUnwrap(scene.workspaces.workspace(source)?.selectedTab?.id)
+            let plainSession = try XCTUnwrap(scene.workspaces.split(scene.pane, placement: .right, in: source))
+            let plainPane = try XCTUnwrap(scene.workspaces.workspace(source)?.selectedTab?.activePaneID)
+            let message = try scene.enqueueAssignment("仍可送達")
+            let departmentURL = scene.store.repository.fileURL
+            let departmentData = try Data(contentsOf: departmentURL)
+            let workspaceDocument = scene.workspaces.document
+            scene.autosaver?.saveNow(workspaceDocument)
+            let workspaceData = try Data(contentsOf: scene.workspaceRepository.fileURL)
+            var changes: [WorkspaceChange] = []
+            scene.workspaces.onChange = { changes.append($0) }
+
+            for transfer: TerminalTransfer in [.pane(scene.pane), .tab(tab)] {
+                XCTAssertThrowsError(try scene.workspaces.transfer(transfer, to: target)) { error in
+                    XCTAssertEqual((error as? DepartmentTransferBlock)?.reason, reason)
+                }
+                XCTAssertEqual(scene.workspaces.document, workspaceDocument)
+                XCTAssertEqual(try Data(contentsOf: departmentURL), departmentData)
+                XCTAssertEqual(try Data(contentsOf: scene.workspaceRepository.fileURL), workspaceData)
+                XCTAssertEqual(scene.workspaces.department(at: scene.pane, in: source)?.id, scene.site.id)
+            }
+            XCTAssertTrue(changes.isEmpty)
+            XCTAssertTrue(try scene.workspaces.transfer(.pane(plainPane), to: target))
+            XCTAssertEqual(scene.workspaces.sessionID(for: plainPane, in: target), plainSession)
+            let sent = await scene.channel.deliverNext(to: scene.site.id)
+            XCTAssertTrue(sent)
+            scene.observe(.busy)
+            XCTAssertEqual(try scene.state(of: message), .delivered)
+        }
+    }
+
+    func testDepartmentSaveFailureLeavesBothWorkspacesAndRecordsInPlace() throws {
+        let scene = try ChannelScene(persistWorkspaces: true)
+        let target = try scene.makeWorkspace("接手")
+        let source = scene.site.workspaceID
+        let tab = try XCTUnwrap(scene.workspaces.workspace(source)?.selectedTab?.id)
+        _ = try scene.enqueueAssignment("待送")
+        let workspaceDocument = scene.workspaces.document
+        scene.autosaver?.saveNow(workspaceDocument)
+        let workspaceURL = scene.workspaceRepository.fileURL
+        let departmentURL = scene.store.repository.fileURL
+        let workspaceData = try Data(contentsOf: workspaceURL)
+        let departmentData = try Data(contentsOf: departmentURL)
+        let directory = departmentURL.deletingLastPathComponent().path
+        let files = FileManager.default
+        let permissions = try XCTUnwrap(files.attributesOfItem(atPath: directory)[.posixPermissions])
+        try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory)
+        defer { try? files.setAttributes([.posixPermissions: permissions], ofItemAtPath: directory) }
+
+        for transfer: TerminalTransfer in [.pane(scene.pane), .tab(tab)] {
+            XCTAssertThrowsError(try scene.workspaces.transfer(transfer, to: target)) { error in
+                XCTAssertTrue(error is CocoaError)
+            }
+            XCTAssertEqual(scene.workspaces.document, workspaceDocument)
+            XCTAssertEqual(scene.workspaces.department(at: scene.pane, in: source), scene.site)
+            XCTAssertEqual(try Data(contentsOf: workspaceURL), workspaceData)
+            XCTAssertEqual(try Data(contentsOf: departmentURL), departmentData)
+        }
+    }
+
     func testDeliveryRequiresIdleAtTheStartAndAfterRereading() async throws {
         let scene = try ChannelScene()
         let message = try scene.enqueue()
@@ -432,9 +680,12 @@ final class DepartmentChannelTests: XCTestCase {
 private final class ChannelScene {
     let store: DepartmentTestScene
     let workspaces: WorkspaceManager
+    let workspaceRepository: WorkspaceRepository
+    let autosaver: WorkspaceAutosaver?
     let ems: Department
     let site: Department
     let terminal: FakeTerminalSession
+    let paneWorkspace: WorkspaceID
     let pane: PaneID
     let session: SessionID
     let thread: DepartmentConversationID
@@ -452,30 +703,53 @@ private final class ChannelScene {
             return self?.fresh
         })
 
-    init(agent: TaskAgent = .claude) throws {
+    init(agent: TaskAgent = .claude, persistWorkspaces: Bool = false, staleRegistration: Bool = false) throws {
         let store = try DepartmentTestScene()
         self.store = store
         store.now = Date(timeIntervalSince1970: 0.5)
         let engine = FakeTerminalEngine()
+        let workspaceRepository = WorkspaceRepository(
+            fileURL: store.repository.fileURL.deletingLastPathComponent().appendingPathComponent("workspaces.json"))
+        let autosaver = persistWorkspaces ? WorkspaceAutosaver(repository: workspaceRepository) : nil
+        self.workspaceRepository = workspaceRepository
+        self.autosaver = autosaver
         let workspaces = WorkspaceManager(
-            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: autosaver,
             directoryExists: { _ in true }, locateConversation: { _ in nil }, now: { store.now }, departments: store.center)
         self.workspaces = workspaces
         ems = try store.add("EMS", agent: .claude)
         let workspace = try workspaces.createWorkspace(name: "SITE", workingDirectory: "/site", linkToProject: false)
+        paneWorkspace = workspace
         let tab = try XCTUnwrap(workspaces.workspace(workspace)?.selectedTab)
         pane = tab.activePaneID
         session = try XCTUnwrap(tab.paneSessions[tab.activePaneID])
         terminal = try XCTUnwrap(workspaces.liveSession(session) as? FakeTerminalSession)
         terminal.codingAgent = agent.codingAgent
         terminal.foregroundProcessID = 303
+        let registered: WorkspaceID
+        if staleRegistration {
+            registered = try workspaces.createWorkspace(
+                name: "原登記位置", workingDirectory: "/fixture", linkToProject: false, select: false)
+            _ = try store.add("佔用來源的部門", workspaceID: workspace)
+        } else {
+            registered = workspace
+        }
         site = try store.center.createDepartment(
-            DepartmentDraft(name: "SITE", duty: "網站", workspaceID: workspace, agentType: agent, paneID: pane))
+            DepartmentDraft(name: "SITE", duty: "網站", workspaceID: registered, agentType: agent, paneID: pane))
+        if staleRegistration { workspaces.restoreSessionsFromLastRun() }
         thread = try store.open(ems, site)
     }
 
     func enqueue(_ body: String = "請檢查欄位") throws -> DepartmentMessage {
         try store.send(thread, from: .department(ems.id), to: .department(site.id), body: body)
+    }
+
+    func enqueueAssignment(_ body: String) throws -> DepartmentMessage {
+        try store.send(thread, from: .user, to: .department(site.id), kind: .assignment, body: body)
+    }
+
+    func makeWorkspace(_ name: String) throws -> WorkspaceID {
+        try workspaces.createWorkspace(name: name, workingDirectory: "/fixture", linkToProject: false, select: false)
     }
 
     func state(of message: DepartmentMessage) throws -> DepartmentDeliveryState? {
