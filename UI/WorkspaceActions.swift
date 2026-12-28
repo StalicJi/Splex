@@ -6,7 +6,7 @@ import AppKit
 enum WorkspaceActions {
     // MARK: - Workspace
 
-    static func createWorkspace(manager: WorkspaceManager, window: NSWindow) {
+    static func createWorkspace(manager: WorkspaceManager, window: NSWindow, onCreated: @escaping @MainActor () -> Void) {
         let form = CreateWorkspaceForm(defaultDirectory: defaultDirectory(manager: manager))
         let alert = NSAlert()
         alert.messageText = "新增 Workspace"
@@ -22,6 +22,7 @@ enum WorkspaceActions {
                     name: form.nameField.stringValue,
                     workingDirectory: form.directoryField.stringValue,
                     linkToProject: form.linkProjectCheckbox.state == .on)
+                onCreated()
             } catch {
                 presentError(error, window: window)
             }

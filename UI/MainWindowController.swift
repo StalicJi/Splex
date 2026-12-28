@@ -1329,7 +1329,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func newWorkspace(_ sender: Any?) {
         content.setGitLabVisible(false)
         guard let window else { return }
-        WorkspaceActions.createWorkspace(manager: manager, window: window)
+        WorkspaceActions.createWorkspace(manager: manager, window: window) { [weak self] in
+            self?.content.focusActiveTerminal(force: true)
+        }
     }
 
     /// 新任務的 repository 預設為作用中終端機所在的 repo。
@@ -1694,11 +1696,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     @objc func selectNextWorkspace(_ sender: Any?) {
-        manager.selectAdjacentWorkspace(offset: 1)
+        selectAdjacentWorkspace(offset: 1)
     }
 
     @objc func selectPreviousWorkspace(_ sender: Any?) {
-        manager.selectAdjacentWorkspace(offset: -1)
+        selectAdjacentWorkspace(offset: -1)
+    }
+
+    private func selectAdjacentWorkspace(offset: Int) {
+        let previousID = manager.selectedWorkspace?.id
+        manager.selectAdjacentWorkspace(offset: offset)
+        guard manager.selectedWorkspace?.id != previousID else { return }
+        content.focusActiveTerminal(force: true)
     }
 
     /// 選單項目的 tag 為 1~9。快捷鍵平常由 `NumberKeyShortcut` 先處理，這裡是從選單點選的情況。
