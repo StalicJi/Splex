@@ -45,6 +45,18 @@ struct GitHubClient: IssueProvider {
         return GitLabItemList(items: items, isTruncated: isTruncated)
     }
 
+    func projectItems(projectPath: String) async throws(GitLabError) -> GitLabItemList {
+        try ProjectIssueList.validatePath(projectPath, segmentCount: 2)
+        let path = "/repos/\(projectPath)/issues"
+        return try await ProjectIssueList.load(now: now()) { (page, closedSince) async throws(GitLabError) in
+            var query = Self.listQuery(filter: nil, state: closedSince == nil ? "open" : "closed", since: closedSince)
+            query.append(URLQueryItem(name: "page", value: String(page)))
+            let response = try await fetch(path: path, query: query)
+            let items = try GitHubDecoding.items(from: response.body)
+            return (items, ProjectIssueList.hasNextLink(response.headers["link"]))
+        }
+    }
+
     /// GitHub 的留言只能由舊到新，所以先看第一頁的 `rel="last"` 再自己組最後一頁的網址抓；
     /// 最後一頁的人寫留言不到 5 則時往前補一頁。不直接用 `Link` 給的網址，避免被導去別的主機。
     func recentNotes(for item: GitLabItem) async throws(GitLabError) -> GitLabNotes {
@@ -91,11 +103,10 @@ struct GitHubClient: IssueProvider {
         else { throw .redirectedToOtherHost }
     }
 
-    private static func listQuery(filter: String, state: String, since: Date?) -> [URLQueryItem] {
-        var query = [
-            URLQueryItem(name: "filter", value: filter),
-            URLQueryItem(name: "state", value: state),
-        ]
+    private static func listQuery(filter: String?, state: String, since: Date?) -> [URLQueryItem] {
+        var query: [URLQueryItem] = []
+        if let filter { query.append(URLQueryItem(name: "filter", value: filter)) }
+        query.append(URLQueryItem(name: "state", value: state))
         if let since { query.append(URLQueryItem(name: "since", value: IssueListWindow.timestamp(since))) }
         query += [
             URLQueryItem(name: "sort", value: "updated"),

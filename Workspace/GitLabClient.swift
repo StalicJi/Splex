@@ -68,7 +68,29 @@ final class URLSessionGitLabTransport: NSObject, GitLabTransport, URLSessionTask
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        completionHandler(Self.isSameOrigin(task.originalRequest?.url, request.url) ? request : nil)
+        guard let original = task.originalRequest, Self.isSameOrigin(original.url, request.url) else {
+            completionHandler(nil)
+            return
+        }
+        guard original.httpMethod == "GET" else {
+            completionHandler(request)
+            return
+        }
+
+        var redirected = request
+        // URLSession 可能移除登入標頭，轉址的 Location 也可能省略原本的查詢字串。
+        if let authorization = original.value(forHTTPHeaderField: "Authorization") {
+            redirected.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        if let target = request.url,
+           var components = URLComponents(url: target, resolvingAgainstBaseURL: false),
+           components.percentEncodedQuery == nil,
+           let source = original.url,
+           let originalQuery = URLComponents(url: source, resolvingAgainstBaseURL: false)?.percentEncodedQuery {
+            components.percentEncodedQuery = originalQuery
+            redirected.url = components.url ?? target
+        }
+        completionHandler(redirected)
     }
 
     /// token 在標頭裡，所以 scheme、host、port 都要一致；https 不能被導到 http，預設埠視為相同。
@@ -127,6 +149,27 @@ struct GitLabClient: IssueProvider {
             }
         }
         return GitLabItemList(items: items, isTruncated: isTruncated)
+    }
+
+    func projectItems(projectPath: String) async throws(GitLabError) -> GitLabItemList {
+        try ProjectIssueList.validatePath(projectPath)
+        // GitLab 把整個專案路徑當成單一路徑段，斜線與原本的百分號都要編碼。
+        let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        guard let encodedPath = projectPath.addingPercentEncoding(withAllowedCharacters: unreserved),
+              var endpoint = URLComponents(url: apiURL(path: "projects", query: []), resolvingAgainstBaseURL: false)
+        else { throw .badFormat }
+        endpoint.percentEncodedPath += "/\(encodedPath)/issues"
+
+        return try await ProjectIssueList.load(now: now()) { (page, closedSince) async throws(GitLabError) in
+            var query = Self.listQuery(scope: "all", state: closedSince == nil ? "opened" : "closed", updatedAfter: closedSince)
+            query.append(URLQueryItem(name: "page", value: String(page)))
+            var components = endpoint
+            components.queryItems = query
+            guard let url = components.url else { throw .badFormat }
+            let response = try await fetch(url: url)
+            let items = try GitLabDecoding.items(from: response.body, baseURL: baseURL)
+            return (items, Self.hasNextPage(response) || ProjectIssueList.hasNextLink(response.headers["link"]))
+        }
     }
 
     /// 讀 `/discussions`（每頁 100、最多 5 頁），去掉系統留言後依最後一則人類留言的時間
@@ -242,8 +285,10 @@ struct GitLabClient: IssueProvider {
     }
 
     private func fetch(path: String, query: [URLQueryItem]) async throws(GitLabError) -> GitLabResponse {
-        let url = apiURL(path: path, query: query)
+        try await fetch(url: apiURL(path: path, query: query))
+    }
 
+    private func fetch(url: URL) async throws(GitLabError) -> GitLabResponse {
         let response: GitLabResponse
         do {
             response = try await transport.get(url, headers: ["PRIVATE-TOKEN": token])

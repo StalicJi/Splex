@@ -173,6 +173,92 @@ final class GitHubClientTests: XCTestCase {
         XCTAssertEqual(list.items[0].commentCount, 0, "缺 comments 當 0")
     }
 
+    func testProjectIssuesUsesRepositoryEndpointAndEncodesPath() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-13T00:00:00Z"))
+        let transport = GitHubFakeTransport { _ in response("[]") }
+        let provider: any IssueProvider = GitHubClient(token: token, transport: transport, now: { now })
+
+        _ = try await provider.projectItems(projectPath: "a?b#/c %2F")
+
+        XCTAssertEqual(transport.urls.count, 2)
+        for (url, state) in zip(transport.urls, ["open", "closed"]) {
+            let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(parts.scheme, "https")
+            XCTAssertEqual(parts.host, "api.github.com")
+            XCTAssertEqual(parts.percentEncodedPath, "/repos/a%3Fb%23/c%20%252F/issues")
+            XCTAssertNil(parts.fragment)
+            var expected = ["state": state, "sort": "updated", "direction": "desc", "per_page": "100", "page": "1"]
+            if state == "closed" { expected["since"] = "2026-10-14T00:00:00Z" }
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") }),
+                           expected)
+        }
+    }
+
+    func testProjectIssuesRejectsInvalidPathBeforeSendingRequests() async throws {
+        let transport = GitHubFakeTransport { _ in response("[]") }
+
+        for path in ["", "octo", "octo/demo/extra", "/demo", "octo/", "octo//demo", "./demo", "octo/.."] {
+            do {
+                _ = try await client(transport).projectItems(projectPath: path)
+                XCTFail("應拒絕專案路徑 \(path)")
+            } catch {
+                XCTAssertEqual(error, .badFormat, path)
+            }
+        }
+        XCTAssertTrue(transport.urls.isEmpty)
+    }
+
+    func testProjectIssuesKeepsNewestVersionAndFiltersOldClosedIssuesAndPullRequests() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-13T00:00:00Z"))
+        @Sendable func closed(_ id: Int, at date: String) -> String {
+            """
+            {"id":\(id),"number":\(id),"title":"t","state":"closed",
+            "closed_at":"\(date)","updated_at":"2026-11-02T00:00:00Z",
+            "html_url":"https://github.com/octo/demo/issues/\(id)",
+            "repository_url":"https://api.github.com/repos/octo/demo"}
+            """
+        }
+        let transport = GitHubFakeTransport { url in
+            switch (query(url, "state"), query(url, "page")) {
+            case ("open", "1"):
+                return response(GitHubJSON.list([GitHubJSON.issue(id: 1), GitHubJSON.issue(id: 2, pullRequest: true)]),
+                                headers: ["link": #"<https://other.example/wrong?page=20>; rel="next""#])
+            case ("open", "2"):
+                return response(GitHubJSON.list([GitHubJSON.issue(id: 3)]))
+            case ("closed", "1"):
+                return response(GitHubJSON.list([closed(1, at: "2026-10-14T00:00:00Z"),
+                                                closed(4, at: "2026-10-13T23:59:59Z")]))
+            default:
+                XCTFail("未預期的清單頁 \(url)")
+                return response("[]")
+            }
+        }
+
+        let list = try await GitHubClient(token: token, transport: transport, now: { now })
+            .projectItems(projectPath: "octo/demo")
+
+        XCTAssertEqual(Set(list.items.map(\.id)), [1, 3])
+        XCTAssertEqual(list.items.count, 2)
+        XCTAssertEqual(list.items.first { $0.id == 1 }?.isClosed, true)
+        XCTAssertFalse(list.isTruncated)
+        XCTAssertEqual(transport.urls.compactMap { query($0, "page") }, ["1", "2", "1"])
+        XCTAssertTrue(transport.urls.allSatisfy { $0.host == "api.github.com" && $0.path == "/repos/octo/demo/issues" })
+    }
+
+    func testProjectIssuesTruncatesWhenFirstFivePagesContainOnlyPullRequests() async throws {
+        let transport = GitHubFakeTransport { url in
+            let page = try XCTUnwrap(query(url, "page").flatMap(Int.init))
+            let headers = page < 6 ? ["link": #"<https://api.github.com/repositories/77/issues?page=\#(page + 1)>; rel="next""#] : [:]
+            return response(GitHubJSON.list([GitHubJSON.issue(id: page, pullRequest: true)]), headers: headers)
+        }
+
+        let list = try await client(transport).projectItems(projectPath: "octo/demo")
+
+        XCTAssertTrue(list.items.isEmpty)
+        XCTAssertTrue(list.isTruncated)
+        XCTAssertEqual(transport.urls.compactMap { query($0, "page") }, ["1", "2", "3", "4", "5", "1", "2", "3", "4", "5"])
+    }
+
     func testHeaders() async throws {
         let transport = issuesTransport(assigned: "[]", created: "[]")
         _ = try await client(transport).openItems()
