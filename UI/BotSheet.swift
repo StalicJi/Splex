@@ -121,6 +121,7 @@ final class BotConfigurationSheet: BotSheet {
         responsibility.string = bot?.responsibility ?? ""
         responsibility.font = Typography.text
         responsibility.isRichText = false
+        responsibility.allowsUndo = true
         responsibility.isAutomaticLinkDetectionEnabled = false
         responsibility.textContainerInset = NSSize(width: Spacing.tight, height: Spacing.tight)
         responsibility.setAccessibilityLabel("職責")
@@ -266,6 +267,7 @@ final class BotMemorySheet: BotSheet, NSTextViewDelegate {
         conflict = BotUI.column([Typography.sectionHeader("目前的記憶"), latestScroll], spacing: Spacing.tight)
         super.init(title: "修改記憶", height: 300)
         textView.isRichText = false
+        textView.allowsUndo = true
         textView.isAutomaticLinkDetectionEnabled = false
         textView.font = Typography.text
         textView.setAccessibilityLabel("記憶")

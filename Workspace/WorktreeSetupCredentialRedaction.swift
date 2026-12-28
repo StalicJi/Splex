@@ -11,7 +11,8 @@ enum WorktreeSetupCredentialRedaction {
         (?:
             \bauthorization["']?\h*:\h*(?:(?:bearer|basic|token|negotiate)\h+)?
             | \bbearer\h+
-            | \b(?:password|passwd|(?:(?:access|refresh)[_-]?)?token|(?:client[_-]?)?secret|api[_-]?key)["']?\h*[:=]\h*
+            | \b(?:[a-z0-9]+_)*(?:password|passwd|(?:(?:access|refresh)[-]?)?token|(?:client[-]?)?secret(?:_access_key)?|api[_-]?key)["']?\h*[:=]\h*
+            | (?<![\w-])--(?:password|passwd)(?:\h+|=)
         )
         (
             "(?:\\[^\r\n]|[^"\\\r\n])*"
@@ -20,6 +21,9 @@ enum WorktreeSetupCredentialRedaction {
         )
         """#,
         options: [.caseInsensitive, .allowCommentsAndWhitespace])
+
+    private static let urlPassword = try! NSRegularExpression(
+        pattern: #"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:([^\s/@]+)@"#)
 
     private static let prefixedToken = try! NSRegularExpression(
         pattern: #"(?<![A-Za-z0-9_])(?:gh[po]_|github_pat_|glpat-|sk-|xox[bp]-)[A-Za-z0-9_-]+"#,
@@ -36,8 +40,9 @@ enum WorktreeSetupCredentialRedaction {
             }
             return placeholder
         }
+        let withoutURLPasswords = replacing(withoutAssignments, matching: urlPassword, group: 1) { _ in placeholder }
         return prefixedToken.stringByReplacingMatches(
-            in: withoutAssignments, range: NSRange(withoutAssignments.startIndex..., in: withoutAssignments),
+            in: withoutURLPasswords, range: NSRange(withoutURLPasswords.startIndex..., in: withoutURLPasswords),
             withTemplate: placeholder)
     }
 

@@ -848,3 +848,18 @@ final class WorktreeSetupTests: XCTestCase {
         }
     }
 }
+
+extension WorktreeSetupTests {
+    func testMasksCompoundEnvironmentNamesURLPasswordsAndFlags() {
+        let example = """
+        GITHUB_TOKEN=fake-one DB_PASSWORD='fake-two' AWS_SECRET_ACCESS_KEY=fake-three
+        https://user:fake-four@example.invalid/path --password fake-five
+        GITHUB_TOKEN_COUNT=5 --password-length 8 https://example.invalid:443/path
+        """
+        XCTAssertEqual(WorktreeSetupCredentialRedaction.redact(example), """
+        GITHUB_TOKEN=[已遮蔽] DB_PASSWORD='[已遮蔽]' AWS_SECRET_ACCESS_KEY=[已遮蔽]
+        https://user:[已遮蔽]@example.invalid/path --password [已遮蔽]
+        GITHUB_TOKEN_COUNT=5 --password-length 8 https://example.invalid:443/path
+        """)
+    }
+}

@@ -28,7 +28,14 @@ final class BotSidebarTests: XCTestCase {
         let fixture = try BotCenterFixture()
         let host = try botTestWindow(center: fixture.center)
         let menu = try XCTUnwrap(MainMenu.make().items.first { $0.submenu?.title == "Bot" }?.submenu)
-        func enabled() -> [Bool] { menu.items.map { host.controller.validateMenuItem($0) } }
+        func enabled() -> [Bool] {
+            let activeGroupActions = menu.items.compactMap { item -> BotAction? in
+                guard host.controller.validateMenuItem(item) else { return nil }
+                return item.representedObject as? BotAction
+            }
+            XCTAssertEqual(activeGroupActions, [.createGroup])
+            return menu.items.filter { !($0.representedObject is BotAction) }.map(host.controller.validateMenuItem)
+        }
         XCTAssertEqual(enabled(), [false, true, false, false, false, false])
         let bot = try fixture.createBot()
         XCTAssertEqual(enabled(), [true, true, false, false, false, false])

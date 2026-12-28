@@ -12,6 +12,7 @@ final class InspectorViewController: NSViewController {
 
     private weak var workspaceColumn: NSView?
     private var botInspector: BotInspectorView?
+    private(set) var botWorkPanel: BotWorkPanel?
 
     private let workbench = AgentWorkbenchView()
     private let attention = InspectorActionListView(title: "待你處理")
@@ -81,6 +82,7 @@ final class InspectorViewController: NSViewController {
     func showBot(_ bot: Bot?, projectName: String? = nil, editMemory: @escaping () -> Void) {
         let background = view
         workspaceColumn?.isHidden = bot != nil
+        botWorkPanel?.isHidden = true
         guard let bot else {
             botInspector?.isHidden = true
             reload()
@@ -93,6 +95,17 @@ final class InspectorViewController: NSViewController {
         }
         panel.onEditMemory = editMemory
         panel.show(bot, projectName: projectName)
+        panel.isHidden = false
+    }
+
+    func showBotWork(_ panel: BotWorkPanel) {
+        let background = view
+        if botWorkPanel == nil {
+            BotUI.embed(panel, in: background, inset: Spacing.gutter, safeTop: true)
+            botWorkPanel = panel
+        }
+        workspaceColumn?.isHidden = true
+        botInspector?.isHidden = true
         panel.isHidden = false
     }
 
@@ -141,7 +154,7 @@ final class InspectorViewController: NSViewController {
 
     /// 收起時看不到，略過更新，卡片不必每秒重畫；展開時主視窗會呼叫 `reload()`，拖分隔線展開時見 `scheduleCatchUpIfExpanded()`。
     private func showWorkspace() {
-        guard isViewLoaded, botInspector?.isHidden != false else { return }
+        guard isViewLoaded, botInspector?.isHidden != false, botWorkPanel?.isHidden != false else { return }
         guard !isCollapsed else {
             skippedWhileCollapsed = true
             return

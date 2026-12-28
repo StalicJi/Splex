@@ -113,6 +113,15 @@ enum BotCheckOutcome: Codable, Equatable, Sendable {
         }
     }
 
+    var redactingOutput: Self {
+        guard var run else { return self }
+        for index in run.steps.indices {
+            run.steps[index].outputTail = WorktreeSetupCredentialRedaction.redact(run.steps[index].outputTail)
+        }
+        if case .reused = self { return .reused(run) }
+        return .finished(run)
+    }
+
     var statusText: String {
         switch self {
         case .unconfigured: return "沒有設定檢查"

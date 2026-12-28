@@ -33,6 +33,7 @@ final class TaskCheckCoordinator {
         var runner: TaskCheckRunning?
         /// 還在算指紋、尚未決定要不要跑時為 nil。
         var progress: TaskCheckRun?
+        var overlapsBotDevelopment = false
         var isStopRequested = false
         /// 執行中又回答完成：不中斷，結束後再排一次（spec 5.3）。停止之後、還在寬限期內收到的回答完成
         /// 就是 spec 5.4 說的「下一次回答完成」，也照樣排。
@@ -51,6 +52,8 @@ final class TaskCheckCoordinator {
     private var queues: [ProjectID: [QueueEntry]] = [:]
     private var activeChecks: [ProjectID: ActiveCheck] = [:]
     private var staleTaskIDs: Set<TaskID> = []
+    private var botDevelopingTaskIDs: Set<TaskID> = []
+    private var botReuseBlockedTaskIDs: Set<TaskID> = []
     private var failureAttachedTaskIDs: Set<TaskID> = []
     /// 任務 agent Session 最後一次被看到 `isWorking` 的時間（過期判斷用）。
     private var lastTurnSeenAt: [TaskID: Date] = [:]
@@ -91,7 +94,13 @@ final class TaskCheckCoordinator {
 
     func botStartedWork(_ id: TaskID) {
         guard let task = tasks.task(id) else { return }
+        botDevelopingTaskIDs.insert(id)
+        if let check = activeCheck(for: id)?.check, check.isManual { check.overlapsBotDevelopment = true }
         markAgentWorked(task)
+    }
+
+    func botFinishedDevelopment(_ id: TaskID) {
+        botDevelopingTaskIDs.remove(id)
     }
 
     func requestBotCheck(_ id: TaskID) -> BotCheckRequest {
@@ -191,6 +200,8 @@ final class TaskCheckCoordinator {
             startNextCheck(in: projectID)
         }
         staleTaskIDs.formIntersection(existing)
+        botDevelopingTaskIDs.formIntersection(existing)
+        botReuseBlockedTaskIDs.formIntersection(existing)
         failureAttachedTaskIDs.formIntersection(existing)
         lastTurnSeenAt = lastTurnSeenAt.filter { existing.contains($0.key) }
         deleteLogDirectories(keeping: existing)
@@ -339,6 +350,7 @@ final class TaskCheckCoordinator {
             if let refusal { entry.botRequests.forEach { $0.finish(refusal) } }
             guard let task = tasks.task(entry.taskID), canRun(task), entry.isManual || refusal == nil else { continue }
             let check = ActiveCheck(entry: entry, startedAt: now())
+            check.overlapsBotDevelopment = entry.isManual && botDevelopingTaskIDs.contains(entry.taskID)
             activeChecks[projectID] = check
             Task { await self.perform(check, in: projectID) }
         }
@@ -363,7 +375,9 @@ final class TaskCheckCoordinator {
             return release(check, in: projectID)
         }
         // spec 5.2：內容和上次有結論的檢查結束時一樣，結果仍然成立，不必重跑。
-        if !check.isManual, let startFingerprint, let last = current.lastCheck,
+        // 開發尚未結束時手動跑出的結果，即使指紋相同，也不能當成 Bot 的這一輪檢查。
+        if !check.isManual, (check.botRequests.isEmpty || !botReuseBlockedTaskIDs.contains(current.id)),
+           let startFingerprint, let last = current.lastCheck,
            last.endFingerprint == startFingerprint, Self.isConclusive(last.outcome) {
             // Ruling 8：過期的意思是「之後又有變更」；內容沒變，結果仍然有效，清掉過期標記。
             // 但算指紋期間 agent 又被看到在工作時，剛算的指紋已不代表現在的內容，不清。
@@ -408,6 +422,11 @@ final class TaskCheckCoordinator {
         // 這時不算過期，記下 `modifiedPaths` 讓使用者知道合併時會一起帶入。
         let isStale = Self.isConclusive(run.outcome) && agentWorked(during: check)
         if isStale { run.modifiedPaths = [] }
+        if check.overlapsBotDevelopment {
+            botReuseBlockedTaskIDs.insert(check.taskID)
+        } else {
+            botReuseBlockedTaskIDs.remove(check.taskID)
+        }
         tasks.recordCheck(run, for: check.taskID)
         if isStale { staleTaskIDs.insert(check.taskID) }
         // 失敗預設附上；過期的失敗可能已被 agent 修好，不附上（spec 4.4）。

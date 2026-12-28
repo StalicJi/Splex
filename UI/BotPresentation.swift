@@ -2,6 +2,8 @@ import AppKit
 
 enum BotAction: CaseIterable {
     case toggle, create, edit, editMemory, stop, delete
+    case createGroup, deleteGroup, workList, editChecks
+    case openReview, openTerminal, resumeWork, stopWork, startWork, deletePlan
 }
 
 extension TaskAgent {
@@ -80,7 +82,7 @@ enum BotUI {
     }
 
     static func duration(_ interval: TimeInterval) -> String {
-        let seconds = Int(max(0, interval).rounded(.down))
+        guard interval.isFinite, let seconds = Int(exactly: max(0, interval).rounded(.down)) else { return "已完成" }
         return seconds < 60 ? "\(seconds) 秒" : "\(seconds / 60) 分 \(seconds % 60) 秒"
     }
 }
@@ -122,5 +124,62 @@ final class BotAvatar: NSView {
         ])
         let size = text.size()
         text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+    }
+}
+
+
+enum BotSelection: Hashable {
+    case bot(BotID)
+    case group(BotGroupID)
+
+    var conversation: BotConversationID {
+        switch self {
+        case .bot(let id): BotConversationID(id.rawValue)
+        case .group(let id): BotConversationID(id.rawValue)
+        }
+    }
+}
+
+extension BotWork.Section {
+    var title: String {
+        switch self {
+        case .needsDecision: "需要你"
+        case .active: "進行中"
+        case .planned: "已規劃"
+        case .finished: "已完成"
+        }
+    }
+}
+
+extension BotWork.Action {
+    static let displayOrder: [Self] = [.openReview, .openTerminal, .resume, .stop, .start, .deletePlan]
+
+    var menuAction: BotAction {
+        switch self {
+        case .openReview: .openReview
+        case .openTerminal: .openTerminal
+        case .resume: .resumeWork
+        case .stop: .stopWork
+        case .start: .startWork
+        case .deletePlan: .deletePlan
+        }
+    }
+}
+
+extension BotAction {
+    var groupTitle: String {
+        switch self {
+        case .createGroup: "新增小組…"
+        case .deleteGroup: "刪除小組…"
+        case .workList: "工作清單"
+        case .editChecks: "編輯檢查…"
+        case .openReview: "開啟審閱"
+        case .openTerminal: "前往終端機"
+        case .resumeWork: "繼續…"
+        case .stopWork: "停止工作"
+        case .startWork: "派工"
+        case .deletePlan: "刪除已規劃的工作…"
+        default: ""
+        }
     }
 }

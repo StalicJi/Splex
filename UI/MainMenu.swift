@@ -122,6 +122,11 @@ enum MainMenu {
         menu.addItem(withTitle: "修改記憶…", action: #selector(MainWindowController.editBotMemory(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "停止", action: #selector(MainWindowController.stopBot(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "刪除 Bot…", action: #selector(MainWindowController.deleteBot(_:)), keyEquivalent: "")
+        for action in BotAction.allCases where !action.groupTitle.isEmpty {
+            let item = menu.addItem(withTitle: action.groupTitle, action: #selector(MainWindowController.groupBotAction(_:)),
+                                    keyEquivalent: "")
+            item.representedObject = action
+        }
         return menu
     }
 

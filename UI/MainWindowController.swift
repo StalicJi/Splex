@@ -45,8 +45,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     var feedbackPasteboard: NSPasteboard = .general
     private let inspector: InspectorViewController
     private let botCenter: BotCenter?
-    private(set) lazy var botChat = botCenter.map { BotChatView(center: $0) }
-    private var lastBotID: BotID?
+    let botWork: BotWorkCoordinator?
+    private(set) lazy var botChat = botCenter.map { BotChatView(center: $0, work: botWork) }
+    private lazy var botWorkPanel = botWork.map { BotWorkPanel(coordinator: $0) }
+    private var lastBotSelection: BotSelection?
+    private var selectedBotWork: BotWorkID?
     private var pendingBotPersistenceWarning: String?
     private var lastPresentedBotPersistenceWarning: String?
     private var inspectorBeforeBot: (collapsed: Bool, autoHidden: Bool, windowSize: NSSize?)?
@@ -161,6 +164,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             tasks: self.tasks, workspaces: manager, git: git, logRoot: logRoot, makeRunner: makeCheckRunner,
             agentPaneStatus: { [agentMonitor] in agentMonitor.paneStatus(of: $0) },
             tabAgentPaneStatus: { [agentMonitor] in agentMonitor.paneStatus(ofTabAgent: $0) })
+        if let botCenter {
+            botWork = BotWorkCoordinator(center: botCenter, tasks: self.tasks, checks: taskChecks, workspaces: manager, git: git)
+        } else {
+            botWork = nil
+        }
         feedbackDelivery = ReviewFeedbackDelivery(workspaces: manager) { [agentMonitor] in
             await agentMonitor.refreshedActivity(for: $0)
         }
@@ -262,6 +270,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         sidebar.botSidebar?.onSelect = { [weak self] in self?.showBot($0) }
         sidebar.botSidebar?.onAction = { [weak self] action, id in self?.performBotAction(action, on: id) }
+        sidebar.botSidebar?.onSelectGroup = { [weak self] in self?.showBotGroup($0) }
+        sidebar.botSidebar?.onGroupAction = { [weak self] action, id in self?.performGroupAction(action, groupID: id) }
         content.onBotChatCoveredByGitLab = { [weak self] in self?.hideBot() }
         botCenter?.onChange = { [weak self] in self?.botCenterDidChange() }
         refreshBots()
@@ -314,10 +324,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             closeGitLabIfSelectedTaskEnteredReview()
             taskChecks.tasksDidChange()
             reloadAll()
+            refreshBots()
         }
-        taskChecks.onChange = { [weak self] in self?.reloadAll() }
+        taskChecks.onChange = { [weak self] in
+            self?.reloadAll()
+            self?.botWork?.checksDidChange()
+            self?.refreshBots()
+        }
+        self.tasks.onTaskRemoved = { [weak botWork] in botWork?.taskRemoved($0, reason: $1) }
         // 合併、丟棄、重試清理放開 worktree 之前，先停掉這個任務的檢查並等它結束（spec 5.3）。
-        self.tasks.onWillReleaseWorktree = { [weak taskChecks] id in await taskChecks?.stopAndWait(id) }
+        self.tasks.onWillReleaseWorktree = { [weak botWork, weak taskChecks] id in
+            await botWork?.stopBeforeRelease(id)
+            await taskChecks?.stopAndWait(id)
+        }
         agentMonitor.onAgentAnswered = { [taskChecks] in taskChecks.agentAnswered(session: $0, agent: $1, workspace: $2) }
         agentMonitor.onAgentWorking = { [taskChecks] in taskChecks.agentStartedTurn(session: $0, agent: $1, workspace: $2) }
         content.onShowInspector = { [weak self] in self?.showInspector() }
@@ -325,6 +344,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let taskAgentPaneStatus: (TaskModel) -> AgentPaneStatus = { [weak self] in self?.agentPaneStatus(of: $0) ?? .none }
         sidebar.taskAgentPaneStatus = taskAgentPaneStatus
         content.taskAgentPaneStatus = taskAgentPaneStatus
+        content.botTaskStatus = { [weak botWork] in botWork?.work(for: $0)?.stateText }
         content.taskWorktreeTabAgents = { [weak self] in self?.worktreeTabAgents(of: $0) ?? .none }
         // Sidebar 不帶經過時間，檢查執行中時才不會每次輪詢都重載清單。
         sidebar.taskCheckSummary = { [weak self] in self?.checkSummary(of: $0, includesElapsed: false) }
@@ -437,7 +457,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let workspaces = manager.workspaces
         let workspaceIDs = Set(workspaces.map(\.id))
         let taskInputs = tasks.tasks.compactMap { task -> AttentionInbox.TaskInput? in
-            guard workspaceIDs.contains(task.workspaceID), task.state == .working || task.state == .reviewing else {
+            guard task.botName == nil, workspaceIDs.contains(task.workspaceID),
+                  task.state == .working || task.state == .reviewing else {
                 return nil
             }
             let status = agentPaneStatus(of: task)
@@ -795,7 +816,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 其他情況交給下一個 responder；NSResponder 在執行期沒有實作 cancelOperation，不能呼叫 super（會閃退）。
     override func cancelOperation(_ sender: Any?) {
         if content.isShowingBotChat {
-            hideBot()
+            escapeBot()
         } else if content.isShowingGitLab {
             content.setGitLabVisible(false)
         } else if content.isShowingGitHistory {
@@ -1648,8 +1669,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             let checkLine = TaskMergeSheet.checkLine(
                 for: checkSummary(of: id), modifiedFileCount: checkStatusProvider(id).modifiedPaths.count)
             let tabAgentWarning = TaskMergeSheet.tabAgentWarning(count: activeTabAgentCount(inWorktreeOf: task))
+            let botWarning: String?
+            if task.botName != nil {
+                let review = if let botWork, botWork.work(for: id) != nil {
+                    await botWork.reviewBeforeMerge(id)
+                } else { BotMergeReview.unavailable }
+                botWarning = TaskMergeSheet.botWarning(review)
+            } else {
+                botWarning = nil
+            }
             TaskMergeSheet.present(
-                task: task, message: message, checkLine: checkLine, tabAgentWarning: tabAgentWarning, on: window, onMerge: { [weak self] message in
+                task: task, message: message, checkLine: checkLine, tabAgentWarning: tabAgentWarning, botWarning: botWarning, on: window, onMerge: { [weak self] message in
                 guard let self else { return }
                 do {
                     try await tasks.finishMerge(id, message: message)
@@ -1672,7 +1702,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         } catch TaskGitError.conflicts(let paths) {
             inform(on: window, message: "和 \(task.baseBranch) 有衝突，已還原合併", detail: [
                 "衝突的檔案：\(paths.joined(separator: "、"))",
-                "請 \(task.agentType.rawValue) 在任務終端機 rebase 到最新的基底後再合併。",
+                task.botName == nil
+                    ? "請 \(task.agentType.rawValue) 在任務終端機 rebase 到最新的基底後再合併。"
+                    : "請在任務終端機 rebase 到最新的基底，解決衝突後再合併。",
             ].joined(separator: "\n"))
         } catch {
             inform(on: window, message: "無法合併「\(task.name)」", detail: TaskManager.describe(error))
@@ -2066,13 +2098,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(toggleBot(_:)):
             menuItem.state = content.isShowingBotChat ? .on : .off
             return botCenter?.bots.isEmpty == false
+        case #selector(groupBotAction(_:)):
+            guard let action = menuItem.representedObject as? BotAction else { return false }
+            return canPerformGroupAction(action)
         case #selector(newBot(_:)):
             return botCenter != nil
         case #selector(editBot(_:)), #selector(editBotMemory(_:)), #selector(deleteBot(_:)):
             return botChat?.botID != nil
         case #selector(stopBot(_:)):
-            guard let bot = selectedBot, let botCenter else { return false }
-            let status = botCenter.status(in: bot.directConversationID)
+            guard let selection = botChat?.selection, let botCenter else { return false }
+            let status = botCenter.status(in: selection.conversation)
             return status.isWorking || status.hasQueuedMessage
         case #selector(refreshUsage(_:)):
             return !AgentUsagePreferences.enabledProviders.isEmpty
@@ -2186,8 +2221,16 @@ extension MainWindowController {
     @objc func stopBot(_ sender: Any?) { performBotAction(.stop) }
     @objc func deleteBot(_ sender: Any?) { performBotAction(.delete) }
 
-    func showBot(_ id: BotID) {
-        guard let botChat, let bot = botCenter?.bots.first(where: { $0.id == id }) else { return }
+    func showBot(_ id: BotID) { showBotSelection(.bot(id)) }
+
+    func showBotGroup(_ id: BotGroupID) { showBotSelection(.group(id)) }
+
+    private var selectedGroup: BotGroup? {
+        botWork?.groups.first { $0.id == botChat?.groupID }
+    }
+
+    private func showBotSelection(_ selection: BotSelection) {
+        guard let botChat else { return }
         if !content.isShowingBotChat {
             content.showBotChat(botChat)
             sidebar.isBotChatVisible = true
@@ -2197,18 +2240,40 @@ extension MainWindowController {
             isInspectorAutoHidden = !fits
             setInspectorCollapsed(!fits, animated: false)
         }
-        lastBotID = id
+        if botChat.selection != selection { selectedBotWork = nil }
+        switch selection {
+        case .bot(let id):
+            if let bot = botCenter?.bots.first(where: { $0.id == id }) { botChat.show(bot) }
+        case .group(let id):
+            if let group = botWork?.groups.first(where: { $0.id == id }) { botChat.show(group) }
+        }
+        lastBotSelection = botChat.selection
         botChat.onEdit = { [weak self] in self?.editBot(nil) }
-        botChat.onClose = { [weak self] in self?.hideBot() }
-        botChat.show(bot)
+        botChat.onEscape = { [weak self] in self?.escapeBot() }
+        botChat.onOpenWork = { [weak self] in self?.showBotWork($0) }
         refreshBots()
         updateGitHistoryButton()
         botChat.focus()
     }
 
+    private func escapeBot() {
+        if selectedBotWork != nil { showBotWork(nil) }
+        else { hideBot() }
+    }
+
+    private func showBotWork(_ id: BotWorkID?) {
+        guard let selectedGroup else { return }
+        if let id, botWork?.work(id)?.groupID != selectedGroup.id { return }
+        selectedBotWork = id
+        isInspectorAutoHidden = false
+        setInspectorCollapsed(false, animated: false)
+        refreshBots()
+    }
+
     private func hideBot(restoreFocus: Bool = true) {
         guard content.isShowingBotChat else { return }
         botChat?.close()
+        selectedBotWork = nil
         sidebar.isBotChatVisible = false
         if let previous = inspectorBeforeBot {
             inspectorBeforeBot = nil
@@ -2221,7 +2286,7 @@ extension MainWindowController {
         inspector.showBot(nil, editMemory: {})
         content.hideBotChat(restoreFocus: restoreFocus)
         updateGitHistoryButton()
-        if let botCenter { sidebar.botSidebar?.show(botCenter, selected: nil) }
+        if let botCenter { sidebar.botSidebar?.show(botCenter, work: botWork, selection: nil) }
     }
 
     private func refreshBots() {
@@ -2229,15 +2294,27 @@ extension MainWindowController {
         if let bot = selectedBot {
             botChat?.show(bot)
             inspector.showBot(bot, projectName: manager.project(bot.projectID)?.name) { [weak self] in self?.editBotMemory(nil) }
+        } else if let group = selectedGroup, let panel = botWorkPanel {
+            botChat?.show(group)
+            if let id = selectedBotWork, botWork?.work(id) == nil { selectedBotWork = nil }
+            panel.onSelect = { [weak self] in self?.showBotWork($0) }
+            panel.onAction = { [weak self] action, id in self?.performWorkAction(action, id: id) }
+            panel.onEditChecks = { [weak self] in self?.performGroupAction(.editChecks) }
+            let taskExists = selectedBotWork.flatMap { botWork?.work($0)?.taskID }.flatMap(tasks.task) != nil
+            panel.show(group, workID: selectedBotWork, taskExists: taskExists,
+                       canEditChecks: manager.project(group.projectID) != nil)
+            inspector.showBotWork(panel)
         } else if content.isShowingBotChat {
             hideBot()
         }
-        sidebar.botSidebar?.show(botCenter, selected: botChat?.botID)
+        sidebar.botSidebar?.show(botCenter, work: botWork, selection: botChat?.selection)
         (window?.attachedSheet?.windowController as? BotConfigurationSheet)?.refreshProviderLock()
+        (window?.attachedSheet?.windowController as? BotGroupSheet)?.refreshCandidates()
     }
 
     private func botCenterDidChange() {
         refreshBots()
+        content.refreshTaskBar()
         let warning = botPersistenceFailure(botCenter?.persistenceError)
         if warning == nil { lastPresentedBotPersistenceWarning = nil }
         pendingBotPersistenceWarning = !content.isShowingBotChat && warning != lastPresentedBotPersistenceWarning
@@ -2281,7 +2358,14 @@ extension MainWindowController {
         case .toggle:
             if content.isShowingBotChat {
                 hideBot()
-            } else if let bot = botCenter.bots.first(where: { $0.id == lastBotID }) ?? botCenter.bots.first {
+            } else if let lastBotSelection {
+                switch lastBotSelection {
+                case .bot(let id) where botCenter.bots.contains(where: { $0.id == id }): showBot(id)
+                case .group(let id) where botWork?.groups.contains(where: { $0.id == id }) == true: showBotGroup(id)
+                default:
+                    if let bot = botCenter.bots.first { showBot(bot.id) }
+                }
+            } else if let bot = botCenter.bots.first {
                 showBot(bot.id)
             }
         case .create, .edit:
@@ -2315,7 +2399,9 @@ extension MainWindowController {
             sheet.afterSave = { [weak self] warning in self?.presentBotPersistenceWarning(warning) }
             sheet.present(on: window, focusing: sheet.textView)
         case .stop:
-            if let bot { botCenter.stop(bot.directConversationID) }
+            if let selection = id.map(BotSelection.bot) ?? botChat?.selection {
+                botCenter.stop(selection.conversation)
+            }
         case .delete:
             guard let bot else { return }
             let alert = NSAlert()
@@ -2328,12 +2414,118 @@ extension MainWindowController {
                 guard response == .alertSecondButtonReturn else { return }
                 do {
                     try botCenter.delete(bot.id)
-                    self?.botChat?.forgetDraft(for: bot.id)
+                    self?.botChat?.forgetDraft(for: .bot(bot.id))
                     self?.presentBotPersistenceWarning(botCenter.persistenceError)
                 } catch {
                     WorkspaceActions.presentError(error, window: window)
                 }
             }
+        default: return
+        }
+    }
+
+    @objc func groupBotAction(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? BotAction else { return }
+        performGroupAction(action)
+    }
+
+    private func availableWorkAction(_ action: BotAction) -> BotWork.Action? {
+        guard let id = selectedBotWork, let item = botWork?.work(id),
+              let workAction = BotWork.Action.displayOrder.first(where: { $0.menuAction == action }),
+              botWork?.actions(for: id).contains(workAction) == true,
+              workAction != .deletePlan || item.state == .planned else { return nil }
+        return workAction
+    }
+
+    private func canPerformGroupAction(_ action: BotAction) -> Bool {
+        switch action {
+        case .createGroup: botWork != nil
+        case .deleteGroup:
+            selectedGroup.map { botWork?.groupDeletionRestriction($0.id) == nil } == true
+        case .workList: selectedGroup != nil
+        case .editChecks: selectedGroup.map { manager.project($0.projectID) != nil } == true
+        default: availableWorkAction(action) != nil
+        }
+    }
+
+    private func performGroupAction(_ action: BotAction, groupID: BotGroupID? = nil) {
+        guard let botWork, let botCenter, let window, window.attachedSheet == nil else { return }
+        switch action {
+        case .createGroup:
+            let sheet = BotGroupSheet(center: botCenter, work: botWork, project: { [manager] in manager.project($0) },
+                                      editChecks: { [manager, tasks] root, window, refresh in
+                ProjectChecksSheet.present(repositoryRoot: root, on: window, workspaces: manager, tasks: tasks,
+                                           onSave: refresh)
+            })
+            sheet.readPersistenceWarning = { botCenter.persistenceError }
+            sheet.afterSave = { [weak self, weak sheet] warning in
+                if let id = sheet?.savedGroup?.id { self?.showBotGroup(id) }
+                self?.presentBotPersistenceWarning(warning)
+            }
+            sheet.present(on: window, focusing: sheet.name)
+        case .deleteGroup:
+            guard let group = groupID.flatMap({ id in botWork.groups.first { $0.id == id } }) ?? selectedGroup else { return }
+            if let reason = botWork.groupDeletionRestriction(group.id) {
+                inform(on: window, message: "無法刪除小組", detail: reason)
+                return
+            }
+            confirmBotDeletion("要刪除「\(group.name)」嗎？", detail: "小組對話與工作紀錄也會刪除。") {
+                try botWork.deleteGroup(group.id)
+                self.botChat?.forgetDraft(for: .group(group.id))
+                self.presentBotPersistenceWarning(botCenter.persistenceError)
+            }
+        case .workList:
+            showBotWork(nil)
+        case .editChecks:
+            if let group = selectedGroup, let project = manager.project(group.projectID) {
+                ProjectChecksSheet.present(repositoryRoot: project.rootDirectory, on: window, workspaces: manager, tasks: tasks)
+            }
+        default:
+            if let action = availableWorkAction(action), let id = selectedBotWork { performWorkAction(action, id: id) }
+        }
+    }
+
+    private func performWorkAction(_ action: BotWork.Action, id: BotWorkID) {
+        guard let botWork, let item = botWork.work(id), let window, window.attachedSheet == nil,
+              botWork.actions(for: id).contains(action) else { return }
+        do {
+            switch action {
+            case .openReview:
+                guard let task = item.taskID.flatMap(tasks.task), manager.workspace(task.workspaceID) != nil else { return }
+                hideBot()
+                content.setGitLabVisible(false)
+                manager.selectWorkspace(task.workspaceID)
+                content.setGitHistoryVisible(false)
+                tasks.startReview(task.id)
+            case .openTerminal:
+                if let task = item.taskID.flatMap(tasks.task) { jump(to: .workspace(task.workspaceID)) }
+            case .resume:
+                BotWorkResumeSheet { try botWork.resume(id, note: $0) }.present(on: window)
+            case .stop: botWork.stop(id)
+            case .start: try botWork.start(id)
+            case .deletePlan:
+                guard item.state == .planned else { return }
+                confirmBotDeletion("要刪除「\(item.brief.title)」嗎？", detail: "這件工作的派工內容也會刪除。") {
+                    try botWork.deletePlan(id)
+                }
+            }
+        } catch {
+            WorkspaceActions.presentError(error, window: window)
+        }
+    }
+
+    private func confirmBotDeletion(_ title: String, detail: String, delete: @escaping () throws -> Void) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "刪除").hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertSecondButtonReturn else { return }
+            do { try delete() }
+            catch { WorkspaceActions.presentError(error, window: window) }
         }
     }
 }

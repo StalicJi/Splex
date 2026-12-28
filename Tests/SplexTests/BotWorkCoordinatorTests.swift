@@ -168,3 +168,78 @@ final class BotWorkCoordinatorTests: XCTestCase {
         XCTAssertEqual(f.tasks.tasks.count, 5)
     }
 }
+
+extension BotWorkCoordinatorTests {
+    func testManualCheckDuringDevelopmentCannotBeReusedAfterDevelopment() async throws {
+        let check = ProjectCheck(id: CheckID(), name: "模擬檢查", command: "printf '成功\n'")
+        let f = try await BotWorkFixture(settings: .init(checks: [check]))
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        let task = try f.task(id)
+        f.checks.toggleRun(task.id)
+        try await f.wait { !f.checks.isRunningOrQueued(task.id) && f.tasks.task(task.id)?.lastCheck?.outcome == .passed }
+        try developer.develop()
+        let review = try await f.runner(1)
+        defer { review.finish(.stopped) }
+        guard case .finished(let run) = f.coordinator.work(id)?.rounds.last?.check else {
+            return XCTFail("開發完應另跑一輪檢查")
+        }
+        XCTAssertEqual(run.outcome, .passed)
+    }
+
+    func testCheckOutputIsRedactedBeforeWritingBotHistory() async throws {
+        let check = ProjectCheck(id: CheckID(), name: "模擬檢查", command: "printf 'GITHUB_TOKEN=fake-%s\n' 'history'; exit 1")
+        let f = try await BotWorkFixture(settings: .init(checks: [check]))
+        let id = try f.plan()
+        try await f.runner(0).develop()
+        let review = try await f.runner(1)
+        defer { review.finish(.stopped) }
+        guard case .loaded(let saved) = f.botStore.load() else { return XCTFail("無法讀取模擬 bot 紀錄") }
+        let tail = try XCTUnwrap(saved.works.first { $0.id == id }?.rounds.last?.check?.run?.steps.first?.outputTail)
+        XCTAssertTrue(tail.contains("GITHUB_TOKEN=[已遮蔽]"))
+        XCTAssertFalse(tail.contains("fake-history"))
+    }
+
+    func testFailedReturnSaveStopsBeforeTheNextDeveloperTurn() async throws {
+        let f = try await BotWorkFixture()
+        let id = try f.plan()
+        try await f.runner(0).develop()
+        let review = try await f.runner(1)
+        let file = f.botStore.fileURL
+        try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("original"))
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        try review.review(.returnForChanges, reason: "模擬退回")
+        try await f.wait { f.coordinator.work(id)?.state == .needsAttention || f.runners.count > 2 }
+        XCTAssertEqual(f.coordinator.work(id)?.state, .needsAttention)
+        XCTAssertEqual(f.runners.count, 2)
+        XCTAssertTrue(f.center.persistenceError?.contains("無法儲存 bots.json") == true)
+        if f.runners.count > 2 { f.coordinator.stop(id); f.runners.last?.finish(.stopped) }
+    }
+}
+
+extension BotWorkCoordinatorTests {
+    func testRecoveredTaskFileLeavesBotWorksUntouched() async throws {
+        let f = try await BotWorkFixture()
+        let taskID = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬", prompt: "模擬", botName: "主程")
+        let work = BotWorkTestSupport.work(.developing, in: f.group.id, taskID: taskID)
+        f.center.updateWorks { $0.append(work) }
+        try Data("模擬損毀".utf8).write(to: f.taskStore.fileURL)
+        let loaded: Bool
+        if case .loaded = f.taskStore.load() { loaded = true }
+        else { loaded = false }
+        XCTAssertFalse(loaded)
+        f.reload()
+        f.coordinator.reconcileOnLaunch(tasksLoaded: loaded)
+        XCTAssertEqual(f.coordinator.work(work.id)?.state, .developing)
+    }
+
+    func testRecoveredBotFileDoesNotClearBotTaskName() async throws {
+        let f = try await BotWorkFixture()
+        let taskID = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬", prompt: "模擬", botName: "主程")
+        try Data("模擬損毀".utf8).write(to: f.botStore.fileURL)
+        f.reload()
+        XCTAssertNotNil(f.center.persistenceError)
+        f.coordinator.reconcileOnLaunch(tasksLoaded: true)
+        XCTAssertEqual(f.tasks.task(taskID)?.botName, "主程")
+    }
+}

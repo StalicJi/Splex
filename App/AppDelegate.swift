@@ -47,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // CLI 路徑可能因 App 搬位置而失效，背景修復 statusline 轉接腳本，不擋啟動。
         Task.detached(priority: .utility) { ClaudeUsageConnection.standard.repairScriptIfNeeded() }
 
-        let (tasks, taskLoadProblem) = makeTaskManager(workspaces: manager)
+        let (tasks, taskLoadProblem, tasksLoaded) = makeTaskManager(workspaces: manager)
         taskManager = tasks
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
         let cliPath = Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex").path
@@ -55,6 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (bots, botLoadProblem) = makeBotCenter(workspaces: manager)
         botCenter = bots
         let controller = MainWindowController(manager: manager, agentSources: agentSources, tasks: tasks, botCenter: bots)
+        controller.botWork?.reconcileOnLaunch(tasksLoaded: tasksLoaded)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
             controller?.applyTerminalTheme(theme)
@@ -119,8 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     var hasUnfinishedBotMessages: Bool {
         guard let botCenter else { return false }
-        return botCenter.bots.contains { bot in
-            let status = botCenter.status(in: bot.directConversationID)
+        let conversations = botCenter.bots.map(\.directConversationID) + botCenter.groups.map(\.conversationID)
+        return botCenter.works.contains { $0.state.isActive } || conversations.contains {
+            let status = botCenter.status(in: $0)
             return status.isWorking || status.hasQueuedMessage
         }
     }
@@ -151,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         issueCommentReveal?.cancel()
         controlService?.stop()
         botCenter?.prepareForTermination()
+        windowController?.botWork?.stopAll()
         // 先停檢查：中斷的結果要在 flush 之前寫進任務紀錄。
         windowController?.taskChecks.stopAll()
         taskManager?.flush()
@@ -226,22 +229,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 讀取 `tasks.json`；無法讀取時改用空白紀錄。存檔在背景序列佇列寫入，任務狀態很少變動，不必延遲合併；
     /// `flush()` 排一個空工作到同一個佇列並等它，前面的寫入就都完成了。
-    private func makeTaskManager(workspaces: WorkspaceManager) -> (TaskManager, loadProblem: String?) {
+    private func makeTaskManager(workspaces: WorkspaceManager) -> (TaskManager, loadProblem: String?, loaded: Bool) {
         let repository: TaskRepository
         do {
             repository = TaskRepository(fileURL: try TaskRepository.defaultFileURL())
         } catch {
             Self.logger.error("無法建立任務紀錄檔目錄：\(error.localizedDescription, privacy: .public)")
             let manager = TaskManager(workspaces: workspaces, git: TaskGitCLI(), document: TaskDocument(), save: { _ in })
-            return (manager, "無法建立任務紀錄檔目錄，這次的任務變更不會被保存。\n\(error.localizedDescription)")
+            return (manager, "無法建立任務紀錄檔目錄，這次的任務變更不會被保存。\n\(error.localizedDescription)", false)
         }
         var document = TaskDocument()
         var loadProblem: String?
+        var loadedNormally = false
         switch repository.load() {
         case .empty:
             break
         case .loaded(let loaded):
             document = loaded
+            loadedNormally = true
         case .recovered(let reason, let backupURL):
             loadProblem = Self.recoveryMessage(
                 "任務紀錄", reason: reason, backupURL: backupURL, fileURL: repository.fileURL)
@@ -261,7 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Self.logger.error("任務紀錄編碼失敗：\(error.localizedDescription, privacy: .public)")
             }
         }, flush: { writeQueue.sync {} })
-        return (manager, loadProblem)
+        return (manager, loadProblem, loadedNormally)
     }
 
     private func makeBotCenter(workspaces: WorkspaceManager) -> (BotCenter?, String?) {

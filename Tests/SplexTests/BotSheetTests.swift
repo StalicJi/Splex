@@ -275,3 +275,31 @@ extension BotSheetTests {
         XCTAssertNil(host.window.attachedSheet)
     }
 }
+
+extension BotSheetTests {
+    func testResponsibilityAndMemoryEditorsAllowUndo() throws {
+        let f = try BotCenterFixture()
+        let bot = try f.createBot()
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "模擬專案", rootDirectory: f.directory.url.path),
+        ])
+        host.controller.showBot(bot.id)
+        host.controller.editBot(nil)
+        let configuration = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        configuration.window?.makeFirstResponder(configuration.responsibility)
+        let responsibility = configuration.responsibility.string
+        configuration.responsibility.insertText("模擬職責", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(configuration.responsibility.undoManager?.canUndo, true)
+        configuration.responsibility.undoManager?.undo()
+        XCTAssertEqual(configuration.responsibility.string, responsibility)
+        configuration.cancelSheet()
+
+        host.controller.editBotMemory(nil)
+        let memory = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotMemorySheet)
+        memory.window?.makeFirstResponder(memory.textView)
+        memory.textView.insertText("模擬記憶", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(memory.textView.undoManager?.canUndo, true)
+        memory.textView.undoManager?.undo()
+        XCTAssertEqual(memory.textView.string, bot.memory)
+    }
+}

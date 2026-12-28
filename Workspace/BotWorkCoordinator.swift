@@ -55,12 +55,18 @@ final class BotWorkCoordinator {
         return group
     }
 
-    func deleteGroup(_ id: BotGroupID) throws {
-        guard let group = group(id) else { throw denied("找不到小組。") }
+    func groupDeletionRestriction(_ id: BotGroupID) -> String? {
+        guard let group = group(id) else { return "找不到小組。" }
         guard activeWorkIDs[id] == nil, !center.isConversationOccupied(group.conversationID),
               !center.works.contains(where: { $0.groupID == id && $0.state != .finished }) else {
-            throw denied("小組還有回合或工作尚未結束。")
+            return "小組還有回合或工作尚未結束。"
         }
+        return nil
+    }
+
+    func deleteGroup(_ id: BotGroupID) throws {
+        if let reason = groupDeletionRestriction(id) { throw denied(reason) }
+        guard let group = group(id) else { return }
         try center.removeGroup(group)
     }
 
@@ -144,12 +150,19 @@ final class BotWorkCoordinator {
         if pendingChecks[id] != nil, let taskID = work.taskID { checks.stop(taskID) }
     }
 
+    func stopBeforeRelease(_ taskID: TaskID) async {
+        guard let work = work(for: taskID) else { return }
+        stop(work.id)
+        await jobs[work.id]?.value
+    }
+
     func willReleaseWorktree(_ taskID: TaskID) async {
-        if let work = work(for: taskID) {
-            stop(work.id)
-            await jobs[work.id]?.value
-        }
+        await stopBeforeRelease(taskID)
         await checks.stopAndWait(taskID)
+    }
+
+    func stopAll() {
+        for work in center.works where work.state.isActive { stop(work.id) }
     }
 
     func taskRemoved(_ taskID: TaskID, reason: TaskRemovalReason) {
@@ -167,7 +180,8 @@ final class BotWorkCoordinator {
         for request in pendingChecks.values { checks.resolveBotCheckIfInactive(request) }
     }
 
-    func reconcileOnLaunch() {
+    func reconcileOnLaunch(tasksLoaded: Bool = true) {
+        guard tasksLoaded, center.loadedWithoutRecovery else { return }
         for work in center.works where work.state != .finished {
             if let taskID = work.taskID, tasks.task(taskID) == nil {
                 update(work.id) {
@@ -328,7 +342,7 @@ final class BotWorkCoordinator {
         let text = result.isStale ? "檢查結果已過期（\(result.outcome.statusText)）" : result.outcome.statusText
         update(work.id, notice: .init(kind: .check, text: text)) {
             let index = $0.rounds.count - 1
-            $0.rounds[index].check = result.outcome
+            $0.rounds[index].check = result.outcome.redactingOutput
             $0.rounds[index].checkWasStale = result.isStale
         }
         _ = try activeWork(work.id)
@@ -395,20 +409,24 @@ final class BotWorkCoordinator {
 
         guard !reason.isEmpty else { throw denied("審查退回時須提供理由。") }
         let count = current.rejectionCount + 1
-        update(work.id, notice: .init(kind: .returned, text: "第 \(count) 次退回：\(reason)")) {
+        guard update(work.id, notice: .init(kind: .returned, text: "第 \(count) 次退回：\(reason)"), {
             $0.approvedFingerprint = nil
             $0.rejectionCount = count
             $0.nextStep = .develop
             let index = $0.rounds.count - 1
             $0.rounds[index].verdict = .returnForChanges
             $0.rounds[index].finishedAt = Date()
+        }) else {
+            throw denied(center.persistenceError ?? "無法儲存退回紀錄。")
         }
         _ = try activeWork(work.id)
         if count >= 3 {
             attention(work.id, reason: "已達自動退回上限。\(reason)")
             return true
         }
-        update(work.id) { $0.rounds.append(BotWorkRound(startedAt: Date())) }
+        guard update(work.id, { $0.rounds.append(BotWorkRound(startedAt: Date())) }) else {
+            throw denied(center.persistenceError ?? "無法儲存下一輪工作。")
+        }
         return false
     }
 
@@ -421,7 +439,9 @@ final class BotWorkCoordinator {
             await center.waitForConversationChange(group.conversationID)
         }
         _ = try activeWork(work.id)
-        if permission == .workspaceWrite {
+        let isDevelopment = permission == .workspaceWrite
+        defer { if isDevelopment { checks.botFinishedDevelopment(task.id) } }
+        if isDevelopment {
             tasks.resumeWork(task.id)
             _ = try activeWork(work.id)
             checks.botStartedWork(task.id)

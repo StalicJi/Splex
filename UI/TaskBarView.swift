@@ -58,7 +58,7 @@ extension TaskModel {
     /// tooltip 依序是傳入的文字、「由 {agent} 執行」，CLI 開啟的任務再加一行開啟者；以換行連接。
     func tooltip(addingAgentAndOriginTo tooltip: String?) -> String {
         let origin = origin.map { "由「\($0.workspaceName)」的終端機以 splex 開啟" }
-        return [tooltip, "由 \(agentType.rawValue) 執行", origin].compactMap { $0 }.joined(separator: "\n")
+        return [tooltip, "由 \(botName ?? agentType.rawValue) 執行", origin].compactMap { $0 }.joined(separator: "\n")
     }
 }
 
@@ -69,6 +69,7 @@ struct TaskBarContext: Equatable {
     /// 檢查狀態；沒有設定檢查或還沒跑過時為 nil，任務列不顯示。
     var checkSummary: TaskCheckSummary?
     var worktreeTabAgents: WorktreeTabAgents = .none
+    var botStatus: String?
 }
 
 /// 任務 worktree 裡的 Tab agent 是否還開著（窗格前景仍是 agent）、有沒有在忙，決定任務列取代「可以審閱」的句子。
@@ -223,8 +224,9 @@ final class TaskBarView: NSView {
     ///
     /// 任務進行中、原本會提示可以審閱時，若 worktree 裡還有 Tab agent 開著，改提醒它（在忙時說還在工作）。
     static func nextStep(
-        for task: TaskModel, status: AgentPaneStatus, worktreeTabAgents: WorktreeTabAgents = .none
+        for task: TaskModel, status: AgentPaneStatus, worktreeTabAgents: WorktreeTabAgents = .none, botStatus: String? = nil
     ) -> String? {
+        if let bot = task.botName { return "\(bot) \(botStatus ?? "工作狀態無法取得")" }
         let agent = task.agentType.rawValue
         let canTellApproval = task.agentType.reportsWaitingForApproval
         let tabAgentHint = worktreeTabAgents.reviewHintReplacement
@@ -254,7 +256,7 @@ final class TaskBarView: NSView {
         stateLabel.toolTip = task.state.tooltip
         updateCheck(context.checkSummary)
         let nextStep = Self.nextStep(
-            for: task, status: context.agentStatus, worktreeTabAgents: context.worktreeTabAgents)
+            for: task, status: context.agentStatus, worktreeTabAgents: context.worktreeTabAgents, botStatus: context.botStatus)
         nextStepLabel.stringValue = nextStep ?? ""
         nextStepLabel.isHidden = nextStep == nil
         switch task.state {
