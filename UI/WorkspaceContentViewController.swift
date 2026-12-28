@@ -397,8 +397,9 @@ final class WorkspaceContentViewController: NSViewController {
         guard let window = view.window else { return }
         let focusedView = window.firstResponder as? NSView
         let focusIsInTerminalArea = focusedView?.isDescendant(of: terminalArea) ?? true
-        if isFilePaneFocused, let file = terminalArea.filePaneView {
-            guard focusedView?.isDescendant(of: file) != true,
+        if !force, filePaneHasKeyboardFocus { return }
+        if manager.selectedWorkspace?.selectedTab?.filePaneFocused == true, let file = terminalArea.filePaneView {
+            guard !file.containsKeyboardFocus,
                   force || focusIsInTerminalArea || window.firstResponder === window else { return }
             window.makeFirstResponder(file.text)
             return
@@ -415,12 +416,22 @@ final class WorkspaceContentViewController: NSViewController {
     }
 
     var isFilePaneFocused: Bool {
-        !isTerminalCovered && manager.selectedWorkspace?.selectedTab?.filePaneFocused == true
+        !isTerminalCovered && (filePaneHasKeyboardFocus || manager.selectedWorkspace?.selectedTab?.filePaneFocused == true)
     }
 
-    func searchFilePane() {
+    private var filePaneHasKeyboardFocus: Bool {
+        guard !isTerminalCovered, let file = terminalArea.filePaneView, !file.isHidden else { return false }
+        return file.containsKeyboardFocus
+    }
+
+    func synchronizeFilePaneFocus() {
+        guard manager.selectedWorkspace?.selectedTab?.filePaneFocused == false, filePaneHasKeyboardFocus else { return }
+        activateFilePane()
+    }
+
+    func searchFilePane(_ action: NSTextFinder.Action) {
         guard isFilePaneFocused else { return }
-        terminalArea.filePaneView?.text.find(.showFindInterface)
+        terminalArea.filePaneView?.text.find(action)
     }
 
     func setFilePaneOccluded(_ occluded: Bool) {
@@ -447,6 +458,7 @@ final class WorkspaceContentViewController: NSViewController {
         let file = FilePaneView()
         file.reader = manager.filePaneReader
         file.onSnapshot = { [weak manager] snapshot, tab, path in manager?.updateFilePane(snapshot, in: tab, path: path) }
+        file.onSaveViewport = { [weak manager] origin, tab, path in manager?.saveFilePaneViewport(origin, in: tab, path: path) }
         file.onActivate = { [weak self] in self?.activateFilePane() }
         file.header.onActivate = { [weak self] in
             self?.activateFilePane()

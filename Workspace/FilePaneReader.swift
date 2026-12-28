@@ -56,6 +56,7 @@ struct FilePaneSnapshot: Equatable, Sendable {
 struct FilePaneContents: Sendable {
     private(set) var latest: FilePaneSnapshot?
     private(set) var lastText: FilePaneSnapshot.Content?
+    var viewport: CGPoint = .zero
 
     mutating func update(with snapshot: FilePaneSnapshot) {
         latest = snapshot

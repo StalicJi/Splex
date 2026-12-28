@@ -47,7 +47,7 @@ final class FilePaneWindowTests: XCTestCase {
         ```
 
         ![截圖](pic.png)
-        [下一份](next.md)
+        [下一份](next.md#段落)
         [網站](https://example.com)
         [本機](file:///不存在的檔案.txt)
         [自訂](sample://target)
@@ -72,6 +72,9 @@ final class FilePaneWindowTests: XCTestCase {
             XCTAssertNil(value, "圖片應呈現為文字連結")
         }
         XCTAssertTrue(storage.string.contains("build"))
+        let nextLinkRange = (storage.string as NSString).range(of: "下一份")
+        guard nextLinkRange.location != NSNotFound else { return XCTFail("預覽應顯示下一份的連結") }
+        let nextURL = try XCTUnwrap(storage.attribute(.link, at: nextLinkRange.location, effectiveRange: nil) as? URL)
         XCTAssertFalse(fileView.text.isEditable)
         XCTAssertTrue(fileView.text.isSelectable)
         try assertCopy("安裝方式", in: fileView.text)
@@ -93,8 +96,9 @@ final class FilePaneWindowTests: XCTestCase {
         XCTAssertFalse(fileView.text.isEditable)
         XCTAssertTrue(fileView.text.isSelectable)
         try assertCopy("# 安裝方式", in: fileView.text)
-        XCTAssertTrue(fileView.textView(fileView.text, clickedOnLink: try XCTUnwrap(URL(string: "next.md")), at: 0))
+        XCTAssertTrue(fileView.textView(fileView.text, clickedOnLink: nextURL, at: 0))
         try await waitFor("下一份 Markdown 從預覽開始", timeout: 2) { fileView.text.string == "第二份" }
+        XCTAssertEqual(blocked, [.inaccessibleFile])
         XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.filePane?.mode, .preview)
         XCTAssertFalse(fileView.text.showsLineNumbers)
 
@@ -283,6 +287,68 @@ final class FilePaneWindowTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === engine.createdSessions[2].focusView)
     }
 
+    func testFindFieldKeepsFocusAndCloseOnlyClosesFilePane() async throws {
+        try makeScene()
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        manager.split(tab.activePaneID, placement: .right, in: workspace)
+        let paneSessions = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.paneSessions)
+        let terminals = engine.createdSessions
+        let view = try await open(try file("search.md", "# Searchable\n\nSearchable again"), waitFor: "again")
+        manager.focusFilePane(in: workspace)
+        content.focusActiveTerminal(force: true)
+        controller.startSearch(nil)
+        controller.focusPreviousPane(nil)
+        XCTAssertTrue(window.firstResponder === terminals[1].focusView)
+        XCTAssertTrue(view.scroll.isFindBarVisible)
+        view.scroll.layoutSubtreeIfNeeded()
+        let search = try XCTUnwrap(descendants(NSSearchField.self, in: view.scroll).first)
+
+        XCTAssertTrue(window.makeFirstResponder(search))
+        let editor = try XCTUnwrap(window.firstResponder)
+        XCTAssertTrue(content.isFilePaneFocused)
+        content.reload()
+        XCTAssertTrue(window.firstResponder === editor, "重新整理後保留檔案尋找欄位的焦點")
+
+        controller.startSearch(nil)
+        XCTAssertTrue(view.scroll.isFindBarVisible)
+        search.stringValue = "Searchable"
+        search.sendAction(search.action, to: search.target)
+        let next = #selector(MainWindowController.findNext(_:))
+        XCTAssertTrue(controller.validateMenuItem(NSMenuItem(title: "尋找下一個", action: next, keyEquivalent: "g")))
+        XCTAssertTrue(try XCTUnwrap(window.firstResponder).tryToPerform(next, with: nil))
+        XCTAssertTrue(content.isFilePaneFocused)
+
+        XCTAssertTrue(window.makeFirstResponder(search))
+        let zoomEditor = try XCTUnwrap(window.firstResponder)
+        controller.togglePaneZoom(nil)
+        XCTAssertTrue(manager.selectedWorkspace?.selectedTab?.isFilePaneZoomed == true)
+        XCTAssertTrue(window.firstResponder === zoomEditor)
+        controller.togglePaneZoom(nil)
+        XCTAssertFalse(manager.selectedWorkspace?.selectedTab?.isFilePaneZoomed == true)
+        controller.focusPaneInDirection(direction(.up))
+        controller.focusPaneInDirection(direction(.down))
+        XCTAssertTrue(window.firstResponder === zoomEditor)
+
+        controller.focusNextPane(nil)
+        XCTAssertTrue(window.firstResponder === terminals[0].focusView)
+        controller.focusPreviousPane(nil)
+        XCTAssertTrue(content.isFilePaneFocused)
+        XCTAssertTrue(window.makeFirstResponder(search))
+        controller.focusPaneInDirection(direction(.left))
+        XCTAssertTrue(window.firstResponder === terminals[1].focusView)
+        controller.focusPaneInDirection(direction(.right))
+        XCTAssertTrue(content.isFilePaneFocused)
+
+        controller.focusPreviousPane(nil)
+        XCTAssertFalse(content.isFilePaneFocused)
+        XCTAssertTrue(window.makeFirstResponder(search))
+        controller.closePane(nil)
+        let afterClose = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        XCTAssertNil(afterClose.filePane, "尋找欄位有焦點時，⌘W 關閉檔案窗格")
+        XCTAssertEqual(afterClose.paneSessions, paneSessions, "兩個終端機都繼續開著")
+        XCTAssertTrue(window.firstResponder === terminals[1].focusView)
+    }
+
     func testOneTerminalCanZoomAndDefaultAppActionChecksExecutableFile() async throws {
         try makeScene()
         let shell = try file("script.sh", "#!/bin/sh\necho hi")
@@ -361,6 +427,73 @@ final class FilePaneWindowTests: XCTestCase {
         let closed = meter.count(for: doc)
         try await Task.sleep(for: .milliseconds(650))
         XCTAssertEqual(meter.count(for: doc), closed)
+    }
+
+    func testFileObservationStopsWhenCoveredOrWindowIsOccluded() async throws {
+        let meter = ReadMeter()
+        let disk = FilePaneReader()
+        try makeScene(reader: FilePaneReader(read: { url, previous in
+            await meter.record(url)
+            return await disk.read(url, previous)
+        }))
+        let doc = try file("visibility.txt", "初版")
+        let view = try await open(doc, waitFor: "初版")
+        try await waitFor("原本正在監看", timeout: 2) { meter.count(for: doc) >= 2 }
+
+        content.setGitHistoryVisible(true)
+        XCTAssertTrue(content.isTerminalCovered)
+        try await verifyNoRead(doc, meter: meter, contents: "被蓋住時修改")
+        content.setGitHistoryVisible(false)
+        try await waitFor("取消覆蓋後補讀", timeout: 2) { view.text.string == "被蓋住時修改" }
+
+        XCTAssertFalse(window.occlusionState.contains(.visible))
+        controller.windowDidChangeOcclusionState(Notification(name: NSWindow.didChangeOcclusionStateNotification, object: window))
+        try await verifyNoRead(doc, meter: meter, contents: "視窗不可見時修改")
+        content.setFilePaneOccluded(false)
+        try await waitFor("視窗恢復可見後補讀", timeout: 2) { view.text.string == "視窗不可見時修改" }
+    }
+
+    private func verifyNoRead(_ doc: URL, meter: ReadMeter, contents: String) async throws {
+        try await Task.sleep(for: .milliseconds(100))
+        let count = meter.count(for: doc)
+        try contents.write(to: doc, atomically: true, encoding: .utf8)
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(meter.count(for: doc), count, contents)
+    }
+
+    func testTwoFileTabsRestoreTheirOwnScrollPositionAfterUpdates() async throws {
+        try makeScene()
+        let lines = (1...800).map { "第 \($0) 行\n" }.joined()
+        let first = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+        let a = try file("a.txt", lines + "A 初版")
+        let view = try await open(a, waitFor: "A 初版")
+        try setViewport(2_000, in: view)
+
+        manager.newTab(in: workspace)
+        let second = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+        let b = try file("b.txt", lines + "B 初版")
+        _ = try await open(b, waitFor: "B 初版")
+        try setViewport(3_000, in: view)
+        try (lines + "A 已更新").write(to: a, atomically: true, encoding: .utf8)
+
+        manager.selectTab(first, in: workspace)
+        try await waitForViewport("回到第一個 Tab 後更新內容並恢復捲動") {
+            view.text.string.hasSuffix("A 已更新") && abs(view.scroll.contentView.bounds.minY - 2_000) < 1
+        }
+        try (lines + "B 已更新").write(to: b, atomically: true, encoding: .utf8)
+        manager.selectTab(second, in: workspace)
+        try await waitForViewport("回到第二個 Tab 後更新內容並恢復捲動") {
+            view.text.string.hasSuffix("B 已更新") && abs(view.scroll.contentView.bounds.minY - 3_000) < 1
+        }
+    }
+
+    private func setViewport(_ y: CGFloat, in view: FilePaneView) throws {
+        view.text.layoutManager?.ensureLayout(for: try XCTUnwrap(view.text.textContainer))
+        window.layoutIfNeeded()
+        let clip = view.scroll.contentView
+        clip.scroll(to: CGPoint(x: 0, y: y))
+        view.scroll.reflectScrolledClipView(clip)
+        XCTAssertEqual(clip.bounds.minY, y, accuracy: 1)
     }
 
     func testDeepScrollSurvivesFileEditsAndDisplayModeChanges() async throws {
@@ -536,8 +669,58 @@ final class FilePaneWindowTests: XCTestCase {
         }
     }
 
-    private func measureMainThreadPause(_ description: String, until complete: () -> Bool) async throws -> Int {
-        let deadline = Date().addingTimeInterval(5)
+    func testPreviewKeepsUpWithOneRewritePerSecond() async throws {
+        try makeScene()
+        let paragraph = "## 標題\n\n**說明**與 [文件](guide.md)，以及 `swift build`。\n\n- 項目\n- 下一項\n\n"
+        let bytes = 500 * 1024
+        let prefix = String(repeating: paragraph, count: (bytes - 16) / paragraph.utf8.count)
+        let padding = String(repeating: " ", count: bytes - prefix.utf8.count - "\n# REV00".utf8.count)
+        let body = prefix + padding + "\n# "
+        let doc = try file("live.md", body + "REV00")
+        let view = try await open(doc, waitFor: "REV00")
+        view.text.layoutManager?.ensureLayout(forCharacterRange: NSRange(location: 0, length: 20_000))
+        view.text.setFrameSize(CGSize(width: view.text.frame.width, height: max(view.text.frame.height, view.text.laidOutHeight)))
+        let clip = view.scroll.contentView
+        clip.scroll(to: CGPoint(x: 0, y: 3_000))
+        view.scroll.reflectScrolledClipView(clip)
+        XCTAssertEqual(clip.bounds.minY, 3_000, accuracy: 1)
+        let versions = (1...12).map { String(format: "REV%02d", $0) }
+        let writer = Task.detached { () throws -> [String: TimeInterval] in
+            var writes: [String: TimeInterval] = [:]
+            let clock = ContinuousClock()
+            let start = clock.now
+            for (index, version) in versions.enumerated() {
+                try await clock.sleep(until: start + .seconds(index))
+                writes[version] = ProcessInfo.processInfo.systemUptime
+                try (body + version).write(to: doc, atomically: true, encoding: .utf8)
+            }
+            return writes
+        }
+        defer { writer.cancel() }
+
+        var displayed: [String: TimeInterval] = [:]
+        let longest = try await measureMainThreadPause("每秒改寫結束後仍能顯示最後一版", timeout: 24) {
+            guard let storage = view.text.textStorage, storage.length >= 5 else { return false }
+            let marker = storage.mutableString.substring(from: storage.length - 5)
+            if versions.contains(marker), displayed[marker] == nil {
+                displayed[marker] = ProcessInfo.processInfo.systemUptime
+            }
+            return displayed[versions[versions.count - 1]] != nil && abs(clip.bounds.minY - 3_000) < 1
+        }
+        let writes = try await writer.value
+        let latencies = versions.compactMap { version -> Int? in
+            guard let written = writes[version], let shown = displayed[version] else { return nil }
+            return Int((shown - written) * 1000)
+        }
+        print("FilePaneReview 500 KiB 每秒覆寫：顯示 \(latencies.count)/\(versions.count) 版，延遲 \(latencies) ms，停頓 \(longest) ms，捲動位置 \(Int(clip.bounds.minY)) pt")
+        #if !DEBUG
+        XCTAssertEqual(latencies.count, versions.count)
+        XCTAssertLessThanOrEqual(latencies.max() ?? Int.max, 2_000)
+        #endif
+    }
+
+    private func measureMainThreadPause(_ description: String, timeout: TimeInterval = 5, until complete: () -> Bool) async throws -> Int {
+        let deadline = Date().addingTimeInterval(timeout)
         let tick = 0.005
         var longest: TimeInterval = 0
         while !complete(), Date() < deadline {

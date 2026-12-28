@@ -1,21 +1,27 @@
 import AppKit
 
 struct FilePaneSourceLayout: Sendable {
+    static let highlightedLineLimit = 4_096
+    static let characterWrappingLimit = 32_768
     let starts: [Int]
     let tokens: [GitSyntaxToken]
+    let longLines: [Range<Int>]
 
     init(_ text: String, path: String) {
         let source = text as NSString
         let language = GitSyntaxLanguage.forPath(path)
         var lines = [0]
         var tokens: [GitSyntaxToken] = []
+        var longLines: [Range<Int>] = []
         var start = 0
         while start < source.length && !Task.isCancelled {
             var end = 0
             var contentEnd = 0
             source.getLineStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: start, length: 0))
-            if let language, contentEnd > start {
-                let line = source.substring(with: NSRange(location: start, length: contentEnd - start))
+            let length = contentEnd - start
+            if length > Self.characterWrappingLimit { longLines.append(start..<end) }
+            if let language, length > 0, length <= Self.highlightedLineLimit {
+                let line = source.substring(with: NSRange(location: start, length: length))
                 tokens.append(contentsOf: GitSyntaxHighlighter.tokens(in: line, language: language).map {
                     GitSyntaxToken(kind: $0.kind, range: (start + $0.range.lowerBound)..<(start + $0.range.upperBound))
                 })
@@ -25,6 +31,7 @@ struct FilePaneSourceLayout: Sendable {
         }
         self.starts = lines
         self.tokens = tokens
+        self.longLines = longLines
     }
 }
 

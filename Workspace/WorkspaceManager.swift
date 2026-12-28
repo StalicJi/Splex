@@ -1132,6 +1132,13 @@ final class WorkspaceManager {
         filePaneContents[tabID] ?? FilePaneContents()
     }
 
+    func saveFilePaneViewport(_ origin: CGPoint, in tabID: TabID, path: String) {
+        guard workspaces.contains(where: { workspace in
+            workspace.tabs.contains { $0.id == tabID && $0.filePane?.path == path }
+        }) else { return }
+        filePaneContents[tabID, default: FilePaneContents()].viewport = origin
+    }
+
     func updateFilePane(_ snapshot: FilePaneSnapshot, in tabID: TabID, path: String) {
         guard selectedWorkspace?.selectedTab?.id == tabID,
               selectedWorkspace?.selectedTab?.filePane?.path == path else { return }

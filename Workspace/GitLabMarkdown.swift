@@ -49,9 +49,11 @@ enum GitLabMarkdown {
         return Prepared(text: text, sourceLines: sourceLines, blocks: parsedBlocks)
     }
 
-    static func render(_ prepared: Prepared, resolveLink: @escaping (String) -> URL?) -> NSAttributedString {
+    static func render(
+        _ prepared: Prepared, resolveLink: @escaping (String) -> URL?
+    ) -> NSMutableAttributedString {
         guard let blocks = prepared.blocks else {
-            return NSAttributedString(string: prepared.text, attributes: [.font: Typography.text])
+            return NSMutableAttributedString(string: prepared.text, attributes: [.font: Typography.text])
         }
         let context = RenderContext(
             sourceLines: prepared.sourceLines, resolveLink: resolveLink

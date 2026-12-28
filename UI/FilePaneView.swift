@@ -17,6 +17,7 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
     private var observing: Task<Void, Never>?
     private var rendering: Task<Void, Never>?
     private var renderRequest: UUID?
+    private var preparing: RenderInput?
     private var rendered: RenderInput?
     private var requested: RenderInput?
     private var viewportToRestore: CGPoint?
@@ -27,11 +28,21 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
     var onActivate: (() -> Void)?
     var onFollowLink: ((URL) -> Void)?
     var onSnapshot: ((FilePaneSnapshot, TabID, String) -> Void)?
+    var onSaveViewport: ((CGPoint, TabID, String) -> Void)?
     var openExternally: (() -> Void)?
     var reader = FilePaneReader()
 
     var background: NSColor { MainWindowSurface.windowPanel }
     override var isFlipped: Bool { true }
+
+    var containsKeyboardFocus: Bool {
+        guard let responder = window?.firstResponder as? NSView else { return false }
+        if responder.isDescendant(of: self) { return true }
+        // AppKit 可能把輸入框共用的 field editor 放在窗格外，改用其擁有者判斷。
+        guard let editor = responder as? NSTextView, editor.isFieldEditor,
+              let field = editor.delegate as? NSView else { return false }
+        return field.isDescendant(of: self)
+    }
 
     private struct RenderInput: Equatable, Sendable {
         let path: String
@@ -127,8 +138,9 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
     ) {
         let changedFile = self.tabID != tabID || self.state?.path != state.path
         if changedFile {
+            saveViewport()
             stop()
-            viewportToRestore = nil
+            viewportToRestore = contents.viewport == .zero ? nil : contents.viewport
             requested = nil
             rendered = nil
             scroll.contentView.scroll(to: .zero)
@@ -147,12 +159,25 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
         }
     }
 
+    func leave() {
+        saveViewport()
+        stop()
+        tabID = nil
+        state = nil
+    }
+
+    private func saveViewport() {
+        guard let tabID, let state else { return }
+        onSaveViewport?(viewportToRestore ?? scroll.contentView.bounds.origin, tabID, state.path)
+    }
+
     func stop() {
         observing?.cancel()
         observing = nil
         rendering?.cancel()
         rendering = nil
         renderRequest = nil
+        preparing = nil
         requested = nil
     }
 
@@ -254,24 +279,36 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
 
     private func render(_ input: RenderInput?) {
         guard requested != input || (input == nil && rendered != nil) else { return }
-        rendering?.cancel()
         requested = input
         guard let input else {
+            rendering?.cancel()
+            rendering = nil
             renderRequest = nil
+            preparing = nil
             rendered = nil
             viewportToRestore = nil
             scroll.contentView.scroll(to: .zero)
             replaceText(with: NSAttributedString(), lineStarts: [], sparseLayout: false)
             return
         }
+        // 同一檔案連續改寫時，先顯示處理中的版本，再接最近收到的版本。
+        if let preparing, preparing.path == input.path, preparing.mode == input.mode { return }
+        rendering?.cancel()
+        preparing = nil
+        renderRequest = nil
         if input == rendered {
             if viewportToRestore != nil {
                 rendering = Task { [weak self] in await self?.restoreViewport() }
             }
             return
         }
+        startRender(input)
+    }
+
+    private func startRender(_ input: RenderInput) {
         let request = UUID()
         renderRequest = request
+        preparing = input
         let preparation = Task.detached(priority: .userInitiated) { () -> Prepared in
             switch input.mode {
             case .preview: .preview(GitLabMarkdown.prepare(input.text, trimOnlyBareWebLinks: true))
@@ -290,8 +327,20 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
             let lineStarts: [Int]
             switch prepared {
             case .preview(let markdown):
-                let content = GitLabMarkdown.render(markdown) { URL(string: $0) }
-                attributed = GitLabDetailView.readingStyled(content)
+                var links: [String: URL] = [:]
+                let content = GitLabMarkdown.render(markdown) { reference in
+                    if let url = links[reference] { return url }
+                    let url = URL(string: reference)
+                    links[reference] = url
+                    return url
+                }
+                if sparseLayout, !(await yieldPreviewRendering(request)) { return }
+                GitLabDetailView.applyReadingStyle(to: content)
+                if sparseLayout {
+                    wrapLongPreviewParagraphs(in: content)
+                    guard await yieldPreviewRendering(request) else { return }
+                }
+                attributed = content
                 lineStarts = []
             case .source(let source):
                 let result = NSMutableAttributedString(string: input.text, attributes: [
@@ -301,6 +350,15 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
                 for token in source.tokens {
                     let range = NSRange(location: token.range.lowerBound, length: token.range.count)
                     result.addAttribute(.foregroundColor, value: GitStyle.syntaxColor(token.kind), range: range)
+                }
+                if !source.longLines.isEmpty {
+                    // 極長的行仍可換行，直接按字元斷行以減少窄窗格尋找字詞邊界的成本。
+                    let style = NSMutableParagraphStyle()
+                    style.lineBreakMode = .byCharWrapping
+                    for line in source.longLines {
+                        result.addAttribute(.paragraphStyle, value: style,
+                                            range: NSRange(location: line.lowerBound, length: line.count))
+                    }
                 }
                 result.endEditing()
                 attributed = result
@@ -313,6 +371,37 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
             replaceText(with: attributed, lineStarts: lineStarts, sparseLayout: sparseLayout)
             rendered = input
             await restoreViewport()
+            guard renderRequest == request else { return }
+            preparing = nil
+            renderRequest = nil
+            rendering = nil
+            if let requested, requested != input { startRender(requested) }
+        }
+    }
+
+    private func yieldPreviewRendering(_ request: UUID) async -> Bool {
+        // 大份預覽的組版與閱讀樣式分開執行，讓鍵盤事件可在掛上 TextKit 前進來。
+        do {
+            try await Task.sleep(for: .milliseconds(1))
+        } catch {
+            return false
+        }
+        return renderRequest == request
+    }
+
+    private func wrapLongPreviewParagraphs(in content: NSMutableAttributedString) {
+        let text = content.mutableString
+        var offset = 0
+        while offset < text.length {
+            let range = text.paragraphRange(for: NSRange(location: offset, length: 0))
+            if range.length > FilePaneSourceLayout.characterWrappingLimit {
+                let style = content.attribute(.paragraphStyle, at: offset, effectiveRange: nil) as? NSParagraphStyle
+                if let wrapped = (style ?? .default).mutableCopy() as? NSMutableParagraphStyle {
+                    wrapped.lineBreakMode = .byCharWrapping
+                    content.addAttribute(.paragraphStyle, value: wrapped, range: range)
+                }
+            }
+            offset = NSMaxRange(range)
         }
     }
 

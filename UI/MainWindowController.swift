@@ -643,6 +643,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.setFilePaneOccluded(!window.occlusionState.contains(.visible))
     }
 
+    func windowDidUpdate(_ notification: Notification) {
+        content.synchronizeFilePaneFocus()
+    }
+
     func windowDidEnterFullScreen(_ notification: Notification) {
         scheduleUsageLayout()
     }
@@ -1232,9 +1236,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         } else if content.canSearchGitHistory {
             content.searchGitHistory()
         } else if content.isFilePaneFocused {
-            content.searchFilePane()
+            content.searchFilePane(.showFindInterface)
         }
     }
+
+    @objc func findNext(_ sender: Any?) { content.searchFilePane(.nextMatch) }
+    @objc func findPrevious(_ sender: Any?) { content.searchFilePane(.previousMatch) }
+    @objc func searchSelection(_ sender: Any?) { content.searchFilePane(.setSearchString) }
 
     /// GitLab 網址或兩個來源的勾選改變（spec 7）：網址變了 GitLab 整個重設（含已讀紀錄）；取消勾選只清掉
     /// 清單資料，已讀紀錄留著（D3，GitLab 的勾選也比照）。之後兩個來源都關掉就關清單，否則清單開著時用快取的
@@ -2226,7 +2234,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private var activeTerminalSession: TerminalSession? {
         guard let tab = manager.selectedWorkspace?.selectedTab,
-              !tab.filePaneFocused,
+              !content.isFilePaneFocused,
               let sessionID = tab.paneSessions[tab.activePaneID] else { return nil }
         return manager.liveSession(sessionID)
     }
@@ -2319,14 +2327,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func togglePaneZoom(_ sender: Any?) {
         guard !content.isTerminalCovered else { return }
         guard let id = manager.selectedWorkspace?.id else { return }
+        content.synchronizeFilePaneFocus()
         manager.toggleZoom(in: id)
         content.focusActiveTerminal(force: true)
     }
 
     @objc func closePane(_ sender: Any?) {
         guard !content.isTerminalCovered else { return }
-        if content.isFilePaneFocused, let id = manager.selectedWorkspace?.id, manager.closeFilePane(in: id) {
-            content.focusActiveTerminal(force: true)
+        if content.isFilePaneFocused {
+            if let id = manager.selectedWorkspace?.id, manager.closeFilePane(in: id) {
+                content.focusActiveTerminal(force: true)
+            }
             return
         }
         guard let window, let pane = manager.selectedWorkspace?.selectedTab?.activePaneID else { return }
@@ -2345,6 +2356,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func focusPane(_ target: PaneFocusTarget) {
         guard let id = manager.selectedWorkspace?.id else { return }
+        content.synchronizeFilePaneFocus()
         manager.focusAdjacentPane(target, in: id)
         content.focusActiveTerminal(force: true)
     }
@@ -2459,6 +2471,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return content.isShowingGitLab && content.gitLab.canAdoptIssueSuggestion
         case #selector(startSearch(_:)):
             return content.isShowingGitLab || content.canSearchGitHistory || content.isFilePaneFocused
+        case #selector(findNext(_:)), #selector(findPrevious(_:)), #selector(searchSelection(_:)):
+            return content.isFilePaneFocused
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
             return content.isShowingGitLab && content.gitLab.selectedItem != nil
         case #selector(openIssueTask(_:)), #selector(showIssueBotMenu(_:)):

@@ -647,6 +647,11 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     /// 連結改回連結色才看得出能點；字變大後表格寬度要重新量。
     static func readingStyled(_ text: NSAttributedString) -> NSAttributedString {
         let styled = NSMutableAttributedString(attributedString: text)
+        applyReadingStyle(to: styled)
+        return styled
+    }
+
+    static func applyReadingStyle(to styled: NSMutableAttributedString) {
         let whole = NSRange(location: 0, length: styled.length)
         struct FontStyle: Hashable {
             let font: NSFont?
@@ -672,7 +677,6 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
             if value != nil { styled.addAttribute(.foregroundColor, value: NSColor.linkColor, range: range) }
         }
         GitLabMarkdown.fitTableWidths(in: styled)
-        return styled
     }
 
     private static func readingFont(from font: NSFont?, headingLevel: Int?) -> NSFont {

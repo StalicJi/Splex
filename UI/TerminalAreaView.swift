@@ -153,7 +153,7 @@ final class TerminalAreaView: NSView, TerminalSplitBoundsProviding {
         filePane = state
         filePaneFocused = focused
         guard let state, let tabID else {
-            filePaneView?.stop()
+            if let filePaneView, !filePaneView.isHidden { filePaneView.leave() }
             filePaneView?.isHidden = true
             return
         }
