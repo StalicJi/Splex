@@ -46,6 +46,17 @@ final class MenuCoverageTests: XCTestCase {
         }
     }
 
+    private static func menuAction(for action: BotAction) -> Selector {
+        switch action {
+        case .toggle: #selector(MainWindowController.toggleBot(_:))
+        case .create: #selector(MainWindowController.newBot(_:))
+        case .edit: #selector(MainWindowController.editBot(_:))
+        case .editMemory: #selector(MainWindowController.editBotMemory(_:))
+        case .stop: #selector(MainWindowController.stopBot(_:))
+        case .delete: #selector(MainWindowController.deleteBot(_:))
+        }
+    }
+
     // 這兩份清單要涵蓋 enum 的每個 case；menuAction(for:) 的 switch 在新增 case 時會編譯失敗，
     // 提醒同時補上這裡（enum 不是 CaseIterable，所以清單手寫）。
     private static let taskBarActions: [TaskBarAction] = [.review, .resume, .discard, .retryCleanup, .merge, .forget, .pasteFeedback]
@@ -70,6 +81,9 @@ final class MenuCoverageTests: XCTestCase {
         }
         for action in Self.paneHeaderActions {
             Self.menuAction(for: action).map { onScreen["窗格標題列 \(action)"] = $0 }
+        }
+        for action in BotAction.allCases {
+            onScreen["Bot \(action)"] = Self.menuAction(for: action)
         }
         for action in GitLabViewController.buttonActions {
             onScreen["我的單檢視 \(action)"] = action

@@ -123,7 +123,13 @@ final class WorkspaceContentViewController: NSViewController {
     private(set) var isShowingGitLab = false
     /// GitLab 清單開啟或關閉時呼叫，讓工具列更新按鈕狀態。
     var onGitLabVisibilityChange: (() -> Void)?
-    /// 任務列加上終端機、Git 歷史、審閱那一欄；GitLab 開著時整欄隱藏。
+    private(set) var isShowingBotChat = false
+    var onBotChatCoveredByGitLab: (() -> Void)?
+    var hasWindowCover: Bool { isShowingGitLab || isShowingBotChat }
+    private weak var botChat: BotChatView?
+    private var flexibleColumnSize: [NSLayoutConstraint] = []
+    private var frozenColumnSize: [NSLayoutConstraint] = []
+    /// 任務列加上終端機、Git 歷史、審閱那一欄；視窗共用的檢視開著時整欄隱藏。
     private var column: NSView?
 
     init(
@@ -244,11 +250,14 @@ final class WorkspaceContentViewController: NSViewController {
         column.translatesAutoresizingMaskIntoConstraints = false
         let container = NSView()
         container.addSubview(column)
+        flexibleColumnSize = [
+            column.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            column.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(flexibleColumnSize)
         NSLayoutConstraint.activate([
             column.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
             column.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            column.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            column.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             // alignment = .width 只讓排列的 View 彼此等寬；任務列隱藏時 area 沒有寬度約束，
             // 會縮成最小寬度靠右，所以兩者都明確撐滿 column。
             taskBar.widthAnchor.constraint(equalTo: column.widthAnchor),
@@ -334,6 +343,12 @@ final class WorkspaceContentViewController: NSViewController {
 
     func reload() {
         reportIssueLocation()
+        if isShowingBotChat {
+            if let workspace = manager.selectedWorkspace { reloadTabStrip(for: workspace) }
+            searchBar.bind(to: nil)
+            reportCoverageChange()
+            return
+        }
         reloadGitHistory()
         guard let workspace = manager.selectedWorkspace else {
             showEmptyState(message: "還沒有任何 Workspace。", buttonTitle: "新增 Workspace…")
@@ -390,7 +405,7 @@ final class WorkspaceContentViewController: NSViewController {
     func reloadAttentionMarks() {
         guard let workspace = manager.selectedWorkspace else { return }
         reloadTabStrip(for: workspace)
-        guard let tab = workspace.selectedTab else { return }
+        guard !isShowingBotChat, let tab = workspace.selectedTab else { return }
         reloadStatusBar(for: workspace, activeTab: tab)
         if !isChromeHidden {
             terminalArea.refreshHeaders(paneHeaders(of: tab, in: workspace), activePane: tab.activePaneID)
@@ -399,7 +414,7 @@ final class WorkspaceContentViewController: NSViewController {
 
     /// 目前選取的 Workspace 的終端機被 GitLab 清單、Git 歷史或審閱畫面蓋住；選單、焦點與「正在看」都以它為準。
     var isTerminalCovered: Bool {
-        if isShowingGitLab { return true }
+        if hasWindowCover { return true }
         guard let workspaceID = manager.selectedWorkspace?.id else { return false }
         return gitHistoryWorkspaces.contains(workspaceID) || tasks?.task(forWorkspace: workspaceID)?.state == .reviewing
     }
@@ -428,7 +443,7 @@ final class WorkspaceContentViewController: NSViewController {
     }
 
     /// Git 歷史看得到（沒有被我的單蓋住），⌘F 由它的輸入框接。
-    var canSearchGitHistory: Bool { isShowingGitHistory && !isShowingGitLab }
+    var canSearchGitHistory: Bool { isShowingGitHistory && !hasWindowCover }
 
     func searchGitHistory() {
         gitHistory.beginSearch()
@@ -448,7 +463,7 @@ final class WorkspaceContentViewController: NSViewController {
             gitHistoryWorkspaces.remove(workspaceID)
         }
         reload()
-        if visible {
+        if visible, !hasWindowCover {
             gitHistory.focusCommitList()
         } else {
             focusActiveTerminal(force: true)
@@ -487,8 +502,9 @@ final class WorkspaceContentViewController: NSViewController {
     func setGitLabVisible(_ visible: Bool) {
         guard visible != isShowingGitLab else { return }
         isShowingGitLab = visible
+        if visible && isShowingBotChat { onBotChatCoveredByGitLab?() }
         gitLab.view.isHidden = !visible
-        column?.isHidden = visible
+        column?.isHidden = hasWindowCover
         reload()
         reportCoverageChange()
         if visible {
@@ -496,9 +512,46 @@ final class WorkspaceContentViewController: NSViewController {
             gitLab.focusList()
         } else {
             gitLab.close()
-            focusUncoveredContent()
+            if !hasWindowCover { focusUncoveredContent() }
         }
         onGitLabVisibilityChange?()
+    }
+
+    func showBotChat(_ chat: BotChatView) {
+        guard !isShowingBotChat, let column else { return }
+        view.layoutSubtreeIfNeeded()
+        if botChat == nil {
+            BotUI.embed(chat, in: view, safeTop: true)
+            botChat = chat
+        }
+        // Inspector 展開或視窗縮放時，保留終端機原本的寬高，露出來才重新排版。
+        frozenColumnSize = [
+            column.widthAnchor.constraint(equalToConstant: column.bounds.width),
+            column.heightAnchor.constraint(equalToConstant: column.bounds.height),
+        ]
+        NSLayoutConstraint.deactivate(flexibleColumnSize)
+        NSLayoutConstraint.activate(frozenColumnSize)
+        isShowingBotChat = true
+        chat.isHidden = false
+        column.isHidden = true
+        setGitLabVisible(false)
+        reload()
+    }
+
+    func hideBotChat() {
+        guard isShowingBotChat else { return }
+        isShowingBotChat = false
+        if let chat = botChat, let window = view.window,
+           let responder = window.firstResponder as? NSView, responder.isDescendant(of: chat) {
+            window.makeFirstResponder(nil)
+        }
+        botChat?.isHidden = true
+        NSLayoutConstraint.deactivate(frozenColumnSize)
+        frozenColumnSize.removeAll()
+        NSLayoutConstraint.activate(flexibleColumnSize)
+        column?.isHidden = hasWindowCover
+        reload()
+        if !hasWindowCover { focusUncoveredContent() }
     }
 
     /// 關掉 GitLab 後焦點不能留在隱藏的清單上：底下是審閱或 Git 歷史就交給它，否則交給作用中終端機。
@@ -601,12 +654,14 @@ final class WorkspaceContentViewController: NSViewController {
 
     /// agent 的狀態每一輪都可能變，只更新任務列（與審閱中簡報面板的經過時間），不動終端機排版與焦點。
     func refreshTaskBar() {
+        guard !isShowingBotChat else { return }
         reloadTaskBar(for: manager.selectedWorkspace)
         if reviewLoadedTaskID != nil { review.refreshBrief() }
     }
 
     private func setChrome(tabStripVisible: Bool, statusBarVisible: Bool) {
         tabStrip.isHidden = !tabStripVisible
+        guard !isShowingBotChat else { return }
         statusBar.isHidden = !statusBarVisible
         statusBarSeparator.isHidden = !statusBarVisible
     }

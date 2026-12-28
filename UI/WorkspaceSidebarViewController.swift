@@ -39,7 +39,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var measuredTableWidth: CGFloat = 0
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
     /// 標題對齊到同一條線。
-    fileprivate static let contentLeading: CGFloat = 20
+    static let contentLeading: CGFloat = 20
     /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
     static let rowContentIndent = contentLeading - 16
     /// 群組成員的名稱比未分組的 Workspace 名稱多內縮的距離，一眼看得出屬於上面那一列。
@@ -151,6 +151,9 @@ final class WorkspaceSidebarViewController: NSViewController {
         fatalError("WorkspaceSidebarViewController 不支援從 Interface Builder 建立")
     }
 
+    var botSidebar: BotSidebarView?
+    var onSelectWorkspaceRow: (() -> Void)?
+
     override func loadView() {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("workspace"))
         tableView.addTableColumn(column)
@@ -210,6 +213,12 @@ final class WorkspaceSidebarViewController: NSViewController {
             top: Spacing.small, left: Self.contentLeading, bottom: Spacing.small, right: Self.contentLeading)
         orphanedTaskArea.isHidden = true
         let root = NSStackView(views: [headerRow, scrollView, orphanedTaskArea])
+        if let botSidebar {
+            root.insertArrangedSubview(botSidebar, at: 0)
+            let visibleRows = scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.noticeRowHeight * 3 + 12)
+            visibleRows.priority = .defaultHigh
+            visibleRows.isActive = true
+        }
         root.orientation = .vertical
         root.alignment = .width
         root.spacing = 0
@@ -302,7 +311,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         case .ssh(let ssh):
             onOpenSSH?(ssh.entry.id, ssh.workspaceID, .jumpOrOpen)
         case .workspace:
-            break
+            onSelectWorkspaceRow?()
         }
     }
 
@@ -888,6 +897,7 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         refreshSelectionStyle()
         guard !isApplyingSelection, let id = workspaceID(atRow: tableView.selectedRow) else { return }
         manager.selectWorkspace(id)
+        onSelectWorkspaceRow?()
     }
 
     // MARK: 拖曳排序

@@ -10,6 +10,9 @@ final class InspectorViewController: NSViewController {
     var failedCheck: ((WorkspaceID) -> (TaskID, TaskCheckSummary)?)?
     var readyDrafts: ((WorkspaceModel) -> [GitLabItem])?
 
+    private weak var workspaceColumn: NSView?
+    private var botInspector: BotInspectorView?
+
     private let workbench = AgentWorkbenchView()
     private let attention = InspectorActionListView(title: "待你處理")
     private let drafts = InspectorActionListView(title: "待確認草稿")
@@ -70,8 +73,27 @@ final class InspectorViewController: NSViewController {
             actionScroll.widthAnchor.constraint(equalTo: column.widthAnchor),
             workbench.widthAnchor.constraint(equalTo: column.widthAnchor),
         ])
+        workspaceColumn = column
         view = background
         view.setAccessibilityLabel("Inspector")
+    }
+
+    func showBot(_ bot: Bot?, editMemory: @escaping () -> Void) {
+        let background = view
+        workspaceColumn?.isHidden = bot != nil
+        guard let bot else {
+            botInspector?.isHidden = true
+            reload()
+            return
+        }
+        let panel = botInspector ?? BotInspectorView()
+        if botInspector == nil {
+            BotUI.embed(panel, in: background, inset: Spacing.gutter, safeTop: true)
+            botInspector = panel
+        }
+        panel.onEditMemory = editMemory
+        panel.show(bot)
+        panel.isHidden = false
     }
 
     override func viewDidLayout() {
@@ -119,7 +141,7 @@ final class InspectorViewController: NSViewController {
 
     /// 收起時看不到，略過更新，卡片不必每秒重畫；展開時主視窗會呼叫 `reload()`，拖分隔線展開時見 `scheduleCatchUpIfExpanded()`。
     private func showWorkspace() {
-        guard isViewLoaded else { return }
+        guard isViewLoaded, botInspector?.isHidden != false else { return }
         guard !isCollapsed else {
             skippedWhileCollapsed = true
             return

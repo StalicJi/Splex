@@ -10,14 +10,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspaceManager: WorkspaceManager?
     private var windowController: MainWindowController?
     private var taskManager: TaskManager?
+    private var botCenter: BotCenter?
     /// `splex` 指令的控制通道；作為單元測試 host 時不建立（不碰使用者的 socket）。
     private var controlService: ControlServiceAssembly?
     /// App 不在前景時把需要注意的終端機送成系統通知。
     private var attentionNotifier: AttentionNotifier?
     private var issueCommentReveal: Task<Void, Never>?
 
-    init(terminalEngine: TerminalEngine) {
+    init(terminalEngine: TerminalEngine, botCenter: BotCenter? = nil) {
         self.terminalEngine = terminalEngine
+        self.botCenter = botCenter
         super.init()
     }
 
@@ -48,7 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
         let cliPath = Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex").path
         let agentSources = AgentSources(home: home, cliPath: cliPath)
-        let controller = MainWindowController(manager: manager, agentSources: agentSources, tasks: tasks)
+        let (bots, botLoadProblem) = makeBotCenter(workspaces: manager)
+        botCenter = bots
+        let controller = MainWindowController(manager: manager, agentSources: agentSources, tasks: tasks, botCenter: bots)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
             controller?.applyTerminalTheme(theme)
@@ -78,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         Task { await tasks.reconcileOnLaunch() }
 
-        let loadProblems = [workspaceLoadProblem, taskLoadProblem].compactMap { $0 }
+        let loadProblems = [workspaceLoadProblem, taskLoadProblem, botLoadProblem].compactMap { $0 }
         if !loadProblems.isEmpty, let window = controller.window {
             presentLoadProblem(loadProblems.joined(separator: "\n\n"), on: window)
         }
@@ -104,15 +108,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard terminalEngine.needsQuitConfirmation else { return .terminateNow }
-        return Self.makeQuitConfirmation().runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        let hasTerminals = terminalEngine.needsQuitConfirmation
+        let hasBots = hasUnfinishedBotMessages
+        guard hasTerminals || hasBots else { return .terminateNow }
+        let alert = Self.makeQuitConfirmation(hasTerminals: hasTerminals, hasBots: hasBots)
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    var hasUnfinishedBotMessages: Bool {
+        guard let botCenter else { return false }
+        return botCenter.bots.contains { bot in
+            let status = botCenter.status(in: bot.directConversationID)
+            return status.isWorking || status.hasQueuedMessage
+        }
     }
 
     /// 結束前的確認視窗，第一個按鈕是「結束」。標題用 App 名稱，與 App 選單相同。
-    static func makeQuitConfirmation(appName: String = ProcessInfo.processInfo.processName) -> NSAlert {
+    static func makeQuitConfirmation(
+        appName: String = ProcessInfo.processInfo.processName, hasTerminals: Bool = true, hasBots: Bool = false
+    ) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "要結束 \(appName) 嗎？"
-        alert.informativeText = "終端機中仍有程序在執行，結束後程序會被終止。Workspace 與版面會保留，下次開啟可以重新啟動。"
+        var details: [String] = []
+        if hasTerminals {
+            details.append("終端機中仍有程序在執行，結束後程序會被終止。Workspace 與版面會保留，下次開啟可以重新啟動。")
+        }
+        if hasBots {
+            details.append("Bot 仍有訊息正在處理或等待。結束後會停止這些訊息並儲存對話與記憶。")
+        }
+        alert.informativeText = details.joined(separator: "\n\n")
         alert.addButton(withTitle: "結束")
         alert.addButton(withTitle: "取消")
         return alert
@@ -123,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         issueCommentReveal?.cancel()
         controlService?.stop()
+        botCenter?.prepareForTermination()
         // 先停檢查：中斷的結果要在 flush 之前寫進任務紀錄。
         windowController?.taskChecks.stopAll()
         taskManager?.flush()
@@ -234,6 +259,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }, flush: { writeQueue.sync {} })
         return (manager, loadProblem)
+    }
+
+    private func makeBotCenter(workspaces: WorkspaceManager) -> (BotCenter?, String?) {
+        do {
+            let file = try BotRepository.defaultFileURL(named: "bots.json")
+            let center = BotCenter(repository: BotRepository(fileURL: file)) { [weak workspaces] projectID in
+                workspaces?.project(projectID).map { URL(fileURLWithPath: $0.rootDirectory, isDirectory: true) }
+            }
+            return (center, Self.botLoadProblem(center, file: file))
+        } catch {
+            return (nil, "無法開啟 Bot 資料。\n\(error.localizedDescription)")
+        }
+    }
+
+    static func botLoadProblem(_ center: BotCenter, file: URL) -> String? {
+        center.persistenceError.map { "\($0)\n資料與備份目錄：\(file.deletingLastPathComponent().path)" }
     }
 
     private static func recoveryMessage(_ name: String, reason: String, backupURL: URL?, fileURL: URL) -> String {

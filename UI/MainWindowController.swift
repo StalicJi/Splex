@@ -44,6 +44,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 「複製意見」寫入的剪貼簿；測試換成獨立的，不碰使用者的剪貼簿。
     var feedbackPasteboard: NSPasteboard = .general
     private let inspector: InspectorViewController
+    private let botCenter: BotCenter?
+    private(set) lazy var botChat = botCenter.map { BotChatView(center: $0) }
+    private var lastBotID: BotID?
+    private var inspectorBeforeBot: (collapsed: Bool, autoHidden: Bool)?
     /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
     private let agentMonitor: AgentMonitor
     /// 任務的專案檢查：agent 回答完成時自動執行，合併與 App 結束時停止。
@@ -114,7 +118,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `issueListDefaults`：「我的單」清單自己的偏好（已關閉收合）；測試傳入隔離的 UserDefaults。
     init(
         manager: WorkspaceManager, agentSources: AgentSources,
-        tasks: TaskManager? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
+        tasks: TaskManager? = nil, botCenter: BotCenter? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         inspectProcess: @escaping (Int32) -> AgentProcess? = { AgentProcess.inspect(pid: $0) },
         reviewComments: ReviewCommentBook = ReviewCommentBook(),
@@ -135,6 +139,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     ) {
         self.manager = manager
+        self.botCenter = botCenter
         usageSource = agentSources.usage
         usageView = AgentUsageStatusView(
             usageSource: agentSources.usage, refreshInterval: usageRefreshInterval, prompt: usagePrompt)
@@ -160,6 +165,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         AppearanceMode.current.apply()
         StatusBadge.palette = terminalTheme.palette
         sidebar = WorkspaceSidebarViewController(manager: manager)
+        if botCenter != nil {
+            sidebar.botSidebar = BotSidebarView(leading: WorkspaceSidebarViewController.contentLeading)
+        }
         content = WorkspaceContentViewController(
             manager: manager, terminalBackground: terminalTheme.background,
             makeGitRepository: makeGitRepository,
@@ -241,7 +249,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 }
             }
         }
-        sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
+        sidebar.onActivateTerminal = { [weak self] in
+            self?.hideBot()
+            self?.content.focusActiveTerminal(force: true)
+        }
+        sidebar.onSelectWorkspaceRow = { [weak self] in self?.hideBot() }
+        sidebar.botSidebar?.onSelect = { [weak self] in self?.showBot($0) }
+        sidebar.botSidebar?.onAction = { [weak self] action, id in self?.performBotAction(action, on: id) }
+        content.onBotChatCoveredByGitLab = { [weak self] in self?.hideBot() }
+        botCenter?.onChange = { [weak self] in self?.refreshBots() }
+        refreshBots()
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         content.onGitLabVisibilityChange = { [weak self] in self?.updateGitLabButton() }
@@ -575,16 +592,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 比照審閱畫面的簡報面板：寬度不夠時收起，而不是把內容擠到被裁切。Focus Mode 期間不管。
     func updateInspectorForWindowWidth() {
         guard !isFocusModeOn, let window else { return }
-        let sidebarWidth = sidebarItem.isCollapsed ? 0 : sidebar.view.frame.width
-        let terminalWidth = window.contentLayoutRect.width - sidebarWidth - inspectorItem.minimumThickness
-        let isTooNarrow = terminalWidth < Self.minimumTerminalWidthWithInspector
+        let isTooNarrow = !canFitInspector(in: window)
         if isTooNarrow, isInspectorVisible {
             isInspectorAutoHidden = true
             inspectorItem.isCollapsed = true
         } else if !isTooNarrow, isInspectorAutoHidden {
             isInspectorAutoHidden = false
-            setInspectorCollapsed(false)
+            setInspectorCollapsed(false, animated: !content.isShowingBotChat)
         }
+    }
+
+    private func canFitInspector(in window: NSWindow) -> Bool {
+        let sidebarWidth = sidebarItem.isCollapsed ? 0 : max(sidebarItem.minimumThickness, sidebar.view.frame.width)
+        return window.contentLayoutRect.width - sidebarWidth - inspectorItem.minimumThickness >= Self.minimumTerminalWidthWithInspector
     }
 
     /// 點窗格標題列的「子代理 N」：打開 Inspector，已經打開時也把作用中窗格的卡片捲出來。
@@ -605,6 +625,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func revealInspectorChecks(_ id: TaskID) {
         guard let workspaceID = manager.selectedWorkspace?.id, inspectorFailedCheck(in: workspaceID)?.0 == id,
               let task = selectedTask, !tasks.isBusy(id) else { return }
+        hideBot()
         content.setGitLabVisible(false)
         if task.state == .working { tasks.startReview(id) }
         content.review.revealChecks()
@@ -659,11 +680,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 打開時一律用最寬（`InspectorViewController.preferredWidth`）：拖窄只影響這一次，下次打開又是最寬。
     /// 收起的窗格展開時沿用它目前的寬度，所以展開前先把寬度設回去。
-    private func setInspectorCollapsed(_ collapsed: Bool) {
+    private func setInspectorCollapsed(_ collapsed: Bool, animated: Bool = true) {
         if !collapsed && inspectorItem.isCollapsed {
             inspector.view.setFrameSize(NSSize(width: InspectorViewController.preferredWidth, height: inspector.view.frame.height))
         }
-        inspectorItem.animator().isCollapsed = collapsed
+        if animated {
+            inspectorItem.animator().isCollapsed = collapsed
+        } else {
+            inspectorItem.isCollapsed = collapsed
+        }
         // 收起時 Inspector 不更新，展開時馬上換成目前的資料（含離開 Focus Mode 還原）。
         if !collapsed {
             inspector.reload()
@@ -740,6 +765,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 未貼上的意見會保留，所以不用確認。
     /// GitLab 開著時等於「關掉 GitLab，並確保目前 Workspace 的 Git 歷史開著」（spec 4.2）。
     @objc func toggleGitHistory(_ sender: Any?) {
+        if content.isShowingBotChat {
+            content.setGitHistoryVisible(true)
+            hideBot()
+            return
+        }
         guard content.isShowingGitLab else {
             content.toggleGitHistory()
             return
@@ -754,7 +784,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 由視窗這層接住，開著 Git 歷史就一律能回到終端機。
     /// 其他情況交給下一個 responder；NSResponder 在執行期沒有實作 cancelOperation，不能呼叫 super（會閃退）。
     override func cancelOperation(_ sender: Any?) {
-        if content.isShowingGitLab {
+        if content.isShowingBotChat {
+            hideBot()
+        } else if content.isShowingGitLab {
             content.setGitLabVisible(false)
         } else if content.isShowingGitHistory {
             content.setGitHistoryVisible(false)
@@ -766,7 +798,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func updateGitHistoryButton() {
         guard let item = gitHistoryItem else { return }
         // GitLab 蓋住時 Git 歷史看不到，按鈕不呈開啟狀態。
-        let isOn = content.isShowingGitHistory && !content.isShowingGitLab
+        let isOn = content.isShowingGitHistory && !content.hasWindowCover
         item.image = Self.toolbarImage(
             symbol: "arrow.triangle.branch", description: isOn ? "Git 歷史（開啟中）" : "Git 歷史", isHighlighted: isOn)
         item.isEnabled = manager.selectedWorkspace != nil
@@ -825,6 +857,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 能對應工作區時打開「我的單」並選取該張單，否則直接打開單據網址。
     func revealIssueComment(_ target: IssueCommentTarget) async {
+        hideBot()
         let selectedID = manager.selectedWorkspace?.id
         let workspaces = manager.workspaces
         let candidates = [
@@ -1157,6 +1190,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             setInspectorCollapsed(previous.inspectorCollapsed)
             content.isChromeHidden = false
         } else {
+            hideBot()
             stateBeforeFocusMode = (sidebarItem.isCollapsed, inspectorItem.isCollapsed)
             sidebarItem.animator().isCollapsed = true
             inspectorItem.animator().isCollapsed = true
@@ -1327,6 +1361,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// D3：新增 Workspace、新任務一開始就關掉 GitLab，之後取消 sheet 也不會再打開。
     @objc func newWorkspace(_ sender: Any?) {
+        hideBot()
         content.setGitLabVisible(false)
         guard let window else { return }
         WorkspaceActions.createWorkspace(manager: manager, window: window) { [weak self] in
@@ -1336,6 +1371,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 新任務的 repository 預設為作用中終端機所在的 repo。
     @objc func newTask(_ sender: Any?) {
+        hideBot()
         content.setGitLabVisible(false)
         guard let window else { return }
         let directory = manager.selectedWorkspace.flatMap { manager.currentDirectory(in: $0.id) }
@@ -1394,12 +1430,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     @objc func toggleReview(_ sender: Any?) {
-        guard !content.isShowingGitLab else { return }
+        guard !content.hasWindowCover else { return }
         performOnSelectedTask { $0.state == .reviewing ? .resume : .review }
     }
 
     @objc func pasteReviewFeedback(_ sender: Any?) {
-        guard !content.isShowingGitLab else { return }
+        guard !content.hasWindowCover else { return }
         performOnSelectedTask { _ in .pasteFeedback }
     }
     /// 任務 Workspace 編輯該任務 repository 的 Project；已關聯 Project 的一般 Workspace 編輯那個 Project。
@@ -1426,7 +1462,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 簡報面板只在審閱畫面；收合狀態記在審閱畫面，同一次 App 執行期間有效。
     @objc func toggleTaskBrief(_ sender: Any?) {
-        guard !content.isShowingGitLab, selectedTask?.state == .reviewing else { return }
+        guard !content.hasWindowCover, selectedTask?.state == .reviewing else { return }
         content.review.isBriefVisible.toggle()
     }
 
@@ -1707,6 +1743,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let previousID = manager.selectedWorkspace?.id
         manager.selectAdjacentWorkspace(offset: offset)
         guard manager.selectedWorkspace?.id != previousID else { return }
+        hideBot()
         content.focusActiveTerminal(force: true)
     }
 
@@ -1717,6 +1754,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private func selectWorkspace(number: Int) {
         manager.selectWorkspace(atIndex: number - 1)
+        hideBot()
         content.focusActiveTerminal(force: true)
     }
 
@@ -1731,7 +1769,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 開啟 SSH 項目（spec 5.3）。和 `reveal` 相同的順序：焦點要進終端機，密碼才打得進去，開著 Git 歷史或審閱時也才看得到結果。
     func openSSH(_ entryID: SSHEntry.ID, in workspaceID: WorkspaceID, mode: SSHOpenMode) {
-        guard manager.openSSH(entryID, in: workspaceID, mode: mode) != nil else { return }
+        guard manager.openSSH(entryID, in: workspaceID, mode: mode) != nil else {
+            hideBot()
+            return
+        }
         uncoverAndFocusTerminal(of: workspaceID)
     }
 
@@ -1742,6 +1783,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if let task = tasks.task(forWorkspace: workspaceID), task.state == .reviewing {
             tasks.resumeWork(task.id)
         }
+        hideBot()
         content.focusActiveTerminal(force: true)
     }
 
@@ -2005,11 +2047,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return false
         }
         // 「我的單」蓋住審閱畫面時，只看得到清單；審閱專用的動作不能在看不見的情況下被選單觸發。
-        if content.isShowingGitLab, let action = menuItem.action,
+        if content.hasWindowCover, let action = menuItem.action,
            [#selector(toggleReview(_:)), #selector(pasteReviewFeedback(_:)), #selector(toggleTaskBrief(_:))].contains(action) {
             return false
         }
         switch menuItem.action {
+        case #selector(toggleBot(_:)):
+            menuItem.state = content.isShowingBotChat ? .on : .off
+            return botCenter?.bots.isEmpty == false
+        case #selector(newBot(_:)):
+            return botCenter != nil
+        case #selector(editBot(_:)), #selector(editBotMemory(_:)), #selector(deleteBot(_:)):
+            return botChat?.botID != nil
+        case #selector(stopBot(_:)):
+            guard let bot = selectedBot, let botCenter else { return false }
+            let status = botCenter.status(in: bot.directConversationID)
+            return status.isWorking || status.hasQueuedMessage
         case #selector(refreshUsage(_:)):
             return !AgentUsagePreferences.enabledProviders.isEmpty
         case #selector(connectClaudeUsage(_:)):
@@ -2066,7 +2119,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 && AppearanceMode.allCases[menuItem.tag] == AppearanceMode.current ? .on : .off
             return true
         case #selector(toggleGitHistory(_:)):
-            menuItem.state = content.isShowingGitHistory && !content.isShowingGitLab ? .on : .off
+            menuItem.state = content.isShowingGitHistory && !content.hasWindowCover ? .on : .off
             return workspace != nil
         // 「我的單」的項目只問清單：看的是目前範圍的來源，不是固定的 GitLab（spec 5.5）。
         case #selector(toggleGitLab(_:)):
@@ -2106,6 +2159,111 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return tab.flatMap { $0.paneSessions[$0.activePaneID] }.map { manager.liveSession($0) != nil } ?? false
         default:
             return true
+        }
+    }
+}
+
+extension MainWindowController {
+    private var selectedBot: Bot? {
+        botCenter?.bots.first { $0.id == botChat?.botID }
+    }
+
+    @objc func toggleBot(_ sender: Any?) { performBotAction(.toggle) }
+    @objc func newBot(_ sender: Any?) { performBotAction(.create) }
+    @objc func editBot(_ sender: Any?) { performBotAction(.edit) }
+    @objc func editBotMemory(_ sender: Any?) { performBotAction(.editMemory) }
+    @objc func stopBot(_ sender: Any?) { performBotAction(.stop) }
+    @objc func deleteBot(_ sender: Any?) { performBotAction(.delete) }
+
+    func showBot(_ id: BotID) {
+        guard let botChat, let bot = botCenter?.bots.first(where: { $0.id == id }) else { return }
+        if !content.isShowingBotChat {
+            content.showBotChat(botChat)
+            if isFocusModeOn { toggleFocusMode(nil) }
+            inspectorBeforeBot = (inspectorItem.isCollapsed, isInspectorAutoHidden)
+            let fits = window.map { canFitInspector(in: $0) } ?? false
+            isInspectorAutoHidden = !fits
+            setInspectorCollapsed(!fits, animated: false)
+        }
+        lastBotID = id
+        botChat.onEdit = { [weak self] in self?.editBot(nil) }
+        botChat.onClose = { [weak self] in self?.hideBot() }
+        botChat.show(bot)
+        refreshBots()
+        updateGitHistoryButton()
+        botChat.focus()
+    }
+
+    private func hideBot() {
+        guard content.isShowingBotChat else { return }
+        botChat?.close()
+        if let previous = inspectorBeforeBot {
+            inspectorBeforeBot = nil
+            inspectorItem.isCollapsed = previous.collapsed
+            isInspectorAutoHidden = previous.autoHidden
+            updateInspectorForWindowWidth()
+        }
+        inspector.showBot(nil, editMemory: {})
+        content.hideBotChat()
+        updateGitHistoryButton()
+        if let botCenter { sidebar.botSidebar?.show(botCenter, selected: nil) }
+    }
+
+    private func refreshBots() {
+        guard let botCenter else { return }
+        if let bot = selectedBot {
+            botChat?.show(bot)
+            inspector.showBot(bot) { [weak self] in self?.editBotMemory(nil) }
+        } else if content.isShowingBotChat {
+            hideBot()
+        }
+        sidebar.botSidebar?.show(botCenter, selected: botChat?.botID)
+    }
+
+    private func performBotAction(_ action: BotAction, on id: BotID? = nil) {
+        guard let botCenter, let window, window.attachedSheet == nil else { return }
+        let bot = if let id { botCenter.bots.first { $0.id == id } } else { selectedBot }
+        switch action {
+        case .toggle:
+            if content.isShowingBotChat {
+                hideBot()
+            } else if let bot = botCenter.bots.first(where: { $0.id == lastBotID }) ?? botCenter.bots.first {
+                showBot(bot.id)
+            }
+        case .create, .edit:
+            if action == .edit && bot == nil { return }
+            let editing = action == .edit ? bot : nil
+            let sheet = BotConfigurationSheet(bot: editing, projects: manager.projects) { configuration in
+                if let editing { return try botCenter.edit(editing.id, configuration: configuration) }
+                return try botCenter.create(configuration)
+            }
+            sheet.afterDismiss = { [weak self, weak sheet] in
+                if action == .create, let id = sheet?.savedBot?.id { self?.showBot(id) }
+            }
+            sheet.present(on: window, focusing: sheet.name)
+        case .editMemory:
+            guard let bot else { return }
+            let sheet = BotMemorySheet(memory: bot.memory) { try botCenter.rewriteMemory(bot.id, memory: $0) }
+            sheet.present(on: window, focusing: sheet.textView)
+        case .stop:
+            if let bot { botCenter.stop(bot.directConversationID) }
+        case .delete:
+            guard let bot else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "要刪除「\(bot.name)」嗎？"
+            alert.informativeText = "Bot 的對話與記憶也會刪除。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "刪除").hasDestructiveAction = true
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertSecondButtonReturn else { return }
+                do {
+                    try botCenter.delete(bot.id)
+                    self?.botChat?.forgetDraft(for: bot.id)
+                } catch {
+                    WorkspaceActions.presentError(error, window: window)
+                }
+            }
         }
     }
 }

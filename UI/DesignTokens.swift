@@ -36,7 +36,7 @@ enum Typography {
         return label
     }
 
-    /// Sidebar 的 WORKSPACES 使用獨立的等寬字樣式。
+    /// Sidebar 的 BOTS 與 WORKSPACES 使用獨立的等寬字樣式。
     static func sectionHeaderMono(_ text: String) -> NSTextField {
         let label = NSTextField(labelWithString: text.uppercased())
         label.attributedStringValue = NSAttributedString(string: label.stringValue, attributes: [
@@ -259,4 +259,9 @@ extension NSColor {
                        blue: backdrop.blueComponent + (foreground.blueComponent - backdrop.blueComponent) * alpha,
                        alpha: 1)
     }
+}
+
+@MainActor
+enum BotPalette {
+    static let avatar = Chrome.adaptive("BotAvatar", dark: 0x454545, light: 0xDBDBDB)
 }
