@@ -101,8 +101,8 @@ final class BotWorkFixture {
     }
 
     @discardableResult
-    func plan(start: Bool = true) throws -> BotWorkID {
-        let work = BotWorkTestSupport.work(.planned, in: group.id)
+    func plan(start: Bool = true, taskID: TaskID? = nil) throws -> BotWorkID {
+        let work = BotWorkTestSupport.work(.planned, in: group.id, taskID: taskID)
         center.updateWorks { $0.append(work) }
         if start { try coordinator.start(work.id) }
         return work.id

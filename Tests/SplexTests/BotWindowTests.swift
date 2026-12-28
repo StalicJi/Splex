@@ -4,9 +4,9 @@ import XCTest
 
 @MainActor
 final class BotWindowTests: XCTestCase {
-    func testBotMenuContainsTheSixActionsWithoutShortcuts() throws {
+    func testBotMenuPreservesOriginalActionsWithoutShortcuts() throws {
         let menu = try XCTUnwrap(MainMenu.make().items.first { $0.submenu?.title == "Bot" }?.submenu)
-        XCTAssertEqual(menu.items.map(\.title), [
+        XCTAssertEqual(Array(menu.items.prefix(6)).map(\.title), [
             "顯示或隱藏 Bot", "新增 Bot…", "編輯 Bot…", "修改記憶…", "停止", "刪除 Bot…",
         ])
         XCTAssertTrue(menu.items.allSatisfy { $0.keyEquivalent.isEmpty })

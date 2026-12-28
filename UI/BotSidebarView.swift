@@ -3,17 +3,21 @@ import AppKit
 @MainActor
 final class BotSidebarView: NSStackView {
     var onSelect: ((BotID) -> Void)?
+    var onSelectGroup: ((BotGroupID) -> Void)?
+    var onGroupAction: ((BotAction, BotGroupID) -> Void)?
     var onAction: ((BotAction, BotID) -> Void)?
     private let rows = BotUI.column(spacing: Spacing.hairline)
     private var entries: [Entry] = []
     private var rowWidth: NSLayoutDimension?
+    private weak var addButton: NSButton?
 
     private struct Entry: Equatable {
-        let bot: BotID
+        let selection: BotSelection
         let name: String
         let summary: String
         let time: Date?
         let selected: Bool
+        let count: Int
     }
 
     init(leading: CGFloat) {
@@ -21,12 +25,15 @@ final class BotSidebarView: NSStackView {
         orientation = .vertical
         alignment = .width
         spacing = 0
-        let add = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "新增 Bot") ?? NSImage(),
-                           target: nil, action: #selector(MainWindowController.newBot(_:)))
+        let add = BotUI.button("＋") { [weak self] in self?.showAddMenu() }
+        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        add.imagePosition = .imageOnly
         add.bezelStyle = .accessoryBarAction
         add.isBordered = false
         add.contentTintColor = .secondaryLabelColor
-        add.toolTip = "新增 Bot"
+        add.toolTip = "新增 Bot 或小組"
+        add.setAccessibilityLabel("新增 Bot 或小組")
+        addButton = add
         let header = NSStackView(views: [Typography.sectionHeaderMono("BOTS"), NSView(), add])
         header.edgeInsets = NSEdgeInsets(top: Spacing.gutter, left: leading, bottom: Spacing.tight, right: Spacing.small)
         let inset = SidebarTableRowView.cardSideInset
@@ -48,24 +55,46 @@ final class BotSidebarView: NSStackView {
 
     func alignRows(to width: NSLayoutDimension) { rowWidth = width }
 
-    func show(_ center: BotCenter, selected: BotID?) {
-        let updated = center.bots.map { bot in
-            let messages = center.messages(in: bot.directConversationID)
-            let latest = messages.last
-            let status = center.status(in: bot.directConversationID)
+    private func showAddMenu() {
+        guard let addButton else { return }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "新增 Bot…", action: #selector(MainWindowController.newBot(_:)), keyEquivalent: "")
+        let group = menu.addItem(withTitle: BotAction.createGroup.groupTitle,
+                                 action: #selector(MainWindowController.groupBotAction(_:)), keyEquivalent: "")
+        group.representedObject = BotAction.createGroup
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: addButton.bounds.minY), in: addButton)
+    }
+
+    func show(_ center: BotCenter, work: BotWorkCoordinator?, selection: BotSelection?) {
+        func entry(_ entry: BotSelection, name: String, fallback: String, count: Int = 0) -> Entry {
+            let latest = center.messages(in: entry.conversation).last
+            let status = center.status(in: entry.conversation)
             let body = latest.map { ($0.reply ?? $0.content).split(whereSeparator: \.isNewline)
-                .first.map(String.init) ?? "" } ?? bot.agent.botDisplayName
+                .first.map(String.init) ?? "" } ?? fallback
             let state: BotMessageState? = status.isWorking ? .working : latest?.state
             let summary = state.flatMap { $0 == .completed ? nil : $0.botStatusText }.map { $0 + " · " + body } ?? body
-            return Entry(bot: bot.id, name: bot.name, summary: summary, time: latest?.time, selected: bot.id == selected)
+            return Entry(selection: entry, name: name, summary: summary, time: latest?.time,
+                         selected: entry == selection, count: count)
         }
+        let updated = (work?.groups ?? []).map { group in
+            entry(.group(group.id), name: group.name, fallback: "小組",
+                  count: work?.works(in: group.id, section: .needsDecision).count ?? 0)
+        } + center.bots.map { entry(.bot($0.id), name: $0.name, fallback: $0.agent.botDisplayName) }
         guard updated != entries else { return }
         entries = updated
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for entry in entries {
-            let row = BotSidebarRow(name: entry.name, summary: entry.summary, time: entry.time, selected: entry.selected)
-            row.onSelect = { [weak self] in self?.onSelect?(entry.bot) }
-            row.onAction = { [weak self] action in self?.onAction?(action, entry.bot) }
+            let isGroup = if case .group = entry.selection { true } else { false }
+            let row = BotSidebarRow(name: entry.name, summary: entry.summary, time: entry.time,
+                                    selected: entry.selected, count: entry.count, group: isGroup)
+            switch entry.selection {
+            case .bot(let id):
+                row.onSelect = { [weak self] in self?.onSelect?(id) }
+                row.onAction = { [weak self] action in self?.onAction?(action, id) }
+            case .group(let id):
+                row.onSelect = { [weak self] in self?.onSelectGroup?(id) }
+                row.onAction = { [weak self] action in self?.onGroupAction?(action, id) }
+            }
             rows.addArrangedSubview(row)
             let padding = SidebarTableRowView.cardSideInset * 2
             let fit = row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -padding)
@@ -88,13 +117,13 @@ private final class BotSidebarRow: NSButton {
     var onAction: ((BotAction) -> Void)?
     private let selected: Bool
 
-    init(name: String, summary: String, time: Date?, selected: Bool) {
+    init(name: String, summary: String, time: Date?, selected: Bool, count: Int, group: Bool) {
         self.selected = selected
         super.init(frame: .zero)
         isBordered = false
         target = self
         action = #selector(selectBot)
-        let timeText = time.map { time in
+        let timeText = count > 0 ? "需要你 \(count)" : time.map { time in
             Calendar.current.isDateInToday(time) ? time.formatted(date: .omitted, time: .shortened)
                 : time.formatted(.dateTime.month().day())
         } ?? ""
@@ -126,7 +155,9 @@ private final class BotSidebarRow: NSButton {
         stamp.trailingAnchor.constraint(equalTo: top.trailingAnchor).isActive = true
         heightAnchor.constraint(equalToConstant: 44).isActive = true
         let menu = NSMenu()
-        for (title, action) in [("編輯 Bot…", #selector(editBot)), ("刪除 Bot…", #selector(deleteBot))] {
+        let entries = group ? [(BotAction.deleteGroup.groupTitle, #selector(deleteGroup))]
+            : [("編輯 Bot…", #selector(editBot)), ("刪除 Bot…", #selector(deleteBot))]
+        for (title, action) in entries {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         self.menu = menu
@@ -156,6 +187,7 @@ private final class BotSidebarRow: NSButton {
 
     @objc private func selectBot() { onSelect?() }
     @objc private func editBot() { onAction?(.edit) }
+    @objc private func deleteGroup() { onAction?(.deleteGroup) }
     @objc private func deleteBot() { onAction?(.delete) }
 }
 

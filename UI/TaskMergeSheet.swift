@@ -49,35 +49,46 @@ final class TaskMergeSheet: NSObject {
         return "這個 worktree 還有 \(count) 個 Tab agent 開著；合併後 worktree 會被刪除，它們還沒存到合併內容裡的改動會遺失。"
     }
 
+    static func botWarning(_ review: BotMergeReview) -> String? {
+        switch review {
+        case .matches: nil
+        case .differs: "審過之後內容又改了"
+        case .neverApproved: "這件工作還沒有通過審查"
+        case .unavailable: "無法確認內容是否跟審過的相同"
+        }
+    }
+
     /// `onMerge` 收到使用者確認的訊息，完成（成功或失敗）後 sheet 關閉。
+    @discardableResult
     static func present(
-        task: TaskModel, message: String, checkLine: String? = nil, tabAgentWarning: String? = nil,
+        task: TaskModel, message: String, checkLine: String? = nil, tabAgentWarning: String? = nil, botWarning: String? = nil,
         on window: NSWindow,
         onMerge: @escaping (String) async -> Void, onCancel: @escaping () async -> Void
-    ) {
-        guard presented == nil else { return }
+    ) -> Bool {
+        guard presented == nil else { return false }
         let sheet = TaskMergeSheet(
-            task: task, message: message, checkLine: checkLine, tabAgentWarning: tabAgentWarning,
+            task: task, message: message, checkLine: checkLine, tabAgentWarning: tabAgentWarning, botWarning: botWarning,
             onMerge: onMerge, onCancel: onCancel)
         presented = sheet
         window.beginSheet(sheet.panel) { _ in presented = nil }
         sheet.panel.makeFirstResponder(sheet.messageView)
+        return true
     }
 
     private init(
-        task: TaskModel, message: String, checkLine: String?, tabAgentWarning: String?,
+        task: TaskModel, message: String, checkLine: String?, tabAgentWarning: String?, botWarning: String?,
         onMerge: @escaping (String) async -> Void, onCancel: @escaping () async -> Void
     ) {
         self.onMerge = onMerge
         self.onCancel = onCancel
         super.init()
-        panel.contentView = makeContentView(task: task, checkLine: checkLine, tabAgentWarning: tabAgentWarning)
+        panel.contentView = makeContentView(task: task, checkLine: checkLine, tabAgentWarning: tabAgentWarning, botWarning: botWarning)
         messageView.string = message
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.setContentSize(panel.contentView?.fittingSize ?? .zero)
     }
 
-    private func makeContentView(task: TaskModel, checkLine: String?, tabAgentWarning: String?) -> NSView {
+    private func makeContentView(task: TaskModel, checkLine: String?, tabAgentWarning: String?, botWarning: String?) -> NSView {
         let title = NSTextField(labelWithString: "合併任務「\(task.name)」到 \(task.baseBranch)")
         title.font = .boldSystemFont(ofSize: 13)
         let note = NSTextField(wrappingLabelWithString:
@@ -114,7 +125,7 @@ final class TaskMergeSheet: NSObject {
             label.preferredMaxLayoutWidth = Self.contentWidth
             views.append(label)
         }
-        if let tabAgentWarning { views.append(warningRow(tabAgentWarning)) }
+        for warning in [tabAgentWarning, botWarning].compactMap({ $0 }) { views.append(warningRow(warning)) }
         let stack = NSStackView(views: views + [messageScrollView, buttons])
         stack.orientation = .vertical
         stack.alignment = .leading

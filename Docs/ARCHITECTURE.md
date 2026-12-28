@@ -161,6 +161,10 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 
 Bot 文件以 `VersionedJSONFile` 的格式原子寫入 `bots.json`。重新讀取時，工作中與等待的訊息會改為中斷，損毀整份文件時備份原檔；個別 Bot 欄位無法讀取時以預設值復原，無法還原的紀錄會通報並在首次覆寫前備份原檔。預設提示由 `BotPrompt` 依最近對話組成。透過 `BotTurnOptions` 指定 schema 時，訊息的回覆保留 schema 所產生的 JSON 文字。
 
+`BotWorkCoordinator` 管理雙人小組的派工、開發、檢查與審查。小組對話沿用 `BotCenter` 的回合與等待佇列，工作、每輪檢查輸出尾段、退回與差異摘要保存在 `bots.json`。輸出尾段在寫入前遮蔽憑證。MainWindowController 接上任務移除與檢查異動，放開 worktree 前先等 Bot 停止，再停止檢查。只有 `tasks.json` 與 `bots.json` 都正常讀取才會對帳，將對應任務已不在的工作標為已結束，並清理無對應工作的 `botName`。啟動後，剩下的進行中工作會移到「需要你」。
+
+工作明細的審閱動作進入既有任務審閱。合併確認顯示用實際收進 squash 的 commit 所核對的結果，警告不阻擋合併。合併衝突由使用者在任務終端機處理。
+
 ### 終端機右鍵選單
 
 `TerminalAreaView` 透過各窗格的 `TerminalSession` 接線。右鍵將點到的窗格設為作用中，由引擎帶著按下前的選取狀態及點到的連結向 UI 取得選單。UI 透過該窗格的 session 判斷並執行終端機指令，分割與關閉則送出同一窗格的 `PaneHeaderAction`。程式啟用滑鼠回報時，右鍵交給 libghostty，Shift＋右鍵開啟選單。

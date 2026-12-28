@@ -78,6 +78,7 @@ final class WorkspaceContentViewController: NSViewController {
     /// 任務紀錄；Workspace 是任務時在終端機上方顯示任務列。
     weak var tasks: TaskManager?
     /// 任務列上的動作，交給主視窗處理。
+    var botTaskStatus: ((TaskID) -> String?)?
     var onTaskAction: ((TaskID, TaskBarAction) -> Void)?
     /// 點窗格標題列的子代理計數：請主視窗打開 Inspector。
     var onShowInspector: (() -> Void)?
@@ -648,7 +649,8 @@ final class WorkspaceContentViewController: NSViewController {
         taskBarTaskID = task.id
         taskBar.update(task, context: TaskBarContext(
             unpastedComments: reviewComments.comments(for: task.id).count, agentStatus: taskAgentPaneStatus(task),
-            checkSummary: taskCheckSummary(task.id), worktreeTabAgents: taskWorktreeTabAgents(task)))
+            checkSummary: taskCheckSummary(task.id), worktreeTabAgents: taskWorktreeTabAgents(task),
+            botStatus: botTaskStatus?(task.id)))
         taskBar.isHidden = false
     }
 

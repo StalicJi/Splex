@@ -196,3 +196,64 @@ extension BotChatViewTests {
         XCTAssertEqual(clip.bounds.minY, 160, accuracy: 1)
     }
 }
+
+extension BotChatViewTests {
+    func testUndoStaysWithinTheCurrentDraft() throws {
+        let fixture = try BotCenterFixture()
+        let first = try fixture.createBot("模擬甲")
+        let second = try fixture.createBot("模擬乙")
+        let host = try botTestWindow(center: fixture.center)
+        host.controller.showBot(first.id)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        let editor = chat.composer
+        editor.insertText("第一份草稿", replacementRange: editor.selectedRange())
+        XCTAssertEqual(editor.undoManager?.canUndo, true)
+        editor.undoManager?.undo()
+        XCTAssertEqual(editor.string, "")
+        editor.insertText("另一份草稿", replacementRange: editor.selectedRange())
+        host.controller.showBot(second.id)
+        XCTAssertEqual(editor.undoManager?.canUndo, false)
+        editor.insertText("送出的草稿", replacementRange: editor.selectedRange())
+        chat.send()
+        XCTAssertEqual(editor.undoManager?.canUndo, false)
+        fixture.center.stop(second.directConversationID)
+    }
+
+}
+
+extension BotChatViewTests {
+    func testQueuedMessageStillShowsPersistenceFailure() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let host = try botTestWindow(center: fixture.center)
+        host.controller.showBot(bot.id)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        try fixture.center.send("模擬進行中", to: bot.id)
+        let runner = try await fixture.runner(0)
+        defer { runner.finish(.stopped) }
+        let file = fixture.repository.fileURL
+        try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("original"))
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        try fixture.center.send("模擬等待中", to: bot.id)
+        XCTAssertFalse(chat.sendButton.isEnabled)
+        XCTAssertTrue(botViews(NSTextField.self, in: chat).contains {
+            !$0.isHidden && $0.stringValue.contains("已有一則訊息在等待")
+                && $0.stringValue.contains("無法儲存 bots.json")
+        })
+    }
+
+    func testStoredDurationOutsideIntegerRangeRendersAsCompleted() throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        var past = fixture.message(bot, content: "模擬已完成")
+        past.duration = .greatestFiniteMagnitude
+        var document = BotDocument()
+        document.bots = [bot]
+        document.conversations[bot.directConversationID] = [past]
+        try fixture.repository.save(document)
+        let host = try botTestWindow(center: fixture.makeCenter())
+        host.controller.showBot(bot.id)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        XCTAssertTrue(botViews(NSTextField.self, in: chat).contains { $0.stringValue == "已完成" })
+    }
+}

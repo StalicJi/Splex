@@ -6,6 +6,7 @@ final class BotCenter {
     var editRestriction: ((Bot) -> String?)?
     var deleteRestriction: ((Bot) -> String?)?
     private(set) var persistenceError: String?
+    private(set) var loadedWithoutRecovery = false
 
     var bots: [Bot] { document.bots }
     var groups: [BotGroup] { document.groups }
@@ -90,8 +91,15 @@ final class BotCenter {
                     }
                 }
             }
+            for work in stored.works.indices {
+                for round in stored.works[work].rounds.indices {
+                    let item = stored.works[work].rounds[round].check
+                    stored.works[work].rounds[round].check = item?.redactingOutput
+                }
+            }
             document = stored
             pendingRecoveryRows = stored.partialRows
+            loadedWithoutRecovery = pendingRecoveryRows == 0
             if pendingRecoveryRows > 0 {
                 persistenceError = "bots.json 有 \(pendingRecoveryRows) 筆資料需要部分復原。下次存檔前會先備份原檔。"
             }

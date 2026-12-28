@@ -54,6 +54,8 @@ final class MenuCoverageTests: XCTestCase {
         case .editMemory: #selector(MainWindowController.editBotMemory(_:))
         case .stop: #selector(MainWindowController.stopBot(_:))
         case .delete: #selector(MainWindowController.deleteBot(_:))
+        case .createGroup, .deleteGroup, .workList, .editChecks, .openReview, .openTerminal,
+             .resumeWork, .stopWork, .startWork, .deletePlan: #selector(MainWindowController.groupBotAction(_:))
         }
     }
 
@@ -97,7 +99,12 @@ final class MenuCoverageTests: XCTestCase {
         XCTAssertNotNil(window.toolbar?.flattenedItems.first { $0.itemIdentifier == MainWindowController.gitLabToolbarItem },
                         "前提：工具列有「我的單」按鈕")
 
-        let menuActions = Self.allActions(in: MainMenu.make())
+        let menu = MainMenu.make()
+        let botMenu = try XCTUnwrap(menu.items.first { $0.submenu?.title == "Bot" }?.submenu)
+        for action in BotAction.allCases where Self.menuAction(for: action) == #selector(MainWindowController.groupBotAction(_:)) {
+            XCTAssertTrue(botMenu.items.contains { $0.representedObject as? BotAction == action && $0.action == Self.menuAction(for: action) })
+        }
+        let menuActions = Self.allActions(in: menu)
         let missing = onScreen.filter { !menuActions.contains($0.value) }.map(\.key).sorted()
         XCTAssertTrue(missing.isEmpty, "沒有選單項目的畫面動作：\(missing)")
     }

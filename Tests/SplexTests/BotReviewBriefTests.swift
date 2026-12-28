@@ -120,21 +120,20 @@ final class BotReviewBriefTests: XCTestCase {
     }
 
     func testReusedCheckBecomesInapplicableIfAgentStartsWhileFingerprinting() async throws {
-        let settings = ProjectCheckSettings(checks: [.init(id: CheckID(), name: "檢查", command: "exit 99")])
+        let settings = ProjectCheckSettings(checks: [.init(id: CheckID(), name: "檢查", command: "true")])
         let f = try await BotWorkFixture(settings: settings)
-        let id = try f.plan()
+        let taskID = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬", prompt: "模擬", botName: "主程")
+        f.checks.toggleRun(taskID)
+        try await f.wait { f.tasks.task(taskID)?.lastCheck?.outcome == .passed && !f.checks.isRunningOrQueued(taskID) }
+        let old = try XCTUnwrap(f.tasks.task(taskID)?.lastCheck)
+        let id = try f.plan(taskID: taskID)
         let developer = try await f.runner(0)
-        let task = try f.task(id)
-        let tree = try await f.git.worktreeFingerprint(worktree: task.worktreePath)
-        let old = TaskCheckRun(startFingerprint: tree, endFingerprint: tree, startedAt: Date(timeIntervalSince1970: 1),
-                               finishedAt: Date(timeIntervalSince1970: 2), steps: [], outcome: .passed)
-        f.tasks.recordCheck(old, for: task.id)
         let notify = f.checks.onChange
         f.checks.onChange = {
             notify?()
-            guard f.checks.isRunningOrQueued(task.id) else { return }
+            guard f.checks.isRunningOrQueued(taskID) else { return }
             f.checks.onChange = notify
-            f.checks.botStartedWork(task.id)
+            f.checks.botStartedWork(taskID)
         }
         try developer.develop()
         let review = try await f.runner(1)
