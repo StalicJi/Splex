@@ -1274,3 +1274,79 @@ extension GitLabBoardTests {
         XCTAssertEqual(transport.requestCount("project-issues/g/p"), 3)
     }
 }
+
+extension GitLabBoardTests {
+    func testInFlightBackgroundReloadFailureKeepsNotesWhenIssueLeavesRelatedList() async {
+        let projectKey = "project-issues/g/p"
+        let notesKey = "discussions/1"
+        let issue = JSON.list([JSON.issue(id: 1)])
+        transport.set(projectKey, .respond(issue))
+        transport.set("issues", .respond(issue))
+        transport.set(notesKey, .respond(JSON.discussions("已載入的留言")))
+        await refreshAndWait()
+        showAllProjectIssues()
+        await waitUntil { self.board.projectState.snapshot != nil && self.firstBody(1) == "已載入的留言" }
+
+        transport.set(notesKey, .hold)
+        await refreshAndWait()
+        await waitUntil { self.transport.heldCount(notesKey) == 1 }
+        transport.set("issues", .respond("[]"))
+        await refreshAndWait()
+        XCTAssertEqual(board.selectedID, 1)
+        XCTAssertEqual(firstBody(1), "已載入的留言")
+
+        transport.release(notesKey, json: "{}", status: 500)
+        await settle()
+        XCTAssertEqual(firstBody(1), "已載入的留言", "背景重讀失敗時不能換成錯誤說明")
+        XCTAssertEqual(transport.requestCount(notesKey), 2)
+    }
+
+    func testChangingAccountClearsCachedAndInFlightNotesForSharedIssues() async {
+        makeBoard(baseURL: URL(string: "http://gitlab.internal")) { $0.refetchesUserEachRefresh = true }
+        let issues = JSON.list([JSON.issue(id: 1, updated: 2), JSON.issue(id: 2)])
+        transport.set("issues", .respond(issues))
+        transport.set("project-issues/g/p", .respond(issues))
+        transport.set("discussions/1", .respond(JSON.discussions("甲第一張單的留言")))
+        transport.set("discussions/2", .hold)
+        await refreshAndWait()
+        showAllProjectIssues()
+        await waitUntil { self.board.projectState.snapshot != nil && self.firstBody(1) == "甲第一張單的留言" }
+        XCTAssertEqual(board.me?.id, 9)
+        board.select(2, byUser: true)
+        await waitUntil { self.transport.heldCount("discussions/2") == 1 }
+
+        transport.set("user", .respond(JSON.user(id: 21)))
+        transport.set("discussions/1", .respond(JSON.discussions("乙第一張單的留言")))
+        transport.set("discussions/2", .respond(JSON.discussions("乙第二張單的留言")))
+        await refreshAndWait()
+        await waitUntil { self.firstBody(2) == "乙第二張單的留言" && !self.board.isProjectLoading }
+        XCTAssertEqual(board.me?.id, 21)
+        XCTAssertEqual(Set(board.visibleItems.map(\.id)), [1, 2])
+        XCTAssertNil(board.notesState(for: 1), "兩個帳號都能看的單也要清掉甲的快取")
+        transport.release("discussions/2", json: JSON.discussions("甲晚到的留言"))
+        await settle()
+        XCTAssertEqual(firstBody(2), "乙第二張單的留言")
+        board.select(1, byUser: true)
+        XCTAssertNotEqual(firstBody(1), "甲第一張單的留言")
+        await waitUntil { self.firstBody(1) == "乙第一張單的留言" }
+    }
+
+    func testDisablingSourceAndChangingURLDiscardLoadedProjectList() async {
+        for interruption in [ProjectInterruption.disable, .resetURL] {
+            makeBoard(baseURL: URL(string: "http://gitlab.internal"))
+            GitLabPreferences(defaults: defaults).setEnabled(true)
+            transport.set("project-issues/g/p", .respond(JSON.list([JSON.issue(id: 2)])))
+            transport.set("discussions/2", .respond(JSON.discussions("原來源的留言")))
+            showAllProjectIssues()
+            await waitUntil { self.firstBody(2) == "原來源的留言" }
+            XCTAssertEqual(board.projectState.snapshot?.items.map(\.id), [2])
+            XCTAssertEqual(board.visibleItems.map(\.id), [2])
+
+            interruptProjectLoad(interruption)
+            XCTAssertEqual(board.projectState, .idle)
+            XCTAssertTrue(board.visibleItems.isEmpty)
+            XCTAssertNil(board.selectedID)
+            XCTAssertNil(board.notesState(for: 2))
+        }
+    }
+}

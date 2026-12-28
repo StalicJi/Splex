@@ -438,7 +438,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         detailView.focusNewComment()
     }
 
-    /// ⌘F：清單開著時把焦點移到搜尋框（清單位置顯示說明時沒有搜尋框，不做事）。
+    /// ⌘F：有對應專案時把焦點移到搜尋框，空清單和錯誤說明也能搜尋。
     func focusSearchField() {
         listView.focusSearchField()
     }
@@ -602,13 +602,15 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         let related = board.state
         let project = filter == .all ? board.projectState : .idle
         let isLoading = board.isLoading || (filter == .all && board.isProjectLoading)
+        let hasRequiredSnapshots = related.snapshot != nil && (filter != .all || project.snapshot != nil)
+        let isAwaitingLoad = related == .idle && project == .idle
         let fetchedAt = [related.snapshot?.fetchedAt, project.snapshot?.fetchedAt].compactMap { $0 }.min()
         let firstProjectFailure = project.snapshot == nil ? project.error : nil
         let error = related.error ?? project.error
 
         if !board.visibleItems.isEmpty {
             showContent(in: board)
-        } else if isLoading || (related == .idle && project == .idle) {
+        } else if (isLoading && !hasRequiredSnapshots) || isAwaitingLoad {
             showMessage(.loading)
         } else if let error, fetchedAt == nil || firstProjectFailure != nil {
             showMessage(.failure(error, source))
@@ -616,7 +618,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             showMessage(.empty(filter.emptyMessage(isTruncated: board.visibleListIsTruncated, hasAccount: board.me != nil)))
         }
 
-        if isLoading || (related == .idle && project == .idle) {
+        if isLoading || isAwaitingLoad {
             setSummary("讀取中…", projectName: projectName)
         } else if let firstProjectFailure {
             let reason = firstProjectFailure.presentation(for: source).message

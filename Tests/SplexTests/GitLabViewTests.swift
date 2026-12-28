@@ -3002,3 +3002,107 @@ extension GitLabViewTests {
         XCTAssertEqual(transport.requestCount("issues"), 4, "已在讀取的相關清單只完成原本的請求")
     }
 }
+
+extension GitLabViewTests {
+    private func openProjectOnlyIssue(notes: GitLabFakeTransport.Rule) async {
+        defaults.set(IssueListFilter.all.rawValue, forKey: IssueListFilter.defaultsKey)
+        serve([])
+        transport.set("discussions/2", notes)
+        transport.set("project-issues/group/web", .respond(json([issueJSON(id: 2, ref: "web#2")])))
+        await makeController()
+        await waitUntil { self.board.notesState(for: 2) != nil && self.board.notesState(for: 2) != .loading }
+        XCTAssertEqual(board.selectedID, 2)
+    }
+
+    func testManualRefreshAndReopeningReloadProjectOnlyNotesWithoutHidingOldNotes() async {
+        let key = "discussions/2"
+        await openProjectOnlyIssue(notes: .respond(GitLabJSON.discussions("第一版留言")))
+        for (oldBody, newBody, reopens) in [("第一版留言", "重新整理後的留言", false), ("重新整理後的留言", "重新打開後的留言", true)] {
+            let before = transport.requestCount(key)
+            transport.set(key, .hold)
+            if reopens {
+                controller.close()
+                controller.open()
+            } else {
+                controller.refresh()
+            }
+            await waitUntil { self.transport.heldCount(key) == 1 }
+            XCTAssertEqual(board.selectedID, 2)
+            XCTAssertTrue(visibleTexts(in: controller.detailView).contains(oldBody), "重讀完成前保留舊留言")
+            transport.release(key, json: GitLabJSON.discussions(newBody))
+            await waitUntil { self.visibleTexts(in: self.controller.detailView).contains(newBody) }
+            XCTAssertEqual(transport.requestCount(key), before + 1)
+        }
+    }
+
+    func testManualRefreshRetriesFailedProjectOnlyNotes() async {
+        await openProjectOnlyIssue(notes: .status(500))
+        guard case .failed? = board.notesState(for: 2) else {
+            return XCTFail("前提：首次留言讀取失敗")
+        }
+        transport.set("discussions/2", .respond(GitLabJSON.discussions("重試讀到的留言")))
+        controller.refresh()
+        await waitUntil { self.visibleTexts(in: self.controller.detailView).contains("重試讀到的留言") }
+        XCTAssertEqual(transport.requestCount("discussions/2"), 2)
+    }
+
+    func testRefreshingSuccessfulEmptyListsKeepsMessageInEveryFilter() async {
+        defaults.set(IssueListFilter.all.rawValue, forKey: IssueListFilter.defaultsKey)
+        let projectKey = "project-issues/group/web"
+        serve([])
+        transport.set(projectKey, .respond("[]"))
+        await makeController()
+        await waitUntil { self.board.state.snapshot != nil && self.board.projectState.snapshot != nil }
+
+        let emptyMessages: [(IssueListFilter, String)] = [
+            (.all, "這個專案沒有開著或最近關閉的單。"),
+            (.assignedToMe, "這個專案沒有指派給你的單。"),
+            (.related, "這個專案沒有指派給你或你開的單。"),
+        ]
+        for (filter, message) in emptyMessages {
+            selectFilter(filter)
+            XCTAssertTrue(visibleTexts(in: controller.view).contains(message))
+            transport.set("issues", .hold)
+            if filter == .all { transport.set(projectKey, .hold) }
+            controller.refresh()
+            await waitUntil {
+                self.transport.heldCount("issues") == 1
+                    && (filter != .all || self.transport.heldCount(projectKey) == 1)
+            }
+            XCTAssertTrue(visibleTexts(in: controller.view).contains(message), filter.title)
+            XCTAssertFalse(visibleTexts(in: controller.view).contains("讀取中…"), filter.title)
+            XCTAssertTrue(toolbarTexts().contains("web · 讀取中…"), filter.title)
+            assertIssueControlsVisible()
+            transport.release("issues", json: "[]")
+            if filter == .all { transport.release(projectKey, json: "[]") }
+            await waitUntil { !self.board.isLoading && !self.board.isProjectLoading }
+        }
+    }
+
+    func testSwitchingProjectHidesPreviousRowsWhileLoadingAndOnFailure() async {
+        defaults.set(IssueListFilter.all.rawValue, forKey: IssueListFilter.defaultsKey)
+        let previousTitle = "只存在於 Web 專案的單"
+        serve([])
+        transport.set("discussions/2", .respond("[]"))
+        transport.set("project-issues/group/web", .respond(json([issueJSON(id: 2, ref: "web#2", title: previousTitle)])))
+        transport.set("project-issues/group/api-v2", .hold)
+        await makeController()
+        await waitUntil { self.board.visibleItems.map(\.id) == [2] && !self.board.isLoading }
+        XCTAssertTrue(visibleTexts(in: controller.detailView).contains(previousTitle))
+
+        await show(Self.apiLocation)
+        await waitUntil { self.transport.heldCount("project-issues/group/api-v2") == 1 }
+        XCTAssertTrue(board.visibleItems.isEmpty)
+        XCTAssertNil(board.projectState.snapshot)
+        XCTAssertTrue(controller.splitView.isHidden)
+        XCTAssertFalse(visibleTexts(in: controller.view).contains(previousTitle))
+
+        transport.release("project-issues/group/api-v2", json: "{}", status: 500)
+        await waitUntil { self.board.projectState.error != nil }
+        XCTAssertTrue(board.visibleItems.isEmpty)
+        XCTAssertNil(board.projectState.snapshot)
+        XCTAssertTrue(controller.splitView.isHidden)
+        XCTAssertFalse(visibleTexts(in: controller.view).contains(previousTitle))
+        XCTAssertTrue(toolbarTexts().contains { $0.hasPrefix("全部的單讀取失敗：") })
+    }
+}

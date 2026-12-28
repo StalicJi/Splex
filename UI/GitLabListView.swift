@@ -1,6 +1,6 @@
 import AppKit
 
-/// GitLab 清單：最上方是搜尋框，下面是依類型分段的兩行列表。段標題是灰底橫條；
+/// 我的單清單提供搜尋框與篩選控制項，列表依類型分段。段標題是灰底橫條；
 /// 每段的已關閉單收在「已關閉 N」子標題下，可展開／收合。單只寫 `#編號`（清單只顯示一個專案）。
 /// 選取列沿用 Git 歷史清單的系統選取（無彩灰底），不畫卡片。
 /// 篩選與收合狀態由 `GitLabViewController` 決定，這裡只負責畫出來並回報使用者的操作。
@@ -150,7 +150,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         ])
     }
 
-    private func makeControls() -> NSStackView {
+    private func makeControls() -> NSView {
         searchField.placeholderString = Self.searchPlaceholder
         searchField.sendsSearchStringImmediately = true
         searchField.controlSize = .small
@@ -167,13 +167,21 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         filterControl.target = self
         filterControl.action = #selector(filterChanged)
 
-        let stack = NSStackView(views: [searchField, filterControl])
-        stack.orientation = .vertical
-        stack.alignment = .width
-        stack.spacing = Spacing.tight
-        stack.edgeInsets = NSEdgeInsets(top: Spacing.small, left: Self.rowHorizontalInset,
-                                        bottom: Spacing.small, right: Self.rowHorizontalInset)
-        return stack
+        let controls = NSView()
+        for control in [searchField, filterControl] {
+            control.translatesAutoresizingMaskIntoConstraints = false
+            controls.addSubview(control)
+            NSLayoutConstraint.activate([
+                control.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: Self.rowHorizontalInset),
+                control.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -Self.rowHorizontalInset),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            searchField.topAnchor.constraint(equalTo: controls.topAnchor, constant: Spacing.small),
+            filterControl.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: Spacing.tight),
+            filterControl.bottomAnchor.constraint(equalTo: controls.bottomAnchor, constant: -Spacing.small),
+        ])
+        return controls
     }
 
     @objc private func filterChanged() {

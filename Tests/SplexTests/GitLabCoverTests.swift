@@ -1191,6 +1191,8 @@ extension GitLabCoverTests {
         XCTAssertTrue(coverRect.contains(searchRect), line: line)
         XCTAssertTrue(coverRect.contains(filterRect), line: line)
         XCTAssertFalse(searchRect.intersects(filterRect), line: line)
+        XCTAssertEqual(filterRect.minX, searchRect.minX, accuracy: 0.5, line: line)
+        XCTAssertEqual(filterRect.maxX, searchRect.maxX, accuracy: 0.5, line: line)
         XCTAssertGreaterThanOrEqual(filterRect.width, filter.intrinsicContentSize.width, line: line)
         if !content.splitView.isHidden {
             let listRect = content.listView.convert(content.listView.bounds, to: root)

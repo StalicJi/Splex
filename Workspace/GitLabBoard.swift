@@ -350,7 +350,12 @@ final class GitLabBoard {
             guard relatedByID[id] != nil, case .loaded = state else { return false }
             return true
         }
-        staleNoteIDs = Set(notesCache.keys.filter { relatedByID[$0] != nil && notesCache[$0] != .loading })
+        // 單離開相關清單時，已開始的背景重讀仍要保留舊留言，直到新內容成功回來。
+        staleNoteIDs.formIntersection(notesCache.keys)
+        staleNoteIDs.formUnion(notesCache.compactMap { id, state in
+            guard relatedByID[id] != nil, case .loaded = state else { return nil }
+            return id
+        })
         rebuildVisibleItems()
         updateSelection(selectionAfterRefresh(from: previousItems))
         notifyChange()
@@ -383,6 +388,7 @@ final class GitLabBoard {
                 let previousItems = visibleItems
                 let snapshot = Snapshot(items: list.items, isTruncated: list.isTruncated, fetchedAt: environment.now())
                 projectState = .loaded(snapshot)
+                markProjectNotesForReload(list.items)
                 rebuildVisibleItems()
                 updateSelection(selectionAfterRefresh(from: previousItems))
                 pruneNotes()
@@ -411,6 +417,16 @@ final class GitLabBoard {
         let projectIDs = Set((projectSnapshot?.items ?? []).map(\.id))
         notesCache = notesCache.filter { id, _ in relatedByID[id] != nil || projectIDs.contains(id) }
         staleNoteIDs.formIntersection(notesCache.keys)
+    }
+
+    private func markProjectNotesForReload(_ items: [GitLabItem]) {
+        for item in items where relatedByID[item.id] == nil {
+            switch notesCache[item.id] {
+            case .loaded?: staleNoteIDs.insert(item.id)
+            case .failed?: notesCache[item.id] = nil
+            case .loading?, nil: break
+            }
+        }
     }
 
     // MARK: 篩選
