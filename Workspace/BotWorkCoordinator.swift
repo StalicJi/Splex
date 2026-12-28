@@ -99,11 +99,12 @@ final class BotWorkCoordinator {
         let blocked = activeWorkIDs[work.groupID] != nil || busy || (work.taskID != nil && !canUseTask)
         var available: Set<BotWork.Action>
         switch work.state {
-        case .planned: available = blocked ? [.deletePlan] : [.deletePlan, .start]
+        case .planned: available = blocked ? [] : [.start]
         case .needsAttention, .awaitingDecision: available = blocked ? [] : [.resume]
         case .finished: return []
         default: available = [.stop]
         }
+        if canDeletePlan(work) { available.insert(.deletePlan) }
         if let task {
             if !busy && canUseTask { available.insert(.openReview) }
             if workspaces.workspace(task.workspaceID) != nil { available.insert(.openTerminal) }
@@ -126,8 +127,14 @@ final class BotWorkCoordinator {
     }
 
     func deletePlan(_ id: BotWorkID) throws {
-        guard work(id)?.state == .planned else { throw denied("只能刪除已規劃的工作。") }
+        guard let work = work(id), canDeletePlan(work) else {
+            throw denied("只能刪除已規劃或已停止且未建立任務的工作。")
+        }
         center.updateWorks { $0.removeAll { $0.id == id } }
+    }
+
+    private func canDeletePlan(_ work: BotWork) -> Bool {
+        work.state == .planned || (work.state == .needsAttention && work.taskID == nil && jobs[work.id] == nil)
     }
 
     func stop(_ id: BotWorkID) {
@@ -364,7 +371,6 @@ final class BotWorkCoordinator {
         update(work.id) {
             let index = $0.rounds.count - 1
             $0.rounds[index].reviewReply = reply.reply
-            $0.rounds[index].verdict = reply.verdict
             $0.rounds[index].reason = reason
         }
         let latestTask = try requiredTask(activeWork(work.id))
@@ -379,7 +385,9 @@ final class BotWorkCoordinator {
             update(work.id, notice: .init(kind: .approved, text: "審查已通過，等你決定是否合併。")) {
                 $0.approvedFingerprint = fingerprint
                 $0.state = .awaitingDecision
-                $0.rounds[$0.rounds.count - 1].finishedAt = Date()
+                let index = $0.rounds.count - 1
+                $0.rounds[index].verdict = .pass
+                $0.rounds[index].finishedAt = Date()
             }
             tasks.startReview(task.id)
             return true
@@ -391,7 +399,9 @@ final class BotWorkCoordinator {
             $0.approvedFingerprint = nil
             $0.rejectionCount = count
             $0.nextStep = .develop
-            $0.rounds[$0.rounds.count - 1].finishedAt = Date()
+            let index = $0.rounds.count - 1
+            $0.rounds[index].verdict = .returnForChanges
+            $0.rounds[index].finishedAt = Date()
         }
         _ = try activeWork(work.id)
         if count >= 3 {

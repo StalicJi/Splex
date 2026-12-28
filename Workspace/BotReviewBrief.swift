@@ -89,6 +89,7 @@ enum BotReviewBrief {
         let check = work.rounds.last?.check
         let status = checkApplies == false ? "檢查結果不適用於這份差異（\(check?.statusText ?? "無")）" : check?.statusText ?? "沒有檢查紀錄"
         let output = check?.run?.steps.map(\.outputTail).joined(separator: "\n") ?? ""
+        let redactedOutput = WorktreeSetupCredentialRedaction.redact(output)
         let reasons = work.rounds.compactMap { $0.verdict == .returnForChanges ? $0.reason : nil }.joined(separator: "\n")
         return """
         你是 \(BotPrompt.quoted(bot.name))，職責是 \(BotPrompt.quoted(bot.responsibility))。你正在唯讀審查。
@@ -100,7 +101,7 @@ enum BotReviewBrief {
         使用者續作指示（依時間排序，以較新的指示為準）：\(BotPrompt.quoted(work.continuationNotes))
         之前的退回理由：\(BotPrompt.quoted(reasons))
         檢查結果：\(BotPrompt.quoted(status))
-        檢查輸出尾段：\(BotPrompt.quoted(String(output.suffix(8_000))))
+        檢查輸出尾段：\(BotPrompt.quoted(String(redactedOutput.suffix(8_000))))
         差異：\(BotPrompt.quoted(diff))
         """
     }

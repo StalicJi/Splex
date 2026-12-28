@@ -40,6 +40,62 @@ final class BotReviewBriefTests: XCTestCase {
         f.center.onChange = nil
     }
 
+    func testSimulatedAIReviewRedactsCheckOutputAndPreservesTheDiff() async throws {
+        let check = ProjectCheck(id: CheckID(), name: "檢查", command: """
+        printf '%s\n' '合成檢查完成' 'token=mock-check-value' 'Authorization: Bearer fake-check-bearer'
+        """)
+        let f = try await BotWorkFixture(settings: .init(checks: [check]))
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        try f.write("sample.txt", "token=mock-diff-value\n", in: developer.request?.directory)
+        try developer.develop()
+        let review = try await f.runner(1)
+        let prompt = try XCTUnwrap(review.request?.prompt)
+        XCTAssertTrue(prompt.contains("合成檢查完成"))
+        XCTAssertTrue(prompt.contains("[已遮蔽]"))
+        XCTAssertFalse(prompt.contains("mock-check-value"))
+        XCTAssertFalse(prompt.contains("fake-check-bearer"))
+        XCTAssertTrue(prompt.contains("+token=mock-diff-value"))
+        try review.review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+    }
+
+    func testCoordinatorUsesTheFirstReviewFingerprintForFileStatistics() async throws {
+        let f = try await BotWorkFixture()
+        let wrapper = f.directory.url.appendingPathComponent("git-after-snapshot")
+        let marker = wrapper.appendingPathExtension("changed")
+        try f.directory.executable(wrapper, """
+        #!/bin/sh
+        for arg in "$@"; do
+            if [ "$arg" = write-tree ] && [ ! -e "$0.changed" ]; then
+                tree=$(/usr/bin/git "$@") || exit $?
+                : > "$0.changed" || exit
+                printf '%s\n' '現場只有一行' > "$2/sample.txt" || exit
+                printf '%s\n' '現場新增' > "$2/only-live.txt" || exit
+                printf '%s\n' "$tree"
+                exit
+            fi
+        done
+        exec /usr/bin/git "$@"
+        """)
+        f.reload(reviewGit: TaskGitCLI(runner: GitCommandRunner(executable: wrapper)))
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        let directory = try XCTUnwrap(developer.request?.directory)
+        try f.write("sample.txt", "快照 A\n快照 B\n快照 C\n", in: directory)
+        try developer.develop()
+        let review = try await f.runner(1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("only-live.txt").path))
+        XCTAssertEqual(f.coordinator.work(id)?.rounds.last?.changes,
+                       [BotReviewFile(path: "sample.txt", insertions: 3, deletions: 1)])
+        XCTAssertTrue(review.request?.prompt.contains("+快照 C") == true)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("only-live.txt"))
+        try f.write("sample.txt", "快照 A\n快照 B\n快照 C\n", in: directory)
+        try review.review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+    }
+
     func testStaleCheckWithMatchingTreeIsStillInapplicableDuringReview() async throws {
         let settings = ProjectCheckSettings(checks: [.init(id: CheckID(), name: "檢查", command: "true")])
         let f = try await BotWorkFixture(settings: settings)

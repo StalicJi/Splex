@@ -73,6 +73,31 @@ final class BotWorkCoordinatorTests: XCTestCase {
         XCTAssertEqual(try f.task(id).id, task.id)
     }
 
+    func testInvalidReturnStaysInHistoryWithoutEnteringLaterPrompts() async throws {
+        let f = try await BotWorkFixture()
+        let id = try f.plan()
+        try await f.runner(0).develop()
+        let review = try await f.runner(1)
+        try f.write("sample.txt", "審查期間變更\n", in: review.request?.directory)
+        let invalidReason = "過期審查要求：刪除既有內容"
+        try review.finish(reply: BotReviewReply(reply: "原始審查回覆", verdict: .returnForChanges, reason: invalidReason))
+        try await f.waitForState(.needsAttention, id)
+        let round = try XCTUnwrap(f.coordinator.work(id)?.rounds.last)
+        XCTAssertEqual(round.reviewReply, "原始審查回覆")
+        XCTAssertEqual(round.reason, invalidReason)
+        XCTAssertNil(round.verdict)
+        XCTAssertEqual(f.coordinator.work(id)?.rejectionCount, 0)
+
+        try f.coordinator.resume(id, note: "保留現有內容")
+        let developer = try await f.runner(2)
+        XCTAssertFalse(developer.request?.prompt.contains(invalidReason) ?? true)
+        try developer.develop()
+        let nextReview = try await f.runner(3)
+        XCTAssertFalse(nextReview.request?.prompt.contains(invalidReason) ?? true)
+        try nextReview.review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+    }
+
     func testReturnAfterApprovalRevokesMergeFingerprint() async throws {
         let f = try await BotWorkFixture()
         let id = try f.plan()

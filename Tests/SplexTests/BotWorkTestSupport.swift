@@ -68,7 +68,7 @@ final class BotWorkFixture {
         group = try await coordinator.createGroup(name: "測試小組", leadID: lead.id, developerID: developer.id)
     }
 
-    func reload(gitRunner: GitCommandRunner = .init()) {
+    func reload(gitRunner: GitCommandRunner = .init(), reviewGit: (any TaskGit)? = nil) {
         let document: TaskDocument
         if case .loaded(let saved) = taskStore.load() { document = saved }
         else { document = TaskDocument() }
@@ -86,7 +86,7 @@ final class BotWorkFixture {
             return runner
         })
         let coordinator = BotWorkCoordinator(center: center, tasks: tasks, checks: checks, workspaces: workspaces,
-                                             git: git, gitRunner: gitRunner)
+                                             git: reviewGit ?? git, gitRunner: gitRunner)
         tasks.onWillReleaseWorktree = { [weak coordinator] in await coordinator?.willReleaseWorktree($0) }
         tasks.onTaskRemoved = { [weak coordinator] in coordinator?.taskRemoved($0, reason: $1) }
         checks.onChange = { [weak coordinator] in coordinator?.checksDidChange() }

@@ -124,6 +124,46 @@ final class BotWorkIntegrationTests: XCTestCase {
         try await f.waitForState(.awaitingDecision, failed)
     }
 
+    func testResumeDoesNotStartDevelopmentWhileSavingIsBlocked() async throws {
+        let f = try await BotWorkFixture()
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        let task = try f.task(id)
+        f.coordinator.stop(id)
+        developer.finish(.stopped)
+        await f.coordinator.willReleaseWorktree(task.id)
+
+        let path = f.botStore.fileURL
+        let backup = path.appendingPathExtension("backup")
+        try FileManager.default.moveItem(at: path, to: backup)
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+        try f.coordinator.resume(id, note: "存好再開工")
+        try await f.wait { f.coordinator.work(id)?.state == .needsAttention || f.runners.count > 1 }
+        XCTAssertEqual(f.runners.count, 1)
+        if f.runners.count > 1 {
+            let unexpected = try await f.runner(1)
+            f.coordinator.stop(id)
+            unexpected.finish(.stopped)
+            await f.coordinator.willReleaseWorktree(task.id)
+            return
+        }
+        XCTAssertTrue(f.coordinator.work(id)?.reason?.contains("無法儲存") == true)
+        XCTAssertEqual(f.tasks.tasks.map(\.id), [task.id])
+        XCTAssertFalse(f.coordinator.actions(for: id).contains(.deletePlan))
+        XCTAssertThrowsError(try f.coordinator.deletePlan(id))
+
+        try FileManager.default.removeItem(at: path)
+        try FileManager.default.moveItem(at: backup, to: path)
+        try await f.wait { f.coordinator.actions(for: id).contains(.resume) }
+        try f.coordinator.resume(id)
+        let resumed = try await f.runner(1)
+        XCTAssertTrue(resumed.request?.prompt.contains("存好再開工") == true)
+        XCTAssertEqual(resumed.request?.directory.path, task.worktreePath)
+        try resumed.develop()
+        try await f.runner(2).review(.pass)
+        try await f.waitForState(.awaitingDecision, id)
+    }
+
     func testSimulatedAISerializesDispatchAndWaitsForProcessBeforeRelease() async throws {
         let f = try await BotWorkFixture()
         let first = try f.plan()

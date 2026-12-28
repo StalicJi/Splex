@@ -57,6 +57,22 @@ final class BotGroupTests: XCTestCase {
         }
     }
 
+    func testCanCancelFailedDispatchAndThenDeleteGroup() async throws {
+        let f = try await BotWorkFixture()
+        try await f.run("checkout", "--detach", "-q")
+        let id = try f.plan()
+        try await f.waitForState(.needsAttention, id)
+        XCTAssertNil(f.coordinator.work(id)?.taskID)
+        XCTAssertThrowsError(try f.coordinator.deleteGroup(f.group.id))
+        XCTAssertTrue(f.coordinator.actions(for: id).contains(.deletePlan))
+        XCTAssertNoThrow(try f.coordinator.deletePlan(id))
+        XCTAssertNil(f.coordinator.work(id))
+        XCTAssertNoThrow(try f.coordinator.deleteGroup(f.group.id))
+        XCTAssertTrue(f.coordinator.groups.isEmpty)
+        XCTAssertTrue(f.tasks.tasks.isEmpty)
+        XCTAssertTrue(f.runners.isEmpty)
+    }
+
     func testRoutingAndReadonlyRepliesUseRoleSpecificSchema() async throws {
         let f = try await BotWorkFixture(leadName: "主程", developerName: "主程二")
         XCTAssertEqual(f.coordinator.recipient(of: "要 @主程二 幫忙", in: f.group.id)?.id, f.group.leadID)
