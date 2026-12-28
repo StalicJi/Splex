@@ -37,7 +37,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     static let legacyClosedCollapsedKey = "SplexIssueClosedCollapsed"
 
     /// 畫面上送出選單動作的按鈕（走 responder chain）。「打開隱私權與安全性設定」、留言的「重試」
-    /// 與範圍說明的「打開設定」「重試」只在畫面內處理。
+    /// 與範圍說明的「打開設定」「Workspace 設定…」「重試」由檢視直接處理。
     static let buttonActions: [Selector] = [
         #selector(GitLabActions.refreshGitLab(_:)),
         #selector(GitLabActions.toggleGitLab(_:)),
@@ -51,12 +51,13 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         case loading
         case empty(isTruncated: Bool)
         case failure(GitLabError, IssueSource)
-        /// 範圍說明；`.unsupportedHost` 的文字還看設定的 GitLab host，所以一起比較。
-        case scope(IssueScope, gitLabHost: String?)
+        /// 範圍說明同時比較 GitLab host 與文案顯示的資料夾。
+        case scope(IssueScope, gitLabHost: String?, directory: String?)
     }
 
     private enum ScopeAction {
         case openSettings
+        case openWorkspaceSettings
         case retry
     }
 
@@ -75,11 +76,14 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private let pasteboard: NSPasteboard
     private let openURL: (URL) -> Void
     private let openSettings: () -> Void
+    private let openWorkspaceSettings: () -> Void
     private let pendingDelay: Duration
     private let defaults: UserDefaults
 
     /// 目前套用的範圍；還沒判斷過是 `.resolving`。
     private(set) var scope: IssueScope = .resolving
+    /// 與已套用範圍一起記下的位置，切換目錄後可在待定期間繼續顯示原本的路徑。
+    private var appliedDirectory: String?
     /// 位置改變後、判斷結果回來前（spec 5.4 待定期間）：畫面沿用目前範圍，但單的動作停用。
     private(set) var isScopePending = false
     /// 主視窗最後交來的作用中終端機位置。
@@ -111,8 +115,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         gitLabBoard: GitLabBoard, gitHubBoard: GitLabBoard, resolver: IssueScopeResolver,
         settings: @escaping () -> IssueScopeSettings, pasteboard: NSPasteboard = .general,
         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) },
-        openSettings: @escaping () -> Void = {}, pendingDelay: Duration = .milliseconds(300),
-        defaults: UserDefaults = .standard
+        openSettings: @escaping () -> Void = {}, openWorkspaceSettings: @escaping () -> Void = {},
+        pendingDelay: Duration = .milliseconds(300), defaults: UserDefaults = .standard
     ) {
         self.gitLabBoard = gitLabBoard
         self.gitHubBoard = gitHubBoard
@@ -121,6 +125,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         self.pasteboard = pasteboard
         self.openURL = openURL
         self.openSettings = openSettings
+        self.openWorkspaceSettings = openWorkspaceSettings
         self.pendingDelay = pendingDelay
         self.defaults = defaults
         super.init(nibName: nil, bundle: nil)
@@ -142,6 +147,11 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         gitLabBoard.onChange = { [weak self] in self?.render() }
         gitHubBoard.onChange = { [weak self] in self?.render() }
         render()
+    }
+
+    override func viewWillLayout() {
+        super.viewWillLayout()
+        updateMessageWrappingWidth()
     }
 
     private func buildToolbar() {
@@ -432,6 +442,10 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         openSettings()
     }
 
+    @objc private func openWorkspaceSettingsFromMessage(_ sender: Any?) {
+        openWorkspaceSettings()
+    }
+
     @objc private func retryFromMessage(_ sender: Any?) {
         refresh()
     }
@@ -492,6 +506,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         // 搜尋文字只對原本那個專案有意義，換範圍就清掉。
         if newScope != scope { listView.clearSearch() }
         scope = newScope
+        appliedDirectory = location.directory
         if case .project(let source, let path) = newScope {
             let target = board(for: source)
             board(for: source == .gitLab ? .gitHub : .gitLab).setVisibility(.hidden)
@@ -520,7 +535,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
                 showMessage(.loading)
                 setSummary("讀取中…")
             } else {
-                showMessage(.scope(scope, gitLabHost: settings().gitLabBaseURL?.host))
+                showMessage(.scope(scope, gitLabHost: settings().gitLabBaseURL?.host,
+                                   directory: scope == .notRepository ? appliedDirectory : nil))
                 setSummary("")
             }
             return
@@ -685,12 +701,23 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         let content = makeMessageContent(message)
         content.translatesAutoresizingMaskIntoConstraints = false
         messageView.addSubview(content)
+        updateMessageWrappingWidth()
         NSLayoutConstraint.activate([
             content.centerXAnchor.constraint(equalTo: messageView.centerXAnchor),
             content.centerYAnchor.constraint(equalTo: messageView.centerYAnchor),
             content.widthAnchor.constraint(lessThanOrEqualToConstant: Self.messageMaximumWidth),
             content.leadingAnchor.constraint(greaterThanOrEqualTo: messageView.leadingAnchor, constant: Spacing.gutter),
         ])
+    }
+
+    private func updateMessageWrappingWidth() {
+        guard let content = messageView.subviews.first as? NSStackView else { return }
+        // 說明區與主畫面等寬。用兩側留白之間的寬度量高度，讓文字在內容區變寬時也能展開。
+        let width = min(Self.messageMaximumWidth, view.bounds.width - 2 * Spacing.gutter)
+        guard width > 0 else { return }
+        for case let label as NSTextField in content.arrangedSubviews where label.preferredMaxLayoutWidth != width {
+            label.preferredMaxLayoutWidth = width
+        }
     }
 
     private func makeMessageContent(_ message: Message) -> NSView {
@@ -709,17 +736,27 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             }
         case .failure(let error, let source):
             addFailure(error.presentation(for: source), to: stack)
-        case .scope(let scope, let gitLabHost):
-            let explanation = Self.scopeExplanation(scope, gitLabHost: gitLabHost)
+        case .scope(let scope, let gitLabHost, let directory):
+            let explanation = Self.scopeExplanation(scope, gitLabHost: gitLabHost, directory: directory)
             let label = Self.centeredLabel(segments: explanation.segments, color: .secondaryLabelColor)
             stack.addArrangedSubview(label)
+            if scope == .notRepository {
+                stack.addArrangedSubview(Self.centeredLabel(
+                    "切到專案資料夾後會自動更新；在原地建立 repository 後請按 ⌘R。", color: .secondaryLabelColor))
+            }
             if let action = explanation.action {
-                let button = action == .openSettings
-                    ? NSButton(title: "打開設定", target: self, action: #selector(openSettingsFromMessage(_:)))
-                    : NSButton(title: "重試", target: self, action: #selector(retryFromMessage(_:)))
+                let button: NSButton
+                switch action {
+                case .openSettings:
+                    button = NSButton(title: "打開設定", target: self, action: #selector(openSettingsFromMessage(_:)))
+                case .openWorkspaceSettings:
+                    button = NSButton(title: "Workspace 設定…", target: self, action: #selector(openWorkspaceSettingsFromMessage(_:)))
+                case .retry:
+                    button = NSButton(title: "重試", target: self, action: #selector(retryFromMessage(_:)))
+                }
                 button.bezelStyle = .rounded
                 button.font = Typography.text
-                stack.setCustomSpacing(Spacing.section, after: label)
+                stack.setCustomSpacing(Spacing.section, after: stack.arrangedSubviews.last ?? label)
                 stack.addArrangedSubview(button)
             }
         }
@@ -755,7 +792,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     /// spec 4.6 的範圍說明與按鈕。
     private static func scopeExplanation(
-        _ scope: IssueScope, gitLabHost: String?
+        _ scope: IssueScope, gitLabHost: String?, directory: String?
     ) -> (segments: [MessageSegment], action: ScopeAction?) {
         switch scope {
         case .noWorkspace:
@@ -763,7 +800,12 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         case .sshPane:
             return ([MessageSegment(text: "SSH 窗格裡的專案不支援，請切到本機的終端機。")], nil)
         case .notRepository:
-            return ([MessageSegment(text: "這個 Workspace 不是 git repository。")], nil)
+            let path = ((directory ?? "") as NSString).abbreviatingWithTildeInPath
+            return ([
+                MessageSegment(text: "檢查的資料夾 "),
+                MessageSegment(text: path, isData: true),
+                MessageSegment(text: " 不是 git repository。"),
+            ], .openWorkspaceSettings)
         case .noOrigin:
             return ([MessageSegment(text: "這個 repository 沒有 origin remote。")], nil)
         case .gitUnavailable:

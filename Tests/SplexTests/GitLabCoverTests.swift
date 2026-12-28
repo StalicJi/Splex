@@ -742,6 +742,58 @@ final class GitLabCoverTests: XCTestCase {
         }
     }
 
+    func testNotRepositoryMessageOpensSettingsForSelectedWorkspace() throws {
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        let activePath = NSHomeDirectory() + "/splex-test/active-pane"
+        let taskTab = try XCTUnwrap(manager.workspace(taskWorkspaceID)?.selectedTab)
+        manager.closeTab(taskTab.id, in: taskWorkspaceID)
+        XCTAssertNil(manager.workspace(taskWorkspaceID)?.selectedTab)
+        probe.set(activePath, .notRepository)
+        probe.set(Self.taskDirectory, .notRepository)
+        manager.selectWorkspace(appWorkspaceID)
+        try changeDirectory(of: appWorkspaceID, to: activePath)
+        controller.toggleGitLab(nil)
+
+        func messageButton(_ title: String) throws -> NSButton {
+            try XCTUnwrap(descendants(of: NSButton.self, in: content.gitLab.view).first {
+                $0.title == title && !$0.isHiddenOrHasHiddenAncestor
+            })
+        }
+
+        for (workspaceID, path) in [(try XCTUnwrap(appWorkspaceID), "~/splex-test/active-pane"),
+                                    (try XCTUnwrap(taskWorkspaceID), Self.taskDirectory)] {
+            manager.selectWorkspace(workspaceID)
+            waitUntil("完成目錄判斷") { content.gitLab.scope == .notRepository && !content.gitLab.isScopePending }
+            XCTAssertTrue(messageText(in: content).contains("檢查的資料夾 \(path) 不是 git repository。"))
+            try messageButton("Workspace 設定…").performClick(nil)
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            let fields = descendants(of: NSTextField.self, in: sheet.contentView).filter(\.isEditable)
+            let workspace = try XCTUnwrap(manager.workspace(workspaceID))
+            XCTAssertTrue(fields.contains { $0.stringValue == workspace.name })
+            XCTAssertTrue(fields.contains { $0.stringValue == workspace.workingDirectory })
+            window.endSheet(sheet)
+        }
+
+        XCTAssertFalse(controller.settingsWindow?.isVisible ?? false)
+    }
+
+    func testCommandRRechecksNotRepositoryAtSameDirectory() throws {
+        probe.set(Self.taskDirectory, .notRepository)
+        let (controller, window) = try makeController()
+        let content = try contentController(of: window)
+        controller.toggleGitLab(nil)
+        waitUntil("顯示非 repository 說明") { content.gitLab.scope == .notRepository }
+
+        probe.set(Self.taskDirectory, .noOrigin)
+        let refresh = try menuItem(forKey: "r", .command)
+        XCTAssertTrue(controller.validateMenuItem(refresh))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(refresh.action), to: controller, from: refresh))
+
+        waitUntil("⌘R 後顯示沒有 origin 的說明") { content.gitLab.scope == .noOrigin }
+        XCTAssertTrue(messageText(in: content).contains("這個 repository 沒有 origin remote。"))
+    }
+
     func testOnlyGitHubEnabledShowsButtonAndOpens() throws {
         preferences.save(nil)
         gitHubPreferences.setEnabled(true)

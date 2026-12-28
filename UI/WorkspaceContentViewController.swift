@@ -113,6 +113,9 @@ final class WorkspaceContentViewController: NSViewController {
         },
         openURL: { [weak self] url in self?.openGitLabURL(url) },
         openSettings: { NSApp.sendAction(#selector(MainWindowController.showSettings(_:)), to: nil, from: nil) },
+        openWorkspaceSettings: { [weak self] in
+            (self?.view.window?.windowController as? MainWindowController)?.editWorkspaceSettings(nil)
+        },
         defaults: issueListDefaults)
     /// 在瀏覽器開啟 GitLab 單據；測試換成記錄用，不真的開瀏覽器。
     var openGitLabURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
