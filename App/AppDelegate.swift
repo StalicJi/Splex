@@ -9,7 +9,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspaceManager: WorkspaceManager?
     private var windowController: MainWindowController?
     private var taskManager: TaskManager?
-    private var departmentWrites: DepartmentWriteQueue?
     /// `splex` 指令的控制通道；作為單元測試 host 時不建立（不碰使用者的 socket）。
     private var controlService: ControlServiceAssembly?
     /// App 不在前景時把需要注意的終端機送成系統通知。
@@ -31,17 +30,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let control = makeControlService()
         controlService = control
         let home = FileManager.default.homeDirectoryForCurrentUser
-        let cliPath = Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex").path
-        let agentSources = AgentSources(home: home, cliPath: cliPath)
-        let (departments, departmentLoadProblem) = makeDepartmentCenter(usageReader: agentSources.usage.reader)
         let locateConversation = WorkspaceManager.foregroundAgentConversation(home: home)
         let (manager, workspaceLoadProblem) = makeWorkspaceManager(
-            locateConversation: locateConversation, sessionEnvironment: control.sessionEnvironment,
-            departments: departments, departmentSocketPath: control.socketPath)
+            locateConversation: locateConversation, sessionEnvironment: control.sessionEnvironment)
         workspaceManager = manager
-        let (tasks, taskLoadProblem) = makeTaskManager(workspaces: manager)
-        taskManager = tasks
-        manager.isTaskWorkspace = { [weak tasks] in tasks?.task(forWorkspace: $0) != nil }
         manager.restoreSessionsFromLastRun()
         if manager.workspaces.isEmpty {
             createDefaultWorkspace(in: manager)
@@ -50,7 +42,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // CLI 路徑可能因 App 搬位置而失效，背景修復 statusline 轉接腳本，不擋啟動。
         Task.detached(priority: .utility) { ClaudeUsageConnection.standard.repairScriptIfNeeded() }
 
+        let (tasks, taskLoadProblem) = makeTaskManager(workspaces: manager)
+        taskManager = tasks
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
+        let cliPath = Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex").path
+        let agentSources = AgentSources(home: home, cliPath: cliPath)
         let controller = MainWindowController(manager: manager, agentSources: agentSources, tasks: tasks)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
@@ -81,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         Task { await tasks.reconcileOnLaunch() }
 
-        let loadProblems = [workspaceLoadProblem, taskLoadProblem, departmentLoadProblem].compactMap { $0 }
+        let loadProblems = [workspaceLoadProblem, taskLoadProblem].compactMap { $0 }
         if !loadProblems.isEmpty, let window = controller.window {
             presentLoadProblem(loadProblems.joined(separator: "\n\n"), on: window)
         }
@@ -128,9 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         controlService?.stop()
         // 先停檢查：中斷的結果要在 flush 之前寫進任務紀錄。
         windowController?.taskChecks.stopAll()
-        windowController?.stopAgentMonitor()
         taskManager?.flush()
-        departmentWrites?.flush()
         if let workspaceManager {
             workspaceManager.prepareForTermination()
         } else {
@@ -166,8 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func makeWorkspaceManager(
         locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation?,
-        sessionEnvironment: @escaping @MainActor (SessionID, [String: String]) -> [String: String],
-        departments: DepartmentCenter?, departmentSocketPath: String?
+        sessionEnvironment: @escaping @MainActor (SessionID, [String: String]) -> [String: String]
     ) -> (WorkspaceManager, loadProblem: String?) {
         let sessions = TerminalSessionManager(engine: terminalEngine)
         let repository: WorkspaceRepository
@@ -178,8 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let manager = WorkspaceManager(
                 document: WorkspaceDocument(), sessions: sessions, autosaver: nil, isAppActive: isUserViewingWindow,
                 commandFinishRule: { CommandFinishPreferences.rule },
-                locateConversation: locateConversation, sessionEnvironment: sessionEnvironment,
-                departments: departments, departmentSocketPath: departmentSocketPath)
+                locateConversation: locateConversation, sessionEnvironment: sessionEnvironment)
             return (manager, "無法建立設定檔目錄，這次的 Workspace 變更不會被保存。\n\(error.localizedDescription)")
         }
 
@@ -199,8 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             document: document, sessions: sessions, autosaver: WorkspaceAutosaver(repository: repository),
             isAppActive: isUserViewingWindow,
             commandFinishRule: { CommandFinishPreferences.rule },
-            locateConversation: locateConversation, sessionEnvironment: sessionEnvironment,
-            departments: departments, departmentSocketPath: departmentSocketPath)
+            locateConversation: locateConversation, sessionEnvironment: sessionEnvironment)
         return (manager, loadProblem)
     }
 
@@ -248,30 +239,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let backupNote = backupURL.map { "原檔已備份為：\($0.path)" }
             ?? "原檔保留在：\(fileURL.path)\n備份失敗，這次的變更不會被保存。"
         return "\(name)無法讀取，已改用空白資料。\n原因：\(reason)\n\(backupNote)"
-    }
-
-    private func makeDepartmentCenter(usageReader: AgentUsageReader) -> (DepartmentCenter?, loadProblem: String?) {
-        do {
-            let repository = DepartmentRepository(fileURL: try DepartmentRepository.defaultFileURL())
-            let writes = DepartmentWriteQueue(repository: repository)
-            let center = try DepartmentCenter(repository: repository, usage: { agent in
-                guard let window = usageReader.read(agent == .claude ? .claude : .codex)?.fiveHour,
-                      !window.isReset(at: Date()) else { return nil }
-                return DepartmentUsage(usedPercent: window.usedPercent, resetsAt: window.resetsAt)
-            }, writeInBackground: writes.save, writeImmediately: { document in
-                // 搬移要等部門存檔確認成功；先完成背景寫入，避免舊版本稍後覆蓋新位置。
-                writes.flush()
-                try repository.save(document)
-            })
-            departmentWrites = writes
-            let problem = center.recoveryProblem.map {
-                Self.recoveryMessage("部門紀錄", reason: $0.reason, backupURL: $0.backupURL, fileURL: repository.fileURL)
-            }
-            return (center, problem)
-        } catch {
-            Self.logger.error("無法讀取部門紀錄：\(error.localizedDescription, privacy: .public)")
-            return (nil, "無法讀取部門紀錄。\n\(error.localizedDescription)")
-        }
     }
 
     private func createDefaultWorkspace(in manager: WorkspaceManager) {

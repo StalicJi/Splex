@@ -54,37 +54,6 @@ final class ControlCommandLineTests: XCTestCase {
 
     // MARK: - parse
 
-    func testDepartmentSendReadsLiteralMultilineStandardInput() {
-        let outcome = parse(
-            ["dept", "send", "--to", "SITE", "--topic", "欄位", "--message-file", "-", "--json"],
-            standardInput: "第一行 \"$HOME\"\n第二行"
-        )
-
-        XCTAssertEqual(outcome, .request(.departmentSend(.init(to: "SITE", topic: "欄位",
-            message: "第一行 \"$HOME\"\n第二行", kind: .handoff)), json: true))
-        XCTAssertEqual(readSources, [.standardInput])
-    }
-
-    func testDepartmentSendRequiresThreadForUserAndRejectsAnExplicitSender() {
-        assertUsageError(["dept", "send", "--to", "user", "--topic", "授權", "--message", "請核准"])
-        assertUsageError(["dept", "send", "--to", "SITE", "--topic", "欄位", "--thread", "abc", "--message", "請檢查"])
-        assertUsageError(["dept", "send", "--from", "EMS", "--to", "SITE", "--topic", "欄位", "--message", "請檢查"])
-        XCTAssertEqual(parse(["dept", "send", "--to", "user", "--thread", "abc", "--message", "請核准"]),
-            .request(.departmentSend(.init(to: "user", thread: "abc", message: "請核准", kind: .reply)), json: false))
-    }
-
-    func testDepartmentLogEscapesLineBreaksAndTabsInPlainOutput() {
-        let response = ControlResponse.departmentLog(.init(thread: "abc", topic: "欄位", entries: [
-            .init(sender: "EMS", kind: "handoff", status: "delivered", message: "第一行\n\t第二行\\", createdAt: "2026-12-27T08:00:00Z"),
-        ]))
-        let output = ControlCommandLine.render(response, json: false)
-        XCTAssertEqual(output.stdout, "thread\tabc\ntopic\t欄位\ncreatedAt\tsender\tkind\tstatus\tmessage\n"
-            + "2026-12-27T08:00:00Z\tEMS\thandoff\tdelivered\t第一行\\n\\t第二行\\\\\n")
-        XCTAssertEqual(output.exitCode, 0)
-        let json = ControlCommandLine.render(response, json: true)
-        XCTAssertEqual(try ControlResponse.decode(Data(json.stdout.utf8), for: .departmentLog(id: "abc")), response)
-    }
-
     func testTaskNewReadsStandardInputForPromptFileDash() {
         let outcome = parse(["task", "new", "--name", "fix-login", "--prompt-file", "-"])
 
@@ -269,7 +238,7 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertEqual(parse(["-h"]), .help(ControlCommandLine.helpText))
         XCTAssertEqual(parse(["task", "wait", "--help"]), .help(ControlCommandLine.commandHelp("task wait")!))
         XCTAssertEqual(parse(["task", "new", "--name", "a", "--help"]), .help(ControlCommandLine.commandHelp("task new")!))
-        XCTAssertEqual(parse(["--version"]), .version("splex 0.4.0（協定 2）"))
+        XCTAssertEqual(parse(["--version"]), .version("splex 0.3.0（協定 2）"))
     }
 
     func testUsageErrorCarriesJSONFlag() {

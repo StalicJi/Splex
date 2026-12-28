@@ -42,11 +42,6 @@ final class AgentMonitor {
     /// 上一輪監看的終端機；這一輪不再是監看對象（回到 Shell、換成別的程式）時要清掉它的「仍在等」。
     private var previousTargets: Set<SessionID> = []
     private var previousClaudeJobs: Set<SessionID> = []
-    private(set) lazy var departmentChannel: DepartmentChannel? = manager.departments.map { center in
-        DepartmentChannel(center: center, workspaces: manager, inspectProcess: inspectProcess) { [weak self] sessionID in
-            await self?.readDepartmentActivity(for: sessionID)
-        }
-    }
 
     init(
         manager: WorkspaceManager, activitySource: AgentActivitySource,
@@ -74,10 +69,6 @@ final class AgentMonitor {
     /// Tab agent 窗格的狀態；前景已不是紀錄裡的 agent 時是 `.none`。
     func paneStatus(ofTabAgent tab: TabAgentModel) -> AgentPaneStatus {
         resolve(manager.agentPane(ofTabAgent: tab))
-    }
-
-    func paneStatus(of department: Department) -> AgentPaneStatus {
-        resolve(departmentChannel?.pane(for: department))
     }
 
     /// 任務 agent 停下來（閒置）時最近一輪完整的回覆，給 `splex task status`／`wait`。
@@ -117,7 +108,6 @@ final class AgentMonitor {
         timer?.invalidate()
         timer = nil
         pendingRead?.cancel()
-        departmentChannel?.stop()
     }
 
     /// 立刻讀一次，回傳這個終端機的狀態；讀不到時 nil。
@@ -173,20 +163,7 @@ final class AgentMonitor {
             }
             self.previousClaudeJobs = claudeJobs
             self.apply(matches, targets: agents)
-            self.departmentChannel?.scheduleDeliveries(after: matches)
             self.finishPendingCompletions()
-        }
-    }
-
-    /// 部門貼上前重讀目標。保留同種 agent 的完整清單，讓讀取器保留快取並辨識同目錄的 Codex。
-    private func readDepartmentActivity(for sessionID: SessionID) async -> AgentActivity? {
-        let targets = agentSessions()
-        guard let target = targets.first(where: { $0.sessionID == sessionID }) else { return nil }
-        switch target.source {
-        case .claude(let source): return await reader.activities(for: targets.compactMap(\.source.claude))[source]
-        case .codex(let pid):
-            let processes = targets.compactMap { $0.source.codexPID.flatMap(inspectProcess) }
-            return await codexReader.activities(for: processes).activities[pid]
         }
     }
 
@@ -223,22 +200,21 @@ final class AgentMonitor {
 
     private func agentSessions() -> [Target] {
         manager.workspaces.flatMap { workspace in
-            workspace.tabs.flatMap(\.paneSessions.values).compactMap { sessionID in
-                agentTarget(for: sessionID, in: workspace)
+            workspace.tabs.flatMap(\.paneSessions.values).compactMap { sessionID -> Target? in
+                guard let session = manager.liveSession(sessionID) else { return nil }
+                let source: Target.Source
+                if let job = manager.foregroundClaudeJobID(of: sessionID, in: workspace) {
+                    source = .claude(.backgroundJob(job))
+                } else {
+                    guard let pid = session.foregroundProcessID else { return nil }
+                    switch session.codingAgent {
+                    case .claude: source = .claude(.process(pid))
+                    case .codex: source = .codex(pid)
+                    default: return nil
+                    }
+                }
+                return Target(sessionID: sessionID, source: source)
             }
-        }
-    }
-
-    private func agentTarget(for sessionID: SessionID, in workspace: WorkspaceModel) -> Target? {
-        guard let session = manager.liveSession(sessionID) else { return nil }
-        if let job = manager.foregroundClaudeJobID(of: sessionID, in: workspace) {
-            return Target(sessionID: sessionID, source: .claude(.backgroundJob(job)))
-        }
-        guard let pid = session.foregroundProcessID else { return nil }
-        switch session.codingAgent {
-        case .claude: return Target(sessionID: sessionID, source: .claude(.process(pid)))
-        case .codex: return Target(sessionID: sessionID, source: .codex(pid))
-        default: return nil
         }
     }
 
@@ -249,7 +225,6 @@ final class AgentMonitor {
     private func apply(_ matches: [SessionID: AgentActivity], targets: [SessionID: CodingAgent]) {
         let previous = activities
         activities = matches
-        let departmentTurns = departmentChannel?.observe(matches) ?? [:]
         let newBadges = matches.compactMapValues(\.badge)
         // 不再是 Claude Code 的終端機：忘掉它的提示，下次對應到時重新記錄。
         knownAlerts = knownAlerts.filter { targets.keys.contains($0.key) }
@@ -270,32 +245,18 @@ final class AgentMonitor {
             }
             manager.setAgentWaiting(agentWaiting(of: activity, agent: agent, sessionID: sessionID), for: sessionID)
             manager.setAgentIdle(activity.isIdle, for: sessionID)
-            let turnUpdate = departmentTurns[sessionID]
-            let departmentTurn: DepartmentChannel.CompletedTurn? = if case .completed(let completed) = turnUpdate {
-                completed
-            } else { nil }
-            var alerts = activity.alerts(after: previous[sessionID])
-            if turnUpdate != nil {
-                alerts = alerts.filter { alert in
-                    if case .answered = alert { return false }
-                    return true
-                }
-            }
+            let alerts = activity.alerts(after: previous[sessionID])
             defer { knownAlerts[sessionID] = alerts }
             // 第一次對應到時 `knownAlerts` 還沒有紀錄會提早結束這一輪，所以在忙的通知要放在那之前。
             if activity.status?.isWorking == true, let workspaceID = workspaceID(of: sessionID) {
                 onAgentWorking?(sessionID, agent, workspaceID)
             }
-            guard let known = knownAlerts[sessionID] ?? (departmentTurn == nil ? nil : []) else { continue }
+            guard let known = knownAlerts[sessionID] else { continue }
             for alert in alerts.subtracting(known).sorted(by: { $0.summary < $1.summary }) {
                 manager.raiseAgentAlert(alert, for: sessionID)
                 if case .answered = alert, let workspaceID = workspaceID(of: sessionID) {
                     onAgentAnswered?(sessionID, agent, workspaceID)
                 }
-            }
-            if let departmentTurn {
-                if departmentTurn.alertsUser { manager.raiseAgentAlert(departmentTurn.alert, for: sessionID) }
-                if let workspaceID = workspaceID(of: sessionID) { onAgentAnswered?(sessionID, agent, workspaceID) }
             }
             if !alerts.contains(where: \.isWaiting) {
                 manager.withdrawAgentWaiting(for: sessionID)

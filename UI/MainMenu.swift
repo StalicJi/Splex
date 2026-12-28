@@ -29,9 +29,6 @@ enum MainMenu {
         mainMenu.addItem(submenuItem(makeTaskMenu()))
         mainMenu.addItem(submenuItem(makeEditMenu()))
         mainMenu.addItem(submenuItem(makeTerminalMenu()))
-        let departments = NSMenu(title: "部門")
-        for action in DepartmentAction.allCases { departments.addItem(action.menuItem()) }
-        mainMenu.addItem(submenuItem(departments))
         mainMenu.addItem(submenuItem(makeViewMenu()))
         let windowMenu = makeWindowMenu()
         mainMenu.addItem(submenuItem(windowMenu))

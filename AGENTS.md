@@ -45,7 +45,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 - 專案採用 Swift 6 嚴格並行檢查。UI 與 libghostty API 呼叫放在 `@MainActor`。
 - Xcode 使用 `fileSystemSynchronized` 群組，在既有同步目錄中新增 Swift 檔不用修改 `Splex.xcodeproj`。
 - 測試不可讀寫使用者的 `~/.claude` 或 `~/.codex`。將暫存家目錄注入受測物件，可參考 [CodexHomeFixture](Tests/SplexTests/CodexHomeFixture.swift)。測試中不要用 `setenv` 修改程序環境。
-- 禁止啟動或安裝 Splex App，包括執行 `./Scripts/dev.sh run`、`./Scripts/dev.sh install`。不要結束任何 Splex 或 agent 程序，也不要用 `splex` 對使用者的 App 送出控制指令。由 Splex 開啟的部門可以用 `splex dept list`、`send`、`log`。
+- 禁止啟動或安裝 Splex App，包括執行 `./Scripts/dev.sh run`、`./Scripts/dev.sh install`。不要結束任何 Splex 或 agent 程序，也不要用 `splex` 對使用者的 App 送出控制指令。
 - 新增的程式註解與文件使用繁體中文（台灣用語），修改既有檔案時沿用原本語言。
 - 主線分支是 `main`。Commit 格式為 `Type(Scope): 英文主旨`，內文寫明改動原因。`remote.origin.pushurl` 已封鎖推送，agent 只做本機 commit。
 

@@ -51,11 +51,3 @@ typealias TabID = TypedID<TabIDTag>
 typealias PaneID = TypedID<PaneIDTag>
 typealias SessionID = TypedID<SessionIDTag>
 typealias SSHConnectionID = TypedID<SSHConnectionIDTag>
-
-enum DepartmentIDTag {}
-enum DepartmentConversationIDTag {}
-enum DepartmentMessageIDTag {}
-
-typealias DepartmentID = TypedID<DepartmentIDTag>
-typealias DepartmentConversationID = TypedID<DepartmentConversationIDTag>
-typealias DepartmentMessageID = TypedID<DepartmentMessageIDTag>

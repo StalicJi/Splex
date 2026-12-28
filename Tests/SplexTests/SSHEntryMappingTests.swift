@@ -202,7 +202,7 @@ final class SSHEntryMappingTests: XCTestCase {
         XCTAssertEqual(connectionID(of: second), id)
 
         let pane = try XCTUnwrap(manager.workspace(workspaceID)?.tabs.first?.paneSessions.first { $0.value == second }?.key)
-        XCTAssertTrue(try manager.transfer(.pane(pane), to: other))
+        XCTAssertTrue(manager.transfer(.pane(pane), to: other))
 
         XCTAssertNil(manager.launchedSSH[second])
         XCTAssertNil(manager.workspace(other)?.sessions[second]?.sshConnectionID)

@@ -31,9 +31,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     ]
 
     private let manager: WorkspaceManager
-    private var selectedDepartmentID: DepartmentID?
-    private var selectedDepartmentConversationID: DepartmentConversationID?
-    private var workspaceBeforeDepartmentCover: WorkspaceID?
     /// 任務流程（新任務、審閱、合併）；同一個 Workspace 清單的任務紀錄。
     let tasks: TaskManager
     private let sidebar: WorkspaceSidebarViewController
@@ -49,13 +46,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let inspector: InspectorViewController
     /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
     private let agentMonitor: AgentMonitor
-    var departmentChannel: DepartmentChannel? { agentMonitor.departmentChannel }
-
-    func departmentPaneStatus(of department: Department) -> AgentPaneStatus {
-        agentMonitor.paneStatus(of: department)
-    }
-
-    func stopAgentMonitor() { agentMonitor.stop() }
     /// 任務的專案檢查：agent 回答完成時自動執行，合併與 App 結束時停止。
     let taskChecks: TaskCheckCoordinator
     private let sidebarItem: NSSplitViewItem
@@ -137,7 +127,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         gitHubPreferences: GitHubPreferences = GitHubPreferences(),
         gitHubTokenReader: any GitLabTokenReading = GitHubTokenReader(),
         issueListDefaults: UserDefaults = .standard,
-        readingZoom: ReadingZoom = ReadingZoom(),
         issueRefresher: IssueAutoRefresher? = nil,
         increasesContrast: Bool? = nil,
         usageRefreshInterval: TimeInterval = 30,
@@ -176,7 +165,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             makeGitRepository: makeGitRepository,
             reviewComments: reviewComments, gitLab: gitLabBoard, gitHub: gitHubBoard,
             scopeResolver: scopeResolver ?? IssueScopeResolver(probe: IssueLocationProbe()),
-            issueListDefaults: issueListDefaults, readingZoom: readingZoom)
+            issueListDefaults: issueListDefaults)
         inspector = InspectorViewController(manager: manager, agentActivity: { [agentMonitor] in agentMonitor.activity(for: $0) })
 
         let splitViewController = NSSplitViewController()
@@ -247,20 +236,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             MainActor.assumeIsolated {
                 if change.isPrior {
                     self?.prepareUsageForSidebarToggle()
-                } else if let self {
-                    self.sidebar.departmentList?.setCollapsed(self.sidebarItem.isCollapsed)
-                    self.updateBrandVisibility()
+                } else {
+                    self?.updateBrandVisibility()
                 }
             }
         }
-        sidebar.onActivateTerminal = { [weak content] in
-            guard let content else { return }
-            if content.isShowingDepartments {
-                content.setDepartmentHistoryVisible(false)
-            } else {
-                content.focusActiveTerminal(force: true)
-            }
-        }
+        sidebar.onActivateTerminal = { [weak self] in self?.content.focusActiveTerminal(force: true) }
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         content.onGitLabVisibilityChange = { [weak self] in self?.updateGitLabButton() }
@@ -291,7 +272,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         manager.onChange = { [weak self] change in self?.handle(change) }
         manager.isTerminalCovered = { [weak content] in content?.isTerminalCovered ?? false }
-        connectDepartmentViews()
         content.tasks = self.tasks
         let review = content.review
         review.checks = taskChecks
@@ -308,7 +288,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             // 離開審閱（繼續修改、Esc、開 Git 歷史）意見都保留，回到審閱再貼；
             // 任務紀錄消失（丟棄或合併完成）才丟掉它的意見。
             reviewComments.keepOnly(Set(self.tasks.tasks.map(\.id)))
-            closeOverlaysIfSelectedTaskEnteredReview()
+            closeGitLabIfSelectedTaskEnteredReview()
             taskChecks.tasksDidChange()
             reloadAll()
         }
@@ -333,7 +313,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             self?.inspector.refreshAgents()
             self?.sidebar.reload()
             self?.content.refreshTaskBar()
-            self?.reloadDepartments()
             self?.updateNotificationsButton()
         }
         agentMonitor.start()
@@ -360,9 +339,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 資料變更
 
     private func handle(_ change: WorkspaceChange) {
-        let closesDepartmentCover = content.isShowingDepartments
-            && workspaceBeforeDepartmentCover != manager.selectedWorkspace?.id
-        reloadDepartments()
         switch change {
         case .list:
             reloadAll()
@@ -378,14 +354,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             content.reloadAttentionMarks()
             inspector.reload()
             updateDockAttention()
-        }
-        if closesDepartmentCover {
-            if sidebar.isTrackingCoveredWorkspaceClick {
-                // 滑鼠選取可能接著開始拖曳，等表格確認點擊才移開往來紀錄。
-                workspaceBeforeDepartmentCover = manager.selectedWorkspace?.id
-            } else {
-                content.setDepartmentHistoryVisible(false, restoreFocus: !sidebar.hasWorkspaceListFocus)
-            }
         }
     }
 
@@ -552,7 +520,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func reloadAll() {
-        reloadDepartments()
         sidebar.reload()
         content.reload()
         inspector.reload()
@@ -640,7 +607,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
               let task = selectedTask, !tasks.isBusy(id) else { return }
         content.setGitLabVisible(false)
         if task.state == .working { tasks.startReview(id) }
-        content.setDepartmentHistoryVisible(false)
         content.review.revealChecks()
     }
 
@@ -774,11 +740,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 未貼上的意見會保留，所以不用確認。
     /// GitLab 開著時等於「關掉 GitLab，並確保目前 Workspace 的 Git 歷史開著」（spec 4.2）。
     @objc func toggleGitHistory(_ sender: Any?) {
-        if content.isShowingDepartments {
-            content.setGitHistoryVisible(true)
-            content.setDepartmentHistoryVisible(false)
-            return
-        }
         guard content.isShowingGitLab else {
             content.toggleGitHistory()
             return
@@ -793,9 +754,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 由視窗這層接住，開著 Git 歷史就一律能回到終端機。
     /// 其他情況交給下一個 responder；NSResponder 在執行期沒有實作 cancelOperation，不能呼叫 super（會閃退）。
     override func cancelOperation(_ sender: Any?) {
-        if content.isShowingDepartments {
-            content.setDepartmentHistoryVisible(false)
-        } else if content.isShowingGitLab {
+        if content.isShowingGitLab {
             content.setGitLabVisible(false)
         } else if content.isShowingGitHistory {
             content.setGitHistoryVisible(false)
@@ -807,7 +766,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func updateGitHistoryButton() {
         guard let item = gitHistoryItem else { return }
         // GitLab 蓋住時 Git 歷史看不到，按鈕不呈開啟狀態。
-        let isOn = content.isShowingGitHistory && !content.isShowingGitLab && !content.isShowingDepartments
+        let isOn = content.isShowingGitHistory && !content.isShowingGitLab
         item.image = Self.toolbarImage(
             symbol: "arrow.triangle.branch", description: isOn ? "Git 歷史（開啟中）" : "Git 歷史", isHighlighted: isOn)
         item.isEnabled = manager.selectedWorkspace != nil
@@ -1169,19 +1128,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         Set(tasks.tasks.filter { $0.state == .reviewing }.map(\.id))
     }
 
-    /// 選取中 Workspace 的任務剛轉成審閱中就關掉覆蓋畫面，露出審閱。
+    /// 選取中 Workspace 的任務剛轉成審閱中就關掉 GitLab，審閱畫面才看得到（spec 4.2）。
     /// 比對上一輪審閱中的任務，而不是只看「現在是否審閱中」：切到本來就在審閱的 Workspace 之後，
     /// 任務紀錄因別的原因變動時不能把 GitLab 關掉。
-    private func closeOverlaysIfSelectedTaskEnteredReview() {
+    private func closeGitLabIfSelectedTaskEnteredReview() {
         let reviewing = currentReviewingTaskIDs()
         defer { reviewingTaskIDs = reviewing }
         guard let workspaceID = manager.selectedWorkspace?.id, let task = tasks.task(forWorkspace: workspaceID),
               reviewing.contains(task.id), !reviewingTaskIDs.contains(task.id) else { return }
         content.setGitLabVisible(false)
-        if content.isShowingDepartments {
-            content.reload()
-            content.setDepartmentHistoryVisible(false)
-        }
     }
 
     /// Git 歷史或審閱蓋住終端機時，作用在終端機上的指令停用：被蓋住的終端機看不到結果，也避免誤關。
@@ -1373,7 +1328,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// D3：新增 Workspace、新任務一開始就關掉 GitLab，之後取消 sheet 也不會再打開。
     @objc func newWorkspace(_ sender: Any?) {
         content.setGitLabVisible(false)
-        content.setDepartmentHistoryVisible(false)
         guard let window else { return }
         WorkspaceActions.createWorkspace(manager: manager, window: window)
     }
@@ -1381,7 +1335,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// 新任務的 repository 預設為作用中終端機所在的 repo。
     @objc func newTask(_ sender: Any?) {
         content.setGitLabVisible(false)
-        content.setDepartmentHistoryVisible(false)
         guard let window else { return }
         let directory = manager.selectedWorkspace.flatMap { manager.currentDirectory(in: $0.id) }
         NewTaskSheet.present(tasks: tasks, workspaces: manager, directory: directory, window: window)
@@ -1754,10 +1707,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func selectWorkspace(number: Int) {
-        let index = number - 1
-        guard manager.hasWorkspace(atIndex: index) else { return }
-        manager.selectWorkspace(atIndex: index)
-        content.setDepartmentHistoryVisible(false)
+        manager.selectWorkspace(atIndex: number - 1)
         content.focusActiveTerminal(force: true)
     }
 
@@ -1778,7 +1728,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 順序不能換：`focusActiveTerminal` 不會把焦點給被蓋住的終端機。
     private func uncoverAndFocusTerminal(of workspaceID: WorkspaceID) {
-        content.setDepartmentHistoryVisible(false, restoreFocus: false)
         content.setGitLabVisible(false)
         content.setGitHistoryVisible(false)
         if let task = tasks.task(forWorkspace: workspaceID), task.state == .reviewing {
@@ -2041,16 +1990,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: - 選單啟用狀態
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(performDepartmentMenuAction(_:)) {
-            return validateDepartmentMenuItem(menuItem)
-        }
         let workspace = manager.selectedWorkspace
         let tab = workspace?.selectedTab
         if content.isTerminalCovered, let action = menuItem.action, Self.terminalActions.contains(action) {
             return false
         }
         // 「我的單」蓋住審閱畫面時，只看得到清單；審閱專用的動作不能在看不見的情況下被選單觸發。
-        if (content.isShowingGitLab || content.isShowingDepartments), let action = menuItem.action,
+        if content.isShowingGitLab, let action = menuItem.action,
            [#selector(toggleReview(_:)), #selector(pasteReviewFeedback(_:)), #selector(toggleTaskBrief(_:))].contains(action) {
             return false
         }
@@ -2111,7 +2057,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 && AppearanceMode.allCases[menuItem.tag] == AppearanceMode.current ? .on : .off
             return true
         case #selector(toggleGitHistory(_:)):
-            menuItem.state = content.isShowingGitHistory && !content.isShowingGitLab && !content.isShowingDepartments ? .on : .off
+            menuItem.state = content.isShowingGitHistory && !content.isShowingGitLab ? .on : .off
             return workspace != nil
         // 「我的單」的項目只問清單：看的是目前範圍的來源，不是固定的 GitLab（spec 5.5）。
         case #selector(toggleGitLab(_:)):
@@ -2152,485 +2098,5 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         default:
             return true
         }
-    }
-}
-
-extension MainWindowController {
-    private var selectedDepartmentConversation: DepartmentConversation? {
-        manager.departments?.conversations.first { $0.id == selectedDepartmentConversationID }
-    }
-
-    private var eligibleDepartmentWorkspaces: [WorkspaceModel] {
-        let used = Set(manager.departments?.departments.map(\.workspaceID) ?? [])
-        return manager.workspaces.filter { !used.contains($0.id) && tasks.task(forWorkspace: $0.id) == nil }
-    }
-
-    private func connectDepartmentViews() {
-        guard let center = manager.departments, let history = content.departmentHistory else { return }
-        let action: (DepartmentAction, DepartmentActionContext) -> Void = { [weak self] in self?.performDepartment($0, context: $1) }
-        sidebar.departmentList?.onAction = action
-        sidebar.departmentList?.onSelect = { [weak self] item in
-            self?.showDepartment(item.department.id, conversationID: item.activity?.conversationID)
-        }
-        departmentChannel?.onTurnChange = { [weak self] in self?.reloadDepartmentCards() }
-        sidebar.onWorkspaceClick = { [weak content] in
-            guard content?.isShowingDepartments == true else { return nil }
-            return { [weak content] in
-                guard let content, !content.isShowingGitLab else { return }
-                content.setDepartmentHistoryVisible(false, restoreFocus: false)
-                content.focusUncoveredContent()
-            }
-        }
-        inspector.departmentInspector?.onAction = action
-        history.onAction = action
-        history.onSend = { [weak center] id, recipient, text in
-            _ = try center?.send(in: id, from: .user, to: recipient, kind: .interjection, body: text)
-        }
-        history.tabs.onSelect = { [weak self] in self?.selectDepartmentConversation(DepartmentConversationID($0.rawValue)) }
-        history.tabs.onClose = { [weak self] in
-            self?.performDepartment(.end, context: .conversation(DepartmentConversationID($0.rawValue)))
-        }
-        history.tabs.onOpenAddMenu = { [weak self] in self?.showRecentDepartmentConversations(at: $0) }
-        content.onDepartmentVisibilityChange = { [weak self] in
-            guard let self else { return }
-            workspaceBeforeDepartmentCover = content.isShowingDepartments ? manager.selectedWorkspace?.id : nil
-            inspector.showDepartmentInspector(content.isShowingDepartments)
-            reloadDepartments()
-            updateGitHistoryButton()
-        }
-        center.onChange = { [weak self] in self?.reloadDepartments() }
-    }
-
-    private func showDepartment(_ id: DepartmentID, conversationID: DepartmentConversationID? = nil) {
-        guard let center = manager.departments else { return }
-        selectedDepartmentID = id
-        let relevant = center.conversations.filter { $0.includes(id) }
-        selectedDepartmentConversationID = conversationID ?? relevant.filter { $0.state != .ended }.reversed()
-            .max(by: { $0.createdAt < $1.createdAt })?.id ?? relevant.last?.id
-        content.setDepartmentHistoryVisible(true)
-        reloadDepartments()
-    }
-
-    private func selectDepartmentConversation(_ id: DepartmentConversationID) {
-        guard manager.departments?.conversations.contains(where: { $0.id == id }) == true else { return }
-        selectedDepartmentConversationID = id
-        content.setDepartmentHistoryVisible(true)
-        reloadDepartments()
-    }
-
-    private func reloadDepartments() {
-        guard let center = manager.departments, let history = content.departmentHistory else { return }
-        history.reconcileDeliveryFeedback(in: center.conversations)
-        let active = center.conversations.filter { $0.state != .ended }
-        let ids = Set(center.departments.map(\.id))
-        if let id = selectedDepartmentID, !ids.contains(id) { selectedDepartmentID = nil }
-        if let id = selectedDepartmentConversationID, !center.conversations.contains(where: { $0.id == id }) {
-            selectedDepartmentConversationID = nil
-        }
-        if content.isShowingDepartments, selectedDepartmentConversationID == nil {
-            selectedDepartmentConversationID = active.first { thread in
-                selectedDepartmentID.map { thread.includes($0) } ?? true
-            }?.id
-        }
-        let conversation = selectedDepartmentConversation
-        if let conversation, selectedDepartmentID.map({ conversation.includes($0) }) != true {
-            selectedDepartmentID = conversation.participants.first { ids.contains($0.id) }?.id
-        }
-        let selected = selectedDepartmentID
-        let allPaused = center.isAllPaused
-        reloadDepartmentCards()
-        guard content.isShowingDepartments else { return }
-        let displayed = active + [conversation].compactMap { $0 }.filter { $0.state == .ended }
-        let tabs = displayed.map { thread in
-            let status: StatusIndicator
-            if thread.state == .ended {
-                status = SessionStatus.exited.indicator
-            } else if thread.isPaused(allPaused: allPaused) {
-                status = DepartmentViews.pause
-            } else if thread.messages.contains(where: \.needsUserDecision) || thread.departmentMessageCount > 0 {
-                status = SessionStatus.running.indicator
-            } else {
-                status = SessionStatus.idle.indicator
-            }
-            return TabStripView.Item(id: TabID(thread.id.rawValue), title: thread.topic, status: nil,
-                                     indicator: status, canClose: thread.state != .ended)
-        }
-        history.tabs.update(items: tabs, selectedID: conversation.map { TabID($0.id.rawValue) })
-        let reachable = Set(center.departments.compactMap { record in
-            departmentChannel?.pane(for: record) == nil ? nil : record.id
-        })
-        history.configure(conversation, allPaused: allPaused, count: center.departments.count,
-                          pending: center.pendingDecisionCount(), blocked: draftBlockedDepartmentDeliveries(),
-                          visiblePanes: reachable, canAddDepartment: canCreateDepartment)
-        let department = center.departments.first { $0.id == selected }
-        let workspace = department.flatMap { manager.workspace($0.workspaceID) }
-        let pane = department.flatMap { departmentChannel?.pane(for: $0) }
-        let tabTitle = pane.flatMap { target in
-            workspace.flatMap { ws in
-                ws.tabs.firstIndex { $0.paneSessions.values.contains(target.sessionID) }.map { index in
-                    "\(index + 1) \(manager.tabTitle(ws.tabs[index], in: ws))"
-                }
-            }
-        }
-        inspector.departmentInspector?.configure(
-            conversation: conversation, allPaused: allPaused, department: department,
-            workspace: workspace?.name ?? "—",
-            tab: tabTitle ?? "—",
-            canReveal: pane != nil)
-    }
-
-    private func reloadDepartmentCards() {
-        guard let center = manager.departments else { return }
-        let allPaused = center.isAllPaused
-        let departments = center.departments
-        let conversations = center.conversations
-        let rows = departments.map { department in
-            let running = departmentPaneStatus(of: department)
-            let activity = DepartmentActivity.primary(
-                for: department.id, conversations: conversations, departments: departments,
-                turn: departmentChannel?.activeTurn(for: department), allPaused: allPaused)
-            let pending = center.pendingDecisionCount(for: department.id)
-            let summary: String
-            if pending > 0 {
-                summary = "\(pending) 件等你"
-            } else if running == .none {
-                summary = "沒有執行"
-            } else if let activity, activity.hasMessages || running == .busy {
-                summary = "來回 \(activity.messageCount)/\(activity.messageLimit)"
-            } else if running.isUnknown {
-                summary = "狀態未知"
-            } else {
-                summary = running == .busy ? "執行中" : "閒置"
-            }
-            let indicator: StatusIndicator
-            if allPaused || activity?.isPaused == true {
-                indicator = DepartmentViews.pause
-            } else if pending > 0 {
-                indicator = SessionStatus.waiting.indicator
-            } else {
-                indicator = switch running {
-                case .none: SessionStatus.exited.indicator
-                case .waiting: SessionStatus.waiting.indicator
-                case .busy: SessionStatus.running.indicator
-                case .idle: SessionStatus.idle.indicator
-                case .unknown: .init(token: "UNKNOWN", symbolName: "questionmark.circle", spokenName: "狀態未知", tone: .exited)
-                }
-            }
-            return DepartmentSidebarItem(department: department, indicator: indicator, summary: summary,
-                                         pending: pending > 0, activity: activity)
-        }
-        sidebar.departmentList?.configure(rows, selected: content.isShowingDepartments ? selectedDepartmentID : nil,
-                                          allPaused: allPaused, canAdd: canCreateDepartment)
-    }
-
-    private var canCreateDepartment: Bool {
-        guard let center = manager.departments else { return false }
-        return center.departments.count < 8 && !eligibleDepartmentWorkspaces.isEmpty && departmentChannel != nil
-    }
-
-    private func draftBlockedDepartmentDeliveries() -> Set<DepartmentDeliveryAddress> {
-        guard let center = manager.departments, let channel = departmentChannel else { return [] }
-        return Set(center.departments.compactMap { department in
-            guard let pane = channel.pane(for: department), manager.departmentHasDraft(in: pane.sessionID) else { return nil }
-            return center.nextWaitingAddress(for: department.id)
-        })
-    }
-
-    private func departmentActionContext(
-        _ context: DepartmentActionContext, on center: DepartmentCenter
-    ) -> (department: Department?, conversation: DepartmentConversation?, message: DepartmentMessage?) {
-        var departmentID = content.isShowingDepartments ? selectedDepartmentID : nil
-        var conversation = content.isShowingDepartments ? selectedDepartmentConversation : nil
-        var message: DepartmentMessage?
-        switch context {
-        case .selection:
-            if !content.isShowingDepartments, let id = manager.selectedWorkspace?.id {
-                departmentID = center.departments.first { $0.workspaceID == id }?.id
-            }
-            message = conversation?.messages.last(where: \.needsUserDecision)
-        case .department(let id):
-            departmentID = id
-        case .conversation(let id):
-            conversation = center.conversations.first { $0.id == id }
-        case .message(let id, let messageID):
-            conversation = center.conversations.first { $0.id == id }
-            message = conversation?.messages.first { $0.id == messageID }
-        case .delivery(let address):
-            conversation = center.conversations.first { $0.id == address.conversationID }
-            message = conversation?.messages.first { $0.id == address.messageID }
-        }
-        return (center.departments.first { $0.id == departmentID }, conversation, message)
-    }
-
-    private func departmentDelivery(
-        for action: DepartmentAction, context: DepartmentActionContext, conversation: DepartmentConversation?
-    ) -> DepartmentDeliveryAddress? {
-        if case .delivery(let address) = context { return address }
-        guard let conversation else { return nil }
-        if action == .sendNow {
-            let blocked = draftBlockedDepartmentDeliveries()
-            for message in conversation.messages {
-                for person in conversation.participants {
-                    let address = DepartmentDeliveryAddress(conversationID: conversation.id, messageID: message.id, recipientID: person.id)
-                    if blocked.contains(address) { return address }
-                }
-            }
-        } else {
-            for message in conversation.messages {
-                if let person = conversation.participants.first(where: { message.deliveryState(for: $0.id) == .unconfirmed }) {
-                    return .init(conversationID: conversation.id, messageID: message.id, recipientID: person.id)
-                }
-            }
-        }
-        return nil
-    }
-
-    private func validateDepartmentMenuItem(_ item: NSMenuItem) -> Bool {
-        guard let center = manager.departments, let action = DepartmentAction(rawValue: item.tag) else { return false }
-        let context = item.representedObject as? DepartmentActionContext ?? .selection
-        let (department, conversation, message) = departmentActionContext(context, on: center)
-        let open = conversation != nil && conversation?.state != .ended
-        switch action {
-        case .show:
-            item.title = content.isShowingDepartments ? "關閉往來紀錄" : action.title
-            return true
-        case .newDepartment: return canCreateDepartment
-        case .newConversation: return center.departments.count >= 2
-        case .togglePause:
-            item.title = open && conversation?.isPaused(allPaused: center.isAllPaused) == true ? "繼續" : action.title
-            item.toolTip = center.isAllPaused ? "請先按「全部繼續」" : nil
-            return open && !center.isAllPaused
-        case .toggleAll:
-            item.title = center.isAllPaused ? "全部繼續" : action.title
-            return !center.departments.isEmpty
-        case .interject, .end: return open
-        case .goToTerminal: return department.flatMap { departmentChannel?.pane(for: $0) } != nil
-        case .edit, .remove: return department != nil
-        case .openTab:
-            guard let department, let channel = departmentChannel else { return false }
-            return channel.pane(for: department) == nil && manager.launchingDepartmentDirectory(department) == nil
-        case .reply, .handled: return open && message?.needsUserDecision == true
-        case .retry, .assumeDelivered, .sendNow:
-            item.title = action.title
-            item.representedObject = DepartmentActionContext.selection
-            guard open || action == .assumeDelivered,
-                  let address = departmentDelivery(for: action, context: context, conversation: conversation),
-                  let person = conversation?.participants.first(where: { $0.id == address.recipientID }) else { return false }
-            item.title = "\(action.title)給 \(person.name)"
-            item.representedObject = DepartmentDeliveryMenuChoice(address: address)
-            return true
-        case .newMessages: return content.isShowingDepartments && content.departmentHistory?.hasNewMessages == true
-        case .recentConversations: return !center.conversations.isEmpty
-        }
-    }
-
-    @objc func performDepartmentMenuAction(_ item: NSMenuItem) {
-        guard let action = DepartmentAction(rawValue: item.tag) else { return }
-        if action.addressesDelivery, let choice = item.representedObject as? DepartmentDeliveryMenuChoice {
-            performDepartment(action, context: .delivery(choice.address))
-            return
-        }
-        guard validateDepartmentMenuItem(item) else { return }
-        let address = (item.representedObject as? DepartmentDeliveryMenuChoice)?.address
-        let context = address.map(DepartmentActionContext.delivery)
-            ?? (item.representedObject as? DepartmentActionContext ?? .selection)
-        performDepartment(action, context: context)
-    }
-
-    private func performDepartment(_ action: DepartmentAction, context: DepartmentActionContext) {
-        guard let center = manager.departments else { return }
-        let (department, conversation, message) = departmentActionContext(context, on: center)
-        do {
-            switch action {
-            case .show:
-                if content.isShowingDepartments {
-                    content.setDepartmentHistoryVisible(false)
-                } else if let id = selectedDepartmentConversationID ?? center.conversations.first(where: { $0.state != .ended })?.id {
-                    selectDepartmentConversation(id)
-                } else {
-                    content.setDepartmentHistoryVisible(true)
-                }
-            case .newDepartment:
-                guard canCreateDepartment else { return }
-                presentDepartmentSheet(.create(eligibleDepartmentWorkspaces.map(departmentWorkspaceChoice)))
-            case .newConversation:
-                guard center.departments.count >= 2 else { return }
-                presentDepartmentSheet(.conversation(center.departments))
-            case .togglePause:
-                guard let conversation, !center.isAllPaused else { return }
-                if conversation.isPaused(allPaused: false) {
-                    try center.resumeConversation(conversation.id)
-                } else {
-                    try center.pauseConversation(conversation.id)
-                }
-            case .toggleAll:
-                try center.setAllPaused(!center.isAllPaused)
-            case .interject:
-                content.departmentHistory?.focusComposer()
-            case .goToTerminal:
-                guard let department, let pane = departmentChannel?.pane(for: department) else { return }
-                reveal(pane.sessionID)
-            case .edit:
-                if let department { presentDepartmentSheet(.edit(department)) }
-            case .openTab:
-                if let department { try departmentChannel?.openTab(for: department.id) }
-            case .end:
-                guard let conversation, conversation.state != .ended else { return }
-                confirmDepartmentAction("結束「\(conversation.topic)」？", detail: "往來紀錄會保留。", button: "結束對話") { [weak self] in
-                    guard let self else { return }
-                    let wasSelected = selectedDepartmentConversationID == conversation.id
-                    if wasSelected {
-                        selectedDepartmentConversationID = center.conversations.first {
-                            $0.id != conversation.id && $0.state != .ended
-                        }?.id
-                    }
-                    do {
-                        try center.endConversation(conversation.id)
-                    } catch {
-                        if wasSelected { selectedDepartmentConversationID = conversation.id }
-                        throw error
-                    }
-                    if wasSelected, let id = selectedDepartmentConversationID { selectDepartmentConversation(id) }
-                }
-            case .remove:
-                guard let department else { return }
-                confirmDepartmentAction("移除「\(department.name)」？",
-                                        detail: "這個部門的對話會結束，往來紀錄會保留，終端機不會關閉。", button: "移除部門") {
-                    try center.removeDepartment(department.id)
-                }
-            case .reply:
-                guard let message, case .department(let id) = message.sender else { return }
-                content.departmentHistory?.focusComposer(recipient: id)
-            case .handled:
-                if let conversation, let message { try center.markHandled(message.id, in: conversation.id) }
-            case .retry, .assumeDelivered:
-                if let address = departmentDelivery(for: action, context: context, conversation: conversation) {
-                    try center.resolveUnconfirmedDelivery(address, resolution: action == .retry ? .retry : .assumeDelivered)
-                }
-            case .sendNow:
-                guard let channel = departmentChannel,
-                      let address = departmentDelivery(for: action, context: context, conversation: conversation),
-                      draftBlockedDepartmentDeliveries().contains(address) else { return }
-                content.departmentHistory?.clearFeedback(in: address.conversationID)
-                Task { [weak self] in
-                    if await !channel.sendImmediately(address),
-                       let conversation = center.conversations.first(where: { $0.id == address.conversationID }) {
-                        self?.content.departmentHistory?.showFeedback(for: address, in: conversation)
-                    }
-                }
-            case .newMessages:
-                content.departmentHistory?.revealNewest()
-            case .recentConversations:
-                showRecentDepartmentConversations(at: content.departmentHistory?.tabs, includeNew: false)
-            }
-        } catch {
-            showDepartmentError(error)
-        }
-    }
-
-    private func showRecentDepartmentConversations(at anchor: NSView?, includeNew: Bool = true) {
-        guard let window else { return }
-        let menu = departmentConversationMenu(includeNew: includeNew)
-        let view = anchor?.isHiddenOrHasHiddenAncestor == false ? anchor : window.contentView
-        guard let view else { return }
-        RunLoop.afterCurrentEvent {
-            menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.minX, y: view.bounds.minY), in: view)
-        }
-    }
-
-    func departmentConversationMenu(includeNew: Bool) -> NSMenu {
-        let menu = NSMenu()
-        if includeNew { menu.addItem(DepartmentAction.newConversation.menuItem()) }
-        let conversations = manager.departments?.conversations ?? []
-        let recent = conversations.filter { $0.state == .ended }.suffix(10).reversed()
-        let open = conversations.filter { $0.state != .ended }.reversed()
-        let groups = includeNew ? [Array(recent)] : [Array(open), Array(recent)]
-        for group in groups where !group.isEmpty {
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
-            for conversation in group {
-                menu.addItem(departmentConversationMenuItem(conversation))
-            }
-        }
-        return menu
-    }
-
-    private func departmentConversationMenuItem(_ conversation: DepartmentConversation) -> NSMenuItem {
-        let item = NSMenuItem(title: conversation.topic, action: #selector(selectConversationFromMenu(_:)), keyEquivalent: "")
-        item.target = self
-        item.representedObject = conversation.id
-        item.toolTip = conversation.participants.map(\.name).joined(separator: "、")
-        return item
-    }
-
-    @objc private func selectConversationFromMenu(_ item: NSMenuItem) {
-        if let id = item.representedObject as? DepartmentConversationID { selectDepartmentConversation(id) }
-    }
-
-    private func departmentWorkspaceChoice(_ workspace: WorkspaceModel) -> DepartmentSheet.WorkspaceChoice {
-        let panes = workspace.tabs.enumerated().flatMap { tabIndex, tab in
-            let paneIDs = tab.layout.paneIDs
-            return paneIDs.enumerated().compactMap { paneIndex, pane -> DepartmentSheet.WorkspaceChoice.Pane? in
-                guard let id = tab.paneSessions[pane], manager.liveSession(id)?.codingAgent == .claude else { return nil }
-                let number = paneIDs.count > 1 ? "\(tabIndex + 1).\(paneIndex + 1)" : "\(tabIndex + 1)"
-                return .init(id: pane, title: "\(number) \(manager.paneName(of: id))")
-            }
-        }
-        return .init(workspace: workspace, project: manager.project(workspace.projectID)?.name ?? workspace.name, panes: panes)
-    }
-
-    private func presentDepartmentSheet(_ mode: DepartmentSheet.Mode) {
-        guard let window, window.attachedSheet == nil, let center = manager.departments else { return }
-        DepartmentSheet(mode: mode, center: center, validatePane: { [weak self] pane, workspace in
-            guard let channel = self?.departmentChannel else { throw DepartmentLaunchError.missingControlService }
-            try channel.validateAdoption(of: pane, in: workspace)
-        }, submit: { [weak self] submission in
-            guard let self else { throw DepartmentLaunchError.missingDepartment }
-            switch submission {
-            case .create(var draft):
-                guard let channel = departmentChannel else { throw DepartmentLaunchError.missingControlService }
-                guard eligibleDepartmentWorkspaces.contains(where: { $0.id == draft.workspaceID }) else {
-                    throw DepartmentLaunchError.missingDepartment
-                }
-                let pane = draft.paneID
-                draft.paneID = nil
-                let department = try center.createDepartment(draft)
-                do {
-                    if let pane { try await channel.adoptPane(pane, for: department.id) }
-                    else { try channel.openTab(for: department.id) }
-                } catch {
-                    if center.departments.contains(where: { $0.id == department.id }) {
-                        try center.removeDepartment(department.id)
-                    }
-                    throw error
-                }
-                showDepartment(department.id)
-            case .edit(let id, let name, let duty):
-                try center.updateDepartment(id, name: name, duty: duty)
-            case .conversation(let topic, let first, let second, let recipient, let body):
-                let id = try center.startConversation(topic: topic, between: first, and: second, firstRecipient: recipient, body: body)
-                selectDepartmentConversation(id)
-            }
-        }).present(in: window)
-    }
-
-    private func confirmDepartmentAction(_ title: String, detail: String, button: String, action: @escaping () throws -> Void) {
-        guard let window, window.attachedSheet == nil else { return }
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1B}"
-        alert.addButton(withTitle: button).hasDestructiveAction = true
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertSecondButtonReturn else { return }
-            do { try action() } catch { self?.showDepartmentError(error) }
-        }
-    }
-
-    private func showDepartmentError(_ error: Error) {
-        guard let window, window.attachedSheet == nil else { return }
-        let alert = NSAlert()
-        alert.messageText = error.localizedDescription
-        alert.addButton(withTitle: "好")
-        alert.beginSheetModal(for: window)
     }
 }

@@ -17,7 +17,6 @@ final class ControlServiceAssembly {
     private let activity = ProcessActivityHolder()
     private weak var workspaces: WorkspaceManager?
     private var server: ControlServer?
-    var socketPath: String? { socket?.path }
     /// 還原終端機時 `WorkspaceManager` 還沒交給這裡，那段期間不清理舊 token：
     /// 否則每發一個新 token 都會把前一個還原的終端機的 token 當成已結束而移除。
     /// `start` 之前沒有 server，不會有人來查 token。
@@ -86,8 +85,7 @@ final class ControlServiceAssembly {
                 guard let window else { return completion() }
                 window.refreshAgents(completion: completion)
             },
-            log: LoggerControlAuditLog(), activity: activity,
-            departmentStatus: { [weak window] in window?.departmentPaneStatus(of: $0) ?? .none })
+            log: LoggerControlAuditLog(), activity: activity)
         let server = ControlServer(socket: socket, handler: handler)
         guard server.start() else {
             // 不留下沒人 accept 的 socket，CLI 才會得到連線被拒（結束碼 3）而不是卡住。

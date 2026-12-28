@@ -61,7 +61,7 @@ final class TabRenameTests: XCTestCase {
         manager.renameTab(tabID, in: source, to: "前端 API")
         let target = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: false)
 
-        XCTAssertTrue(try manager.transfer(.tab(tabID), to: target))
+        XCTAssertTrue(manager.transfer(.tab(tabID), to: target))
 
         XCTAssertEqual(manager.workspace(target)?.tabs.first { $0.id == tabID }?.customName, "前端 API")
     }

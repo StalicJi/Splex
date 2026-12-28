@@ -11,9 +11,6 @@ final class InspectorViewController: NSViewController {
     var readyDrafts: ((WorkspaceModel) -> [GitLabItem])?
 
     private let workbench = AgentWorkbenchView()
-    private var workspaceColumn: NSView?
-    private(set) lazy var departmentInspector: DepartmentInspectorView? =
-        manager.departments.map { _ in DepartmentInspectorView() }
     private let attention = InspectorActionListView(title: "待你處理")
     private let drafts = InspectorActionListView(title: "待確認草稿")
     private let actionColumn = NSStackView()
@@ -73,28 +70,8 @@ final class InspectorViewController: NSViewController {
             actionScroll.widthAnchor.constraint(equalTo: column.widthAnchor),
             workbench.widthAnchor.constraint(equalTo: column.widthAnchor),
         ])
-        workspaceColumn = column
-        if let departmentInspector {
-            departmentInspector.isHidden = true
-            departmentInspector.translatesAutoresizingMaskIntoConstraints = false
-            background.addSubview(departmentInspector)
-            NSLayoutConstraint.activate([
-                departmentInspector.topAnchor.constraint(equalTo: background.safeAreaLayoutGuide.topAnchor),
-                departmentInspector.leadingAnchor.constraint(equalTo: background.leadingAnchor),
-                departmentInspector.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-                departmentInspector.bottomAnchor.constraint(equalTo: background.bottomAnchor),
-            ])
-        }
         view = background
         view.setAccessibilityLabel("Inspector")
-    }
-
-    func showDepartmentInspector(_ visible: Bool) {
-        guard let departmentInspector else { return }
-        _ = view
-        departmentInspector.isHidden = !visible
-        workspaceColumn?.isHidden = visible
-        if !visible { reload() }
     }
 
     override func viewDidLayout() {

@@ -103,7 +103,6 @@ final class RecordingTerminalSession: TerminalSession {
     }
 
     func sendText(_ text: String) {}
-    func sendReturnKey() {}
     func close() {}
 }
 

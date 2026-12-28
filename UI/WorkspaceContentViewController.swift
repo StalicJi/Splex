@@ -26,12 +26,6 @@ final class WorkspaceContentViewController: NSViewController {
         title: "重新啟動已結束的終端機", target: self, action: #selector(restartStoppedSessions))
     private var statusBar = NSView()
     private let tabStrip = TabStripView()
-    let readingZoom: ReadingZoom
-    private(set) lazy var departmentHistory: DepartmentHistoryView? = manager.departments.map { _ in
-        DepartmentHistoryView(readingZoom: readingZoom)
-    }
-    private(set) var isShowingDepartments = false
-    var onDepartmentVisibilityChange: (() -> Void)?
     /// 作用中窗格的捲動緩衝搜尋列，在標題列 Tab 列的右端；只在那個窗格搜尋中時出現。
     let searchBar = TerminalSearchBar()
     var onTitlebarLayout: (() -> Void)?
@@ -48,10 +42,6 @@ final class WorkspaceContentViewController: NSViewController {
         preferNoSpacer.priority = .init(3)
         NSLayoutConstraint.activate([preferNoSpacer, spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)])
         let stack = TitlebarContentView(views: [tabStrip, spacer, searchBar])
-        if let departmentHistory {
-            departmentHistory.tabs.isHidden = true
-            stack.insertArrangedSubview(departmentHistory.tabs, at: 1)
-        }
         stack.onLayout = { [weak self] in self?.onTitlebarLayout?() }
         tabWidthForUsage.isActive = true
         stack.orientation = .horizontal
@@ -137,14 +127,13 @@ final class WorkspaceContentViewController: NSViewController {
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         reviewComments: ReviewCommentBook, gitLab: GitLabBoard, gitHub: GitLabBoard, scopeResolver: IssueScopeResolver,
-        issueListDefaults: UserDefaults = .standard, readingZoom: ReadingZoom = ReadingZoom()
+        issueListDefaults: UserDefaults = .standard
     ) {
         self.manager = manager
         gitLabBoard = gitLab
         gitHubBoard = gitHub
         self.scopeResolver = scopeResolver
         self.issueListDefaults = issueListDefaults
-        self.readingZoom = readingZoom
         gitHistory = GitHistoryViewController(makeRepository: makeGitRepository)
         review = TaskReviewViewController(comments: reviewComments)
         self.reviewComments = reviewComments
@@ -278,18 +267,6 @@ final class WorkspaceContentViewController: NSViewController {
             gitLabView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
         gitLab.onClose = { [weak self] in self?.setGitLabVisible(false) }
-        if let departmentHistory {
-            departmentHistory.isHidden = true
-            departmentHistory.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(departmentHistory)
-            NSLayoutConstraint.activate([
-                departmentHistory.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
-                departmentHistory.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                departmentHistory.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                departmentHistory.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            ])
-            departmentHistory.onClose = { [weak self] in self?.setDepartmentHistoryVisible(false) }
-        }
         self.column = column
         view = container
 
@@ -419,7 +396,7 @@ final class WorkspaceContentViewController: NSViewController {
 
     /// 目前選取的 Workspace 的終端機被 GitLab 清單、Git 歷史或審閱畫面蓋住；選單、焦點與「正在看」都以它為準。
     var isTerminalCovered: Bool {
-        if isShowingGitLab || isShowingDepartments { return true }
+        if isShowingGitLab { return true }
         guard let workspaceID = manager.selectedWorkspace?.id else { return false }
         return gitHistoryWorkspaces.contains(workspaceID) || tasks?.task(forWorkspace: workspaceID)?.state == .reviewing
     }
@@ -448,7 +425,7 @@ final class WorkspaceContentViewController: NSViewController {
     }
 
     /// Git 歷史看得到（沒有被我的單蓋住），⌘F 由它的輸入框接。
-    var canSearchGitHistory: Bool { isShowingGitHistory && !isShowingGitLab && !isShowingDepartments }
+    var canSearchGitHistory: Bool { isShowingGitHistory && !isShowingGitLab }
 
     func searchGitHistory() {
         gitHistory.beginSearch()
@@ -469,7 +446,7 @@ final class WorkspaceContentViewController: NSViewController {
         }
         reload()
         if visible {
-            if !isShowingDepartments { gitHistory.focusCommitList() }
+            gitHistory.focusCommitList()
         } else {
             focusActiveTerminal(force: true)
         }
@@ -486,7 +463,7 @@ final class WorkspaceContentViewController: NSViewController {
             // 跟狀態列與 Sidebar 的 branch 一樣讀作用中終端機所在的目錄；cd 進哪個 repo 就看哪個 repo。
             gitHistory.show(directory: activeDirectory(in: workspace, tab: workspace.selectedTab))
             // 從 Sidebar 用鍵盤切換 Workspace 時不搶焦點，跟終端機的規則一樣；GitLab 開著時也不搶。
-            if !isShowingGitLab && !isShowingDepartments, let window = view.window,
+            if !isShowingGitLab, let window = view.window,
                (window.firstResponder as? NSView)?.isDescendant(of: terminalArea) ?? true {
                 gitHistory.focusCommitList()
             }
@@ -507,9 +484,8 @@ final class WorkspaceContentViewController: NSViewController {
     func setGitLabVisible(_ visible: Bool) {
         guard visible != isShowingGitLab else { return }
         isShowingGitLab = visible
-        if visible { setDepartmentHistoryVisible(false, restoreFocus: false) }
         gitLab.view.isHidden = !visible
-        column?.isHidden = visible || isShowingDepartments
+        column?.isHidden = visible
         reload()
         reportCoverageChange()
         if visible {
@@ -517,42 +493,19 @@ final class WorkspaceContentViewController: NSViewController {
             gitLab.focusList()
         } else {
             gitLab.close()
-            if !isShowingDepartments { focusUncoveredContent() }
+            focusUncoveredContent()
         }
         onGitLabVisibilityChange?()
     }
 
-    /// 關掉覆蓋檢視後，焦點交給露出的審閱、Git 歷史或作用中終端機。
-    func focusUncoveredContent() {
+    /// 關掉 GitLab 後焦點不能留在隱藏的清單上：底下是審閱或 Git 歷史就交給它，否則交給作用中終端機。
+    private func focusUncoveredContent() {
         if !review.view.isHidden {
             review.focus()
         } else if !gitHistory.view.isHidden {
             gitHistory.focusCommitList()
         } else {
             focusActiveTerminal(force: true)
-        }
-    }
-
-    func setDepartmentHistoryVisible(_ visible: Bool, restoreFocus: Bool = true) {
-        guard visible != isShowingDepartments, let departmentHistory else { return }
-        _ = view
-        isShowingDepartments = visible
-        if visible { setGitLabVisible(false) }
-        departmentHistory.isHidden = !visible
-        departmentHistory.tabs.isHidden = !visible
-        column?.isHidden = visible || isShowingGitLab
-        if let workspace = manager.selectedWorkspace {
-            reloadTabStrip(for: workspace)
-            searchBar.bind(to: isTerminalCovered ? nil : activeSession(of: workspace.selectedTab)?.searchTarget)
-        } else {
-            searchBar.bind(to: nil)
-        }
-        reportCoverageChange()
-        onDepartmentVisibilityChange?()
-        if visible {
-            departmentHistory.focusHistory()
-        } else if restoreFocus && !isShowingGitLab {
-            focusUncoveredContent()
         }
     }
 
@@ -618,7 +571,7 @@ final class WorkspaceContentViewController: NSViewController {
             reviewLoadedTaskID = task.id
             review.load(task, from: tasks)
             // 切到正在審閱的 Workspace 時，GitLab 開著就不搶焦點。
-            if !isShowingGitLab && !isShowingDepartments { review.focus() }
+            if !isShowingGitLab { review.focus() }
         } else if isReviewing {
             review.refreshBrief()
         } else if !isReviewing, reviewLoadedTaskID != nil {

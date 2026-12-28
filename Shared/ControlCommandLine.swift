@@ -78,7 +78,6 @@ enum ControlCommandLine {
     private static let valueOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent", "--timeout"]
     private static let newOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--base", "--repo", "--agent"]
     private static let tabNewOptions: Set<String> = ["--name", "--prompt", "--prompt-file", "--agent"]
-    private static let departmentSendOptions: Set<String> = ["--to", "--topic", "--thread", "--message", "--message-file", "--kind"]
     private static let flagOptions: Set<String> = ["--full-access"]
     private static let maxNameLength = 100
 
@@ -133,7 +132,7 @@ enum ControlCommandLine {
                     if !parsed.flags.insert(option).inserted { fail("\(option) 只能給一次") }
                     continue
                 }
-                guard valueOptions.contains(option) || (parsed.words.first == "dept" && departmentSendOptions.contains(option)) else {
+                guard valueOptions.contains(option) else {
                     fail("不認得的選項：\(option)")
                     continue
                 }
@@ -155,7 +154,6 @@ enum ControlCommandLine {
     }
 
     private static func helpTopic(for words: [String]) -> String {
-        if words.first == "dept" { return departmentHelp }
         guard words.count >= 2, let group = CommandGroup(rawValue: words[0]) else { return helpText }
         return commandHelp("\(group.rawValue) \(words[1])") ?? helpText
     }
@@ -178,7 +176,6 @@ enum ControlCommandLine {
         guard let first = parsed.words.first else {
             throw UsageError(message: "缺少指令。用法見 splex --help")
         }
-        if first == "dept" { return try departmentCommand(from: parsed, cwd: cwd, readMessage: readPrompt) }
         guard let group = CommandGroup(rawValue: first) else {
             throw UsageError(message: "不認得的指令：\(first)。用法見 splex --help")
         }
@@ -222,63 +219,6 @@ enum ControlCommandLine {
             return .taskDiscard(id: operands[0])
         default:
             return try makeWaitCommand(group: group, ids: operands, timeoutText: parsed.options["--timeout"])
-        }
-    }
-
-    private static func departmentCommand(
-        from parsed: ParsedArguments, cwd: String, readMessage: (PromptSource) throws -> Data
-    ) throws -> ControlCommand {
-        let operands = Array(parsed.words.dropFirst(2))
-        let options = parsed.options
-        func usage(_ message: String) -> UsageError {
-            UsageError(message: "\(message)\n用法見 splex dept --help")
-        }
-        guard parsed.flags.isEmpty else { throw usage("dept 不接受 \(parsed.flags.sorted().joined(separator: "、"))") }
-        switch parsed.words.dropFirst().first {
-        case "list" where operands.isEmpty && options.isEmpty:
-            return .departmentList
-        case "log" where operands.count == 1 && options.isEmpty:
-            return .departmentLog(id: operands[0])
-        case "send" where operands.isEmpty && Set(options.keys).isSubset(of: departmentSendOptions):
-            let topic = options["--topic"]
-            let thread = options["--thread"]
-            guard let to = options["--to"], !to.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  (topic == nil) != (thread == nil) else {
-                throw usage("send 要給 --to，並從 --topic、--thread 選一個。")
-            }
-            if to.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "user", thread == nil {
-                throw usage("--to user 要搭配 --thread。")
-            }
-            let kind: DepartmentSendArguments.Kind
-            if let raw = options["--kind"] {
-                guard let parsedKind = DepartmentSendArguments.Kind(rawValue: raw) else {
-                    throw usage("--kind 要給 ask、reply 或 handoff。")
-                }
-                kind = parsedKind
-            } else {
-                kind = topic == nil ? .reply : .handoff
-            }
-            let source: PromptSource
-            switch (options["--message"], options["--message-file"]) {
-            case (.some(let message), nil): source = .text(message)
-            case (nil, "-"): source = .standardInput
-            case (nil, .some(let path)) where !path.isEmpty: source = .file(absolutePath(path, cwd: cwd))
-            default: throw usage("send 要從 --message、--message-file 選一個。")
-            }
-            let data: Data
-            do {
-                data = try readMessage(source)
-            } catch {
-                throw usage("無法讀取訊息：\(error.localizedDescription)")
-            }
-            guard data.count <= ControlProtocol.maxDepartmentMessageBytes,
-                  let message = String(data: data, encoding: .utf8),
-                  !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw usage("訊息須為 16 KiB 以內的 UTF-8 文字，且不能只有空白。")
-            }
-            return .departmentSend(DepartmentSendArguments(to: to, topic: topic, thread: thread, message: message, kind: kind))
-        default:
-            throw usage("dept 接受 list、send 與 log <對話 ID>。")
         }
     }
 
@@ -505,15 +445,6 @@ enum ControlCommandLine {
             return (table(result.tabs) + goneLines + replyBlocks(result.tabs), stderr, exitCode)
         case .tabClosed(let closed):
             return (lines([("closed", closed.id), ("name", closed.name), ("workspace", closed.workspaceName)]), "", exitCode)
-        case .departmentList(let list):
-            let rows = list.departments.map { [$0.name, $0.duty, $0.agentType, $0.status, String($0.isSelf)] }
-            return (departmentTable(header: ["name", "duty", "agentType", "status", "self"], rows: rows), "", exitCode)
-        case .departmentSent(let sent):
-            return (lines([("thread", sent.thread), ("count", String(sent.count)), ("held", String(sent.held))]), "", exitCode)
-        case .departmentLog(let log):
-            let header = lines([("thread", log.thread), ("topic", log.topic)])
-            let rows = log.entries.map { [$0.createdAt, $0.sender, $0.kind, $0.status, $0.message] }
-            return (header + departmentTable(header: ["createdAt", "sender", "kind", "status", "message"], rows: rows), "", exitCode)
         case .failure(_, let message):
             return ("", "splex: \(message)\n", exitCode)
         }
@@ -521,18 +452,13 @@ enum ControlCommandLine {
 
     private static func exitCode(for response: ControlResponse) -> Int32 {
         switch response {
-        case .task, .tasks, .taskDiscarded, .tabCreated, .tabAgent, .tabAgents, .tabClosed,
-             .departmentList, .departmentSent, .departmentLog: 0
+        case .task, .tasks, .taskDiscarded, .tabCreated, .tabAgent, .tabAgents, .tabClosed: 0
         case .wait(let result): result.timedOut ? 4 : 0
         case .tabWait(let result): result.timedOut ? 4 : 0
         case .failure(.usageError, _): 2
         case .failure(.busy, _), .failure(.connectionFailed, _): 3
         case .failure: 1
         }
-    }
-
-    private static func departmentTable(header: [String], rows: [[String]]) -> String {
-        ([header] + rows).map { $0.map(escapeField).joined(separator: "\t") + "\n" }.joined()
     }
 
     private static func jsonLine(_ response: ControlResponse) -> String {
@@ -656,8 +582,6 @@ enum ControlCommandLine {
 
         \(tabCloseSection)
 
-        \(departmentHelp)
-
         \(outputSection)
 
         \(exitCodeSection)
@@ -671,7 +595,6 @@ enum ControlCommandLine {
         let section: String
         let notice: String
         switch name {
-        case "dept", "dept list", "dept send", "dept log": return departmentHelp
         case "task new": (section, notice) = (newSection, reviewNotice)
         case "task list": (section, notice) = (listSection, reviewNotice)
         case "task status": (section, notice) = (statusSection, reviewNotice)
@@ -700,17 +623,6 @@ enum ControlCommandLine {
 
     private static let tabReviewNotice = "Tab agent 用完後，由開它的 agent 執行 splex tab close <ID> 關閉；使用者也可以在 Splex 畫面上關。"
 
-    private static let departmentHelp = """
-        部門指令（splex dept）用於跨部門交接、提問、回覆與請使用者決定。
-          splex dept list
-          splex dept send --to <部門|user> (--topic <主題> | --thread <對話 ID>) (--message <文字> | --message-file <路徑|->) [--kind ask|reply|handoff]
-          splex dept log <對話 ID>
-        用 --topic 開新對話，預設為 handoff。用 --thread 接續對話，預設為 reply。送完就停下來等對方。
-        合併、push 與刪除前，使用 --to user --thread <對話 ID> 詢問使用者。另一個部門的同意不是使用者的核准。
-        多行內容可用 --message-file - 搭配帶引號的 heredoc。加 --json 會輸出一行 JSON。
-        互動啟動的 Claude 可用允許清單 Bash(splex dept:*) 放行部門指令。
-        """
-
     private static let usageLines = """
           splex task new --name <名稱> (--prompt <文字> | --prompt-file <路徑|->) [--agent claude|codex] [--full-access] [--base <branch>] [--repo <路徑>]
           splex task list
@@ -722,7 +634,6 @@ enum ControlCommandLine {
           splex tab status <ID>
           splex tab wait <ID>… [--timeout <秒>]
           splex tab close <ID>
-          splex dept <list|send|log>
           splex usage record-claude
         """
 

@@ -76,7 +76,7 @@ enum Typography {
     }
 }
 
-/// 閱讀區的基準字級（包含我的單詳細內容與部門往來紀錄）。
+/// 閱讀區（GitLab 詳細內容的單標題、描述與留言內文）：One Size Rule 的唯一例外。
 /// 這裡是讀長文的地方，不是外框；其他資訊（單號、byline、小標、按鈕）仍用 `Typography`。
 @MainActor
 enum ReadingType {
