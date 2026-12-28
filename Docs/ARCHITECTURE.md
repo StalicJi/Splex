@@ -151,6 +151,16 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 | `UI/MainWindowController.swift` 等 | 主視窗、Sidebar、內容區、終端機區域；詳見 `WORKSPACE_ARCHITECTURE.md` |
 | `UI/MainMenu.swift` | 以程式碼建立主選單（不使用 Storyboard） |
 
+### Bot 對話核心
+
+`Workspace/BotCenter.swift` 在主執行緒管理 Bot、對話及記憶。個別 Bot 的聊天可使用 `Bot.directConversationID`；其他入口可自訂對話 ID，並在每則訊息指定接收的 Bot。畫面透過 `onChange` 更新 Bot 清單、訊息、回合狀態與 `persistenceError`。編輯、改寫記憶或刪除前，呼叫端可用 `editRestriction`、`deleteRestriction` 回報拒絕原因。
+
+每段對話有一個執行中的回合，最多再接受一則等待的訊息。停止、逾時與完成依抵達順序決定訊息結果；回合程序退出並讀完輸出才啟動下一則。重試會用原寄件者和內容建立新訊息。單獨對話預設逾時 10 分鐘，回合進行時阻止系統閒置睡眠。`prepareForTermination()` 對所有回合送出強制停止，共用 2 秒收尾期限後存檔，逾期的程序由背景繼續回收。
+
+`BotTurnRunner` 每輪在獨立 session 啟動 CLI，以 stdin 傳入提示，並用私有暫存目錄保存 schema 和提供 `TMPDIR`。`AgentCommandEnvironment` 組裝 CLI 搜尋路徑與環境，也供單據擬稿使用。Runner 驗證事件與工具，對程序群組送出停止訊號，並在回收主程序前清理群組。生命線的寫端由 App 持有，App 意外退出時監看程序因讀到 EOF 結束整個群組。
+
+Bot 文件以 `VersionedJSONFile` 的格式原子寫入 `bots.json`。重新讀取時，工作中與等待的訊息會改為中斷，損毀整份文件時備份原檔；個別 Bot 欄位無法讀取時以預設值復原，無法還原的紀錄會通報並在首次覆寫前備份原檔。預設提示由 `BotPrompt` 依最近對話組成。透過 `BotTurnOptions` 指定 schema 時，訊息的回覆保留 schema 所產生的 JSON 文字。
+
 ### 終端機右鍵選單
 
 `TerminalAreaView` 透過各窗格的 `TerminalSession` 接線。右鍵將點到的窗格設為作用中，由引擎帶著按下前的選取狀態及點到的連結向 UI 取得選單。UI 透過該窗格的 session 判斷並執行終端機指令，分割與關閉則送出同一窗格的 `PaneHeaderAction`。程式啟用滑鼠回報時，右鍵交給 libghostty，Shift＋右鍵開啟選單。

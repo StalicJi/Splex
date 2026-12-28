@@ -163,7 +163,10 @@ actor IssueReplyDrafter {
 }
 
 enum IssueDraftCLI {
-    static func run(_ provider: AgentUsageProvider, prompt: String) async throws -> String {
+    static func run(
+        _ provider: AgentUsageProvider, prompt: String,
+        environment: AgentCommandEnvironment = AgentCommandEnvironment()
+    ) async throws -> String {
         let manager = FileManager.default
         let directory = manager.temporaryDirectory.appendingPathComponent("SplexIssueDraft-\(UUID())", isDirectory: true)
         try manager.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -181,16 +184,9 @@ enum IssueDraftCLI {
                          "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--ephemeral",
                          "--output-last-message", output.path, "--", prompt]
         }
-        let home = manager.homeDirectoryForCurrentUser
-        let nodeRoot = home.appendingPathComponent(".nvm/versions/node")
-        let nodePaths = ((try? manager.contentsOfDirectory(atPath: nodeRoot.path)) ?? [])
-            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
-            .map { nodeRoot.appendingPathComponent($0).appendingPathComponent("bin").path }
-        let paths = [ProcessInfo.processInfo.environment["PATH"] ?? "", home.appendingPathComponent(".local/bin").path,
-                     "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] + nodePaths
         let result = try await ProcessRunner().run(
             URL(fileURLWithPath: "/usr/bin/env"), arguments,
-            environment: ["HOME": home.path, "PATH": paths.filter { !$0.isEmpty }.joined(separator: ":")],
+            environment: environment.variables(),
             currentDirectory: directory, timeout: .seconds(90))
         guard result.exitCode == 0 else { throw Failure.unavailable }
         if provider == .codex { return try String(contentsOf: output, encoding: .utf8) }
