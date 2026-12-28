@@ -22,6 +22,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private let feedback = BotUI.label("", subdued: true, wraps: true)
     private(set) lazy var sendButton = BotUI.button("送出 ⌘↩") { [weak self] in self?.send() }
     private var actionError: String?
+    private var positionBeforeResize: HistoryPosition?
+
+    private struct HistoryPosition {
+        let origin: NSPoint
+        let followsBottom: Bool
+    }
 
     init(center: BotCenter) {
         self.center = center
@@ -88,6 +94,22 @@ final class BotChatView: NSView, NSTextViewDelegate {
         dirtyRect.fill()
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        rememberHistoryBeforeResize(to: newSize)
+        super.setFrameSize(newSize)
+    }
+
+    override var frame: NSRect {
+        willSet { rememberHistoryBeforeResize(to: newValue.size) }
+    }
+
+    override func layout() {
+        super.layout()
+        guard let position = positionBeforeResize else { return }
+        positionBeforeResize = nil
+        restoreHistoryPosition(position)
+    }
+
     override func cancelOperation(_ sender: Any?) { onClose?() }
 
     func show(_ bot: Bot) {
@@ -112,6 +134,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     func close() {
         saveDraft()
         botID = nil
+        positionBeforeResize = nil
         startedAt = nil
         updateClock()
     }
@@ -170,17 +193,31 @@ final class BotChatView: NSView, NSTextViewDelegate {
         }
     }
 
-    private func preservingHistoryPosition(forceBottom: Bool = false, _ update: () -> Void) {
+    private var historyPosition: HistoryPosition {
         let clip = history.contentView
-        let origin = clip.bounds.origin
-        let oldHeight = history.documentView?.bounds.height ?? 0
-        let follows = forceBottom || oldHeight - clip.bounds.maxY < 2
+        let height = history.documentView?.bounds.height ?? 0
+        return HistoryPosition(origin: clip.bounds.origin, followsBottom: height - clip.bounds.maxY < 2)
+    }
+
+    private func rememberHistoryBeforeResize(to size: NSSize) {
+        guard botID != nil, frame.size != size, positionBeforeResize == nil else { return }
+        positionBeforeResize = historyPosition
+        needsLayout = true
+    }
+
+    private func preservingHistoryPosition(forceBottom: Bool = false, _ update: () -> Void) {
+        let previous = positionBeforeResize ?? historyPosition
         update()
-        // 等訊息與輸入區都完成排版後，歷史區才有正確的捲動高度。
+        // 訊息與輸入區的高度都會影響歷史區能捲到的底部。
         layoutSubtreeIfNeeded()
+        restoreHistoryPosition(HistoryPosition(origin: previous.origin, followsBottom: forceBottom || previous.followsBottom))
+    }
+
+    private func restoreHistoryPosition(_ position: HistoryPosition) {
         history.layoutSubtreeIfNeeded()
+        let clip = history.contentView
         let bottom = max(0, (history.documentView?.bounds.height ?? 0) - clip.bounds.height)
-        clip.scroll(to: NSPoint(x: origin.x, y: follows ? bottom : min(origin.y, bottom)))
+        clip.scroll(to: NSPoint(x: position.origin.x, y: position.followsBottom ? bottom : min(position.origin.y, bottom)))
         history.reflectScrolledClipView(clip)
     }
 

@@ -160,3 +160,39 @@ extension BotChatViewTests {
         XCTAssertEqual(clip.bounds.minY, 160, accuracy: 1, "等待說明消失時維持閱讀位置")
     }
 }
+
+extension BotChatViewTests {
+    func testWindowResizeKeepsBottomAndPreservesReadingOffset() throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        var document = BotDocument()
+        document.bots = [bot]
+        let longText = String(repeating: "模擬對話會隨著視窗寬度換行。", count: 12)
+        document.conversations[bot.directConversationID] = (1...24).map {
+            fixture.message(bot, content: "\($0) \(longText)")
+        }
+        try fixture.repository.save(document)
+        let host = try botTestWindow(center: fixture.makeCenter())
+        host.controller.showBot(bot.id)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        let scroll = chat.history
+        let clip = scroll.contentView
+        let history = try XCTUnwrap(scroll.documentView)
+        func resize(_ size: NSSize) {
+            host.window.setContentSize(size)
+            host.window.contentView?.layoutSubtreeIfNeeded()
+        }
+        func move(to y: CGFloat) {
+            clip.scroll(to: NSPoint(x: 0, y: y))
+            scroll.reflectScrolledClipView(clip)
+        }
+        move(to: history.bounds.height - clip.bounds.height)
+        let oldHeight = clip.bounds.height
+        resize(NSSize(width: 790, height: 480))
+        XCTAssertLessThan(clip.bounds.height, oldHeight)
+        XCTAssertEqual(clip.bounds.maxY, history.bounds.height, accuracy: 1)
+        move(to: 160)
+        resize(NSSize(width: 1180, height: 720))
+        XCTAssertEqual(clip.bounds.minY, 160, accuracy: 1)
+    }
+}

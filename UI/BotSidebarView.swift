@@ -32,7 +32,6 @@ final class BotSidebarView: NSStackView {
         let inset = SidebarTableRowView.cardSideInset
         rows.edgeInsets = NSEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
         let scroll = VerticalScrollView(content: rows)
-        scroll.scrollerStyle = .overlay
         scroll.setAccessibilityLabel("Bot 清單")
         scroll.prefersContentHeight()
         addArrangedSubview(header)
@@ -68,8 +67,17 @@ final class BotSidebarView: NSStackView {
             row.onSelect = { [weak self] in self?.onSelect?(entry.bot) }
             row.onAction = { [weak self] action in self?.onAction?(action, entry.bot) }
             rows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rowWidth ?? rows.widthAnchor,
-                                       constant: -SidebarTableRowView.cardSideInset * 2).isActive = true
+            let padding = SidebarTableRowView.cardSideInset * 2
+            let fit = row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -padding)
+            if let rowWidth {
+                // 各區捲軸各自出現，卡片最多只能用兩邊都看得到的寬度。
+                fit.priority = .defaultHigh
+                NSLayoutConstraint.activate([
+                    row.widthAnchor.constraint(lessThanOrEqualTo: rows.widthAnchor, constant: -padding),
+                    row.widthAnchor.constraint(lessThanOrEqualTo: rowWidth, constant: -padding),
+                ])
+            }
+            fit.isActive = true
         }
     }
 }

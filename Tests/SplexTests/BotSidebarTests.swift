@@ -77,3 +77,28 @@ extension BotSidebarTests {
         XCTAssertFalse(halo.isHidden)
     }
 }
+
+extension BotSidebarTests {
+    func testCardsStayInsideLegacyAndOverlayViewportsWhenWidthShrinks() throws {
+        let fixture = try BotCenterFixture()
+        for index in 1...8 { _ = try fixture.createBot("模擬 Bot \(index)") }
+        let host = try botTestWindow(center: fixture.center, workspaceCount: 4)
+        let root = try XCTUnwrap(host.window.contentView)
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: root).first)
+        let scroll = try XCTUnwrap(botViews(NSScrollView.self, in: sidebar).first)
+        let table = try XCTUnwrap(botViews(SidebarTableView.self, in: root).first)
+        table.enclosingScrollView?.scrollerStyle = .overlay
+        scroll.autohidesScrollers = false
+        host.controller.showBot(try XCTUnwrap(fixture.center.bots.first?.id))
+        let row = try XCTUnwrap(botViews(NSButton.self, in: scroll.documentView).first)
+        for style in [NSScroller.Style.overlay, .legacy, .overlay] {
+            scroll.scrollerStyle = style
+            scroll.tile()
+            root.layoutSubtreeIfNeeded()
+            let box = row.convert(row.bounds, to: scroll.contentView)
+            let clip = scroll.contentView.bounds
+            XCTAssertEqual(box.minX, clip.minX + SidebarTableRowView.cardSideInset, accuracy: 1)
+            XCTAssertEqual(box.maxX, clip.maxX - SidebarTableRowView.cardSideInset, accuracy: 1, "\(style)")
+        }
+    }
+}

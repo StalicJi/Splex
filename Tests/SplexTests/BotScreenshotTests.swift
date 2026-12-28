@@ -29,6 +29,18 @@ final class BotScreenshotTests: XCTestCase {
 
         for index in 3...8 { try fixture.createBot("模擬助理 \(index)") }
         try captureWindows(host.window, root: root, count: 8)
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: root).first)
+        let scroll = try XCTUnwrap(botViews(NSScrollView.self, in: sidebar).first)
+        let workspaceTable = try XCTUnwrap(botViews(SidebarTableView.self, in: root).first)
+        workspaceTable.enclosingScrollView?.scrollerStyle = .overlay
+        scroll.autohidesScrollers = false
+        host.window.setContentSize(NSSize(width: 760, height: 720))
+        for (style, suffix) in [(NSScroller.Style.legacy, "legacy"), (.overlay, "overlay")] {
+            scroll.scrollerStyle = style
+            scroll.tile()
+            root.layoutSubtreeIfNeeded()
+            try capture(root, name: "simulated-bots-8-760-\(suffix)")
+        }
         for (mode, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             let form = BotConfigurationSheet(bot: nil, projects: projects, save: fixture.center.create)
             form.name.stringValue = "模擬助理"

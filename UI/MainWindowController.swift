@@ -47,7 +47,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let botCenter: BotCenter?
     private(set) lazy var botChat = botCenter.map { BotChatView(center: $0) }
     private var lastBotID: BotID?
-    private var inspectorBeforeBot: (collapsed: Bool, autoHidden: Bool)?
+    private var pendingBotPersistenceWarning: String?
+    private var lastPresentedBotPersistenceWarning: String?
+    private var inspectorBeforeBot: (collapsed: Bool, autoHidden: Bool, windowSize: NSSize?)?
     /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
     private let agentMonitor: AgentMonitor
     /// 任務的專案檢查：agent 回答完成時自動執行，合併與 App 結束時停止。
@@ -261,7 +263,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.botSidebar?.onSelect = { [weak self] in self?.showBot($0) }
         sidebar.botSidebar?.onAction = { [weak self] action, id in self?.performBotAction(action, on: id) }
         content.onBotChatCoveredByGitLab = { [weak self] in self?.hideBot() }
-        botCenter?.onChange = { [weak self] in self?.refreshBots() }
+        botCenter?.onChange = { [weak self] in self?.botCenterDidChange() }
         refreshBots()
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
@@ -582,6 +584,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if let window { quickJumpPanel?.recenter(in: window) }
         updateInspectorForWindowWidth()
         scheduleUsageLayout()
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        presentPendingBotPersistenceWarning()
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
@@ -1757,6 +1763,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     private func selectWorkspace(number: Int) {
+        guard (1...9).contains(number), manager.hasWorkspace(atIndex: number - 1) else { return }
         manager.selectWorkspace(atIndex: number - 1)
         hideBot()
         content.focusActiveTerminal(force: true)
@@ -2185,7 +2192,7 @@ extension MainWindowController {
             content.showBotChat(botChat)
             sidebar.isBotChatVisible = true
             if isFocusModeOn { toggleFocusMode(nil) }
-            inspectorBeforeBot = (inspectorItem.isCollapsed, isInspectorAutoHidden)
+            inspectorBeforeBot = (inspectorItem.isCollapsed, isInspectorAutoHidden, window?.frame.size)
             let fits = window.map { canFitInspector(in: $0) } ?? false
             isInspectorAutoHidden = !fits
             setInspectorCollapsed(!fits, animated: false)
@@ -2207,7 +2214,9 @@ extension MainWindowController {
             inspectorBeforeBot = nil
             inspectorItem.isCollapsed = previous.collapsed
             isInspectorAutoHidden = previous.autoHidden
-            updateInspectorForWindowWidth()
+            if window?.frame.size != previous.windowSize {
+                updateInspectorForWindowWidth()
+            }
         }
         inspector.showBot(nil, editMemory: {})
         content.hideBotChat(restoreFocus: restoreFocus)
@@ -2227,16 +2236,42 @@ extension MainWindowController {
         (window?.attachedSheet?.windowController as? BotConfigurationSheet)?.refreshProviderLock()
     }
 
+    private func botCenterDidChange() {
+        refreshBots()
+        let warning = botPersistenceFailure(botCenter?.persistenceError)
+        if warning == nil { lastPresentedBotPersistenceWarning = nil }
+        pendingBotPersistenceWarning = !content.isShowingBotChat && warning != lastPresentedBotPersistenceWarning
+            ? warning : nil
+        presentPendingBotPersistenceWarning()
+    }
+
+    private func presentPendingBotPersistenceWarning() {
+        guard pendingBotPersistenceWarning != nil else { return }
+        // 等目前的表單操作完成。表單若已顯示同一個錯誤，就會清掉待提示的原因。
+        RunLoop.afterCurrentEvent { [weak self] in
+            guard let self, let window, window.attachedSheet == nil, let warning = pendingBotPersistenceWarning else { return }
+            pendingBotPersistenceWarning = nil
+            if !content.isShowingBotChat { presentBotPersistenceWarning(warning) }
+        }
+    }
+
     private struct BotPersistenceWarning: LocalizedError {
         let reason: String
         var errorDescription: String? { reason }
     }
 
-    private func presentBotPersistenceWarning(_ message: String?) {
-        guard let message, let window else { return }
+    private func botPersistenceFailure(_ message: String?) -> String? {
         // 核心的同一欄位也會保留部分復原成功的備份通知。
-        guard message.contains("無法儲存 bots.json。") || message.contains("備份失敗，已停止存檔。") else { return }
-        WorkspaceActions.presentError(BotPersistenceWarning(reason: message), window: window)
+        guard let message, message.contains("無法儲存 bots.json。") || message.contains("備份失敗，已停止存檔。")
+        else { return nil }
+        return message
+    }
+
+    private func presentBotPersistenceWarning(_ message: String?) {
+        guard let reason = botPersistenceFailure(message), let window else { return }
+        lastPresentedBotPersistenceWarning = reason
+        if pendingBotPersistenceWarning == reason { pendingBotPersistenceWarning = nil }
+        WorkspaceActions.presentError(BotPersistenceWarning(reason: reason), window: window)
     }
 
     private func performBotAction(_ action: BotAction, on id: BotID? = nil) {

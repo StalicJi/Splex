@@ -280,3 +280,94 @@ extension BotWindowTests {
         XCTAssertTrue(host.window.firstResponder === host.manager.liveSession(terminalID)?.focusView)
     }
 }
+
+extension BotWindowTests {
+    func testNewBackgroundSaveFailureUsesWarningOnce() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let host = try botTestWindow(center: fixture.center)
+        host.controller.showBot(bot.id)
+        try fixture.center.send("模擬背景回合", to: bot.id)
+        let runner = try await fixture.runner(0)
+        host.controller.toggleBot(nil)
+        let path = fixture.repository.fileURL
+        try FileManager.default.moveItem(at: path, to: path.appendingPathExtension("original"))
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+        try runner.reply("模擬回覆")
+        let shown = await botEventually {
+            self.botViews(NSTextField.self, in: host.window.attachedSheet?.contentView).contains {
+                $0.stringValue.contains("無法儲存 bots.json")
+            }
+        }
+        XCTAssertTrue(shown)
+        let warning = try XCTUnwrap(host.window.attachedSheet)
+        host.window.endSheet(warning)
+        try fixture.center.rewriteMemory(bot.id, memory: "同次存檔錯誤")
+        // 讓延後到下一輪主執行緒才開啟的提示有機會送達。
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(host.window.attachedSheet)
+        XCTAssertNil(host.controller.botChat?.botID)
+    }
+
+    func testManuallyExpandedInspectorKeepsOriginalContentAndVisibilityAfterBot() throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let host = try botTestWindow(center: fixture.center, workspaceCount: 2)
+        let session = try XCTUnwrap(host.engine.createdSessions.last)
+        session.codingAgent = .codex
+        session.simulateTitleChange("原本 Workspace 的窗格")
+        host.window.setContentSize(NSSize(width: 880, height: 720))
+        host.window.contentView?.layoutSubtreeIfNeeded()
+        let split = try XCTUnwrap(host.window.contentViewController as? NSSplitViewController)
+        let item = try XCTUnwrap(split.splitViewItems.last)
+        let workspaceInspector = try XCTUnwrap(item.viewController as? InspectorViewController)
+        // 固定外窗尺寸，模擬 AppKit 以內部分割欄吸收手動展開的空間。
+        item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+        let size = host.window.frame.size
+        workspaceInspector.view.setFrameSize(NSSize(width: item.minimumThickness, height: workspaceInspector.view.frame.height))
+        item.isCollapsed = false
+        host.window.contentView?.layoutSubtreeIfNeeded()
+        workspaceInspector.reload()
+        _ = try XCTUnwrap(host.controller.isInspectorVisible ? item : nil, "重現手動展開後的分割欄狀態")
+        XCTAssertEqual(host.window.frame.size, size)
+        let inspector = workspaceInspector.view
+        func visibleTexts() -> [String] {
+            botViews(NSTextField.self, in: inspector).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
+        }
+        XCTAssertTrue(visibleTexts().contains("原本 Workspace 的窗格"))
+        host.controller.showBot(bot.id)
+        XCTAssertFalse(host.controller.isInspectorVisible)
+        XCTAssertEqual(host.window.frame.size, size)
+        host.controller.toggleBot(nil)
+        host.window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(host.controller.isInspectorVisible)
+        XCTAssertTrue(visibleTexts().contains("原本 Workspace 的窗格"))
+        XCTAssertFalse(visibleTexts().contains("權限"))
+    }
+
+    func testCommandNumberClosesBotOnlyForExistingWorkspaceIncludingCurrent() throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let host = try botTestWindow(center: fixture.center, workspaceCount: 2)
+        let content = try botContent(host.window)
+        host.manager.selectWorkspace(atIndex: 0)
+        let savedMenu = NSApp.mainMenu
+        NSApp.mainMenu = nil
+        defer { NSApp.mainMenu = savedMenu }
+        func press(_ digit: String, key: UInt16) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: 0, windowNumber: host.window.windowNumber, context: nil, characters: digit,
+                charactersIgnoringModifiers: digit, isARepeat: false, keyCode: key))
+            NSApp.sendEvent(event)
+        }
+        host.controller.showBot(bot.id)
+        try press("9", key: 25)
+        XCTAssertTrue(content.isShowingBotChat)
+        try press("1", key: 18)
+        XCTAssertFalse(content.isShowingBotChat)
+        host.controller.showBot(bot.id)
+        try press("2", key: 19)
+        XCTAssertFalse(content.isShowingBotChat)
+        XCTAssertEqual(host.manager.selectedWorkspace?.id, host.manager.workspaces[1].id)
+    }
+}
