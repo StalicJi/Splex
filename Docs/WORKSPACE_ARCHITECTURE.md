@@ -91,6 +91,7 @@ struct TerminalTabModel: Codable {
     var layout: SplitTree                  // 分割版面（含比例）
     var activePaneID: PaneID
     var paneSessions: [PaneID: SessionID]
+    var filePane: FilePaneState?            // 檔案路徑、顯示方式、寬度比例及放大狀態
 }
 
 struct SessionMetadata: Codable {
@@ -105,6 +106,8 @@ struct SessionMetadata: Codable {
     var lastActivityAt: Date
 }
 ```
+
+檔案窗格跟隨 Tab 存檔與搬移，位置固定在分割版面右側。缺少或無法解碼的檔案欄位視為空白，終端機版面照常還原。
 
 **不保存**：`NSView`、libghostty 指標、程序 handle 等任何執行期狀態。
 

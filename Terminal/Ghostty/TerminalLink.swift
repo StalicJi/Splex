@@ -31,12 +31,34 @@ struct TerminalLink: Equatable, Sendable {
     let text: String
     let source: Source
 
+    var isFileReference: Bool { Self.url(for: text).isFileURL }
+
+    /// Ghostty 回報的相對路徑以該終端機的目錄為準，不能落到 Splex 程序的工作目錄。
+    func relative(to directory: String) -> TerminalLink {
+        guard source == .detected, URL(string: text)?.scheme == nil,
+              !text.isEmpty, !text.hasPrefix("/"), !text.hasPrefix("~") else { return self }
+        return TerminalLink(text: directory + "/" + text, source: source)
+    }
+
+    var filePreviewURL: URL? {
+        guard source != .generated, validationFailure == nil else { return nil }
+        let url = Self.url(for: text)
+        guard url.isFileURL, Self.isLocalFileURL(url),
+              !url.path.unicodeScalars.contains(where: Self.isUnsafe) else { return nil }
+        return URL(fileURLWithPath: url.path)
+    }
+
+    private var validationFailure: Denial? {
+        if text.unicodeScalars.contains(where: Self.isUnsafe) { return .unsafeCharacters }
+        if text.isEmpty || (source == .osc8 && URL(string: text)?.scheme == nil) { return .malformed }
+        return nil
+    }
+
     var decision: Decision {
         if source == .generated { return .allow(Self.url(for: text)) }
         // 不可見、換行或反轉文字方向的字元，轉成 URL 時會被編碼而看不出來，所以先檢查原文。
-        guard !text.unicodeScalars.contains(where: Self.isUnsafe) else { return .deny(.unsafeCharacters) }
         // OSC 8 的目標必須是完整的網址；輸出裡辨識到的才可能是單純的路徑。
-        guard !text.isEmpty, source == .detected || URL(string: text)?.scheme != nil else { return .deny(.malformed) }
+        if let failure = validationFailure { return .deny(failure) }
 
         let url = Self.url(for: text)
         switch url.scheme?.lowercased() {
@@ -73,9 +95,8 @@ struct TerminalLink: Equatable, Sendable {
     }
 
     private static func fileDecision(for url: URL) -> Decision {
-        // query 與 fragment 不屬於檔案路徑；指定其他主機的 file URL 可能觸發網路存取。
-        guard url.query == nil, url.fragment == nil else { return .deny(.malformed) }
-        if let host = url.host, !host.isEmpty, host.lowercased() != "localhost" { return .deny(.malformed) }
+        guard isLocalFileURL(url) else { return .deny(.malformed) }
+        guard !url.path.unicodeScalars.contains(where: isUnsafe) else { return .deny(.unsafeCharacters) }
 
         // 依實際目標判斷，symlink 的名字再無害也沒用。
         let target = URL(fileURLWithPath: url.path).standardizedFileURL.resolvingSymlinksInPath()
@@ -90,7 +111,13 @@ struct TerminalLink: Equatable, Sendable {
         return isUnsafe ? .deny(.unsafeFile) : .allow(target)
     }
 
-    private static func isUnsafe(_ scalar: Unicode.Scalar) -> Bool {
+    private static func isLocalFileURL(_ url: URL) -> Bool {
+        // query 與 fragment 不屬於檔案路徑；指定其他主機的 file URL 可能觸發網路存取。
+        let host = url.host?.lowercased() ?? ""
+        return url.query == nil && url.fragment == nil && (host.isEmpty || host == "localhost")
+    }
+
+    static func isUnsafe(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x00...0x1F, 0x7F...0x9F: true  // 控制字元
         case 0x061C, 0x200B...0x200F, 0x202A...0x202E, 0x2066...0x2069: true  // 零寬、文字方向

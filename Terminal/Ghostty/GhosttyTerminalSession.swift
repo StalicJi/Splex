@@ -512,6 +512,9 @@ final class GhosttyTerminalSession: TerminalSession {
     }
 
     private func open(_ link: TerminalLink) {
+        if delegate?.terminalSession(self, open: link, fallback: { [weak self] in self?.linkOpener.handle($0) }) == true {
+            return
+        }
         linkOpener.handle(link)
     }
 

@@ -1,0 +1,476 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+@MainActor
+final class FilePaneWindowTests: XCTestCase {
+    private var directory: URL!
+    private var controller: MainWindowController!
+    private var manager: WorkspaceManager!
+    private var engine: FakeTerminalEngine!
+    private var workspace: WorkspaceID!
+    private var content: WorkspaceContentViewController!
+    private var window: NSWindow!
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SplexFilePaneWindow-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        directory = directory.resolvingSymlinksInPath()
+    }
+
+    override func tearDown() async throws {
+        window?.orderOut(nil)
+        content?.setFilePaneOccluded(true)
+        controller = nil
+        content = nil
+        window = nil
+        manager = nil
+        engine = nil
+        try FileManager.default.removeItem(at: directory)
+    }
+
+    func testPreviewSourceReadOnlyAndLinkDispatch() async throws {
+        try makeScene()
+        let markdown = """
+        # 安裝方式
+
+        | 指令 | 說明 |
+        | -- | -- |
+        | build | 編譯 |
+
+        - 先安裝 Swift
+        - 再執行 `swift build`
+
+        ```swift
+        let value = 1
+        ```
+
+        ![截圖](pic.png)
+        [下一份](next.md)
+        [網站](https://example.com)
+        [本機](file:///不存在的檔案.txt)
+        [自訂](sample://target)
+        [指令](javascript:fake())
+        [段落](#段落)
+        """
+        let path = try file("README.md", markdown)
+        _ = try file("next.md", "# 第二份")
+        _ = try file("pic.png", "\0")
+        let swift = try file("Main.swift", "import Foundation\nlet value = 1\n")
+        var opened: [URL] = []
+        var confirmed: [URL] = []
+        var blocked: [TerminalLink.Denial] = []
+        content.fileLinkOpener = TerminalLinkOpener(
+            open: { opened.append($0) }, confirm: { _, url, _ in confirmed.append(url) },
+            block: { reason, _ in blocked.append(reason) })
+        let fileView = try await open(path, waitFor: "安裝方式")
+        XCTAssertTrue(fileView.text.string.contains("[圖片] 截圖"))
+        XCTAssertTrue(fileView.text.string.contains("先安裝 Swift"))
+        let storage = try XCTUnwrap(fileView.text.textStorage)
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            XCTAssertNil(value, "圖片應呈現為文字連結")
+        }
+        XCTAssertTrue(storage.string.contains("build"))
+        XCTAssertFalse(fileView.text.isEditable)
+        XCTAssertTrue(fileView.text.isSelectable)
+        try assertCopy("安裝方式", in: fileView.text)
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(confirmed.isEmpty)
+
+        for link in ["https://example.com", "pic.png", "file:///不存在的檔案.txt", "sample://target", "javascript:fake()", "#段落"] {
+            XCTAssertTrue(fileView.textView(fileView.text, clickedOnLink: try XCTUnwrap(URL(string: link)), at: 0))
+        }
+        try await waitFor("圖片依系統規則開啟", timeout: 2) { opened.count == 2 }
+        XCTAssertEqual(opened.map(\.scheme), ["https", "file"])
+        XCTAssertEqual(confirmed.map(\.scheme), ["sample", "javascript"])
+        XCTAssertEqual(blocked, [.inaccessibleFile])
+
+        manager.setFilePaneMode(.source, in: workspace)
+        try await waitFor("原始碼完成", timeout: 2) { fileView.text.string == markdown }
+        XCTAssertTrue(fileView.text.showsLineNumbers)
+        XCTAssertEqual(fileView.gutter.labels.first?.number, 1)
+        XCTAssertFalse(fileView.text.isEditable)
+        XCTAssertTrue(fileView.text.isSelectable)
+        try assertCopy("# 安裝方式", in: fileView.text)
+        XCTAssertTrue(fileView.textView(fileView.text, clickedOnLink: try XCTUnwrap(URL(string: "next.md")), at: 0))
+        try await waitFor("下一份 Markdown 從預覽開始", timeout: 2) { fileView.text.string == "第二份" }
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.filePane?.mode, .preview)
+        XCTAssertFalse(fileView.text.showsLineNumbers)
+
+        let code = try await open(swift, waitFor: "import Foundation")
+        XCTAssertTrue(fileView === code)
+        XCTAssertTrue(code.text.showsLineNumbers)
+        XCTAssertTrue(descendants(NSSegmentedControl.self, in: code.header).allSatisfy(\.isHidden))
+        XCTAssertEqual(code.text.textStorage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
+                       GitStyle.syntaxColor(.keyword))
+
+        let large = try file("large.md", "## 原始碼\n" + String(repeating: "x\n", count: 300_000))
+        _ = try await open(large, waitFor: "## 原始碼")
+        XCTAssertTrue(fileView.text.showsLineNumbers)
+        XCTAssertTrue(descendants(NSSegmentedControl.self, in: code.header).allSatisfy(\.isHidden))
+    }
+
+    func testFocusNavigationSearchZoomSplitAndCloseUseMainWindowCommands() async throws {
+        try makeScene()
+        let initial = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        manager.split(initial.activePaneID, placement: .right, in: workspace)
+        let terminals = engine.createdSessions
+        XCTAssertEqual(terminals.count, 2)
+        let file = try await open(try self.file("README.md", "# Searchable"), waitFor: "Searchable")
+        window.makeFirstResponder(terminals[1].focusView)
+        controller.focusNextPane(nil)
+        XCTAssertTrue(window.firstResponder === file.text)
+        content.reload()
+        XCTAssertTrue(window.firstResponder === file.text)
+
+        controller.startSearch(nil)
+        XCTAssertTrue(file.scroll.isFindBarVisible)
+        XCTAssertTrue(content.searchBar.isHidden)
+        file.scroll.isFindBarVisible = false
+
+        controller.togglePaneZoom(nil)
+        XCTAssertTrue(manager.selectedWorkspace?.selectedTab?.isFilePaneZoomed == true)
+        XCTAssertTrue(terminals.allSatisfy { $0.view.isHidden && !$0.isVisible })
+        XCTAssertTrue((window.firstResponder as? NSView)?.isDescendant(of: file) == true)
+        controller.togglePaneZoom(nil)
+        XCTAssertTrue(terminals.allSatisfy { !$0.view.isHidden })
+
+        controller.focusPaneInDirection(direction(.left))
+        XCTAssertTrue(window.firstResponder === terminals[1].focusView)
+        controller.focusPaneInDirection(direction(.right))
+        XCTAssertTrue(window.firstResponder === file.text)
+        controller.splitRight(nil)
+        XCTAssertEqual(engine.createdSessions.count, 3)
+        XCTAssertFalse(content.isFilePaneFocused)
+        XCTAssertFalse(file.isHidden)
+
+        controller.togglePaneZoom(nil)
+        XCTAssertTrue(file.isHidden)
+        XCTAssertNotNil(manager.selectedWorkspace?.selectedTab?.zoomedPaneID)
+        controller.togglePaneZoom(nil)
+        XCTAssertFalse(file.isHidden)
+        controller.focusNextPane(nil)
+        XCTAssertTrue(window.firstResponder === file.text)
+        controller.closePane(nil)
+        XCTAssertNil(manager.selectedWorkspace?.selectedTab?.filePane)
+        XCTAssertEqual(manager.runningSessionCount(in: workspace), 3)
+        XCTAssertTrue(window.firstResponder === engine.createdSessions[2].focusView)
+    }
+
+    func testOneTerminalCanZoomAndDefaultAppActionChecksExecutableFile() async throws {
+        try makeScene()
+        let shell = try file("script.sh", "#!/bin/sh\necho hi")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shell.path)
+        let view = try await open(shell, waitFor: "echo hi")
+        XCTAssertEqual(manager.runningSessionCount(in: workspace), 1)
+        let area = try XCTUnwrap(view.superview as? TerminalAreaView)
+        let divider = try XCTUnwrap(descendants(SplitDividerView.self, in: area).first)
+        divider.onDrag?([], 0.6)
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.filePane?.width, 0.4)
+        XCTAssertEqual(view.frame.width / (view.frame.width + area.terminalBounds.width), 0.4, accuracy: 0.01)
+        divider.onDrag?([], 1)
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.filePane?.width, SplitTree.minimumRatio)
+        divider.onDrag?([], 0.5)
+        controller.togglePaneZoom(nil)
+        XCTAssertTrue(view.isHidden)
+        controller.togglePaneZoom(nil)
+        XCTAssertFalse(view.isHidden)
+        var denied: [TerminalLink.Denial] = []
+        content.fileLinkOpener = TerminalLinkOpener(
+            open: { _ in XCTFail("不可執行檔案") }, confirm: { _, _, _ in XCTFail("不可詢問是否執行") },
+            block: { reason, _ in denied.append(reason) })
+        let openButton = try XCTUnwrap(descendants(NSButton.self, in: view.header).first { $0.toolTip == "用預設 App 開啟" })
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(openButton.action), to: openButton.target, from: openButton))
+        XCTAssertEqual(denied, [.unsafeFile])
+        XCTAssertTrue(content.isFilePaneFocused)
+    }
+
+    func testVisibleFileReloadsDirectAndAtomicWritesAndPausesWhileHidden() async throws {
+        let meter = ReadMeter()
+        let disk = FilePaneReader()
+        try makeScene(reader: FilePaneReader(read: { url, previous in
+            await meter.record(url)
+            return await disk.read(url, previous)
+        }))
+        let body = (1...180).map { "第 \($0) 行的內容\n" }.joined()
+        let doc = try file("watch.md", body + "初版")
+        let view = try await open(doc, waitFor: "初版")
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+        manager.setFilePaneMode(.source, in: workspace)
+        try await waitFor("開啟原始碼", timeout: 2) { view.text.showsLineNumbers }
+        let scroll = view.scroll
+        let origin = CGPoint(x: 0, y: 450)
+        view.text.layoutManager?.ensureLayout(for: try XCTUnwrap(view.text.textContainer))
+        scroll.contentView.scroll(to: origin)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try (body + "直接寫入").write(to: doc, atomically: false, encoding: .utf8)
+        try await waitFor("直接寫入更新", timeout: 2) { view.text.string.hasSuffix("直接寫入") }
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, origin.y, accuracy: 1)
+        try (body + "原子替換").write(to: doc, atomically: true, encoding: .utf8)
+        try await waitFor("原子替換更新", timeout: 2) { view.text.string.hasSuffix("原子替換") }
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, origin.y, accuracy: 1)
+
+        try FileManager.default.removeItem(at: doc)
+        try await waitFor("刪除會提示", timeout: 2) { self.hasNotice("找不到檔案", in: view) }
+        XCTAssertTrue(view.text.string.hasSuffix("原子替換"))
+        try (body + "重建").write(to: doc, atomically: true, encoding: .utf8)
+        try await waitFor("重建後恢復", timeout: 2) {
+            view.text.string.hasSuffix("重建") && !self.hasNotice("找不到檔案", in: view)
+        }
+        XCTAssertTrue(view.text.showsLineNumbers)
+        XCTAssertEqual(scroll.contentView.bounds.origin.y, origin.y, accuracy: 1)
+
+        manager.newTab(in: workspace)
+        try await Task.sleep(for: .milliseconds(100))
+        let before = meter.count(for: doc)
+        try (body + "隱藏時修改").write(to: doc, atomically: true, encoding: .utf8)
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(meter.count(for: doc), before)
+
+        manager.selectTab(tab, in: workspace)
+        try await waitFor("返回 Tab 補讀", timeout: 2) { view.text.string.hasSuffix("隱藏時修改") }
+        XCTAssertTrue(view.text.showsLineNumbers)
+        XCTAssertTrue(manager.closeFilePane(in: workspace))
+        try await Task.sleep(for: .milliseconds(100))
+        let closed = meter.count(for: doc)
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(meter.count(for: doc), closed)
+    }
+
+    func testFilePaneScreenshotsAtRegularAndMinimumWindowSizes() async throws {
+        let markdown = """
+        # notebox
+
+        在終端機裡記筆記的小工具，筆記存成一般的 Markdown 檔。
+
+        ## 安裝
+
+        需要 Swift 6 以上。完整步驟看 [使用指南](guide.md)。
+
+        ```sh
+        git clone notebox
+        swift build -c release
+        ```
+
+        | 指令 | 用途 |
+        | --- | --- |
+        | list | 列出筆記 |
+
+        ![筆記畫面](screenshot.png)
+        """
+        let readme = directory.appendingPathComponent("README.md")
+        let large = try file("large.md", String(repeating: "x", count: FilePaneReader.byteLimit + 1))
+        for (appearance, suffix) in [(NSAppearance.Name.darkAqua, "dark"), (.aqua, "light")] {
+            for minimum in [false, true] {
+                try makeScene()
+                window.appearance = NSAppearance(named: appearance)
+                controller.applyTerminalTheme(TerminalTheme(
+                    background: suffix == "dark" ? NSColor(white: 0.08, alpha: 1) : .white, palette: nil))
+                let name = minimum ? "-minimum" : ""
+                if minimum {
+                    window.setFrame(CGRect(origin: window.frame.origin, size: window.minSize), display: false)
+                } else {
+                    window.setContentSize(CGSize(width: 1360, height: 800))
+                }
+                try await Task.sleep(for: .milliseconds(150))
+                window.layoutIfNeeded()
+                try markdown.write(to: readme, atomically: true, encoding: .utf8)
+                let view = try await open(readme, waitFor: "筆記畫面")
+                manager.focusFilePane(in: workspace)
+                try screenshot("preview\(name)-\(suffix)", pane: view)
+
+                manager.setFilePaneMode(.source, in: workspace)
+                try await waitFor("原始碼畫面", timeout: 2) { view.text.string == markdown }
+                try screenshot("source\(name)-\(suffix)", pane: view)
+
+                manager.toggleZoom(in: workspace)
+                try screenshot("zoomed\(name)-\(suffix)", pane: view)
+                manager.toggleZoom(in: workspace)
+
+                content.isChromeHidden = true
+                try screenshot("focus-mode\(name)-\(suffix)", pane: view)
+                XCTAssertEqual(view.layer?.cornerRadius, 0)
+                content.isChromeHidden = false
+
+                try FileManager.default.removeItem(at: readme)
+                try await waitFor("刪除提示", timeout: 2) { self.hasNotice("找不到檔案", in: view) }
+                try screenshot("missing\(name)-\(suffix)", pane: view)
+
+                _ = try await open(large, waitFor: nil)
+                try await waitFor("大小提示", timeout: 2) { self.hasNotice("檔案太大", in: view) }
+                try screenshot("large\(name)-\(suffix)", pane: view)
+            }
+        }
+    }
+
+    func testMeasurePreviewMainThreadPauses() async throws {
+        try makeScene()
+        let paragraph = "## 標題\n\n**說明**與 [文件](guide.md)，以及 `swift build`。\n\n- 項目\n- 下一項\n\n"
+        for bytes in [30 * 1024, 500 * 1024] {
+            let marker = "測量完成 \(bytes / 1024)"
+            let heading = "\n# " + marker
+            let count = (bytes - heading.utf8.count) / paragraph.utf8.count
+            let padding = bytes - heading.utf8.count - count * paragraph.utf8.count
+            let text = String(repeating: paragraph, count: count) + String(repeating: " ", count: padding) + heading
+            XCTAssertEqual(text.utf8.count, bytes)
+            let doc = try file("measure-\(bytes).md", text)
+            let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+            manager.openFilePaneLink(TerminalLink(text: doc.path, source: .detected), in: tab) { _ in
+                XCTFail("測量檔案應可開啟")
+            }
+            let elapsed = Stopwatch()
+            let deadline = Date().addingTimeInterval(15)
+            let tick = 0.005
+            var longest: TimeInterval = 0
+            var completed = false
+            while Date() < deadline {
+                let start = ProcessInfo.processInfo.systemUptime
+                try await Task.sleep(for: .milliseconds(5))
+                longest = max(longest, ProcessInfo.processInfo.systemUptime - start - tick)
+                if descendants(FilePaneView.self, in: content.view).first?.text.string.hasSuffix(marker) == true {
+                    completed = true
+                    break
+                }
+            }
+            XCTAssertTrue(completed)
+            print("FilePanePerformance \(bytes / 1024) KiB：主執行緒單次停頓 \(Int(longest * 1000)) ms，預覽完成 \(elapsed.milliseconds) ms")
+        }
+    }
+
+    private func makeScene(reader: FilePaneReader = FilePaneReader()) throws {
+        window?.orderOut(nil)
+        content?.setFilePaneOccluded(true)
+        engine = FakeTerminalEngine()
+        engine.makeView = { FileTestTerminalView() }
+        manager = WorkspaceManager(document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine),
+                                   autosaver: nil, locateConversation: { _ in nil }, filePaneReader: reader)
+        let boards = makeIssueListDoubles()
+        controller = MainWindowController(
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
+            gitLab: boards.gitLab, gitHub: boards.gitHub, scopeResolver: boards.scopeResolver, frameAutosaveName: "")
+        window = try XCTUnwrap(controller.window)
+        window.setFrameAutosaveName("")
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        content = try XCTUnwrap(split.splitViewItems.compactMap { $0.viewController as? WorkspaceContentViewController }.first)
+        workspace = try manager.createWorkspace(name: "notebox", workingDirectory: directory.path, linkToProject: false)
+        content.setFilePaneOccluded(false)
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func direction(_ direction: PaneDirection) -> NSMenuItem {
+        let item = NSMenuItem()
+        item.tag = PaneDirection.allCases.firstIndex(of: direction) ?? 0
+        return item
+    }
+
+    private func file(_ name: String, _ text: String) throws -> URL {
+        let url = directory.appendingPathComponent(name)
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private func open(_ url: URL, waitFor text: String?) async throws -> FilePaneView {
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+        manager.openFilePaneLink(TerminalLink(text: url.path, source: .detected), in: tab) { _ in
+            XCTFail("文字檔應在窗格開啟")
+        }
+        try await waitFor("等待 \(url.lastPathComponent)", timeout: 5) {
+            guard self.manager.selectedWorkspace?.selectedTab?.filePane?.path == url.path else { return false }
+            guard let text else { return true }
+            return self.descendants(FilePaneView.self, in: self.content.view).first?.text.string.contains(text) == true
+        }
+        return try XCTUnwrap(descendants(FilePaneView.self, in: content.view).first)
+    }
+
+    private func hasNotice(_ prefix: String, in view: FilePaneView) -> Bool {
+        descendants(NSTextField.self, in: view).contains {
+            !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.hasPrefix(prefix)
+        }
+    }
+
+    private func assertCopy(_ expected: String, in textView: NSTextView) throws {
+        let range = (textView.string as NSString).range(of: expected)
+        XCTAssertNotEqual(range.location, NSNotFound)
+        guard range.location != NSNotFound else { return }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        textView.setSelectedRange(range)
+        pasteboard.declareTypes([.string], owner: nil)
+        XCTAssertTrue(textView.writeSelection(to: pasteboard, type: .string))
+        XCTAssertEqual(pasteboard.string(forType: .string), expected)
+    }
+
+    private func waitFor(
+        _ description: String, timeout: TimeInterval, file: StaticString = #filePath, line: UInt = #line,
+        _ predicate: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !predicate(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(predicate(), description, file: file, line: line)
+    }
+
+    private func descendants<View: NSView>(_ type: View.Type, in root: NSView) -> [View] {
+        root.subviews.flatMap { child in (child as? View).map { [$0] } ?? descendants(type, in: child) }
+    }
+
+    private func screenshot(_ state: String, pane: FilePaneView) throws {
+        let root = try XCTUnwrap(window.contentView?.superview)
+        window.layoutIfNeeded()
+        root.layoutSubtreeIfNeeded()
+        pane.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(pane.frame.width, 0)
+        XCTAssertGreaterThan(pane.frame.height, root.bounds.height - 115)
+        for button in descendants(NSButton.self, in: pane.header).filter({ !$0.isHidden }) {
+            XCTAssertTrue(pane.header.bounds.contains(button.frame), "\(state) \(button.toolTip ?? "") \(button.frame)")
+        }
+        let rect = root.bounds
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(rect.width * 2), pixelsHigh: Int(rect.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = rect.size
+        root.displayIfNeeded()
+        root.effectiveAppearance.performAsCurrentDrawingAppearance {
+            root.cacheDisplay(in: rect, to: bitmap)
+        }
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let name = "file-pane-\(state)"
+        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let path = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"] {
+            let folder = URL(fileURLWithPath: path, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: folder.appendingPathComponent(name + ".png"))
+        }
+    }
+
+    private struct Stopwatch {
+        let start = ProcessInfo.processInfo.systemUptime
+        var milliseconds: Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+    }
+}
+
+@MainActor
+private final class ReadMeter {
+    private var counts: [URL: Int] = [:]
+
+    func record(_ url: URL) { counts[url, default: 0] += 1 }
+    func count(for url: URL) -> Int { counts[url, default: 0] }
+}
+
+@MainActor
+private final class FileTestTerminalView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        MainWindowSurface.windowPanel.setFill()
+        dirtyRect.fill()
+        let data: [NSAttributedString.Key: Any] = [.font: GitStyle.code, .foregroundColor: NSColor.labelColor]
+        let text = "❯ 幫我看一下安裝說明\n\n  README.md 的安裝步驟已更新\n\n❯ "
+        (text as NSString).draw(at: NSPoint(x: Spacing.gutter, y: Spacing.gutter), withAttributes: data)
+    }
+}

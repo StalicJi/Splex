@@ -55,6 +55,8 @@ final class WorkspaceContentViewController: NSViewController {
     }()
     private let statusBarSeparator = WorkspaceContentViewController.separator()
     private let terminalArea = TerminalAreaView()
+    lazy var fileLinkOpener = TerminalLinkOpener.system { [weak self] in self?.view.window }
+    private var filePaneOccluded = false
     private let emptyStateLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var emptyStateButton = NSButton(title: "", target: self, action: #selector(emptyStateAction))
 
@@ -304,6 +306,10 @@ final class WorkspaceContentViewController: NSViewController {
             guard let self, let workspace = self.manager.selectedWorkspace, let tab = workspace.selectedTab else { return }
             self.manager.setSplitRatio(ratio, at: path, tab: tab.id, in: workspace.id)
         }
+        terminalArea.onFilePaneResize = { [weak self] width in
+            guard let self, let id = manager.selectedWorkspace?.id else { return }
+            manager.setFilePaneWidth(width, in: id)
+        }
         terminalArea.onRestartPane = { [weak self] pane in
             guard let self, let workspaceID = self.manager.selectedWorkspace?.id else { return }
             self.manager.restartSession(in: pane, workspaceID: workspaceID)
@@ -352,6 +358,7 @@ final class WorkspaceContentViewController: NSViewController {
         }
         reloadGitHistory()
         guard let workspace = manager.selectedWorkspace else {
+            updateFilePane()
             showEmptyState(message: "還沒有任何 Workspace。", buttonTitle: "新增 Workspace…")
             setChrome(tabStripVisible: false, statusBarVisible: false)
             reloadTaskBar(for: nil)
@@ -365,6 +372,7 @@ final class WorkspaceContentViewController: NSViewController {
         reloadReview(for: workspace)
         reloadStatusBar(for: workspace, activeTab: tab)
         reloadTabStrip(for: workspace)
+        updateFilePane()
 
         if let tab {
             hideEmptyState()
@@ -376,7 +384,7 @@ final class WorkspaceContentViewController: NSViewController {
             showEmptyState(message: "這個 Workspace 沒有開啟的終端機。", buttonTitle: "開啟終端機")
         }
         // 終端機被蓋住時看不到搜尋結果，搜尋列一起收起；搜尋狀態留在窗格裡，露出來時照原樣顯示。
-        searchBar.bind(to: isTerminalCovered ? nil : activeSession(of: tab)?.searchTarget)
+        bindTerminalSearch(for: tab)
         reportCoverageChange()
         focusActiveTerminal(force: false)
     }
@@ -386,16 +394,107 @@ final class WorkspaceContentViewController: NSViewController {
     /// 終端機被蓋住時不交焦點：使用者看不到它，打的字會送進看不見的程式（例如 claude 的授權提示）。
     func focusActiveTerminal(force: Bool) {
         guard !isTerminalCovered else { return }
-        guard let window = view.window, let terminalView = terminalArea.activeTerminalView,
+        guard let window = view.window else { return }
+        let focusedView = window.firstResponder as? NSView
+        let focusIsInTerminalArea = focusedView?.isDescendant(of: terminalArea) ?? true
+        if isFilePaneFocused, let file = terminalArea.filePaneView {
+            guard focusedView?.isDescendant(of: file) != true,
+                  force || focusIsInTerminalArea || window.firstResponder === window else { return }
+            window.makeFirstResponder(file.text)
+            return
+        }
+        guard let terminalView = terminalArea.activeTerminalView,
               let target = terminalArea.activeTerminalFocusView else { return }
         // 焦點已在這個終端機裡，或在標題列它的搜尋框裡，就不動，避免搶走輸入框的焦點。
         // 搜尋列只綁定作用中窗格，換窗格時會先交出焦點，所以焦點在搜尋列就代表在作用中窗格的搜尋框。
-        let focusedView = window.firstResponder as? NSView
         guard focusedView?.isDescendant(of: terminalView) != true, focusedView?.isDescendant(of: searchBar) != true
         else { return }
-        let focusIsInTerminalArea = (window.firstResponder as? NSView)?.isDescendant(of: terminalArea) ?? true
         if force || focusIsInTerminalArea || window.firstResponder === window {
             window.makeFirstResponder(target)
+        }
+    }
+
+    var isFilePaneFocused: Bool {
+        !isTerminalCovered && manager.selectedWorkspace?.selectedTab?.filePaneFocused == true
+    }
+
+    func searchFilePane() {
+        guard isFilePaneFocused else { return }
+        terminalArea.filePaneView?.text.find(.showFindInterface)
+    }
+
+    func setFilePaneOccluded(_ occluded: Bool) {
+        guard filePaneOccluded != occluded else { return }
+        filePaneOccluded = occluded
+        updateFilePane()
+    }
+
+    private func bindTerminalSearch(for tab: TerminalTabModel?) {
+        searchBar.bind(to: isTerminalCovered || tab?.filePaneFocused == true ? nil : activeSession(of: tab)?.searchTarget)
+    }
+
+    private func updateFilePane() {
+        let tab = manager.selectedWorkspace?.selectedTab
+        let state = tab?.zoomedPaneID == nil ? tab?.filePane : nil
+        terminalArea.setFilePane(
+            state, tabID: tab?.id, focused: tab?.filePaneFocused == true,
+            contents: tab.map { manager.contents(ofFilePaneIn: $0.id) } ?? FilePaneContents(),
+            observe: !isTerminalCovered && !filePaneOccluded,
+            makeView: makeFilePane)
+    }
+
+    private func makeFilePane() -> FilePaneView {
+        let file = FilePaneView()
+        file.reader = manager.filePaneReader
+        file.onSnapshot = { [weak manager] snapshot, tab, path in manager?.updateFilePane(snapshot, in: tab, path: path) }
+        file.onActivate = { [weak self] in self?.activateFilePane() }
+        file.header.onActivate = { [weak self] in
+            self?.activateFilePane()
+            self?.focusActiveTerminal(force: true)
+        }
+        file.header.onMode = { [weak self] mode in
+            guard let self, let id = manager.selectedWorkspace?.id else { return }
+            activateFilePane()
+            manager.setFilePaneMode(mode, in: id)
+            focusActiveTerminal(force: true)
+        }
+        file.header.onZoom = { [weak self] in
+            guard let self, let id = manager.selectedWorkspace?.id else { return }
+            activateFilePane()
+            manager.toggleZoom(in: id)
+            focusActiveTerminal(force: true)
+        }
+        file.header.onClose = { [weak self] in
+            guard let self, let id = manager.selectedWorkspace?.id else { return }
+            manager.closeFilePane(in: id)
+            focusActiveTerminal(force: true)
+        }
+        file.openExternally = { [weak self] in self?.openCurrentFileExternally() }
+        file.header.onOpenExternally = file.openExternally
+        file.onFollowLink = { [weak self] url in self?.followFilePaneLink(url) }
+        return file
+    }
+
+    private func activateFilePane() {
+        guard !isTerminalCovered, let id = manager.selectedWorkspace?.id,
+              manager.selectedWorkspace?.selectedTab?.zoomedPaneID == nil else { return }
+        manager.focusFilePane(in: id)
+    }
+
+    private func openCurrentFileExternally() {
+        guard let state = manager.selectedWorkspace?.selectedTab?.filePane else { return }
+        activateFilePane()
+        focusActiveTerminal(force: true)
+        fileLinkOpener.handle(TerminalLink(text: state.url.absoluteString, source: .osc8))
+    }
+
+    private func followFilePaneLink(_ url: URL) {
+        guard let tab = manager.selectedWorkspace?.selectedTab, let state = tab.filePane else { return }
+        switch FilePaneLink(url, document: state.url) {
+        case .ignore: break
+        case .system(let link): fileLinkOpener.handle(link)
+        case .preview(let link):
+            manager.openFilePaneLink(link, in: tab.id) { [weak self] in self?.fileLinkOpener.handle($0) }
         }
     }
 
@@ -430,7 +529,7 @@ final class WorkspaceContentViewController: NSViewController {
     }
 
     /// 終端機區域的大小，調整分隔線時用來把點數換算成比例。
-    var terminalAreaBounds: CGRect { terminalArea.bounds }
+    var terminalAreaBounds: CGRect { terminalArea.terminalBounds }
 
     // MARK: - Git 歷史
 
@@ -690,7 +789,7 @@ final class WorkspaceContentViewController: NSViewController {
         }
 
         var segments: [NSView] = []
-        if activeTab?.zoomedPaneID != nil { segments.append(zoomLabel) }
+        if activeTab?.zoomedPaneID != nil || activeTab?.isFilePaneZoomed == true { segments.append(zoomLabel) }
         if branch != nil, sshDestination == nil { segments.append(branchGroup) }
         segments.append(pathLabel)
         if hasStoppedSessions { segments.append(restartAllButton) }
@@ -738,7 +837,7 @@ final class WorkspaceContentViewController: NSViewController {
     }
 
     private func paneHeaders(of tab: TerminalTabModel, in workspace: WorkspaceModel) -> [PaneID: PaneHeader] {
-        let canZoom = tab.layout.paneIDs.count > 1
+        let canZoom = tab.canZoomPane
         let agents = codingAgents(of: tab)
         shownCodingAgents = agents
         return tab.paneSessions.reduce(into: [:]) { headers, entry in

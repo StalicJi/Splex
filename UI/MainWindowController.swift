@@ -142,6 +142,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         issueListDefaults: UserDefaults = .standard,
         issueRefresher: IssueAutoRefresher? = nil,
         increasesContrast: Bool? = nil,
+        frameAutosaveName: String = "SplexMainWindow",
         usageRefreshInterval: TimeInterval = 30,
         usagePrompt: @escaping (ClaudeUsageConnection) -> ClaudeUsageConnectionPrompt.Outcome = {
             ClaudeUsageConnectionPrompt.run(connection: $0)
@@ -239,7 +240,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         // 之後若有使用者調整過的大小，setFrameAutosaveName 會還原它。
         window.setContentSize(NSSize(width: 1180, height: 720))
         window.center()
-        window.setFrameAutosaveName("SplexMainWindow")
+        if !frameAutosaveName.isEmpty { window.setFrameAutosaveName(frameAutosaveName) }
         super.init(window: window)
 
         window.delegate = self
@@ -396,6 +397,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     override func showWindow(_ sender: Any?) {
         super.showWindow(sender)
         if window != nil { usageView.startPolling() }
+        content.setFilePaneOccluded(false)
         content.focusActiveTerminal(force: true)
     }
 
@@ -634,6 +636,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func windowDidEndSheet(_ notification: Notification) {
         presentPendingBotPersistenceWarning()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        content.setFilePaneOccluded(!window.occlusionState.contains(.visible))
     }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
@@ -1224,6 +1231,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             content.gitLab.focusSearchField()
         } else if content.canSearchGitHistory {
             content.searchGitHistory()
+        } else if content.isFilePaneFocused {
+            content.searchFilePane()
         }
     }
 
@@ -1579,6 +1588,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func windowWillClose(_ notification: Notification) {
         windowIsClosing = true
+        content.setFilePaneOccluded(true)
         usageView.stopPolling()
     }
 
@@ -2216,6 +2226,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     private var activeTerminalSession: TerminalSession? {
         guard let tab = manager.selectedWorkspace?.selectedTab,
+              !tab.filePaneFocused,
               let sessionID = tab.paneSessions[tab.activePaneID] else { return nil }
         return manager.liveSession(sessionID)
     }
@@ -2314,6 +2325,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     @objc func closePane(_ sender: Any?) {
         guard !content.isTerminalCovered else { return }
+        if content.isFilePaneFocused, let id = manager.selectedWorkspace?.id, manager.closeFilePane(in: id) {
+            content.focusActiveTerminal(force: true)
+            return
+        }
         guard let window, let pane = manager.selectedWorkspace?.selectedTab?.activePaneID else { return }
         WorkspaceActions.closePane(pane, manager: manager, window: window)
     }
@@ -2407,8 +2422,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return (workspace?.tabs.count ?? 0) > 1
         case #selector(selectTabByNumber(_:)):
             return workspace?.tabs.indices.contains(menuItem.tag - 1) ?? false
-        case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)),
-             #selector(resizePane(_:)), #selector(equalizePanes(_:)):
+        case #selector(focusNextPane(_:)), #selector(focusPreviousPane(_:)), #selector(focusPaneInDirection(_:)):
+            return tab?.canZoomPane == true
+        case #selector(resizePane(_:)), #selector(equalizePanes(_:)):
             return (tab?.layout.paneIDs.count ?? 0) > 1
         case #selector(toggleInspectorPanel(_:)):
             menuItem.state = isInspectorVisible ? .on : .off
@@ -2442,7 +2458,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         case #selector(adoptIssueSuggestion(_:)):
             return content.isShowingGitLab && content.gitLab.canAdoptIssueSuggestion
         case #selector(startSearch(_:)):
-            return content.isShowingGitLab || content.canSearchGitHistory
+            return content.isShowingGitLab || content.canSearchGitHistory || content.isFilePaneFocused
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
             return content.isShowingGitLab && content.gitLab.selectedItem != nil
         case #selector(openIssueTask(_:)), #selector(showIssueBotMenu(_:)):
@@ -2453,8 +2469,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             menuItem.state = isFocusModeOn ? .on : .off
             return true
         case #selector(togglePaneZoom(_:)):
-            menuItem.state = tab?.zoomedPaneID != nil ? .on : .off
-            return (tab?.layout.paneIDs.count ?? 0) > 1
+            menuItem.state = tab?.zoomedPaneID != nil || tab?.isFilePaneZoomed == true ? .on : .off
+            return tab?.canZoomPane == true
         case #selector(closeTab(_:)), #selector(closePane(_:)), #selector(renameTab(_:)):
             return tab != nil
         case #selector(jumpToPreviousPrompt(_:)):

@@ -121,6 +121,17 @@ struct TerminalTabModel: Codable, Equatable, Identifiable, Sendable {
     var zoomedPaneID: PaneID? = nil
     /// 使用者取的名稱；nil 表示顯示作用中窗格的終端機標題。舊版設定檔沒有這個欄位，解碼時視為 nil。
     var customName: String? = nil
+    var filePane: FilePaneState? = nil
+    /// 鍵盤焦點只在這次執行期間保留。還原放大的檔案時，由檔案窗格接收焦點。
+    var filePaneFocused = false
+
+    var isFilePaneZoomed: Bool { filePane?.isZoomed == true }
+    var canZoomPane: Bool { filePane != nil || layout.paneIDs.count > 1 }
+    var rightmostPane: PaneID {
+        var pane = activePaneID
+        while let right = layout.neighbor(of: pane, .direction(.right)) { pane = right }
+        return pane
+    }
 
     /// 畫面上實際要顯示的版面：放大時只有被放大的 Pane。
     var visibleLayout: SplitTree {
@@ -131,8 +142,33 @@ struct TerminalTabModel: Codable, Equatable, Identifiable, Sendable {
     /// 切換作用中的 Pane。切到被放大以外的 Pane 時取消放大，否則新的作用中 Pane 會看不到。
     mutating func activate(_ pane: PaneID) {
         activePaneID = pane
+        if filePaneFocused || isFilePaneZoomed {
+            filePaneFocused = false
+            filePane?.isZoomed = false
+        }
         if zoomedPaneID != pane {
             zoomedPaneID = nil
+        }
+    }
+}
+
+extension TerminalTabModel {
+    private enum CodingKeys: String, CodingKey {
+        case id, layout, activePaneID, paneSessions, zoomedPaneID, customName, filePane
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(TabID.self, forKey: .id)
+        layout = try values.decode(SplitTree.self, forKey: .layout)
+        activePaneID = try values.decode(PaneID.self, forKey: .activePaneID)
+        paneSessions = try values.decode([PaneID: SessionID].self, forKey: .paneSessions)
+        zoomedPaneID = try values.decodeIfPresent(PaneID.self, forKey: .zoomedPaneID)
+        customName = try values.decodeIfPresent(String.self, forKey: .customName)
+        if let file = try? values.decode(FilePaneState.self, forKey: .filePane), file.isValid {
+            filePane = file
+            filePaneFocused = file.isZoomed
+            if file.isZoomed { zoomedPaneID = nil }
         }
     }
 }

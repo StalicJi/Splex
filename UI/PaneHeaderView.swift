@@ -180,6 +180,13 @@ final class PaneHeaderView: NSView {
         header = nil
     }
 
+    /// 檔案窗格分走部分寬度時，窄終端機仍可用更多動作選單操作。
+    func setCompactActions(_ compact: Bool) {
+        zoomButton.isHidden = compact
+        splitButton.isHidden = compact
+        closeButton.isHidden = compact
+    }
+
     func update(_ newHeader: PaneHeader, isActive: Bool) {
         titleLabel.font = isActive ? Typography.dataEmphasized : Typography.data
         guard newHeader != header else { return }
@@ -329,7 +336,7 @@ final class PaneHeaderView: NSView {
         applyBackground()
     }
 
-    static func iconButton(_ symbol: String) -> NSButton {
+    static func iconButton(_ symbol: String, fixedSize: Bool = true) -> NSButton {
         let button = PixelAlignedIconButton(
             image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage(),
             target: nil, action: nil)
@@ -339,10 +346,12 @@ final class PaneHeaderView: NSView {
         button.imageScaling = .scaleNone
         button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
         button.contentTintColor = .secondaryLabelColor
-        NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: iconButtonSize),
-            button.heightAnchor.constraint(equalToConstant: iconButtonSize),
-        ])
+        if fixedSize {
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: iconButtonSize),
+                button.heightAnchor.constraint(equalToConstant: iconButtonSize),
+            ])
+        }
         return button
     }
 }

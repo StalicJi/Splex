@@ -648,9 +648,16 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     static func readingStyled(_ text: NSAttributedString) -> NSAttributedString {
         let styled = NSMutableAttributedString(attributedString: text)
         let whole = NSRange(location: 0, length: styled.length)
+        struct FontStyle: Hashable {
+            let font: NSFont?
+            let level: Int?
+        }
+        var fonts: [FontStyle: NSFont] = [:]
         styled.enumerateAttributes(in: whole) { attributes, range, _ in
-            let level = attributes[GitLabMarkdown.headingLevelKey] as? Int
-            styled.addAttribute(.font, value: readingFont(from: attributes[.font] as? NSFont, headingLevel: level), range: range)
+            let style = FontStyle(font: attributes[.font] as? NSFont, level: attributes[GitLabMarkdown.headingLevelKey] as? Int)
+            let font = fonts[style] ?? readingFont(from: style.font, headingLevel: style.level)
+            fonts[style] = font
+            styled.addAttribute(.font, value: font, range: range)
         }
         styled.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
             let base = (value as? NSParagraphStyle) ?? .default

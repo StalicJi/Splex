@@ -1,0 +1,157 @@
+import AppKit
+
+struct FilePaneSourceLayout: Sendable {
+    let starts: [Int]
+    let tokens: [GitSyntaxToken]
+
+    init(_ text: String, path: String) {
+        let source = text as NSString
+        let language = GitSyntaxLanguage.forPath(path)
+        var lines = [0]
+        var tokens: [GitSyntaxToken] = []
+        var start = 0
+        while start < source.length && !Task.isCancelled {
+            var end = 0
+            var contentEnd = 0
+            source.getLineStart(nil, end: &end, contentsEnd: &contentEnd, for: NSRange(location: start, length: 0))
+            if let language, contentEnd > start {
+                let line = source.substring(with: NSRange(location: start, length: contentEnd - start))
+                tokens.append(contentsOf: GitSyntaxHighlighter.tokens(in: line, language: language).map {
+                    GitSyntaxToken(kind: $0.kind, range: (start + $0.range.lowerBound)..<(start + $0.range.upperBound))
+                })
+            }
+            if end < source.length || end > contentEnd { lines.append(end) }
+            start = end
+        }
+        self.starts = lines
+        self.tokens = tokens
+    }
+}
+
+@MainActor
+final class FilePaneTextView: NSTextView {
+    var onActivate: (() -> Void)?
+    private var lineStarts: [Int] = []
+    var showsLineNumbers: Bool { !lineStarts.isEmpty }
+    var gutterWidth: CGFloat {
+        showsLineNumbers ? max(36, Spacing.small * 2 + CGFloat(String(lineStarts.count).count) * 7) : 0
+    }
+
+    override var textContainerOrigin: NSPoint {
+        let origin = super.textContainerOrigin
+        return NSPoint(x: origin.x + gutterWidth, y: origin.y)
+    }
+
+    func setLineNumbers(_ starts: [Int], sparseLayout: Bool = false) {
+        lineStarts = starts
+        layoutManager?.allowsNonContiguousLayout = sparseLayout
+        syncContainerWidth()
+        needsDisplay = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncContainerWidth()
+    }
+
+    private func syncContainerWidth() {
+        guard let container = textContainer else { return }
+        let width = max(1, bounds.width - textContainerInset.width * 2 - gutterWidth)
+        if container.containerSize.width != width {
+            container.containerSize = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        }
+    }
+
+    func visibleLineNumbers(in clip: CGRect) -> [FilePaneGutter.Label] {
+        guard showsLineNumbers, let layout = layoutManager, let container = textContainer else { return [] }
+        let origin = textContainerOrigin
+        let visible = clip.offsetBy(dx: -origin.x, dy: -origin.y)
+        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+        let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let textLength = (string as NSString).length
+
+        // 只畫每個實際行的第一個片段。長行的後續片段沒有新的行號。
+        var low = 0
+        var high = lineStarts.count
+        while low < high {
+            let middle = (low + high) / 2
+            if lineStarts[middle] < characters.location { low = middle + 1 } else { high = middle }
+        }
+        var labels: [FilePaneGutter.Label] = []
+        for index in low..<lineStarts.count {
+            let offset = lineStarts[index]
+            guard offset <= NSMaxRange(characters) else { break }
+            let y: CGFloat
+            if offset == textLength {
+                y = layout.extraLineFragmentRect.minY
+            } else {
+                let glyph = layout.glyphIndexForCharacter(at: offset)
+                y = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil, withoutAdditionalLayout: true).minY
+            }
+            labels.append(FilePaneGutter.Label(number: index + 1, y: origin.y + y - clip.minY))
+        }
+        return labels
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onActivate?()
+        super.mouseDown(with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        // AppKit 更新 firstResponder 後再同步窗格選取，避免在換焦點的途中重入。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window?.firstResponder === self else { return }
+            self.onActivate?()
+        }
+        return true
+    }
+
+    override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == .string else { return super.writeSelection(to: pasteboard, type: type) }
+        let selection = selectedRange()
+        let content = string as NSString
+        guard selection.location != NSNotFound, selection.length > 0,
+              NSMaxRange(selection) <= content.length else { return false }
+        return pasteboard.setString(content.substring(with: selection), forType: .string)
+    }
+
+    func find(_ action: NSTextFinder.Action) {
+        let item = NSMenuItem()
+        item.tag = action.rawValue
+        performTextFinderAction(item)
+    }
+
+    @objc func startSearch(_ sender: Any?) { find(.showFindInterface) }
+    @objc func findNext(_ sender: Any?) { find(.nextMatch) }
+    @objc func findPrevious(_ sender: Any?) { find(.previousMatch) }
+    @objc func searchSelection(_ sender: Any?) { find(.setSearchString) }
+}
+
+/// 行號覆蓋在可見區的留白上，拷貝檔案內容時不會混入行號。
+@MainActor
+final class FilePaneGutter: NSView {
+    struct Label {
+        let number: Int
+        let y: CGFloat
+    }
+
+    var labels: [Label] = [] { didSet { needsDisplay = true } }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        CGRect(x: bounds.maxX - 1, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Typography.data, .foregroundColor: NSColor.secondaryLabelColor,
+        ]
+        for label in labels {
+            let number = String(label.number) as NSString
+            let size = number.size(withAttributes: attributes)
+            number.draw(at: CGPoint(x: bounds.maxX - Spacing.small - size.width, y: label.y),
+                        withAttributes: attributes)
+        }
+    }
+}

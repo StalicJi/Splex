@@ -207,7 +207,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 - **Token**（SF Mono 600，11pt）：短代號（`SSH`、子代理數、Git 變更狀態）。
 
 ### Named Rules
-**The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。唯一例外是閱讀區（`ReadingType`）：我的單詳細內容的單標題 18pt semibold、描述與留言內文 13pt（等寬 12pt，行距 1.35 倍）、Markdown 標題依層級 `#` 20pt、`##` 17pt、`###` 15pt（`ReadingType.headingSize`，比照 GitLab，使用者 2026-11-21 決定），因為那裡是讀長文的地方，不是外框；同一區的單號、byline、小標、按鈕仍是 12pt。
+**The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。唯一例外是閱讀區（`ReadingType`）：我的單詳細內容的單標題 18pt semibold、描述、留言內文與檔案窗格的 Markdown 預覽 13pt（等寬 12pt，行距 1.35 倍）、Markdown 標題依層級 `#` 20pt、`##` 17pt、`###` 15pt（`ReadingType.headingSize`，比照 GitLab，使用者 2026-11-21 決定），因為那裡是讀長文的地方，不是外框；同一區的單號、byline、小標、按鈕仍是 12pt。
 
 **The Mono Is Data Rule.** 等寬字只用在代號與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro，BOTS 與 WORKSPACES 區段標題例外，使用 SF Mono。SSH 列的名稱是連線目標，算資料，所以用等寬字。
 
@@ -299,6 +299,13 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 - **Focus Mode：** 不畫卡片，沒有圓角與間隙，終端機滿版，窗格之間是 1pt 分隔線。多窗格時，作用中窗格保留 2pt 外框，依 Accent Glow Rule 按終端機主題背景的明暗選擇深色或淺色候選順序，外框對背景至少 3:1，不畫光暈或外圈。
 - **標題列動作：** 右側由左至右是更多（…）、放大（tooltip「放大窗格｜還原窗格（⇧⌘↩）」）、分割（SF Symbol `rectangle.righthalf.inset.filled`，語音名稱「向右分割」；不用 `+`，因為 `+` 已經代表新增 Workspace 與 Tab）、關閉（tooltip「關閉窗格（⌘W）」）。
 - **已結束的窗格：** 終端機區換成說明（`SessionPlaceholderView`），標題 12pt Text Emphasized，不另開字級；按鈕「重新啟動這個終端機」。
+
+### 檔案窗格
+
+- 檔案窗格在 Tab 的所有終端機右側，初始各佔一半寬。分隔線沿用窗格間隙與拖曳比例，作用中的細框與光暈沿用 Accent Glow Rule。
+- 32pt 標題列由左至右放檔案圖示、名稱、縮寫目錄、Markdown 的「預覽／原始碼」切換、用預設 App 開啟、放大和關閉。名稱與目錄提供完整路徑提示，空間不足時先縮目錄，再縮名稱。
+- 預覽採閱讀字級，圖片以文字連結呈現。原始碼採等寬字與行號，長行可換行。讀取狀態顯示在標題列下方。
+- ⇧⌘↩ 放大作用中窗格，再按一次還原。Focus Mode 收起圓角、光暈與間隙，檔案窗格保留標題列。
 
 ### Status Bar（分段狀態列）
 左側是狀態欄位＋終端機標題（Text）＋縮放提示。右側依序是 branch 群組（符號＋Data）｜路徑（Data，中段截斷，tooltip 為完整路徑）｜「重新啟動已結束的終端機」（Tech Accent 文字，只在目前 Workspace 有已結束的終端機時出現）。區段以 `Rule.vertical` 分隔。Claude 與 Codex 用量顯示在標題列的用量圓環膠囊。
