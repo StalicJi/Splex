@@ -789,7 +789,9 @@ final class WorkspaceContentViewController: NSViewController {
             manager.newTab(in: workspaceID)
             focusActiveTerminal(force: true)
         } else {
-            WorkspaceActions.createWorkspace(manager: manager, window: window)
+            WorkspaceActions.createWorkspace(manager: manager, window: window) { [weak self] in
+                self?.focusActiveTerminal(force: true)
+            }
         }
     }
 }
