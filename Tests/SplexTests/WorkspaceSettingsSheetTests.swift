@@ -351,6 +351,68 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
         }
     }
 
+    func testRelinkBackfillPreservesTaskAlreadyLinkedToAnotherProject() throws {
+        try withDirectories { dirs in
+            let fixture = try makeRelinkFixture(dirs, existingB: false)
+            let manager = fixture.manager
+            let unlinkedDirectory = try dirs.directory("B.worktrees/unlinked")
+            let linkedDirectory = try dirs.directory("B.worktrees/linked")
+            let unlinked = try manager.createWorkspace(
+                name: "尚未關聯的任務", workingDirectory: unlinkedDirectory.path, linkToProject: false, select: false)
+            let linked = try manager.createWorkspace(
+                name: "已關聯 A 的任務", workingDirectory: linkedDirectory.path, linkToProject: false, select: false,
+                projectID: fixture.aProject.id)
+            let repository = WorkspaceManager.canonicalPath(dirs.b.path)
+            let tasks = makeTasks(manager, records: [
+                taskRecord(for: unlinked, root: repository, worktree: unlinkedDirectory.path),
+                taskRecord(for: linked, root: repository, worktree: linkedDirectory.path),
+            ])
+            let sheet = try openSettings(manager, tasks: tasks)
+            try changeDirectory(to: dirs.b.path, in: sheet)
+            try projectEditor(in: sheet).string = "FROM_B=2"
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            let bProject = try XCTUnwrap(manager.project(forRepository: dirs.b.path))
+            XCTAssertEqual(manager.workspace(fixture.workspace)?.projectID, bProject.id)
+            XCTAssertEqual(manager.workspace(unlinked)?.projectID, bProject.id)
+            XCTAssertEqual(manager.checkEnvironment(forWorkspace: unlinked), ["FROM_B": "2"])
+            XCTAssertEqual(manager.workspace(linked)?.projectID, fixture.aProject.id)
+            XCTAssertEqual(manager.checkEnvironment(forWorkspace: linked), ["FROM_A": "1"])
+        }
+    }
+
+    func testRelinkSaveRejectsProjectCreatedAfterTargetWasSelected() throws {
+        try withDirectories { dirs in
+            let alias = try dirs.symlink("B-link", to: dirs.b)
+            for input in [dirs.b, alias] {
+                let fixture = try makeRelinkFixture(dirs, existingB: false)
+                let manager = fixture.manager
+                let sheet = try openSettings(manager)
+                try changeDirectory(to: input.path, in: sheet)
+                XCTAssertEqual(try relinkCheckbox(in: sheet).state, .on)
+                XCTAssertNil(manager.project(forRepository: dirs.b.path))
+                try projectNameField(in: sheet).stringValue = "設定畫面草稿"
+                try projectEditor(in: sheet).string = "FROM_DRAFT=2"
+
+                let other = try manager.createWorkspace(
+                    name: "另一個 Workspace", workingDirectory: dirs.b.path, linkToProject: true, select: false)
+                var otherDraft = try XCTUnwrap(manager.settingsDraft(for: other))
+                otherDraft.project = ProjectSettingsDraft(name: "別處建立的 B", environment: ["FROM_B": "1"])
+                try manager.applySettings(otherDraft, to: other)
+                let projectsBefore = manager.projects
+                let workspacesBefore = manager.workspaces
+                try button("儲存", in: sheet).performClick(nil)
+
+                XCTAssertTrue(controller?.window?.attachedSheet === sheet)
+                XCTAssertTrue(visibleText(in: sheet, contains: "要改關聯的 Project 已變動"))
+                XCTAssertEqual(manager.workspaces, workspacesBefore)
+                XCTAssertEqual(manager.projects, projectsBefore)
+                try button("取消", in: sheet).performClick(nil)
+            }
+        }
+    }
+
     func testLongRelinkWarningFitsSheetInBothAppearances() throws {
         try withDirectories { dirs in
             let longComponent = String(repeating: "workspace-directory-", count: 4)

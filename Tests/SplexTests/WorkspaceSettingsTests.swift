@@ -184,6 +184,29 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertEqual(configuration.environment, ["FROM_B": "2"])
     }
 
+    func testRelinkRejectsMissingExistingProjectWithoutChangingSettings() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: true)
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: true)
+        let missingTarget = ProjectID()
+        XCTAssertNil(manager.project(missingTarget))
+        let workspacesBefore = manager.workspaces
+        let projectsBefore = manager.projects
+        var update = try draft(manager, id)
+        update.name = "設定草稿"
+        update.workingDirectory = "/work/b"
+        update.relinkTarget = .existing(missingTarget)
+        update.project = ProjectSettingsDraft(name: "已不存在的 Project", environment: ["FROM_DRAFT": "1"])
+        changes.removeAll()
+
+        XCTAssertThrowsError(try manager.applySettings(update, to: id)) { error in
+            XCTAssertEqual(error as? WorkspaceManagerError, .relinkTargetChanged)
+        }
+        XCTAssertEqual(manager.workspaces, workspacesBefore)
+        XCTAssertEqual(manager.projects, projectsBefore)
+        XCTAssertTrue(changes.isEmpty)
+    }
+
     func testBlankProjectNameFallsBackToFolderName() throws {
         let manager = makeManager()
         let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/a", linkToProject: true)

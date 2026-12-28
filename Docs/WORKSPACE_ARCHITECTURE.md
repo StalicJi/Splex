@@ -116,7 +116,7 @@ struct SessionMetadata: Codable {
 - 名稱空白時保留原名；預設指令空白表示登入 Shell；工作目錄必須存在。
 - 首次關聯時沿用同目錄的既有 Project。解除關聯時保留 Project。
 - 已關聯 Project 的一般 Workspace，若工作目錄存在且超出原 Project 範圍，可以改關聯。範圍與分組共用 `WorkspaceOrdering` 的判斷，涵蓋 Project 根目錄、其子目錄與 `<repo>.worktrees` 下的任務 worktree，支援符號連結。改關聯時優先採用涵蓋新目錄且根目錄最長的 Project，找不到時以新目錄建立。未勾選時沿用原關聯，任務的 Workspace 維持原有設定流程。
-- 這次才改到範圍外時預設勾選，開啟時已在範圍外且目錄未改時預設不勾選，手動切換後沿用該選擇。設定畫面按對象保留尚未儲存的 Project 名稱與環境變數。儲存時把目前對象和欄位一併交給 `applySettings(_:to:)`。改關聯而新建 Project 時，設定畫面再為同一個 repository 的既有任務 Workspace 補關聯。
+- 這次才改到範圍外時預設勾選，開啟時已在範圍外且目錄未改時預設不勾選，手動切換後沿用該選擇。設定畫面按對象保留尚未儲存的 Project 名稱與環境變數。儲存時把目前對象和欄位一併交給 `applySettings(_:to:)`。改關聯而新建 Project 時，設定畫面只為同一個 repository 中尚未關聯 Project 的任務 Workspace 補關聯。
 - 環境變數以 `EnvironmentText` 解析多行 `KEY=VALUE`；名稱不合法、缺少 `=`、重複定義時拒絕儲存並顯示行號。存檔後註解與空行不保留。
 
 ## 4. 狀態管理

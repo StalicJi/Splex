@@ -330,7 +330,7 @@ final class WorkspaceSettingsSheet: NSObject, NSTextFieldDelegate {
         guard let draft = makeDraft() else { return }
         do {
             if let created = try manager.applySettings(draft, to: workspaceID) {
-                linkTaskWorkspaces(to: created)
+                linkUnlinkedTaskWorkspaces(to: created)
             }
         } catch {
             showError(error.localizedDescription)
@@ -339,11 +339,13 @@ final class WorkspaceSettingsSheet: NSObject, NSTextFieldDelegate {
         close()
     }
 
-    private func linkTaskWorkspaces(to projectID: ProjectID) {
+    private func linkUnlinkedTaskWorkspaces(to projectID: ProjectID) {
         guard let tasks else { return }
-        // 用解開 symlink 的路徑找到 Project，補關聯時沿用任務紀錄裡的 repository 字串。
-        for root in Set(tasks.tasks.map(\.repositoryRoot)) where manager.project(forRepository: root)?.id == projectID {
-            tasks.linkTaskWorkspaces(ofRepository: root, toProject: projectID)
+        for task in tasks.tasks {
+            guard let workspace = manager.workspace(task.workspaceID),
+                  workspace.projectID == nil,
+                  manager.project(forRepository: task.repositoryRoot)?.id == projectID else { continue }
+            manager.linkWorkspace(workspace.id, toProject: projectID)
         }
     }
 
