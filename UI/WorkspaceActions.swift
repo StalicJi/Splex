@@ -6,22 +6,15 @@ import AppKit
 enum WorkspaceActions {
     // MARK: - Workspace
 
+    static var newWorkspaceAgents: NewWorkspaceAgents = .disabled
+
     static func createWorkspace(manager: WorkspaceManager, window: NSWindow, onCreated: @escaping @MainActor () -> Void) {
-        let form = CreateWorkspaceForm(defaultDirectory: defaultDirectory(manager: manager))
-        let alert = NSAlert()
-        alert.messageText = "新增 Workspace"
-        alert.informativeText = "Workspace 是一套獨立的工作環境，切換時其他 Workspace 的終端機會持續執行。"
-        alert.accessoryView = form.view
-        alert.addButton(withTitle: "建立")
-        alert.addButton(withTitle: "取消")
-        alert.window.initialFirstResponder = form.nameField
+        let form = CreateWorkspaceForm(defaultDirectory: defaultDirectory(manager: manager), agents: newWorkspaceAgents)
+        let alert = form.makeAlert()
         alert.beginSheetModal(for: window) { response in
             guard response == .alertFirstButtonReturn else { return }
             do {
-                try manager.createWorkspace(
-                    name: form.nameField.stringValue,
-                    workingDirectory: form.directoryField.stringValue,
-                    linkToProject: form.linkProjectCheckbox.state == .on)
+                try form.createWorkspace(in: manager)
                 onCreated()
             } catch {
                 presentError(error, window: window)
@@ -168,31 +161,46 @@ enum WorkspaceActions {
     private static func defaultDirectory(manager: WorkspaceManager) -> String {
         guard let workspace = manager.selectedWorkspace, let tab = workspace.selectedTab,
               let sessionID = tab.paneSessions[tab.activePaneID],
-              let directory = manager.liveSession(sessionID)?.workingDirectory else { return NSHomeDirectory() }
+              let directory = manager.liveSession(sessionID)?.workingDirectory else { return newWorkspaceAgents.defaultDirectory }
         return directory
     }
 }
 
-/// 「新增 Workspace」對話框的表單：名稱、工作目錄（可用 Finder 選擇）、是否關聯為 Project。
+/// 「新增 Workspace」表單，也保留最後一次顯示給使用者的信任範圍。
 @MainActor
-private final class CreateWorkspaceForm: NSObject {
+final class CreateWorkspaceForm: NSObject, NSTextFieldDelegate {
     let nameField = NSTextField(string: "")
     let directoryField: NSTextField
     let linkProjectCheckbox = NSButton(checkboxWithTitle: "關聯為 Project（同一目錄的 Workspace 共用）", target: nil, action: nil)
+    let agentMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    let modelMenu = NSPopUpButton(frame: .zero, pullsDown: false)
+    let trustNote = NSTextField(labelWithString: "")
     let view: NSView
+    private let agents: NewWorkspaceAgents
+    private(set) var trustTarget: ClaudeTrustTarget?
 
-    init(defaultDirectory: String) {
+    var selection: NewWorkspaceAgents.Selection {
+        let agent = NewWorkspaceAgents.Agent.allCases[agentMenu.indexOfSelectedItem]
+        return .init(agent: agent, model: modelMenu.indexOfSelectedItem > 0 ? modelMenu.titleOfSelectedItem : nil)
+    }
+
+    init(defaultDirectory: String, agents: NewWorkspaceAgents) {
+        self.agents = agents
         directoryField = NSTextField(string: defaultDirectory)
         let chooseButton = NSButton(title: "選擇…", target: nil, action: nil)
         let directoryRow = NSStackView(views: [directoryField, chooseButton])
         let grid = NSGridView(views: [
             [NSTextField(labelWithString: "名稱："), nameField],
             [NSTextField(labelWithString: "工作目錄："), directoryRow],
+            [NSTextField(labelWithString: "Agent："), agentMenu],
+            [NSTextField(labelWithString: "模型："), modelMenu],
+            [NSGridCell.emptyContentView, trustNote],
             [NSGridCell.emptyContentView, linkProjectCheckbox],
         ])
         grid.rowSpacing = 8
         grid.column(at: 0).xPlacement = .trailing
-        grid.frame = NSRect(x: 0, y: 0, width: 420, height: 90)
+        grid.column(at: 1).xPlacement = .leading
+        grid.frame = NSRect(x: 0, y: 0, width: 420, height: 168)
         view = grid
         super.init()
 
@@ -201,6 +209,77 @@ private final class CreateWorkspaceForm: NSObject {
         directoryField.widthAnchor.constraint(equalToConstant: 230).isActive = true
         chooseButton.target = self
         chooseButton.action = #selector(chooseDirectory)
+        directoryField.delegate = self
+
+        for (menu, label) in [(agentMenu, "Agent"), (modelMenu, "模型")] {
+            menu.setAccessibilityLabel(label)
+            menu.widthAnchor.constraint(equalToConstant: 300).isActive = true
+            menu.cell?.lineBreakMode = .byTruncatingTail
+        }
+        trustNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        trustNote.textColor = .secondaryLabelColor
+        trustNote.lineBreakMode = .byTruncatingMiddle
+        trustNote.maximumNumberOfLines = 1
+        trustNote.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        trustNote.heightAnchor.constraint(equalToConstant: 16).isActive = true
+
+        let last = agents.lastSelection
+        agentMenu.addItems(withTitles: NewWorkspaceAgents.Agent.allCases.map(\.title))
+        agentMenu.selectItem(withTitle: last.agent.title)
+        agentMenu.target = self
+        agentMenu.action = #selector(changeAgent)
+        updateModels(last.agent, selected: last.model)
+        updateTrustTarget()
+    }
+
+    func makeAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "新增 Workspace"
+        alert.informativeText = "Workspace 是一套獨立的工作環境，切換時其他 Workspace 的終端機會持續執行。"
+        alert.accessoryView = view
+        alert.addButton(withTitle: "建立")
+        alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = nameField
+        return alert
+    }
+
+    @discardableResult
+    func createWorkspace(in manager: WorkspaceManager) throws -> WorkspaceID {
+        let selection = selection
+        let directory = directoryField.stringValue
+        let launch = agents.launch(selection, directory: directory)
+        let startedAt = agents.now
+        let id = try manager.createWorkspace(
+            name: nameField.stringValue, workingDirectory: directory,
+            linkToProject: linkProjectCheckbox.state == .on, firstLaunch: launch)
+        agents.remember(selection)
+        if selection.agent == .claude {
+            agents.startTrust(trustTarget, in: id, manager: manager, startedAt: startedAt)
+        }
+        return id
+    }
+
+    @objc func changeAgent() {
+        updateModels(selection.agent, selected: nil)
+        updateTrustTarget()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        updateTrustTarget()
+    }
+
+    private func updateModels(_ agent: NewWorkspaceAgents.Agent, selected model: String?) {
+        modelMenu.removeAllItems()
+        modelMenu.addItems(withTitles: ["沿用 CLI 設定"] + agents.models(for: agent))
+        modelMenu.selectItem(at: model.flatMap { modelMenu.itemTitles.firstIndex(of: $0) } ?? 0)
+        modelMenu.isEnabled = agent != .terminal
+    }
+
+    private func updateTrustTarget() {
+        trustTarget = agents.trustTarget(for: directoryField.stringValue, agent: selection.agent)
+        let repository = trustTarget?.disclosedRepositoryPath
+        trustNote.stringValue = repository.map { "claude 會信任整個 repo：\($0)" } ?? ""
+        trustNote.toolTip = repository
     }
 
     @objc private func chooseDirectory() {
@@ -211,6 +290,7 @@ private final class CreateWorkspaceForm: NSObject {
         panel.directoryURL = URL(fileURLWithPath: directoryField.stringValue)
         if panel.runModal() == .OK, let url = panel.url {
             directoryField.stringValue = url.path
+            updateTrustTarget()
         }
     }
 }

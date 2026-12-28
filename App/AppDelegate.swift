@@ -31,6 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let control = makeControlService()
         controlService = control
         let home = FileManager.default.homeDirectoryForCurrentUser
+        WorkspaceActions.newWorkspaceAgents = NewWorkspaceAgents(
+            home: home, defaults: .standard, trustAutomation: ClaudeTrustAutomation())
         let locateConversation = WorkspaceManager.foregroundAgentConversation(home: home)
         let (manager, workspaceLoadProblem) = makeWorkspaceManager(
             locateConversation: locateConversation, sessionEnvironment: control.sessionEnvironment)
@@ -121,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 先停止控制通道（等待中的 `splex` 看到連線中斷）並等任務紀錄寫完，再存檔並結束所有 Session（釋放 surface），
     /// 最後才釋放引擎全域資源；socket 最後關，結束途中另一個 Splex 不會接手服務。
     func applicationWillTerminate(_ notification: Notification) {
+        WorkspaceActions.newWorkspaceAgents.stopTrust()
         issueCommentReveal?.cancel()
         controlService?.stop()
         // 先停檢查：中斷的結果要在 flush 之前寫進任務紀錄。

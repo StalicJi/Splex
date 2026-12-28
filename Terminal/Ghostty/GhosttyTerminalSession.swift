@@ -106,6 +106,7 @@ final class GhosttyTerminalSession: TerminalSession {
 
     func perform(_ command: TerminalCommand) {
         guard surfaceView.hasSurface else { return }
+        surfaceView.recordUserInteraction()
         switch command {
         case .copy:
             surfaceView.copy(nil)
@@ -213,13 +214,32 @@ final class GhosttyTerminalSession: TerminalSession {
         }
     }
 
+    var hasUserInteraction: Bool { surfaceView.hasUserInteraction }
+
+    func sendPromptKey(_ key: TerminalPromptKey) -> Bool {
+        guard let surface else { return false }
+        var event = ghostty_input_key_s()
+        event.action = GHOSTTY_ACTION_PRESS
+        event.keycode = UInt32(key == .down ? kVK_DownArrow : kVK_Return)
+        event.mods = GHOSTTY_MODS_NONE
+        event.consumed_mods = GHOSTTY_MODS_NONE
+        event.unshifted_codepoint = key == .return ? 0x0D : 0
+        guard !ghostty_surface_key_is_binding(surface, event, nil) else { return false }
+        _ = ghostty_surface_key(surface, event)
+        return true
+    }
+
+    func activeScreenText() -> String { readScreen(GHOSTTY_POINT_ACTIVE) }
+
     /// 目前畫面（viewport）上的文字。
-    func visibleText() -> String {
+    func visibleText() -> String { readScreen(GHOSTTY_POINT_VIEWPORT) }
+
+    private func readScreen(_ point: ghostty_point_tag_e) -> String {
         guard let surface else { return "" }
         let selection = ghostty_selection_s(
-            top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
+            top_left: ghostty_point_s(tag: point, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
             bottom_right: ghostty_point_s(
-                tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
+                tag: point, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0),
             rectangle: false)
         var text = ghostty_text_s()
         guard ghostty_surface_read_text(surface, selection, &text) else { return "" }

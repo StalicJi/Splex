@@ -92,7 +92,15 @@ extension TerminalSessionDelegate {
     func terminalSession(_ session: TerminalSession, didFinishCommand result: CommandResult) {}
 }
 
+enum TerminalPromptKey: Equatable {
+    case down
+    case `return`
+}
+
 extension TerminalSession {
+    var hasUserInteraction: Bool { false }
+    func activeScreenText() -> String { "" }
+    func sendPromptKey(_ key: TerminalPromptKey) -> Bool { false }
     var focusView: NSView { view }
     var unfocusedPaneOverlay: NSColor? { nil }
     /// 預設取不到；Ghostty 的實作從 surface 讀取。
@@ -119,6 +127,16 @@ extension TerminalSession {
 protocol TerminalSession: AnyObject {
     /// 放入版面中的終端機 View，由終端機區域設定 frame、圓角與顯示狀態。
     var view: NSView { get }
+
+    /// 這次啟動以來是否有人用過窗格，包括未送出文字的滑鼠操作。
+    var hasUserInteraction: Bool { get }
+
+    /// 終端機目前作用中的畫面，與使用者將 viewport 捲到哪裡無關。
+    func activeScreenText() -> String
+
+    /// 受到快捷鍵攔截或沒有 surface 時回傳 false，並且不送出按鍵。
+    func sendPromptKey(_ key: TerminalPromptKey) -> Bool
+
 
     /// 接收鍵盤焦點的 View，必定是 `view` 本身或它的子孫。
     var focusView: NSView { get }
