@@ -135,6 +135,22 @@ final class BotTurnParserTests: XCTestCase {
         XCTAssertTrue(lastReason.contains("CLI 初始化失敗"))
     }
 
+    func testSimulatedCodexFailureKeepsOutputAndStderrButOmitsExpectedWarning() {
+        let warning = "WARN codex_core: Untrusted project-local configuration is disabled (合成路徑)"
+        let error = "stderr 保留測試原因"
+        let cases: [([String], String)] = [
+            ([BotEvents.codexProse, BotEvents.codexCompleted], "一般文字"),
+            ([BotEvents.codexProse, "無法解析的回覆"], "無法解析的回覆"),
+        ]
+        for (events, expected) in cases {
+            let result = parse(.codex, events, stderr: warning + "\n" + error)
+            guard case .failed(let message) = result else { return XCTFail("預期回合失敗") }
+            XCTAssertTrue(message.contains(expected))
+            XCTAssertTrue(message.contains(error))
+            XCTAssertFalse(message.contains("Untrusted project-local configuration is disabled"))
+        }
+    }
+
     private func parse(_ agent: TaskAgent, _ events: [String], exitCode: Int32 = 0, stderr: String = "") -> BotTurnResult {
         var parser = BotTurnParser(agent: agent, schema: .botReply)
         let stdout = Data(events.joined(separator: "\n").utf8)

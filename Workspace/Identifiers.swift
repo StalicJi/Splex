@@ -59,3 +59,9 @@ enum BotMessageIDTag {}
 typealias BotID = TypedID<BotIDTag>
 typealias BotConversationID = TypedID<BotConversationIDTag>
 typealias BotMessageID = TypedID<BotMessageIDTag>
+
+enum BotGroupIDTag {}
+enum BotWorkIDTag {}
+
+typealias BotGroupID = TypedID<BotGroupIDTag>
+typealias BotWorkID = TypedID<BotWorkIDTag>

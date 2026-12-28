@@ -73,6 +73,10 @@ enum BotMessageState: String, Codable, Sendable {
 }
 
 struct BotMessage: Codable, Equatable, Sendable, Identifiable {
+    enum WorkNoticeKind: String, Codable, Sendable {
+        case dispatch, check, returned, needsAttention, approved
+    }
+
     let id: BotMessageID
     let botID: BotID
     let sender: BotSender
@@ -84,6 +88,13 @@ struct BotMessage: Codable, Equatable, Sendable, Identifiable {
     var responder: BotSender?
     var note: String?
     var addedToMemory = false
+    var workID: BotWorkID?
+    var workNoticeKind: WorkNoticeKind?
+}
+
+struct BotWorkNotice {
+    let kind: BotMessage.WorkNoticeKind
+    let text: String
 }
 
 struct BotConversationStatus: Equatable, Sendable {
@@ -98,6 +109,8 @@ struct BotTurnOptions: Sendable {
     var schema: BotTurnSchema?
     var prompt: String?
     var timeout: Duration = BotTurnRequest.defaultTimeout
+    var groupRole: BotGroupRole?
+    var workID: BotWorkID?
 }
 
 enum BotActionError: LocalizedError, Equatable {

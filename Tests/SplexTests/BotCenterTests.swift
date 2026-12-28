@@ -51,6 +51,19 @@ final class BotCenterTests: XCTestCase {
         XCTAssertTrue(completed)
     }
 
+    func testIdleTerminationKeepsChangesSavedByAnotherCenter() async throws {
+        let fixture = try BotCenterFixture()
+        _ = try fixture.createBot("原本的 Bot")
+        let idle = fixture.makeCenter()
+        let latest = try fixture.createBot("另一個實例新增")
+        idle.prepareForTermination()
+        XCTAssertEqual(fixture.makeCenter().bots.last?.id, latest.id)
+
+        let empty = try BotCenterFixture()
+        empty.center.prepareForTermination()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: empty.repository.fileURL.path))
+    }
+
     func testSimulatedTerminationUsesOneDeadlineForTwoUnfinishedTurnsAndSaves() async throws {
         let fixture = try BotCenterFixture()
         let cleanups = [DispatchGroup(), DispatchGroup()]
