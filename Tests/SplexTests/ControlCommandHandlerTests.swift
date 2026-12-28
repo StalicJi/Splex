@@ -1126,3 +1126,56 @@ final class ControlCommandHandlerTests: XCTestCase {
         XCTAssertNil(quiet.reason, "前景已不是 agent 的 Tab agent 不提示")
     }
 }
+
+extension ControlCommandHandlerTests {
+    func testSocketHidesBotTasksAndRejectsMixedWaitBeforeRegistration() async throws {
+        let bot = try await tasks.createBotTask(repository: Self.repositoryRoot, name: "Bot work", prompt: "測試", botName: "主程")
+        let regular = try createdSummary(await handler.handle(newTask()))
+        let root = try ControlSocketTestSupport.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let directory = URL(fileURLWithPath: root + "/control")
+        guard case .ready(let socket) = ControlEndpoint.prepare(directory: directory) else {
+            return XCTFail("測試 socket 未備妥。")
+        }
+        let server = ControlServer(socket: socket, handler: handler)
+        defer { server.stop(); socket.close() }
+        XCTAssertTrue(server.start())
+        let rejected = "這是 Bot 的任務，請在 Splex 的 Bot 畫面查看"
+
+        func exchange(_ command: ControlCommand) async throws -> ControlResponse {
+            let request = request(command)
+            return try await Task.detached {
+                let client = try ControlTestClient(path: socket.path)
+                try client.send(request)
+                return try client.readResponse(for: command)
+            }.value
+        }
+
+        guard case .tasks(let list) = try await exchange(.taskList) else { return XCTFail("應列出一般任務。") }
+        XCTAssertEqual(list.map(\.id), [regular.id])
+        let status = try await exchange(.taskStatus(id: regular.id))
+        XCTAssertEqual(status, .task(try XCTUnwrap(list.first)))
+        let begins = activity.begins
+        let botCommands: [ControlCommand] = [
+            .taskStatus(id: bot.description), .taskDiscard(id: bot.description),
+            .taskWait(ids: [bot.description], timeout: 10), .taskWait(ids: [regular.id, bot.description], timeout: 10),
+        ]
+        for command in botCommands {
+            let response = try await exchange(command)
+            XCTAssertEqual(response, .failure(.forbidden, rejected))
+        }
+        XCTAssertEqual(activity.begins, begins)
+        XCTAssertNotNil(tasks.task(bot))
+
+        guard case .wait(let wait) = try await exchange(.taskWait(ids: [regular.id], timeout: 0)) else {
+            return XCTFail("一般任務的 wait 應回傳等待結果。")
+        }
+        XCTAssertTrue(wait.timedOut)
+        let discard = try await exchange(.taskDiscard(id: regular.id))
+        assertFailure(discard, .agentNotStopped)
+
+        tasks.clearOrphanedBotNames(keeping: [])
+        guard case .tasks(let updated) = try await exchange(.taskList) else { return XCTFail("應列出已解除 Bot 標記的任務。") }
+        XCTAssertEqual(Set(updated.map(\.id)), Set([bot.description, regular.id]))
+    }
+}

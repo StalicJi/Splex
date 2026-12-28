@@ -3,6 +3,14 @@ import XCTest
 
 @MainActor
 final class BotPromptTests: XCTestCase {
+    func testDirectConversationExplainsWhereToDelegate() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let prompt = BotPrompt.build(bot: bot, history: [], message: fixture.message(bot))
+        XCTAssertTrue(prompt.contains("單獨對話不能派工"))
+        XCTAssertTrue(prompt.contains("請使用者到小組"))
+    }
+
     func testHistoryKeepsNewestWithinBudgetAndLabelsExternalData() async throws {
         let fixture = try BotCenterFixture()
         var bot = try fixture.createBot()

@@ -8,6 +8,10 @@ enum CleanupStep: String, Codable, Sendable, CaseIterable {
     case deleteWorkspace, removeWorktree, deleteBranch
 }
 
+enum TaskRemovalReason: String, Codable, Sendable {
+    case merged, discarded, forgotten
+}
+
 /// 任務的狀態。「建立中」只存在於建立流程期間，不會寫進紀錄。
 enum TaskState: Codable, Equatable, Sendable {
     /// Workspace 開著，任務的 agent 在 worktree 裡工作。
@@ -45,6 +49,7 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     let createdAt: Date
     /// 手動建立的任務沒有來源；舊紀錄也沒有這個欄位。
     var origin: TaskOrigin? = nil
+    var botName: String? = nil
     /// 執行任務的 AI CLI；舊紀錄沒有這個欄位，讀成 claude。
     var agentType: TaskAgent = .claude
     /// 驗收條件，一行一條，建立後不變。
@@ -63,7 +68,7 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
 extension TaskModel {
     private enum CodingKeys: String, CodingKey {
         case id, name, prompt, repositoryRoot, baseBranch, baseCommit, branch, worktreePath
-        case workspaceID, state, createdAt, origin, agentType
+        case workspaceID, state, createdAt, origin, agentType, botName
         case acceptanceCriteria, confirmedCriteria, lastCheck, mergeCommitted, settledCommits
     }
 
@@ -83,6 +88,7 @@ extension TaskModel {
         state = try container.decode(TaskState.self, forKey: .state)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         origin = try container.decodeIfPresent(TaskOrigin.self, forKey: .origin)
+        botName = try? container.decodeIfPresent(String.self, forKey: .botName)
         let agentName = (try? container.decodeIfPresent(String.self, forKey: .agentType)) ?? nil
         agentType = agentName.flatMap(TaskAgent.init(rawValue:)) ?? .claude
         // 檢查相關的新欄位同樣單獨容錯，讀不懂時取預設值。
@@ -108,6 +114,7 @@ extension TaskModel {
         try container.encode(state, forKey: .state)
         try container.encode(createdAt, forKey: .createdAt)
         try container.encodeIfPresent(origin, forKey: .origin)
+        try container.encodeIfPresent(botName, forKey: .botName)
         try container.encode(agentType.rawValue, forKey: .agentType)
         try container.encode(acceptanceCriteria, forKey: .acceptanceCriteria)
         try container.encode(confirmedCriteria.sorted(), forKey: .confirmedCriteria)

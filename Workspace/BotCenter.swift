@@ -8,10 +8,41 @@ final class BotCenter {
     private(set) var persistenceError: String?
 
     var bots: [Bot] { document.bots }
+    var groups: [BotGroup] { document.groups }
+    var works: [BotWork] { document.works }
+
+    var isAcceptingTurns: Bool { !terminating }
+
+    func insertGroup(_ group: BotGroup) throws {
+        try ensureOpen()
+        document.groups.append(group)
+        publish()
+    }
+
+    @discardableResult
+    func updateWorks(_ change: (inout [BotWork]) -> Void, notice: (BotGroup, BotWorkID, String)? = nil) -> Bool {
+        change(&document.works)
+        if let (group, workID, text) = notice {
+            document.conversations[group.conversationID, default: []].append(BotMessage(
+                id: BotMessageID(), botID: group.leadID,
+                sender: BotSender(id: "system", name: "Splex", kind: .system),
+                content: text, time: Date(), state: .completed, workID: workID))
+        }
+        return publish()
+    }
+
+    func removeGroup(_ group: BotGroup) throws {
+        try ensureOpen()
+        document.groups.removeAll { $0.id == group.id }
+        document.works.removeAll { $0.groupID == group.id }
+        document.conversations[group.conversationID] = nil
+        publish()
+    }
 
     private struct Pending {
         let message: BotMessage
         let options: BotTurnOptions
+        let onFinish: ((BotMessage, Data?) -> Void)?
     }
 
     private struct Active {
@@ -30,6 +61,7 @@ final class BotCenter {
     private var active: [BotConversationID: Active] = [:]
     private var activity: IdleSleepActivity?
     private var terminating = false
+    private var conversationWaiters: [BotConversationID: CheckedContinuation<Void, Never>] = [:]
     private var pendingRecoveryRows = 0
     private var recoveryNotice: String?
     private var blockedAfterRecovery = false
@@ -91,7 +123,12 @@ final class BotCenter {
         try ensureOpen()
         let index = try botIndex(id)
         if let reason = editRestriction?(bots[index]) { throw BotActionError.forbidden(reason) }
-        document.bots[index].configuration = try validated(configuration, ignoring: id)
+        let updatedConfiguration = try validated(configuration, ignoring: id)
+        let current = bots[index]
+        if isGroupMember(id), current.agent != updatedConfiguration.agent || current.projectID != updatedConfiguration.projectID {
+            throw BotActionError.forbidden("小組成員不能更換 AI 或專案。")
+        }
+        document.bots[index].configuration = updatedConfiguration
         let updated = bots[index]
         publish()
         return updated
@@ -101,6 +138,7 @@ final class BotCenter {
         try ensureOpen()
         let index = try botIndex(id)
         let bot = bots[index]
+        guard !isGroupMember(id) else { throw BotActionError.forbidden("請先刪除小組，再刪除成員。") }
         if let reason = deleteRestriction?(bot) { throw BotActionError.forbidden(reason) }
 
         for conversation in document.conversations.keys {
@@ -133,7 +171,8 @@ final class BotCenter {
     @discardableResult
     func send(
         _ content: String, to botID: BotID, in conversation: BotConversationID? = nil,
-        from sender: BotSender = .user, options: BotTurnOptions = .init()
+        from sender: BotSender = .user, options: BotTurnOptions = .init(),
+        onFinish: ((BotMessage, Data?) -> Void)? = nil
     ) throws -> BotMessageID {
         try ensureOpen()
         let bot = bots[try botIndex(botID)]
@@ -142,9 +181,9 @@ final class BotCenter {
         guard content.count <= BotPrompt.messageLimit else { throw BotActionError.longMessage }
         guard pending[conversation] == nil else { throw BotActionError.queueFull }
         let message = BotMessage(id: BotMessageID(), botID: botID, sender: sender, content: content,
-                                 time: Date(), state: .queued)
+                                 time: Date(), state: .queued, workID: options.workID)
         document.conversations[conversation, default: []].append(message)
-        pending[conversation] = Pending(message: message, options: options)
+        pending[conversation] = Pending(message: message, options: options, onFinish: onFinish)
         startNext(in: conversation)
         publish()
         return message.id
@@ -160,6 +199,29 @@ final class BotCenter {
     func stop(_ conversation: BotConversationID) {
         stopPending(conversation)
         stopActive(conversation)
+        publish()
+    }
+
+    func isConversationOccupied(_ conversation: BotConversationID) -> Bool {
+        active[conversation] != nil || pending[conversation] != nil
+    }
+
+    func waitForConversationChange(_ conversation: BotConversationID) async {
+        guard isConversationOccupied(conversation) else { return }
+        await withCheckedContinuation { conversationWaiters[conversation] = $0 }
+    }
+
+    func signalConversationChange(_ conversation: BotConversationID) {
+        conversationWaiters.removeValue(forKey: conversation)?.resume()
+    }
+
+    func stopWorkTurn(_ workID: BotWorkID, in conversation: BotConversationID) {
+        if pending[conversation]?.message.workID == workID { stopPending(conversation) }
+        if let id = active[conversation]?.messageID,
+           messages(in: conversation).contains(where: { $0.id == id && $0.workID == workID }) {
+            stopActive(conversation)
+        }
+        signalConversationChange(conversation)
         publish()
     }
 
@@ -190,16 +252,18 @@ final class BotCenter {
         guard let bot = bots.first(where: { $0.id == message.botID }),
               let project = projectDirectory(bot.projectID), Self.isDirectory(project) else {
             fail(message.id, in: conversation, reason: "找不到 Bot 的專案或專案目錄。")
+            complete(next, in: conversation)
             return
         }
         let directory = next.options.directory ?? project
         guard Self.isDirectory(directory) else {
             fail(message.id, in: conversation, reason: "找不到回合的工作目錄。")
+            complete(next, in: conversation)
             return
         }
         let turn = next.options
         let history = messages(in: conversation).filter { $0.id != message.id }
-        let prompt = turn.prompt ?? BotPrompt.build(bot: bot, history: history, message: message)
+        let prompt = turn.prompt ?? BotPrompt.build(bot: bot, history: history, message: message, groupRole: turn.groupRole)
         let request = BotTurnRequest(agent: bot.agent, permission: turn.permission, directory: directory,
                                      prompt: prompt, schema: turn.schema ?? .botReply, timeout: turn.timeout)
         let runner = makeRunner()
@@ -214,7 +278,7 @@ final class BotCenter {
         let onTimeout: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in
                 guard let self, self.active[conversation]?.executionID == executionID else { return }
-                self.settle(conversation, result: .failed("CLI 回覆逾時。"), structured: turn.schema != nil)
+                self.settle(conversation, result: .failed("CLI 回覆逾時。"), options: turn)
                 self.publish()
             }
         }
@@ -222,28 +286,51 @@ final class BotCenter {
             let result = await runner.run(request, onTimeout: onTimeout)
             guard let self, self.active[conversation]?.messageID == message.id else { return }
             if self.active[conversation]?.executionID == executionID {
-                self.settle(conversation, result: result, structured: turn.schema != nil)
+                self.settle(conversation, result: result, options: turn)
             }
             // 結果可能已定，等 runner 把程序與輸出收尾才讓排隊的回合啟動。
             self.active[conversation] = nil
             self.startNext(in: conversation)
+            self.signalConversationChange(conversation)
+            self.complete(next, in: conversation, result: result)
             self.updateActivity()
             if !self.terminating { self.publish() }
         }
     }
 
-    private func settle(_ conversation: BotConversationID, result: BotTurnResult, structured: Bool = false) {
+    private func complete(_ pending: Pending, in conversation: BotConversationID, result: BotTurnResult? = nil) {
+        guard let onFinish = pending.onFinish,
+              let message = messages(in: conversation).first(where: { $0.id == pending.message.id }) else { return }
+        if message.state == .completed, case .completed(let data) = result {
+            onFinish(message, data)
+        } else {
+            onFinish(message, nil)
+        }
+    }
+
+    private func settle(_ conversation: BotConversationID, result: BotTurnResult, options: BotTurnOptions = .init()) {
         guard let work = active[conversation], work.executionID != nil else { return }
         active[conversation]?.executionID = nil
         let elapsed = Date().timeIntervalSince(work.startedAt)
         var note: String?
         var added = false
         var text: String?
-        let status: BotMessageState
+        var status: BotMessageState
         switch result {
         case .completed(let data):
             status = .completed
-            if !structured, let reply = try? JSONDecoder().decode(BotReply.self, from: data) {
+            if options.groupRole == .lead {
+                if let lead = try? JSONDecoder().decode(BotLeadReply.self, from: data),
+                   lead.work?.isValid != false, lead.plans.allSatisfy(\.isValid) {
+                    text = lead.reply
+                    (added, note) = remember(lead.remember, for: work.messageID, in: conversation)
+                } else {
+                    status = .failed
+                    note = "派工與規劃須有標題及條列內容，每件最多 8,000 字。"
+                }
+            } else if options.workID != nil {
+                text = (try? JSONDecoder().decode(BotDevelopmentReply.self, from: data))?.reply
+            } else if options.schema == nil, let reply = try? JSONDecoder().decode(BotReply.self, from: data) {
                 text = reply.reply
                 (added, note) = remember(reply.remember, for: work.messageID, in: conversation)
             } else {
@@ -278,8 +365,10 @@ final class BotCenter {
     }
 
     private func stopPending(_ conversation: BotConversationID) {
-        guard let message = pending.removeValue(forKey: conversation)?.message else { return }
-        update(message.id, in: conversation) { $0.state = .stopped }
+        guard let next = pending.removeValue(forKey: conversation) else { return }
+        update(next.message.id, in: conversation) { $0.state = .stopped }
+        complete(next, in: conversation)
+        signalConversationChange(conversation)
     }
 
     private func stopActive(_ conversation: BotConversationID) {
@@ -298,6 +387,10 @@ final class BotCenter {
     private func update(_ id: BotMessageID, in conversation: BotConversationID, _ change: (inout BotMessage) -> Void) {
         guard let index = document.conversations[conversation]?.firstIndex(where: { $0.id == id }) else { return }
         change(&document.conversations[conversation, default: []][index])
+    }
+
+    private func isGroupMember(_ id: BotID) -> Bool {
+        groups.contains { $0.leadID == id || $0.developerID == id }
     }
 
     private func botIndex(_ id: BotID) throws -> Int {
@@ -352,23 +445,28 @@ final class BotCenter {
         persistenceError = recoveryNotice
     }
 
-    private func save() {
+    @discardableResult
+    private func save() -> Bool {
         if pendingRecoveryRows > 0 {
             backUpPartialRecovery(pendingRecoveryRows)
             pendingRecoveryRows = 0
         }
-        guard !blockedAfterRecovery else { return }
+        guard !blockedAfterRecovery else { return false }
         do {
             try repository.save(document)
             persistenceError = recoveryNotice
+            return true
         } catch {
             let reason = "無法儲存 bots.json。\(error.localizedDescription)"
             persistenceError = recoveryNotice.map { $0 + "\n" + reason } ?? reason
+            return false
         }
     }
 
-    private func publish() {
-        save()
+    @discardableResult
+    private func publish() -> Bool {
+        let saved = save()
         onChange?()
+        return saved
     }
 }

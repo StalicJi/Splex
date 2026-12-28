@@ -19,6 +19,7 @@ final class TaskCheckCoordinator {
         let taskID: TaskID
         /// 手動排入的不看指紋與「自動執行」。
         var isManual: Bool
+        var botRequests: [BotCheckRequest] = []
     }
 
     /// 一個 Project 正在處理的任務：從離開佇列（開始算指紋）到結果寫回為止。
@@ -27,6 +28,7 @@ final class TaskCheckCoordinator {
         let taskID: TaskID
         let isManual: Bool
         let startedAt: Date
+        let botRequests: [BotCheckRequest]
         /// 決定要跑時才建立；指紋沒變而略過時不需要。
         var runner: TaskCheckRunning?
         /// 還在算指紋、尚未決定要不要跑時為 nil。
@@ -38,9 +40,10 @@ final class TaskCheckCoordinator {
         /// `stopAndWait` 等這次執行結束（離開 `activeChecks`）。
         var finishWaiters: [CheckedContinuation<Void, Never>] = []
 
-        init(taskID: TaskID, isManual: Bool, startedAt: Date) {
-            self.taskID = taskID
-            self.isManual = isManual
+        init(entry: QueueEntry, startedAt: Date) {
+            taskID = entry.taskID
+            isManual = entry.isManual
+            botRequests = entry.botRequests
             self.startedAt = startedAt
         }
     }
@@ -82,11 +85,37 @@ final class TaskCheckCoordinator {
     /// 每一輪輪詢看到任務 agent 在工作都會呼叫（level 規則，不是狀態轉變）。
     func agentStartedTurn(session: SessionID, agent: CodingAgent, workspace: WorkspaceID) {
         for task in signaledTasks(session: session, agent: agent, workspace: workspace) {
-            lastTurnSeenAt[task.id] = now()
-            // spec 5.5 第 1 條：結果出來之後 agent 又動了，內容可能已經不是檢查看到的那一份。
-            // 執行中的檢查留到結束時再判斷（`finish`）；那時 lastCheck 的結果是 running，不會走到這裡。
-            if Self.isConclusive(task.lastCheck?.outcome) { markStale(task.id) }
+            markAgentWorked(task)
         }
+    }
+
+    func botStartedWork(_ id: TaskID) {
+        guard let task = tasks.task(id) else { return }
+        markAgentWorked(task)
+    }
+
+    func requestBotCheck(_ id: TaskID) -> BotCheckRequest {
+        let request = BotCheckRequest()
+        if let refusal = automaticRefusal(for: id) {
+            request.finish(refusal)
+        } else {
+            enqueue(id, isManual: false, botRequest: request)
+        }
+        return request
+    }
+
+    func resolveBotCheckIfInactive(_ request: BotCheckRequest) {
+        guard request.outcome == nil,
+              !activeChecks.values.contains(where: { $0.botRequests.contains { $0 === request } }),
+              !queues.values.joined().contains(where: { $0.botRequests.contains { $0 === request } })
+        else { return }
+        request.finish(.stopped)
+    }
+
+    private func markAgentWorked(_ task: TaskModel) {
+        lastTurnSeenAt[task.id] = now()
+        // 已有結論時先標過期，執行中的檢查則等到結束才判斷。
+        if Self.isConclusive(task.lastCheck?.outcome) { markStale(task.id) }
     }
 
     // MARK: - 手動執行與停止
@@ -109,7 +138,7 @@ final class TaskCheckCoordinator {
     /// 執行中：送停止（SIGTERM，寬限後 SIGKILL），結果由 runner 記為 cancelled；排隊中：移出佇列，上次結果不動。
     func stop(_ id: TaskID) {
         for projectID in queues.keys {
-            queues[projectID]?.removeAll { $0.taskID == id }
+            removeQueued(in: projectID) { $0 == id }
         }
         if let check = activeCheck(for: id)?.check {
             check.isStopRequested = true
@@ -129,8 +158,10 @@ final class TaskCheckCoordinator {
 
     /// App 結束前同步呼叫（在 `taskManager.flush()` 之前）：直接 SIGKILL，執行中的記為 interrupted。
     func stopAll() {
+        for projectID in queues.keys { removeQueued(in: projectID) { _ in true } }
         queues.removeAll()
         for check in activeChecks.values {
+            check.botRequests.forEach { $0.finish(.stopped) }
             check.runner?.cancel(force: true)
             guard var run = check.progress else { continue }
             run.outcome = .interrupted
@@ -148,12 +179,13 @@ final class TaskCheckCoordinator {
         var changed = false
         for projectID in queues.keys {
             let before = queues[projectID]?.count ?? 0
-            queues[projectID]?.removeAll { !existing.contains($0.taskID) }
+            removeQueued(in: projectID) { !existing.contains($0) }
             changed = changed || queues[projectID]?.count != before
         }
         for (projectID, check) in activeChecks where !existing.contains(check.taskID) {
             check.isStopRequested = true
             check.runner?.cancel(force: false)
+            check.botRequests.forEach { $0.finish(.stopped) }
             deactivate(projectID)
             changed = true
             startNextCheck(in: projectID)
@@ -263,19 +295,38 @@ final class TaskCheckCoordinator {
 
     // MARK: - 佇列
 
-    private func enqueue(_ id: TaskID, isManual: Bool) {
+    private func removeQueued(in projectID: ProjectID, matching removal: (TaskID) -> Bool) {
+        queues[projectID]?.removeAll { entry in
+            guard removal(entry.taskID) else { return false }
+            entry.botRequests.forEach { $0.finish(.stopped) }
+            return true
+        }
+    }
+
+    private func automaticRefusal(for id: TaskID) -> BotCheckOutcome? {
+        guard let task = tasks.task(id), !tasks.isBusy(id), task.state == .working || task.state == .reviewing else {
+            return .couldNotStart("任務目前無法執行檢查。")
+        }
+        guard let settings = settings(for: task), settings.hasChecks else { return .unconfigured }
+        return settings.runsAutomatically ? nil : .automaticDisabled
+    }
+
+    private func enqueue(_ id: TaskID, isManual: Bool, botRequest: BotCheckRequest? = nil) {
         guard let task = tasks.task(id), let projectID = workspaces.project(forRepository: task.repositoryRoot)?.id else {
+            botRequest?.finish(.unconfigured)
             return
         }
-        if let active = activeChecks[projectID], active.taskID == id {
+        if botRequest == nil, let active = activeChecks[projectID], active.taskID == id {
             active.rerunsAfterward = true
             return
         }
         if let index = queues[projectID]?.firstIndex(where: { $0.taskID == id }) {
             if isManual { queues[projectID]?[index].isManual = true }
+            if let botRequest { queues[projectID]?[index].botRequests.append(botRequest) }
             return
         }
-        queues[projectID, default: []].append(QueueEntry(taskID: id, isManual: isManual))
+        queues[projectID, default: []].append(QueueEntry(
+            taskID: id, isManual: isManual, botRequests: botRequest.map { [$0] } ?? []))
         startNextCheck(in: projectID)
         onChange?()
     }
@@ -284,9 +335,10 @@ final class TaskCheckCoordinator {
     private func startNextCheck(in projectID: ProjectID) {
         while activeChecks[projectID] == nil, let entry = queues[projectID]?.first {
             queues[projectID]?.removeFirst()
-            guard let task = tasks.task(entry.taskID), canRun(task),
-                  entry.isManual || settings(for: task)?.runsAutomatically == true else { continue }
-            let check = ActiveCheck(taskID: task.id, isManual: entry.isManual, startedAt: now())
+            let refusal = automaticRefusal(for: entry.taskID)
+            if let refusal { entry.botRequests.forEach { $0.finish(refusal) } }
+            guard let task = tasks.task(entry.taskID), canRun(task), entry.isManual || refusal == nil else { continue }
+            let check = ActiveCheck(entry: entry, startedAt: now())
             activeChecks[projectID] = check
             Task { await self.perform(check, in: projectID) }
         }
@@ -294,14 +346,20 @@ final class TaskCheckCoordinator {
     }
 
     private func perform(_ check: ActiveCheck, in projectID: ProjectID) async {
-        guard let task = tasks.task(check.taskID) else { return release(check, in: projectID) }
+        guard !check.isStopRequested else { return release(check, in: projectID) }
+        guard let task = tasks.task(check.taskID) else {
+            return release(check, in: projectID, outcome: .couldNotStart("找不到任務。"))
+        }
         guard Self.directoryExists(task.worktreePath) else {
             return finishWithoutRunning(check, task: task, in: projectID)
         }
         // spec 6.2：算不出指紋時照常執行，指紋記為 nil（下一次一律視為有變更）。
         let startFingerprint = try? await git.worktreeFingerprint(worktree: task.worktreePath)
-        guard isActive(check, in: projectID), !check.isStopRequested,
-              let current = tasks.task(check.taskID), let settings = settings(for: current), settings.hasChecks else {
+        guard isActive(check, in: projectID), !check.isStopRequested else { return release(check, in: projectID) }
+        let refusal = automaticRefusal(for: check.taskID)
+        if let refusal { check.botRequests.forEach { $0.finish(refusal) } }
+        guard let current = tasks.task(check.taskID), let settings = settings(for: current), settings.hasChecks,
+              check.isManual || check.botRequests.isEmpty || refusal == nil else {
             return release(check, in: projectID)
         }
         // spec 5.2：內容和上次有結論的檢查結束時一樣，結果仍然成立，不必重跑。
@@ -311,7 +369,7 @@ final class TaskCheckCoordinator {
             // 但算指紋期間 agent 又被看到在工作時，剛算的指紋已不代表現在的內容，不清。
             // 「附上檢查失敗」不跟著恢復（Ruling 11）：使用者可能已手動取消勾選，分不出來。
             if !agentWorked(during: check) { staleTaskIDs.remove(current.id) }
-            return release(check, in: projectID)
+            return release(check, in: projectID, outcome: .reused(last))
         }
 
         let plan = makePlan(for: current, settings: settings)
@@ -322,6 +380,7 @@ final class TaskCheckCoordinator {
             steps: Self.pendingSteps(of: plan), outcome: .running), of: check, in: projectID)
         let runner = makeRunner()
         check.runner = runner
+        if check.isStopRequested { runner.cancel(force: false) }
         let result = await runner.run(plan, startFingerprint: startFingerprint) { [weak self] progress in
             guard let self else { return }
             record(normalized(progress, of: check), of: check, in: projectID)
@@ -352,7 +411,12 @@ final class TaskCheckCoordinator {
         if isStale { staleTaskIDs.insert(check.taskID) }
         // 失敗預設附上；過期的失敗可能已被 agent 修好，不附上（spec 4.4）。
         if case .failed = run.outcome, !isStale { failureAttachedTaskIDs.insert(check.taskID) }
-        release(check, in: projectID)
+        let outcome: BotCheckOutcome = switch run.outcome {
+        case .couldNotStart(let reason): .couldNotStart(reason)
+        case .cancelled, .interrupted: .stopped
+        default: .finished(run)
+        }
+        release(check, in: projectID, outcome: outcome)
     }
 
     /// worktree 不見時不呼叫 runner，直接記為無法開始；舊的 log 已不屬於這筆結果，一起刪掉。
@@ -361,10 +425,11 @@ final class TaskCheckCoordinator {
         staleTaskIDs.remove(task.id)
         failureAttachedTaskIDs.remove(task.id)
         try? FileManager.default.removeItem(at: logDirectory(for: task.id))
+        let reason = "找不到 worktree：\(task.worktreePath)"
         tasks.recordCheck(TaskCheckRun(
             startFingerprint: nil, endFingerprint: nil, startedAt: check.startedAt, finishedAt: now(), steps: steps,
-            outcome: .couldNotStart(reason: "找不到 worktree：\(task.worktreePath)")), for: task.id)
-        release(check, in: projectID)
+            outcome: .couldNotStart(reason: reason)), for: task.id)
+        release(check, in: projectID, outcome: .couldNotStart(reason))
     }
 
     private func record(_ run: TaskCheckRun, of check: ActiveCheck, in projectID: ProjectID) {
@@ -374,10 +439,11 @@ final class TaskCheckCoordinator {
         onChange?()
     }
 
-    private func release(_ check: ActiveCheck, in projectID: ProjectID) {
+    private func release(_ check: ActiveCheck, in projectID: ProjectID, outcome: BotCheckOutcome = .stopped) {
         guard isActive(check, in: projectID) else { return }
+        check.botRequests.forEach { $0.finish(check.isStopRequested ? .stopped : outcome) }
         deactivate(projectID)
-        if check.rerunsAfterward {
+        if check.rerunsAfterward, queues[projectID]?.contains(where: { $0.taskID == check.taskID }) != true {
             queues[projectID, default: []].append(QueueEntry(taskID: check.taskID, isManual: false))
         }
         startNextCheck(in: projectID)

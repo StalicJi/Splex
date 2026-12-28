@@ -84,6 +84,7 @@ struct BotMessage: Codable, Equatable, Sendable, Identifiable {
     var responder: BotSender?
     var note: String?
     var addedToMemory = false
+    var workID: BotWorkID?
 }
 
 struct BotConversationStatus: Equatable, Sendable {
@@ -98,6 +99,8 @@ struct BotTurnOptions: Sendable {
     var schema: BotTurnSchema?
     var prompt: String?
     var timeout: Duration = BotTurnRequest.defaultTimeout
+    var groupRole: BotGroupRole?
+    var workID: BotWorkID?
 }
 
 enum BotActionError: LocalizedError, Equatable {

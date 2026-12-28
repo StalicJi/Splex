@@ -90,6 +90,7 @@ final class TaskManager {
 
     private(set) var tasks: [TaskModel]
     var onChange: (() -> Void)?
+    var onTaskRemoved: ((TaskID, TaskRemovalReason) -> Void)?
     /// 開始合併（`commitAll` 之前）與丟棄／重試清理（刪 Workspace、worktree 與紀錄之前）都會呼叫並等它返回，
     /// 此時任務已標成進行中；讓檢查先真的停下來，不會和合併搶 index.lock，也不會在被刪掉的 worktree 裡繼續跑（spec 5.3）。
     var onWillReleaseWorktree: ((TaskID) async -> Void)?
@@ -168,12 +169,16 @@ final class TaskManager {
     }
 
     func preview(_ draft: Draft) async -> TaskPreview {
+        await preview(draft, branchNameSource: draft.name)
+    }
+
+    private func preview(_ draft: Draft, branchNameSource: String) async -> TaskPreview {
         let prefix = TaskSlug.branch(for: "")
         // 紀錄以外的 `task/` branch（例如上次留下的）也算用過，日期編號才不會一直撞到「branch 已存在」。
         let taskBranches = draft.repositoryRoot.isEmpty
             ? [] : ((try? await git.localBranches(repository: draft.repositoryRoot)) ?? []).filter { $0.hasPrefix(prefix) }
         let existingSlugs = Set((tasks.map(\.branch) + taskBranches).map { String($0.dropFirst(prefix.count)) })
-        let slug = TaskSlug.resolve(name: draft.name, date: now(), existing: existingSlugs) { [directoryExists] in
+        let slug = TaskSlug.resolve(name: branchNameSource, date: now(), existing: existingSlugs) { [directoryExists] in
             directoryExists(TaskSlug.worktreePath(for: $0, repositoryRoot: draft.repositoryRoot))
         }
         let branch = TaskSlug.branch(for: slug)
@@ -209,12 +214,29 @@ final class TaskManager {
     /// 失敗時倒序移除這次建的 worktree 與 branch，不留下紀錄；branch 或資料夾被外部搶先時這次沒建任何東西，不移除。
     @discardableResult
     func create(_ draft: Draft, origin: TaskOrigin? = nil) async throws -> TaskID {
+        try await create(draft, origin: origin, botName: nil)
+    }
+
+    func createBotTask(repository: String, name: String, prompt: String, botName: String) async throws -> TaskID {
+        let root = try await git.mainWorktreeRoot(containing: repository)
+        let draft = Draft(repositoryRoot: root, baseBranch: "", name: name, prompt: prompt, agentType: .codex)
+        return try await create(draft, origin: nil, botName: botName)
+    }
+
+    private func create(_ draft: Draft, origin: TaskOrigin?, botName: String?) async throws -> TaskID {
         let previous = creationTail
         let creation = Task {
             await previous?.value
             // 排隊期間呼叫端取消了：輪到時直接結束，不碰 git。
             try Task.checkCancellation()
-            return try await self.performCreate(draft, origin: origin)
+            var draft = draft
+            if botName != nil {
+                guard let branch = try await git.currentBranch(repository: draft.repositoryRoot) else {
+                    throw TaskManagerError.invalidDraft("主工作目錄是 detached HEAD，請先切到本機 branch。")
+                }
+                draft.baseBranch = branch
+            }
+            return try await self.performCreate(draft, origin: origin, botName: botName)
         }
         creationTail = Task { _ = await creation.result }
         // 建立在另一個 Task 裡跑，呼叫端（表單按取消）的取消要轉過去，git 才會被中止並回滾。
@@ -225,15 +247,16 @@ final class TaskManager {
         }
     }
 
-    private func performCreate(_ draft: Draft, origin: TaskOrigin?) async throws -> TaskID {
+    private func performCreate(_ draft: Draft, origin: TaskOrigin?, botName: String?) async throws -> TaskID {
         if origin != nil {
             let openedFromCLI = tasks.filter { $0.origin != nil }
             if openedFromCLI.count >= Self.cliTaskLimit { throw TaskManagerError.limitReached(openedFromCLI) }
         }
-        let preview = await preview(draft)
+        let preview = await preview(draft, branchNameSource: botName == nil ? draft.name : "")
         if let problem = preview.problem { throw TaskManagerError.invalidDraft(problem) }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseCommit = try await git.commit(of: draft.baseBranch, repository: draft.repositoryRoot)
+        let baseRef = botName == nil ? draft.baseBranch : "refs/heads/\(draft.baseBranch)"
+        let baseCommit = try await git.commit(of: baseRef, repository: draft.repositoryRoot)
         do {
             try await git.addWorktree(
                 repository: draft.repositoryRoot, path: preview.worktreePath, branch: preview.branch, baseCommit: baseCommit)
@@ -261,8 +284,10 @@ final class TaskManager {
         let checks = project?.checkSettings?.checks ?? []
         let launchPrompt = TaskBrief.launchPrompt(
             description: draft.prompt, criteria: draft.acceptanceCriteria, checks: checks)
-        let firstLaunch: SessionLaunch
-        if origin == nil {
+        let firstLaunch: SessionLaunch?
+        if botName != nil {
+            firstLaunch = nil
+        } else if origin == nil {
             firstLaunch = SessionLaunch(
                 command: Self.launchCommand(for: draft.agentType), environment: [Self.promptEnvironmentKey: launchPrompt])
         } else {
@@ -279,7 +304,7 @@ final class TaskManager {
             workspaceID = try workspaces.createWorkspace(
                 name: name, workingDirectory: preview.worktreePath, linkToProject: false,
                 firstLaunch: firstLaunch,
-                select: origin == nil, projectID: project?.id)
+                select: origin == nil && botName == nil, projectID: project?.id)
         } catch {
             await rollBack(draft, preview)
             throw error
@@ -289,7 +314,7 @@ final class TaskManager {
             id: TaskID(), name: name, prompt: draft.prompt, repositoryRoot: draft.repositoryRoot,
             baseBranch: draft.baseBranch, baseCommit: baseCommit, branch: preview.branch,
             worktreePath: preview.worktreePath, workspaceID: workspaceID, state: .working, createdAt: now(),
-            origin: origin, agentType: draft.agentType)
+            origin: origin, botName: botName, agentType: draft.agentType)
         task.acceptanceCriteria = draft.acceptanceCriteria
         tasks.append(task)
         commit()
@@ -420,6 +445,17 @@ final class TaskManager {
         return "\(task.name)\n\n\(task.prompt)"
     }
 
+    func stagedTaskCommit(_ id: TaskID) -> String? {
+        stagedSquashes[id]?.commit
+    }
+
+    func clearOrphanedBotNames(keeping taskIDs: Set<TaskID>) {
+        let orphans = tasks.indices.filter { tasks[$0].botName != nil && !taskIDs.contains(tasks[$0].id) }
+        guard !orphans.isEmpty else { return }
+        for index in orphans { tasks[index].botName = nil }
+        commit()
+    }
+
     /// 取消 commit 訊息 sheet：還原 squash，任務留在審閱中。
     func cancelMerge(_ id: TaskID) async throws {
         guard let task = task(id), let squash = stagedSquashes.removeValue(forKey: id) else { return }
@@ -493,8 +529,7 @@ final class TaskManager {
         guard !isBusy(id), let task = task(id) else { return }
         switch task.state {
         case .cleanupFailed, .missing:
-            tasks.removeAll { $0.id == id }
-            commit()
+            removeRecord(task, reason: task.mergeCommitted ? .merged : .forgotten)
         case .working, .reviewing:
             return
         }
@@ -531,8 +566,13 @@ final class TaskManager {
                 return
             }
         }
-        tasks.removeAll { $0.id == id }
+        removeRecord(task, reason: task.mergeCommitted ? .merged : .discarded)
+    }
+
+    private func removeRecord(_ task: TaskModel, reason: TaskRemovalReason) {
+        tasks.removeAll { $0.id == task.id }
         commit()
+        onTaskRemoved?(task.id, reason)
     }
 
     static let lateChangesCommitMessage = "Splex: 合併之後才寫入、沒有收進合併的修改"

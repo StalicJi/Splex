@@ -5,13 +5,15 @@ struct BotDocument: VersionedDocument {
     var schemaVersion = currentSchemaVersion
     var bots: [Bot] = []
     var conversations: [BotConversationID: [BotMessage]] = [:]
+    var groups: [BotGroup] = []
+    var works: [BotWork] = []
     private(set) var partialRows = 0
 }
 
 typealias BotRepository = VersionedJSONFile<BotDocument>
 
 extension BotDocument {
-    private enum CodingKeys: String, CodingKey { case schemaVersion, bots, conversations }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, bots, conversations, groups, works }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -20,6 +22,11 @@ extension BotDocument {
         let messageRows = try values.decode([String: BotStoredRow<[BotStoredRow<BotMessage>]>].self, forKey: .conversations)
         bots = botRows.compactMap { $0.value?.bot }
         partialRows = botRows.count - bots.count + botRows.count { $0.value?.partial == true }
+        let groupRows = try values.decodeIfPresent([BotStoredRow<BotGroup>].self, forKey: .groups) ?? []
+        let workRows = try values.decodeIfPresent([BotStoredRow<BotWork>].self, forKey: .works) ?? []
+        groups = groupRows.compactMap(\.value)
+        works = workRows.compactMap(\.value)
+        partialRows += groupRows.count - groups.count + workRows.count - works.count
         for (key, bucket) in messageRows {
             guard let uuid = UUID(uuidString: key), let rows = bucket.value else {
                 partialRows += 1

@@ -187,7 +187,7 @@ final class ControlCommandHandler {
         case .taskNew(let arguments):
             return await createTask(NewRequest(arguments: arguments, cwd: request.cwd, peerPID: request.peerPID), by: requester)
         case .taskList:
-            return .tasks(tasks.tasks.map(currentSummary))
+            return .tasks(tasks.tasks.filter { $0.botName == nil }.map(currentSummary))
         case .taskStatus(let id):
             return taskStatus(id)
         case .taskDiscard(let id):
@@ -214,13 +214,16 @@ final class ControlCommandHandler {
             case .taskWait(let rawIDs, let timeout):
                 let ids = try validatedWaitIDs(rawIDs, kind: .task).map { TaskID($0) }
                 let seconds = try Self.validatedTimeout(timeout)
-                return await register(ids, spelledAs: rawIDs, timeout: seconds, in: taskWaits) {
+                try rejectBotTasks(ids)
+                return try await register(ids, spelledAs: rawIDs, timeout: seconds, in: taskWaits, validate: {
+                    try self.rejectBotTasks(ids)
+                }) {
                     .wait(ControlWaitResult(tasks: $0.summaries, gone: $0.gone, timedOut: $0.timedOut))
                 }
             case .tabWait(let rawIDs, let timeout):
                 let ids = try validatedWaitIDs(rawIDs, kind: .tab).map { TabAgentID($0) }
                 let seconds = try Self.validatedTimeout(timeout)
-                return await register(ids, spelledAs: rawIDs, timeout: seconds, in: tabWaits) {
+                return try await register(ids, spelledAs: rawIDs, timeout: seconds, in: tabWaits) {
                     .tabWait(ControlTabWaitResult(tabs: $0.summaries, gone: $0.gone, timedOut: $0.timedOut))
                 }
             default:
@@ -421,10 +424,17 @@ final class ControlCommandHandler {
 
     // MARK: - status
 
+    private func rejectBotTasks(_ ids: [TaskID]) throws {
+        guard !ids.contains(where: { tasks.task($0)?.botName != nil }) else {
+            throw Rejection(code: .forbidden, message: "這是 Bot 的任務，請在 Splex 的 Bot 畫面查看")
+        }
+    }
+
     private func taskStatus(_ id: String) -> ControlResponse {
         do {
             let taskID = TaskID(try validatedID(id, kind: .task))
             guard let task = tasks.task(taskID) else { throw Rejection(code: .notFound, message: "找不到任務 \(id)") }
+            try rejectBotTasks([taskID])
             return .task(currentSummary(of: task))
         } catch {
             return Self.rejection(for: error).response
@@ -505,7 +515,9 @@ final class ControlCommandHandler {
         do {
             let taskID = TaskID(try validatedID(id, kind: .task))
             guard tasks.task(taskID) != nil else { throw Rejection(code: .notFound, message: "找不到任務 \(id)") }
+            try rejectBotTasks([taskID])
             await refreshAgentStatuses()
+            try rejectBotTasks([taskID])
             guard let current = tasks.task(taskID) else { throw Rejection(code: .notFound, message: "找不到任務 \(id)") }
             task = current
         } catch {
@@ -584,9 +596,11 @@ final class ControlCommandHandler {
 
     private func register<Key: Hashable & Sendable & CustomStringConvertible, Summary: Sendable>(
         _ ids: [Key], spelledAs rawIDs: [String], timeout: TimeInterval, in coordinator: AgentWaitCoordinator<Key, Summary>,
+        validate: () throws -> Void = {},
         response: @escaping @Sendable (WaitOutcome<Summary>) -> ControlResponse
-    ) async -> (UUID?, Task<ControlResponse, Never>) {
+    ) async throws -> (UUID?, Task<ControlResponse, Never>) {
         await refreshAgentStatuses()
+        try validate()
         let (waiterID, result) = coordinator.register(ids: ids, timeout: timeout)
         let spellings = Self.firstSpellings(of: rawIDs)
         return (waiterID, Task {
