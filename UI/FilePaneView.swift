@@ -2,7 +2,7 @@ import AppKit
 
 /// 顯示唯讀檔案內容。檔案換名後以路徑重新查詢，沒有開著的描述子需要保留。
 @MainActor
-final class FilePaneView: NSView, NSTextViewDelegate {
+final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
     let header = FilePaneHeaderView()
     let scroll = NSScrollView()
     let text = FilePaneTextView(frame: .zero)
@@ -19,7 +19,10 @@ final class FilePaneView: NSView, NSTextViewDelegate {
     private var renderRequest: UUID?
     private var rendered: RenderInput?
     private var requested: RenderInput?
+    private var viewportToRestore: CGPoint?
+    private var documentStorage: NSTextStorage?
     private static let viewportLayoutThreshold = 64 * 1024
+    private static let restorationLayoutBatch = 4_096
 
     var onActivate: (() -> Void)?
     var onFollowLink: ((URL) -> Void)?
@@ -63,6 +66,7 @@ final class FilePaneView: NSView, NSTextViewDelegate {
         text.usesFindBar = true
         text.isIncrementalSearchingEnabled = true
         text.delegate = self
+        text.layoutManager?.delegate = self
         text.onActivate = { [weak self] in self?.onActivate?() }
         text.setAccessibilityLabel("檔案內容")
 
@@ -75,6 +79,9 @@ final class FilePaneView: NSView, NSTextViewDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(scrollBoundsDidChange), name: NSView.boundsDidChangeNotification,
             object: scroll.contentView)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrollWillStartLiveScroll), name: NSScrollView.willStartLiveScrollNotification,
+            object: scroll)
 
         notice.font = Typography.text
         notice.textColor = .secondaryLabelColor
@@ -121,10 +128,11 @@ final class FilePaneView: NSView, NSTextViewDelegate {
         let changedFile = self.tabID != tabID || self.state?.path != state.path
         if changedFile {
             stop()
+            viewportToRestore = nil
             requested = nil
             rendered = nil
-            text.string = ""
             scroll.contentView.scroll(to: .zero)
+            replaceText(with: NSAttributedString(), lineStarts: [], sparseLayout: false)
             scroll.isFindBarVisible = false
         }
         self.tabID = tabID
@@ -251,12 +259,17 @@ final class FilePaneView: NSView, NSTextViewDelegate {
         guard let input else {
             renderRequest = nil
             rendered = nil
-            text.string = ""
-            text.setLineNumbers([])
-            updateGutter()
+            viewportToRestore = nil
+            scroll.contentView.scroll(to: .zero)
+            replaceText(with: NSAttributedString(), lineStarts: [], sparseLayout: false)
             return
         }
-        guard input != rendered else { return }
+        if input == rendered {
+            if viewportToRestore != nil {
+                rendering = Task { [weak self] in await self?.restoreViewport() }
+            }
+            return
+        }
         let request = UUID()
         renderRequest = request
         let preparation = Task.detached(priority: .userInitiated) { () -> Prepared in
@@ -274,11 +287,12 @@ final class FilePaneView: NSView, NSTextViewDelegate {
             guard !Task.isCancelled, let self, renderRequest == request else { return }
             let attributed: NSAttributedString
             let sparseLayout = input.text.utf8.count > Self.viewportLayoutThreshold
+            let lineStarts: [Int]
             switch prepared {
             case .preview(let markdown):
                 let content = GitLabMarkdown.render(markdown) { URL(string: $0) }
                 attributed = GitLabDetailView.readingStyled(content)
-                text.setLineNumbers([], sparseLayout: sparseLayout)
+                lineStarts = []
             case .source(let source):
                 let result = NSMutableAttributedString(string: input.text, attributes: [
                     .font: GitStyle.code, .foregroundColor: NSColor.labelColor,
@@ -290,27 +304,80 @@ final class FilePaneView: NSView, NSTextViewDelegate {
                 }
                 result.endEditing()
                 attributed = result
-                text.setLineNumbers(source.starts, sparseLayout: sparseLayout)
+                lineStarts = source.starts
             }
-            replaceText(with: attributed)
+            // 文字變更會讓 TextKit 依可見區重新排版。先把舊的深處座標移開，避免排到新版尚未建立的位置。
+            let origin = viewportToRestore ?? scroll.contentView.bounds.origin
+            viewportToRestore = origin == .zero ? nil : origin
+            if scroll.contentView.bounds.origin != .zero { scroll.contentView.scroll(to: .zero) }
+            replaceText(with: attributed, lineStarts: lineStarts, sparseLayout: sparseLayout)
             rendered = input
+            await restoreViewport()
         }
     }
 
-    private func replaceText(with attributed: NSAttributedString) {
-        let origin = scroll.contentView.bounds.origin
+    private func replaceText(with attributed: NSAttributedString, lineStarts: [Int], sparseLayout: Bool) {
         let selection = text.selectedRange()
-        text.textStorage?.setAttributedString(attributed)
-        if NSMaxRange(selection) <= attributed.length { text.setSelectedRange(selection) }
-        if let layout = text.layoutManager, let container = text.textContainer {
-            let rect = text.convert(scroll.contentView.bounds, from: scroll.contentView)
-                .offsetBy(dx: -text.textContainerOrigin.x, dy: -text.textContainerOrigin.y)
-            layout.ensureLayout(forBoundingRect: rect, in: container)
+        // 換新 storage 會丟棄舊文件的字形快取，避免對已排到深處的舊段落逐一做失效處理。
+        let storage = NSTextStorage(attributedString: attributed)
+        text.layoutManager?.replaceTextStorage(storage)
+        documentStorage = storage
+        text.setLineNumbers(lineStarts, sparseLayout: sparseLayout)
+        if NSMaxRange(selection) <= attributed.length, text.selectedRange() != selection {
+            text.setSelectedRange(selection)
         }
-        scroll.contentView.scroll(to: origin)
-        scroll.reflectScrolledClipView(scroll.contentView)
         text.needsDisplay = true
-        updateGutter()
+        needsLayout = true
+    }
+
+    private func restoreViewport() async {
+        guard let origin = viewportToRestore, let layout = text.layoutManager,
+              let storage = text.textStorage else { return }
+        let clip = scroll.contentView
+        let length = storage.length
+        var needsYield = false
+
+        while !Task.isCancelled, viewportToRestore == origin {
+            let first = layout.firstUnlaidCharacterIndex()
+            let atEnd = first >= length
+            let laidHeight = text.laidOutHeight
+            if atEnd || laidHeight >= origin.y + clip.bounds.height {
+                let height = max(laidHeight, clip.bounds.height)
+                if atEnd || text.frame.height < height {
+                    text.setFrameSize(CGSize(width: text.frame.width, height: height))
+                }
+                let y = min(origin.y, max(0, height - clip.bounds.height))
+                clip.scroll(to: CGPoint(x: origin.x, y: y))
+                scroll.reflectScrolledClipView(clip)
+                viewportToRestore = nil
+                needsLayout = true
+                return
+            }
+            if needsYield {
+                needsYield = false
+                do {
+                    try await Task.sleep(for: .milliseconds(1))
+                } catch {
+                    return
+                }
+                continue
+            }
+            // 沿新版文字順序分批排版，讓 TextKit 每次只處理下一段已知字元，批次間讓主執行緒處理輸入。
+            let count = min(Self.restorationLayoutBatch, length - first)
+            layout.ensureLayout(forCharacterRange: NSRange(location: first, length: count))
+            guard layout.firstUnlaidCharacterIndex() > first else { break }
+            needsYield = true
+        }
+        if !Task.isCancelled { viewportToRestore = nil }
+    }
+
+    nonisolated func layoutManager(
+        _ layoutManager: NSLayoutManager, didCompleteLayoutFor container: NSTextContainer?, atEnd: Bool
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self, text.showsLineNumbers else { return }
+            needsLayout = true
+        }
     }
 
     private func updateGutter() {
@@ -327,6 +394,8 @@ final class FilePaneView: NSView, NSTextViewDelegate {
         // 讓 AppKit 先完成捲動與文字排版，再取這一輪的可見行號。
         needsLayout = true
     }
+
+    @objc private func scrollWillStartLiveScroll() { viewportToRestore = nil }
 
     @objc private func openFileExternally() { openExternally?() }
 }

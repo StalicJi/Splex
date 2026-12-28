@@ -238,6 +238,59 @@ final class FilePaneWindowTests: XCTestCase {
         XCTAssertEqual(meter.count(for: doc), closed)
     }
 
+    func testDeepScrollSurvivesFileEditsAndDisplayModeChanges() async throws {
+        executionTimeAllowance = 60
+        try makeScene()
+        let original = String(repeating: "## 段落\n\n一行說明文字與 `build`。\n\n", count: 2_000)
+        let doc = try file("deep.md", original + "初版")
+        let view = try await open(doc, waitFor: "初版")
+        manager.setFilePaneMode(.source, in: workspace)
+        try await waitFor("原始碼已準備", timeout: 3) { view.text.showsLineNumbers }
+        let container = try XCTUnwrap(view.text.textContainer)
+        let layout = FilePaneLayoutProbe()
+        layout.allowsNonContiguousLayout = true
+        container.replaceLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        let clip = view.scroll.contentView
+        let deep = CGPoint(x: 0, y: 25_000)
+        clip.scroll(to: deep)
+        view.scroll.reflectScrolledClipView(clip)
+        XCTAssertEqual(clip.bounds.minY, deep.y, accuracy: 1)
+        layout.recording = true
+
+        let expanded = original + original.prefix(original.count / 4) + "加長版"
+        try expanded.write(to: doc, atomically: true, encoding: .utf8)
+        try await waitForViewport("加長後留在原捲動位置") {
+            view.text.string.hasSuffix("加長版") && abs(clip.bounds.minY - deep.y) < 1
+        }
+        manager.setFilePaneMode(.preview, in: workspace)
+        try await waitForViewport("預覽保留原捲動位置") {
+            !view.text.showsLineNumbers && view.text.string.hasSuffix("加長版") && abs(clip.bounds.minY - deep.y) < 1
+        }
+        manager.setFilePaneMode(.source, in: workspace)
+        try await waitForViewport("切回原始碼保留原捲動位置") {
+            view.text.showsLineNumbers && view.text.string.hasSuffix("加長版") && abs(clip.bounds.minY - deep.y) < 1
+        }
+        let shortened = String(repeating: "縮短後的一行。\n", count: 100)
+        try shortened.write(to: doc, atomically: true, encoding: .utf8)
+        try await waitForViewport("縮短後停在新檔案的底部") {
+            let bottom = max(0, view.text.frame.height - clip.bounds.height)
+            return view.text.string == shortened && bottom > 0 && abs(clip.bounds.minY - bottom) < 1
+        }
+        XCTAssertTrue(view.text.showsLineNumbers)
+        XCTAssertTrue(layout.replacementLayoutRequests.isEmpty, layout.replacementLayoutRequests.joined(separator: "\n"))
+    }
+
+    private func waitForViewport(
+        _ description: String, file: StaticString = #filePath, line: UInt = #line,
+        _ ready: () -> Bool
+    ) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(4)
+        while !ready(), clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(ready() && clock.now < deadline, description, file: file, line: line)
+    }
+
     func testFilePaneScreenshotsAtRegularAndMinimumWindowSizes() async throws {
         let markdown = """
         # notebox
@@ -316,26 +369,59 @@ final class FilePaneWindowTests: XCTestCase {
             XCTAssertEqual(text.utf8.count, bytes)
             let doc = try file("measure-\(bytes).md", text)
             let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+            let elapsed = Stopwatch()
             manager.openFilePaneLink(TerminalLink(text: doc.path, source: .detected), in: tab) { _ in
                 XCTFail("測量檔案應可開啟")
             }
-            let elapsed = Stopwatch()
-            let deadline = Date().addingTimeInterval(15)
-            let tick = 0.005
-            var longest: TimeInterval = 0
-            var completed = false
-            while Date() < deadline {
-                let start = ProcessInfo.processInfo.systemUptime
-                try await Task.sleep(for: .milliseconds(5))
-                longest = max(longest, ProcessInfo.processInfo.systemUptime - start - tick)
-                if descendants(FilePaneView.self, in: content.view).first?.text.string.hasSuffix(marker) == true {
-                    completed = true
-                    break
-                }
+            let openingPause = try await measureMainThreadPause("初次預覽完成") {
+                self.descendants(FilePaneView.self, in: self.content.view).first?.text.string.hasSuffix(marker) == true
             }
-            XCTAssertTrue(completed)
-            print("FilePanePerformance \(bytes / 1024) KiB：主執行緒單次停頓 \(Int(longest * 1000)) ms，預覽完成 \(elapsed.milliseconds) ms")
+            print("FilePanePerformance \(bytes / 1024) KiB 初次預覽：停頓 \(openingPause) ms，完成 \(elapsed.milliseconds) ms")
+            let view = try XCTUnwrap(descendants(FilePaneView.self, in: content.view).first)
+            let clip = view.scroll.contentView
+            let layout = try XCTUnwrap(view.text.layoutManager)
+            let length = try XCTUnwrap(view.text.textStorage?.length)
+            let target = bytes == 30 * 1024 ? 1_000.0 : 18_000.0
+            while view.text.laidOutHeight < target + clip.bounds.height,
+                  layout.firstUnlaidCharacterIndex() < length {
+                let first = layout.firstUnlaidCharacterIndex()
+                layout.ensureLayout(forCharacterRange: NSRange(location: first, length: min(4_096, length - first)))
+                XCTAssertGreaterThan(layout.firstUnlaidCharacterIndex(), first)
+                guard layout.firstUnlaidCharacterIndex() > first else { break }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            let laidHeight = view.text.laidOutHeight
+            if laidHeight > view.text.frame.height {
+                view.text.setFrameSize(CGSize(width: view.text.frame.width, height: laidHeight))
+            }
+            let end = max(0, clip.documentRect.height - clip.bounds.height)
+            let y = min(target, end)
+            XCTAssertGreaterThan(y, clip.bounds.height, "量測更新前應先捲離第一個可見區")
+            clip.scroll(to: CGPoint(x: 0, y: y))
+            view.scroll.reflectScrolledClipView(clip)
+            let origin = clip.bounds.minY
+            let updatedMarker = "更新完成 \(bytes / 1024)"
+            let updated = String(text.dropLast(marker.count)) + updatedMarker
+            let updateElapsed = Stopwatch()
+            try updated.write(to: doc, atomically: true, encoding: .utf8)
+            let updatePause = try await measureMainThreadPause("捲動後更新並恢復原捲動位置") {
+                view.text.string.hasSuffix(updatedMarker) && abs(clip.bounds.minY - origin) < 1
+            }
+            print("FilePanePerformance \(bytes / 1024) KiB 捲動後更新：停頓 \(updatePause) ms，完成 \(updateElapsed.milliseconds) ms，捲動位置 \(Int(origin)) pt")
         }
+    }
+
+    private func measureMainThreadPause(_ description: String, until complete: () -> Bool) async throws -> Int {
+        let deadline = Date().addingTimeInterval(5)
+        let tick = 0.005
+        var longest: TimeInterval = 0
+        while !complete(), Date() < deadline {
+            let start = ProcessInfo.processInfo.systemUptime
+            try await Task.sleep(for: .milliseconds(5))
+            longest = max(longest, ProcessInfo.processInfo.systemUptime - start - tick)
+        }
+        XCTAssertTrue(complete(), description)
+        return Int(longest * 1000)
     }
 
     private func makeScene(reader: FilePaneReader = FilePaneReader()) throws {
@@ -450,6 +536,31 @@ final class FilePaneWindowTests: XCTestCase {
     private struct Stopwatch {
         let start = ProcessInfo.processInfo.systemUptime
         var milliseconds: Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+    }
+}
+
+private final class FilePaneLayoutProbe: NSLayoutManager {
+    var recording = false
+    private(set) var replacementLayoutRequests: [String] = []
+
+    override func ensureLayout(forBoundingRect bounds: NSRect, in container: NSTextContainer) {
+        guard !recordReplacementLayout("ensureLayout", bounds) else { return }
+        super.ensureLayout(forBoundingRect: bounds, in: container)
+    }
+
+    override func glyphRange(forBoundingRect bounds: NSRect, in container: NSTextContainer) -> NSRange {
+        if recordReplacementLayout("glyphRange", bounds) {
+            return glyphRange(forBoundingRectWithoutAdditionalLayout: bounds, in: container)
+        }
+        return super.glyphRange(forBoundingRect: bounds, in: container)
+    }
+
+    private func recordReplacementLayout(_ name: String, _ bounds: CGRect) -> Bool {
+        guard recording, name == "ensureLayout" || bounds.minY > 1_000,
+              Thread.callStackSymbols.contains(where: { $0.contains("replaceText") }) else { return false }
+        // 攔下會卡住的呼叫，讓舊程式能呈現紅燈並把測試鎖還給下一輪。
+        replacementLayoutRequests.append("\(name) y=\(Int(bounds.minY))，字元數 \(textStorage?.length ?? 0)")
+        return true
     }
 }
 

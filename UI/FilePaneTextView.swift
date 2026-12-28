@@ -44,7 +44,9 @@ final class FilePaneTextView: NSTextView {
 
     func setLineNumbers(_ starts: [Int], sparseLayout: Bool = false) {
         lineStarts = starts
-        layoutManager?.allowsNonContiguousLayout = sparseLayout
+        if let layout = layoutManager, layout.allowsNonContiguousLayout != sparseLayout {
+            layout.allowsNonContiguousLayout = sparseLayout
+        }
         syncContainerWidth()
         needsDisplay = true
     }
@@ -62,11 +64,27 @@ final class FilePaneTextView: NSTextView {
         }
     }
 
+    var laidOutHeight: CGFloat {
+        guard let layout = layoutManager, let container = textContainer, let storage = textStorage else { return 0 }
+        let bottom: CGFloat
+        if layout.firstUnlaidCharacterIndex() >= storage.length {
+            bottom = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
+        } else {
+            // 零散排版的 usedRect 可能含舊估算。只採用從文件開頭連續排完的最後一行。
+            let firstUnlaid = layout.firstUnlaidGlyphIndex()
+            bottom = firstUnlaid > 0
+                ? layout.lineFragmentRect(forGlyphAt: firstUnlaid - 1, effectiveRange: nil, withoutAdditionalLayout: true).maxY
+                : 0
+        }
+        return bottom + textContainerInset.height * 2
+    }
+
     func visibleLineNumbers(in clip: CGRect) -> [FilePaneGutter.Label] {
         guard showsLineNumbers, let layout = layoutManager, let container = textContainer else { return [] }
         let origin = textContainerOrigin
         let visible = clip.offsetBy(dx: -origin.x, dy: -origin.y)
-        let glyphs = layout.glyphRange(forBoundingRect: visible, in: container)
+        let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: visible, in: container)
+        guard glyphs.location != NSNotFound, glyphs.length > 0 else { return [] }
         let characters = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let textLength = (string as NSString).length
 
@@ -80,7 +98,7 @@ final class FilePaneTextView: NSTextView {
         var labels: [FilePaneGutter.Label] = []
         for index in low..<lineStarts.count {
             let offset = lineStarts[index]
-            guard offset <= NSMaxRange(characters) else { break }
+            guard offset < NSMaxRange(characters) || offset == textLength else { break }
             let y: CGFloat
             if offset == textLength {
                 y = layout.extraLineFragmentRect.minY
