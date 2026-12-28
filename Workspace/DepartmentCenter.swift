@@ -88,23 +88,66 @@ final class DepartmentCenter {
     }
 
     func relocateDepartment(
-        _ id: DepartmentID, to workspace: WorkspaceModel, isTaskWorkspace: Bool,
-        afterSaving: () -> Void = {}
+        containing panes: Set<PaneID>, to workspace: WorkspaceModel, isTaskWorkspace: Bool,
+        afterSaving: () -> Void
     ) throws {
-        let index = try departmentIndex(id)
-        let department = departments[index]
-        if isTaskWorkspace {
-            throw DepartmentTransferBlock(
-                departmentName: department.name, workspaceName: workspace.name, reason: .taskWorkspace)
+        let moving = departments.filter { $0.paneID.map(panes.contains) == true }
+        guard let department = moving.first else {
+            afterSaving()
+            return
         }
-        if let occupant = departments.first(where: { $0.workspaceID == workspace.id && $0.id != id }) {
-            throw DepartmentTransferBlock(
-                departmentName: department.name, workspaceName: workspace.name,
-                reason: .occupied(departmentName: occupant.name))
+        if let reason = transferBlock(for: department.id, to: workspace.id, isTaskWorkspace: isTaskWorkspace) {
+            throw DepartmentTransferBlock(departmentName: department.name, workspaceName: workspace.name, reason: reason)
         }
+        guard moving.count == 1 else { throw DepartmentError.workspaceAlreadyHasDepartment }
+        guard department.workspaceID != workspace.id else {
+            afterSaving()
+            return
+        }
+        let index = try departmentIndex(department.id)
         try change(savingWith: saveImmediately, afterSaving: afterSaving) {
             $0.departments.elements[index].workspaceID = workspace.id
         }
+    }
+
+    func repairWorkspaceRegistrations(
+        destinationFor: (Department) -> WorkspaceID?, isTaskWorkspace: @MainActor (WorkspaceID) -> Bool
+    ) throws {
+        var relocations: [DepartmentID: WorkspaceID] = [:]
+        for department in departments {
+            relocations[department.id] = destinationFor(department)
+        }
+
+        // 以整批搬完後的位置判斷佔用。每次排除不能搬的部門，再檢查它們會留下的登記位置。
+        // 仍可搬的部門一起存檔，讓連鎖搬移和位置互換都能在這次啟動完成。
+        while !relocations.isEmpty {
+            let proposed = relocations
+            relocations = proposed.filter { id, target in
+                transferBlock(for: id, to: target, isTaskWorkspace: isTaskWorkspace(target), proposed: proposed) == nil
+            }
+            if relocations.count == proposed.count { break }
+        }
+
+        guard !relocations.isEmpty else { return }
+        try change(savingWith: saveImmediately) { updated in
+            for index in updated.departments.elements.indices {
+                let id = updated.departments.elements[index].id
+                if let target = relocations[id] {
+                    updated.departments.elements[index].workspaceID = target
+                }
+            }
+        }
+    }
+
+    private func transferBlock(
+        for id: DepartmentID, to target: WorkspaceID, isTaskWorkspace: Bool,
+        proposed: [DepartmentID: WorkspaceID] = [:]
+    ) -> DepartmentTransferBlock.Reason? {
+        if isTaskWorkspace { return .taskWorkspace }
+        let occupant = departments.first {
+            $0.id != id && (proposed[$0.id] ?? $0.workspaceID) == target
+        }
+        return occupant.map { .occupied(departmentName: $0.name) }
     }
 
     func removeDepartment(_ id: DepartmentID) throws {

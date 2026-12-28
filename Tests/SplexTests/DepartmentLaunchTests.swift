@@ -380,6 +380,55 @@ final class DepartmentLaunchTests: XCTestCase {
         XCTAssertEqual(changes, 0, "第二次啟動不應再次寫入部門")
     }
 
+    func testStartupRepairsDepartmentChainInEitherRegistrationOrder() throws {
+        for reversed in [false, true] {
+            try verifyDepartmentRepairs([(0, 1, 1), (1, 2, 2)], reversed: reversed)
+        }
+    }
+
+    func testStartupRepairsDepartmentsThatSwappedWorkspacesTogether() throws {
+        try verifyDepartmentRepairs([(0, 1, 1), (1, 0, 0)])
+    }
+
+    func testStartupKeepsDepartmentChainWhenLastWorkspaceRemainsOccupied() throws {
+        for occupantHasPane in [false, true] {
+            try verifyDepartmentRepairs([(0, 1, 0), (1, 2, 1), (2, occupantHasPane ? 2 : nil, 2)])
+        }
+    }
+
+    private func verifyDepartmentRepairs(
+        _ placements: [(registered: Int, pane: Int?, expected: Int)], reversed: Bool = false
+    ) throws {
+        let store = try DepartmentTestScene()
+        let previous = makeManager(engine: FakeTerminalEngine(), center: store.center)
+        let workspaces = try ["A", "B", "C"].map {
+            try previous.createWorkspace(name: $0, workingDirectory: "/fixture", linkToProject: false)
+        }
+        let panes = try workspaces.map { try XCTUnwrap(previous.workspace($0)?.selectedTab?.activePaneID) }
+        let registrationOrder = reversed ? Array(placements.reversed()) : placements
+        let expected = try registrationOrder.map { placement in
+            let department = try store.center.createDepartment(DepartmentDraft(
+                name: "部門 \(placement.registered + 1)", duty: "測試", workspaceID: workspaces[placement.registered],
+                agentType: .claude, paneID: placement.pane.map { panes[$0] } ?? PaneID()))
+            return (department.id, workspaces[placement.expected])
+        }
+        previous.prepareForTermination()
+        let center = try store.reload()
+        let manager = makeManager(previous.document, engine: FakeTerminalEngine(), center: center)
+        manager.restoreSessionsFromLastRun()
+
+        let persisted = try store.reload()
+        for (id, target) in expected {
+            XCTAssertEqual(persisted.departments.first { $0.id == id }?.workspaceID, target,
+                           "第一次啟動就應保存可修復的部門位置")
+        }
+        var changes = 0
+        persisted.onChange = { changes += 1 }
+        let second = makeManager(previous.document, engine: FakeTerminalEngine(), center: persisted)
+        second.restoreSessionsFromLastRun()
+        XCTAssertEqual(changes, 0, "第二次啟動不應再更新部門")
+    }
+
     private func makeManager(
         _ document: WorkspaceDocument = WorkspaceDocument(), engine: FakeTerminalEngine, center: DepartmentCenter,
         socket: String = "/tmp/fixture.sock", environment: (@MainActor (SessionID, [String: String]) -> [String: String])? = nil

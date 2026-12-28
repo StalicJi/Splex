@@ -921,12 +921,11 @@ final class WorkspaceManager {
             self.pendingAttention.reassign(Set(moved.paneSessions.values), to: target)
             self.document.selectedWorkspaceID = target
         }
-        if let departments, let department = departments.departments.first(where: { department in
-            department.workspaceID == source && department.paneID.map { moved.paneSessions[$0] != nil } == true
-        }) {
+        if let departments {
             // 部門存檔成功後才搬窗格，讓部門的變更通知能在新位置找到同一個 Session。
             try departments.relocateDepartment(
-                department.id, to: destination, isTaskWorkspace: isTaskWorkspace(target), afterSaving: applyMove)
+                containing: Set(moved.paneSessions.keys), to: destination, isTaskWorkspace: isTaskWorkspace(target),
+                afterSaving: applyMove)
         } else {
             applyMove()
         }
@@ -1060,19 +1059,14 @@ final class WorkspaceManager {
     }
 
     private func repairDepartmentWorkspaces() {
-        guard let departments else { return }
-        for department in departments.departments {
-            guard let pane = department.paneID,
-                  workspace(department.workspaceID)?.tabIndex(containing: pane) == nil,
-                  let current = workspaceID(containing: .pane(pane)), let destination = workspace(current) else { continue }
-            do {
-                try departments.relocateDepartment(
-                    department.id, to: destination, isTaskWorkspace: isTaskWorkspace(current))
-            } catch is DepartmentTransferBlock {
-                continue
-            } catch {
-                Self.logger.error("修復部門的 Workspace 失敗：\(error.localizedDescription, privacy: .public)")
-            }
+        do {
+            try departments?.repairWorkspaceRegistrations(destinationFor: { department in
+                guard let pane = department.paneID,
+                      workspace(department.workspaceID)?.tabIndex(containing: pane) == nil else { return nil }
+                return workspaceID(containing: .pane(pane))
+            }, isTaskWorkspace: isTaskWorkspace)
+        } catch {
+            Self.logger.error("修復部門的 Workspace 失敗：\(error.localizedDescription, privacy: .public)")
         }
     }
 
