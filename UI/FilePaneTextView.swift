@@ -40,8 +40,14 @@ final class FilePaneTextView: NSTextView {
     var onActivate: (() -> Void)?
     private var lineStarts: [Int] = []
     var showsLineNumbers: Bool { !lineStarts.isEmpty }
-    var gutterWidth: CGFloat {
-        showsLineNumbers ? max(36, Spacing.small * 2 + CGFloat(String(lineStarts.count).count) * 7) : 0
+    var gutterWidth: CGFloat { gutterWidth(for: lineStarts.count) }
+
+    private func gutterWidth(for lineCount: Int) -> CGFloat {
+        lineCount == 0 ? 0 : max(36, Spacing.small * 2 + CGFloat(String(lineCount).count) * 7)
+    }
+
+    func containerWidth(for lineCount: Int) -> CGFloat {
+        max(1, bounds.width - textContainerInset.width * 2 - gutterWidth(for: lineCount))
     }
 
     override var textContainerOrigin: NSPoint {
@@ -58,6 +64,14 @@ final class FilePaneTextView: NSTextView {
         needsDisplay = true
     }
 
+    func attachPreparedContainer(_ container: NSTextContainer, lineStarts: [Int]) {
+        textContainer?.textView = nil
+        self.lineStarts = lineStarts
+        container.textView = self
+        syncContainerWidth()
+        needsDisplay = true
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         syncContainerWidth()
@@ -65,14 +79,19 @@ final class FilePaneTextView: NSTextView {
 
     private func syncContainerWidth() {
         guard let container = textContainer else { return }
-        let width = max(1, bounds.width - textContainerInset.width * 2 - gutterWidth)
+        let width = containerWidth(for: lineStarts.count)
         if container.containerSize.width != width {
             container.containerSize = CGSize(width: width, height: CGFloat.greatestFiniteMagnitude)
         }
     }
 
     var laidOutHeight: CGFloat {
-        guard let layout = layoutManager, let container = textContainer, let storage = textStorage else { return 0 }
+        guard let container = textContainer else { return 0 }
+        return Self.laidOutHeight(in: container, inset: textContainerInset.height)
+    }
+
+    static func laidOutHeight(in container: NSTextContainer, inset: CGFloat) -> CGFloat {
+        guard let layout = container.layoutManager, let storage = layout.textStorage else { return 0 }
         let bottom: CGFloat
         if layout.firstUnlaidCharacterIndex() >= storage.length {
             bottom = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
@@ -83,7 +102,7 @@ final class FilePaneTextView: NSTextView {
                 ? layout.lineFragmentRect(forGlyphAt: firstUnlaid - 1, effectiveRange: nil, withoutAdditionalLayout: true).maxY
                 : 0
         }
-        return bottom + textContainerInset.height * 2
+        return bottom + inset * 2
     }
 
     func visibleLineNumbers(in clip: CGRect) -> [FilePaneGutter.Label] {
@@ -133,13 +152,53 @@ final class FilePaneTextView: NSTextView {
         return true
     }
 
+    func replaceDocument(preservingSelection: Bool, length: Int, apply: () -> Void) {
+        let maximum = min(textStorage?.length ?? 0, length)
+        let selection = preservingSelection ? selections(clampedTo: maximum) : [NSValue(range: NSRange(location: 0, length: 0))]
+        if selectedRanges != selection { selectedRanges = selection }
+        apply()
+        if selectedRanges != selection { selectedRanges = selection }
+    }
+
+    private func selections(clampedTo length: Int) -> [NSValue] {
+        let ranges = selectedRanges.map { value in
+            let range = value.rangeValue
+            let start = min(max(0, range.location), length)
+            return NSRange(location: start, length: min(max(0, range.length), length - start))
+        }
+        let selected = ranges.filter { $0.length > 0 }
+        return (selected.isEmpty ? [ranges.first ?? NSRange(location: 0, length: 0)] : selected).map { NSValue(range: $0) }
+    }
+
+    private var hasValidSelections: Bool {
+        guard let length = textStorage?.length, !selectedRanges.isEmpty else { return false }
+        return selectedRanges.allSatisfy {
+            let range = $0.rangeValue
+            return range.location >= 0 && range.location <= length && range.length >= 0
+                && range.length <= length - range.location
+        }
+    }
+
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        hasValidSelections ? super.writablePasteboardTypes : []
+    }
+
+    override func copy(_ sender: Any?) {
+        if hasValidSelections { super.copy(sender) }
+    }
+
     override func writeSelection(to pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard hasValidSelections else { return false }
         guard type == .string else { return super.writeSelection(to: pasteboard, type: type) }
         let selection = selectedRange()
-        let content = string as NSString
-        guard selection.location != NSNotFound, selection.length > 0,
-              NSMaxRange(selection) <= content.length else { return false }
-        return pasteboard.setString(content.substring(with: selection), forType: .string)
+        guard selection.length > 0, let storage = textStorage else { return false }
+        return pasteboard.setString(storage.mutableString.substring(with: selection), forType: .string)
+    }
+
+    override func performTextFinderAction(_ sender: Any?) {
+        guard let length = textStorage?.length else { return }
+        if !hasValidSelections { selectedRanges = selections(clampedTo: length) }
+        super.performTextFinderAction(sender)
     }
 
     func find(_ action: NSTextFinder.Action) {

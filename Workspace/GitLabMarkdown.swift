@@ -32,6 +32,31 @@ enum GitLabMarkdown {
         fileprivate let blocks: [Block]?
     }
 
+    static func changedFinalParagraph(from previous: Prepared, to next: Prepared) -> (old: String, new: String)? {
+        // Markdown 的文件內參照可能改變前段的連結，因此來源和解析結果都要一致。
+        guard let previousBlocks = previous.blocks, let nextBlocks = next.blocks,
+              let old = plainFinalParagraph(previousBlocks.last), let new = plainFinalParagraph(nextBlocks.last),
+              let before = sourceBeforeFinalParagraph(old, in: previous.text),
+              let after = sourceBeforeFinalParagraph(new, in: next.text), before.elementsEqual(after),
+              previousBlocks.dropLast() == nextBlocks.dropLast() else { return nil }
+        return (old, new)
+    }
+
+    private static func plainFinalParagraph(_ block: Block?) -> String? {
+        guard let block, block.components == [.paragraph], block.runs.count == 1, let run = block.runs.first,
+              run.intent.isEmpty, run.link == nil, run.imageReference == nil,
+              run.text.utf16.count <= 4_096 else { return nil }
+        return run.text
+    }
+
+    private static func sourceBeforeFinalParagraph(_ paragraph: String, in text: String) -> String.UTF8View.SubSequence? {
+        let bytes = text.utf8
+        guard let end = bytes.lastIndex(where: { $0 != 0x0A && $0 != 0x0D }) else { return nil }
+        let body = bytes[...end]
+        guard body.suffix(paragraph.utf8.count).elementsEqual(paragraph.utf8) else { return nil }
+        return body.dropLast(paragraph.utf8.count)
+    }
+
     nonisolated static func prepare(_ markdown: String, trimOnlyBareWebLinks: Bool = false) -> Prepared {
         let text = removingImageAttributes(from: convertingHTMLImages(in: markdown.replacingOccurrences(of: "\r\n", with: "\n")))
         var options = AttributedString.MarkdownParsingOptions(
@@ -308,7 +333,7 @@ enum GitLabMarkdown {
         let resolveLink: (String) -> URL?
     }
 
-    fileprivate struct InlineRun: Sendable {
+    fileprivate struct InlineRun: Equatable, Sendable {
         let text: String
         let intent: InlinePresentationIntent
         let link: String?
@@ -318,13 +343,13 @@ enum GitLabMarkdown {
     }
 
     /// 儲存格所在的列（以列的 identity 區分，標題列另外標記）與欄。
-    fileprivate struct TableCellPosition: Sendable {
+    fileprivate struct TableCellPosition: Equatable, Sendable {
         let rowIdentity: Int
         let isHeader: Bool
         let column: Int
     }
 
-    fileprivate struct Block: Sendable {
+    fileprivate struct Block: Equatable, Sendable {
         let key: Int
         let components: [PresentationIntent.Kind]
         let listItemIdentities: [Int]

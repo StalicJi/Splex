@@ -47,7 +47,7 @@ final class FilePaneWindowTests: XCTestCase {
         ```
 
         ![截圖](pic.png)
-        [下一份](next.md#段落)
+        [下一份](next.md?x=1#段落)
         [網站](https://example.com)
         [本機](file:///不存在的檔案.txt)
         [自訂](sample://target)
@@ -540,13 +540,202 @@ final class FilePaneWindowTests: XCTestCase {
     }
 
     private func waitForViewport(
-        _ description: String, file: StaticString = #filePath, line: UInt = #line,
+        _ description: String, timeout: Duration = .seconds(4), file: StaticString = #filePath, line: UInt = #line,
         _ ready: () -> Bool
     ) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(4)
+        let deadline = clock.now + timeout
         while !ready(), clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(ready() && clock.now < deadline, description, file: file, line: line)
+    }
+
+    func testReplacingFileContentsKeepsCopyAndFindSelectionInBounds() async throws {
+        try makeScene()
+        let original = String(repeating: "let value = 1 // 可搜尋\n", count: 900) + "原始長檔"
+        let swift = try file("selection.swift", original)
+        let view = try await open(swift, waitFor: "原始長檔")
+        window.makeFirstResponder(view.text)
+        view.text.find(.showFindInterface)
+        XCTAssertTrue(view.scroll.isFindBarVisible)
+        let deep = NSRange(location: 9_000, length: 40)
+        view.text.setSelectedRange(deep)
+
+        let short = "let short = 1\n"
+        try short.write(to: swift, atomically: true, encoding: .utf8)
+        try await waitFor("檔案已有縮短的內容", timeout: 2) { view.text.string == short }
+        try checkCopyAndFind(in: view, expecting: NSRange(location: short.utf16.count, length: 0))
+
+        view.text.setSelectedRange(NSRange(location: 4, length: 5))
+        try "".write(to: swift, atomically: true, encoding: .utf8)
+        try await waitFor("檔案內容已清空", timeout: 2) { view.text.string.isEmpty }
+        try checkCopyAndFind(in: view, expecting: NSRange(location: 0, length: 0))
+
+        let markdown = String(repeating: "[連結](guides/example.md)\n\n", count: 450) + "連結文件末尾"
+        let doc = try file("selection.md", markdown)
+        _ = try await open(doc, waitFor: "連結文件末尾")
+        manager.setFilePaneMode(.source, in: workspace)
+        try await waitFor("切到原始碼", timeout: 2) { view.text.string == markdown }
+        view.text.setSelectedRange(deep)
+        manager.setFilePaneMode(.preview, in: workspace)
+        try await waitFor("切到較短的預覽", timeout: 2) { !view.text.showsLineNumbers && view.text.string.hasSuffix("連結文件末尾") }
+        let previewLength = try XCTUnwrap(view.text.textStorage?.length)
+        try checkCopyAndFind(in: view, expecting: NSRange(location: previewLength, length: 0))
+
+        view.text.setSelectedRange(NSRange(location: 10, length: 5))
+        _ = try await open(try file("replacement.txt", "另一個檔案"), waitFor: "另一個檔案")
+        try checkCopyAndFind(in: view, expecting: NSRange(location: 0, length: 0))
+    }
+
+    private func checkCopyAndFind(in view: FilePaneView, expecting expected: NSRange) throws {
+        let length = try XCTUnwrap(view.text.textStorage?.length)
+        let selection = view.text.selectedRange()
+        XCTAssertEqual(selection, expected)
+        // 基準版會在後續 AppKit 動作丟例外。先驗證不變條件，讓紅燈以斷言失敗結束。
+        guard selection.location <= length, selection.length <= length - selection.location else { return }
+        _ = view.text.writablePasteboardTypes
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertFalse(view.text.writeSelection(to: pasteboard, type: .string))
+        view.text.findNext(nil)
+        view.text.findPrevious(nil)
+        view.text.searchSelection(nil)
+    }
+
+    func testClosingFilePaneReleasesItsDocument() async throws {
+        try makeScene()
+        let doc = try file("closed.txt", "關閉後應釋放這份文字")
+        let view = try await open(doc, waitFor: "關閉後應釋放這份文字")
+        weak var storage = view.text.textStorage
+        XCTAssertNotNil(storage)
+        XCTAssertTrue(manager.closeFilePane(in: workspace))
+        XCTAssertTrue(view.isHidden)
+        XCTAssertTrue(view.text.string.isEmpty)
+        try await waitFor("原先的文字儲存已釋放", timeout: 1) { storage == nil }
+    }
+
+    func testDeepPreviewUpdateKeepsViewportUntilReplacementIsReady() async throws {
+        try makeScene()
+        let paragraph = "## 標題\n\n**說明**與 [文件](guide.md)，以及 `swift build`。\n\n- 項目\n- 下一項\n\n"
+        let body = String(repeating: paragraph, count: 499_950 / paragraph.utf8.count)
+        let doc = try file("atomic.md", body + "舊版尾端")
+        let view = try await open(doc, waitFor: "舊版尾端")
+        let target = try scrollDeep(in: view)
+        let clip = view.scroll.contentView
+        XCTAssertGreaterThan(target, 50_000)
+
+        let revisedBody = "## 更新" + body.dropFirst("## 標題".count)
+        let clock = ContinuousClock()
+        let start = clock.now
+        try (revisedBody + "新版尾端").write(to: doc, atomically: true, encoding: .utf8)
+        var jumped = false
+        try await waitForViewport("原位置顯示新版") {
+            jumped = jumped || abs(clip.bounds.minY - target) > 1
+            return view.text.string.hasSuffix("新版尾端") && abs(clip.bounds.minY - target) < 1
+        }
+        let duration = start.duration(to: clock.now)
+        print("FilePaneRound3 500 KB 更新位置 \(Int(target)) pt，延遲 \(duration)，有跳動 \(jumped)")
+        XCTAssertFalse(jumped, "離屏排版期間應留在原本的畫面")
+        try assertVisibleFileGlyphs(in: view)
+        #if !DEBUG
+        XCTAssertLessThanOrEqual(duration, .seconds(2))
+        #endif
+
+        let versions = (1...5).map { String(format: "REV%02d", $0) }
+        let writer = Task.detached { () throws -> [String: ContinuousClock.Instant] in
+            var times: [String: ContinuousClock.Instant] = [:]
+            let clock = ContinuousClock()
+            let start = clock.now
+            for (index, version) in versions.enumerated() {
+                try await clock.sleep(until: start + .seconds(index))
+                times[version] = clock.now
+                try (revisedBody + version).write(to: doc, atomically: true, encoding: .utf8)
+            }
+            return times
+        }
+        defer { writer.cancel() }
+        var shown: [String: ContinuousClock.Instant] = [:]
+        try await waitForViewport("連續改寫後顯示最後一版", timeout: .seconds(12)) {
+            jumped = jumped || abs(clip.bounds.minY - target) > 1
+            guard let storage = view.text.textStorage, storage.length >= 5 else { return false }
+            let marker = storage.mutableString.substring(from: storage.length - 5)
+            if versions.contains(marker), shown[marker] == nil { shown[marker] = clock.now }
+            return shown[versions[versions.count - 1]] != nil
+        }
+        let writes = try await writer.value
+        let latencies = versions.compactMap { version -> Duration? in
+            guard let written = writes[version], let displayed = shown[version] else { return nil }
+            return written.duration(to: displayed)
+        }
+        print("FilePaneRound3 500 KB 深處連續覆寫：\(latencies.count)/\(versions.count) 版，延遲 \(latencies)，有跳動 \(jumped)")
+        XCTAssertFalse(jumped)
+        #if !DEBUG
+        XCTAssertEqual(latencies.count, versions.count)
+        XCTAssertLessThanOrEqual(latencies.max() ?? .seconds(99), .seconds(2))
+        #endif
+    }
+
+    func testLargeSourceUpdateKeepsOldDocumentAndFollowsKeyboardScroll() async throws {
+        executionTimeAllowance = 60
+        try makeScene()
+        let line = "let value = Foundation.Data(count: 12) // 說明\n"
+        let body = String(repeating: line, count: 1_899_950 / line.utf8.count)
+        let doc = try file("keyboard.swift", body + "舊版尾端")
+        let view = try await open(doc, waitFor: "舊版尾端")
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+        let oldStorage = try XCTUnwrap(view.text.textStorage)
+        XCTAssertTrue(window.makeFirstResponder(view.text))
+        let oldY = try scrollDeep(in: view)
+        let clip = view.scroll.contentView
+        XCTAssertGreaterThan(oldY, 100_000)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        try (body + "新版尾端").write(to: doc, atomically: true, encoding: .utf8)
+        try await waitFor("已讀入新版，準備離屏排版", timeout: 3) {
+            guard case .text(let source, _, _) = self.manager.contents(ofFilePaneIn: tab).latest?.content else { return false }
+            return source.hasSuffix("新版尾端")
+        }
+        XCTAssertTrue(view.text.textStorage === oldStorage)
+        XCTAssertEqual(clip.bounds.minY, oldY, accuracy: 1)
+        try assertVisibleFileGlyphs(in: view)
+        XCTAssertTrue(view.text.tryToPerform(#selector(NSResponder.scrollPageUp(_:)), with: nil))
+        try await waitForViewport("鍵盤向上捲動") { clip.bounds.minY < oldY - 10 }
+        try await Task.sleep(for: .milliseconds(200))
+        let keyboardY = clip.bounds.minY
+        XCTAssertGreaterThan(keyboardY, 100_000)
+
+        var jumpedToTop = false
+        try await waitForViewport("新版採用鍵盤移動後的位置", timeout: .seconds(12)) {
+            jumpedToTop = jumpedToTop || clip.bounds.minY < 100
+            return view.text.string.hasSuffix("新版尾端") && abs(clip.bounds.minY - keyboardY) < 1
+        }
+        print("FilePaneRound3 1.9 MB 更新，鍵盤位置 \(Int(oldY))→\(Int(keyboardY))→\(Int(clip.bounds.minY)) pt，延遲 \(start.duration(to: clock.now))，有跳動 \(jumpedToTop)")
+        XCTAssertFalse(jumpedToTop)
+        try assertVisibleFileGlyphs(in: view)
+    }
+
+    private func scrollDeep(in view: FilePaneView) throws -> CGFloat {
+        let layout = try XCTUnwrap(view.text.layoutManager)
+        let length = try XCTUnwrap(view.text.textStorage?.length)
+        layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: length))
+        XCTAssertGreaterThanOrEqual(layout.firstUnlaidCharacterIndex(), length)
+        let clip = view.scroll.contentView
+        let height = max(view.text.laidOutHeight, clip.bounds.height)
+        view.text.setFrameSize(CGSize(width: view.text.frame.width, height: height))
+        let origin = ((height - clip.bounds.height) * 0.9).rounded()
+        clip.scroll(to: CGPoint(x: 0, y: origin))
+        view.scroll.reflectScrolledClipView(clip)
+        XCTAssertEqual(clip.bounds.minY, origin, accuracy: 1)
+        return origin
+    }
+
+    private func assertVisibleFileGlyphs(in view: FilePaneView) throws {
+        let clip = view.scroll.contentView
+        let visible = view.text.convert(clip.bounds, from: clip)
+            .offsetBy(dx: -view.text.textContainerOrigin.x, dy: -view.text.textContainerOrigin.y)
+        let layout = try XCTUnwrap(view.text.layoutManager)
+        let container = try XCTUnwrap(view.text.textContainer)
+        XCTAssertGreaterThan(layout.glyphRange(forBoundingRectWithoutAdditionalLayout: visible, in: container).length, 0)
     }
 
     func testFilePaneScreenshotsAtRegularAndMinimumWindowSizes() async throws {

@@ -300,6 +300,20 @@ final class GitLabMarkdownTests: XCTestCase {
                        URL(string: "https://h.test/prefix/grp/sub/proj/-/uploads/abc/f.png"))
     }
 
+    func testChangedFinalParagraphRequiresAnUnchangedParsedPrefix() {
+        func prepare(_ markdown: String) -> GitLabMarkdown.Prepared {
+            GitLabMarkdown.prepare(markdown, trimOnlyBareWebLinks: true)
+        }
+
+        let prefix = "## 標題\n\n- **內容**與 [連結](guide.md)\n\n"
+        let old = prepare(prefix + "狀態一\n")
+        let change = GitLabMarkdown.changedFinalParagraph(from: old, to: prepare(prefix + "狀態二\n\n"))
+        XCTAssertEqual(change?.old, "狀態一")
+        XCTAssertEqual(change?.new, "狀態二")
+        XCTAssertNil(GitLabMarkdown.changedFinalParagraph(from: old, to: prepare(prefix + "**狀態二**")))
+        XCTAssertNil(GitLabMarkdown.changedFinalParagraph(from: old, to: prepare("## 另一個標題\n\n狀態二")))
+    }
+
     func testLinksUseResolvedURL() {
         let text = render("[附件](/uploads/def/a.pdf)")
         XCTAssertEqual(text.attribute(.link, at: 0, effectiveRange: nil) as? URL,

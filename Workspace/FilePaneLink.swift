@@ -11,8 +11,8 @@ enum FilePaneLink: Equatable {
             self = .ignore
         } else if url.scheme != nil || url.host != nil {
             self = .system(TerminalLink(text: reference, source: .osc8))
-        } else if url.query != nil {
-            // 查詢沿用 TerminalLink 的檔案網址檢查。
+        } else if url.query != nil && url.path.isEmpty {
+            // 沒有檔名時保留原本的網址檢查。
             let absolute = URL(string: reference, relativeTo: document)?.absoluteString ?? reference
             self = .system(TerminalLink(text: absolute, source: .osc8))
         } else {

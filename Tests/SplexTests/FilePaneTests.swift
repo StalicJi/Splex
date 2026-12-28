@@ -199,6 +199,7 @@ final class FilePaneTests: XCTestCase {
         }
         XCTAssertEqual(try destination("#paragraph"), .ignore)
         XCTAssertEqual(try destination("next.md"), .preview(TerminalLink(text: next.path, source: .detected)))
+        XCTAssertEqual(try destination("next.md?x=1"), .preview(TerminalLink(text: next.path, source: .detected)))
         for url in ["https://example.com", "http://example.com", next.absoluteString, "thing://target", "javascript:fake()"] {
             XCTAssertEqual(try destination(url), .system(TerminalLink(text: url, source: .osc8)))
         }
