@@ -26,7 +26,10 @@ final class WorkspaceContentViewController: NSViewController {
         title: "重新啟動已結束的終端機", target: self, action: #selector(restartStoppedSessions))
     private var statusBar = NSView()
     private let tabStrip = TabStripView()
-    private(set) lazy var departmentHistory: DepartmentHistoryView? = manager.departments.map { _ in DepartmentHistoryView() }
+    let readingZoom: ReadingZoom
+    private(set) lazy var departmentHistory: DepartmentHistoryView? = manager.departments.map { _ in
+        DepartmentHistoryView(readingZoom: readingZoom)
+    }
     private(set) var isShowingDepartments = false
     var onDepartmentVisibilityChange: (() -> Void)?
     /// 作用中窗格的捲動緩衝搜尋列，在標題列 Tab 列的右端；只在那個窗格搜尋中時出現。
@@ -134,13 +137,14 @@ final class WorkspaceContentViewController: NSViewController {
         manager: WorkspaceManager, terminalBackground: NSColor? = nil,
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         reviewComments: ReviewCommentBook, gitLab: GitLabBoard, gitHub: GitLabBoard, scopeResolver: IssueScopeResolver,
-        issueListDefaults: UserDefaults = .standard
+        issueListDefaults: UserDefaults = .standard, readingZoom: ReadingZoom = ReadingZoom()
     ) {
         self.manager = manager
         gitLabBoard = gitLab
         gitHubBoard = gitHub
         self.scopeResolver = scopeResolver
         self.issueListDefaults = issueListDefaults
+        self.readingZoom = readingZoom
         gitHistory = GitHistoryViewController(makeRepository: makeGitRepository)
         review = TaskReviewViewController(comments: reviewComments)
         self.reviewComments = reviewComments

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 @MainActor
 final class DepartmentHistoryView: NSView, NSTextViewDelegate {
@@ -48,6 +49,32 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         let offset: CGFloat
     }
 
+    @MainActor
+    private struct HistoryFonts {
+        let body: NSFont
+        let metadata: NSFont
+        let author: NSFont
+        let time: NSFont
+        let timeWidth: CGFloat
+        let enlarged: Bool
+
+        init(_ pointSize: Int) {
+            let size = CGFloat(pointSize)
+            let delta = size - ReadingType.bodySize
+            body = NSFont.systemFont(ofSize: size)
+            metadata = NSFont.systemFont(ofSize: Typography.text.pointSize + delta)
+            author = NSFont.systemFont(ofSize: Typography.textEmphasized.pointSize + delta, weight: .semibold)
+            time = NSFont.monospacedSystemFont(ofSize: Typography.data.pointSize + delta, weight: .regular)
+            timeWidth = ceil(42 * time.pointSize / Typography.data.pointSize)
+            enlarged = delta > 0
+        }
+    }
+
+    private struct ScalableView {
+        let view: NSView
+        let applyFonts: (HistoryFonts) -> Void
+    }
+
     private struct Draft {
         var text = ""
         var recipient: DepartmentRecipient
@@ -76,6 +103,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     private let emptyMessage = DepartmentViews.label("", color: .secondaryLabelColor)
     private let emptyAction = DepartmentButton("")
     private let paper = DepartmentSurface(fill: Chrome.panel, radius: 8)
+    private let readingZoom: ReadingZoom
+    private var zoomObservation: AnyCancellable?
+    private var fonts: HistoryFonts
+    private var rowViews: [ScalableView] = []
     private var renderedRows: [Row] = []
     private var renderedParticipants: [DepartmentParticipant] = []
     private var renderedEnded = false
@@ -99,8 +130,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     var onSend: ((DepartmentConversationID, DepartmentRecipient, String) throws -> Void)?
     var onClose: (() -> Void)?
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    init(readingZoom: ReadingZoom = ReadingZoom()) {
+        self.readingZoom = readingZoom
+        fonts = HistoryFonts(readingZoom.pointSize)
+        super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier("department-history")
         setAccessibilityLabel("往來紀錄")
 
@@ -129,6 +162,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         let composerArea = makeComposer()
         let footer = DepartmentViews.row([footerBadge, footerStatus, DepartmentViews.spacer(), footerCount])
         footer.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
+        footerStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let footerSurface = DepartmentSurface(fill: Chrome.statusBar)
         DepartmentViews.pin(footer, in: footerSurface)
 
@@ -168,10 +202,35 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         tabs.addTitle = "新增對話與最近結束的對話"
         tabs.endTitle = "結束對話…"
         updatePaperBorder()
+        applyComposerFonts()
+        zoomObservation = readingZoom.$pointSize
+            .dropFirst()
+            .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
+            .sink { [weak self] size in self?.applyZoom(size) }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // 視窗也會詢問沒有焦點的 View，所以先確認往來紀錄正蓋住內容區。
+        guard window != nil, !isHiddenOrHasHiddenAncestor, let action = ReadingZoom.Action(event: event) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        readingZoom.apply(action)
+        return true
+    }
+
+    private func applyZoom(_ size: Int) {
+        guard fonts.body.pointSize != CGFloat(size) else { return }
+        configuringHistory = true
+        defer { configuringHistory = false }
+        fonts = HistoryFonts(size)
+        applyComposerFonts()
+        for row in rowViews { row.applyFonts(fonts) }
+        layoutSubtreeIfNeeded()
+        restoreScrollPosition()
+    }
 
     func configure(
         _ conversation: DepartmentConversation?, allPaused: Bool, count: Int, pending: Int,
@@ -353,9 +412,10 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
     }
 
     private let composerArea = NSStackView()
+    private let editor = NSScrollView()
+    private lazy var editorHeight = editor.heightAnchor.constraint(equalToConstant: 48)
 
     private func makeComposer() -> NSStackView {
-        composer.font = NSFont.systemFont(ofSize: ReadingType.bodySize)
         composer.textColor = .labelColor
         composer.isRichText = false
         composer.isAutomaticLinkDetectionEnabled = false
@@ -366,16 +426,16 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         composer.textContainer?.widthTracksTextView = true
         composer.textContainerInset = NSSize(width: 6, height: 5)
         composer.placeholder = "補充條件、改方向，或直接回答它們的問題"
+        composer.wrapsPlaceholder = true
         composer.delegate = self
         composer.setAccessibilityLabel("插話內容")
         composer.onCommandReturn = { [weak self] in self?.submit() }
         composer.onCancel = { [weak self] in self?.focusHistory() }
-        let editor = NSScrollView()
         editor.documentView = composer
         editor.drawsBackground = false
         editor.hasVerticalScroller = true
         editor.autohidesScrollers = true
-        editor.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        editorHeight.isActive = true
         let input = DepartmentSurface(fill: Chrome.titlebar,
                                       stroke: Chrome.hairline(increasesContrast: Chrome.increasesContrast), radius: 7)
         DepartmentViews.pin(editor, in: input, inset: 1)
@@ -393,6 +453,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         let target = DepartmentViews.row([DepartmentViews.label("插話給", font: Typography.textEmphasized),
                                           recipient, DepartmentViews.spacer(), hint])
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        hint.wrapForZoom(true)
         composerArea.orientation = .vertical
         composerArea.alignment = .width
         composerArea.spacing = 6
@@ -403,6 +464,22 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         }
         send.isEnabled = false
         return composerArea
+    }
+
+    private func applyComposerFonts() {
+        composer.font = fonts.body
+        composer.needsDisplay = true
+        hint.font = fonts.metadata
+        errorLabel.font = fonts.body
+        updateComposerHeight()
+    }
+
+    private func updateComposerHeight() {
+        let twoLines = (composer.layoutManager?.defaultLineHeight(for: fonts.body) ?? fonts.body.pointSize) * 2
+        let placeholder = composer.placeholderHeight(forWidth: editor.contentSize.width)
+        let minimum = 48 + (fonts.body.pointSize - ReadingType.bodySize) * 2
+        let height = max(minimum, ceil(max(twoLines, placeholder) + 2 * composer.textContainerInset.height))
+        if editorHeight.constant != height { editorHeight.constant = height }
     }
 
     @objc private func recipientChanged() { storeDraft() }
@@ -510,26 +587,22 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         configuringHistory = true
         defer { configuringHistory = false }
         guard let conversation else {
-            for view in history.arrangedSubviews { history.removeArrangedSubview(view); view.removeFromSuperview() }
+            for index in rowViews.indices.reversed() { removeRow(at: index) }
             renderedRows = []
             setNewMessages(false)
             return
         }
-        for index in history.arrangedSubviews.indices.reversed() where index >= rows.count || needsRebuild {
-            let view = history.arrangedSubviews[index]
-            history.removeArrangedSubview(view)
-            view.removeFromSuperview()
+        for index in rowViews.indices.reversed() where index >= rows.count || needsRebuild {
+            removeRow(at: index)
         }
         for (index, row) in rows.enumerated() {
             if !needsRebuild, renderedRows.indices.contains(index), row == renderedRows[index] { continue }
-            if index < history.arrangedSubviews.count {
-                let old = history.arrangedSubviews[index]
-                history.removeArrangedSubview(old)
-                old.removeFromSuperview()
-            }
-            let view = makeRow(row, in: conversation)
-            history.insertArrangedSubview(view, at: index)
-            view.widthAnchor.constraint(equalTo: history.widthAnchor).isActive = true
+            if index < rowViews.count { removeRow(at: index) }
+            let rowView = makeRow(row, in: conversation)
+            if fonts.body.pointSize != ReadingType.bodySize { rowView.applyFonts(fonts) }
+            rowViews.insert(rowView, at: index)
+            history.insertArrangedSubview(rowView.view, at: index)
+            rowView.view.widthAnchor.constraint(equalTo: history.widthAnchor).isActive = true
         }
         renderedRows = rows
         setNewMessages(!followsBottom && (hasNew || hasNewMessages))
@@ -538,14 +611,22 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         window?.recalculateKeyViewLoop()
     }
 
+    private func removeRow(at index: Int) {
+        let view = rowViews.remove(at: index).view
+        history.removeArrangedSubview(view)
+        view.removeFromSuperview()
+    }
+
     override func layout() {
         guard !configuringHistory, !form.isHidden else {
             super.layout()
+            if !form.isHidden && !composerArea.isHidden { updateComposerHeight() }
             return
         }
         configuringHistory = true
         defer { configuringHistory = false }
         super.layout()
+        if !composerArea.isHidden { updateComposerHeight() }
         scroll.layoutSubtreeIfNeeded()
         restoreScrollPosition()
     }
@@ -554,9 +635,8 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         if followsBottom {
             scrollToBottom()
         } else if let readingPosition, let document = scroll.documentView {
-            let views = history.arrangedSubviews
-            if views.indices.contains(readingPosition.rowIndex) {
-                let row = views[readingPosition.rowIndex]
+            if rowViews.indices.contains(readingPosition.rowIndex) {
+                let row = rowViews[readingPosition.rowIndex].view
                 let frame = row.convert(row.bounds, to: document)
                 setScrollOrigin(frame.minY + min(readingPosition.offset, max(0, frame.height - 1)))
             }
@@ -633,8 +713,8 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
 
         let clipTop = scroll.contentView.bounds.minY
         // 紀錄依時間向後追加；同一段對話中，原本的列位置會對應同一則訊息。
-        for (index, row) in history.arrangedSubviews.enumerated() {
-            let frame = row.convert(row.bounds, to: document)
+        for (index, row) in rowViews.enumerated() {
+            let frame = row.view.convert(row.view.bounds, to: document)
             if frame.maxY > clipTop {
                 readingPosition = ReadingPosition(rowIndex: index, offset: max(0, clipTop - frame.minY))
                 break
@@ -642,7 +722,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         }
     }
 
-    private func makeRow(_ row: Row, in conversation: DepartmentConversation) -> NSView {
+    private func makeRow(_ row: Row, in conversation: DepartmentConversation) -> ScalableView {
         switch row.entry {
         case .system(let notice):
             let body: String
@@ -670,7 +750,11 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
             left.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
             let inset = NSView()
             DepartmentViews.pin(divider, in: inset, inset: 10)
-            return DepartmentViews.column([inset, DepartmentViews.line()], spacing: 0)
+            return ScalableView(view: DepartmentViews.column([inset, DepartmentViews.line()], spacing: 0)) { fonts in
+                text.font = fonts.metadata
+                text.wrapForZoom(fonts.enlarged)
+                text.alignment = fonts.enlarged ? .center : .natural
+            }
         case .message(let message):
             return messageView(message, row: row, in: conversation)
         }
@@ -678,7 +762,7 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
 
     private func messageView(
         _ message: DepartmentMessage, row state: Row, in conversation: DepartmentConversation
-    ) -> NSView {
+    ) -> ScalableView {
         let userMessage = message.sender == .user
         let sender = userMessage ? "你" : conversation.senderName(message.sender)
         let kind: String
@@ -692,7 +776,8 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
             destination = conversation.participants.filter { states[$0.id] != nil }.map(\.name).joined(separator: "、")
         }
         let time = Typography.dataLabel(dateFormat.string(from: message.createdAt))
-        time.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        let timeWidth = time.widthAnchor.constraint(equalToConstant: 42)
+        timeWidth.isActive = true
         let mark = DepartmentMarkView(number: state.senderMarkNumber, size: 24)
         let who = DepartmentViews.label("", font: Typography.textEmphasized)
         let author = NSMutableAttributedString(
@@ -707,27 +792,31 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
             && state.deliveries[0].actions.isEmpty && state.deliveries[0].status != .unconfirmed
             ? state.deliveries.first : nil
         let status = inline.map { DepartmentViews.label($0.status.label, color: $0.status.color) }
-        let byline = DepartmentViews.row([who, type, DepartmentViews.spacer()] + [status].compactMap { $0 })
+        let byline = DepartmentHistoryByline(author: who, kind: type, status: status)
         let body = DepartmentViews.wrapped(message.body, selectable: true)
         body.identifier = NSUserInterfaceItemIdentifier("department-message-body")
-        var sections: [NSView] = [byline, body]
+        var sections: [ScalableView] = []
         if message.needsUserDecision, case .department(let author) = message.sender, conversation.state != .ended {
             let context = DepartmentActionContext.message(conversation.id, message.id)
             let reveal = button(.goToTerminal, .department(author))
             reveal.isEnabled = state.canRevealSender
             let waiting = StatusBadge()
             waiting.status = .waiting
+            let label = DepartmentViews.wrapped("合併和 push 只有你能核准")
             let approval = DepartmentMessageActionsView(
-                label: DepartmentViews.wrapped("合併和 push 只有你能核准"), badge: waiting,
+                label: label, badge: waiting,
                 buttons: [button(.reply, context), reveal, button(.handled, context)], buttonSpacing: 4)
             let card = DepartmentSurface(fill: Chrome.hover, stroke: Chrome.hairline(increasesContrast: Chrome.increasesContrast), radius: 6)
             DepartmentViews.pin(approval, in: card, inset: 6)
-            sections.append(card)
+            sections.append(ScalableView(view: card) { fonts in
+                label.font = fonts.body
+                approval.headingFontDidChange()
+            })
         }
         if inline == nil {
             sections += state.deliveries.map { deliveryView($0, message: message, in: conversation) }
         }
-        let text = DepartmentViews.column(sections, spacing: 5)
+        let text = DepartmentViews.column([byline, body] + sections.map(\.view), spacing: 5)
         let content = NSView()
         for view in [time, mark, text] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -746,12 +835,24 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
         ])
         let panel = DepartmentSurface(fill: userMessage ? TechAccent.color.withAlphaComponent(0.07) : nil)
         DepartmentViews.pin(DepartmentViews.column([content, DepartmentViews.line()], spacing: 0), in: panel)
-        return panel
+        return ScalableView(view: panel) { fonts in
+            time.font = fonts.time
+            timeWidth.constant = fonts.timeWidth
+            who.font = fonts.author
+            let styledAuthor = NSMutableAttributedString(attributedString: author)
+            styledAuthor.addAttribute(.font, value: fonts.author, range: NSRange(location: 0, length: styledAuthor.length))
+            who.attributedStringValue = styledAuthor
+            type.font = fonts.metadata
+            status?.font = fonts.metadata
+            byline.useEnlargedFonts(fonts.enlarged)
+            body.font = fonts.body
+            for section in sections { section.applyFonts(fonts) }
+        }
     }
 
     private func deliveryView(
         _ detail: DeliveryDetail, message: DepartmentMessage, in conversation: DepartmentConversation
-    ) -> NSView {
+    ) -> ScalableView {
         let department = conversation.participants.first { $0.id == detail.recipient }
         let status = department.map { "\($0.name) · \(detail.status.label)" } ?? detail.status.label
         let label = DepartmentViews.wrapped(status, color: detail.status.color)
@@ -761,9 +862,15 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
             return detail.actions.map { button($0, context) }
         } ?? []
         guard !actions.isEmpty else {
-            return DepartmentViews.row([label, DepartmentViews.spacer()], spacing: 5)
+            return ScalableView(view: DepartmentViews.row([label, DepartmentViews.spacer()], spacing: 5)) {
+                label.font = $0.body
+            }
         }
-        return DepartmentMessageActionsView(label: label, buttons: actions, buttonSpacing: 5)
+        let actionView = DepartmentMessageActionsView(label: label, buttons: actions, buttonSpacing: 5)
+        return ScalableView(view: actionView) { fonts in
+            label.font = fonts.body
+            actionView.headingFontDidChange()
+        }
     }
 
     private func button(_ action: DepartmentAction, _ context: DepartmentActionContext) -> DepartmentButton {
@@ -786,9 +893,64 @@ final class DepartmentHistoryView: NSView, NSTextViewDelegate {
 }
 
 @MainActor
+private final class DepartmentHistoryByline: NSStackView {
+    private let labels: [NSTextField]
+    private let spacer = DepartmentViews.spacer()
+    private var inlineWidth: CGFloat = 0
+    private lazy var labelWidthLimits = labels.map { $0.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor) }
+
+    init(author: NSTextField, kind: NSTextField, status: NSTextField?) {
+        labels = [author, kind] + [status].compactMap { $0 }
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = Spacing.small
+        for view in [author, kind, spacer] + [status].compactMap({ $0 }) { addArrangedSubview(view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func useEnlargedFonts(_ enlarged: Bool) {
+        for label in labels { label.wrapForZoom(enlarged) }
+        inlineWidth = enlarged
+            ? labels.reduce(0) { $0 + ceil($1.attributedStringValue.size().width) + 4 }
+                + spacing * CGFloat(labels.count)
+            : 0
+        needsLayout = true
+    }
+
+    override func layout() {
+        let stacked = inlineWidth > 0 && bounds.width > 0 && bounds.width < inlineWidth
+        if stacked != (orientation == .vertical) {
+            orientation = stacked ? .vertical : .horizontal
+            alignment = stacked ? .leading : .centerY
+            spacer.isHidden = stacked
+            if stacked { NSLayoutConstraint.activate(labelWidthLimits) }
+            else { NSLayoutConstraint.deactivate(labelWidthLimits) }
+        }
+        super.layout()
+    }
+}
+
+private extension NSTextField {
+    func wrapForZoom(_ wraps: Bool) {
+        let mode: NSLineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
+        guard lineBreakMode != mode else { return }
+        cell?.usesSingleLineMode = !wraps
+        cell?.wraps = wraps
+        maximumNumberOfLines = wraps ? 0 : 1
+        lineBreakMode = mode
+        invalidateIntrinsicContentSize()
+    }
+}
+
+@MainActor
 private final class DepartmentMessageActionsView: NSView {
     private let heading: NSStackView
-    private let headingWidth: CGFloat
+    private let label: NSTextField
+    private let badgeWidth: CGFloat
+    private var headingWidth: CGFloat
     private let actions = NSView()
     private let buttons: [DepartmentButton]
     private let buttonWidths: [CGFloat]
@@ -818,9 +980,11 @@ private final class DepartmentMessageActionsView: NSView {
     private var stacked = false
 
     init(label: NSTextField, badge: StatusBadge? = nil, buttons: [DepartmentButton], buttonSpacing: CGFloat) {
+        self.label = label
         heading = DepartmentViews.row([badge, label].compactMap { $0 }, spacing: Spacing.small)
-        headingWidth = ceil(label.attributedStringValue.size().width) + 4
-            + (badge == nil ? 0 : StatusBadge.size + Spacing.small)
+        let badgeWidth = badge == nil ? 0 : StatusBadge.size + Spacing.small
+        self.badgeWidth = badgeWidth
+        headingWidth = ceil(label.attributedStringValue.size().width) + 4 + badgeWidth
         self.buttons = buttons
         buttonWidths = buttons.map { ceil($0.intrinsicContentSize.width) }
         self.buttonSpacing = buttonSpacing
@@ -846,6 +1010,11 @@ private final class DepartmentMessageActionsView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func headingFontDidChange() {
+        headingWidth = ceil(label.attributedStringValue.size().width) + 4 + badgeWidth
+        needsLayout = true
+    }
 
     override func layout() {
         if bounds.width > 0 { arrange(for: bounds.width) }

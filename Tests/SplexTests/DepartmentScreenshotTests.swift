@@ -4,6 +4,113 @@ import XCTest
 
 @MainActor
 final class DepartmentScreenshotTests: XCTestCase {
+    func testHistoryZoomScreensAtFixedTwoTimesScale() throws {
+        for narrow in [false, true] { try captureHistoryZoom(narrow: narrow) }
+    }
+
+    private func captureHistoryZoom(narrow: Bool) throws {
+        let scene = try DepartmentWindowFixture(issues: makeIssueListDoubles())
+        defer { scene.close() }
+        let id = try XCTUnwrap(scene.center.conversations.first?.id)
+        let ems = scene.departments[0]
+        let site = scene.departments[1]
+        scene.clock.setTime(hour: 10, minute: 2)
+        _ = try scene.center.send(in: id, from: .user, to: .department(ems.id), kind: .assignment,
+                                  body: "請確認場站代碼的欄位支援空值。")
+        try deliver(to: ems.id, in: scene)
+        scene.clock.setTime(hour: 10, minute: 4)
+        _ = try scene.center.relayMessage(in: id, from: ems.id, to: .department(site.id), kind: .question,
+                                          body: "篩選可以一次帶多個場站嗎？")
+        scene.clock.setTime(hour: 10, minute: 6)
+        _ = try scene.center.relayMessage(in: id, from: ems.id, to: .user, kind: .question,
+                                          body: "匯入測試完成，請確認能否合併。")
+        scene.clock.setTime(hour: 10, minute: 8)
+        try scene.center.pauseConversation(id)
+        _ = try scene.center.relayMessage(in: id, from: site.id, to: .department(ems.id), kind: .reply,
+                                          body: "欄位與場站篩選已對好，等繼續後送出。")
+        _ = try scene.center.send(in: id, from: .user, to: .bothDepartments, kind: .assignment,
+                                  body: "恢復前再確認兩邊的驗收結果。")
+        let history = try scene.openHistory()
+        let window = scene.window
+        window.setContentSize(NSSize(width: narrow ? 900 : 1360, height: narrow ? 720 : 800))
+        window.alphaValue = 0
+        window.orderBack(nil)
+        let mark = try XCTUnwrap(scene.views(DepartmentMarkView.self, in: history.history).first)
+        var previous = 13
+        func zoom(to size: Int) throws {
+            let key: ZoomKey = size < previous ? .decrease : .increase
+            for _ in 0..<abs(size - previous) { try key.assertHandled(in: window) }
+            waitUntil("插話區已調成 \(size)pt", timeout: 1) {
+                history.composer.font?.pointSize == CGFloat(size)
+            }
+            previous = size
+        }
+        for size in [9, 13, 20, 28] {
+            try zoom(to: size)
+            if narrow {
+                let minimum = NSSize(width: window.minSize.width, height: 720)
+                try scene.withWidestSidebar(in: minimum) { _, sidebarWidth in
+                    try capture(scene, "history-zoom-\(size)-minimum-dark", appearance: .darkAqua,
+                                width: Int(minimum.width), height: Int(minimum.height), inspector: false,
+                                pinnedSidebarWidth: sidebarWidth)
+                }
+            } else {
+                for (mode, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+                    try capture(scene, "history-zoom-\(size)-\(mode)", appearance: appearance,
+                                width: 1360, height: 800, inspector: true)
+                }
+            }
+            try verifyZoomLayout(size, in: scene, history: history, mark: mark)
+        }
+        try scene.button("已處理", in: history).performClick(nil)
+        XCTAssertEqual(scene.center.pendingDecisionCount(), 0)
+    }
+
+    private func verifyZoomLayout(
+        _ size: Int, in scene: DepartmentWindowFixture, history: DepartmentHistoryView, mark: DepartmentMarkView
+    ) throws {
+        let pointSize = CGFloat(size)
+        let labels = scene.views(NSTextField.self, in: history.history)
+        for label in labels {
+            let expected: CGFloat
+            switch label.stringValue {
+            case "10:02", "10:04", "10:06", "10:08":
+                expected = pointSize - 2
+                XCTAssertGreaterThanOrEqual(label.bounds.width, ceil(label.attributedStringValue.size().width))
+            case let value where value.contains(" → "):
+                expected = pointSize - 1
+                let font = label.attributedStringValue.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+                XCTAssertEqual(font?.pointSize, expected)
+            case "交辦", "提問", "回覆", "等你決定", "保留中，尚未送出":
+                expected = pointSize - 1
+            case let value where value.contains("你暫停了這段對話"):
+                expected = pointSize - 1
+            default:
+                expected = pointSize
+            }
+            XCTAssertEqual(label.font?.pointSize, expected, label.stringValue)
+            XCTAssertGreaterThan(label.bounds.width, 0, label.stringValue)
+            XCTAssertGreaterThan(label.bounds.height, 0, label.stringValue)
+        }
+        XCTAssertEqual(mark.bounds.size, NSSize(width: 24, height: 24))
+        XCTAssertEqual(history.pause.font?.pointSize, 12)
+        XCTAssertEqual(history.send.font?.pointSize, 12)
+        let editor = try XCTUnwrap(history.composer.enclosingScrollView)
+        let font = try XCTUnwrap(history.composer.font)
+        let layout = try XCTUnwrap(history.composer.layoutManager)
+        let inset = history.composer.textContainerInset.height
+        XCTAssertGreaterThanOrEqual(editor.contentSize.height + 0.5,
+                                    layout.defaultLineHeight(for: font) * 2 + inset * 2)
+        let hint = try XCTUnwrap(scene.views(NSTextField.self, in: history).first {
+            $0.stringValue == "按「繼續」後，會先送出你的插話"
+        })
+        XCTAssertEqual(hint.font?.pointSize, pointSize - 1)
+        let singleLine = hint.attributedStringValue.size()
+        if singleLine.width > hint.bounds.width {
+            XCTAssertGreaterThan(hint.bounds.height, singleLine.height, "插話提示要換行顯示")
+        }
+    }
+
     func testDepartmentScreensAtFixedTwoTimesScale() throws {
         let providersKey = "SplexUsageProviders"
         let previousProviders = UserDefaults.standard.object(forKey: providersKey)
@@ -122,7 +229,8 @@ final class DepartmentScreenshotTests: XCTestCase {
         root.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         let rect = root.bounds
-        XCTAssertEqual(Int(rect.width), width)
+        XCTAssertEqual(Int(rect.width), width,
+                       "分欄寬度 \(split.splitViewItems.map { $0.viewController.view.bounds.width })")
         XCTAssertEqual(Int(rect.height), height)
         if let pinnedSidebarWidth {
             XCTAssertEqual(try XCTUnwrap(split.splitViewItems.first).viewController.view.bounds.width,

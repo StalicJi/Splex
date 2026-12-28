@@ -5,6 +5,7 @@ import AppKit
 @MainActor
 final class IssueComposerTextView: NSTextView {
     var placeholder = "" { didSet { needsDisplay = true } }
+    var wrapsPlaceholder = false
     var onCommandReturn: (() -> Void)?
     var onCancel: (() -> Void)?
 
@@ -23,14 +24,33 @@ final class IssueComposerTextView: NSTextView {
 
     override func complete(_ sender: Any?) { onCancel?() }
 
+    private var placeholderAttributes: [NSAttributedString.Key: Any] {
+        [.font: font ?? NSFont.systemFont(ofSize: ReadingType.bodySize),
+         .foregroundColor: NSColor.placeholderTextColor]
+    }
+
+    private var placeholderIndent: CGFloat {
+        textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0)
+    }
+
+    func placeholderHeight(forWidth width: CGFloat) -> CGFloat {
+        guard wrapsPlaceholder, width > 2 * placeholderIndent else { return 0 }
+        return ceil(placeholder.boundingRect(
+            with: NSSize(width: width - 2 * placeholderIndent, height: .greatestFiniteMagnitude),
+            options: .usesLineFragmentOrigin, attributes: placeholderAttributes).height)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty, !placeholder.isEmpty else { return }
-        let origin = NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0), y: textContainerInset.height)
-        placeholder.draw(at: origin, withAttributes: [
-            .font: font ?? NSFont.systemFont(ofSize: ReadingType.bodySize),
-            .foregroundColor: NSColor.placeholderTextColor,
-        ])
+        let origin = NSPoint(x: placeholderIndent, y: textContainerInset.height)
+        let width = bounds.width - 2 * origin.x
+        if wrapsPlaceholder, width > 0, placeholder.size(withAttributes: placeholderAttributes).width > width {
+            let rect = NSRect(origin: origin, size: NSSize(width: width, height: placeholderHeight(forWidth: bounds.width)))
+            placeholder.draw(with: rect, options: .usesLineFragmentOrigin, attributes: placeholderAttributes)
+        } else {
+            placeholder.draw(at: origin, withAttributes: placeholderAttributes)
+        }
     }
 }
 
