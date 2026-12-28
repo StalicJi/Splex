@@ -1678,7 +1678,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             } else {
                 botWarning = nil
             }
-            TaskMergeSheet.present(
+            let presented = TaskMergeSheet.present(
                 task: task, message: message, checkLine: checkLine, tabAgentWarning: tabAgentWarning, botWarning: botWarning, on: window, onMerge: { [weak self] message in
                 guard let self else { return }
                 do {
@@ -1691,14 +1691,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                            detail: "commit 失敗，任務仍在審閱中。\n\(TaskManager.describe(error))")
                 }
             }, onCancel: { [weak self] in
-                guard let self else { return }
-                do {
-                    try await tasks.cancelMerge(id)
-                } catch {
-                    inform(on: window, message: "取消合併時無法還原",
-                           detail: TaskManager.describe(TaskManagerError.mergeNotReverted(TaskManager.describe(error))))
-                }
+                await self?.cancelMerge(id, on: window)
             })
+            if !presented {
+                await cancelMerge(id, on: window, anotherMergeIsOpen: true)
+            }
         } catch TaskGitError.conflicts(let paths) {
             inform(on: window, message: "和 \(task.baseBranch) 有衝突，已還原合併", detail: [
                 "衝突的檔案：\(paths.joined(separator: "、"))",
@@ -1708,6 +1705,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             ].joined(separator: "\n"))
         } catch {
             inform(on: window, message: "無法合併「\(task.name)」", detail: TaskManager.describe(error))
+        }
+    }
+
+    private func cancelMerge(_ id: TaskID, on window: NSWindow, anotherMergeIsOpen: Bool = false) async {
+        let instruction = "請先處理另一個合併視窗。"
+        do {
+            try await tasks.cancelMerge(id)
+            if anotherMergeIsOpen {
+                inform(on: window, message: "這次合併已取消並還原", detail: instruction)
+            }
+        } catch {
+            let detail = TaskManager.describe(TaskManagerError.mergeNotReverted(TaskManager.describe(error)))
+            inform(on: window, message: "取消合併時無法還原",
+                   detail: anotherMergeIsOpen ? detail + "\n" + instruction : detail)
         }
     }
 

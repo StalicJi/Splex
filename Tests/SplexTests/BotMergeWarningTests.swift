@@ -102,3 +102,55 @@ extension BotMergeWarningTests {
         try await f.wait { window.attachedSheet == nil && !f.tasks.isBusy(id) }
     }
 }
+
+extension BotMergeWarningTests {
+    func testCompetingMergeSheetRollsBackBotAndOrdinaryTasksAndShowsInstruction() async throws {
+        let first = try await BotWorkFixture()
+        let firstID = try await first.tasks.createBotTask(repository: first.repository.path, name: "模擬先開始",
+                                                          prompt: "模擬", botName: "主程")
+        let firstTask = try XCTUnwrap(first.tasks.task(firstID))
+        try first.write("sample.txt", "第一個暫存的合併\n", in: URL(fileURLWithPath: firstTask.worktreePath))
+        let firstController = try groupWindow(first)
+        let firstWindow = try XCTUnwrap(firstController.window)
+        first.tasks.startReview(firstID)
+        firstController.mergeTask(firstID)
+        try await first.wait { firstWindow.attachedSheet != nil }
+        let firstSheet = try XCTUnwrap(firstWindow.attachedSheet)
+
+        for isBot in [true, false] {
+            let f = try await BotWorkFixture()
+            let id = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬第二件",
+                                                     prompt: "模擬", botName: "主程")
+            if !isBot { f.tasks.clearOrphanedBotNames(keeping: []) }
+            let task = try XCTUnwrap(f.tasks.task(id))
+            try f.write("sample.txt", "第二個暫存的合併\n", in: URL(fileURLWithPath: task.worktreePath))
+            let controller = try groupWindow(f)
+            let window = try XCTUnwrap(controller.window)
+            f.tasks.startReview(id)
+            let head = try await f.run("rev-parse", "HEAD")
+            controller.mergeTask(id)
+            try await f.wait { window.attachedSheet != nil || f.tasks.stagedTaskCommit(id) != nil }
+            let notified = await botEventually { window.attachedSheet != nil }
+            XCTAssertTrue(notified, "應提示先處理另一個合併視窗")
+            if let notice = window.attachedSheet {
+                XCTAssertTrue(botViews(NSTextField.self, in: notice.contentView).contains {
+                    $0.stringValue.contains("請先處理另一個合併視窗")
+                })
+                window.endSheet(notice)
+            }
+            XCTAssertFalse(f.tasks.isBusy(id))
+            XCTAssertNil(f.tasks.stagedTaskCommit(id))
+            XCTAssertEqual(f.tasks.task(id)?.state, .reviewing)
+            let staged = try await f.run("diff", "--cached", "--name-only")
+            let main = try await f.run("rev-parse", "HEAD")
+            XCTAssertEqual(staged, "")
+            XCTAssertEqual(main, head)
+            if f.tasks.isBusy(id) { try await f.tasks.cancelMerge(id) }
+        }
+
+        XCTAssertTrue(firstWindow.attachedSheet === firstSheet)
+        XCTAssertNotNil(first.tasks.stagedTaskCommit(firstID))
+        try botButton("取消", in: firstSheet.contentView).performClick(nil)
+        try await first.wait { firstWindow.attachedSheet == nil && !first.tasks.isBusy(firstID) }
+    }
+}

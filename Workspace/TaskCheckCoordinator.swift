@@ -49,11 +49,21 @@ final class TaskCheckCoordinator {
         }
     }
 
+    private struct CheckConfiguration: Equatable {
+        let checks: [ProjectCheck]
+        let timeoutMinutes: Int
+
+        init(_ settings: ProjectCheckSettings) {
+            checks = settings.checks
+            timeoutMinutes = settings.timeoutMinutes
+        }
+    }
+
     private var queues: [ProjectID: [QueueEntry]] = [:]
     private var activeChecks: [ProjectID: ActiveCheck] = [:]
     private var staleTaskIDs: Set<TaskID> = []
     private var botDevelopingTaskIDs: Set<TaskID> = []
-    private var botReusableTaskIDs: Set<TaskID> = []
+    private var botReusableConfigurations: [TaskID: CheckConfiguration] = [:]
     private var failureAttachedTaskIDs: Set<TaskID> = []
     /// 任務 agent Session 最後一次被看到 `isWorking` 的時間（過期判斷用）。
     private var lastTurnSeenAt: [TaskID: Date] = [:]
@@ -95,7 +105,7 @@ final class TaskCheckCoordinator {
     func botStartedWork(_ id: TaskID) {
         guard let task = tasks.task(id) else { return }
         botDevelopingTaskIDs.insert(id)
-        if let check = activeCheck(for: id)?.check, check.isManual { check.overlapsBotDevelopment = true }
+        activeCheck(for: id)?.check.overlapsBotDevelopment = true
         markAgentWorked(task)
     }
 
@@ -201,7 +211,7 @@ final class TaskCheckCoordinator {
         }
         staleTaskIDs.formIntersection(existing)
         botDevelopingTaskIDs.formIntersection(existing)
-        botReusableTaskIDs.formIntersection(existing)
+        botReusableConfigurations = botReusableConfigurations.filter { existing.contains($0.key) }
         failureAttachedTaskIDs.formIntersection(existing)
         lastTurnSeenAt = lastTurnSeenAt.filter { existing.contains($0.key) }
         deleteLogDirectories(keeping: existing)
@@ -350,7 +360,7 @@ final class TaskCheckCoordinator {
             if let refusal { entry.botRequests.forEach { $0.finish(refusal) } }
             guard let task = tasks.task(entry.taskID), canRun(task), entry.isManual || refusal == nil else { continue }
             let check = ActiveCheck(entry: entry, startedAt: now())
-            check.overlapsBotDevelopment = entry.isManual && botDevelopingTaskIDs.contains(entry.taskID)
+            check.overlapsBotDevelopment = botDevelopingTaskIDs.contains(entry.taskID)
             activeChecks[projectID] = check
             Task { await self.perform(check, in: projectID) }
         }
@@ -375,22 +385,22 @@ final class TaskCheckCoordinator {
             return release(check, in: projectID)
         }
         // spec 5.2：內容和上次有結論的檢查結束時一樣，結果仍然成立，不必重跑。
-        // 開發尚未結束時手動跑出的結果，即使指紋相同，也不能當成 Bot 的這一輪檢查。
-        // 舊檢查沒有保存是否與 Bot 開發重疊，Bot 只沿用這次啟動後確認可用的結果。
+        // Bot 只沿用這次啟動後確認未與開發重疊、且與目前設定相同的結果。
+        let configuration = CheckConfiguration(settings)
         let requiresKnownResult = current.botName != nil || !check.botRequests.isEmpty
-        if !check.isManual, (!requiresKnownResult || botReusableTaskIDs.contains(current.id)),
+        if !check.isManual, (!requiresKnownResult || botReusableConfigurations[current.id] == configuration),
            let startFingerprint, let last = current.lastCheck,
            last.endFingerprint == startFingerprint, Self.isConclusive(last.outcome) {
             // Ruling 8：過期的意思是「之後又有變更」；內容沒變，結果仍然有效，清掉過期標記。
             // 但算指紋期間 agent 又被看到在工作時，剛算的指紋已不代表現在的內容，不清。
             // 「附上檢查失敗」不跟著恢復（Ruling 11）：使用者可能已手動取消勾選，分不出來。
-            let isStale = agentWorked(during: check)
+            let isStale = check.overlapsBotDevelopment || agentWorked(during: check)
             if !isStale { staleTaskIDs.remove(current.id) }
             return release(check, in: projectID, outcome: .reused(last), isStale: isStale)
         }
 
         let plan = makePlan(for: current, settings: settings)
-        botReusableTaskIDs.remove(current.id)
+        botReusableConfigurations[current.id] = nil
         staleTaskIDs.remove(current.id)
         failureAttachedTaskIDs.remove(current.id)
         record(TaskCheckRun(
@@ -404,11 +414,14 @@ final class TaskCheckCoordinator {
             record(normalized(progress, of: check), of: check, in: projectID)
         }
         guard isActive(check, in: projectID) else { return }
-        await finish(check, result: normalized(result, of: check), worktree: current.worktreePath, in: projectID)
+        await finish(check, result: normalized(result, of: check), worktree: current.worktreePath,
+                     configuration: configuration, in: projectID)
     }
 
     /// 結果寫回，判斷過期與「檢查改了檔案」（spec 5.5）。
-    private func finish(_ check: ActiveCheck, result: TaskCheckRun, worktree: String, in projectID: ProjectID) async {
+    private func finish(
+        _ check: ActiveCheck, result: TaskCheckRun, worktree: String, configuration: CheckConfiguration, in projectID: ProjectID
+    ) async {
         var run = result
         if Self.isConclusive(run.outcome) {
             run.endFingerprint = try? await git.worktreeFingerprint(worktree: worktree)
@@ -426,9 +439,7 @@ final class TaskCheckCoordinator {
         let isStale = Self.isConclusive(run.outcome) && (check.overlapsBotDevelopment || agentWorked(during: check))
         if isStale { run.modifiedPaths = [] }
         if Self.isConclusive(run.outcome), !check.overlapsBotDevelopment {
-            botReusableTaskIDs.insert(check.taskID)
-        } else {
-            botReusableTaskIDs.remove(check.taskID)
+            botReusableConfigurations[check.taskID] = configuration
         }
         tasks.recordCheck(run, for: check.taskID)
         if isStale { staleTaskIDs.insert(check.taskID) }
@@ -445,6 +456,7 @@ final class TaskCheckCoordinator {
     /// worktree 不見時不呼叫 runner，直接記為無法開始；舊的 log 已不屬於這筆結果，一起刪掉。
     private func finishWithoutRunning(_ check: ActiveCheck, task: TaskModel, in projectID: ProjectID) {
         let steps = settings(for: task).map { Self.pendingSteps(of: makePlan(for: task, settings: $0)) } ?? []
+        botReusableConfigurations[task.id] = nil
         staleTaskIDs.remove(task.id)
         failureAttachedTaskIDs.remove(task.id)
         try? FileManager.default.removeItem(at: logDirectory(for: task.id))

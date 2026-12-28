@@ -59,18 +59,20 @@ final class TaskMergeSheet: NSObject {
     }
 
     /// `onMerge` 收到使用者確認的訊息，完成（成功或失敗）後 sheet 關閉。
+    @discardableResult
     static func present(
         task: TaskModel, message: String, checkLine: String? = nil, tabAgentWarning: String? = nil, botWarning: String? = nil,
         on window: NSWindow,
         onMerge: @escaping (String) async -> Void, onCancel: @escaping () async -> Void
-    ) {
-        guard presented == nil else { return }
+    ) -> Bool {
+        guard presented == nil else { return false }
         let sheet = TaskMergeSheet(
             task: task, message: message, checkLine: checkLine, tabAgentWarning: tabAgentWarning, botWarning: botWarning,
             onMerge: onMerge, onCancel: onCancel)
         presented = sheet
         window.beginSheet(sheet.panel) { _ in presented = nil }
         sheet.panel.makeFirstResponder(sheet.messageView)
+        return true
     }
 
     private init(

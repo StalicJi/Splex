@@ -311,3 +311,72 @@ extension BotWorkCoordinatorTests {
         XCTAssertEqual(f.coordinator.work(work.id)?.reason, "工作已中斷。")
     }
 }
+
+extension BotWorkCoordinatorTests {
+    func testBotCheckRerunsWhenNameCommandOrderOrTimeoutChanges() async throws {
+        let one = ProjectCheck(id: CheckID(), name: "模擬一", command: "true")
+        let two = ProjectCheck(id: CheckID(), name: "模擬二", command: ":")
+        let original = ProjectCheckSettings(checks: [one, two])
+        var renamed = original
+        renamed.checks[0].name = "新名稱"
+        var changedCommand = original
+        changedCommand.checks[0].command = "false"
+        var reordered = original
+        reordered.checks.reverse()
+        var changedTimeout = original
+        changedTimeout.timeoutMinutes += 1
+
+        for (change, next) in [("名稱", renamed), ("指令", changedCommand), ("順序", reordered), ("逾時", changedTimeout)] {
+            let f = try await BotWorkFixture(settings: original)
+            let id = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬工作", prompt: "模擬", botName: "主程")
+            let first = await f.checks.requestBotCheck(id).wait()
+            XCTAssertEqual(first.outcome.run?.outcome, .passed)
+            f.workspaces.saveCheckSettings(next, forRepository: f.repository.path)
+
+            let result = await f.checks.requestBotCheck(id).wait()
+            guard case .finished(let run) = result.outcome else {
+                XCTFail("改了\(change)應重跑檢查")
+                continue
+            }
+            XCTAssertEqual(run.steps.map(\.name), next.checks.map(\.name))
+            XCTAssertEqual(run.steps.map(\.command), next.checks.map(\.command))
+            XCTAssertEqual(run.outcome, change == "指令" ? .failed(step: 0) : .passed)
+            let unchanged = await f.checks.requestBotCheck(id).wait()
+            XCTAssertEqual(unchanged.outcome, .reused(run))
+        }
+    }
+
+    func testAutomaticCheckOverlappingEitherSideOfDevelopmentIsStaleButPostDevelopmentCheckIsValid() async throws {
+        for checkFirst in [true, false] {
+            let overlapping = FakeTaskCheckRunner()
+            let fresh = FakeTaskCheckRunner()
+            var runners = [overlapping, fresh].makeIterator()
+            let settings = ProjectCheckSettings(checks: [.init(id: CheckID(), name: "模擬檢查", command: "true")])
+            let f = try await BotWorkFixture(settings: settings, makeCheck: { runners.next() ?? FakeTaskCheckRunner() })
+            let taskID = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬工作",
+                                                         prompt: "模擬", botName: "主程")
+            let plan = try f.plan(start: false, taskID: taskID)
+            let earlier = checkFirst ? f.checks.requestBotCheck(taskID) : nil
+            if checkFirst { try await f.wait { overlapping.isRunning } }
+            try f.coordinator.start(plan)
+            let developer = try await f.runner(0)
+            defer { developer.finish(.stopped); overlapping.finish(.cancelled); fresh.finish(.cancelled) }
+            let request = earlier ?? f.checks.requestBotCheck(taskID)
+            try await f.wait { overlapping.isRunning }
+            try f.write("sample.txt", "由模擬開發者修改\n", in: developer.request?.directory)
+            overlapping.finish(.passed)
+            let overlap = await request.wait()
+            XCTAssertTrue(overlap.isStale, "先開檢查：\(checkFirst)")
+            XCTAssertEqual(overlap.outcome.run?.modifiedPaths, [], "先開檢查：\(checkFirst)")
+
+            try developer.develop()
+            try await f.wait { fresh.isRunning || f.runners.count > 1 }
+            XCTAssertTrue(fresh.isRunning, "重疊結果不能供開發後的檢查重用")
+            fresh.finish(.passed)
+            let reviewer = try await f.runner(1)
+            defer { reviewer.finish(.stopped) }
+            XCTAssertEqual(f.coordinator.work(plan)?.rounds.last?.checkWasStale, false)
+            XCTAssertEqual(f.coordinator.work(plan)?.rounds.last?.checkApplies, true)
+        }
+    }
+}
