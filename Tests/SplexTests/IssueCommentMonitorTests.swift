@@ -103,6 +103,11 @@ final class IssueCommentMonitorTests: XCTestCase {
         func currentUser() async throws(GitLabError) -> GitLabUser { GitLabTestFixtures.alice }
         func openItems() async throws(GitLabError) -> GitLabItemList { GitLabItemList(items: [], isTruncated: false) }
 
+        func projectItems(projectPath: String) async throws(GitLabError) -> GitLabItemList {
+            XCTFail("監看留言不應抓取專案清單")
+            return GitLabItemList(items: [], isTruncated: false)
+        }
+
         func recentNotes(for item: GitLabItem) async throws(GitLabError) -> GitLabNotes {
             requests += 1
             guard let notes else { throw .cancelled }

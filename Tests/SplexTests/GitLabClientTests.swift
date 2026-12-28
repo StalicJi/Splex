@@ -63,6 +63,11 @@ private enum Fixture {
     }
 }
 
+private func projectQuery(_ url: URL) -> [String: String] {
+    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+}
+
 final class GitLabClientTests: XCTestCase {
     private let token = "test-token-not-real"
     private let base = URL(string: "http://gitlab.internal")!
@@ -176,6 +181,112 @@ final class GitLabClientTests: XCTestCase {
         XCTAssertEqual(
             transport.requests.first?.url.absoluteString,
             "http://10.0.0.5/gitlab/api/v4/issues?scope=assigned_to_me&state=opened&per_page=100&order_by=updated_at&sort=desc")
+    }
+
+    func testProjectIssuesEncodesProjectAsOneSegmentAndKeepsBasePrefix() async throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-13T00:00:00Z"))
+        let baseURL = try XCTUnwrap(URL(string: "https://gitlab.internal/gitlab"))
+        let transport = FakeTransport { _ in Fixture.ok("[]") }
+        let provider: any IssueProvider = GitLabClient(baseURL: baseURL, token: token, transport: transport, now: { now })
+
+        _ = try await provider.projectItems(projectPath: "group/sub?group/repo # %2F")
+
+        XCTAssertEqual(transport.requests.count, 2)
+        for (request, state) in zip(transport.requests, ["opened", "closed"]) {
+            let parts = try XCTUnwrap(URLComponents(url: request.url, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(parts.scheme, "https")
+            XCTAssertEqual(parts.host, "gitlab.internal")
+            XCTAssertEqual(parts.percentEncodedPath, "/gitlab/api/v4/projects/group%2Fsub%3Fgroup%2Frepo%20%23%20%252F/issues")
+            XCTAssertNil(parts.fragment)
+            var expected = ["scope": "all", "state": state, "order_by": "updated_at", "sort": "desc",
+                            "per_page": "100", "page": "1"]
+            if state == "closed" { expected["updated_after"] = "2026-10-14T00:00:00Z" }
+            XCTAssertEqual(projectQuery(request.url), expected)
+        }
+    }
+
+    func testProjectIssuesRejectsInvalidPathBeforeSendingRequests() async throws {
+        let (client, transport) = client { _ in Fixture.ok("[]") }
+
+        for path in ["", "/group/project", "group/project/", "group//project", "group/./project", "group/../project"] {
+            do {
+                _ = try await client.projectItems(projectPath: path)
+                XCTFail("應拒絕專案路徑 \(path)")
+            } catch {
+                XCTAssertEqual(error, .badFormat, path)
+            }
+        }
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    func testProjectIssuesFollowsEitherPaginationHeaderAndStopsAtExactLastPage() async throws {
+        let (client, transport) = client { url in
+            let parameters = projectQuery(url)
+            let page = try XCTUnwrap(parameters["page"].flatMap(Int.init))
+            let headers: [String: String]
+            if page >= 5 {
+                headers = ["x-next-page": "", "link": #"<https://gitlab.internal/issues?page=1>; rel="first""#]
+            } else if parameters["state"] == "opened" {
+                headers = ["x-next-page": " \(page + 10) "]
+            } else {
+                headers = ["link": #"<https://other.example/issues?cursor=second>; rel="next""#]
+            }
+            return Fixture.ok("[\(Fixture.issueJSON(id: page))]", headers: headers)
+        }
+
+        let list = try await client.projectItems(projectPath: "group/subgroup/project")
+
+        XCTAssertEqual(Set(list.items.map(\.id)), [1, 2, 3, 4, 5])
+        XCTAssertEqual(list.items.count, 5)
+        XCTAssertFalse(list.isTruncated)
+        let urls = transport.requests.map(\.url)
+        XCTAssertEqual(urls.compactMap { projectQuery($0)["page"] }, ["1", "2", "3", "4", "5", "1", "2", "3", "4", "5"])
+        XCTAssertTrue(urls.allSatisfy {
+            $0.host == "gitlab.internal"
+                && URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedPath
+                    == "/api/v4/projects/group%2Fsubgroup%2Fproject/issues"
+        })
+    }
+
+    func testProjectIssuesStopsOnSecondPageErrorWithoutReturningPartialList() async throws {
+        let errors: [GitLabError] = [.forbidden, .unreachable(host: "gitlab.internal")]
+        for expected in errors {
+            let (client, transport) = client { url in
+                if projectQuery(url)["page"] == "1" {
+                    return Fixture.ok("[\(Fixture.issueJSON(id: 1))]", headers: ["x-next-page": "2"])
+                }
+                if expected == .forbidden {
+                    return GitLabResponse(status: 403, headers: [:], body: Data())
+                }
+                throw URLError(.timedOut)
+            }
+
+            do {
+                _ = try await client.projectItems(projectPath: "group/project")
+                XCTFail("第 2 頁失敗應回報錯誤")
+            } catch {
+                XCTAssertEqual(error, expected)
+            }
+            XCTAssertEqual(transport.requests.map { projectQuery($0.url)["page"] }, ["1", "2"])
+            XCTAssertEqual(transport.requests.map { projectQuery($0.url)["state"] }, ["opened", "opened"])
+        }
+    }
+
+    func testProjectIssuesCancellationAfterFirstPagePreventsFurtherRequests() async throws {
+        let (client, transport) = client { url in
+            let page = projectQuery(url)["page"]
+            if page == "1" { withUnsafeCurrentTask { $0?.cancel() } }
+            return Fixture.ok("[\(Fixture.issueJSON(id: 1))]", headers: ["x-next-page": page == "1" ? "2" : ""])
+        }
+        let task = Task { try await client.projectItems(projectPath: "group/project") }
+
+        do {
+            _ = try await task.value
+            XCTFail("取消後應回報錯誤")
+        } catch {
+            XCTAssertEqual(error as? GitLabError, .cancelled)
+        }
+        XCTAssertEqual(transport.requests.map { projectQuery($0.url)["page"] }, ["1"])
     }
 
     private func sampleItem() throws -> GitLabItem {
@@ -401,5 +512,58 @@ final class GitLabClientTests: XCTestCase {
         XCTAssertNotNil(try redirectResult(from: "https://gitlab.internal/a", to: "https://GitLab.Internal/login"), "主機大小寫不同")
         XCTAssertNotNil(try redirectResult(from: "https://gitlab.internal/a", to: "https://gitlab.internal:443/login"), "預設埠視為相同")
         XCTAssertNotNil(try redirectResult(from: "http://gitlab.internal:80/a", to: "http://gitlab.internal/b"))
+    }
+
+    func testGETRedirectRestoresAuthorizationAndMissingQuery() throws {
+        let original = projectListRedirectRequest()
+        let target = URLRequest(url: URL(string: "https://api.github.com/repositories/77/issues")!)
+
+        let result = try XCTUnwrap(projectRedirectResult(from: original, to: target))
+
+        XCTAssertEqual(result.value(forHTTPHeaderField: "Authorization"), original.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(result.url?.absoluteString,
+                       "https://api.github.com/repositories/77/issues?state=closed&sort=updated&page=3&since=2026-10-14T00%3A00%3A00Z")
+    }
+
+    func testGETRedirectPreservesExplicitQuery() throws {
+        let original = projectListRedirectRequest()
+        let target = URLRequest(url: URL(string: "https://api.github.com/repositories/77/issues?page=4&cursor=a%2Fb")!)
+
+        let result = try XCTUnwrap(projectRedirectResult(from: original, to: target))
+
+        XCTAssertEqual(result.value(forHTTPHeaderField: "Authorization"), original.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(result.url, target.url)
+    }
+
+    func testPOSTRedirectLeavesProposedRequestUntouched() throws {
+        var original = projectListRedirectRequest()
+        original.httpMethod = "POST"
+        let target = URLRequest(url: URL(string: "https://api.github.com/repositories/77/issues/12/comments")!)
+
+        XCTAssertEqual(try projectRedirectResult(from: original, to: target), target)
+    }
+
+    private func projectListRedirectRequest() -> URLRequest {
+        var request = URLRequest(url: URL(
+            string: "https://api.github.com/repos/octo/demo/issues?state=closed&sort=updated&page=3&since=2026-10-14T00%3A00%3A00Z")!)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    private func projectRedirectResult(from original: URLRequest, to proposed: URLRequest) throws -> URLRequest? {
+        let transport = URLSessionGitLabTransport()
+        let session = URLSession(configuration: .ephemeral)
+        defer {
+            transport.invalidate()
+            session.invalidateAndCancel()
+        }
+        let task = session.dataTask(with: original)
+        let response = try XCTUnwrap(HTTPURLResponse(
+            url: try XCTUnwrap(original.url), statusCode: 302, httpVersion: nil, headerFields: nil))
+        var result: URLRequest?? = .none
+        transport.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: proposed) {
+            result = .some($0)
+        }
+        return try XCTUnwrap(result)
     }
 }

@@ -4,6 +4,7 @@ import Foundation
 protocol IssueProvider: Sendable {
     func currentUser() async throws(GitLabError) -> GitLabUser
     func openItems() async throws(GitLabError) -> GitLabItemList
+    func projectItems(projectPath: String) async throws(GitLabError) -> GitLabItemList
     func recentNotes(for item: GitLabItem) async throws(GitLabError) -> GitLabNotes
     func postComment(_ body: String, on item: GitLabItem, to target: IssueReplyTarget) async throws(GitLabError)
 }
@@ -22,5 +23,54 @@ enum IssueListWindow {
 
     static func timestamp(_ date: Date) -> String {
         ISO8601DateFormatter().string(from: date)
+    }
+}
+
+enum ProjectIssueList {
+    private static let pageLimit = 5
+
+    static func validatePath(_ path: String, segmentCount: Int? = nil) throws(GitLabError) {
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !segments.isEmpty,
+              segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              segmentCount == nil || segments.count == segmentCount
+        else { throw .badFormat }
+    }
+
+    /// Link 只用來判斷是否還有下一頁。請求網址仍由各來源自行組成。
+    static func hasNextLink(_ header: String?) -> Bool {
+        let pattern = #"<[^>]*>(?:\s*;\s*[\w-]+\s*=\s*(?:"[^"]*"|[^,;\s]+))*?\s*;\s*rel\s*=\s*"next""#
+        return header?.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// 關閉時間下限為 nil 時抓開著的單。兩個狀態各自分頁，但合併後才依關閉時間篩選。
+    static func load(
+        now: Date,
+        fetchPage: (_ page: Int, _ closedSince: Date?) async throws(GitLabError) -> (items: [GitLabItem], hasNext: Bool)
+    ) async throws(GitLabError) -> GitLabItemList {
+        let closedSince = now.addingTimeInterval(-IssueListWindow.recentlyClosed)
+        let windows: [Date?] = [nil, closedSince]
+        var latestByID: [Int: GitLabItem] = [:]
+        var isTruncated = false
+        for window in windows {
+            for page in 1...pageLimit {
+                guard !Task.isCancelled else { throw .cancelled }
+                let result = try await fetchPage(page, window)
+                for item in result.items {
+                    if let existing = latestByID[item.id], existing.updatedAt >= item.updatedAt { continue }
+                    latestByID[item.id] = item
+                }
+                if !result.hasNext { break }
+                if page == pageLimit { isTruncated = true }
+            }
+        }
+        let items = latestByID.values
+            .filter { IssueListWindow.isKept($0, since: closedSince) }
+            .sorted {
+                if $0.updatedAt == $1.updatedAt { return $0.id < $1.id }
+                return $0.updatedAt > $1.updatedAt
+            }
+        guard !Task.isCancelled else { throw .cancelled }
+        return GitLabItemList(items: items, isTruncated: isTruncated)
     }
 }
