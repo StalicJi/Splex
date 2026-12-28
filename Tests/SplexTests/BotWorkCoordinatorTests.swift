@@ -218,7 +218,7 @@ extension BotWorkCoordinatorTests {
 }
 
 extension BotWorkCoordinatorTests {
-    func testRecoveredTaskFileLeavesBotWorksUntouched() async throws {
+    func testRecoveredTaskFileInterruptsWorkWithoutMarkingItFinished() async throws {
         let f = try await BotWorkFixture()
         let taskID = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬", prompt: "模擬", botName: "主程")
         let work = BotWorkTestSupport.work(.developing, in: f.group.id, taskID: taskID)
@@ -230,7 +230,8 @@ extension BotWorkCoordinatorTests {
         XCTAssertFalse(loaded)
         f.reload()
         f.coordinator.reconcileOnLaunch(tasksLoaded: loaded)
-        XCTAssertEqual(f.coordinator.work(work.id)?.state, .developing)
+        XCTAssertEqual(f.coordinator.work(work.id)?.state, .needsAttention)
+        XCTAssertEqual(f.coordinator.work(work.id)?.reason, "工作已中斷。")
     }
 
     func testRecoveredBotFileDoesNotClearBotTaskName() async throws {
@@ -241,5 +242,72 @@ extension BotWorkCoordinatorTests {
         XCTAssertNotNil(f.center.persistenceError)
         f.coordinator.reconcileOnLaunch(tasksLoaded: true)
         XCTAssertEqual(f.tasks.task(taskID)?.botName, "主程")
+    }
+
+    func testPartiallyRecoveredBotFileInterruptsReadableWorkWithoutClearingBotName() async throws {
+        let f = try await BotWorkFixture()
+        let id = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬工作", prompt: "模擬", botName: "主程")
+        let work = BotWorkTestSupport.work(.checking, in: f.group.id, taskID: TaskID())
+        f.center.updateWorks { $0.append(work) }
+        let file = f.botStore.fileURL
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: file))
+        var json = try XCTUnwrap(object as? [String: Any])
+        var works = try XCTUnwrap(json["works"] as? [Any])
+        works.append(["broken": true])
+        json["works"] = works
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        f.reload()
+        XCTAssertNotNil(f.center.persistenceError)
+        f.coordinator.reconcileOnLaunch(tasksLoaded: true)
+        XCTAssertEqual(f.coordinator.work(work.id)?.state, .needsAttention)
+        XCTAssertEqual(f.coordinator.work(work.id)?.reason, "工作已中斷。")
+        XCTAssertEqual(f.tasks.task(id)?.botName, "主程")
+    }
+
+}
+
+extension BotWorkCoordinatorTests {
+    func testManualCheckOverlappingDevelopmentIsStaleAndDoesNotClaimBotChanges() async throws {
+        let runner = FakeTaskCheckRunner()
+        let settings = ProjectCheckSettings(checks: [.init(id: CheckID(), name: "模擬檢查", command: "true")])
+        let f = try await BotWorkFixture(settings: settings, makeCheck: { runner })
+        let id = try f.plan()
+        let developer = try await f.runner(0)
+        defer { developer.finish(.stopped); runner.finish(.cancelled) }
+        let task = try f.task(id)
+        f.checks.toggleRun(task.id)
+        try await f.wait { runner.isRunning }
+        try f.write("sample.txt", "由模擬開發者修改\n", in: developer.request?.directory)
+        runner.finish(.passed)
+        try await f.wait { f.tasks.task(task.id)?.lastCheck?.outcome == .passed && !f.checks.isRunningOrQueued(task.id) }
+        XCTAssertTrue(f.checks.status(of: task.id).isStale)
+        XCTAssertEqual(f.tasks.task(task.id)?.lastCheck?.modifiedPaths, [])
+    }
+
+    func testRelaunchDoesNotReuseUnknownCheckButReusesNewCheck() async throws {
+        let settings = ProjectCheckSettings(checks: [.init(id: CheckID(), name: "模擬檢查", command: "true")])
+        let f = try await BotWorkFixture(settings: settings)
+        let id = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬工作", prompt: "模擬", botName: "主程")
+        f.checks.toggleRun(id)
+        try await f.wait { f.tasks.task(id)?.lastCheck?.outcome == .passed && !f.checks.isRunningOrQueued(id) }
+        f.reload()
+        let fresh = await f.checks.requestBotCheck(id).wait()
+        guard case .finished(let run) = fresh.outcome else {
+            return XCTFail("啟動前的檢查結果應重跑")
+        }
+        XCTAssertEqual(run.outcome, .passed)
+        let reused = await f.checks.requestBotCheck(id).wait()
+        XCTAssertEqual(reused.outcome, .reused(run))
+    }
+
+    func testEmptyTaskFileStillMarksDispatchInterrupted() async throws {
+        let f = try await BotWorkFixture()
+        guard case .empty = f.taskStore.load() else { return XCTFail("測試前提應為沒有 tasks.json") }
+        let work = BotWorkTestSupport.work(.dispatching, in: f.group.id)
+        f.center.updateWorks { $0.append(work) }
+        f.reload()
+        f.coordinator.reconcileOnLaunch(tasksLoaded: false)
+        XCTAssertEqual(f.coordinator.work(work.id)?.state, .needsAttention)
+        XCTAssertEqual(f.coordinator.work(work.id)?.reason, "工作已中斷。")
     }
 }

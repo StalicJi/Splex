@@ -35,9 +35,9 @@ final class BotGroupScreenshotTests: XCTestCase {
                 XCTAssertEqual(inspector.view.bounds.width, width, accuracy: 0.5)
                 let panel = BotWorkPanel(coordinator: try XCTUnwrap(controller.botWork))
                 inspector.showBotWork(panel)
-                panel.show(f.group, taskExists: false, canEditChecks: true)
+                panel.show(f.group, canEditChecks: true)
                 try captureGroupUI(inspector.view, as: "simulated-group-list-\(Int(width))-\(style)")
-                panel.show(f.group, workID: work.id, taskExists: false, canEditChecks: true)
+                panel.show(f.group, workID: work.id, canEditChecks: true)
                 try captureGroupUI(inspector.view, as: "simulated-group-detail-\(Int(width))-\(style)")
                 let document = try XCTUnwrap(panel.scroll.documentView)
                 let clip = panel.scroll.contentView
@@ -64,6 +64,40 @@ final class BotGroupScreenshotTests: XCTestCase {
         }
     }
 
+    func testSimulatedAwaitingDecisionActionsAreVisibleAtBothWidths() async throws {
+        let f = try await BotWorkFixture()
+        let task = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬工作",
+                                                     prompt: "模擬派工", botName: "主程")
+        let work = BotWorkTestSupport.work(.awaitingDecision, in: f.group.id, taskID: task,
+                                           rounds: [BotWorkTestSupport.round()])
+        f.center.updateWorks { $0.append(work) }
+        let controller = try groupWindow(f)
+        for (appearance, style) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
+            for width: CGFloat in [320, 200] {
+                let frame = NSRect(x: 0, y: 0, width: width, height: 680)
+                let offscreen = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
+                offscreen.appearance = NSAppearance(named: appearance)
+                let inspector = InspectorViewController(manager: f.workspaces)
+                offscreen.contentViewController = inspector
+                offscreen.setContentSize(frame.size)
+                let panel = BotWorkPanel(coordinator: try XCTUnwrap(controller.botWork))
+                inspector.showBotWork(panel)
+                panel.show(f.group, workID: work.id, canEditChecks: true)
+                inspector.view.layoutSubtreeIfNeeded()
+                let document = try XCTUnwrap(panel.scroll.documentView)
+                let clip = panel.scroll.contentView
+                clip.scroll(to: NSPoint(x: 0, y: max(0, document.bounds.height - clip.bounds.height)))
+                panel.scroll.reflectScrolledClipView(clip)
+                for title in ["開啟審閱", "前往終端機", "繼續…"] {
+                    let button = try botButton(title, in: panel)
+                    let rect = button.convert(button.bounds, to: clip)
+                    XCTAssertTrue(clip.bounds.insetBy(dx: -1, dy: -1).contains(rect), title)
+                    XCTAssertTrue(button.isEnabled, title)
+                }
+                try captureGroupUI(inspector.view, as: "simulated-group-actions-\(Int(width))-\(style)")
+            }
+        }
+    }
 }
 
 @MainActor

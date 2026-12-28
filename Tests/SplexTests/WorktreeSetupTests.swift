@@ -863,3 +863,17 @@ extension WorktreeSetupTests {
         """)
     }
 }
+
+extension WorktreeSetupTests {
+    func testMasksURLPasswordWithEmptyUsername() {
+        XCTAssertEqual(WorktreeSetupCredentialRedaction.redact("redis://:fake-cache@example.invalid:6379/0"),
+                       "redis://:[已遮蔽]@example.invalid:6379/0")
+    }
+
+    func testMasksTruncatedPrivateKeyThroughItsEndMarker() {
+        let fakeTail = "fake-key-fragment\nMORE-FAKE-DATA\n-----END OPENSSH PRIVATE KEY-----\n模擬檢查失敗"
+        XCTAssertEqual(WorktreeSetupCredentialRedaction.redact(fakeTail), "\n\n[已遮蔽]\n模擬檢查失敗")
+        let ordinary = "模擬檢查輸出\n-----END PUBLIC KEY-----\n留下這一行"
+        XCTAssertEqual(WorktreeSetupCredentialRedaction.redact(ordinary), ordinary)
+    }
+}

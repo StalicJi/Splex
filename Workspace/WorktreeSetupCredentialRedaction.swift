@@ -3,8 +3,11 @@ import Foundation
 enum WorktreeSetupCredentialRedaction {
     private static let placeholder = "[已遮蔽]"
 
+    private static let keyStart = #"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"#
+    private static let keyEnd = #"-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----"#
+    // 輸出尾段可能已截掉開頭。只看到結尾時，從保留文字的開頭遮到該標記。
     private static let privateKey = try! NSRegularExpression(
-        pattern: #"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)"#)
+        pattern: #"\A(?:(?!\#(keyStart))[\s\S])*?\#(keyEnd)|\#(keyStart)[\s\S]*?(?:\#(keyEnd)|\z)"#)
 
     private static let assignedValue = try! NSRegularExpression(
         pattern: #"""
@@ -23,7 +26,7 @@ enum WorktreeSetupCredentialRedaction {
         options: [.caseInsensitive, .allowCommentsAndWhitespace])
 
     private static let urlPassword = try! NSRegularExpression(
-        pattern: #"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]+:([^\s/@]+)@"#)
+        pattern: #"(?i)\b[a-z][a-z0-9+.-]*://[^\s:/@]*:([^\s/@]+)@"#)
 
     private static let prefixedToken = try! NSRegularExpression(
         pattern: #"(?<![A-Za-z0-9_])(?:gh[po]_|github_pat_|glpat-|sk-|xox[bp]-)[A-Za-z0-9_-]+"#,

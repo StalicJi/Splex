@@ -53,7 +53,7 @@ final class TaskCheckCoordinator {
     private var activeChecks: [ProjectID: ActiveCheck] = [:]
     private var staleTaskIDs: Set<TaskID> = []
     private var botDevelopingTaskIDs: Set<TaskID> = []
-    private var botReuseBlockedTaskIDs: Set<TaskID> = []
+    private var botReusableTaskIDs: Set<TaskID> = []
     private var failureAttachedTaskIDs: Set<TaskID> = []
     /// 任務 agent Session 最後一次被看到 `isWorking` 的時間（過期判斷用）。
     private var lastTurnSeenAt: [TaskID: Date] = [:]
@@ -201,7 +201,7 @@ final class TaskCheckCoordinator {
         }
         staleTaskIDs.formIntersection(existing)
         botDevelopingTaskIDs.formIntersection(existing)
-        botReuseBlockedTaskIDs.formIntersection(existing)
+        botReusableTaskIDs.formIntersection(existing)
         failureAttachedTaskIDs.formIntersection(existing)
         lastTurnSeenAt = lastTurnSeenAt.filter { existing.contains($0.key) }
         deleteLogDirectories(keeping: existing)
@@ -376,7 +376,9 @@ final class TaskCheckCoordinator {
         }
         // spec 5.2：內容和上次有結論的檢查結束時一樣，結果仍然成立，不必重跑。
         // 開發尚未結束時手動跑出的結果，即使指紋相同，也不能當成 Bot 的這一輪檢查。
-        if !check.isManual, (check.botRequests.isEmpty || !botReuseBlockedTaskIDs.contains(current.id)),
+        // 舊檢查沒有保存是否與 Bot 開發重疊，Bot 只沿用這次啟動後確認可用的結果。
+        let requiresKnownResult = current.botName != nil || !check.botRequests.isEmpty
+        if !check.isManual, (!requiresKnownResult || botReusableTaskIDs.contains(current.id)),
            let startFingerprint, let last = current.lastCheck,
            last.endFingerprint == startFingerprint, Self.isConclusive(last.outcome) {
             // Ruling 8：過期的意思是「之後又有變更」；內容沒變，結果仍然有效，清掉過期標記。
@@ -388,6 +390,7 @@ final class TaskCheckCoordinator {
         }
 
         let plan = makePlan(for: current, settings: settings)
+        botReusableTaskIDs.remove(current.id)
         staleTaskIDs.remove(current.id)
         failureAttachedTaskIDs.remove(current.id)
         record(TaskCheckRun(
@@ -420,12 +423,12 @@ final class TaskCheckCoordinator {
         // 結果不代表最後的內容，標成過期；涵蓋 spec 5.5 第 1、2 條在執行期間發生的情況。
         // 反之 agent 沒動過，開始與結束的指紋不同就只可能是檢查自己改了檔案（lockfile、formatter），
         // 這時不算過期，記下 `modifiedPaths` 讓使用者知道合併時會一起帶入。
-        let isStale = Self.isConclusive(run.outcome) && agentWorked(during: check)
+        let isStale = Self.isConclusive(run.outcome) && (check.overlapsBotDevelopment || agentWorked(during: check))
         if isStale { run.modifiedPaths = [] }
-        if check.overlapsBotDevelopment {
-            botReuseBlockedTaskIDs.insert(check.taskID)
+        if Self.isConclusive(run.outcome), !check.overlapsBotDevelopment {
+            botReusableTaskIDs.insert(check.taskID)
         } else {
-            botReuseBlockedTaskIDs.remove(check.taskID)
+            botReusableTaskIDs.remove(check.taskID)
         }
         tasks.recordCheck(run, for: check.taskID)
         if isStale { staleTaskIDs.insert(check.taskID) }

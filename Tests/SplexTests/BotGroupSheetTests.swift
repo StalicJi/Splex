@@ -74,3 +74,34 @@ final class BotGroupSheetTests: XCTestCase {
         })
     }
 }
+
+extension BotGroupSheetTests {
+    func testDetailAndMenuEditChecksForGroupProjectWithAnotherWorkspaceSelected() async throws {
+        let check = ProjectCheck(id: CheckID(), name: "小組原本的檢查", command: "true")
+        let f = try await BotWorkFixture(settings: .init(checks: [check], timeoutMinutes: 31))
+        let other = f.directory.url.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let otherSettings = ProjectCheckSettings(checks: [check], timeoutMinutes: 47)
+        let otherProject = f.workspaces.saveCheckSettings(otherSettings, forRepository: other.path)
+        let selected = try f.workspaces.createWorkspace(name: "模擬另一專案", workingDirectory: other.path, linkToProject: true)
+        _ = try f.plan(start: false)
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        try botButton(BotWorkTestSupport.brief.title, in: panel).performClick(nil)
+        for (useMenu, oldTimeout, newTimeout) in [(false, 31, 32), (true, 32, 33)] {
+            if useMenu { controller.groupBotAction(try groupAction(.editChecks)) }
+            else { try botButton("編輯檢查…", in: panel).performClick(nil) }
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            let fields = botViews(NSTextField.self, in: sheet.contentView)
+            XCTAssertTrue(fields.contains { $0.stringValue == "repo 的檢查" })
+            try XCTUnwrap(fields.first { $0.stringValue == String(oldTimeout) }).stringValue = String(newTimeout)
+            try botButton("儲存", in: sheet.contentView).performClick(nil)
+            try await f.wait { window.attachedSheet == nil }
+            XCTAssertEqual(f.workspaces.project(f.projectID)?.checkSettings?.timeoutMinutes, newTimeout)
+            XCTAssertEqual(f.workspaces.project(otherProject)?.checkSettings, otherSettings)
+            XCTAssertEqual(f.workspaces.selectedWorkspace?.id, selected)
+        }
+    }
+}

@@ -23,7 +23,7 @@ final class BotWorkPanel: NSView {
         let sections: [[BotWork]]
         let selected: BotWork?
         let actions: Set<BotWork.Action>
-        let taskExists: Bool
+        let taskState: TaskState?
         let canEditChecks: Bool
     }
 
@@ -37,7 +37,7 @@ final class BotWorkPanel: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ group: BotGroup, workID: BotWorkID? = nil, taskExists: Bool, canEditChecks: Bool) {
+    func show(_ group: BotGroup, workID: BotWorkID? = nil, canEditChecks: Bool) {
         let members = coordinator.members(of: group)
         let sections = BotWork.Section.allCases.map { coordinator.works(in: group.id, section: $0) }
         let work = workID.flatMap(coordinator.work).flatMap { $0.groupID == group.id ? $0 : nil }
@@ -46,7 +46,7 @@ final class BotWorkPanel: NSView {
         let actions = work.map { coordinator.actions(for: $0.id) } ?? []
         let next = Presentation(group: group, lead: members.lead?.name, developer: members.developer?.name,
                                 sections: sections, selected: work, actions: actions,
-                                taskExists: taskExists, canEditChecks: canEditChecks)
+                                taskState: work.flatMap { coordinator.taskState(for: $0.id) }, canEditChecks: canEditChecks)
         guard next != presentation else { return }
         presentation = next
         if selectionChanged { openedOutputs.removeAll() }
@@ -137,7 +137,11 @@ final class BotWorkPanel: NSView {
         section("差異")
         if work.state == .dispatching || work.state == .developing {
             add(reading("開發完成後顯示", subdued: true))
-        } else if let files = work.rounds.reversed().compactMap(\.changes).first, !files.isEmpty {
+        } else if let index = work.rounds.lastIndex(where: { $0.changes != nil }),
+                  let files = work.rounds[index].changes, !files.isEmpty {
+            if index < work.rounds.count - 1 {
+                add(reading("第 \(index + 1) 輪審查時的差異", subdued: true))
+            }
             for file in files {
                 let changes = if let added = file.insertions, let deleted = file.deletions {
                     "+\(added)  −\(deleted)"
@@ -148,11 +152,16 @@ final class BotWorkPanel: NSView {
             add(reading("沒有差異紀錄。", subdued: true))
         }
 
-        if work.taskID != nil && !presentation.taskExists {
-            add(reading("任務已不在，無法開啟審閱、前往終端機或繼續。", subdued: true))
+        if work.taskID != nil {
+            let restriction: String? = switch presentation.taskState {
+            case nil: "任務已不在，無法開啟審閱、前往終端機或繼續。"
+            case .missing: "worktree 遺失，無法開啟審閱或繼續。"
+            case .cleanupFailed: "任務清理未完成，無法開啟審閱或繼續。"
+            case .working, .reviewing: nil
+            }
+            if let restriction { add(reading(restriction, subdued: true)) }
         }
         for action in BotWork.Action.displayOrder where presentation.actions.contains(action) {
-            guard action != .deletePlan || work.state == .planned else { continue }
             let title = action == .deletePlan ? "刪除" : action == .stop ? "停止" : action.menuAction.groupTitle
             add(BotUI.button(title) { [weak self] in self?.onAction?(action, work.id) })
         }

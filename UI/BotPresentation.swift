@@ -178,7 +178,7 @@ extension BotAction {
         case .resumeWork: "繼續…"
         case .stopWork: "停止工作"
         case .startWork: "派工"
-        case .deletePlan: "刪除已規劃的工作…"
+        case .deletePlan: "刪除工作…"
         default: ""
         }
     }

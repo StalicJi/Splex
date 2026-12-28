@@ -127,3 +127,55 @@ extension BotGroupChatTests {
         XCTAssertFalse(botViews(NSButton.self, in: chat.history.documentView).contains { $0.title == "看工作" })
     }
 }
+
+extension BotGroupChatTests {
+    func testRetryKeepsOriginalDeveloperAfterRename() async throws {
+        let f = try await BotWorkFixture()
+        let controller = try groupWindow(f)
+        controller.showBotGroup(f.group.id)
+        let chat = try XCTUnwrap(controller.botChat)
+        try XCTUnwrap(controller.botWork).send("@主程 確認現況", in: f.group.id)
+        try await f.runner(0).finish(.failed("模擬失敗"))
+        try await f.wait { f.center.messages(in: f.group.conversationID).last?.state == .failed }
+        let developer = try XCTUnwrap(f.coordinator.members(of: f.group).developer)
+        var configuration = developer.configuration
+        configuration.name = "新名字"
+        try f.center.edit(developer.id, configuration: configuration)
+        try botButton("再試一次", in: chat.history.documentView).performClick(nil)
+        let retry = try await f.runner(1)
+        defer { retry.finish(.stopped) }
+        XCTAssertEqual(f.center.messages(in: f.group.conversationID).last?.botID, developer.id)
+        XCTAssertEqual(retry.request?.agent, .codex)
+        XCTAssertEqual(retry.request?.permission, .readOnly)
+    }
+
+    func testBackgroundRoundUpdateKeepsSelectedTextAfterWorkCard() async throws {
+        let f = try await BotWorkFixture()
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let work = BotWorkTestSupport.work(.awaitingDecision, in: f.group.id, rounds: [BotWorkTestSupport.round()])
+        f.center.updateWorks({ $0.append(work) },
+                             notice: (f.group, work.id, .init(kind: .approved, text: "模擬通過")))
+        try XCTUnwrap(controller.botWork).send("模擬後續問題", in: f.group.id)
+        try await f.runner(0).finish(reply: BotLeadReply(reply: "可選取的模擬回覆", remember: "", work: nil, plans: []))
+        try await f.wait { f.center.messages(in: f.group.conversationID).last?.state == .completed }
+        let chat = try XCTUnwrap(controller.botChat)
+        let reply = try XCTUnwrap(botViews(NSTextField.self, in: chat.history.documentView).first {
+            $0.stringValue == "可選取的模擬回覆"
+        })
+        XCTAssertTrue(reply.isSelectable)
+        reply.selectText(nil)
+        let selection = NSRange(location: 0, length: 3)
+        let editor = try XCTUnwrap(reply.currentEditor())
+        editor.selectedRange = selection
+        XCTAssertTrue(window.firstResponder === editor)
+        f.center.updateWorks { $0[0].rounds[0].changes = [] }
+        XCTAssertTrue(botViews(NSTextField.self, in: chat.history.documentView).contains { $0 === reply })
+        XCTAssertEqual(reply.currentEditor()?.selectedRange, selection)
+
+        f.center.updateWorks { $0[0].state = .needsAttention }
+        XCTAssertTrue(botViews(NSTextField.self, in: chat.history.documentView).contains { $0.stringValue == "需要你" })
+        XCTAssertEqual(reply.currentEditor()?.selectedRange, selection)
+    }
+}

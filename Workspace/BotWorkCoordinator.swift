@@ -80,9 +80,25 @@ final class BotWorkCoordinator {
     @discardableResult
     func send(_ content: String, in id: BotGroupID) throws -> BotMessageID {
         guard let group = group(id), let recipient = recipient(of: content, in: id) else { throw denied("找不到小組或成員。") }
-        let role: BotGroupRole = recipient.id == group.leadID ? .lead : .developer
+        return try send(content, to: recipient.id, in: group)
+    }
+
+    func retry(_ messageID: BotMessageID, in id: BotGroupID) throws {
+        guard let group = group(id),
+              let turn = center.messages(in: group.conversationID).first(where: { $0.id == messageID }) else {
+            throw BotActionError.missingMessage
+        }
+        guard turn.sender.kind == .user, [.failed, .stopped, .interrupted].contains(turn.state) else {
+            throw BotActionError.cannotRetry
+        }
+        _ = try send(turn.content, to: turn.botID, in: group)
+    }
+
+    private func send(_ content: String, to recipientID: BotID, in group: BotGroup) throws -> BotMessageID {
+        guard recipientID == group.leadID || recipientID == group.developerID else { throw BotActionError.missingBot }
+        let role: BotGroupRole = recipientID == group.leadID ? .lead : .developer
         return try center.send(
-            content, to: recipient.id, in: group.conversationID,
+            content, to: recipientID, in: group.conversationID,
             options: .init(schema: role == .lead ? BotLeadReply.schema : nil, groupRole: role)
         ) { [weak self] _, data in
             guard role == .lead, let data, let reply = try? JSONDecoder().decode(BotLeadReply.self, from: data) else { return }
@@ -97,11 +113,25 @@ final class BotWorkCoordinator {
     func work(_ id: BotWorkID) -> BotWork? { center.works.first { $0.id == id } }
     func work(for taskID: TaskID) -> BotWork? { center.works.first { $0.taskID == taskID } }
 
+    func taskState(for id: BotWorkID) -> TaskState? {
+        work(id)?.taskID.flatMap(tasks.task).map(taskState)
+    }
+
+    private func taskState(of task: TaskModel) -> TaskState {
+        if task.state == .working || task.state == .reviewing {
+            var isDirectory: ObjCBool = false
+            if !FileManager.default.fileExists(atPath: task.worktreePath, isDirectory: &isDirectory)
+                || !isDirectory.boolValue { return .missing }
+        }
+        return task.state
+    }
+
     func actions(for id: BotWorkID) -> Set<BotWork.Action> {
         guard let work = work(id) else { return [] }
         let task = work.taskID.flatMap(tasks.task)
         let busy = work.taskID.map(tasks.isBusy) == true
-        let canUseTask = task?.state == .working || task?.state == .reviewing
+        let state = task.map(taskState)
+        let canUseTask = state == .working || state == .reviewing
         let blocked = activeWorkIDs[work.groupID] != nil || busy || (work.taskID != nil && !canUseTask)
         var available: Set<BotWork.Action>
         switch work.state {
@@ -181,9 +211,9 @@ final class BotWorkCoordinator {
     }
 
     func reconcileOnLaunch(tasksLoaded: Bool = true) {
-        guard tasksLoaded, center.loadedWithoutRecovery else { return }
+        let canReconcileTasks = tasksLoaded && center.loadedWithoutRecovery
         for work in center.works where work.state != .finished {
-            if let taskID = work.taskID, tasks.task(taskID) == nil {
+            if canReconcileTasks, let taskID = work.taskID, tasks.task(taskID) == nil {
                 update(work.id) {
                     $0.state = .finished
                     $0.reason = $0.removalReason.map { Self.removalText($0) } ?? "任務已不在"
@@ -195,7 +225,9 @@ final class BotWorkCoordinator {
                 attention(work.id, reason: "工作已中斷。")
             }
         }
-        tasks.clearOrphanedBotNames(keeping: Set(center.works.compactMap(\.taskID)))
+        if canReconcileTasks {
+            tasks.clearOrphanedBotNames(keeping: Set(center.works.compactMap(\.taskID)))
+        }
     }
 
     func reviewBeforeMerge(_ taskID: TaskID) async -> BotMergeReview {

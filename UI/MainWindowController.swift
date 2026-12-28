@@ -2257,8 +2257,12 @@ extension MainWindowController {
     }
 
     private func escapeBot() {
-        if selectedBotWork != nil { showBotWork(nil) }
-        else { hideBot() }
+        if selectedBotWork != nil {
+            selectedBotWork = nil
+            refreshBots()
+        } else {
+            hideBot()
+        }
     }
 
     private func showBotWork(_ id: BotWorkID?) {
@@ -2300,9 +2304,7 @@ extension MainWindowController {
             panel.onSelect = { [weak self] in self?.showBotWork($0) }
             panel.onAction = { [weak self] action, id in self?.performWorkAction(action, id: id) }
             panel.onEditChecks = { [weak self] in self?.performGroupAction(.editChecks) }
-            let taskExists = selectedBotWork.flatMap { botWork?.work($0)?.taskID }.flatMap(tasks.task) != nil
-            panel.show(group, workID: selectedBotWork, taskExists: taskExists,
-                       canEditChecks: manager.project(group.projectID) != nil)
+            panel.show(group, workID: selectedBotWork, canEditChecks: manager.project(group.projectID) != nil)
             inspector.showBotWork(panel)
         } else if content.isShowingBotChat {
             hideBot()
@@ -2430,10 +2432,9 @@ extension MainWindowController {
     }
 
     private func availableWorkAction(_ action: BotAction) -> BotWork.Action? {
-        guard let id = selectedBotWork, let item = botWork?.work(id),
+        guard let id = selectedBotWork,
               let workAction = BotWork.Action.displayOrder.first(where: { $0.menuAction == action }),
-              botWork?.actions(for: id).contains(workAction) == true,
-              workAction != .deletePlan || item.state == .planned else { return nil }
+              botWork?.actions(for: id).contains(workAction) == true else { return nil }
         return workAction
     }
 
@@ -2504,7 +2505,6 @@ extension MainWindowController {
             case .stop: botWork.stop(id)
             case .start: try botWork.start(id)
             case .deletePlan:
-                guard item.state == .planned else { return }
                 confirmBotDeletion("要刪除「\(item.brief.title)」嗎？", detail: "這件工作的派工內容也會刪除。") {
                     try botWork.deletePlan(id)
                 }

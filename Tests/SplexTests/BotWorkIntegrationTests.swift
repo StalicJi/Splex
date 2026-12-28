@@ -353,15 +353,30 @@ extension BotWorkIntegrationTests {
                 f.checks.toggleRun(peer)
                 queuedBehind = peer
             }
-            let id = try f.plan()
+            let id: BotWorkID
+            let old: TaskCheckRun
+            var earlierInvocations = 0
+            if scenario == .reused {
+                let taskID = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬", prompt: "模擬", botName: "主程")
+                f.checks.toggleRun(taskID)
+                try await f.wait { f.tasks.task(taskID)?.lastCheck?.outcome == .passed && !f.checks.isRunningOrQueued(taskID) }
+                let task = try XCTUnwrap(f.tasks.task(taskID))
+                old = try XCTUnwrap(task.lastCheck)
+                earlierInvocations = try Data(contentsOf: URL(fileURLWithPath: task.worktreePath).appendingPathComponent(".check-count")).count
+                XCTAssertEqual(earlierInvocations, 2)
+                id = try f.plan(taskID: taskID)
+            } else {
+                id = try f.plan()
+                _ = try await f.runner(0)
+                old = TaskCheckRun(startFingerprint: "old-tree", endFingerprint: "old-tree",
+                                   startedAt: Date(timeIntervalSince1970: 1), finishedAt: Date(timeIntervalSince1970: 2),
+                                   steps: [], outcome: .passed)
+                f.tasks.recordCheck(old, for: try f.task(id).id)
+            }
             let developer = try await f.runner(0)
             let task = try f.task(id)
             let directory = try XCTUnwrap(developer.request?.directory)
             let countFile = directory.appendingPathComponent(".check-count")
-            let oldEnd = scenario == .reused ? try await f.git.worktreeFingerprint(worktree: task.worktreePath) : "old-tree"
-            let old = TaskCheckRun(startFingerprint: oldEnd, endFingerprint: oldEnd, startedAt: Date(timeIntervalSince1970: 1),
-                                   finishedAt: Date(timeIntervalSince1970: 2), steps: [], outcome: .passed)
-            f.tasks.recordCheck(old, for: task.id)
             if scenario == .missing {
                 try FileManager.default.moveItem(at: directory, to: f.directory.url.appendingPathComponent("moved"))
             }
@@ -406,7 +421,7 @@ extension BotWorkIntegrationTests {
             default: XCTFail("\(scenario.rawValue) 的結局不符：\(result.statusText)")
             }
             let actual = (try? Data(contentsOf: countFile).count) ?? 0
-            XCTAssertEqual(actual, scenario.invocations, scenario.rawValue)
+            XCTAssertEqual(actual - earlierInvocations, scenario.invocations, scenario.rawValue)
             if let review {
                 XCTAssertTrue(review.request?.prompt.contains(result.statusText) == true)
                 XCTAssertEqual(review.request?.permission, .readOnly)

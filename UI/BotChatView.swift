@@ -12,7 +12,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     var groupID: BotGroupID? { if case .group(let id) = selection { id } else { nil } }
     private var drafts: [BotSelection: String] = [:]
     private let draftUndo = UndoManager()
-    private var renderedCards: [BotWorkID: BotWork] = [:]
+    private var renderedCards: [BotWorkID: WorkCard] = [:]
     private var rendered: [BotMessage] = []
     private var renderedName = ""
     private var timer: Timer?
@@ -31,6 +31,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private(set) lazy var sendButton = BotUI.button("送出 ⌘↩") { [weak self] in self?.send() }
     private var actionError: String?
     private var positionBeforeResize: HistoryPosition?
+
+    private struct WorkCard: Equatable {
+        let title: String
+        let status: String
+    }
 
     private struct HistoryPosition {
         let origin: NSPoint
@@ -213,14 +218,22 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
 
     private func render(_ turns: [BotMessage], name: String, reset: Bool) {
-        var cards: [BotWorkID: BotWork] = [:]
-        for turn in turns where turn.workNoticeKind == .needsAttention || turn.workNoticeKind == .approved {
-            if let id = turn.workID { cards[id] = work?.work(id) }
+        var cards: [BotWorkID: WorkCard] = [:]
+        for turn in turns {
+            if let id = cardID(for: turn), cards[id] == nil, let item = work?.work(id) {
+                cards[id] = WorkCard(title: item.brief.title, status: item.state.label)
+            }
         }
         guard reset || rendered != turns || renderedName != name || renderedCards != cards else { return }
-        let shared = reset || renderedName != name ? 0 : zip(rendered, turns).prefix { old, new in
-            old == new && new.workID.map { renderedCards[$0] == cards[$0] } != false
-        }.count
+        let shared = reset || renderedName != name ? 0 : zip(rendered, turns).prefix { $0.0 == $0.1 }.count
+        if renderedCards != cards {
+            for (turn, row) in zip(turns.prefix(shared), messages.arrangedSubviews.dropFirst()) {
+                guard let id = cardID(for: turn), renderedCards[id] != cards[id], let row = row as? NSStackView else {
+                    continue
+                }
+                updateCard(in: row, id: id, card: cards[id])
+            }
+        }
         renderedCards = cards
         // 保留未變動的列及其文字選取。往上閱讀時維持捲動位置。
         messages.arrangedSubviews.dropFirst(shared + 1).forEach { $0.removeFromSuperview() }
@@ -302,21 +315,29 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let row = BotUI.column([text])
         row.alignment = .centerX
         text.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
-        if let id = turn.workID, let item = renderedCards[id],
-           turn.workNoticeKind == .needsAttention || turn.workNoticeKind == .approved {
-            let status = BotUI.label(item.state.label, subdued: true)
-            let contents = BotUI.column([
-                BotUI.label(item.brief.title, wraps: true), status,
-                BotUI.button("看工作") { [weak self] in self?.onOpenWork?(id) },
-            ], spacing: Spacing.tight)
-            for label in contents.arrangedSubviews.compactMap({ $0 as? NSTextField }) {
-                label.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true
-            }
-            let card = InspectorGroupView(content: contents)
-            row.addArrangedSubview(card)
-            card.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.7).isActive = true
-        }
+        if let id = cardID(for: turn) { updateCard(in: row, id: id, card: renderedCards[id]) }
         return row
+    }
+
+    private func cardID(for turn: BotMessage) -> BotWorkID? {
+        guard turn.workNoticeKind == .needsAttention || turn.workNoticeKind == .approved else { return nil }
+        return turn.workID
+    }
+
+    private func updateCard(in row: NSStackView, id: BotWorkID, card: WorkCard?) {
+        row.arrangedSubviews.dropFirst().forEach { $0.removeFromSuperview() }
+        guard let card else { return }
+        let title = BotUI.label(card.title, wraps: true)
+        let status = BotUI.label(card.status, subdued: true)
+        let contents = BotUI.column([
+            title, status, BotUI.button("看工作") { [weak self] in self?.onOpenWork?(id) },
+        ], spacing: Spacing.tight)
+        for label in [title, status] {
+            label.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true
+        }
+        let view = InspectorGroupView(content: contents)
+        row.addArrangedSubview(view)
+        view.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.7).isActive = true
     }
 
     private func bubble(_ name: String, detail: String, body: String?) ->
@@ -344,7 +365,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private func retry(_ turn: BotMessage) {
         actionError = nil
         do {
-            if let groupID { try work?.send(turn.content, in: groupID) }
+            if let groupID { try work?.retry(turn.id, in: groupID) }
             else if let selection { try center.retry(turn.id, in: selection.conversation) }
         } catch { actionError = error.localizedDescription }
         preservingHistoryPosition { updateComposer() }

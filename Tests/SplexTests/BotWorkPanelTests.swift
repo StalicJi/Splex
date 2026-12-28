@@ -126,3 +126,91 @@ private func sampleWork(_ title: String, state: BotWork.State, in group: BotGrou
     BotWork(id: BotWorkID(), groupID: group.id, brief: .init(title: title, items: ["模擬內容"]),
             createdAt: Date(), state: state)
 }
+
+extension BotWorkPanelTests {
+    func testFailedDispatchCanBeDeletedThroughDetailAndMenu() async throws {
+        let f = try await BotWorkFixture()
+        let failed = BotWorkTestSupport.work(.needsAttention, in: f.group.id)
+        f.center.updateWorks { $0.append(failed) }
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        for useMenu in [false, true] {
+            try botButton(failed.brief.title, in: panel).performClick(nil)
+            XCTAssertTrue(controller.validateMenuItem(try groupAction(.deletePlan)))
+            let delete = try botButton("刪除", in: panel)
+            if useMenu { controller.groupBotAction(try groupAction(.deletePlan)) }
+            else { delete.performClick(nil) }
+            let confirmation = try XCTUnwrap(window.attachedSheet)
+            try botButton("刪除", in: confirmation.contentView).performClick(nil)
+            try await f.wait { f.coordinator.work(failed.id) == nil && window.attachedSheet == nil }
+            if !useMenu { f.center.updateWorks { $0.append(failed) } }
+        }
+        XCTAssertTrue(controller.validateMenuItem(try groupAction(.deleteGroup)))
+    }
+
+    func testEarlierDiffIdentifiesItsRoundAndSkippedStepSaysNotRun() async throws {
+        let f = try await BotWorkFixture()
+        var first = BotWorkTestSupport.round()
+        let steps: [TaskCheckStep] = [
+            .init(checkID: CheckID(), name: "模擬失敗", command: "false", state: .failed(exitCode: 1), duration: 1),
+            .init(checkID: CheckID(), name: "模擬略過", command: "true", state: .skipped, duration: nil),
+        ]
+        first.check = .finished(.init(startFingerprint: nil, endFingerprint: nil, startedAt: Date(), finishedAt: Date(),
+                                     steps: steps, outcome: .failed(step: 0)))
+        let work = BotWorkTestSupport.work(.checking, in: f.group.id, rounds: [first, .init(startedAt: Date())])
+        f.center.updateWorks { $0.append(work) }
+        let controller = try groupWindow(f)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: controller.window?.contentView).first)
+        try botButton(work.brief.title, in: panel).performClick(nil)
+        let labels = botViews(NSTextField.self, in: panel).map(\.stringValue)
+        XCTAssertTrue(labels.contains("模擬略過 · 未執行"))
+        XCTAssertFalse(labels.contains("模擬略過 · 通過"))
+        XCTAssertTrue(labels.contains("第 1 輪審查時的差異"))
+        XCTAssertTrue(labels.contains { $0.contains("sample.txt") })
+    }
+
+    func testWorktreeUnavailableExplainsDisabledActions() async throws {
+        let f = try await BotWorkFixture()
+        let id = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬任務", prompt: "模擬", botName: "主程")
+        let task = try XCTUnwrap(f.tasks.task(id))
+        let work = BotWorkTestSupport.work(.needsAttention, in: f.group.id, taskID: id)
+        f.center.updateWorks { $0.append(work) }
+        try FileManager.default.moveItem(atPath: task.worktreePath, toPath: f.directory.url.appendingPathComponent("moved").path)
+        XCTAssertFalse(f.coordinator.actions(for: work.id).contains(.openReview))
+        XCTAssertFalse(f.coordinator.actions(for: work.id).contains(.resume))
+        await f.tasks.reconcileOnLaunch()
+        XCTAssertEqual(f.tasks.task(id)?.state, .missing)
+        let controller = try groupWindow(f)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: controller.window?.contentView).first)
+        try botButton(work.brief.title, in: panel).performClick(nil)
+        XCTAssertTrue(botViews(NSTextField.self, in: panel).contains {
+            $0.stringValue.contains("worktree 遺失") && $0.stringValue.contains("無法開啟審閱或繼續")
+        })
+        XCTAssertFalse(controller.validateMenuItem(try groupAction(.openReview)))
+        XCTAssertFalse(controller.validateMenuItem(try groupAction(.resumeWork)))
+    }
+
+    func testEscapeReturnsToListWithoutExpandingCollapsedInspector() async throws {
+        let f = try await BotWorkFixture()
+        let work = BotWorkTestSupport.work(.planned, in: f.group.id)
+        f.center.updateWorks { $0.append(work) }
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        try botButton(work.brief.title, in: panel).performClick(nil)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        split.splitViewItems.last?.isCollapsed = true
+        XCTAssertFalse(controller.isInspectorVisible)
+        controller.cancelOperation(nil)
+        XCTAssertNil(panel.selectedWork)
+        XCTAssertFalse(controller.isInspectorVisible)
+        XCTAssertTrue(try botContent(window).isShowingBotChat)
+        controller.cancelOperation(nil)
+        XCTAssertFalse(try botContent(window).isShowingBotChat)
+    }
+}
