@@ -149,6 +149,11 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         render()
     }
 
+    override func viewWillLayout() {
+        super.viewWillLayout()
+        updateMessageWrappingWidth()
+    }
+
     private func buildToolbar() {
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         sourceIcon.identifier = NSUserInterfaceItemIdentifier("issueSourceIcon")
@@ -696,12 +701,23 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         let content = makeMessageContent(message)
         content.translatesAutoresizingMaskIntoConstraints = false
         messageView.addSubview(content)
+        updateMessageWrappingWidth()
         NSLayoutConstraint.activate([
             content.centerXAnchor.constraint(equalTo: messageView.centerXAnchor),
             content.centerYAnchor.constraint(equalTo: messageView.centerYAnchor),
             content.widthAnchor.constraint(lessThanOrEqualToConstant: Self.messageMaximumWidth),
             content.leadingAnchor.constraint(greaterThanOrEqualTo: messageView.leadingAnchor, constant: Spacing.gutter),
         ])
+    }
+
+    private func updateMessageWrappingWidth() {
+        guard let content = messageView.subviews.first as? NSStackView else { return }
+        // 說明區與主畫面等寬。用兩側留白之間的寬度量高度，讓文字在內容區變寬時也能展開。
+        let width = min(Self.messageMaximumWidth, view.bounds.width - 2 * Spacing.gutter)
+        guard width > 0 else { return }
+        for case let label as NSTextField in content.arrangedSubviews where label.preferredMaxLayoutWidth != width {
+            label.preferredMaxLayoutWidth = width
+        }
     }
 
     private func makeMessageContent(_ message: Message) -> NSView {

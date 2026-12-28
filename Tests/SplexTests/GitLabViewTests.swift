@@ -1655,6 +1655,37 @@ final class GitLabViewTests: XCTestCase {
         }
     }
 
+    func testNotRepositoryMessageFitsInNarrowContentAfterResizing() async throws {
+        let path = "/work" + String(repeating: "/workspace-with-a-long-folder-name", count: 5)
+        await makeController(width: 280, location: IssueLocation(directory: path, isSSHPane: false))
+        let explanation = try messageLabel(notRepositoryMessage(for: path))
+        let hint = try messageLabel(Self.notRepositoryHint)
+        let settingsButton = try button("Workspace 設定…", in: controller.view)
+        let root = controller.view
+
+        for width: CGFloat in [280, 660, 280] {
+            window.setContentSize(NSSize(width: width, height: 600))
+            layOut()
+            XCTAssertEqual(root.bounds.width, width, accuracy: 0.5)
+            if width == 660 {
+                XCTAssertGreaterThan(explanation.bounds.width, 280, "內容區放寬時長路徑也應展開")
+            }
+
+            for label in [explanation, hint] {
+                let cell = try XCTUnwrap(label.cell)
+                let textBounds = NSRect(x: 0, y: 0, width: label.bounds.width, height: root.bounds.height)
+                let wrappedHeight = cell.cellSize(forBounds: textBounds).height
+                XCTAssertGreaterThanOrEqual(label.bounds.height + 0.5, wrappedHeight,
+                                            "\(width) pt 應顯示完整文字：\(label.stringValue)")
+                XCTAssertTrue(root.bounds.contains(label.convert(label.bounds, to: root)))
+            }
+
+            XCTAssertTrue(root.bounds.contains(settingsButton.convert(settingsButton.bounds, to: root)))
+            XCTAssertGreaterThan(frameInWindow(explanation).minY, frameInWindow(hint).maxY)
+            XCTAssertGreaterThan(frameInWindow(hint).minY, frameInWindow(settingsButton).maxY)
+        }
+    }
+
     func testEmptyProjectAndTruncationNote() async throws {
         let truncationNote = "只抓了最近更新的 100 筆，這個專案的單可能沒有全部列出。"
         serve([issueJSON(id: 1, ref: "web#1")])
