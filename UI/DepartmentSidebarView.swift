@@ -5,6 +5,7 @@ struct DepartmentSidebarItem: Equatable {
     let indicator: StatusIndicator
     let summary: String
     let pending: Bool
+    var activity: DepartmentActivity? = nil
 }
 
 @MainActor
@@ -21,9 +22,15 @@ final class DepartmentSidebarView: NSStackView {
     private var items: [DepartmentSidebarItem] = []
     private var selected: DepartmentID?
     private var paused = false
+    private var collapsed = false
+    private var activityDots: [DepartmentCardActivityDots] = []
+
+    private static let windowVisibilityChanges = [
+        NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
+    ]
 
     var onAction: ((DepartmentAction, DepartmentActionContext) -> Void)?
-    var onSelect: ((DepartmentID) -> Void)?
+    var onSelect: ((DepartmentSidebarItem) -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -54,6 +61,12 @@ final class DepartmentSidebarView: NSStackView {
         }
         setCustomSpacing(Spacing.small, after: scroll)
         configure([], selected: nil, allPaused: false, canAdd: true)
+        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(updateActivityAnimations), name: name, object: nil)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateActivityAnimations),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
 
     @available(*, unavailable)
@@ -72,12 +85,14 @@ final class DepartmentSidebarView: NSStackView {
         var focusReplacement: DepartmentSidebarRow?
         self.items = items
         self.selected = selected
+        activityDots.removeAll()
         rows.arrangedSubviews.forEach { rows.removeArrangedSubview($0); $0.removeFromSuperview() }
         scroll.isHidden = items.isEmpty
         for item in items {
             let id = item.department.id
             let row = DepartmentSidebarRow(item: item, selected: id == selected)
-            row.onPress = { [weak self] in self?.onSelect?(id) }
+            row.onPress = { [weak self] in self?.onSelect?(item) }
+            if let dots = row.activityView?.dots { activityDots.append(dots) }
             let menu = NSMenu()
             for action in [DepartmentAction.goToTerminal, .edit, .openTab, .remove] {
                 let entry = action.menuItem(context: .department(id))
@@ -103,6 +118,44 @@ final class DepartmentSidebarView: NSStackView {
         let bottom = max(0, documentHeight - clip.bounds.height)
         clip.scroll(to: NSPoint(x: offset.x, y: max(0, min(offset.y, bottom))))
         scroll.reflectScrolledClipView(clip)
+        updateActivityAnimations()
+    }
+
+    func setCollapsed(_ collapsed: Bool) {
+        self.collapsed = collapsed
+        updateActivityAnimations()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        for name in Self.windowVisibilityChanges {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+            if let window {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(updateActivityAnimations), name: name, object: window)
+            }
+        }
+        updateActivityAnimations()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        updateActivityAnimations()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateActivityAnimations()
+    }
+
+    @objc private func updateActivityAnimations() {
+        guard !activityDots.isEmpty else { return }
+        let visible = !collapsed && !isHiddenOrHasHiddenAncestor && !NSApp.isHidden
+            && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for dots in activityDots {
+            dots.updateAnimation(visible: visible, reduceMotion: reduceMotion)
+        }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -123,6 +176,7 @@ final class DepartmentSidebarRow: DepartmentButton {
     let summary: NSTextField
     let duty: NSTextField
     let badge: DepartmentSidebarStatusBadge
+    let activityView: DepartmentCardStatusView?
     private let attention: Bool
     private let selected: Bool
     private let paper = DepartmentSurface(radius: 8)
@@ -133,11 +187,20 @@ final class DepartmentSidebarRow: DepartmentButton {
         badge = DepartmentSidebarStatusBadge(indicator: item.indicator)
         summary = DepartmentViews.label(item.summary, color: .secondaryLabelColor)
         duty = DepartmentViews.label(item.department.duty, color: .secondaryLabelColor)
+        activityView = item.activity.map(DepartmentCardStatusView.init)
         super.init("")
         identifier = NSUserInterfaceItemIdentifier(item.department.id.description)
         isBordered = false
-        setAccessibilityLabel("\(item.department.name)，\(item.indicator.spokenName)，\(item.summary)，\(item.department.duty)")
-        toolTip = item.department.duty
+        var description = item.department.duty
+        if let activity = item.activity, let activityView {
+            description = activityView.statusText
+            if let other = activityView.other { description += "，\(other.stringValue)" }
+            toolTip = [item.department.duty, "對象：\(activity.partner.name)", "主題：\(activity.topic)",
+                       activityView.statusText].joined(separator: "\n")
+        } else {
+            toolTip = item.department.duty
+        }
+        setAccessibilityLabel("\(item.department.name)，\(item.indicator.spokenName)，\(item.summary)，\(description)")
         duty.toolTip = item.department.duty
         duty.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let name = DepartmentViews.label(item.department.name, font: Typography.textEmphasized)
@@ -146,7 +209,7 @@ final class DepartmentSidebarRow: DepartmentButton {
         summary.setContentCompressionResistancePriority(.required, for: .horizontal)
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let primary = DepartmentViews.row([name, agent, DepartmentViews.spacer(), summary], spacing: Spacing.tight)
-        let text = DepartmentViews.column([primary, duty], spacing: 4)
+        let text = DepartmentViews.column([primary, activityView?.inCardLine() ?? duty], spacing: Spacing.tight)
         text.setAccessibilityElement(false)
         let mark = DepartmentMarkView(number: item.department.markNumber, size: 28)
         let badgeBackground = DepartmentSidebarBadgeBackground(selected: selected)
@@ -170,6 +233,8 @@ final class DepartmentSidebarRow: DepartmentButton {
             badgeBackground.heightAnchor.constraint(equalTo: badgeBackground.widthAnchor),
         ])
         heightAnchor.constraint(equalToConstant: DepartmentSidebarView.cardHeight).isActive = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateColors), name: StatusBadge.paletteDidChange, object: nil)
         updateColors()
     }
 
@@ -185,7 +250,7 @@ final class DepartmentSidebarRow: DepartmentButton {
         updateColors()
     }
 
-    private func updateColors() {
+    @objc private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             paper.fill = selected ? Chrome.selected : nil
             paper.stroke = selected ? TechAccent.border(against: Chrome.panel, in: effectiveAppearance) : nil

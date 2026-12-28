@@ -99,6 +99,77 @@ final class DepartmentScreenshotTests: XCTestCase {
         try capture(empty, "departments-empty-dark", appearance: .darkAqua, width: 1360, height: 800, inspector: true)
     }
 
+    func testConversationCardsFitAtBothSidebarWidthsAndAppearances() async throws {
+        let cards = try DepartmentCardFixture(issues: makeIssueListDoubles(), departmentCount: 8)
+        let scene = cards.scene
+        defer { cards.close() }
+        let departments = scene.departments
+        let siteName = String(repeating: "場站管理", count: 5)
+        try cards.center.updateDepartment(cards.site.id, name: siteName, duty: cards.site.duty)
+        let app = departments[2]
+        let docs = departments[3]
+        try cards.center.updateDepartment(app.id, name: "APP", duty: app.duty)
+        try cards.center.updateDepartment(docs.id, name: "DOCS", duty: docs.duty)
+        let appThread = try cards.center.openConversation(topic: "APP", between: cards.ems.id, and: app.id)
+        let outbound = try cards.send(from: cards.ems, to: app, in: appThread)
+        try cards.deliverWithoutTurn(to: app.id, message: outbound)
+        let decision = try cards.center.openConversation(topic: "文件", between: app.id, and: docs.id)
+        _ = try cards.center.relayMessage(in: decision, from: app.id, to: .user, kind: .question, body: "可以發佈嗎？")
+
+        let longPeer = departments[4]
+        let dataName = String(repeating: "資料交換", count: 5)
+        try cards.center.updateDepartment(longPeer.id, name: dataName, duty: longPeer.duty)
+        let incoming = try cards.center.openConversation(topic: "接手文件", between: longPeer.id, and: docs.id)
+        _ = try cards.send(from: longPeer, to: docs, in: incoming)
+
+        try cards.registerEMS("idle")
+        _ = try cards.send(from: cards.site, to: cards.ems)
+        try await cards.startTurn()
+        try await cards.refreshEMS("busy")
+        try cards.row(cards.ems).performClick(nil)
+
+        scene.window.setContentSize(NSSize(width: 1360, height: 800))
+        scene.window.alphaValue = 0
+        scene.window.orderBack(nil)
+        let split = try XCTUnwrap(scene.window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController.view)
+        let pinnedWidth = sidebar.widthAnchor.constraint(equalToConstant: 220)
+        pinnedWidth.isActive = true
+        defer { pinnedWidth.isActive = false }
+        for width: CGFloat in [220, 240] {
+            pinnedWidth.constant = width
+            for (appearance, name) in [(NSAppearance.Name.darkAqua, "dark"), (.aqua, "light")] {
+                try capture(scene, "department-cards-\(Int(width))-\(name)", appearance: appearance,
+                            width: 1360, height: 800, inspector: false, pinnedSidebarWidth: width)
+                XCTAssertEqual(scene.views(DepartmentSidebarRow.self).count, 8)
+                for row in scene.views(DepartmentSidebarRow.self) {
+                    XCTAssertEqual(row.bounds.height, 52, accuracy: 0.5)
+                    guard let activity = row.activityView else { continue }
+                    XCTAssertEqual(activity.mark.bounds.size, NSSize(width: 16, height: 16))
+                    for field in [activity.suffix, activity.other].compactMap({ $0 }) {
+                        XCTAssertGreaterThanOrEqual(field.bounds.width + 0.5, field.intrinsicContentSize.width)
+                    }
+                    let views: [NSView?] = [activity.mark, activity.peerName, activity.suffix, activity.dots, activity.other]
+                    for view in views.compactMap({ $0 }) {
+                        let frameInCard: NSRect
+                        if let field = view as? NSTextField, let parent = field.superview {
+                            frameInCard = parent.convert(field.alignmentRect(forFrame: field.frame), to: row)
+                        } else {
+                            frameInCard = view.convert(view.bounds, to: row)
+                        }
+                        XCTAssertTrue(row.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frameInCard),
+                                      "\(Int(width))pt \(name) \(activity.statusText)：\(frameInCard)")
+                    }
+                    if [siteName, dataName].contains(activity.peerName.stringValue) {
+                        XCTAssertGreaterThan(activity.peerName.bounds.width, 0)
+                        XCTAssertLessThan(activity.peerName.bounds.width, activity.peerName.intrinsicContentSize.width)
+                        XCTAssertEqual(activity.peerName.lineBreakMode, .byTruncatingTail)
+                    }
+                }
+            }
+        }
+    }
+
     private func deliver(to recipient: DepartmentID, in scene: DepartmentWindowFixture) throws {
         let delivery = try XCTUnwrap(try scene.center.nextDelivery(for: recipient))
         try scene.center.reportDelivery(delivery.address, outcome: .delivered)
