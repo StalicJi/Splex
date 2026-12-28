@@ -34,6 +34,12 @@ final class BotFakeRunner: BotTurnRunning {
     private var onTimeout: (@Sendable () -> Void)?
     private(set) var request: BotTurnRequest?
     private nonisolated let stopRequests = OSAllocatedUnfairLock(initialState: [Bool]())
+    private nonisolated let terminationCleanup: DispatchGroup?
+
+    init(terminationCleanup: DispatchGroup? = nil) {
+        self.terminationCleanup = terminationCleanup
+    }
+
     var stops: [Bool] { stopRequests.withLock { $0 } }
 
     nonisolated func run(_ request: BotTurnRequest, onTimeout: @escaping @Sendable () -> Void) async -> BotTurnResult {
@@ -50,6 +56,11 @@ final class BotFakeRunner: BotTurnRunning {
 
     nonisolated func stop(force: Bool) {
         stopRequests.withLock { $0.append(force) }
+    }
+
+    nonisolated func requestForceStop() -> DispatchGroup? {
+        stop(force: true)
+        return terminationCleanup
     }
 
     func timeOut() { onTimeout?() }

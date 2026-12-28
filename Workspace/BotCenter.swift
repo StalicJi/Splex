@@ -58,9 +58,9 @@ final class BotCenter {
                 }
             }
             document = stored
-            pendingRecoveryRows = stored.discardedRows
+            pendingRecoveryRows = stored.partialRows
             if pendingRecoveryRows > 0 {
-                persistenceError = "bots.json 有 \(pendingRecoveryRows) 筆資料無法還原。下次存檔前會先備份原檔。"
+                persistenceError = "bots.json 有 \(pendingRecoveryRows) 筆資料需要部分復原。下次存檔前會先備份原檔。"
             }
             if changed { save() }
         }
@@ -344,10 +344,10 @@ final class BotCenter {
     private func backUpPartialRecovery(_ count: Int) {
         do {
             let backup = try repository.backUpPartialRecovery()
-            recoveryNotice = "bots.json 有 \(count) 筆資料無法還原。原檔已備份為 \(backup.lastPathComponent)。"
+            recoveryNotice = "bots.json 有 \(count) 筆資料需要部分復原。原檔已備份為 \(backup.lastPathComponent)。"
         } catch {
             blockedAfterRecovery = true
-            recoveryNotice = "bots.json 有 \(count) 筆資料無法還原，備份失敗，已停止存檔。\n\(error.localizedDescription)"
+            recoveryNotice = "bots.json 有 \(count) 筆資料需要部分復原，備份失敗，已停止存檔。\n\(error.localizedDescription)"
         }
         persistenceError = recoveryNotice
     }

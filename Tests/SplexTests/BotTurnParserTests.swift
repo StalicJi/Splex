@@ -106,6 +106,35 @@ final class BotTurnParserTests: XCTestCase {
         XCTAssertLessThan(full, half * 3.5 + .milliseconds(100))
     }
 
+    func testSimulatedMissingDiagnosticsPreserveMalformedLineWithEmptyStderr() {
+        let samples = [
+            #"讀取回覆中斷 {"access_token":"FAKEVALUE123"}"#,
+            #"讀取回覆中斷 {"access_token":"FAKEVALUE123"#,
+        ]
+        for sample in samples {
+            let result = parse(.codex, [BotEvents.codexProse, sample], stderr: "")
+            guard case .failed(let reason) = result else { return XCTFail("預期回合失敗") }
+            XCTAssertTrue(reason.contains("讀取回覆中斷"))
+            XCTAssertTrue(reason.contains("[已遮蔽]"))
+            XCTAssertFalse(reason.contains("FAKEVALUE123"))
+            XCTAssertLessThanOrEqual(reason.count, 500)
+        }
+    }
+
+    func testSimulatedMissingDiagnosticsUseAgentMessageBeforeLastOutputLine() {
+        let prose = #"{"type":"item.completed","item":{"type":"agent_message","text":"回覆格式有誤 token=FAKEVALUE123"}}"#
+        let agentFailure = parse(.codex, [prose, BotEvents.codexCompleted], stderr: "")
+        guard case .failed(let agentReason) = agentFailure else { return XCTFail("預期回合失敗") }
+        XCTAssertTrue(agentReason.contains("回覆格式有誤"))
+        XCTAssertTrue(agentReason.contains("[已遮蔽]"))
+        XCTAssertFalse(agentReason.contains("FAKEVALUE123"))
+
+        let last = #"{"type":"thread.started","note":"CLI 初始化失敗"}"#
+        let lastFailure = parse(.codex, [last], exitCode: 1, stderr: "")
+        guard case .failed(let lastReason) = lastFailure else { return XCTFail("預期回合失敗") }
+        XCTAssertTrue(lastReason.contains("CLI 初始化失敗"))
+    }
+
     private func parse(_ agent: TaskAgent, _ events: [String], exitCode: Int32 = 0, stderr: String = "") -> BotTurnResult {
         var parser = BotTurnParser(agent: agent, schema: .botReply)
         let stdout = Data(events.joined(separator: "\n").utf8)

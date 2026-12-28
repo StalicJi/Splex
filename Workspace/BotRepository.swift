@@ -5,7 +5,7 @@ struct BotDocument: VersionedDocument {
     var schemaVersion = currentSchemaVersion
     var bots: [Bot] = []
     var conversations: [BotConversationID: [BotMessage]] = [:]
-    private(set) var discardedRows = 0
+    private(set) var partialRows = 0
 }
 
 typealias BotRepository = VersionedJSONFile<BotDocument>
@@ -16,17 +16,27 @@ extension BotDocument {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
-        let botRows = try values.decode([BotStoredRow<Bot>].self, forKey: .bots)
-        let messageRows = try values.decode([BotConversationID: [BotStoredRow<BotMessage>]].self, forKey: .conversations)
-        bots = botRows.compactMap(\.value)
-        var discarded = botRows.count - bots.count
-        conversations = messageRows.mapValues { rows in
+        let botRows = try values.decode([BotStoredRow<BotStoredBot>].self, forKey: .bots)
+        let messageRows = try values.decode([String: BotStoredRow<[BotStoredRow<BotMessage>]>].self, forKey: .conversations)
+        bots = botRows.compactMap { $0.value?.bot }
+        partialRows = botRows.count - bots.count + botRows.count { $0.value?.partial == true }
+        for (key, bucket) in messageRows {
+            guard let uuid = UUID(uuidString: key), let rows = bucket.value else {
+                partialRows += 1
+                continue
+            }
             let messages = rows.compactMap(\.value)
-            discarded += rows.count - messages.count
-            return messages
+            conversations[BotConversationID(uuid)] = messages
+            partialRows += rows.count - messages.count
         }
-        discardedRows = discarded
     }
+}
+
+private struct BotStoredBot: Decodable {
+    let bot: Bot
+    let partial: Bool
+
+    init(from decoder: Decoder) throws { (bot, partial) = try Bot.recover(from: decoder) }
 }
 
 private struct BotStoredRow<Value: Decodable>: Decodable {

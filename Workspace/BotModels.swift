@@ -29,24 +29,32 @@ extension BotConfiguration {
         Self(name: "未命名 Bot", responsibility: "", agent: .claude, projectID: ProjectID())
     }
 
-    init(from decoder: Decoder) throws {
+    init(from decoder: Decoder) throws { self = try Self.recover(from: decoder).configuration }
+
+    fileprivate static func recover(from decoder: Decoder) throws -> (configuration: Self, partial: Bool) {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        self = Self.recoveredDefault
-        name = (try? fields.decode(String.self, forKey: .name)) ?? name
-        responsibility = (try? fields.decode(String.self, forKey: .responsibility)) ?? responsibility
-        agent = (try? fields.decode(TaskAgent.self, forKey: .agent)) ?? agent
-        projectID = (try? fields.decode(ProjectID.self, forKey: .projectID)) ?? projectID
+        var value = Self.recoveredDefault
+        let agent = try? fields.decode(TaskAgent.self, forKey: .agent)
+        value.name = (try? fields.decode(String.self, forKey: .name)) ?? value.name
+        value.responsibility = (try? fields.decode(String.self, forKey: .responsibility)) ?? value.responsibility
+        value.agent = agent ?? value.agent
+        value.projectID = (try? fields.decode(ProjectID.self, forKey: .projectID)) ?? value.projectID
+        return (value, fields.contains(.agent) && agent == nil)
     }
 }
 
 extension Bot {
     private enum CodingKeys: String, CodingKey { case id, configuration, memory }
 
-    init(from decoder: Decoder) throws {
+    init(from decoder: Decoder) throws { self = try Self.recover(from: decoder).bot }
+
+    static func recover(from decoder: Decoder) throws -> (bot: Self, partial: Bool) {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        id = try fields.decode(BotID.self, forKey: .id)
-        configuration = (try? fields.decode(BotConfiguration.self, forKey: .configuration)) ?? .recoveredDefault
-        memory = (try? fields.decode(String.self, forKey: .memory)) ?? ""
+        let id = try fields.decode(BotID.self, forKey: .id)
+        let configuration = try? BotConfiguration.recover(from: fields.superDecoder(forKey: .configuration))
+        let memory = try? fields.decode(String.self, forKey: .memory)
+        let partial = configuration?.partial == true || (fields.contains(.memory) && memory == nil)
+        return (Self(id: id, configuration: configuration?.configuration ?? .recoveredDefault, memory: memory ?? ""), partial)
     }
 }
 

@@ -4,6 +4,13 @@ struct BotTurnParser {
     private static let claudeTools: Set<String> = ["Glob", "Grep", "Read", "StructuredOutput"]
     private static let codexForbidden: Set<String> = ["mcp_tool_call", "web_search"]
 
+    private static let incompleteCredential = try! NSRegularExpression(
+        pattern: #"""
+        (\b(?:authorization|password|passwd|(?:(?:access|refresh)[_-]?)?token|(?:client[_-]?)?secret|api[_-]?key)["']?\h*[:=]\h*)
+        (?:"(?:\\.|[^"\\\r\n])*\\?|'(?:\\.|[^'\\\r\n])*\\?)\z
+        """#,
+        options: [.caseInsensitive, .allowCommentsAndWhitespace])
+
     private let agent: TaskAgent
     private let schema: BotTurnSchema
     private let lineLimit: Int
@@ -16,6 +23,8 @@ struct BotTurnParser {
     private var receivedClaudeInit = false
     private var succeeded = false
     private var reply: Data?
+    private var lastOutputLine: Data?
+    private var malformedOutput = false
     private var terminalReason: String?
     private var terminalFailure: String?
     private var eventError: String?
@@ -78,22 +87,30 @@ struct BotTurnParser {
         // 截到半行可能把憑證的引號或結束標記切掉，只使用保留完整的 stderr 行。
         let end = errorsTruncated ? (errors.lastIndex(of: 10) ?? errors.startIndex) : errors.endIndex
         let standardError = String(decoding: errors[..<end], as: UTF8.self)
-        let texts = [reason, terminalReason, eventError, standardError].compactMap { $0 }
+        var details = [terminalReason, eventError, standardError].compactMap { $0 }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        return .failed(Self.redactedExcerpt(texts.joined(separator: "\n")))
+        if details.isEmpty, let fallback = malformedOutput ? lastOutputLine : reply ?? lastOutputLine {
+            details.append(String(decoding: fallback, as: UTF8.self))
+        }
+        return .failed(Self.redactedExcerpt(([reason] + details).joined(separator: "\n")))
     }
 
     private static func redactedExcerpt(_ text: String) -> String {
         let redacted = WorktreeSetupCredentialRedaction.redact(text)
         // CLI 的 message 可能自己又包了一層跳脫過的 JSON。
         let unescaped = redacted.replacingOccurrences(of: #"\\+(?=["'])"#, with: "", options: .regularExpression)
-        return String(WorktreeSetupCredentialRedaction.redact(unescaped).prefix(500))
+        let complete = WorktreeSetupCredentialRedaction.redact(unescaped)
+        let safe = incompleteCredential.stringByReplacingMatches(
+            in: complete, range: NSRange(complete.startIndex..., in: complete), withTemplate: "$1[已遮蔽]")
+        return String(safe.prefix(500))
     }
 
     private mutating func parseLine() {
         guard !line.allSatisfy({ $0 == 13 || $0 == 32 || $0 == 9 }) else { return }
+        lastOutputLine = line
         guard let event = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               let type = event["type"] as? String else {
+            malformedOutput = true
             violation = "CLI 輸出包含不完整或無效的 JSON 事件。"
             return
         }

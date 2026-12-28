@@ -51,6 +51,38 @@ final class BotCenterTests: XCTestCase {
         XCTAssertTrue(completed)
     }
 
+    func testSimulatedTerminationUsesOneDeadlineForTwoUnfinishedTurnsAndSaves() async throws {
+        let fixture = try BotCenterFixture()
+        let cleanups = [DispatchGroup(), DispatchGroup()]
+        cleanups.forEach { $0.enter() }
+        let runners = cleanups.map { BotFakeRunner(terminationCleanup: $0) }
+        var unused = runners
+        let center = BotCenter(repository: fixture.repository, projectDirectory: { _ in fixture.directory.url },
+                               makeRunner: { unused.removeFirst() })
+        let bot = try center.create(fixture.configuration())
+        let first = BotConversationID()
+        let second = BotConversationID()
+        try center.send("第一個執行中", to: bot.id, in: first)
+        try center.send("第一個等待中", to: bot.id, in: first)
+        try center.send("第二個執行中", to: bot.id, in: second)
+        let started = await botEventually { runners.allSatisfy { $0.request != nil } }
+        XCTAssertTrue(started)
+        defer { runners.forEach { $0.finish(.stopped) } }
+
+        // 兩個回合都晚於共同期限才收完，避免錯誤的無限等待卡住測試。
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(4)) { cleanups.forEach { $0.leave() } }
+        let start = ContinuousClock.now
+        center.prepareForTermination()
+        let elapsed = start.duration(to: .now)
+        XCTAssertGreaterThan(elapsed, .milliseconds(1_800))
+        XCTAssertLessThan(elapsed, .milliseconds(2_600))
+        XCTAssertTrue(cleanups.allSatisfy { $0.wait(timeout: .now()) == .timedOut })
+        XCTAssertEqual(runners.map(\.stops), [[true], [true]])
+        guard case .loaded(let document) = fixture.repository.load() else { return XCTFail("缺少存檔") }
+        XCTAssertEqual(document.conversations[first]?.map(\.state), [.stopped, .stopped])
+        XCTAssertEqual(document.conversations[second]?.map(\.state), [.stopped])
+    }
+
     func testSimulatedTimeoutWinsAndTerminationStopsQueuedAndPersists() async throws {
         let fixture = try BotCenterFixture()
         let center = fixture.center

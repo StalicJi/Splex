@@ -114,6 +114,60 @@ final class BotRepositoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.repository.fileURL), raw)
     }
 
+    func testMalformedConversationPreservesOtherConversationsAndBacksUpOriginal() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let valid = fixture.message(bot)
+        let document = BotDocument(bots: [bot], conversations: [bot.directConversationID: [valid]])
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: BotRepository.encode(document)) as? [String: Any])
+        var conversations = try XCTUnwrap(json["conversations"] as? [String: Any])
+        conversations[BotConversationID().description] = ["invalid": "shape"]
+        conversations["invalid-id"] = []
+        json["conversations"] = conversations
+        let raw = try JSONSerialization.data(withJSONObject: json)
+        try fixture.repository.write(raw)
+
+        let center = fixture.makeCenter()
+        XCTAssertEqual(center.bots, [bot])
+        XCTAssertEqual(center.messages(in: bot.directConversationID), [valid])
+        XCTAssertTrue(center.persistenceError?.contains("2 筆") == true)
+        try center.create(fixture.configuration("第二位"))
+        try assertPartialBackup(raw, for: center, in: fixture)
+    }
+
+    func testRecoveredAgentAndMemoryTypesEachRequestPartialBackup() async throws {
+        for invalidField in ["agent", "memory"] {
+            let fixture = try BotCenterFixture()
+            let bot = try fixture.createBot()
+            let original = try BotRepository.encode(BotDocument(bots: [bot]))
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+            var bots = try XCTUnwrap(json["bots"] as? [[String: Any]])
+            if invalidField == "agent" {
+                var configuration = try XCTUnwrap(bots[0]["configuration"] as? [String: Any])
+                configuration["agent"] = "未知"
+                bots[0]["configuration"] = configuration
+            } else {
+                bots[0]["memory"] = ["無法轉成文字"]
+            }
+            json["bots"] = bots
+            let raw = try JSONSerialization.data(withJSONObject: json)
+            try fixture.repository.write(raw)
+
+            let center = fixture.makeCenter()
+            XCTAssertEqual(center.bots.first?.id, bot.id)
+            XCTAssertTrue(center.persistenceError?.contains("1 筆") == true, invalidField)
+            try center.create(fixture.configuration("第二位"))
+            try assertPartialBackup(raw, for: center, in: fixture)
+        }
+    }
+
+    private func assertPartialBackup(_ raw: Data, for center: BotCenter, in fixture: BotCenterFixture) throws {
+        let files = try FileManager.default.contentsOfDirectory(at: fixture.directory.url, includingPropertiesForKeys: nil)
+        let backup = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("bots.partial-") })
+        XCTAssertEqual(try Data(contentsOf: backup), raw)
+        XCTAssertTrue(center.persistenceError?.contains(backup.lastPathComponent) == true)
+    }
+
     func testWriteFailureIsVisibleThroughCenterAndChangeNotification() async throws {
         let fixture = try BotCenterFixture()
         let parent = fixture.directory.url.appendingPathComponent("檔案")

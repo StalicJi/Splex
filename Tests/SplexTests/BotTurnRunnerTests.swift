@@ -65,6 +65,30 @@ final class BotTurnRunnerTests: XCTestCase {
         XCTAssertTrue(reason.contains("Codex"))
     }
 
+    func testSimulatedCLIPathIgnoresRelativeAndBlankEntries() async throws {
+        let fixture = try BotCLIFixture()
+        let project = fixture.root.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        let decoy = project.appendingPathComponent("codex")
+        try fixture.directory.executable(decoy, """
+        #!/bin/sh
+        touch decoy-ran
+        exit 1
+        """)
+        try fixture.install(.codex, body: BotCLIFixture.emit(BotEvents.codex))
+        var environment = fixture.environment
+        environment.inheritedPath = ".:: :relative:\(fixture.root.path):"
+        let paths = try XCTUnwrap(environment.variables()["PATH"]).components(separatedBy: ":")
+        XCTAssertEqual(paths.first, fixture.root.path)
+        XCTAssertTrue(paths.allSatisfy { $0.hasPrefix("/") })
+
+        let runner = BotTurnRunner(environment: environment, temporaryRoot: fixture.root)
+        let request = BotTurnRequest(agent: .codex, directory: project, prompt: "模擬")
+        let result = await runner.run(request, onTimeout: {})
+        guard case .completed = result else { return XCTFail("預期使用絕對路徑的模擬 CLI") }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: project.appendingPathComponent("decoy-ran").path))
+    }
+
     func testSimulatedCLIRejectsToolsAndMissingClaudeInit() async throws {
         let fixture = try BotCLIFixture()
         let bash = #"{"type":"system","subtype":"init","tools":["Read","Bash"]}"#
