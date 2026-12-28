@@ -6,16 +6,24 @@ private extension DepartmentActivity.Status {
         case .needsDecision: ("和", "· 等你決定")
         case .paused: ("和", "· 已暫停")
         case .needsAuthorization: ("和", "· 等你授權")
+        case .needsAnswer: ("和", "· 等你回答")
         case .replying: ("正在回覆", "")
         case .processing: ("和", "· 處理中")
+        case .deliveryUnconfirmed: ("", "沒有確認收到")
         case .incoming: ("和", "· 有訊息待處理")
+        case .partnerStopped: ("", "停下了，沒有回覆")
         case .awaitingAvailability: ("等", "有空")
         case .awaitingReply: ("等", "回覆")
         case .stopped: ("和", "· 已停下")
         }
     }
 
-    var requiresAttention: Bool { self == .needsDecision || self == .needsAuthorization }
+    var requiresAttention: Bool {
+        switch self {
+        case .needsDecision, .needsAuthorization, .needsAnswer, .deliveryUnconfirmed: true
+        default: false
+        }
+    }
     var showsActivity: Bool { self == .replying || self == .processing }
 }
 
@@ -27,7 +35,8 @@ final class DepartmentCardStatusView: NSView {
     let other: NSTextField?
     let dots: DepartmentCardActivityDots?
     private let status: DepartmentActivity.Status
-    private let prefix: NSTextField
+    private let prefix: NSTextField?
+    private let fullSuffixSize: NSSize
     private static let ellipsisWidth = DepartmentViews.label("…").intrinsicContentSize.width
     let suffix: NSTextField?
 
@@ -35,8 +44,10 @@ final class DepartmentCardStatusView: NSView {
         let words = activity.status.words
         status = activity.status
         statusText = [words.prefix, activity.partner.name, words.suffix].filter { !$0.isEmpty }.joined(separator: " ")
-        prefix = DepartmentViews.label(words.prefix, color: .secondaryLabelColor)
-        suffix = words.suffix.isEmpty ? nil : DepartmentViews.label(words.suffix, color: .secondaryLabelColor)
+        prefix = words.prefix.isEmpty ? nil : DepartmentViews.label(words.prefix, color: .secondaryLabelColor)
+        let suffix = words.suffix.isEmpty ? nil : DepartmentViews.label(words.suffix, color: .secondaryLabelColor)
+        self.suffix = suffix
+        fullSuffixSize = suffix?.intrinsicContentSize ?? .zero
         peerName = DepartmentViews.label(activity.partner.name)
         mark = DepartmentMarkView(number: activity.partner.markNumber, size: 16)
         other = activity.otherCount > 0
@@ -66,23 +77,27 @@ final class DepartmentCardStatusView: NSView {
     override func layout() {
         super.layout()
 
-        let prefixSize = prefix.intrinsicContentSize
+        let prefixSize = prefix?.intrinsicContentSize ?? .zero
         let markSize = mark.fittingSize
         let nameSize = peerName.intrinsicContentSize
-        let suffixSize = suffix.map { $0.intrinsicContentSize } ?? .zero
         let dotsSize = dots.map { $0.intrinsicContentSize } ?? .zero
         let otherSize = other.map { $0.intrinsicContentSize } ?? .zero
         let suffixGap = suffix == nil ? 0 : Spacing.hairline
         let dotsGap = dots == nil ? 0 : Spacing.tight
         let countGap = other == nil ? 0 : (dots == nil ? Spacing.hairline : Spacing.tight + Spacing.hairline)
-        let prefixWidth = prefixSize.width + Spacing.hairline
-        let remaining = bounds.width - markSize.width - suffixSize.width - suffixGap
+        let prefixWidth = prefix == nil ? 0 : prefixSize.width + Spacing.hairline
+        let remaining = bounds.width - markSize.width - fullSuffixSize.width - suffixGap
             - dotsSize.width - dotsGap - otherSize.width - countGap
 
-        // 先保留固定欄位。名稱截到放不下刪節號才收起，接著才省略開頭的「和」。
-        prefix.isHidden = prefix.stringValue == "和" && remaining < prefixWidth
+        // 先用完整狀態分配寬度。收起名稱後才省略句首或縮短「停下了，沒有回覆」。
+        let hidesConjunction = prefix?.stringValue == "和" && remaining < prefixWidth
+        prefix?.isHidden = hidesConjunction
         let nameWidth = min(nameSize.width, remaining - prefixWidth - Spacing.hairline)
-        peerName.isHidden = prefix.isHidden || nameWidth < min(nameSize.width, Self.ellipsisWidth)
+        peerName.isHidden = nameWidth < min(nameSize.width, Self.ellipsisWidth)
+        let compact = status == .partnerStopped && remaining < 0
+        let suffixText = compact ? "沒有回覆" : status.words.suffix
+        if let suffix, suffix.stringValue != suffixText { suffix.stringValue = suffixText }
+        let suffixSize = compact ? suffix?.intrinsicContentSize ?? .zero : fullSuffixSize
 
         func place(_ view: NSView, size: NSSize, x: CGFloat) {
             let alignment = NSRect(x: x, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
@@ -90,7 +105,7 @@ final class DepartmentCardStatusView: NSView {
         }
 
         var x = bounds.minX
-        if !prefix.isHidden {
+        if let prefix, !hidesConjunction {
             place(prefix, size: prefixSize, x: x)
             x += prefixWidth
         }

@@ -25,9 +25,9 @@ final class DepartmentChannel {
         let deadline: TimeInterval
         let previousOutbound: Set<DepartmentMessageID>
         var confirmed = false
-        var waitsForUser = false
+        var waitingFor: DepartmentActiveTurn.WaitingFor? = nil
 
-        var activity: DepartmentActiveTurn { .init(address: address, waitsForUser: waitsForUser) }
+        var activity: DepartmentActiveTurn { .init(address: address, waitingFor: waitingFor) }
 
         func confirmsDelivery(_ activity: AgentActivity, observedAt: TimeInterval) -> Bool {
             guard activity.sessionId == baseline.sessionId else { return false }
@@ -118,10 +118,10 @@ final class DepartmentChannel {
             } else if turns[sessionID] != nil {
                 let matchesTurn = activity?.sessionId == turn.baseline.sessionId
                 if matchesTurn { updates[sessionID] = .inProgress }
-                if matchesTurn, case .waiting = activity?.status {
-                    turn.waitsForUser = true
+                if matchesTurn, case .waiting(let reason) = activity?.status {
+                    turn.waitingFor = reason == "permission prompt" ? .authorization : .answer
                 } else {
-                    turn.waitsForUser = false
+                    turn.waitingFor = nil
                 }
                 turns[sessionID] = turn
             }

@@ -258,7 +258,8 @@ final class DepartmentCenter {
                 throw DepartmentError.senderNotInConversation
             }
             conversation.history.elements.append(.system(DepartmentSystemNotice(
-                body: "\(participant.name) 停下來了，沒有傳訊息", createdAt: timestamp, kind: .stoppedWithoutMessage
+                body: DepartmentSystemNotice.stoppedWithoutMessageBody(for: participant.name),
+                createdAt: timestamp, kind: .stoppedWithoutMessage
             )))
         }
     }

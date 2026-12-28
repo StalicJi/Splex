@@ -216,3 +216,9 @@ extension DepartmentDocument {
         }
     }
 }
+
+extension DepartmentSystemNotice {
+    static func stoppedWithoutMessageBody(for departmentName: String) -> String {
+        "\(departmentName) 停下來了，沒有傳訊息"
+    }
+}

@@ -113,19 +113,38 @@ final class DepartmentScreenshotTests: XCTestCase {
         let appThread = try cards.center.openConversation(topic: "APP", between: cards.ems.id, and: app.id)
         let outbound = try cards.send(from: cards.ems, to: app, in: appThread)
         try cards.deliverWithoutTurn(to: app.id, message: outbound)
-        let decision = try cards.center.openConversation(topic: "文件", between: app.id, and: docs.id)
-        _ = try cards.center.relayMessage(in: decision, from: app.id, to: .user, kind: .question, body: "可以發佈嗎？")
+        let documentThread = try cards.center.openConversation(topic: "文件", between: app.id, and: docs.id)
+        _ = try cards.send(from: app, to: docs, in: documentThread)
+        let attempt = try XCTUnwrap(cards.center.nextDelivery(for: docs.id))
+        try cards.center.reportDelivery(attempt.address, outcome: .unconfirmed)
+        try cards.center.resumeConversation(documentThread)
+
+        let quietPeer = departments[5]
+        let quietThread = try cards.center.openConversation(topic: "場站覆核", between: cards.site.id, and: quietPeer.id)
+        let request = try cards.send(from: cards.site, to: quietPeer, in: quietThread)
+        try cards.deliverWithoutTurn(to: quietPeer.id, message: request)
+        try cards.center.recordStoppedWithoutMessage(quietPeer.id, in: quietThread)
 
         let longPeer = departments[4]
         let dataName = String(repeating: "資料交換", count: 5)
         try cards.center.updateDepartment(longPeer.id, name: dataName, duty: longPeer.duty)
         let incoming = try cards.center.openConversation(topic: "接手文件", between: longPeer.id, and: docs.id)
         _ = try cards.send(from: longPeer, to: docs, in: incoming)
+        let docsPID: Int32 = 4184
+        try scene.runAgent(docs, pid: docsPID)
+        try cards.home.register(pid: docsPID, sessionId: "docs", status: "idle")
+        let sentToDocs = await cards.channel.deliverNext(to: docs.id)
+        XCTAssertTrue(sentToDocs)
+        try cards.home.register(pid: docsPID, sessionId: "docs", status: "waiting", waitingFor: "input needed",
+                                statusUpdatedAt: Date().timeIntervalSince1970 * 1_000)
 
         try cards.registerEMS("idle")
         _ = try cards.send(from: cards.site, to: cards.ems)
         try await cards.startTurn()
         try await cards.refreshEMS("busy")
+        try cards.check(cards.site, "\(quietPeer.name) 停下了，沒有回覆", summary: "沒有執行", topic: "場站覆核")
+        try cards.check(app, "DOCS 沒有確認收到", summary: "沒有執行", topic: "文件")
+        try cards.check(docs, "和 \(dataName) · 等你回答", summary: "來回 1/10", topic: "接手文件")
         try cards.row(cards.ems).performClick(nil)
 
         scene.window.setContentSize(NSSize(width: 1360, height: 800))
@@ -142,6 +161,11 @@ final class DepartmentScreenshotTests: XCTestCase {
                 try capture(scene, "department-cards-\(Int(width))-\(name)", appearance: appearance,
                             width: 1360, height: 800, inspector: false, pinnedSidebarWidth: width)
                 XCTAssertEqual(scene.views(DepartmentSidebarRow.self).count, 8)
+                XCTAssertEqual(try cards.row(app).activityView?.suffix?.stringValue, "沒有確認收到")
+                XCTAssertEqual(try cards.row(docs).activityView?.suffix?.stringValue, "· 等你回答")
+                if width == 240 {
+                    XCTAssertEqual(try cards.row(cards.site).activityView?.suffix?.stringValue, "停下了，沒有回覆")
+                }
                 for row in scene.views(DepartmentSidebarRow.self) {
                     XCTAssertEqual(row.bounds.height, 52, accuracy: 0.5)
                     guard let activity = row.activityView else { continue }
@@ -174,14 +198,10 @@ final class DepartmentScreenshotTests: XCTestCase {
                                       "\(Int(width))pt \(name) \(activity.statusText)：\(frameInCard)")
                     }
                     if [siteName, dataName].contains(activity.peerName.stringValue) {
-                        if activity.peerName.stringValue == dataName && width == 220 {
-                            XCTAssertTrue(activity.peerName.isHidden)
-                        } else {
-                            XCTAssertFalse(activity.peerName.isHidden)
-                            XCTAssertGreaterThan(activity.peerName.bounds.width, 0)
-                            XCTAssertLessThan(activity.peerName.bounds.width, activity.peerName.intrinsicContentSize.width)
-                            XCTAssertEqual(activity.peerName.lineBreakMode, .byTruncatingTail)
-                        }
+                        XCTAssertFalse(activity.peerName.isHidden)
+                        XCTAssertGreaterThan(activity.peerName.bounds.width, 0)
+                        XCTAssertLessThan(activity.peerName.bounds.width, activity.peerName.intrinsicContentSize.width)
+                        XCTAssertEqual(activity.peerName.lineBreakMode, .byTruncatingTail)
                     }
                 }
             }

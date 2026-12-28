@@ -54,12 +54,148 @@ final class DepartmentCardTests: XCTestCase {
         try await cards.refreshEMS("busy")
         try await cards.refreshEMS("waiting", waitingFor: "permission prompt")
         try cards.check(cards.ems, "和 SITE · 等你授權", summary: "來回 2/10")
+        try await cards.refreshEMS("waiting", waitingFor: "input needed")
+        try cards.check(cards.ems, "和 SITE · 等你回答", summary: "來回 2/10")
         _ = try cards.send(from: cards.ems, to: cards.site)
         cards.observeEMS(.idle)
         try cards.check(cards.ems, "和 SITE · 有訊息待處理", summary: "來回 3/10")
         try cards.registerEMS("idle")
         try await cards.startTurn()
         try cards.check(cards.ems, "和 SITE · 處理中", summary: "來回 3/10")
+    }
+
+    func testUnconfirmedDeliveryAfterResumeOutranksIncomingAndOnlyAppearsOnSender() throws {
+        let cards = try DepartmentCardFixture(issues: makeIssueListDoubles())
+        defer { cards.close() }
+        _ = try cards.send(from: cards.ems, to: cards.site)
+        let attempt = try XCTUnwrap(cards.center.nextDelivery(for: cards.site.id))
+        try cards.check(cards.ems, "等 SITE 有空", summary: "來回 1/10")
+        try cards.check(cards.site, "和 EMS · 有訊息待處理", summary: "沒有執行")
+        try cards.center.reportDelivery(attempt.address, outcome: .unconfirmed)
+        try cards.check(cards.ems, "和 SITE · 已暫停", summary: "來回 1/10")
+        try cards.check(cards.site, "和 EMS · 已暫停", summary: "沒有執行")
+
+        try cards.center.resumeConversation(cards.thread)
+        try cards.check(cards.ems, "SITE 沒有確認收到", summary: "來回 1/10")
+        try cards.check(cards.site, "和 EMS · 已停下", summary: "沒有執行")
+        _ = try cards.send(from: cards.site, to: cards.ems)
+        try cards.check(cards.ems, "SITE 沒有確認收到", summary: "來回 2/10")
+        try cards.check(cards.site, "等 EMS 有空", summary: "沒有執行")
+        try cards.center.resolveUnconfirmedDelivery(attempt.address, resolution: .assumeDelivered)
+        try cards.check(cards.ems, "和 SITE · 有訊息待處理", summary: "來回 2/10")
+    }
+
+    func testOldUnsentMessagesAreNotQueuedAfterReopening() throws {
+        let cards = try DepartmentCardFixture(issues: makeIssueListDoubles())
+        defer { cards.close() }
+        _ = try cards.send(from: cards.ems, to: cards.site)
+        try cards.center.endConversation(cards.thread)
+        try cards.center.reopenConversation(cards.thread)
+        try cards.center.resumeConversation(cards.thread)
+        try cards.check(cards.ems, "和 SITE · 已停下", summary: "來回 1/10")
+        try cards.check(cards.site, "和 EMS · 已停下", summary: "沒有執行")
+    }
+
+    func testPartnerStoppingWithoutReplyOnlyAppliesUntilNewDeliveryOrReply() throws {
+        let cards = try DepartmentCardFixture(issues: makeIssueListDoubles())
+        defer { cards.close() }
+        let sent = try cards.send(from: cards.ems, to: cards.site)
+        try cards.deliverWithoutTurn(to: cards.site.id, message: sent)
+        try cards.center.recordStoppedWithoutMessage(cards.ems.id, in: cards.thread)
+        try cards.check(cards.ems, "等 SITE 回覆", summary: "來回 1/10")
+        try cards.center.recordStoppedWithoutMessage(cards.site.id, in: cards.thread)
+        try cards.check(cards.ems, "SITE 停下了，沒有回覆", summary: "來回 1/10")
+        try cards.check(cards.site, "和 EMS · 已停下", summary: "沒有執行")
+
+        let followUp = try cards.center.send(in: cards.thread, from: .user, to: .department(cards.site.id),
+                                             kind: .interjection, body: "新的交辦")
+        try cards.check(cards.ems, "SITE 停下了，沒有回覆", summary: "來回 1/10")
+        try cards.deliverWithoutTurn(to: cards.site.id, message: followUp)
+        try cards.check(cards.ems, "等 SITE 回覆", summary: "來回 1/10")
+        _ = try cards.center.relayMessage(in: cards.thread, from: cards.site.id, to: .user,
+                                         kind: .reply, body: "已處理")
+        try cards.check(cards.ems, "和 SITE · 已停下", summary: "來回 2/10")
+    }
+
+    func testTurnFinishingWithoutReplyUpdatesTheOtherCardAndRenamingFallsBack() async throws {
+        let cards = try DepartmentCardFixture(issues: makeIssueListDoubles())
+        defer { cards.close() }
+        try cards.registerEMS("idle")
+        _ = try cards.send(from: cards.site, to: cards.ems)
+        try await cards.startTurn()
+        cards.observeEMS(.busy)
+        try cards.check(cards.site, "等 EMS 回覆", summary: "沒有執行")
+
+        cards.observeEMS(.idle)
+        try cards.check(cards.site, "EMS 停下了，沒有回覆", summary: "沒有執行")
+        try cards.check(cards.ems, "和 SITE · 已停下", summary: "來回 1/10")
+        try cards.center.updateDepartment(cards.ems.id, name: "後端", duty: cards.ems.duty)
+        try cards.check(cards.site, "等 後端 回覆", summary: "沒有執行")
+    }
+
+    func testNoReplyUsesCompactTextInNarrowRowAndKeepsFullNameAndStatus() throws {
+        let cards = try DepartmentCardFixture(issues: makeIssueListDoubles())
+        defer { cards.close() }
+        let sent = try cards.send(from: cards.ems, to: cards.site)
+        try cards.deliverWithoutTurn(to: cards.site.id, message: sent)
+        try cards.center.recordStoppedWithoutMessage(cards.site.id, in: cards.thread)
+        let activity = try XCTUnwrap(DepartmentActivity.primary(
+            for: cards.ems.id, conversations: cards.center.conversations, departments: cards.center.departments,
+            turn: nil, allPaused: false))
+        let longName = String(repeating: "場站管理", count: 5)
+        var peer = activity.partner
+        peer.name = longName
+        let crowded = DepartmentActivity(
+            conversationID: activity.conversationID, topic: activity.topic, partner: peer, status: activity.status,
+            otherCount: 7, isPaused: false, messageCount: 1, messageLimit: 10, hasMessages: true)
+        let sidebar = try XCTUnwrap(cards.scene.views(DepartmentSidebarView.self).first)
+        let split = try XCTUnwrap(cards.scene.window.contentViewController as? NSSplitViewController)
+        let sidebarRoot = try XCTUnwrap(split.splitViewItems.first?.viewController.view)
+        let width = sidebarRoot.widthAnchor.constraint(equalToConstant: 240)
+        width.isActive = true
+        defer { width.isActive = false }
+        sidebar.configure([.init(department: cards.ems, indicator: SessionStatus.idle.indicator, summary: "來回 1/10",
+                                 pending: false, activity: crowded)], selected: cards.ems.id, allPaused: false, canAdd: false)
+        let row = try cards.row(cards.ems)
+        let line = try XCTUnwrap(row.activityView)
+        let suffix = try XCTUnwrap(line.suffix)
+        for (sidebarWidth, expected) in [(240.0, "停下了，沒有回覆"), (220.0, "沒有回覆"), (240.0, "停下了，沒有回覆")] {
+            width.constant = sidebarWidth
+            cards.scene.window.layoutIfNeeded()
+            sidebar.layoutSubtreeIfNeeded()
+            XCTAssertEqual(sidebar.bounds.width, sidebarWidth, accuracy: 0.1)
+            XCTAssertEqual(suffix.stringValue, expected)
+            XCTAssertGreaterThanOrEqual(suffix.bounds.width + 0.1, suffix.intrinsicContentSize.width)
+        }
+        width.constant = 220
+        cards.scene.window.layoutIfNeeded()
+        sidebar.layoutSubtreeIfNeeded()
+        XCTAssertTrue(line.peerName.isHidden)
+        XCTAssertEqual(line.other?.stringValue, "另 7 段")
+        XCTAssertTrue(row.accessibilityLabel()?.contains("\(longName) 停下了，沒有回覆") == true)
+        XCTAssertTrue(row.toolTip?.contains("\(longName) 停下了，沒有回覆") == true)
+    }
+
+    func testNewStatusesUseTheirPriorityAcrossConversations() throws {
+        let cards = try DepartmentCardFixture(issues: makeIssueListDoubles())
+        defer { cards.close() }
+        let sent = try cards.send(from: cards.ems, to: cards.site)
+        try cards.deliverWithoutTurn(to: cards.site.id, message: sent)
+        try cards.center.recordStoppedWithoutMessage(cards.site.id, in: cards.thread)
+
+        let app = cards.scene.departments[2]
+        let appThread = try cards.center.openConversation(topic: "APP 對話", between: cards.ems.id, and: app.id)
+        _ = try cards.send(from: cards.ems, to: app, in: appThread)
+        try cards.check(cards.ems, "SITE 停下了，沒有回覆", summary: "來回 1/10")
+
+        let attempt = try XCTUnwrap(cards.center.nextDelivery(for: app.id))
+        try cards.center.reportDelivery(attempt.address, outcome: .unconfirmed)
+        try cards.center.resumeConversation(appThread)
+        _ = try cards.send(from: cards.site, to: cards.ems)
+        try cards.check(cards.ems, "SPLEX 沒有確認收到", summary: "來回 1/10", topic: "APP 對話")
+
+        try cards.center.resolveUnconfirmedDelivery(attempt.address, resolution: .assumeDelivered)
+        try cards.check(cards.ems, "和 SITE · 有訊息待處理", summary: "來回 2/10")
     }
 
     func testCardSelectionAndSummaryFollowHighestPriorityAcrossHistoryTabs() async throws {
@@ -292,7 +428,7 @@ final class DepartmentCardFixture {
         XCTAssertFalse(activity.mark.isAccessibilityElement(), file: file, line: line)
         let processing = status.hasPrefix("正在回覆") || status.hasSuffix("· 處理中")
         XCTAssertEqual(activity.dots != nil, processing, file: file, line: line)
-        if status.hasSuffix("等你決定") || status.hasSuffix("等你授權") {
+        if ["等你決定", "等你授權", "等你回答", "沒有確認收到"].contains(where: { status.hasSuffix($0) }) {
             XCTAssertEqual(activity.suffix?.textColor,
                            StatusColors.color(for: .waiting, palette: StatusBadge.palette,
                                               appearance: activity.effectiveAppearance),
