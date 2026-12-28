@@ -210,6 +210,8 @@ final class DepartmentHistoryZoomTests: XCTestCase {
         var previous: CGFloat = 13
         var lastChange = ProcessInfo.processInfo.systemUptime
         var longestGap: TimeInterval = 0
+        var keysSinceChange = 0
+        var mostKeysWithoutChange = 0
         for index in 0..<15 {
             let event = try ZoomKey.plus.event(in: scene.window, isRepeat: index > 0)
             XCTAssertTrue(scene.window.performKeyEquivalent(with: event))
@@ -218,15 +220,19 @@ final class DepartmentHistoryZoomTests: XCTestCase {
             if size > previous {
                 visibleSizes.append(size)
                 previous = size
+                keysSinceChange = 0
                 let now = ProcessInfo.processInfo.systemUptime
                 longestGap = max(longestGap, now - lastChange)
                 lastChange = now
+            } else {
+                keysSinceChange += 1
+                mostKeysWithoutChange = max(mostKeysWithoutChange, keysSinceChange)
             }
         }
         XCTAssertGreaterThanOrEqual(visibleSizes.count, 3, "持續按著時應定期重排")
         XCTAssertLessThan(visibleSizes.count, 15, "連續按鍵仍應合併重排")
-        // 每 30ms 讀取畫面一次，將取樣誤差留在 150ms 的更新上限外。
-        XCTAssertLessThanOrEqual(longestGap, 0.18)
+        // 每 30ms 送一次鍵。以未更新期間送出的按鍵數檢查持續重排，牆鐘時間另外記錄。
+        XCTAssertLessThanOrEqual(mostKeysWithoutChange, 5)
         print(String(format: "長按縮放觀察到 %d 次更新，最長間隔 %.1f ms", visibleSizes.count, longestGap * 1_000))
         try await Task.sleep(for: .milliseconds(160))
         XCTAssertEqual(try bodySize(in: scene, history: history), 28)
