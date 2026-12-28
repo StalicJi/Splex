@@ -30,6 +30,7 @@ enum MainMenu {
         mainMenu.addItem(submenuItem(makeEditMenu()))
         mainMenu.addItem(submenuItem(makeTerminalMenu()))
         mainMenu.addItem(submenuItem(makeViewMenu()))
+        mainMenu.addItem(submenuItem(makeBotMenu()))
         let windowMenu = makeWindowMenu()
         mainMenu.addItem(submenuItem(windowMenu))
         let helpMenu = makeHelpMenu()
@@ -109,6 +110,18 @@ enum MainMenu {
         menu.addItem(item("重試清理", #selector(MainWindowController.retrySelectedTaskCleanup(_:)), ""))
         menu.addItem(item("丟棄任務…", #selector(MainWindowController.discardSelectedTask(_:)), ""))
         menu.addItem(item("只移除紀錄…", #selector(MainWindowController.forgetSelectedTask(_:)), ""))
+        return menu
+    }
+
+    @MainActor
+    private static func makeBotMenu() -> NSMenu {
+        let menu = NSMenu(title: "Bot")
+        menu.addItem(withTitle: "顯示或隱藏 Bot", action: #selector(MainWindowController.toggleBot(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "新增 Bot…", action: #selector(MainWindowController.newBot(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "編輯 Bot…", action: #selector(MainWindowController.editBot(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "修改記憶…", action: #selector(MainWindowController.editBotMemory(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "停止", action: #selector(MainWindowController.stopBot(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "刪除 Bot…", action: #selector(MainWindowController.deleteBot(_:)), keyEquivalent: "")
         return menu
     }
 

@@ -200,8 +200,8 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Hierarchy
 - **Text**（400，12pt）：Workspace／Tab／終端機名稱、Inspector 卡片的標題與最後回答、狀態列標題、WAIT 通知摘要。
 - **Text Emphasized**（600，12pt）：選取中或需要注意的名稱（選取列、WAIT 列、選取中 Tab；作用中終端機的名稱是等寬字的粗體，見 Pane Card）、Inspector 作用中窗格卡片的標題、Sidebar 群組列的 Project 名稱。
-- **Section Header**（SF Pro 600，12pt，字距 0.4pt，`secondaryLabelColor`）沿用共用的 `Typography.sectionHeader`，用於 WORKSPACES 以外的所有區段標題，包含「AI 窗格」等中文標題，以及 `GITLAB`、`TASK`、`ISSUE` 等全大寫英文標題。
-- **Section Header Mono**（SF Mono 400，11pt，字距約 1.5pt，`secondaryLabelColor`）另設 `Typography.sectionHeaderMono`，只用於全大寫的 WORKSPACES（使用者 2026-12-26 決定）。
+- **Section Header**（SF Pro 600，12pt，字距 0.4pt，`secondaryLabelColor`）沿用共用的 `Typography.sectionHeader`，用於 BOTS、WORKSPACES 以外的所有區段標題，包含「AI 窗格」等中文標題，以及 `GITLAB`、`TASK`、`ISSUE` 等全大寫英文標題。
+- **Section Header Mono**（SF Mono 400，11pt，字距約 1.5pt，`secondaryLabelColor`）另設 `Typography.sectionHeaderMono`，用於 Sidebar 全大寫的 BOTS 與 WORKSPACES。
 - **Subsection Title**（400，12pt，`secondaryLabelColor`，不全大寫，`Typography.subsectionTitle`）：卡片內的 L2 小標（Inspector 的「子代理」）。比 Section Header 低一階，靠字重與大小寫區分，不換字級；右側可放數量。
 - **Data**（SF Mono 400，11pt，中段截斷）：branch、路徑、數量、快捷鍵、Tab 編號、SSH 列的連線目標（`user@host` 或 Host 別名）、標題列的用量百分比與時段。
 - **Token**（SF Mono 600，11pt）：短代號（`SSH`、子代理數、Git 變更狀態）。
@@ -209,7 +209,7 @@ Splex 的外框用終端機自己的語言說話：tmux window list、statusline
 ### Named Rules
 **The One Size Rule.** 外框只有 12pt（等寬 11pt 為光學對齊）。不要用字級製造層次，改用字重、大寫、反白或分隔線。唯一例外是閱讀區（`ReadingType`）：我的單詳細內容的單標題 18pt semibold、描述與留言內文 13pt（等寬 12pt，行距 1.35 倍）、Markdown 標題依層級 `#` 20pt、`##` 17pt、`###` 15pt（`ReadingType.headingSize`，比照 GitLab，使用者 2026-11-21 決定），因為那裡是讀長文的地方，不是外框；同一區的單號、byline、小標、按鈕仍是 12pt。
 
-**The Mono Is Data Rule.** 等寬字只用在代號與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro，WORKSPACES 區段標題例外，使用 SF Mono。SSH 列的名稱是連線目標，算資料，所以用等寬字。
+**The Mono Is Data Rule.** 等寬字只用在代號與資料（branch、路徑、數量、編號、SSH 連線目標）。標題、名稱、說明文字用 SF Pro，BOTS 與 WORKSPACES 區段標題例外，使用 SF Mono。SSH 列的名稱是連線目標，算資料，所以用等寬字。
 
 ## Layout
 
@@ -388,8 +388,16 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 - **錯誤狀態：** 從沒成功過時，清單與詳細內容的位置換成置中的說明與動作按鈕，工具列摘要寫「讀取失敗」。之前成功過、這次失敗時保留舊清單與選取，工具列摘要換成 FAIL 符號（`xmark.circle.fill`，經 `StatusBadge` 取主題紅）加「更新失敗：…（顯示 10:42 的資料）」，tooltip 是完整說明。留言抓不到只影響「最近留言」段（一行說明加「重試」）。錯誤說明不含 token。
 - **設定視窗：** 「系統通知」下面一組「GitLab」：勾選框「使用 GitLab（沿用 Keychain 的 gitlab-token）」、下一列網址輸入框（寬約 300pt，沒勾選時不能編輯），再下面一行 `secondaryLabelColor` 狀態與文字動作「重新檢查」。狀態：沒勾選時說明勾選並填網址的用途；勾了沒網址時「填入網址後，標題列會出現「我的單」按鈕。」；有網址時寫 token 的狀態（還沒檢查、檢查中…、讀得到、讀不到），找不到這筆時接著寫「在終端機執行下面的指令，再貼上 token：」，建立指令 `security add-generic-password -a "$USER" -s gitlab-token -w` 自成一行；明文 http 另加一行警告。token 只在勾選或網址改變後與按「重新檢查」時才讀，打開視窗時不讀 Keychain，所以打開時寫「還沒檢查」而不是留白。再下面一組「GitHub」：勾選框「使用 GitHub（沿用 gh 的登入）」與一行 `secondaryLabelColor` 狀態（沒勾選、還沒檢查、檢查中、成功、gh 尚未登入、找不到 gh、無法執行 gh），旁邊文字動作「重新檢查」；只有勾選的當下與按「重新檢查」時才執行 gh。兩組的「重新檢查」不能按時直接隱藏（無框文字按鈕停用時看起來和可按的一樣）；狀態行可選取，方便拷貝裡面的指令。
 
+### Bot
+
+- Sidebar 在 WORKSPACES 上方用 Section Header Mono 顯示 BOTS。頭像用 `BotPalette.avatar` 與名字首字，列內顯示摘要，時間靠右。Bot 清單獨立捲動，保留 Workspace 清單前三列的空間。兩區選取卡片左右對齊。Bot 對話開啟時，Bot 卡片用 Tech Accent 細框，Workspace 卡片用無彩選取底色。
+- 新增與編輯表單高度隨內容調整，職責至少顯示四行。新增時主按鈕為「新增」，編輯時為「儲存」。有訊息正在處理或等待時保留原 AI 與專案，在表單說明原因。
+- 對話沿用 Chrome 底色、分隔線與 ReadingType 內文字級。文字可以選取與拷貝，直接顯示原文。最新訊息在底部時跟著捲動，使用者向上閱讀時保留位置。各 Bot 的草稿獨立保留。
+- Bot 對話與我的單互斥。覆蓋期間維持終端機原本尺寸，Inspector 上方顯示頭像、名字、AI、專案及職責，下方顯示記憶與權限，並依視窗寬度開合。修改記憶遇到較新的內容時保留草稿，顯示目前的記憶供確認。離開後還原 Inspector，焦點交給當下可見的內容。
+- 點 Workspace 或 SSH、跳轉到終端機、開我的單或 Git 歷史、新增 Workspace 或新任務，會離開 Bot。也可以按 Esc 或從「Bot」選單切換。用方向鍵切換 Workspace 時，焦點留在清單，按 Return 才進入終端機。
+
 ### Section Header
-`Typography.sectionHeader` 用於 WORKSPACES 以外的所有區段標題，採 SF Pro 12pt semibold、字距 0.4pt、`secondaryLabelColor`。只有全大寫的 WORKSPACES 使用 `Typography.sectionHeaderMono`。區段標題右側可放 `+` 工具按鈕或數量。
+`Typography.sectionHeader` 用於 BOTS、WORKSPACES 以外的所有區段標題，採 SF Pro 12pt semibold、字距 0.4pt、`secondaryLabelColor`。Sidebar 全大寫的 BOTS 與 WORKSPACES 使用 `Typography.sectionHeaderMono`。區段標題右側可放 `+` 工具按鈕或數量。
 
 ### 未驗證行為
 淺色／深色驗證截圖未涵蓋 Sidebar 取得焦點時選取卡片的強調色細框，以及提高對比時的 Inspector 分組卡片外框（外框有單元測試）。光暈與外圈在離屏截圖中的呈現以實機為準。
@@ -402,7 +410,7 @@ Sidebar 選取卡片離捲動區上下緣的最短距離不到 16pt 時，半徑
 
 **The Single Source of Check State Rule.** 任務的檢查狀態只有一個答案：`TaskCheckCoordinator.status(of:)`，任務列、Sidebar、合併 sheet、簡報面板都經 `TaskCheckSummary` 轉成符號、短句與 tooltip，不在某一層自己再判斷「檢查過了沒」。檢查狀態只用 SF Symbols 與彩色文字，不加色塊（One Plate Rule）；檢查失敗不新增提示，WAIT 期間由 Sidebar 尾端符號呈現（The Answered Rule 不變）。
 
-**The Cover Rule.** 終端機被 Git 歷史、審閱或我的單檢視蓋住時（`isTerminalCovered`），終端機選單指令停用、不交出鍵盤焦點、不算「正在看」（提示照常進來）。跳轉（reveal）一律先離開審閱、Git 歷史與我的單再交焦點，意見保留。我的單檢視另有幾條：
+**The Cover Rule.** 終端機被 Git 歷史、審閱、我的單或 Bot 對話蓋住時（`isTerminalCovered`），終端機選單指令停用、不交出鍵盤焦點、不算「正在看」（提示照常進來）。跳轉（reveal）一律先離開審閱、Git 歷史、我的單與 Bot 對話再交焦點，意見保留。我的單檢視另有幾條：
 - 關閉我的單時，焦點交給底下可見的審閱或 Git 歷史，沒有才交給作用中終端機。
 - 先關我的單的動作：⌘N、Sidebar「+」按鈕與新任務在動作一開始就關；所有跳轉（⇧⌘U、需要注意清單、系統通知、Inspector 卡片、開啟 SSH）在交焦點給終端機前先關。
 - 任務狀態轉成審閱中（選取的 Workspace 的任務新進入審閱）才關我的單；切換到本來就在審閱中的 Workspace 不關。

@@ -1,0 +1,277 @@
+import AppKit
+import XCTest
+@testable import Splex
+
+@MainActor
+final class BotSheetTests: XCTestCase {
+    func testCreateValidatesNameShowsAgentPrivacyAndOpensChat() async throws {
+        let fixture = try BotCenterFixture()
+        try fixture.createBot("現有 Bot")
+        let secondProjectID = ProjectID()
+        let host = try botTestWindow(center: fixture.center, projects: [
+            ProjectModel(id: fixture.projectID, name: "專案一", rootDirectory: fixture.directory.url.path),
+            ProjectModel(id: secondProjectID, name: "專案二", rootDirectory: "/work/2"),
+        ])
+        host.controller.newBot(nil)
+        let panel = try XCTUnwrap(host.window.attachedSheet)
+        let sheet = try XCTUnwrap(panel.windowController as? BotConfigurationSheet)
+        XCTAssertEqual(sheet.project.itemTitles, ["專案一", "專案二"])
+        XCTAssertTrue(sheet.privacy.stringValue.contains("Anthropic"))
+        sheet.agent.selectItem(at: 1)
+        sheet.updatePrivacy()
+        XCTAssertEqual(sheet.privacy.stringValue, "對話會傳給 OpenAI，使用你的訂閱額度。它不能改檔，但讀得到你電腦上的其他檔案。")
+        for (name, error) in [(" ", BotActionError.emptyName), ("現有 Bot", .duplicateName)] {
+            sheet.name.stringValue = name
+            sheet.saveSheet()
+            XCTAssertEqual(sheet.nameError.stringValue, error.localizedDescription)
+            XCTAssertFalse(sheet.nameError.isHidden)
+            XCTAssertEqual(fixture.center.bots.count, 1)
+            XCTAssertTrue(host.window.attachedSheet === panel)
+        }
+        sheet.name.stringValue = "模擬助理"
+        sheet.responsibility.string = "核對資料"
+        sheet.project.selectItem(at: 1)
+        sheet.saveSheet()
+        let created = try XCTUnwrap(fixture.center.bots.last)
+        XCTAssertEqual(created.projectID, secondProjectID)
+        XCTAssertEqual(created.agent, .codex)
+        XCTAssertEqual(created.responsibility, "核對資料")
+        let id = created.id
+        let opened = await botEventually { host.controller.botChat?.botID == id }
+        XCTAssertTrue(opened)
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: host.window.contentView).first)
+        XCTAssertTrue(botViews(NSButton.self, in: sidebar).contains { $0.accessibilityLabel()?.contains("模擬助理") == true })
+        XCTAssertTrue(host.window.firstResponder === host.controller.botChat?.composer)
+    }
+
+    func testNoProjectExplainsHowToEnableCreation() throws {
+        let fixture = try BotCenterFixture()
+        let host = try botTestWindow(center: fixture.center)
+        host.controller.newBot(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        XCTAssertFalse(sheet.save.isEnabled)
+        XCTAssertEqual(sheet.projectError.stringValue, "請先建立 Workspace 並關聯 Project。")
+        sheet.saveSheet()
+        XCTAssertTrue(fixture.center.bots.isEmpty)
+    }
+
+    func testMemoryEditAndCancelChangeInspectorAndNextPrompt() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let host = try botTestWindow(center: fixture.center)
+        host.controller.showBot(bot.id)
+        try fixture.center.send("記住", to: bot.id)
+        try await fixture.runner(0).reply("好", remember: "原本的記憶")
+        let stored = await botEventually { fixture.center.bots.first?.memory == "原本的記憶" }
+        XCTAssertTrue(stored)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        XCTAssertTrue(botViews(NSTextField.self, in: chat.history.documentView).contains { $0.stringValue == "已加到記憶" })
+        let panel = try XCTUnwrap(botViews(BotInspectorView.self, in: host.window.contentView).first)
+        try botButton("查看與修改…", in: panel).performClick(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotMemorySheet)
+        XCTAssertEqual(sheet.textView.string, "原本的記憶")
+        sheet.textView.string = "改過的記憶"
+        sheet.textDidChange(Notification(name: NSText.didChangeNotification))
+        XCTAssertTrue(sheet.countLabel.stringValue.hasPrefix("5 / "))
+        sheet.saveSheet()
+        let closed = await botEventually { host.window.attachedSheet == nil }
+        XCTAssertTrue(closed)
+        XCTAssertTrue(botViews(NSTextField.self, in: panel).contains { $0.stringValue == "改過的記憶" })
+
+        host.controller.editBotMemory(nil)
+        let cancelled = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotMemorySheet)
+        cancelled.textView.string = "不要存這次"
+        cancelled.cancelSheet()
+        try fixture.center.send("下一輪", to: bot.id)
+        let runner = try await fixture.runner(1)
+        defer { runner.finish(.stopped) }
+        XCTAssertTrue(runner.request?.prompt.contains("改過的記憶") == true)
+        XCTAssertFalse(runner.request?.prompt.contains("不要存這次") == true)
+        XCTAssertFalse(runner.request?.prompt.contains("原本的記憶") == true)
+    }
+}
+
+extension BotSheetTests {
+    func testAllBotMutationsShowSaveFailureEvenWithConversationClosed() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let host = try botTestWindow(center: fixture.center, projects: [
+            ProjectModel(id: fixture.projectID, name: "模擬專案", rootDirectory: fixture.directory.url.path),
+        ])
+        let path = fixture.repository.fileURL
+        try FileManager.default.moveItem(at: path, to: path.appendingPathExtension("original"))
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false)
+
+        func checkAndDismissWarning(_ action: String) async {
+            let reason = fixture.center.persistenceError ?? ""
+            XCTAssertTrue(reason.contains("無法儲存 bots.json"))
+            let showsReason = await botEventually {
+                self.botViews(NSTextField.self, in: host.window.attachedSheet?.contentView).contains {
+                    $0.stringValue.contains(reason)
+                }
+            }
+            XCTAssertTrue(showsReason, "\(action)後應用提示視窗顯示存檔原因")
+            if let alert = host.window.attachedSheet { host.window.endSheet(alert) }
+        }
+
+        let list = try XCTUnwrap(botViews(BotSidebarView.self, in: host.window.contentView).first)
+        let row = try XCTUnwrap(botViews(NSButton.self, in: list).first { $0.menu != nil })
+        let context = try XCTUnwrap(row.menu)
+        context.performActionForItem(at: 0)
+        let edit = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        edit.name.stringValue = "已編輯"
+        edit.saveSheet()
+        await checkAndDismissWarning("編輯")
+        XCTAssertNil(host.controller.botChat?.botID)
+
+        host.controller.newBot(nil)
+        let create = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        create.name.stringValue = "新 Bot"
+        create.saveSheet()
+        await checkAndDismissWarning("新增")
+
+        host.controller.showBot(bot.id)
+        host.controller.editBotMemory(nil)
+        let memory = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotMemorySheet)
+        memory.textView.string = "模擬記憶"
+        memory.saveSheet()
+        await checkAndDismissWarning("改記憶")
+
+        host.controller.toggleBot(nil)
+        let currentRow = try XCTUnwrap(botViews(NSButton.self, in: list).first { $0.menu != nil })
+        currentRow.menu?.performActionForItem(at: 1)
+        let confirmation = try XCTUnwrap(host.window.attachedSheet)
+        try botButton("刪除", in: confirmation.contentView).performClick(nil)
+        await checkAndDismissWarning("刪除")
+        XCTAssertNil(host.controller.botChat?.botID)
+    }
+
+    func testMemoryConflictKeepsDraftAndShowsLatestBeforeExplicitOverwrite() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        try fixture.center.rewriteMemory(bot.id, memory: "原始記憶")
+        let host = try botTestWindow(center: fixture.center)
+        host.controller.showBot(bot.id)
+        host.controller.editBotMemory(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotMemorySheet)
+        sheet.textView.string = "我的草稿"
+        try fixture.center.send("請記住新資料", to: bot.id)
+        try await fixture.runner(0).reply("好", remember: "新資料")
+        let updated = await botEventually { fixture.center.bots.first?.memory == "原始記憶\n新資料" }
+        XCTAssertTrue(updated)
+        sheet.saveSheet()
+
+        XCTAssertEqual(fixture.center.bots.first?.memory, "原始記憶\n新資料")
+        XCTAssertTrue(host.window.attachedSheet === sheet.window)
+        XCTAssertEqual(sheet.textView.string, "我的草稿")
+        XCTAssertTrue(sheet.error.stringValue.contains("記憶已經有新內容"))
+        XCTAssertTrue(botViews(NSTextView.self, in: sheet.window?.contentView).contains {
+            !$0.isHiddenOrHasHiddenAncestor && !$0.isEditable && $0.string == "原始記憶\n新資料"
+        })
+        let overwrite = try botButton("確認覆寫", in: sheet.window?.contentView)
+        try fixture.center.rewriteMemory(bot.id, memory: "還有更新")
+        overwrite.performClick(nil)
+        XCTAssertEqual(fixture.center.bots.first?.memory, "還有更新")
+        XCTAssertEqual(sheet.textView.string, "我的草稿")
+        overwrite.performClick(nil)
+        XCTAssertEqual(fixture.center.bots.first?.memory, "我的草稿")
+    }
+
+    func testBusyOrQueuedBotLocksProviderAndProjectWhileOtherFieldsSave() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let host = try botTestWindow(center: fixture.center, projects: [
+            ProjectModel(id: fixture.projectID, name: "原專案", rootDirectory: fixture.directory.url.path),
+            ProjectModel(id: ProjectID(), name: "另一專案", rootDirectory: "/work/other"),
+        ])
+        host.controller.showBot(bot.id)
+        host.controller.editBot(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        XCTAssertTrue(sheet.agent.isEnabled && sheet.project.isEnabled)
+        sheet.agent.selectItem(at: 0)
+        sheet.project.selectItem(at: 1)
+
+        try fixture.center.send("一則工作中", to: bot.id)
+        let runner = try await fixture.runner(0)
+        defer { runner.finish(.stopped) }
+        XCTAssertFalse(sheet.agent.isEnabled || sheet.project.isEnabled)
+        XCTAssertEqual(sheet.agent.titleOfSelectedItem, "Codex")
+        XCTAssertEqual(sheet.project.titleOfSelectedItem, "原專案")
+
+        fixture.center.stop(bot.directConversationID)
+        try fixture.center.send("正在等程序收尾", to: bot.id)
+        let status = fixture.center.status(in: bot.directConversationID)
+        XCTAssertFalse(status.isWorking)
+        XCTAssertTrue(status.hasQueuedMessage)
+        XCTAssertFalse(sheet.agent.isEnabled || sheet.project.isEnabled)
+        XCTAssertTrue(botViews(NSTextField.self, in: sheet.window?.contentView).contains {
+            !$0.isHiddenOrHasHiddenAncestor && $0.stringValue.contains("不能變更 AI 與專案")
+        })
+        sheet.name.stringValue = "已編輯"
+        sheet.responsibility.string = "改過的職責\n第二行"
+        sheet.saveSheet()
+
+        let current = try XCTUnwrap(fixture.center.bots.first)
+        XCTAssertEqual(current.name, "已編輯")
+        XCTAssertEqual(current.responsibility, "改過的職責\n第二行")
+        XCTAssertEqual(current.agent, bot.agent)
+        XCTAssertEqual(current.projectID, bot.projectID)
+        fixture.center.stop(bot.directConversationID)
+    }
+
+    func testConfigurationSheetUsesMultilineResponsibilityAndCreationAction() throws {
+        let fixture = try BotCenterFixture()
+        let host = try botTestWindow(center: fixture.center, projects: [
+            ProjectModel(id: fixture.projectID, name: "原專案", rootDirectory: fixture.directory.url.path),
+        ])
+        host.controller.newBot(nil)
+        let creation = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        let root = try XCTUnwrap(creation.window?.contentView)
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(creation.save.title, "新增")
+        let responsibility = try XCTUnwrap(botViews(NSTextView.self, in: root).first { $0.accessibilityLabel() == "職責" })
+        let font = try XCTUnwrap(responsibility.font)
+        let lineHeight = try XCTUnwrap(responsibility.layoutManager).defaultLineHeight(for: font)
+        XCTAssertGreaterThanOrEqual(responsibility.visibleRect.height - 2 * responsibility.textContainerInset.height,
+                                    lineHeight * 4 - 1)
+        let beforeError = root.bounds.height
+        creation.saveSheet()
+        root.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(root.bounds.height, beforeError)
+    }
+
+    func testInspectorShowsBotIdentityProjectAndResponsibility() throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot("模擬資料助理")
+        let host = try botTestWindow(center: fixture.center, projects: [
+            ProjectModel(id: fixture.projectID, name: "樣本專案", rootDirectory: fixture.directory.url.path),
+        ])
+        host.controller.showBot(bot.id)
+        let panel = try XCTUnwrap(botViews(BotInspectorView.self, in: host.window.contentView).first)
+        XCTAssertEqual(botViews(BotAvatar.self, in: panel).count, 1)
+        let texts = botViews(NSTextField.self, in: panel).map(\.stringValue).joined(separator: "\n")
+        for value in [bot.name, "Codex", "樣本專案", bot.responsibility] { XCTAssertTrue(texts.contains(value), value) }
+    }
+}
+
+extension BotSheetTests {
+    func testSuccessfulPartialRecoveryDoesNotPresentSaveFailure() async throws {
+        let fixture = try BotCenterFixture()
+        let raw = Data(#"{"schemaVersion":1,"bots":[{"memory":"缺少識別碼"}],"conversations":{}}"#.utf8)
+        try fixture.repository.write(raw)
+        let center = fixture.center
+        let host = try botTestWindow(center: center, projects: [
+            ProjectModel(id: fixture.projectID, name: "模擬專案", rootDirectory: fixture.directory.url.path),
+        ])
+        host.controller.newBot(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        sheet.name.stringValue = "復原後新增"
+        sheet.saveSheet()
+        let opened = await botEventually { host.controller.botChat?.botID == center.bots.first?.id }
+        XCTAssertTrue(opened)
+        XCTAssertTrue(center.persistenceError?.contains("原檔已備份") == true)
+        guard case .loaded(let saved) = fixture.repository.load() else { return XCTFail("Bot 沒有存檔") }
+        XCTAssertEqual(saved.bots.map(\.name), ["復原後新增"])
+        XCTAssertNil(host.window.attachedSheet)
+    }
+}

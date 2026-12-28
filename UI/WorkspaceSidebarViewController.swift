@@ -39,7 +39,7 @@ final class WorkspaceSidebarViewController: NSViewController {
     private var measuredTableWidth: CGFloat = 0
     /// Sidebar 內容的左側起點：列內容比 source list 的 16pt 再內縮 4pt，選取卡片裡的左右留白才寬鬆；
     /// 標題對齊到同一條線。
-    fileprivate static let contentLeading: CGFloat = 20
+    static let contentLeading: CGFloat = 20
     /// source list 的列本身從 16pt 開始（實測），列內容要再內縮的距離。
     static let rowContentIndent = contentLeading - 16
     /// 群組成員的名稱比未分組的 Workspace 名稱多內縮的距離，一眼看得出屬於上面那一列。
@@ -151,6 +151,16 @@ final class WorkspaceSidebarViewController: NSViewController {
         fatalError("WorkspaceSidebarViewController 不支援從 Interface Builder 建立")
     }
 
+    var botSidebar: BotSidebarView?
+    var onSelectWorkspaceRow: ((_ activatesTerminal: Bool) -> Void)?
+    var isBotChatVisible = false {
+        didSet {
+            guard isBotChatVisible != oldValue else { return }
+            tableView.showsInactiveSelection = isBotChatVisible
+            refreshCards()
+        }
+    }
+
     override func loadView() {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("workspace"))
         tableView.addTableColumn(column)
@@ -210,6 +220,13 @@ final class WorkspaceSidebarViewController: NSViewController {
             top: Spacing.small, left: Self.contentLeading, bottom: Spacing.small, right: Self.contentLeading)
         orphanedTaskArea.isHidden = true
         let root = NSStackView(views: [headerRow, scrollView, orphanedTaskArea])
+        if let botSidebar {
+            botSidebar.alignRows(to: tableView.widthAnchor)
+            root.insertArrangedSubview(botSidebar, at: 0)
+            let visibleRows = scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.noticeRowHeight * 3 + 12)
+            visibleRows.priority = .defaultHigh
+            visibleRows.isActive = true
+        }
         root.orientation = .vertical
         root.alignment = .width
         root.spacing = 0
@@ -302,7 +319,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         case .ssh(let ssh):
             onOpenSSH?(ssh.entry.id, ssh.workspaceID, .jumpOrOpen)
         case .workspace:
-            break
+            onSelectWorkspaceRow?(true)
         }
     }
 
@@ -571,8 +588,8 @@ final class WorkspaceSidebarViewController: NSViewController {
         }
         tableView.enumerateAvailableRowViews { rowView, row in
             guard let rowView = rowView as? SidebarTableRowView else { return }
-            rowView.cardSegment = cardSegment(atRow: row)
-            rowView.isCardFocused = isFocused
+            rowView.cardSegment = isBotChatVisible ? nil : cardSegment(atRow: row)
+            rowView.isCardFocused = !isBotChatVisible && isFocused
             (rowView.view(atColumn: 0) as? SidebarGroupRowView)?.containsSelectedWorkspace = cardSegment(atRow: row) != nil
         }
     }
@@ -594,6 +611,7 @@ final class WorkspaceSidebarViewController: NSViewController {
         let candidates = down ? Array(groupRow + 1 ..< rows.count) : Array((0 ..< groupRow).reversed())
         if let id = candidates.lazy.compactMap({ self.workspaceID(atRow: $0) }).first {
             manager.selectWorkspace(id)
+            onSelectWorkspaceRow?(false)
         }
         return true
     }
@@ -841,8 +859,8 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         }
         if rows.indices.contains(row) { rowView.cardEndInset = cardEndInset(atRow: row) }
         rowView.gaps = gaps(atRow: row)
-        rowView.cardSegment = cardSegment(atRow: row)
-        rowView.isCardFocused = self.tableView.hasKeyboardFocus
+        rowView.cardSegment = isBotChatVisible ? nil : cardSegment(atRow: row)
+        rowView.isCardFocused = !isBotChatVisible && self.tableView.hasKeyboardFocus
         return rowView
     }
 
@@ -888,6 +906,7 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         refreshSelectionStyle()
         guard !isApplyingSelection, let id = workspaceID(atRow: tableView.selectedRow) else { return }
         manager.selectWorkspace(id)
+        if !self.tableView.isTrackingMouse { onSelectWorkspaceRow?(false) }
     }
 
     // MARK: 拖曳排序
@@ -980,6 +999,11 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 /// 按 Return 時把焦點交回終端機的清單。
 final class SidebarTableView: NSTableView {
     private let selectionHalo = AccentHaloView()
+    private var inactiveSelection: BotInactiveWorkspaceCard?
+    var showsInactiveSelection = false {
+        didSet { updateSelectionHalo() }
+    }
+    private(set) var isTrackingMouse = false
     private var contrastOverride: Bool?
     var increasesContrast: Bool {
         get { contrastOverride ?? chromeIncreasesContrast }
@@ -1031,6 +1055,7 @@ final class SidebarTableView: NSTableView {
     private func updateSelectionHalo() {
         guard let selectedCard, selectedCard.rows.upperBound < numberOfRows else {
             selectionHalo.isHidden = true
+            inactiveSelection?.isHidden = true
             return
         }
         let insets = selectedCard.insets
@@ -1038,6 +1063,16 @@ final class SidebarTableView: NSTableView {
         let card = NSRect(x: rows.minX + insets.left, y: rows.minY + insets.top,
                           width: rows.width - insets.left - insets.right,
                           height: rows.height - insets.top - insets.bottom)
+        if showsInactiveSelection {
+            selectionHalo.isHidden = true
+            let background = inactiveSelection ?? BotInactiveWorkspaceCard()
+            inactiveSelection = background
+            if subviews.first !== background { addSubview(background, positioned: .below, relativeTo: nil) }
+            background.frame = card
+            background.isHidden = false
+            return
+        }
+        inactiveSelection?.isHidden = true
         let clip = enclosingScrollView.map { convert($0.contentView.bounds, from: $0.contentView) } ?? visibleRect
         let clearance = max(0, min(card.minY - clip.minY, clip.maxY - card.maxY))
         let style = AccentHaloView.CardStyle.sidebar(visibleClearance: clearance,
@@ -1119,6 +1154,8 @@ final class SidebarTableView: NSTableView {
            rowView.isInGap(convert(point, to: rowView)) {
             return
         }
+        isTrackingMouse = true
+        defer { isTrackingMouse = false }
         onMouseDown?(row, event.clickCount)
         super.mouseDown(with: event)
     }
