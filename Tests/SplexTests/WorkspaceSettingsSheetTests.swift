@@ -292,7 +292,13 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
                     let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController as? WorkspaceSidebarViewController)
                     let table = try XCTUnwrap(descendants(of: NSTableView.self, in: sidebar.view).first)
                     let menu = try XCTUnwrap(table.menu)
-                    sidebar.prepareContextMenu(menu, forRow: 0)
+                    let workspaceName = try XCTUnwrap(manager.workspace(id)?.name)
+                    let workspaceRow = try XCTUnwrap((0..<table.numberOfRows).first { row in
+                        guard table.rowView(atRow: row, makeIfNecessary: true) is WorkspaceTableRowView else { return false }
+                        let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+                        return descendants(of: NSTextField.self, in: cell).contains { $0.stringValue == workspaceName }
+                    })
+                    sidebar.prepareContextMenu(menu, forRow: workspaceRow)
                     let item = try XCTUnwrap(menu.items.first { $0.title == "Workspace 設定…" })
                     XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
                 } else {
