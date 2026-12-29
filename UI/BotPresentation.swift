@@ -93,40 +93,17 @@ private final class BotButton: NSButton {
     @objc func press() { handler?() }
 }
 
-@MainActor
-final class BotAvatar: NSView {
-    private var initial: String
+struct BotGroupMemberPresentation: Equatable {
+    let bot: Bot
+    let roleName: String
 
-    init(_ name: String) {
-        initial = String(name.prefix(1))
-        super.init(frame: .zero)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 28),
-            heightAnchor.constraint(equalToConstant: 28),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func show(_ name: String) {
-        let next = String(name.prefix(1))
-        guard initial != next else { return }
-        initial = next
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        BotPalette.avatar.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
-        let text = NSAttributedString(string: initial, attributes: [
-            .font: Typography.textEmphasized, .foregroundColor: NSColor.labelColor,
-        ])
-        let size = text.size()
-        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+    @MainActor
+    static func members(of group: BotGroup, in work: BotWorkCoordinator) -> [Self] {
+        let members = work.members(of: group)
+        return [members.lead.map { Self(bot: $0, roleName: "負責人") },
+                members.developer.map { Self(bot: $0, roleName: "開發者") }].compactMap { $0 }
     }
 }
-
 
 enum BotSelection: Hashable {
     case bot(BotID)

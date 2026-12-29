@@ -104,12 +104,15 @@ final class BotConfigurationSheet: BotSheet {
     private let lockNote = BotUI.label("", subdued: true, wraps: true)
     var readLockedConfiguration: (() -> BotConfiguration?)?
     private var lockedConfiguration: BotConfiguration?
+    private var avatarChoices: [BotAvatarChoice] = []
+    private var chosenAvatar: BotAvatarStyle?
 
     private(set) var savedBot: Bot?
     private let projects: [ProjectModel]
     private let saveConfiguration: (BotConfiguration) throws -> Bot
 
-    init(bot: Bot?, projects: [ProjectModel], save: @escaping (BotConfiguration) throws -> Bot) {
+    init(bot: Bot?, projects: [ProjectModel], suggestedAvatar: BotAvatarStyle = .square, avatarCompanion: Bot? = nil,
+         save: @escaping (BotConfiguration) throws -> Bot) {
         let editor = NSTextView.scrollableTextView()
         responsibility = editor.documentView as! NSTextView
         self.projects = projects
@@ -157,6 +160,7 @@ final class BotConfigurationSheet: BotSheet {
         configure(fields: [
             field("名字", control: name, error: nameError),
             field("職責", control: editor, focusedView: responsibility),
+            field("頭像", control: avatarPicker(selected: bot?.avatar ?? suggestedAvatar, companion: avatarCompanion)),
             field("AI", control: agent, error: privacy),
             field("專案", control: project, error: projectError),
             lockNote,
@@ -211,7 +215,7 @@ final class BotConfigurationSheet: BotSheet {
         do {
             let config = BotConfiguration(name: name.stringValue, responsibility: responsibility.string,
                                           agent: lockedConfiguration?.agent ?? TaskAgent.allCases[agent.indexOfSelectedItem],
-                                          projectID: projectID)
+                                          projectID: projectID, avatar: chosenAvatar)
             savedBot = try saveConfiguration(config)
             finishSave()
         } catch let problem as BotActionError {
@@ -225,6 +229,34 @@ final class BotConfigurationSheet: BotSheet {
         } catch {
             showError(error.localizedDescription)
         }
+    }
+
+    private func avatarPicker(selected: BotAvatarStyle, companion: Bot?) -> NSView {
+        let rows = [BotAvatarStyle.robots, BotAvatarStyle.roles].map { styles in
+            let buttons = styles.map { style in
+                let button = BotAvatarChoice(style)
+                button.target = self
+                button.action = #selector(selectAvatar(_:))
+                if let companion, companion.avatar == style {
+                    button.isEnabled = false
+                    button.toolTip = "\(companion.name)正在使用"
+                    button.setAccessibilityHelp(button.toolTip)
+                }
+                button.markSelected(style == selected)
+                return button
+            }
+            avatarChoices.append(contentsOf: buttons)
+            let row = NSStackView(views: buttons)
+            row.spacing = Spacing.tight
+            return row
+        }
+        return BotUI.column(rows, spacing: Spacing.tight)
+    }
+
+    @objc private func selectAvatar(_ button: BotAvatarChoice) {
+        guard button.isEnabled else { return }
+        chosenAvatar = button.style
+        avatarChoices.forEach { $0.markSelected($0 === button) }
     }
 
     private func field(
@@ -243,6 +275,58 @@ final class BotConfigurationSheet: BotSheet {
             error.trailingAnchor.constraint(equalTo: column.trailingAnchor).isActive = true
         }
         return column
+    }
+}
+
+@MainActor
+private final class BotAvatarChoice: NSButton {
+    private let icon: BotAvatar
+    var style: BotAvatarStyle { icon.style }
+
+    init(_ style: BotAvatarStyle) {
+        icon = BotAvatar(style, size: .picker)
+        super.init(frame: icon.frame)
+        isBordered = false
+        title = ""
+        setButtonType(.pushOnPushOff)
+        setAccessibilityLabel(style.spokenName)
+        toolTip = style.spokenName
+        focusRingType = .exterior
+        BotUI.embed(icon, in: self)
+        widthAnchor.constraint(equalToConstant: 40).isActive = true
+        heightAnchor.constraint(equalTo: widthAnchor).isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { isEnabled }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func draw(_ dirtyRect: NSRect) {}
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: 9.6, yRadius: 9.6).fill()
+    }
+
+    func markSelected(_ selected: Bool) {
+        state = selected ? .on : .off
+        setAccessibilityValue(selected ? "已選取" : "")
+        icon.alphaValue = isEnabled ? 1 : 0.45
+        icon.wantsLayer = true
+        icon.layer?.cornerRadius = 9.6
+        icon.layer?.borderWidth = selected ? 2 : 0
+        icon.layer?.borderColor = TechAccent.color.resolvedSRGB.cgColor
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            icon.layer?.borderColor = TechAccent.color.resolvedSRGB.cgColor
+        }
     }
 }
 

@@ -14,6 +14,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private let draftUndo = UndoManager()
     private var renderedCards: [BotWorkID: WorkCard] = [:]
     private var rendered: [BotMessage] = []
+    private var renderedAvatars: [MessageAvatars] = []
     private var renderedName = ""
     private var timer: Timer?
     private var startedAt: Date?
@@ -35,6 +36,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private struct WorkCard: Equatable {
         let title: String
         let status: String
+    }
+
+    private struct MessageAvatars: Equatable {
+        let sender: BotAvatarStyle?
+        let responder: BotAvatarStyle?
     }
 
     private struct HistoryPosition {
@@ -133,8 +139,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
 
     func show(_ group: BotGroup) {
-        let members = work?.members(of: group)
-        let detail = [members?.lead?.name, members?.developer?.name].compactMap { $0 }.joined(separator: " · ")
+        let members = work.map { BotGroupMemberPresentation.members(of: group, in: $0) } ?? []
+        let detail = members.map(\.bot.name).joined(separator: " · ")
         show(.group(group.id), name: group.name, detail: detail)
     }
 
@@ -224,8 +230,23 @@ final class BotChatView: NSView, NSTextViewDelegate {
                 cards[id] = WorkCard(title: item.brief.title, status: item.state.label)
             }
         }
-        guard reset || rendered != turns || renderedName != name || renderedCards != cards else { return }
-        let shared = reset || renderedName != name ? 0 : zip(rendered, turns).prefix { $0.0 == $0.1 }.count
+        let styles = Dictionary(center.bots.map { ($0.id, $0.avatar) }, uniquingKeysWith: { first, _ in first })
+        func style(_ id: BotID) -> BotAvatarStyle { styles[id] ?? .legacyAvatar(for: id) }
+        func style(for sender: BotSender, fallback: BotID) -> BotAvatarStyle? {
+            guard sender.kind == .bot else { return nil }
+            return style(UUID(uuidString: sender.id).map(BotID.init) ?? fallback)
+        }
+        let avatars = turns.map { turn -> MessageAvatars in
+            guard turn.workNoticeKind == nil else { return MessageAvatars(sender: nil, responder: nil) }
+            return MessageAvatars(sender: style(for: turn.sender, fallback: turn.botID),
+                                  responder: turn.responder.map { style(for: $0, fallback: turn.botID) }
+                                      ?? style(turn.botID))
+        }
+        guard reset || rendered != turns || renderedName != name || renderedCards != cards
+                || renderedAvatars != avatars else { return }
+        let shared = reset || renderedName != name ? 0 : zip(rendered, turns).enumerated().prefix {
+            $0.element.0 == $0.element.1 && renderedAvatars[$0.offset] == avatars[$0.offset]
+        }.count
         if renderedCards != cards {
             for (turn, row) in zip(turns.prefix(shared), messages.arrangedSubviews.dropFirst()) {
                 guard let id = cardID(for: turn), renderedCards[id] != cards[id], let row = row as? NSStackView else {
@@ -238,11 +259,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
         // 保留未變動的列及其文字選取。往上閱讀時維持捲動位置。
         messages.arrangedSubviews.dropFirst(shared + 1).forEach { $0.removeFromSuperview() }
         rendered = turns
+        renderedAvatars = avatars
         renderedName = name
         empty.isHidden = !turns.isEmpty
 
-        for turn in turns.dropFirst(shared) {
-            let row = makeRow(turn, botName: name)
+        for (turn, avatar) in zip(turns, avatars).dropFirst(shared) {
+            let row = makeRow(turn, botName: name, avatars: avatar)
             messages.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: messages.widthAnchor, constant: -Spacing.section * 2).isActive = true
         }
@@ -276,16 +298,16 @@ final class BotChatView: NSView, NSTextViewDelegate {
         history.reflectScrolledClipView(clip)
     }
 
-    private func makeRow(_ turn: BotMessage, botName: String) -> NSView {
+    private func makeRow(_ turn: BotMessage, botName: String, avatars: MessageAvatars) -> NSView {
         if turn.workNoticeKind != nil { return noticeRow(turn) }
         let author = turn.sender.kind == .user ? "你" : turn.sender.name
-        let prompt = bubble(author, detail: turn.time.formatted(date: .omitted, time: .shortened), body: turn.content)
+        let prompt = bubble(author, detail: turn.time.formatted(date: .omitted, time: .shortened), body: turn.content, avatar: avatars.sender)
         let detail = turn.state == .completed ? turn.duration.map {
             let duration = BotUI.duration($0)
             return duration == "已完成" ? duration : "工作了 \(duration)"
         } ?? turn.state.botStatusText : turn.state.botStatusText
         let responder = turn.responder?.name ?? botName
-        let reply = bubble(responder, detail: detail, body: turn.reply)
+        let reply = bubble(responder, detail: detail, body: turn.reply, avatar: avatars.responder)
         if turn.state == .working { workingLabel = reply.detail }
         if turn.addedToMemory { reply.content.addArrangedSubview(BotUI.label("已加到記憶", subdued: true)) }
         if let note = turn.note {
@@ -340,7 +362,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         view.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.7).isActive = true
     }
 
-    private func bubble(_ name: String, detail: String, body: String?) ->
+    private func bubble(_ name: String, detail: String, body: String?, avatar: BotAvatarStyle?) ->
         (row: NSView, detail: NSTextField, content: NSStackView) {
         let author = BotUI.label(name)
         author.font = Typography.textEmphasized
@@ -356,7 +378,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
             content.addArrangedSubview(text)
             text.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         }
-        let row = NSStackView(views: [BotAvatar(name), content])
+        // 空白欄位保留作者與內文的對齊。
+        let icon: NSView = avatar.map { BotAvatar($0, size: .message) } ?? NSView()
+        if avatar == nil {
+            icon.widthAnchor.constraint(equalToConstant: BotAvatar.Size.message.rawValue).isActive = true
+        }
+        let row = NSStackView(views: [icon, content])
         row.alignment = .top
         row.spacing = Spacing.gutter
         return (row, metadata, content)

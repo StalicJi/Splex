@@ -7,6 +7,7 @@ struct BotConfiguration: Codable, Equatable, Sendable {
     var responsibility: String
     var agent: TaskAgent
     var projectID: ProjectID
+    var avatar: BotAvatarStyle? = nil
 }
 
 struct Bot: Codable, Equatable, Sendable, Identifiable {
@@ -19,11 +20,13 @@ struct Bot: Codable, Equatable, Sendable, Identifiable {
     var agent: TaskAgent { configuration.agent }
     var projectID: ProjectID { configuration.projectID }
 
+    var avatar: BotAvatarStyle { configuration.avatar ?? .legacyAvatar(for: id) }
+
     var directConversationID: BotConversationID { BotConversationID(id.rawValue) }
 }
 
 extension BotConfiguration {
-    private enum CodingKeys: String, CodingKey { case name, responsibility, agent, projectID }
+    private enum CodingKeys: String, CodingKey { case name, responsibility, agent, projectID, avatar }
 
     fileprivate static var recoveredDefault: Self {
         Self(name: "未命名 Bot", responsibility: "", agent: .claude, projectID: ProjectID())
@@ -39,6 +42,7 @@ extension BotConfiguration {
         value.responsibility = (try? fields.decode(String.self, forKey: .responsibility)) ?? value.responsibility
         value.agent = agent ?? value.agent
         value.projectID = (try? fields.decode(ProjectID.self, forKey: .projectID)) ?? value.projectID
+        value.avatar = try? fields.decode(BotAvatarStyle.self, forKey: .avatar)
         return (value, fields.contains(.agent) && agent == nil)
     }
 }

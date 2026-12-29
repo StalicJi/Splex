@@ -2392,7 +2392,10 @@ extension MainWindowController {
         case .create, .edit:
             if action == .edit && bot == nil { return }
             let editing = action == .edit ? bot : nil
-            let sheet = BotConfigurationSheet(bot: editing, projects: manager.projects) { configuration in
+            let sheet = BotConfigurationSheet(
+                bot: editing, projects: manager.projects, suggestedAvatar: botCenter.suggestedAvatar,
+                avatarCompanion: editing.flatMap { botCenter.avatarCompanion(of: $0.id) }
+            ) { configuration in
                 if let editing { return try botCenter.edit(editing.id, configuration: configuration) }
                 return try botCenter.create(configuration)
             }

@@ -17,6 +17,7 @@ final class BotCenter {
     func insertGroup(_ group: BotGroup) throws {
         try ensureOpen()
         document.groups.append(group)
+        resolveAvatarCollision(in: group)
         publish()
     }
 
@@ -98,6 +99,7 @@ final class BotCenter {
                 }
             }
             document = stored
+            for group in stored.groups { resolveAvatarCollision(in: group) }
             pendingRecoveryRows = stored.partialRows
             loadedWithoutRecovery = pendingRecoveryRows == 0
             if pendingRecoveryRows > 0 {
@@ -121,7 +123,9 @@ final class BotCenter {
     @discardableResult
     func create(_ configuration: BotConfiguration) throws -> Bot {
         try ensureOpen()
-        let bot = Bot(id: BotID(), configuration: try validated(configuration))
+        var configuration = try validated(configuration)
+        configuration.avatar = configuration.avatar ?? suggestedAvatar
+        let bot = Bot(id: BotID(), configuration: configuration)
         document.bots.append(bot)
         publish()
         return bot
@@ -132,11 +136,15 @@ final class BotCenter {
         try ensureOpen()
         let index = try botIndex(id)
         if let reason = editRestriction?(bots[index]) { throw BotActionError.forbidden(reason) }
-        let updatedConfiguration = try validated(configuration, ignoring: id)
+        var updatedConfiguration = try validated(configuration, ignoring: id)
         let current = bots[index]
         if isGroupMember(id), current.agent != updatedConfiguration.agent || current.projectID != updatedConfiguration.projectID {
             throw BotActionError.forbidden("小組成員不能更換 AI 或專案。")
         }
+        if let avatar = updatedConfiguration.avatar, let peer = avatarCompanion(of: id), peer.avatar == avatar {
+            throw BotActionError.forbidden("\(peer.name)正在使用這個頭像。")
+        }
+        updatedConfiguration.avatar = updatedConfiguration.avatar ?? current.configuration.avatar
         document.bots[index].configuration = updatedConfiguration
         let updated = bots[index]
         publish()
@@ -398,6 +406,25 @@ final class BotCenter {
     private func update(_ id: BotMessageID, in conversation: BotConversationID, _ change: (inout BotMessage) -> Void) {
         guard let index = document.conversations[conversation]?.firstIndex(where: { $0.id == id }) else { return }
         change(&document.conversations[conversation, default: []][index])
+    }
+
+    var suggestedAvatar: BotAvatarStyle {
+        let counts = Dictionary(grouping: bots, by: \.avatar).mapValues(\.count)
+        return BotAvatarStyle.robots.min { counts[$0, default: 0] < counts[$1, default: 0] } ?? .square
+    }
+
+    func avatarCompanion(of id: BotID) -> Bot? {
+        guard let group = groups.first(where: { $0.leadID == id || $0.developerID == id }) else { return nil }
+        let peerID = group.leadID == id ? group.developerID : group.leadID
+        return bots.first { $0.id == peerID }
+    }
+
+    private func resolveAvatarCollision(in group: BotGroup) {
+        guard group.leadID != group.developerID,
+              let lead = bots.first(where: { $0.id == group.leadID }),
+              let developer = bots.firstIndex(where: { $0.id == group.developerID }),
+              bots[developer].avatar == lead.avatar else { return }
+        document.bots[developer].configuration.avatar = lead.avatar.nextRobot
     }
 
     private func isGroupMember(_ id: BotID) -> Bool {

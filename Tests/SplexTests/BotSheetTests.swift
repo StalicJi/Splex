@@ -4,6 +4,99 @@ import XCTest
 
 @MainActor
 final class BotSheetTests: XCTestCase {
+    func testAvatarOnlyEditRefreshesSameWindowWhileProviderIsLocked() async throws {
+        let f = try BotCenterFixture()
+        let bot = try f.createBot("小組負責人")
+        let peer = try f.createBot("小組開發者")
+        try f.center.insertGroup(.init(id: BotGroupID(), name: "測試小組", leadID: bot.id, developerID: peer.id,
+                                       projectID: f.projectID))
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "原專案", rootDirectory: f.directory.url.path),
+        ])
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: host.window.contentView).first)
+        func botRow() throws -> NSButton {
+            try XCTUnwrap(botViews(NSButton.self, in: sidebar).first {
+                $0.accessibilityLabel()?.hasPrefix(bot.name + "，") == true
+            })
+        }
+        try botRow().performClick(nil)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        chat.composer.string = "檢查模擬資料"
+        chat.textDidChange(Notification(name: NSText.didChangeNotification))
+        chat.sendButton.performClick(nil)
+        let runner = try await f.runner(0)
+        defer { runner.finish(.stopped) }
+
+        try botButton("編輯", in: chat).performClick(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        let choices = avatarButtons(in: sheet)
+        XCTAssertEqual(choices.count, 12)
+        XCTAssertEqual(Set(choices.compactMap { $0.accessibilityLabel() }).count, 12)
+        let disabled = try XCTUnwrap(choices.first { $0.accessibilityLabel() == peer.avatar.spokenName })
+        XCTAssertFalse(disabled.isEnabled)
+        XCTAssertEqual(disabled.toolTip, "小組開發者正在使用")
+        XCTAssertFalse(sheet.agent.isEnabled || sheet.project.isEnabled)
+
+        let testing = try XCTUnwrap(choices.first { $0.accessibilityLabel() == "測試圖示" })
+        XCTAssertTrue(try XCTUnwrap(sheet.window).makeFirstResponder(testing))
+        testing.performClick(nil)
+        XCTAssertEqual(testing.accessibilityValue() as? String, "已選取")
+        XCTAssertEqual(choices.filter { $0.state == .on }.count, 1)
+        var occupied = peer.configuration
+        occupied.avatar = .testing
+        try f.center.edit(peer.id, configuration: occupied)
+        sheet.save.performClick(nil)
+        XCTAssertTrue(sheet.error.stringValue.contains("小組開發者正在使用"))
+        try f.center.edit(peer.id, configuration: peer.configuration)
+        sheet.save.performClick(nil)
+        let refreshed = await botEventually {
+            let inspector = self.botViews(BotInspectorView.self, in: host.window.contentView).first
+            return (try? self.botViews(BotAvatar.self, in: botRow()).map(\.style)) == [.testing]
+                && self.botViews(BotAvatar.self, in: chat.history.documentView).map(\.style) == [.testing]
+                && self.botViews(BotAvatar.self, in: inspector).map(\.style) == [.testing]
+        }
+        XCTAssertTrue(refreshed)
+        XCTAssertTrue(host.controller.botChat === chat)
+        XCTAssertEqual(f.makeCenter().bots.first?.configuration.avatar, .testing)
+
+        waitUntil("表單關閉", timeout: 2) { host.window.attachedSheet == nil }
+        try botButton("編輯", in: chat).performClick(nil)
+        let rename = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        rename.name.stringValue = "改名後"
+        rename.save.performClick(nil)
+        XCTAssertEqual(f.center.bots.first?.name, "改名後")
+        XCTAssertEqual(f.center.bots.first?.avatar, .testing)
+    }
+
+    func testCreationPreviewDoesNotReserveAvatarAndExplicitChoicePersists() async throws {
+        let f = try BotCenterFixture()
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "模擬專案", rootDirectory: f.directory.url.path),
+        ])
+        host.controller.newBot(nil)
+        let first = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        XCTAssertEqual(avatarButtons(in: first).first { $0.state == .on }?.accessibilityLabel(), "方頭機器人")
+        _ = try f.createBot("先用掉預覽頭像")
+        first.name.stringValue = "照自動配"
+        first.save.performClick(nil)
+        XCTAssertEqual(first.savedBot?.configuration.avatar, .visor)
+        waitUntil("表單關閉", timeout: 2) { host.window.attachedSheet == nil }
+
+        host.controller.newBot(nil)
+        let second = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        try XCTUnwrap(avatarButtons(in: second).first { $0.accessibilityLabel() == "測試圖示" }).performClick(nil)
+        second.name.stringValue = "自選頭像"
+        second.save.performClick(nil)
+        XCTAssertEqual(f.makeCenter().bots.last?.configuration.avatar, .testing)
+    }
+
+    private func avatarButtons(in sheet: BotConfigurationSheet) -> [NSButton] {
+        let names = Set(BotAvatarStyle.allCases.map(\.spokenName))
+        return botViews(NSButton.self, in: sheet.window?.contentView).filter {
+            $0.accessibilityLabel().map(names.contains) == true
+        }
+    }
+
     func testCreateValidatesNameShowsAgentPrivacyAndOpensChat() async throws {
         let fixture = try BotCenterFixture()
         try fixture.createBot("現有 Bot")

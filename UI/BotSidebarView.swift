@@ -18,6 +18,19 @@ final class BotSidebarView: NSStackView {
         let time: Date?
         let selected: Bool
         let count: Int
+        let avatar: Avatar
+    }
+
+    private enum Avatar: Equatable {
+        case bot(BotAvatarStyle)
+        case group([BotGroupMemberPresentation])
+
+        @MainActor var view: NSView {
+            switch self {
+            case .bot(let style): BotAvatar(style, size: .profile)
+            case .group(let members): BotGroupAvatar(members)
+            }
+        }
     }
 
     init(leading: CGFloat) {
@@ -66,7 +79,7 @@ final class BotSidebarView: NSStackView {
     }
 
     func show(_ center: BotCenter, work: BotWorkCoordinator?, selection: BotSelection?) {
-        func entry(_ entry: BotSelection, name: String, fallback: String, count: Int = 0) -> Entry {
+        func entry(_ entry: BotSelection, name: String, fallback: String, avatar: Avatar, count: Int = 0) -> Entry {
             let latest = center.messages(in: entry.conversation).last
             let status = center.status(in: entry.conversation)
             let finished = latest?.workID.flatMap { work?.work($0) }.flatMap { $0.state == .finished ? $0 : nil }
@@ -76,19 +89,25 @@ final class BotSidebarView: NSStackView {
             let state: BotMessageState? = status.isWorking ? .working : messageState
             let summary = state.flatMap { $0 == .completed ? nil : $0.botStatusText }.map { $0 + " · " + body } ?? body
             return Entry(selection: entry, name: name, summary: summary, time: latest?.time,
-                         selected: entry == selection, count: count)
+                         selected: entry == selection, count: count, avatar: avatar)
         }
-        let updated = (work?.groups ?? []).map { group in
-            entry(.group(group.id), name: group.name, fallback: "小組",
-                  count: work?.works(in: group.id, section: .needsDecision).count ?? 0)
-        } + center.bots.map { entry(.bot($0.id), name: $0.name, fallback: $0.agent.botDisplayName) }
+        let groups = work.map { work in
+            work.groups.map { group in
+                entry(.group(group.id), name: group.name, fallback: "小組",
+                      avatar: .group(BotGroupMemberPresentation.members(of: group, in: work)),
+                      count: work.works(in: group.id, section: .needsDecision).count)
+            }
+        } ?? []
+        let updated = groups + center.bots.map {
+            entry(.bot($0.id), name: $0.name, fallback: $0.agent.botDisplayName, avatar: .bot($0.avatar))
+        }
         guard updated != entries else { return }
         entries = updated
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for entry in entries {
             let isGroup = if case .group = entry.selection { true } else { false }
             let row = BotSidebarRow(name: entry.name, summary: entry.summary, time: entry.time,
-                                    selected: entry.selected, count: entry.count, group: isGroup)
+                                    selected: entry.selected, count: entry.count, group: isGroup, avatar: entry.avatar.view)
             switch entry.selection {
             case .bot(let id):
                 row.onSelect = { [weak self] in self?.onSelect?(id) }
@@ -119,7 +138,7 @@ private final class BotSidebarRow: NSButton {
     var onAction: ((BotAction) -> Void)?
     private let selected: Bool
 
-    init(name: String, summary: String, time: Date?, selected: Bool, count: Int, group: Bool) {
+    init(name: String, summary: String, time: Date?, selected: Bool, count: Int, group: Bool, avatar: NSView) {
         self.selected = selected
         super.init(frame: .zero)
         isBordered = false
@@ -147,7 +166,7 @@ private final class BotSidebarRow: NSButton {
         let text = BotUI.column([top, detail], spacing: Spacing.hairline)
         top.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
         detail.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor).isActive = true
-        let content = NSStackView(views: [BotAvatar(name), text])
+        let content = NSStackView(views: [avatar, text])
         content.alignment = .centerY
         content.distribution = .fill
         content.spacing = Spacing.small
