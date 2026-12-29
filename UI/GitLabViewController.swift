@@ -205,7 +205,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         let separator = NSBox()
         separator.boxType = .separator
         let controls = listView.controls
-        let body = GitLabBodyView(listView: listView)
+        let body = GitLabBodyView(controls: controls)
         splitView.isVertical = true
         splitView.dividerStyle = .thin
         splitView.delegate = self
@@ -1014,14 +1014,9 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 private final class GitLabBodyView: NSView {
     private let controls: NSView
 
-    init(listView: GitLabListView) {
-        controls = listView.controls
+    init(controls: NSView) {
+        self.controls = controls
         super.init(frame: .zero)
-        // 搜尋框用內部 View 接點擊，視窗要從該 View 找到可供讀取的搜尋框。
-        let search = listView.searchField
-        search.setAccessibilityElement(true)
-        search.setAccessibilityRole(.textField)
-        search.setAccessibilitySubrole(.searchField)
     }
 
     @available(*, unavailable)
@@ -1036,6 +1031,20 @@ private final class GitLabBodyView: NSView {
             return hit
         }
         return super.hitTest(point)
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        if let window, !controls.isHiddenOrHasHiddenAncestor {
+            let localPoint = controls.convert(window.convertPoint(fromScreen: point), from: nil)
+            if controls.bounds.contains(localPoint),
+               let control = controls.subviews.first(where: {
+                   !$0.isHidden && $0.bounds.contains($0.convert(localPoint, from: controls))
+               }), let hit = control.accessibilityHitTest(point) {
+                // 讓 AppKit 回傳原生的搜尋框 cell、按鈕或篩選分段。
+                return hit
+            }
+        }
+        return super.accessibilityHitTest(point)
     }
 }
 

@@ -1191,33 +1191,63 @@ extension GitLabCoverTests {
 
         XCTAssertTrue(window.makeFirstResponder(list.table))
         let body = try XCTUnwrap(issues.splitView.superview)
-        let children = (body.accessibilityChildren() ?? []).map { child in
+        let initialRowCount = list.table.numberOfRows
+        XCTAssertGreaterThan(initialRowCount, 0)
+        let query = "沒有這張單"
+        search.stringValue = query
+        XCTAssertTrue(search.sendAction(search.action, to: search.target))
+        XCTAssertEqual(list.table.numberOfRows, 0)
+
+        let children = try XCTUnwrap(body.accessibilityChildren())
+        let childNames = children.map { child in
             let view = (child as? NSView) ?? (child as? NSCell)?.controlView
             return view?.accessibilityLabel() ?? String(describing: type(of: child))
         }
-        print("我的單無障礙子元件 \(children)")
-        XCTAssertEqual(children, ["搜尋我的單", "我的單篩選", "NSSplitView"])
-        XCTAssertEqual(search.accessibilityRole(), .textField)
-        XCTAssertEqual(search.accessibilitySubrole(), .searchField)
+        print("我的單無障礙子元件 \(children.map { String(describing: type(of: $0)) })")
+        XCTAssertEqual(childNames, ["搜尋我的單", "我的單篩選", "NSSplitView"])
+        let searchNode = try XCTUnwrap(children.first)
+        XCTAssertTrue((searchNode as AnyObject) === search.cell)
+        XCTAssertTrue(searchNode is NSSearchFieldCell)
         XCTAssertEqual(search.accessibilityLabel(), "搜尋我的單")
         XCTAssertEqual(filter.accessibilityLabel(), "我的單篩選")
         XCTAssertEqual(list.table.accessibilityLabel(), "我的單")
+
+        // AppKit 以舊式屬性提供搜尋框 cell 的文字與兩個按鈕。
+        func attribute(_ name: NSAccessibility.Attribute, of element: Any) -> Any? {
+            (element as AnyObject).accessibilityAttributeValue?(name) ?? nil
+        }
+        XCTAssertEqual(attribute(.role, of: searchNode) as? String, NSAccessibility.Role.textField.rawValue)
+        XCTAssertEqual(attribute(.subrole, of: searchNode) as? String, NSAccessibility.Subrole.searchField.rawValue)
+        XCTAssertEqual(attribute(.value, of: searchNode) as? String, query)
+        let clearButton = attribute(.clearButton, of: searchNode)
+        let searchButton = attribute(.searchButton, of: searchNode)
+        for button in [clearButton, searchButton] {
+            XCTAssertEqual(button.flatMap { attribute(.role, of: $0) } as? String, NSAccessibility.Role.button.rawValue)
+        }
+
         for control in [search, filter] {
             let center = NSPoint(x: control.bounds.midX, y: control.bounds.midY)
             let screenPoint = window.convertPoint(toScreen: control.convert(center, to: nil))
-            var hit = window.accessibilityHitTest(screenPoint)
+            let cell = try XCTUnwrap(control.cell)
+            var hit = body.accessibilityHitTest(screenPoint)
             var path: [String] = []
             for _ in 0..<10 {
                 guard let element = hit else { break }
                 path.append(String(describing: type(of: element)))
-                if (hit as AnyObject?) === control || (hit as? NSCell)?.controlView === control { break }
-                if let view = hit as? NSView { hit = view.accessibilityParent() }
-                else if let element = hit as? NSAccessibilityElement { hit = element.accessibilityParent() }
-                else { break }
+                if (element as AnyObject) === cell { break }
+                hit = attribute(.parent, of: element)
             }
             print("我的單無障礙點位 \(control.accessibilityLabel() ?? "") \(path)")
-            XCTAssertTrue((hit as AnyObject?) === control || (hit as? NSCell)?.controlView === control)
+            XCTAssertTrue((hit as AnyObject?) === cell)
         }
+
+        let clearNode = try XCTUnwrap(clearButton) as AnyObject
+        XCTAssertTrue((clearNode.accessibilityActionNames?() ?? []).contains(.press))
+        clearNode.accessibilityPerformAction?(.press)
+        XCTAssertEqual(search.stringValue, "")
+        XCTAssertEqual(attribute(.value, of: searchNode) as? String, "")
+        XCTAssertEqual(list.table.numberOfRows, initialRowCount)
+        XCTAssertEqual(board.selectedItem?.id, 1)
     }
 
     func testIssueFilterAtMinimumWindowWidthWithSidebar() async throws {
