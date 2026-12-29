@@ -156,10 +156,10 @@ codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它�
 - 任務是 `cleanupFailed`、`missing`，或正在合併、清理。
 - agent 不是 `idle` 或 `exited`。
 - worktree 裡還有 Tab agent（先 `splex tab close`）。
-- worktree 有還沒 commit 的檔案。
+- worktree 有還沒 commit 的檔案、有被 Git 標記隱藏的修改，或無法檢查這些隱藏的修改。
 - `task/` branch 或 worktree 目前的 commit 有既沒合併進基底 branch、也沒 push 的 commit。合併請用 merge 或 fast-forward，squash 合併看不出已經合併；只 push 不合併（例如推到 `Feat/…` 等人審）也算收好，但本機的 `origin/…` 追蹤分支要跟著更新，用完整網址 push 的話之後要 `git fetch`。
 
-沒合併、要放棄的任務請在畫面上丟棄，畫面會先列出會丟掉什麼。清理中途失敗時任務停在 `cleanupFailed`、仍佔名額，到畫面上重試清理。
+沒合併、要放棄的任務請在畫面上丟棄，畫面會先列出會丟掉什麼，包含被 Git 標記隱藏的修改。清理中途失敗時任務停在 `cleanupFailed`、仍佔名額，到畫面上重試清理。
 
 **Tab agent**：`splex tab` 在同一個 Workspace、同一個目錄開一個背景 Tab，讓另一個 claude 或 codex 帶著描述啟動，之後可以查狀態與等待。沒有 worktree、沒有 branch，也沒有隔離。
 
@@ -198,7 +198,7 @@ EOF
 
 **等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，代表它在等你到 Splex 處理，claude 會告訴你是哪個任務與原因，不會馬上再 wait（會立刻返回）。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
 
-**允許清單**：建議只把這八條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行，`--full-access` 也會在這時被你看到）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent；`task discard` 也可以放行，因為 Splex 只讓它丟自己開的、commit 都已合併或已 push、沒有未 commit 檔案的任務：
+**允許清單**：建議只把這八條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行，`--full-access` 也會在這時被你看到）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent；`task discard` 也可以放行，因為 Splex 只讓它丟自己開的、commit 都已合併或已 push、沒有未 commit 檔案或被 Git 標記隱藏的修改，且隱藏修改檢查成功的任務：
 
 ```
 Bash(splex task list:*)

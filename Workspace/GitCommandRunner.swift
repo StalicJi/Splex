@@ -22,7 +22,7 @@ struct GitCommandRunner: Sendable {
     func run(
         _ arguments: [String], in directory: String, maxOutputBytes: Int = .max,
         isReadOnly: Bool = true, acceptedExitCodes: Set<Int32> = [0],
-        environment: [String: String] = [:]
+        environment: [String: String] = [:], standardInput: URL? = nil
     ) async throws -> GitCommandOutput {
         let handle = ProcessHandle()
         return try await withTaskCancellationHandler {
@@ -31,7 +31,8 @@ struct GitCommandRunner: Sendable {
                     continuation.resume(with: Result {
                         try runBlocking(
                             arguments, in: directory, maxOutputBytes: maxOutputBytes, isReadOnly: isReadOnly,
-                            acceptedExitCodes: acceptedExitCodes, environment: environment, handle: handle)
+                            acceptedExitCodes: acceptedExitCodes, environment: environment,
+                            standardInput: standardInput, handle: handle)
                     })
                 }
             }
@@ -42,7 +43,8 @@ struct GitCommandRunner: Sendable {
 
     private func runBlocking(
         _ arguments: [String], in directory: String, maxOutputBytes: Int, isReadOnly: Bool,
-        acceptedExitCodes: Set<Int32>, environment extraEnvironment: [String: String], handle: ProcessHandle
+        acceptedExitCodes: Set<Int32>, environment extraEnvironment: [String: String],
+        standardInput: URL?, handle: ProcessHandle
     ) throws -> GitCommandOutput {
         let process = Process()
         process.executableURL = executable
@@ -59,7 +61,9 @@ struct GitCommandRunner: Sendable {
         let standardError = Pipe()
         process.standardOutput = standardOutput
         process.standardError = standardError
-        process.standardInput = FileHandle.nullDevice
+        let input = try standardInput.map { try FileHandle(forReadingFrom: $0) }
+        defer { try? input?.close() }
+        process.standardInput = input ?? FileHandle.nullDevice
 
         guard handle.attach(process) else { throw CancellationError() }
         do {

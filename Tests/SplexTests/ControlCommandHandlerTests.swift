@@ -850,6 +850,32 @@ final class ControlCommandHandlerTests: XCTestCase {
         await assertClaudeStopped()
     }
 
+    func testTaskDiscardReportsHiddenEditAndInspectionFailure() async throws {
+        let task = try await finishedTask()
+        let current = try XCTUnwrap(tasks.tasks.first)
+        let command = request(.taskDiscard(id: task.id))
+        git.hiddenChangesValue = ["config/local.json"]
+        let hidden = await handler.handle(command)
+        assertFailure(hidden, .notDiscardable, containing: "worktree 有 1 個檔案的修改被 Git 標記隱藏，git status 看不到：config/local.json")
+        XCTAssertTrue(failureMessage(hidden)?.contains("git update-index --no-assume-unchanged -- <檔案>") == true)
+        XCTAssertTrue(failureMessage(hidden)?.contains("git update-index --no-skip-worktree -- <檔案>") == true)
+        XCTAssertTrue(audit.entries.last?.outcome.hasPrefix("rejected not_discardable:") == true)
+
+        git.hiddenChangesValue = []
+        git.fail("hiddenWorktreeChanges", with: GitError.commandFailed(stderr: "fatal: cannot read index"))
+        let failed = await handler.handle(command)
+        assertFailure(failed, .gitFailed, containing: "原因：fatal: cannot read index。請排除後再試")
+        XCTAssertTrue(audit.entries.last?.outcome.hasPrefix("rejected git_failed:") == true)
+        XCTAssertEqual(tasks.task(current.id)?.state, current.state)
+        XCTAssertNotNil(workspaces.workspace(current.workspaceID))
+        XCTAssertTrue(git.worktrees.contains(current.worktreePath))
+        XCTAssertTrue(git.existingBranches.contains(current.branch))
+        XCTAssertFalse(tasks.isBusy(current.id))
+
+        let success = await handler.handle(command)
+        XCTAssertEqual(success, .taskDiscarded(ControlTaskDiscarded(id: task.id, name: current.name, branch: task.branch)))
+    }
+
     private func simulateBackgroundAttach(_ sessionID: SessionID) throws {
         let client = try XCTUnwrap(workspaces.liveSession(sessionID) as? FakeTerminalSession)
         client.codingAgent = .claude

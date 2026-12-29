@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// 任務流程需要的 git 查詢與寫入。所有方法都會執行子程序，請在背景呼叫。
@@ -25,6 +26,8 @@ protocol TaskGit: Sendable {
     func unsettledCommitCount(from base: String, to tip: String, repository: String) async throws -> Int
     /// 未 commit 與未追蹤的檔案數。
     func uncommittedCount(worktree: String) async throws -> Int
+    /// 查詢被 assume-unchanged 或 skip-worktree 隱藏的工作目錄修改。
+    func hiddenWorktreeChanges(worktree: String) async throws -> [String]
     /// 有未 commit 或未追蹤的檔案時全部加入並 commit；沒有時回傳 false。
     func commitAll(worktree: String, message: String) async throws -> Bool
     /// 在主工作目錄 `git merge --squash`，暫存區必須是空的（否則拋 `TaskGitError.stagedChanges`）；
@@ -222,6 +225,79 @@ struct TaskGitCLI: TaskGit {
 
     func uncommittedCount(worktree: String) async throws -> Int {
         try await statusEntries(in: worktree).count
+    }
+
+    func hiddenWorktreeChanges(worktree: String) async throws -> [String] {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent("splex-hidden-index-\(UUID().uuidString)")
+        try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: directory) }
+        let index = directory.appendingPathComponent("index")
+        let input = directory.appendingPathComponent("paths")
+        let indexOutput = try await runner.run(
+            ["rev-parse", "--path-format=absolute", "--git-path", "index"], in: worktree)
+        let indexPath = String(decoding: indexOutput.data.dropLast(), as: UTF8.self)
+        // 保留 index 的 mtime，讓 Git 檢查同一秒、同大小的修改。
+        try files.copyItem(at: URL(fileURLWithPath: indexPath), to: index)
+
+        let environment = ["GIT_INDEX_FILE": index.path]
+        let config = ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false"]
+        let entries = try await runner.run(config + ["ls-files", "-v", "-z"], in: worktree, environment: environment)
+        var hidden: Set<Data> = []
+        var assumeUnchanged = Data()
+        var skipWorktree = Data()
+        for entry in entries.data.split(separator: 0) where entry.count > 2 {
+            let tag = entry[entry.startIndex]
+            let assume = (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(tag)
+            let skip = tag == UInt8(ascii: "S") || tag == UInt8(ascii: "s")
+            guard assume || skip else { continue }
+            let path = Data(entry.dropFirst(2))
+            if skip, try !Self.exists(path, in: worktree) { continue }
+            hidden.insert(path)
+            // 同時設定兩種標記時，Git 得分兩次取消。
+            if assume {
+                assumeUnchanged.append(path)
+                assumeUnchanged.append(0)
+            }
+            if skip {
+                skipWorktree.append(path)
+                skipWorktree.append(0)
+            }
+        }
+        guard !hidden.isEmpty else { return [] }
+
+        for (option, paths) in [("--no-assume-unchanged", assumeUnchanged), ("--no-skip-worktree", skipWorktree)]
+            where !paths.isEmpty {
+            try paths.write(to: input)
+            _ = try await runner.run(config + ["update-index", option, "-z", "--stdin"], in: worktree,
+                                     isReadOnly: false, environment: environment, standardInput: input)
+        }
+        let status = try await runner.run(
+            config + ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"],
+            in: worktree, environment: environment)
+        return try status.data.split(separator: 0).compactMap { entry in
+            guard entry.count > 3, entry[entry.startIndex + 1] != UInt8(ascii: " ") else { return nil }
+            let path = Data(entry.dropFirst(3))
+            guard hidden.remove(path) != nil else { return nil }
+            guard let name = String(data: path, encoding: .utf8) else {
+                throw GitError.commandFailed(stderr: "Git 傳回無法以 UTF-8 顯示的檔名。")
+            }
+            return name
+        }.sorted()
+    }
+
+    private static func exists(_ path: Data, in worktree: String) throws -> Bool {
+        var name = Data((worktree + "/").utf8)
+        name.append(path)
+        name.append(0)
+        var info = stat()
+        let result = name.withUnsafeBytes { buffer in
+            lstat(buffer.baseAddress!.assumingMemoryBound(to: CChar.self), &info)
+        }
+        if result == 0 { return true }
+        let code = errno
+        if code == ENOENT || code == ENOTDIR { return false }
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
     }
 
     func commitAll(worktree: String, message: String) async throws -> Bool {

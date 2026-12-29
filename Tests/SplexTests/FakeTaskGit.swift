@@ -19,6 +19,8 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     private var _fingerprintCallCount = 0
     private var _completedFingerprintCount = 0
     private var _changedPathsValue: [String] = []
+    private var _hiddenChangesValue: [String] = []
+    private var _hiddenChangesCallCount = 0
 
     var currentBranch: String? = "main"
     var branches = ["main"]
@@ -51,6 +53,13 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
         get { lock.withLock { _changedPathsValue } }
         set { lock.withLock { _changedPathsValue = newValue } }
     }
+
+    var hiddenChangesValue: [String] {
+        get { lock.withLock { _hiddenChangesValue } }
+        set { lock.withLock { _hiddenChangesValue = newValue } }
+    }
+
+    var hiddenChangesCallCount: Int { lock.withLock { _hiddenChangesCallCount } }
 
     /// 依序記錄的呼叫，格式為「方法名稱 參數」。
     var calls: [String] { lock.withLock { _calls } }
@@ -230,6 +239,18 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     func uncommittedCount(worktree: String) async throws -> Int {
         try record("uncommittedCount")
         return uncommittedCountValue
+    }
+
+    func hiddenWorktreeChanges(worktree: String) async throws -> [String] {
+        try lock.withLock {
+            _hiddenChangesCallCount += 1
+            let method = "hiddenWorktreeChanges"
+            if let error = _failures[method]?.first {
+                _failures[method]?.removeFirst()
+                throw error
+            }
+            return _hiddenChangesValue
+        }
     }
 
     /// 跟真的 git 一樣：commit 之後就沒有殘留，下一次回傳 false，直到測試再設 `hasLeftovers = true`。

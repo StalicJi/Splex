@@ -767,6 +767,12 @@ final class ControlCommandLineTests: XCTestCase {
         XCTAssertFalse(ControlCommandLine.helpText.contains("（以及丟棄任務）"), "舊說明要拿掉")
     }
 
+    func testTaskDiscardHelpExplainsHiddenGitChanges() throws {
+        let help = try XCTUnwrap(ControlCommandLine.commandHelp("task discard"))
+        XCTAssertTrue(help.contains("被 Git 標記隱藏的修改，或無法檢查這些隱藏的修改"))
+        XCTAssertTrue(ControlCommandLine.helpText.contains("被 Git 標記隱藏的修改，且隱藏修改檢查成功"))
+    }
+
     func testRenderTaskDiscarded() {
         let response = ControlResponse.taskDiscarded(ControlTaskDiscarded(id: "X", name: "修\t登入", branch: "task/fix-login"))
 

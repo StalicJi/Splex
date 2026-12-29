@@ -577,6 +577,18 @@ final class ControlCommandHandler {
             return Rejection(
                 code: .notDiscardable,
                 message: "\(refused)worktree 有 \(count) 個檔案還沒 commit（\(task.worktreePath)）。請先 commit 並合併；\(askUser)")
+        case .hiddenChanges(.paths(let paths)):
+            return Rejection(
+                code: .notDiscardable,
+                message: "\(refused)worktree 有 \(paths.count) 個檔案的修改被 Git 標記隱藏，git status 看不到："
+                    + "\(HiddenWorktreeChanges.displayList(paths))（\(task.worktreePath)）。"
+                    + "要保留時，在這個資料夾對每個檔案分兩次執行 git update-index --no-assume-unchanged -- <檔案> 與 "
+                    + "git update-index --no-skip-worktree -- <檔案>，再 git add、commit 並合併或 push；\(askUser)")
+        case .hiddenChanges(.inspectionFailed(let reason)):
+            return Rejection(
+                code: .gitFailed,
+                message: "\(refused)無法檢查 worktree 有沒有被 Git 標記隱藏的修改（\(task.worktreePath)）。"
+                    + "原因：\(reason)。請排除後再試，或請使用者到 Splex 畫面上確認後丟棄。")
         case .unsettledCommits(let count):
             return Rejection(
                 code: .notDiscardable,

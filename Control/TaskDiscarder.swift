@@ -9,6 +9,7 @@ enum TaskDiscardError: Error, Equatable {
     /// worktree 裡還有 Tab agent；刪掉 worktree 會讓它們失去工作目錄。
     case tabAgentsInWorktree([TabAgentModel])
     case uncommittedChanges(count: Int)
+    case hiddenChanges(HiddenWorktreeChanges)
     /// 有 commit 既沒合併進基底 branch、也還沒 push。
     case unsettledCommits(count: Int)
     /// Workspace 已刪，但後面的清理失敗；任務停在 `cleanupFailed`。
@@ -16,7 +17,7 @@ enum TaskDiscardError: Error, Equatable {
 }
 
 /// `task.discard` 的商業規則：只能丟自己用 `task.new` 開的、agent 已停下來、而且已經收好（沒有未 commit 的檔案、
-/// commit 都已進基底 branch 或已 push、worktree 裡沒有 Tab agent）的任務；通過後走和畫面上丟棄相同的清理。
+/// commit 都已進基底 branch 或已 push、worktree 裡沒有 Tab agent 或被 Git 標記隱藏的修改）的任務；通過後走和畫面上丟棄相同的清理。
 ///
 /// 給「在 Splex 外用 git 合併或 push 後收尾」用，所以比畫面上的丟棄嚴格：畫面會先列出會丟掉什麼讓使用者確認，CLI 沒有這一步，
 /// 也沒有強制選項（允許清單的規則只看前綴，`--force` 會一起被放行）。
@@ -42,10 +43,11 @@ final class TaskDiscarder {
         // git 查詢期間 agent 可能又開始工作、使用者可能開始合併或開了 Tab agent：在 MainActor 上再檢查一次就直接丟。
         guard let current = tasks.task(task.id) else { throw TaskManagerError.notFound }
         try checkWithoutGit(current, by: requesterPane)
-        await tasks.discard(current.id)
+        let blocked = await tasks.discard(current.id)
         if case .cleanupFailed(let step, let message) = tasks.task(current.id)?.state {
             throw TaskDiscardError.cleanupFailed(step: step, message: message)
         }
+        if let blocked { throw TaskDiscardError.hiddenChanges(blocked) }
     }
 
     private func checkWithoutGit(_ task: TaskModel, by requesterPane: PaneID) throws(TaskDiscardError) {

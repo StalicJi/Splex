@@ -20,7 +20,7 @@ final class TaskMergeSheetTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func makeController() throws -> (MainWindowController, NSWindow) {
+    private func makeController(worktreeExists: Bool = false) throws -> (MainWindowController, NSWindow) {
         let workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
             directoryExists: { $0 == "/work/app.worktrees/fix-login" }, locateConversation: { _ in nil })
@@ -32,7 +32,9 @@ final class TaskMergeSheetTests: XCTestCase {
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: .reviewing, createdAt: Date())
         git.headBranches[task.worktreePath] = task.branch
         git.existingBranches = ["main", "task/fix-login"]
-        tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        tasks = TaskManager(
+            workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in },
+            directoryExists: { _ in worktreeExists })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(manager: workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
             tasks: tasks, logRoot: TestCheckLogs.root,
@@ -44,6 +46,37 @@ final class TaskMergeSheetTests: XCTestCase {
     private func sheet(in window: NSWindow, _ description: String) throws -> NSWindow {
         waitUntil(description) { window.attachedSheet != nil }
         return try XCTUnwrap(window.attachedSheet)
+    }
+
+    func testHiddenEditsAndInspectionFailureShowMergeError() throws {
+        let (controller, window) = try makeController(worktreeExists: true)
+        let messages = [
+            "還沒有合併，主工作目錄沒有變動。任務有 1 個檔案的修改被 Git 標記隱藏，不會收進合併，之後會隨任務資料夾一起刪除：config/local.json\n"
+                + "請在任務的終端機對每個檔案分兩次執行：\n"
+                + "git update-index --no-assume-unchanged -- <檔案>\n"
+                + "git update-index --no-skip-worktree -- <檔案>\n"
+                + "要收進合併就接著 git add、commit；不要就還原檔案。處理完再合併一次。",
+            "還沒有合併，主工作目錄沒有變動。無法檢查任務有沒有被 Git 標記隱藏的修改。原因：fatal: filter failed",
+        ]
+        for (index, expected) in messages.enumerated() {
+            git.hiddenChangesValue = index == 0 ? ["config/local.json"] : []
+            if index == 1 {
+                git.fail("hiddenWorktreeChanges", with: GitError.commandFailed(stderr: "fatal: filter failed"))
+            }
+            controller.mergeTask(task.id)
+            let alert = try sheet(in: window, "顯示無法合併的原因")
+            func text(in view: NSView) -> [String] {
+                (view as? NSTextField).map { [$0.stringValue] } ?? view.subviews.flatMap(text)
+            }
+            let detail = text(in: try XCTUnwrap(alert.contentView)).joined(separator: "\n")
+            XCTAssertTrue(detail.contains("無法合併「Fix Login」"), detail)
+            XCTAssertTrue(detail.contains(expected), detail)
+            XCTAssertEqual(tasks.task(task.id)?.state, .reviewing)
+            XCTAssertFalse(tasks.isBusy(task.id))
+            XCTAssertFalse(git.callNames().contains("commitAll"))
+            window.endSheet(alert)
+            waitUntil("錯誤視窗已關閉") { window.attachedSheet == nil }
+        }
     }
 
     func testBlockedMergeShowsReasonWithoutWriting() throws {
