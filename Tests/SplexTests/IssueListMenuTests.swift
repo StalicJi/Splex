@@ -100,3 +100,32 @@ final class IssueListMenuTests: XCTestCase {
         XCTAssertFalse(controller.validateMenuItem(menuItem), "沒有選取的單時不能按")
     }
 }
+
+extension IssueListMenuTests {
+    func testIssueFilterMenuChecksAndSegmentedControlStayInSync() throws {
+        let viewMenu = try XCTUnwrap(MainMenu.make().items.first { $0.title == "顯示方式" }?.submenu)
+        let issueMenu = try XCTUnwrap(viewMenu.items.first { $0.title == "我的單" }?.submenu)
+        let filters = issueMenu.items.filter { $0.action == #selector(MainWindowController.selectIssueListFilter(_:)) }
+        XCTAssertEqual(filters.map(\.title), ["全部", "指派給我", "與我有關"])
+
+        let (controller, doubles) = makeController()
+        let content = try contentController(of: controller)
+        for item in filters { XCTAssertFalse(controller.validateMenuItem(item)) }
+        XCTAssertEqual(filters.map(\.state), [.on, .off, .off])
+
+        controller.toggleGitLab(nil)
+        for item in filters { XCTAssertTrue(controller.validateMenuItem(item)) }
+        controller.selectIssueListFilter(try XCTUnwrap(filters.first { $0.title == "指派給我" }))
+        for item in filters { XCTAssertTrue(controller.validateMenuItem(item)) }
+        XCTAssertEqual(filters.map(\.state), [.off, .on, .off])
+        XCTAssertEqual(content.gitLab.listView.filterControl.selectedSegment, IssueListFilter.assignedToMe.rawValue)
+        XCTAssertEqual(IssueListFilter(defaults: doubles.defaults), .assignedToMe)
+
+        let control = content.gitLab.listView.filterControl
+        control.selectedSegment = IssueListFilter.related.rawValue
+        XCTAssertTrue(control.sendAction(control.action, to: control.target))
+        for item in filters { XCTAssertTrue(controller.validateMenuItem(item)) }
+        XCTAssertEqual(filters.map(\.state), [.off, .off, .on])
+        XCTAssertEqual(IssueListFilter(defaults: doubles.defaults), .related)
+    }
+}

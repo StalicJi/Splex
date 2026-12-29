@@ -1,13 +1,13 @@
 import AppKit
 
-/// GitLab 清單：最上方是搜尋框，下面是依類型分段的兩行列表。段標題是灰底橫條；
+/// 我的單清單提供搜尋框與篩選控制項，列表依類型分段。段標題是灰底橫條；
 /// 每段的已關閉單收在「已關閉 N」子標題下，可展開／收合。單只寫 `#編號`（清單只顯示一個專案）。
 /// 選取列沿用 Git 歷史清單的系統選取（無彩灰底），不畫卡片。
 /// 篩選與收合狀態由 `GitLabViewController` 決定，這裡只負責畫出來並回報使用者的操作。
 @MainActor
 final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     static let freshDotIdentifier = NSUserInterfaceItemIdentifier("GitLabFreshDot")
-    static let truncatedNote = "只顯示最近更新的 100 張，其餘請到網頁查看。"
+    static let truncatedNote = "只列出最近更新的單，其餘請到網頁查看。"
     static let searchPlaceholder = "搜尋標題、編號或標籤"
     /// 新動態點：使用者 2026-11-16 指定 8pt 藍色（原本 6pt 灰色太不明顯），見 DESIGN.md「新動態」。
     static let freshDotSize: CGFloat = 8
@@ -57,6 +57,9 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     }
 
     let searchField = NSSearchField()
+    let filterControl = NSSegmentedControl(
+        labels: IssueListFilter.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    lazy var controls = makeControls()
     let table = GitLabTableView()
     let scrollView = NSScrollView()
     private let noResultsLabel = NSTextField(wrappingLabelWithString: "")
@@ -70,6 +73,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     var onToggleClosed: ((GitLabItemKind) -> Void)?
     /// 搜尋文字改變（打字、按清除鈕、Esc 清空）。
     var onSearchChange: (() -> Void)?
+    var onFilterChange: ((IssueListFilter) -> Void)?
 
     var searchText: String { searchField.stringValue }
 
@@ -105,23 +109,6 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         scrollView.drawsBackground = false
         scrollView.autohidesScrollers = true
 
-        searchField.placeholderString = Self.searchPlaceholder
-        searchField.sendsSearchStringImmediately = true
-        searchField.controlSize = .small
-        searchField.font = Typography.text
-        searchField.delegate = self
-        searchField.target = self
-        searchField.action = #selector(searchChanged)
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        let searchBox = NSView()
-        searchBox.addSubview(searchField)
-        NSLayoutConstraint.activate([
-            searchField.leadingAnchor.constraint(equalTo: searchBox.leadingAnchor, constant: Self.rowHorizontalInset),
-            searchField.trailingAnchor.constraint(equalTo: searchBox.trailingAnchor, constant: -Self.rowHorizontalInset),
-            searchField.topAnchor.constraint(equalTo: searchBox.topAnchor, constant: Spacing.small),
-            searchField.bottomAnchor.constraint(equalTo: searchBox.bottomAnchor, constant: -Spacing.tight),
-        ])
-
         noResultsLabel.font = Typography.text
         noResultsLabel.textColor = .secondaryLabelColor
         noResultsLabel.isHidden = true
@@ -141,7 +128,7 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             footer.bottomAnchor.constraint(equalTo: footerBox.bottomAnchor, constant: -Spacing.small),
         ])
 
-        let stack = NSStackView(views: [searchBox, scrollView, footerBox])
+        let stack = NSStackView(views: [scrollView, footerBox])
         stack.orientation = .vertical
         stack.alignment = .width
         stack.spacing = 0
@@ -161,6 +148,45 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             noResultsLabel.trailingAnchor.constraint(lessThanOrEqualTo: scrollView.trailingAnchor, constant: -Spacing.gutter),
             noResultsLabel.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: Spacing.gutter),
         ])
+    }
+
+    private func makeControls() -> NSView {
+        searchField.placeholderString = Self.searchPlaceholder
+        searchField.sendsSearchStringImmediately = true
+        searchField.controlSize = .small
+        searchField.font = Typography.text
+        searchField.setAccessibilityLabel("搜尋我的單")
+        searchField.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchChanged)
+
+        filterControl.controlSize = .small
+        filterControl.font = Typography.text
+        filterControl.segmentDistribution = .fillEqually
+        filterControl.setAccessibilityLabel("我的單篩選")
+        filterControl.target = self
+        filterControl.action = #selector(filterChanged)
+
+        let controls = NSView()
+        for control in [searchField, filterControl] {
+            control.translatesAutoresizingMaskIntoConstraints = false
+            controls.addSubview(control)
+            NSLayoutConstraint.activate([
+                control.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: Self.rowHorizontalInset),
+                control.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: -Self.rowHorizontalInset),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            searchField.topAnchor.constraint(equalTo: controls.topAnchor, constant: Spacing.small),
+            filterControl.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: Spacing.tight),
+            filterControl.bottomAnchor.constraint(equalTo: controls.bottomAnchor, constant: -Spacing.small),
+        ])
+        return controls
+    }
+
+    @objc private func filterChanged() {
+        guard let filter = IssueListFilter(rawValue: filterControl.selectedSegment) else { return }
+        onFilterChange?(filter)
     }
 
     @available(*, unavailable)

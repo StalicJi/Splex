@@ -88,6 +88,19 @@ final class GitLabBoard {
         case loading(previous: Snapshot?)
         case loaded(Snapshot)
         case failed(GitLabError, previous: Snapshot?)
+
+        var snapshot: Snapshot? {
+            switch self {
+            case .idle: nil
+            case .loading(let previous), .failed(_, let previous): previous
+            case .loaded(let snapshot): snapshot
+            }
+        }
+
+        var error: GitLabError? {
+            if case .failed(let error, _) = self { return error }
+            return nil
+        }
     }
 
     enum NotesState: Equatable {
@@ -100,6 +113,13 @@ final class GitLabBoard {
     private let commentMonitor = IssueCommentMonitor()
     private var transport: (any GitLabTransport)?
     private var listGeneration = 0
+    private var projectGeneration = 0
+    private var projectTask: Task<Void, Never>?
+    private var projectListIsActive = false
+    private var projectSnapshot: Snapshot? { projectState.snapshot }
+    private var relatedByID: [Int: GitLabItem] = [:]
+    private var visibleByID: [Int: GitLabItem] = [:]
+
     private var notesGeneration = 0
     private var listTask: Task<Void, Never>?
     private var notesTask: Task<Void, Never>?
@@ -124,6 +144,9 @@ final class GitLabBoard {
     var issueDrafter: IssueReplyDrafter = .shared
 
     private(set) var state: ListState = .idle
+    private(set) var projectState: ListState = .idle
+    private(set) var filter: IssueListFilter = .all
+    private(set) var visibleItems: [GitLabItem] = []
     private(set) var selectedID: Int?
     private(set) var me: GitLabUser?
     private(set) var visibility: Visibility = .hidden
@@ -154,13 +177,24 @@ final class GitLabBoard {
 
     var selectedItem: GitLabItem? { item(withID: selectedID) }
 
-    var visibleItems: [GitLabItem] { visibleItems(in: currentSnapshot) }
+    var isProjectLoading: Bool {
+        if case .loading = projectState { return true }
+        return false
+    }
+
+    var visibleListIsTruncated: Bool {
+        (filter == .all ? projectSnapshot : currentSnapshot)?.isTruncated ?? false
+    }
 
     var visibleSections: [GitLabSection] { GitLabSections.make(visibleItems) }
 
-    func isFresh(_ item: GitLabItem) -> Bool { environment.seenStore.isFresh(item) }
+    func isFresh(_ item: GitLabItem) -> Bool {
+        relatedByID[item.id].map(environment.seenStore.isFresh) ?? false
+    }
 
-    func unreadCommentCount(_ item: GitLabItem) -> Int { environment.seenStore.unreadCommentCount(item) }
+    func unreadCommentCount(_ item: GitLabItem) -> Int {
+        relatedByID[item.id].map(environment.seenStore.unreadCommentCount) ?? 0
+    }
 
     /// 整份 snapshot 的未讀總數（新單張數＋未讀留言數），不受 Workspace 篩選影響。
     var unreadTotal: Int {
@@ -234,11 +268,19 @@ final class GitLabBoard {
             }
             let user = await userTask?.value
             guard generation == listGeneration else { return }
+            let accountChanged = if let user, let me { user.id != me.id } else { false }
+            if accountChanged {
+                cancelProjectList(discardSnapshot: true)
+                dropLoadingNotes()
+                notesCache.removeAll()
+                staleNoteIDs.removeAll()
+            }
             if let user {
                 me = user
                 if suggestions.values.contains(where: { $0.request.account.id != user.id }) { cancelSuggestions() }
             }
-            apply(list, previous: previous)
+            apply(list)
+            if accountChanged { refreshProject() }
             // 重新確認帳號失敗時暫停提醒，保留上次成功同步的基準。
             if generation == listGeneration, environment.isEnabled(), let account = shouldFetchUser ? user : me {
                 observeActivity(list, account: account, apiBaseURL: apiBaseURL, requestedAt: requestedAt, provider: provider)
@@ -278,62 +320,196 @@ final class GitLabBoard {
         processSuggestions()
     }
 
-    private func apply(_ list: GitLabItemList, previous: Snapshot?) {
+    private func apply(_ list: GitLabItemList) {
+        let previousItems = visibleItems
+        let previousRelated = relatedByID
         environment.seenStore.reconcile(with: list, ownerID: me?.id)
         let snapshot = Snapshot(
             items: list.items,
             isTruncated: list.isTruncated,
             fetchedAt: environment.now())
         state = .loaded(snapshot)
-        notesTask?.cancel()
-        notesTaskItemID = nil
-        notesGeneration += 1
-        let listedIDs = Set(snapshot.items.map(\.id))
+        relatedByID = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.id, $0) })
         let visibleAssignments = Set(snapshot.items.filter { item in
             !item.isClosed && item.assignees.contains { $0.id == me?.id }
         }.map(\.id))
         suggestions = suggestions.filter { id, suggestion in
-            !suggestion.request.isAssignment || visibleAssignments.contains(id) || (list.isTruncated && !listedIDs.contains(id))
+            !suggestion.request.isAssignment || visibleAssignments.contains(id)
+                || (list.isTruncated && relatedByID[id] == nil)
         }
+        let projectIDs = Set((projectSnapshot?.items ?? []).map(\.id))
+        // 專案清單仍保有這張單時，相關清單的更新不重啟它正在讀取的留言。
+        let keepsProjectNotes = notesTaskItemID.map {
+            projectIDs.contains($0) && (previousRelated[$0] == nil || relatedByID[$0] == nil)
+        } ?? false
+        if !keepsProjectNotes { dropLoadingNotes() }
         notesCache = notesCache.filter { id, state in
-            guard listedIDs.contains(id), case .loaded = state else { return false }
+            if projectIDs.contains(id), relatedByID[id] == nil || (keepsProjectNotes && notesTaskItemID == id) {
+                return true
+            }
+            guard relatedByID[id] != nil, case .loaded = state else { return false }
             return true
         }
-        staleNoteIDs = Set(notesCache.keys)
-        selectedID = selectionAfterRefresh(from: previous, to: snapshot)
-        loadNotesIfNeeded()
+        // 單離開相關清單時，已開始的背景重讀仍要保留舊留言，直到新內容成功回來。
+        staleNoteIDs.formIntersection(notesCache.keys)
+        staleNoteIDs.formUnion(notesCache.compactMap { id, state in
+            guard relatedByID[id] != nil, case .loaded = state else { return nil }
+            return id
+        })
+        rebuildVisibleItems()
+        updateSelection(selectionAfterRefresh(from: previousItems))
         notifyChange()
     }
 
-    /// 只看可見的單：原本選的單還在就保留；不在了改選舊清單裡同一段它後面第一張還在的單，再沒有就選第一張。
-    private func selectionAfterRefresh(from previous: Snapshot?, to snapshot: Snapshot) -> Int? {
-        let newItems = displayOrder(of: visibleItems(in: snapshot))
-        let newIDs = Set(newItems.map(\.id))
-        if let selectedID, newIDs.contains(selectedID) { return selectedID }
-        let previousSections = GitLabSections.make(visibleItems(in: previous))
-        if let selectedID, let section = previousSections.first(where: { $0.items.contains { $0.id == selectedID } }),
-           let index = section.items.firstIndex(where: { $0.id == selectedID }),
-           let next = section.items[(index + 1)...].first(where: { newIDs.contains($0.id) }) {
-            return next.id
+    // MARK: 專案清單
+
+    /// 只有「全部」開著時才有需求；背景更新走 `refresh()`。
+    func refreshProject() {
+        guard projectListIsActive, filter == .all, case .project(let path) = visibility,
+              isEnabled, let apiBaseURL = environment.apiBaseURL(), !isProjectLoading else { return }
+        let previousState = projectState
+        projectGeneration += 1
+        let generation = projectGeneration
+        projectState = .loading(previous: projectSnapshot)
+        projectTask = Task {
+            let result: Result<GitLabItemList, GitLabError>
+            do throws(GitLabError) {
+                let provider = try await makeProvider(apiBaseURL: apiBaseURL)
+                guard !Task.isCancelled else { return }
+                result = .success(try await provider.projectItems(projectPath: path))
+            } catch {
+                result = .failure(error)
+            }
+            guard generation == projectGeneration, visibility == .project(path),
+                  projectListIsActive, filter == .all, isEnabled, environment.apiBaseURL() == apiBaseURL else { return }
+            projectTask = nil
+            switch result {
+            case .success(let list):
+                let previousItems = visibleItems
+                let snapshot = Snapshot(items: list.items, isTruncated: list.isTruncated, fetchedAt: environment.now())
+                projectState = .loaded(snapshot)
+                markProjectNotesForReload(list.items)
+                rebuildVisibleItems()
+                updateSelection(selectionAfterRefresh(from: previousItems))
+                pruneNotes()
+            case .failure(.cancelled):
+                projectState = previousState
+            case .failure(let error):
+                projectState = .failed(error, previous: projectSnapshot)
+            }
+            onChange?()
         }
-        return firstPreferringOpen(newItems)?.id
+        onChange?()
+    }
+
+    private func cancelProjectList(discardSnapshot: Bool) {
+        projectGeneration += 1
+        projectTask?.cancel()
+        projectTask = nil
+        if discardSnapshot {
+            projectState = .idle
+        } else if isProjectLoading {
+            projectState = projectSnapshot.map(ListState.loaded) ?? .idle
+        }
+    }
+
+    private func pruneNotes() {
+        let projectIDs = Set((projectSnapshot?.items ?? []).map(\.id))
+        notesCache = notesCache.filter { id, _ in relatedByID[id] != nil || projectIDs.contains(id) }
+        staleNoteIDs.formIntersection(notesCache.keys)
+    }
+
+    private func markProjectNotesForReload(_ items: [GitLabItem]) {
+        for item in items where relatedByID[item.id] == nil {
+            switch notesCache[item.id] {
+            case .loaded?: staleNoteIDs.insert(item.id)
+            case .failed?: notesCache[item.id] = nil
+            case .loading?, nil: break
+            }
+        }
     }
 
     // MARK: 篩選
 
-    /// 原選取還看得到就留著，否則選可見清單第一張（自動選取不算已讀）；選取有變才抓留言。
-    func setVisibility(_ visibility: Visibility) {
-        guard visibility != self.visibility else { return }
-        self.visibility = visibility
-        let visible = displayOrder(of: visibleItems)
-        let keptID = selectedID.flatMap { id in visible.contains { $0.id == id } ? id : nil }
-        let newSelection = keptID ?? firstPreferringOpen(visible)?.id
-        if newSelection != selectedID {
-            dropLoadingNotes()
-            selectedID = newSelection
-            loadNotesIfNeeded()
+    func setVisibility(_ visibility: Visibility, projectListIsActive: Bool = false) {
+        let changed = visibility != self.visibility
+        let wasActive = self.projectListIsActive
+        self.projectListIsActive = projectListIsActive
+        if changed {
+            cancelProjectList(discardSnapshot: true)
+            self.visibility = visibility
+            applyVisibility()
+            pruneNotes()
+        } else if wasActive && !projectListIsActive {
+            cancelProjectList(discardSnapshot: false)
+            onChange?()
         }
-        notifyChange()
+        if projectListIsActive && (changed || !wasActive) { refreshProject() }
+    }
+
+    func setFilter(_ filter: IssueListFilter) {
+        guard filter != self.filter else { return }
+        self.filter = filter
+        if filter != .all { cancelProjectList(discardSnapshot: false) }
+        applyVisibility()
+        refreshProject()
+    }
+
+    func relatedItemInProject(withID id: Int) -> GitLabItem? {
+        guard let item = relatedByID[id], case .project(let path) = visibility,
+              item.projectPath.caseInsensitiveCompare(path) == .orderedSame else { return nil }
+        return item
+    }
+
+    /// 原選取還看得到就留著，否則自動選第一張，這時不算已讀。
+    private func applyVisibility() {
+        rebuildVisibleItems()
+        let keptID = selectedID.flatMap { visibleByID[$0]?.id }
+        updateSelection(keptID ?? firstPreferringOpen(displayOrder(of: visibleItems))?.id)
+        onChange?()
+    }
+
+    private func rebuildVisibleItems() {
+        let related = currentSnapshot?.items ?? []
+        switch visibility {
+        case .all:
+            visibleItems = related
+        case .project(let path):
+            let matching = related.filter { $0.projectPath.caseInsensitiveCompare(path) == .orderedSame }
+            switch filter {
+            case .related:
+                visibleItems = matching
+            case .assignedToMe:
+                visibleItems = matching.filter { item in item.assignees.contains { $0.id == me?.id } }
+            case .all:
+                let matchingIDs = Set(matching.map(\.id))
+                visibleItems = matching + (projectSnapshot?.items ?? []).compactMap { item in
+                    matchingIDs.contains(item.id) ? nil : (relatedByID[item.id] ?? item)
+                }
+            }
+        case .hidden:
+            visibleItems = []
+        }
+        visibleByID = Dictionary(uniqueKeysWithValues: visibleItems.map { ($0.id, $0) })
+    }
+
+    /// 原選取消失時，優先選舊清單同一段裡下一張還看得到的單。
+    private func selectionAfterRefresh(from previousItems: [GitLabItem]) -> Int? {
+        if let selectedID, visibleByID[selectedID] != nil { return selectedID }
+        if let selectedID, let section = GitLabSections.make(previousItems).first(where: { $0.items.contains { $0.id == selectedID } }),
+           let index = section.items.firstIndex(where: { $0.id == selectedID }),
+           let next = section.items[(index + 1)...].first(where: { visibleByID[$0.id] != nil }) {
+            return next.id
+        }
+        return firstPreferringOpen(displayOrder(of: visibleItems))?.id
+    }
+
+    private func updateSelection(_ id: Int?) {
+        if id != selectedID {
+            dropLoadingNotes()
+            selectedID = id
+        }
+        loadNotesIfNeeded()
     }
 
     // MARK: 選取與留言
@@ -341,12 +517,8 @@ final class GitLabBoard {
     /// 只有使用者主動選取才算已讀（D5）；自動選第一張與重新整理後保留都不算。
     func select(_ id: Int?, byUser: Bool) {
         guard id == nil || item(withID: id) != nil else { return }
-        if byUser, let item = item(withID: id) { environment.seenStore.markSeen(item) }
-        if id != selectedID {
-            dropLoadingNotes()
-            selectedID = id
-        }
-        loadNotesIfNeeded()
+        if byUser, let id, let item = relatedByID[id] { environment.seenStore.markSeen(item) }
+        updateSelection(id)
         notifyChange()
     }
 
@@ -360,14 +532,17 @@ final class GitLabBoard {
         if text.isEmpty { adoptedDrafts[key] = nil }
     }
 
-    func suggestion(for itemID: Int) -> IssueDraftResult? { suggestions[itemID]?.result }
+    func suggestion(for itemID: Int) -> IssueDraftResult? {
+        relatedByID[itemID] == nil ? nil : suggestions[itemID]?.result
+    }
 
     func canAdoptSuggestion(for itemID: Int) -> Bool {
         adoptBlock(for: itemID) == nil
     }
 
     func adoptBlock(for itemID: Int) -> IssueSuggestionAdoptBlock? {
-        guard let suggestion = suggestions[itemID], case .ready = suggestion.result else { return .unavailable }
+        guard relatedByID[itemID] != nil, let suggestion = suggestions[itemID],
+              case .ready = suggestion.result else { return .unavailable }
         if case .thread(let id) = suggestion.request.replyTarget {
             let state = notesCache[itemID]
             if case .failed? = state { return .notesFailed }
@@ -463,8 +638,8 @@ final class GitLabBoard {
                 let notes = try await provider.recentNotes(for: item)
                 guard environment.isEnabled(), environment.apiBaseURL() == apiBaseURL, postState(for: key) == .sending,
                       account.id == adopted.account.id,
-                      notes == adopted.notes, item.title == adopted.item.title,
-                      item.description == adopted.item.description,
+                      notes == adopted.notes, let related = relatedByID[item.id],
+                      related.title == adopted.item.title, related.description == adopted.item.description,
                       !adopted.isAssignment || stillAssigned(adopted) else { throw .replyDraftOutdated }
             }
             try await provider.postComment(body, on: item, to: target)
@@ -552,6 +727,8 @@ final class GitLabBoard {
 
     /// 關閉檢視：丟掉所有進行中的請求，讀取中的畫面退回原本的清單。
     func cancelAll() {
+        projectListIsActive = false
+        cancelProjectList(discardSnapshot: false)
         listGeneration += 1
         listTask?.cancel()
         dropLoadingNotes()
@@ -583,10 +760,14 @@ final class GitLabBoard {
     private func discardData() {
         commentMonitor.reset()
         cancelSuggestions()
+        projectListIsActive = false
+        cancelProjectList(discardSnapshot: true)
         listGeneration += 1
         listTask?.cancel()
         dropLoadingNotes()
         state = .idle
+        relatedByID.removeAll()
+        rebuildVisibleItems()
         selectedID = nil
         me = nil
         notesCache.removeAll()
@@ -596,29 +777,10 @@ final class GitLabBoard {
 
     // MARK: 內部
 
-    private var currentSnapshot: Snapshot? {
-        switch state {
-        case .idle: return nil
-        case .loading(let previous), .failed(_, let previous): return previous
-        case .loaded(let snapshot): return snapshot
-        }
-    }
+    private var currentSnapshot: Snapshot? { state.snapshot }
 
     private func item(withID id: Int?) -> GitLabItem? {
-        guard let id else { return nil }
-        return visibleItems.first { $0.id == id }
-    }
-
-    private func visibleItems(in snapshot: Snapshot?) -> [GitLabItem] {
-        guard let snapshot else { return [] }
-        switch visibility {
-        case .all:
-            return snapshot.items
-        case .project(let path):
-            return snapshot.items.filter { $0.projectPath.caseInsensitiveCompare(path) == .orderedSame }
-        case .hidden:
-            return []
-        }
+        id.flatMap { visibleByID[$0] }
     }
 
     /// 畫面上由上到下的順序（依類型分段、段內新到舊），「第一張」以這個順序為準。

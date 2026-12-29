@@ -68,6 +68,10 @@ final class MainMenuShortcutTests: XCTestCase {
             ("套用 AI 草稿", "", [.command], #selector(MainWindowController.adoptIssueSuggestion(_:))),
             ("全部標為已讀", "", [.command], #selector(MainWindowController.markAllIssuesSeen(_:))),
             ("顯示已關閉的單", "", [.command], #selector(MainWindowController.toggleClosedIssues(_:))),
+            ("", "", [], nil),
+            ("全部", "", [.command], #selector(MainWindowController.selectIssueListFilter(_:))),
+            ("指派給我", "", [.command], #selector(MainWindowController.selectIssueListFilter(_:))),
+            ("與我有關", "", [.command], #selector(MainWindowController.selectIssueListFilter(_:))),
         ]
         XCTAssertEqual(entries.count, expected.count)
         for (actual, wanted) in zip(entries, expected) {

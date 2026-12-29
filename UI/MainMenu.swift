@@ -269,6 +269,12 @@ enum MainMenu {
         menu.addItem(item("全部標為已讀", #selector(MainWindowController.markAllIssuesSeen(_:)), ""))
         // 勾選＝已關閉的單展開；和清單裡的「已關閉 N」子標題同一個開關。
         menu.addItem(item("顯示已關閉的單", #selector(MainWindowController.toggleClosedIssues(_:)), ""))
+        menu.addItem(.separator())
+        for filter in IssueListFilter.allCases {
+            let filterItem = item(filter.title, #selector(MainWindowController.selectIssueListFilter(_:)), "")
+            filterItem.tag = filter.rawValue
+            menu.addItem(filterItem)
+        }
         return menu
     }
 

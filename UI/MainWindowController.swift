@@ -848,6 +848,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         content.gitLab.refresh()
     }
 
+    @objc func selectIssueListFilter(_ sender: NSMenuItem) {
+        guard content.isShowingGitLab, let filter = IssueListFilter(rawValue: sender.tag) else { return }
+        content.gitLab.selectFilter(filter)
+    }
+
     @objc func openGitLabItemInBrowser(_ sender: Any?) {
         guard content.isShowingGitLab else { return }
         content.gitLab.openSelectedInBrowser()
@@ -2186,6 +2191,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return content.gitLab.isAnySourceEnabled
         case #selector(refreshGitLab(_:)):
             return content.gitLab.canRefresh
+        case #selector(selectIssueListFilter(_:)):
+            menuItem.state = content.gitLab.filter.rawValue == menuItem.tag ? .on : .off
+            return content.isShowingGitLab
         case #selector(markAllIssuesSeen(_:)):
             return gitLabBoard.unreadTotal + gitHubBoard.unreadTotal > 0
         case #selector(toggleClosedIssues(_:)):

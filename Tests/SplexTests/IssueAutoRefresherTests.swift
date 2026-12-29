@@ -111,3 +111,28 @@ final class IssueAutoRefresherTests: XCTestCase {
         XCTAssertEqual(sleeper.recorded.filter { $0 == .seconds(5) }.count, 1, "兩次 start 只能有一個迴圈在睡初次延遲")
     }
 }
+
+extension IssueAutoRefresherTests {
+    func testBackgroundRefreshRunsWhileProjectListIsLoading() async {
+        let board = makeBoard(isEnabled: true, transport: enabledTransport)
+        let projectKey = "project-issues/octo/demo"
+        enabledTransport.set(projectKey, .hold)
+        board.setVisibility(.project("octo/demo"), projectListIsActive: true)
+        await settle()
+        XCTAssertTrue(board.isProjectLoading)
+        XCTAssertFalse(board.isLoading)
+
+        let sleeper = FakeSleeper(freeSleeps: 1)
+        let refresher = IssueAutoRefresher(boards: [board], sleep: sleeper.sleep)
+        refresher.start()
+        await settle()
+        refresher.stop()
+        XCTAssertEqual(enabledTransport.requestCount("user"), 1)
+        XCTAssertGreaterThan(enabledTransport.requestCount("issues"), 0)
+        XCTAssertEqual(enabledTransport.requestCount(projectKey), 1)
+        XCTAssertTrue(board.isProjectLoading)
+
+        board.cancelAll()
+        enabledTransport.release(projectKey, json: "[]")
+    }
+}
