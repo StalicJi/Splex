@@ -1142,12 +1142,14 @@ extension GitLabCoverTests {
         XCTAssertTrue(list.control(search, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))))
         XCTAssertTrue(window.firstResponder === list.table)
 
-        let forward = [
-            "主視窗/GitLabTableView/我的單", "右欄/GitLabTextView/", "右欄/IssueComposerTextView/新增留言",
-            "Sidebar/SidebarTableView/Workspace 清單",
-        ]
-        for backwards in [false, true] {
-            var stops: [String] = []
+        let detailText = try XCTUnwrap(descendants(of: GitLabTextView.self, in: issues.detailView).first {
+            !$0.isHiddenOrHasHiddenAncestor
+        })
+        let composer = try XCTUnwrap(composerTextView(in: issues.detailView))
+        let sidebarTable = try XCTUnwrap(descendants(of: SidebarTableView.self, in: sidebar).first)
+
+        func tabStops(backwards: Bool) throws -> [NSView] {
+            var stops: [NSView] = []
             XCTAssertTrue(window.makeFirstResponder(search))
             XCTAssertNotNil(search.currentEditor())
             for _ in 0..<40 {
@@ -1162,16 +1164,29 @@ extension GitLabCoverTests {
                     window.selectNextKeyView(nil)
                 }
                 if search.currentEditor() != nil {
-                    stops.append("搜尋我的單")
+                    stops.append(search)
                     break
                 }
-                let focused = try XCTUnwrap(window.firstResponder as? NSView)
-                let location = focused.isDescendant(of: sidebar) ? "Sidebar"
-                    : focused.isDescendant(of: issues.detailView) ? "右欄" : "主視窗"
-                stops.append("\(location)/\(type(of: focused))/\(focused.accessibilityLabel() ?? "")")
+                stops.append(try XCTUnwrap(window.firstResponder as? NSView))
             }
-            print("我的單 \(backwards ? "⇧Tab" : "Tab") 焦點 \(stops)")
-            XCTAssertEqual(stops, (backwards ? Array(forward.reversed()) : forward) + ["搜尋我的單"])
+            return stops
+        }
+
+        let forward = try tabStops(backwards: false)
+        let backward = try tabStops(backwards: true)
+        var expected: [NSView] = [list.table, detailText, composer, sidebarTable, search]
+        // 鍵盤導覽會多停靠按鈕等控制項。若篩選取得焦點，搜尋、篩選與清單的相對次序須隨方向反轉。
+        if forward.contains(filter) || backward.contains(filter) {
+            expected.insert(filter, at: 0)
+        }
+        print("我的單鍵盤導覽 \(NSApp.isFullKeyboardAccessEnabled ? "開啟" : "關閉")")
+        for (backwards, stops) in [(false, forward), (true, backward)] {
+            let names = stops.map { "\(type(of: $0))/\($0.accessibilityLabel() ?? "")" }
+            print("我的單 \(backwards ? "⇧Tab" : "Tab") 焦點 \(names)")
+            let requiredStops = stops.filter { expected.contains($0) }
+            let expectedOrder = backwards ? Array(expected.dropLast().reversed()) + [search] : expected
+            XCTAssertTrue(stops.last === search, "焦點走完一輪要回到搜尋框")
+            XCTAssertEqual(requiredStops, expectedOrder, "實際停靠 \(names)")
         }
 
         XCTAssertTrue(window.makeFirstResponder(list.table))
@@ -1219,7 +1234,10 @@ extension GitLabCoverTests {
         XCTAssertTrue(controller.isSidebarVisible)
         window.setContentSize(NSSize(width: window.minSize.width, height: 470))
         controller.toggleGitLab(nil)
-        try await waitForIssueFilterState { self.board.projectState.snapshot != nil && !self.board.isLoading }
+        try await waitForIssueFilterState {
+            guard case .loaded = self.board.state, case .loaded = self.board.projectState else { return false }
+            return Set(self.board.visibleItems.map(\.id)) == [1, 2]
+        }
         board.select(2, byUser: false)
         try await waitForIssueFilterState {
             if case .loaded? = self.board.notesState(for: 2) { return true }
@@ -1261,28 +1279,37 @@ extension GitLabCoverTests {
         transport.set("issues", .respond("[]"))
         transport.set("project-issues/g/p", .respond("[]"))
         controller.refreshGitLab(nil)
-        try await waitForIssueFilterState { !self.board.isLoading && !self.board.isProjectLoading && self.board.visibleItems.isEmpty }
+        let emptyMessage = "這個專案沒有開著或最近關閉的單。"
+        try await waitForIssueFilterState {
+            !self.board.isLoading && !self.board.isProjectLoading && self.board.visibleItems.isEmpty
+                && self.visibleIssueMessage(emptyMessage, in: issues.view) != nil
+        }
         root.layoutSubtreeIfNeeded()
         XCTAssertTrue(issues.splitView.isHidden)
-        assertIssueFilterLayout(content: issues, in: root, message: "這個專案沒有開著或最近關閉的單。")
+        assertIssueFilterLayout(content: issues, in: root, message: emptyMessage)
         try writeIssueScreenshot("issue-filter-empty-dark", of: root)
 
         board.reset()
         transport.set("issues", .fail(URLError(.cannotConnectToHost)))
         transport.set("project-issues/g/p", .fail(URLError(.cannotConnectToHost)))
         controller.refreshGitLab(nil)
-        try await waitForIssueFilterState { self.board.projectState.error != nil && self.board.state.error != nil }
+        let failureMessage = GitLabError.unreachable(host: "gitlab.internal").message
+        try await waitForIssueFilterState {
+            self.board.projectState.error != nil && self.board.state.error != nil
+                && self.visibleIssueMessage(failureMessage, in: issues.view) != nil
+        }
         root.layoutSubtreeIfNeeded()
         XCTAssertTrue(issues.splitView.isHidden)
-        assertIssueFilterLayout(
-            content: issues, in: root, message: GitLabError.unreachable(host: "gitlab.internal").message,
-            button: "打開隱私權與安全性設定")
+        assertIssueFilterLayout(content: issues, in: root, message: failureMessage, button: "打開隱私權與安全性設定")
         try writeIssueScreenshot("issue-filter-error-dark", of: root)
     }
 
     func testIssueMessageLayoutAndHitTargetsAfterResizingAndChangingScope() async throws {
         defaults.set(IssueListFilter.all.rawValue, forKey: IssueListFilter.defaultsKey)
-        transport.set("project-issues/g/p", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1)])))
+        let populated = GitLabJSON.list([GitLabJSON.issue(id: 1)])
+        transport.set("issues", .hold)
+        defer { transport.release("issues", json: populated) }
+        transport.set("project-issues/g/p", .respond(populated))
         transport.set("project-issues/g/empty", .respond("[]"))
         transport.set("project-issues/g/uncached", .hold)
         probe.set("/work/empty", .url("http://gitlab.internal/g/empty.git"))
@@ -1301,7 +1328,9 @@ extension GitLabCoverTests {
         controller.toggleGitLab(nil)
 
         func checkPopulated() async throws {
-            try await waitForIssueFilterState { issues.scope == .project(.gitLab, path: "g/p") && !issues.splitView.isHidden }
+            try await waitForIssueFilterState {
+                issues.scope == .project(.gitLab, path: "g/p") && issues.selectedItem?.id == 1 && !issues.splitView.isHidden
+            }
             root.layoutSubtreeIfNeeded()
             XCTAssertTrue(messagePanel.isHidden)
             let bodyRect = body.convert(body.bounds, to: root)
@@ -1315,7 +1344,8 @@ extension GitLabCoverTests {
             return body.hitTest(view.convert(center, to: body.superview))
         }
 
-        func checkProjectMessage(_ text: String, button title: String? = nil) throws {
+        func checkProjectMessage(_ text: String, button title: String? = nil, line: UInt = #line) async throws {
+            try await waitForIssueFilterState(line: line) { self.visibleIssueMessage(text, in: messagePanel) != nil }
             for height: CGFloat in [520, 470] {
                 window.setContentSize(NSSize(width: window.minSize.width, height: height))
                 root.layoutSubtreeIfNeeded()
@@ -1325,7 +1355,7 @@ extension GitLabCoverTests {
                 XCTAssertEqual(messagePanel.frame.minX, body.bounds.minX, accuracy: 0.5)
                 XCTAssertEqual(messagePanel.frame.width, body.bounds.width, accuracy: 0.5)
                 XCTAssertEqual(messagePanel.frame.minY, body.bounds.minY, accuracy: 0.5)
-                assertIssueFilterLayout(content: issues, in: root, message: text, button: title)
+                assertIssueFilterLayout(content: issues, in: root, message: text, button: title, line: line)
                 XCTAssertTrue(hit(list.searchField)?.isDescendant(of: list.searchField) == true)
                 XCTAssertTrue(hit(list.filterControl) === list.filterControl)
                 if let title {
@@ -1336,27 +1366,39 @@ extension GitLabCoverTests {
         }
 
         try await checkPopulated()
+        // 專案清單可先顯示單據。相關清單的第一個快取就緒後，才切到空專案。
+        try await waitForIssueFilterState { self.transport.heldCount("issues") == 1 }
+        XCTAssertTrue(board.isLoading)
+        XCTAssertNil(board.state.snapshot)
+        transport.release("issues", json: populated)
+        try await waitForIssueFilterState {
+            if case .loaded = self.board.state { return true }
+            return false
+        }
         try changeDirectory(of: taskWorkspaceID, to: "/work/empty")
         try await waitForIssueFilterState {
             issues.scope == .project(.gitLab, path: "g/empty") && self.board.projectState.snapshot != nil
                 && self.board.visibleItems.isEmpty
         }
-        try checkProjectMessage("這個專案沒有開著或最近關閉的單。")
+        try await checkProjectMessage("這個專案沒有開著或最近關閉的單。")
         try changeDirectory(of: taskWorkspaceID, to: Self.taskDirectory)
         try await checkPopulated()
 
         try changeDirectory(of: taskWorkspaceID, to: "/work/uncached")
         try await waitForIssueFilterState { self.transport.heldCount("project-issues/g/uncached") == 1 }
-        try checkProjectMessage("讀取中…")
+        try await checkProjectMessage("讀取中…")
         transport.release("project-issues/g/uncached", json: "{}", status: 500)
         try await waitForIssueFilterState { self.board.projectState.error != nil }
         let error = try XCTUnwrap(board.projectState.error)
-        try checkProjectMessage(error.presentation(for: .gitLab).message, button: "重新整理")
+        try await checkProjectMessage(error.presentation(for: .gitLab).message, button: "重新整理")
         try changeDirectory(of: taskWorkspaceID, to: Self.taskDirectory)
         try await checkPopulated()
 
         try changeDirectory(of: taskWorkspaceID, to: "/work/plain")
-        try await waitForIssueFilterState { issues.scope == .notRepository && !issues.isScopePending }
+        try await waitForIssueFilterState {
+            issues.scope == .notRepository && !issues.isScopePending
+                && self.visibleIssueMessage("檢查的資料夾 /work/plain 不是 git repository。", in: messagePanel) != nil
+        }
         for height: CGFloat in [520, 470] {
             window.setContentSize(NSSize(width: window.minSize.width, height: height))
             root.layoutSubtreeIfNeeded()
@@ -1381,9 +1423,16 @@ extension GitLabCoverTests {
         try await checkPopulated()
     }
 
-    private func waitForIssueFilterState(_ condition: () -> Bool) async throws {
+    private func waitForIssueFilterState(file: StaticString = #filePath, line: UInt = #line,
+                                         _ condition: () -> Bool) async throws {
         for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(condition())
+        XCTAssertTrue(condition(), "等待「我的單」畫面或資料狀態逾時", file: file, line: line)
+    }
+
+    private func visibleIssueMessage(_ message: String, in view: NSView) -> NSTextField? {
+        descendants(of: NSTextField.self, in: view).first {
+            !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == message
+        }
     }
 
     private func assertIssueFilterLayout(
@@ -1410,9 +1459,7 @@ extension GitLabCoverTests {
         }
 
         if let message {
-            let label = descendants(of: NSTextField.self, in: content.view).first {
-                !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == message
-            }
+            let label = visibleIssueMessage(message, in: content.view)
             XCTAssertNotNil(label, line: line)
             if let label {
                 let labelRect = label.convert(label.bounds, to: root)
