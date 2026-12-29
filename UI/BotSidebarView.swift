@@ -25,6 +25,11 @@ final class BotSidebarView: NSStackView {
         case bot(BotAvatarStyle)
         case group([BotGroupMemberPresentation])
 
+        var memberLabels: [String] {
+            guard case .group(let members) = self else { return [] }
+            return members.map { "\($0.roleName) \($0.name)" }
+        }
+
         @MainActor var view: NSView {
             switch self {
             case .bot(let style): BotAvatar(style, size: .profile)
@@ -107,7 +112,8 @@ final class BotSidebarView: NSStackView {
         for entry in entries {
             let isGroup = if case .group = entry.selection { true } else { false }
             let row = BotSidebarRow(name: entry.name, summary: entry.summary, time: entry.time,
-                                    selected: entry.selected, count: entry.count, group: isGroup, avatar: entry.avatar.view)
+                                    selected: entry.selected, count: entry.count, group: isGroup,
+                                    avatar: entry.avatar.view, memberLabels: entry.avatar.memberLabels)
             switch entry.selection {
             case .bot(let id):
                 row.onSelect = { [weak self] in self?.onSelect?(id) }
@@ -138,7 +144,8 @@ private final class BotSidebarRow: NSButton {
     var onAction: ((BotAction) -> Void)?
     private let selected: Bool
 
-    init(name: String, summary: String, time: Date?, selected: Bool, count: Int, group: Bool, avatar: NSView) {
+    init(name: String, summary: String, time: Date?, selected: Bool, count: Int, group: Bool,
+         avatar: NSView, memberLabels: [String]) {
         self.selected = selected
         super.init(frame: .zero)
         isBordered = false
@@ -151,7 +158,8 @@ private final class BotSidebarRow: NSButton {
         toolTip = time.map {
             [name, summary, $0.formatted(date: .abbreviated, time: .shortened)].joined(separator: "\n")
         }
-        setAccessibilityLabel([name, summary, timeText].filter { !$0.isEmpty }.joined(separator: "，"))
+        let labels = [name, summary, timeText] + memberLabels
+        setAccessibilityLabel(labels.filter { !$0.isEmpty }.joined(separator: "，"))
         setAccessibilityValue(selected ? "已選取" : "")
         let title = BotUI.label(name)
         title.font = Typography.textEmphasized

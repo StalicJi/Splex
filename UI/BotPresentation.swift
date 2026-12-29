@@ -94,8 +94,15 @@ private final class BotButton: NSButton {
 }
 
 struct BotGroupMemberPresentation: Equatable {
-    let bot: Bot
+    let name: String
     let roleName: String
+    let avatar: BotAvatarStyle
+
+    init(bot: Bot, roleName: String) {
+        name = bot.name
+        self.roleName = roleName
+        avatar = bot.avatar
+    }
 
     @MainActor
     static func members(of group: BotGroup, in work: BotWorkCoordinator) -> [Self] {

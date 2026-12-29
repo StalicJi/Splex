@@ -152,7 +152,7 @@ final class BotGroupAvatar: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let first = members.first, let context = NSGraphicsContext.current?.cgContext else { return }
         if members.count == 1 {
-            BotAvatar.paint(first.bot.avatar, at: .zero, size: .profile)
+            BotAvatar.paint(first.avatar, at: .zero, size: .profile)
             return
         }
         let origins: [NSPoint] = members.count == 2 ? [.zero, .init(x: 12, y: 12)]
@@ -170,7 +170,7 @@ final class BotGroupAvatar: NSView {
             if index == 2 && members.count > 3 {
                 drawCount(members.count - 2, in: tile, context: context)
             } else {
-                BotAvatar.paint(members[index].bot.avatar, at: tile.origin, size: .small)
+                BotAvatar.paint(members[index].avatar, at: tile.origin, size: .small)
             }
             context.restoreGState()
         }

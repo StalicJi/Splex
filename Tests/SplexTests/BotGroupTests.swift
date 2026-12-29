@@ -46,14 +46,29 @@ final class BotGroupTests: XCTestCase {
         let peer = try f.center.create(peerConfig)
         let group = try await f.coordinator.createGroup(name: "同頭像小組", leadID: lead.id, developerID: peer.id)
         XCTAssertEqual(f.coordinator.members(of: group).lead?.avatar, .review)
-        XCTAssertEqual(f.coordinator.members(of: group).developer?.configuration.avatar, .square)
+        XCTAssertEqual(f.coordinator.members(of: group).developer?.configuration.avatar, .antennae)
         XCTAssertThrowsError(try f.center.edit(peer.id, configuration: peerConfig)) {
             XCTAssertTrue($0.localizedDescription.contains("新負責人正在使用"))
         }
         peerConfig.avatar = nil
-        XCTAssertEqual(try f.center.edit(peer.id, configuration: peerConfig).configuration.avatar, .square)
+        XCTAssertEqual(try f.center.edit(peer.id, configuration: peerConfig).configuration.avatar, .antennae)
         f.reload()
-        XCTAssertEqual(f.coordinator.members(of: group).developer?.configuration.avatar, .square)
+        XCTAssertEqual(f.coordinator.members(of: group).developer?.configuration.avatar, .antennae)
+    }
+
+    func testCollisionUsesNextDistinctRobotWhenAllRobotsAreTaken() async throws {
+        let f = try await BotWorkFixture()
+        for style in BotAvatarStyle.robots.dropFirst(2) {
+            try f.center.create(.init(name: style.spokenName, responsibility: "", agent: .codex,
+                                      projectID: f.projectID, avatar: style))
+        }
+        var configuration = BotConfiguration(name: "新負責人", responsibility: "", agent: .codex,
+                                             projectID: f.projectID, avatar: .tiltedAntenna)
+        let lead = try f.center.create(configuration)
+        configuration.name = "新開發者"
+        let peer = try f.center.create(configuration)
+        let group = try await f.coordinator.createGroup(name: "全部有人使用", leadID: lead.id, developerID: peer.id)
+        XCTAssertEqual(f.coordinator.members(of: group).developer?.avatar, .square)
     }
 
     func testRejectsSubdirectoryAndLinkedWorktreeProjects() async throws {

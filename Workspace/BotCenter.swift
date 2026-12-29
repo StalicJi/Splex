@@ -424,7 +424,9 @@ final class BotCenter {
               let lead = bots.first(where: { $0.id == group.leadID }),
               let developer = bots.firstIndex(where: { $0.id == group.developerID }),
               bots[developer].avatar == lead.avatar else { return }
-        document.bots[developer].configuration.avatar = lead.avatar.nextRobot
+        let used = Set(bots.map(\.avatar))
+        document.bots[developer].configuration.avatar = BotAvatarStyle.robots.first { !used.contains($0) }
+            ?? lead.avatar.nextRobot
     }
 
     private func isGroupMember(_ id: BotID) -> Bool {

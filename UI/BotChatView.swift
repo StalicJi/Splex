@@ -13,8 +13,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private var drafts: [BotSelection: String] = [:]
     private let draftUndo = UndoManager()
     private var renderedCards: [BotWorkID: WorkCard] = [:]
-    private var rendered: [BotMessage] = []
-    private var renderedAvatars: [MessageAvatars] = []
+    private var rendered: [MessageRow] = []
+    private var renderedIdentities: [MessageIdentity] = []
     private var renderedName = ""
     private var timer: Timer?
     private var startedAt: Date?
@@ -38,9 +38,33 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let status: String
     }
 
-    private struct MessageAvatars: Equatable {
-        let sender: BotAvatarStyle?
-        let responder: BotAvatarStyle?
+    private struct MessageIdentity: Equatable {
+        let senderAvatar: BotAvatarStyle?
+        let responderAvatar: BotAvatarStyle?
+        let responderName: String
+    }
+
+    private struct Bubble {
+        let row: NSStackView
+        let author: NSTextField
+        let detail: NSTextField
+        let content: NSStackView
+        let avatar: BotAvatar?
+    }
+
+    private struct MessageRow {
+        let turn: BotMessage
+        let view: NSStackView
+        var prompt: Bubble?
+        var reply: Bubble?
+
+        @MainActor func updateIdentity(_ identity: MessageIdentity) {
+            if let style = identity.senderAvatar { prompt?.avatar?.show(style) }
+            if let style = identity.responderAvatar { reply?.avatar?.show(style) }
+            if let author = reply?.author, author.stringValue != identity.responderName {
+                author.stringValue = identity.responderName
+            }
+        }
     }
 
     private struct HistoryPosition {
@@ -140,7 +164,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     func show(_ group: BotGroup) {
         let members = work.map { BotGroupMemberPresentation.members(of: group, in: $0) } ?? []
-        let detail = members.map(\.bot.name).joined(separator: " · ")
+        let detail = members.map(\.name).joined(separator: " · ")
         show(.group(group.id), name: group.name, detail: detail)
     }
 
@@ -230,43 +254,44 @@ final class BotChatView: NSView, NSTextViewDelegate {
                 cards[id] = WorkCard(title: item.brief.title, status: item.state.label)
             }
         }
-        let styles = Dictionary(center.bots.map { ($0.id, $0.avatar) }, uniquingKeysWith: { first, _ in first })
-        func style(_ id: BotID) -> BotAvatarStyle { styles[id] ?? .legacyAvatar(for: id) }
+        let bots = Dictionary(center.bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func style(_ id: BotID) -> BotAvatarStyle { bots[id]?.avatar ?? .legacyAvatar(for: id) }
         func style(for sender: BotSender, fallback: BotID) -> BotAvatarStyle? {
             guard sender.kind == .bot else { return nil }
             return style(UUID(uuidString: sender.id).map(BotID.init) ?? fallback)
         }
-        let avatars = turns.map { turn -> MessageAvatars in
-            guard turn.workNoticeKind == nil else { return MessageAvatars(sender: nil, responder: nil) }
-            return MessageAvatars(sender: style(for: turn.sender, fallback: turn.botID),
-                                  responder: turn.responder.map { style(for: $0, fallback: turn.botID) }
-                                      ?? style(turn.botID))
+        let identities = turns.map { turn -> MessageIdentity in
+            guard turn.workNoticeKind == nil else {
+                return MessageIdentity(senderAvatar: nil, responderAvatar: nil, responderName: "")
+            }
+            return MessageIdentity(
+                senderAvatar: style(for: turn.sender, fallback: turn.botID),
+                responderAvatar: turn.responder.map { style(for: $0, fallback: turn.botID) } ?? style(turn.botID),
+                responderName: turn.responder?.name ?? bots[turn.botID]?.name ?? name)
         }
-        guard reset || rendered != turns || renderedName != name || renderedCards != cards
-                || renderedAvatars != avatars else { return }
-        let shared = reset || renderedName != name ? 0 : zip(rendered, turns).enumerated().prefix {
-            $0.element.0 == $0.element.1 && renderedAvatars[$0.offset] == avatars[$0.offset]
-        }.count
-        if renderedCards != cards {
-            for (turn, row) in zip(turns.prefix(shared), messages.arrangedSubviews.dropFirst()) {
-                guard let id = cardID(for: turn), renderedCards[id] != cards[id], let row = row as? NSStackView else {
-                    continue
-                }
-                updateCard(in: row, id: id, card: cards[id])
+        let shared = reset || renderedName != name ? 0 : zip(rendered, turns).prefix { $0.turn == $1 }.count
+        guard reset || renderedName != name || shared != turns.count || shared != rendered.count
+                || renderedCards != cards || renderedIdentities != identities else { return }
+        for index in 0..<shared {
+            let row = rendered[index]
+            if renderedIdentities[index] != identities[index] { row.updateIdentity(identities[index]) }
+            if let id = cardID(for: row.turn), renderedCards[id] != cards[id] {
+                updateCard(in: row.view, id: id, card: cards[id])
             }
         }
         renderedCards = cards
         // 保留未變動的列及其文字選取。往上閱讀時維持捲動位置。
-        messages.arrangedSubviews.dropFirst(shared + 1).forEach { $0.removeFromSuperview() }
-        rendered = turns
-        renderedAvatars = avatars
+        rendered.dropFirst(shared).forEach { $0.view.removeFromSuperview() }
+        rendered.removeLast(rendered.count - shared)
+        renderedIdentities = identities
         renderedName = name
         empty.isHidden = !turns.isEmpty
 
-        for (turn, avatar) in zip(turns, avatars).dropFirst(shared) {
-            let row = makeRow(turn, botName: name, avatars: avatar)
-            messages.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: messages.widthAnchor, constant: -Spacing.section * 2).isActive = true
+        for (turn, identity) in zip(turns, identities).dropFirst(shared) {
+            let row = makeRow(turn, identity: identity)
+            rendered.append(row)
+            messages.addArrangedSubview(row.view)
+            row.view.widthAnchor.constraint(equalTo: messages.widthAnchor, constant: -Spacing.section * 2).isActive = true
         }
     }
 
@@ -298,16 +323,16 @@ final class BotChatView: NSView, NSTextViewDelegate {
         history.reflectScrolledClipView(clip)
     }
 
-    private func makeRow(_ turn: BotMessage, botName: String, avatars: MessageAvatars) -> NSView {
-        if turn.workNoticeKind != nil { return noticeRow(turn) }
+    private func makeRow(_ turn: BotMessage, identity: MessageIdentity) -> MessageRow {
+        if turn.workNoticeKind != nil { return MessageRow(turn: turn, view: noticeRow(turn)) }
         let author = turn.sender.kind == .user ? "你" : turn.sender.name
-        let prompt = bubble(author, detail: turn.time.formatted(date: .omitted, time: .shortened), body: turn.content, avatar: avatars.sender)
+        let prompt = bubble(author, detail: turn.time.formatted(date: .omitted, time: .shortened), body: turn.content,
+                            avatar: identity.senderAvatar)
         let detail = turn.state == .completed ? turn.duration.map {
             let duration = BotUI.duration($0)
             return duration == "已完成" ? duration : "工作了 \(duration)"
         } ?? turn.state.botStatusText : turn.state.botStatusText
-        let responder = turn.responder?.name ?? botName
-        let reply = bubble(responder, detail: detail, body: turn.reply, avatar: avatars.responder)
+        let reply = bubble(identity.responderName, detail: detail, body: turn.reply, avatar: identity.responderAvatar)
         if turn.state == .working { workingLabel = reply.detail }
         if turn.addedToMemory { reply.content.addArrangedSubview(BotUI.label("已加到記憶", subdued: true)) }
         if let note = turn.note {
@@ -326,10 +351,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
         }
         let row = BotUI.column([prompt.row, reply.row], spacing: Spacing.gutter)
         for bubble in row.arrangedSubviews { bubble.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true }
-        return row
+        return MessageRow(turn: turn, view: row, prompt: prompt, reply: reply)
     }
 
-    private func noticeRow(_ turn: BotMessage) -> NSView {
+    private func noticeRow(_ turn: BotMessage) -> NSStackView {
         let text = BotUI.label(turn.content, subdued: true, wraps: true)
         text.font = NSFont.systemFont(ofSize: 11)
         text.alignment = .center
@@ -362,8 +387,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         view.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.7).isActive = true
     }
 
-    private func bubble(_ name: String, detail: String, body: String?, avatar: BotAvatarStyle?) ->
-        (row: NSView, detail: NSTextField, content: NSStackView) {
+    private func bubble(_ name: String, detail: String, body: String?, avatar: BotAvatarStyle?) -> Bubble {
         let author = BotUI.label(name)
         author.font = Typography.textEmphasized
         let metadata = BotUI.label(detail, subdued: true)
@@ -379,14 +403,15 @@ final class BotChatView: NSView, NSTextViewDelegate {
             text.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         }
         // 空白欄位保留作者與內文的對齊。
-        let icon: NSView = avatar.map { BotAvatar($0, size: .message) } ?? NSView()
-        if avatar == nil {
+        let avatarView = avatar.map { BotAvatar($0, size: .message) }
+        let icon: NSView = avatarView ?? NSView()
+        if avatarView == nil {
             icon.widthAnchor.constraint(equalToConstant: BotAvatar.Size.message.rawValue).isActive = true
         }
         let row = NSStackView(views: [icon, content])
         row.alignment = .top
         row.spacing = Spacing.gutter
-        return (row, metadata, content)
+        return Bubble(row: row, author: author, detail: metadata, content: content, avatar: avatarView)
     }
 
     private func retry(_ turn: BotMessage) {

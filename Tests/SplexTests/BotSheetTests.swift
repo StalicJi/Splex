@@ -4,6 +4,78 @@ import XCTest
 
 @MainActor
 final class BotSheetTests: XCTestCase {
+    func testNewBotSheetTabOrderAndAvatarSelectionUseKeyboardEvents() throws {
+        let f = try BotCenterFixture()
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "模擬專案", rootDirectory: f.directory.url.path),
+        ])
+        host.window.orderFront(nil)
+        host.controller.newBot(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        let window = try XCTUnwrap(sheet.window)
+
+        func press(_ code: UInt16, _ text: String, flags: NSEvent.ModifierFlags = []) throws {
+            window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)))
+        }
+        let choices = avatarButtons(in: sheet)
+        let square = try XCTUnwrap(choices.first { $0.accessibilityLabel() == "方頭機器人" })
+        let visor = try XCTUnwrap(choices.first { $0.accessibilityLabel() == "面罩機器人" })
+        waitUntil("新增表單聚焦名字") { sheet.name.currentEditor() != nil }
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.responsibility)
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === square)
+        try press(124, "\u{F703}", flags: [.numericPad, .function])
+        XCTAssertTrue(window.firstResponder === visor)
+        let development = try XCTUnwrap(choices.first { $0.accessibilityLabel() == "開發圖示" })
+        try press(125, "\u{F701}", flags: [.numericPad, .function])
+        XCTAssertTrue(window.firstResponder === development)
+        try press(126, "\u{F700}", flags: [.numericPad, .function])
+        XCTAssertTrue(window.firstResponder === visor)
+        XCTAssertEqual(square.state, .on)
+        try press(49, " ")
+        XCTAssertEqual(visor.state, .on)
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.agent)
+        try press(48, "\u{19}", flags: .shift)
+        XCTAssertTrue(window.firstResponder === visor)
+        try press(48, "\t")
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.project)
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === (try botButton("取消", in: window.contentView)))
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.save)
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.name.currentEditor())
+        try press(48, "\u{19}", flags: .shift)
+        XCTAssertTrue(window.firstResponder === sheet.save)
+        sheet.name.stringValue = "鍵盤選頭像"
+        sheet.save.performClick(nil)
+        XCTAssertEqual(f.center.bots.first?.avatar, .visor)
+    }
+
+    func testLightAvatarSelectionOutlineContrastsWithItsSurroundingSurface() throws {
+        let f = try BotCenterFixture()
+        let form = BotConfigurationSheet(bot: nil, projects: [], save: f.center.create)
+        let window = try XCTUnwrap(form.window)
+        window.appearance = try XCTUnwrap(NSAppearance(named: .aqua))
+        let content = try XCTUnwrap(window.contentView)
+        for choice in avatarButtons(in: form) {
+            choice.performClick(nil)
+            let image = try botBitmap(content, scale: 2)
+            let rect = choice.convert(choice.bounds, to: content)
+            let y = image.pixelsHigh - 1 - Int(2 * rect.midY)
+            func pixel(_ dx: Int) throws -> NSColor {
+                try XCTUnwrap(image.colorAt(x: Int(2 * rect.minX) + dx, y: y))
+            }
+            let outline = try pixel(-4)
+            XCTAssertGreaterThanOrEqual(outline.contrastRatio(with: try pixel(-1)), 3, choice.accessibilityLabel() ?? "")
+        }
+    }
+
     func testAvatarOnlyEditRefreshesSameWindowWhileProviderIsLocked() async throws {
         let f = try BotCenterFixture()
         let bot = try f.createBot("小組負責人")

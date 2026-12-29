@@ -78,6 +78,11 @@ final class BotAvatarTests: XCTestCase {
     }
 
     func testGroupLayersAt1xAnd2x() throws {
+        let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
+        var surfaces: [NSColor] = []
+        appearance.performAsCurrentDrawingAppearance {
+            surfaces = [Chrome.panel, Chrome.hover, Chrome.selected].map(\.resolvedSRGB)
+        }
         let members = BotAvatarStyle.robots.prefix(5).map { style in
             BotGroupMemberPresentation(bot: Bot(id: BotID(), configuration: .init(
                 name: style.spokenName, responsibility: "", agent: .codex, projectID: ProjectID(), avatar: style)),
@@ -86,6 +91,7 @@ final class BotAvatarTests: XCTestCase {
         var images: [[NSBitmapImageRep]] = []
         for (row, count) in [1, 2, 3, 5].enumerated() {
             let avatar = BotGroupAvatar(Array(members.prefix(count)))
+            avatar.appearance = appearance
             XCTAssertEqual(avatar.bounds.size, NSSize(width: 32, height: 32))
             images.append([])
             for scale in [1, 2] {
@@ -100,8 +106,9 @@ final class BotAvatarTests: XCTestCase {
                     for x in [10, 11] { XCTAssertEqual(pixel(x, 18)?.alphaComponent, 0) }
                     XCTAssertEqual(rgb(pixel(12, 18)), 0x8a5a3c)
                     XCTAssertEqual(rgb(pixel(9, 18)), 0x3f6f8f)
-                    for color in [Chrome.panel, Chrome.hover, Chrome.selected] {
+                    for color in surfaces {
                         let row = NSView(frame: avatar.bounds)
+                        row.appearance = appearance
                         row.wantsLayer = true
                         row.layer?.backgroundColor = color.resolvedSRGB.cgColor
                         row.addSubview(avatar)
@@ -115,7 +122,7 @@ final class BotAvatarTests: XCTestCase {
                     if count == 3 {
                         XCTAssertEqual(rgb(bottom), 0x5b6b3f)
                     } else {
-                        let background = rgb(BotPalette.avatar.resolvedSRGB)
+                        let background = 0x454545
                         XCTAssertEqual(rgb(bottom), background)
                         XCTAssertTrue((13..<26).contains { x in (17..<27).contains { y in
                             rgb(pixel(x, y)) != background && pixel(x, y)?.alphaComponent == 1
@@ -127,7 +134,7 @@ final class BotAvatarTests: XCTestCase {
         let board = try XCTUnwrap(CGContext(data: nil, width: 112, height: 272, bitsPerComponent: 8, bytesPerRow: 0,
                                            space: CGColorSpaceCreateDeviceRGB(),
                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        board.setFillColor(BotPalette.avatar.resolvedSRGB.cgColor)
+        board.setFillColor(try XCTUnwrap(surfaces.first).cgColor)
         board.fill(NSRect(x: 0, y: 0, width: 112, height: 272))
         for (index, pair) in images.enumerated() {
             for (column, image) in pair.enumerated() {
