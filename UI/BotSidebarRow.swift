@@ -1,0 +1,220 @@
+import AppKit
+
+@MainActor
+final class BotSidebarRow: NSView {
+    var onSelect: (() -> Void)?
+    var onAction: ((BotAction) -> Void)?
+    private(set) var entry: BotSidebarEntry
+
+    private let conversation = BotSidebarConversationButton(frame: .zero)
+    var button: NSButton { conversation }
+    private let disclosure: BotSidebarDisclosure?
+    private let title = BotUI.label("")
+    private let detail = BotUI.label("", subdued: true)
+    private let statusSuffix = BotUI.label("", subdued: true)
+    private let stamp = Typography.dataLabel()
+    private let badge = StatusBadge()
+    private let avatarSlot = NSView()
+    private var avatar: NSView?
+
+    init(_ entry: BotSidebarEntry) {
+        self.entry = entry
+        disclosure = entry.collapsed.map { _ in BotSidebarDisclosure(frame: .zero) }
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+        conversation.isBordered = false
+        conversation.focusRingType = .exterior
+        conversation.target = self
+        conversation.action = #selector(selectConversation)
+        BotUI.embed(conversation, in: self)
+
+        let member = entry.parent != nil
+        let side = member ? BotAvatar.Size.small.rawValue : BotAvatar.Size.profile.rawValue
+        avatarSlot.widthAnchor.constraint(equalToConstant: side).isActive = true
+        avatarSlot.heightAnchor.constraint(equalTo: avatarSlot.widthAnchor).isActive = true
+        title.font = Typography.textEmphasized
+        title.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
+        if member { stamp.font = Typography.text }
+        stamp.alignment = .right
+        stamp.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let tail = NSStackView(views: member ? [badge, stamp] : [stamp])
+        tail.spacing = 0
+        let top = NSStackView(views: [title, tail])
+        top.alignment = .centerY
+        top.spacing = Spacing.tight
+        let summary: NSView
+        if disclosure != nil {
+            statusSuffix.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let summaryLine = NSStackView(views: [detail, statusSuffix])
+            summaryLine.alignment = .centerY
+            summaryLine.spacing = 0
+            summary = summaryLine
+        } else {
+            summary = detail
+        }
+        let text = BotUI.column(member ? [top] : [top, summary], spacing: Spacing.hairline)
+        top.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
+        tail.trailingAnchor.constraint(equalTo: top.trailingAnchor).isActive = true
+        if !member {
+            summary.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor,
+                                          constant: disclosure == nil ? 0 : -Spacing.section).isActive = true
+        }
+        let line = NSStackView(views: [avatarSlot, text])
+        line.alignment = .centerY
+        line.spacing = Spacing.small
+        line.translatesAutoresizingMaskIntoConstraints = false
+        conversation.addSubview(line)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: member ? 34 : 46),
+            line.leadingAnchor.constraint(equalTo: conversation.leadingAnchor, constant: member ? 22 : Spacing.small),
+            line.trailingAnchor.constraint(equalTo: conversation.trailingAnchor, constant: -Spacing.small),
+            line.centerYAnchor.constraint(equalTo: conversation.centerYAnchor),
+            text.trailingAnchor.constraint(equalTo: line.trailingAnchor),
+        ])
+
+        let menu = NSMenu()
+        if let disclosure {
+            disclosure.isBordered = false
+            disclosure.imagePosition = .imageOnly
+            disclosure.contentTintColor = .secondaryLabelColor
+            disclosure.focusRingType = .exterior
+            disclosure.target = self
+            disclosure.action = #selector(toggleGroup)
+            disclosure.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(disclosure, positioned: .above, relativeTo: conversation)
+            NSLayoutConstraint.activate([
+                disclosure.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Spacing.tight),
+                disclosure.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Spacing.tight),
+                disclosure.heightAnchor.constraint(equalToConstant: 20),
+                disclosure.widthAnchor.constraint(equalTo: disclosure.heightAnchor),
+            ])
+            menu.addItem(withTitle: BotAction.deleteGroup.groupTitle, action: #selector(deleteGroup), keyEquivalent: "").target = self
+        } else {
+            menu.addItem(withTitle: "編輯 Bot…", action: #selector(editBot), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "刪除 Bot…", action: #selector(deleteBot), keyEquivalent: "").target = self
+        }
+        conversation.menu = menu
+        updateAvatar()
+        updateLabels()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ entry: BotSidebarEntry) {
+        let previous = self.entry
+        guard entry != previous else { return }
+        self.entry = entry
+        if entry.avatar != previous.avatar { updateAvatar() }
+        updateLabels()
+    }
+
+    private func updateAvatar() {
+        switch entry.avatar {
+        case .bot(let style):
+            if let avatar = avatar as? BotAvatar {
+                avatar.show(style)
+                return
+            }
+            avatar = BotAvatar(style, size: entry.parent == nil ? .profile : .small)
+        case .group(let members):
+            avatar?.removeFromSuperview()
+            avatar = BotGroupAvatar(members)
+        }
+        if let avatar { BotUI.embed(avatar, in: avatarSlot) }
+    }
+
+    private func updateLabels() {
+        title.stringValue = entry.name
+        switch entry.summary.content {
+        case .plain(let text):
+            detail.stringValue = text
+            statusSuffix.isHidden = true
+        case .namedStatus(let names, let suffix):
+            detail.stringValue = names
+            statusSuffix.stringValue = suffix
+            statusSuffix.isHidden = false
+        }
+        stamp.stringValue = entry.role.map { entry.working ? "工作中" : $0 } ?? entry.stamp
+        badge.status = entry.working ? .running : nil
+        badge.isHidden = !entry.working
+        conversation.selected = entry.selected
+        conversation.toolTip = entry.toolTip
+        conversation.setAccessibilityLabel(entry.accessibilityLabel)
+        conversation.setAccessibilityValue(entry.selected ? "已選取" : "")
+
+        if let disclosure, let collapsed = entry.collapsed {
+            let label = "\(collapsed ? "展開" : "收合") \(entry.name)"
+            disclosure.image = NSImage(systemSymbolName: collapsed ? "chevron.right" : "chevron.down",
+                                       accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+            disclosure.toolTip = label
+            disclosure.setAccessibilityLabel(label)
+            disclosure.setAccessibilityValue(collapsed ? "已收合" : "已展開")
+            disclosure.setAccessibilityExpanded(!collapsed)
+        }
+    }
+
+    @objc private func selectConversation() { onSelect?() }
+    @objc private func toggleGroup() { onAction?(.toggleGroup) }
+    @objc private func editBot() { onAction?(.edit) }
+    @objc private func deleteGroup() { onAction?(.deleteGroup) }
+    @objc private func deleteBot() { onAction?(.delete) }
+}
+
+@MainActor
+private final class BotSidebarConversationButton: NSButton {
+    var selected = false {
+        didSet { if oldValue != selected { needsDisplay = true } }
+    }
+
+    override var acceptsFirstResponder: Bool { isEnabled }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() { card(in: bounds).fill() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if selected || isHighlighted {
+            (selected ? Chrome.selected : Chrome.hover).setFill()
+            card(in: bounds).fill()
+        }
+        if selected {
+            TechAccent.border(against: Chrome.selected, in: effectiveAppearance).setStroke()
+            card(in: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
+        }
+    }
+
+    private func card(in rect: NSRect) -> NSBezierPath {
+        let radius = SidebarTableRowView.cornerRadius
+        return NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    }
+}
+
+@MainActor
+private final class BotSidebarDisclosure: NSButton {
+    override var acceptsFirstResponder: Bool { isEnabled }
+
+    override func keyDown(with event: NSEvent) {
+        guard event.charactersIgnoringModifiers == " ",
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else {
+            super.keyDown(with: event)
+            return
+        }
+        if !event.isARepeat { performClick(nil) }
+    }
+}
+
+@MainActor
+final class BotInactiveWorkspaceCard: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        Chrome.selected.setFill()
+        let radius = SidebarTableRowView.cornerRadius
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}

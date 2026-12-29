@@ -2,7 +2,7 @@ import AppKit
 
 enum BotAction: CaseIterable {
     case toggle, create, edit, editMemory, stop, delete
-    case createGroup, deleteGroup, workList, editChecks
+    case createGroup, deleteGroup, toggleGroup, workList, editChecks
     case openReview, openTerminal, resumeWork, stopWork, startWork, deletePlan
 }
 
@@ -94,14 +94,18 @@ private final class BotButton: NSButton {
 }
 
 struct BotGroupMemberPresentation: Equatable {
+    let id: BotID
     let name: String
     let roleName: String
     let avatar: BotAvatarStyle
+    let agent: TaskAgent
 
     init(bot: Bot, roleName: String) {
+        id = bot.id
         name = bot.name
         self.roleName = roleName
         avatar = bot.avatar
+        agent = bot.agent
     }
 
     @MainActor
@@ -155,6 +159,7 @@ extension BotAction {
         switch self {
         case .createGroup: "新增小組…"
         case .deleteGroup: "刪除小組…"
+        case .toggleGroup: "展開／收合小組"
         case .workList: "工作清單"
         case .editChecks: "編輯檢查…"
         case .openReview: "開啟審閱"
@@ -164,6 +169,173 @@ extension BotAction {
         case .startWork: "派工"
         case .deletePlan: "刪除工作…"
         default: ""
+        }
+    }
+}
+
+struct BotSidebarEntry: Equatable {
+    struct Summary: Equatable {
+        enum Content: Equatable {
+            case plain(String)
+            case namedStatus(names: String, suffix: String)
+        }
+
+        let content: Content
+        var time: Date? = nil
+
+        var text: String {
+            switch content {
+            case .plain(let text): text
+            case .namedStatus(let names, let suffix): names + suffix
+            }
+        }
+
+        @MainActor
+        init(text: String, time: Date? = nil) {
+            content = .plain(text)
+            self.time = time
+        }
+
+        init(names: String, suffix: String, time: Date?) {
+            content = .namedStatus(names: names, suffix: suffix)
+            self.time = time
+        }
+
+        @MainActor
+        init(conversation: BotConversationID, center: BotCenter, fallback: String, finished: BotWork? = nil) {
+            let latest = center.messages(in: conversation).last
+            let body = finished?.stateText ?? latest.map {
+                ($0.reply ?? $0.content).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            } ?? fallback
+            let state = center.status(in: conversation).isWorking ? .working : finished == nil ? latest?.state : nil
+            let prefix = state.flatMap { $0 == .completed ? nil : $0.botStatusText }
+            self.init(text: prefix.map { $0 + " · " + body } ?? body, time: latest?.time)
+        }
+    }
+
+    enum Avatar: Equatable {
+        case bot(BotAvatarStyle)
+        case group([BotGroupMemberPresentation])
+    }
+
+    let selection: BotSelection
+    let name: String
+    let summary: Summary
+    let avatar: Avatar
+    var selected = false
+    var parent: BotGroupID?
+    var role: String?
+    var agent: TaskAgent?
+    var working = false
+    var collapsed: Bool?
+    var decisionCount = 0
+    var originalSummary: String?
+    var selectedMember: String?
+
+    var stamp: String {
+        if decisionCount > 0 { return "需要你 \(decisionCount)" }
+        return summary.time.map {
+            Calendar.current.isDateInToday($0) ? $0.formatted(date: .omitted, time: .shortened)
+                : $0.formatted(.dateTime.month().day())
+        } ?? ""
+    }
+
+    var accessibilityLabel: String {
+        let status = working ? "工作中" : role.map { _ in "未在工作" }
+        var labels = [name, role, agent?.botDisplayName, status, summary.text, stamp, originalSummary]
+        if case .group(let members) = avatar { labels += members.map { "\($0.roleName) \($0.name)" } }
+        if let selectedMember { labels.append("含目前的對話：\(selectedMember)") }
+        return labels.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "，")
+    }
+
+    var toolTip: String {
+        let time = summary.time?.formatted(date: .abbreviated, time: .shortened)
+        return [name, role, agent?.botDisplayName, summary.text, time, originalSummary]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+}
+
+struct BotSidebarGroup {
+    struct Member {
+        let bot: BotGroupMemberPresentation
+        let summary: BotSidebarEntry.Summary
+        var workingDirectly = false
+        var workingInGroup = false
+    }
+
+    let id: BotGroupID
+    let name: String
+    let members: [Member]
+    let summary: BotSidebarEntry.Summary
+    let collapsed: Bool
+    var decisionCount = 0
+
+    @MainActor
+    func entries(selection: BotSelection?, claiming claimed: inout Set<BotSelection>) -> [BotSidebarEntry] {
+        // 即使小組已收合，重複成員也保留在第一個小組的清單位置。
+        let visibleMembers = members.filter { claimed.insert(.bot($0.bot.id)).inserted }
+        let selected = collapsed ? visibleMembers.first { selection == .bot($0.bot.id) } : nil
+        let working = collapsed ? visibleMembers.filter(\.workingDirectly) : []
+        let visibleSummary: BotSidebarEntry.Summary
+        if let selected {
+            visibleSummary = .init(text: "目前對話：\(selected.bot.name)", time: selected.summary.time)
+        } else if !working.isEmpty {
+            let names = working.map(\.bot.name).joined(separator: "、")
+            visibleSummary = .init(names: names, suffix: " · 工作中", time: working.compactMap(\.summary.time).max())
+        } else {
+            visibleSummary = summary
+        }
+
+        let group = BotSidebarEntry(selection: .group(id), name: name, summary: visibleSummary,
+            avatar: .group(members.map(\.bot)), selected: selection == .group(id) || selected != nil,
+            collapsed: collapsed, decisionCount: decisionCount,
+            originalSummary: selected != nil || !working.isEmpty ? summary.text : nil, selectedMember: selected?.bot.name)
+        guard !collapsed else { return [group] }
+        return [group] + visibleMembers.map { member in
+            let bot = member.bot
+            return BotSidebarEntry(selection: .bot(bot.id), name: bot.name, summary: member.summary,
+                avatar: .bot(bot.avatar), selected: selection == .bot(bot.id), parent: id,
+                role: bot.roleName, agent: bot.agent, working: member.workingDirectly || member.workingInGroup)
+        }
+    }
+
+    @MainActor
+    static func make(_ group: BotGroup, center: BotCenter, work: BotWorkCoordinator) -> Self {
+        let messages = center.messages(in: group.conversationID)
+        let active = messages.last { $0.state == .working }
+        let members = BotGroupMemberPresentation.members(of: group, in: work).map { bot in
+            let direct = BotSelection.bot(bot.id).conversation
+            return Member(bot: bot, summary: .init(conversation: direct, center: center, fallback: ""),
+                          workingDirectly: center.status(in: direct).isWorking, workingInGroup: active?.botID == bot.id)
+        }
+        let finished = messages.last?.workID.flatMap(work.work).flatMap { $0.state == .finished ? $0 : nil }
+        let fallback = BotSidebarEntry.Summary(conversation: group.conversationID, center: center,
+                                               fallback: "小組", finished: finished)
+        let summary = stepSummary(active, members: members, work: work)
+            ?? work.works(in: group.id, section: .active).first {
+                $0.state == .dispatching || $0.state == .checking
+            }.map { .init(text: $0.state.label, time: fallback.time) }
+            ?? fallback
+        return Self(id: group.id, name: group.name, members: members, summary: summary,
+                    collapsed: center.isGroupCollapsed(group.id),
+                    decisionCount: work.works(in: group.id, section: .needsDecision).count)
+    }
+
+    @MainActor
+    private static func stepSummary(_ message: BotMessage?, members: [Member],
+                                    work: BotWorkCoordinator) -> BotSidebarEntry.Summary? {
+        guard let message, message.sender.kind == .system, let job = message.workID.flatMap(work.work),
+              let worker = members.first(where: { $0.bot.id == message.botID }) else { return nil }
+        switch job.state {
+        case .developing:
+            if job.rounds.dropLast().last?.verdict == .returnForChanges {
+                return .init(text: "退回修正，第 \(job.rejectionCount) 次", time: message.time)
+            }
+            return .init(names: worker.bot.name, suffix: "開發中", time: message.time)
+        case .reviewing:
+            return .init(names: worker.bot.name, suffix: "審查中", time: message.time)
+        default:
+            return nil
         }
     }
 }
