@@ -56,6 +56,21 @@ final class BotGroupTests: XCTestCase {
         XCTAssertEqual(f.coordinator.members(of: group).developer?.configuration.avatar, .antennae)
     }
 
+    func testSquareCollisionSkipsOccupiedVisorBeforePickingFirstUnusedRobot() async throws {
+        let f = try await BotWorkFixture()
+        XCTAssertEqual(f.center.bots.map(\.avatar), [.square, .visor])
+        var config = BotConfiguration(name: "方頭負責人", responsibility: "", agent: .codex,
+                                      projectID: f.projectID, avatar: .square)
+        let lead = try f.center.create(config)
+        config.name = "方頭開發者"
+        let developer = try f.center.create(config)
+
+        let group = try await f.coordinator.createGroup(name: "方頭小組", leadID: lead.id, developerID: developer.id)
+        let members = f.coordinator.members(of: group)
+        XCTAssertEqual(members.lead?.avatar, .square)
+        XCTAssertEqual(members.developer?.configuration.avatar, .antennae)
+    }
+
     func testCollisionUsesNextDistinctRobotWhenAllRobotsAreTaken() async throws {
         let f = try await BotWorkFixture()
         for style in BotAvatarStyle.robots.dropFirst(2) {

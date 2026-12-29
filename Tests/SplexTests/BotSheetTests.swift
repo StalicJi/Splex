@@ -57,6 +57,68 @@ final class BotSheetTests: XCTestCase {
         XCTAssertEqual(f.center.bots.first?.avatar, .visor)
     }
 
+    func testMarkedNameAndResponsibilityKeepFocusForCompositionKeys() throws {
+        let f = try BotCenterFixture()
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "模擬專案", rootDirectory: f.directory.url.path),
+        ])
+        host.window.orderFront(nil)
+        host.controller.newBot(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        let window = try XCTUnwrap(sheet.window)
+        waitUntil("新增表單聚焦名字") { sheet.name.currentEditor() != nil }
+
+        let keys: [(String, UInt16, String, NSEvent.ModifierFlags)] = [
+            ("Tab", 48, "\t", []), ("Shift+Tab", 48, "\u{19}", .shift), ("空白", 49, " ", []),
+            ("左", 123, "\u{F702}", [.numericPad, .function]), ("右", 124, "\u{F703}", [.numericPad, .function]),
+            ("下", 125, "\u{F701}", [.numericPad, .function]), ("上", 126, "\u{F700}", [.numericPad, .function]),
+        ]
+        for (field, control): (String, NSView) in [("名字", sheet.name), ("職責", sheet.responsibility)] {
+            for (key, code, text, flags) in keys {
+                XCTAssertTrue(window.makeFirstResponder(control))
+                let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+                editor.setMarkedText("ㄓ", selectedRange: NSRange(location: 1, length: 0),
+                                     replacementRange: NSRange(location: NSNotFound, length: 0))
+                XCTAssertTrue(editor.hasMarkedText(), "\(field)正在組字")
+                window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)))
+                XCTAssertTrue(window.firstResponder === editor, "\(field)組字時按 \(key)")
+                editor.unmarkText()
+            }
+        }
+    }
+
+    func testAvatarOutlineFitsItsDrawingContainer() throws {
+        let f = try BotCenterFixture()
+        let sheet = BotConfigurationSheet(bot: nil, projects: [], save: f.center.create)
+        let content = try XCTUnwrap(sheet.window?.contentView)
+        let choices = avatarButtons(in: sheet)
+
+        func visibleOutline(in view: NSView) -> CAShapeLayer? {
+            if let outline = view.layer?.sublayers?.compactMap({ $0 as? CAShapeLayer }).first(where: {
+                !$0.isHidden && $0.lineWidth == 2 && $0.path != nil
+            }) { return outline }
+            return view.subviews.lazy.compactMap(visibleOutline).first
+        }
+
+        for choice in choices {
+            choice.performClick(nil)
+            content.layoutSubtreeIfNeeded()
+            let outline = try XCTUnwrap(visibleOutline(in: content))
+            let stroke = try XCTUnwrap(outline.path).boundingBoxOfPath.insetBy(dx: -1, dy: -1)
+            XCTAssertTrue(outline.bounds.contains(stroke), "\(choice.accessibilityLabel() ?? "")外框超出繪製範圍")
+            let container = try XCTUnwrap(outline.superlayer)
+            XCTAssertTrue(container.bounds.contains(outline.convert(stroke, to: container)))
+            XCTAssertEqual(stroke.size, NSSize(width: 46, height: 46))
+            XCTAssertEqual(choice.bounds.size, NSSize(width: 40, height: 40))
+        }
+        let frames = choices.map { $0.convert($0.bounds, to: content) }
+        XCTAssertEqual(frames[1].minX - frames[0].maxX, Spacing.tight)
+        XCTAssertEqual(abs(frames[8].minY - frames[0].minY) - frames[0].height, Spacing.tight)
+    }
+
     func testLightAvatarSelectionOutlineContrastsWithItsSurroundingSurface() throws {
         let f = try BotCenterFixture()
         let form = BotConfigurationSheet(bot: nil, projects: [], save: f.center.create)

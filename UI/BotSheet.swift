@@ -128,6 +128,7 @@ final class BotConfigurationSheet: BotSheet {
     var readLockedConfiguration: (() -> BotConfiguration?)?
     private var lockedConfiguration: BotConfiguration?
     private var avatarChoices: [[BotAvatarChoice]] = []
+    private let avatarOutline = BotAvatarSelectionOutline()
     private var chosenAvatar: BotAvatarStyle?
 
     private(set) var savedBot: Bot?
@@ -188,6 +189,10 @@ final class BotConfigurationSheet: BotSheet {
             field("專案", control: project, error: projectError),
             lockNote,
         ], fitsContent: true)
+        form.addSubview(avatarOutline, positioned: .above, relativeTo: nil)
+        if let selected = avatarChoices.joined().first(where: { $0.state == .on }) {
+            avatarOutline.show(around: selected)
+        }
         lockNote.isHidden = true
         resizeToFit()
     }
@@ -280,10 +285,12 @@ final class BotConfigurationSheet: BotSheet {
         guard button.isEnabled else { return }
         chosenAvatar = button.style
         avatarChoices.joined().forEach { $0.markSelected($0 === button) }
+        avatarOutline.show(around: button)
     }
 
     fileprivate func handleKeyboard(_ event: NSEvent) -> Bool {
         guard let window, event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
         let key = event.charactersIgnoringModifiers
         if key == "\t" || key == "\u{19}" {
             moveTabFocus(in: window, backwards: event.modifierFlags.contains(.shift))
@@ -358,7 +365,6 @@ final class BotConfigurationSheet: BotSheet {
 @MainActor
 private final class BotAvatarChoice: NSButton {
     private let icon: BotAvatar
-    private let outline = CAShapeLayer()
     var style: BotAvatarStyle { icon.style }
 
     init(_ style: BotAvatarStyle) {
@@ -370,11 +376,6 @@ private final class BotAvatarChoice: NSButton {
         setAccessibilityLabel(style.spokenName)
         toolTip = style.spokenName
         focusRingType = .exterior
-        wantsLayer = true
-        clipsToBounds = false
-        outline.fillColor = nil
-        outline.lineWidth = 2
-        layer?.addSublayer(outline)
         BotUI.embed(icon, in: self)
         widthAnchor.constraint(equalToConstant: 40).isActive = true
         heightAnchor.constraint(equalTo: widthAnchor).isActive = true
@@ -395,28 +396,54 @@ private final class BotAvatarChoice: NSButton {
         NSBezierPath(roundedRect: bounds, xRadius: 9.6, yRadius: 9.6).fill()
     }
 
-    override func layout() {
-        super.layout()
-        outline.frame = bounds
-        // 圖樣與外框之間保留 1pt 表單底色，維持外框對比。
-        outline.path = BotAvatar.silhouette(bounds, outset: 2)
-    }
-
     func markSelected(_ selected: Bool) {
         state = selected ? .on : .off
         setAccessibilityValue(selected ? "已選取" : "")
         icon.alphaValue = isEnabled ? 1 : 0.45
-        outline.isHidden = !selected
-        updateOutlineColor()
+    }
+}
+
+@MainActor
+private final class BotAvatarSelectionOutline: NSView {
+    private let stroke = CAShapeLayer()
+    private var position: [NSLayoutConstraint] = []
+
+    init() {
+        // 40pt 圖樣外預留 1pt 間隔和 2pt 外框，整個筆畫都在容器內。
+        let side = BotAvatar.Size.picker.rawValue + 6
+        super.init(frame: NSRect(x: 0, y: 0, width: side, height: side))
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: side).isActive = true
+        heightAnchor.constraint(equalTo: widthAnchor).isActive = true
+        setAccessibilityElement(false)
+        wantsLayer = true
+        stroke.frame = bounds
+        stroke.fillColor = nil
+        stroke.lineWidth = 2
+        stroke.path = BotAvatar.silhouette(bounds.insetBy(dx: 3, dy: 3), outset: 2)
+        layer?.addSublayer(stroke)
+        updateStrokeColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(around choice: NSView) {
+        NSLayoutConstraint.deactivate(position)
+        position = [centerXAnchor.constraint(equalTo: choice.centerXAnchor),
+                    centerYAnchor.constraint(equalTo: choice.centerYAnchor)]
+        NSLayoutConstraint.activate(position)
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateOutlineColor()
+        updateStrokeColor()
     }
 
-    private func updateOutlineColor() {
-        outline.strokeColor = TechAccent.border(against: Chrome.panel, in: effectiveAppearance).cgColor
+    private func updateStrokeColor() {
+        stroke.strokeColor = TechAccent.border(against: Chrome.panel, in: effectiveAppearance).cgColor
     }
 }
 
