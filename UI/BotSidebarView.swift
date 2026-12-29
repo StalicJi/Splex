@@ -6,15 +6,22 @@ final class BotSidebarView: NSStackView {
     var onSelectGroup: ((BotGroupID) -> Void)?
     var onGroupAction: ((BotAction, BotGroupID) -> Void)?
     var onAction: ((BotAction, BotID) -> Void)?
-    private let rows = BotUI.column(spacing: Spacing.hairline)
-    private lazy var scroll = VerticalScrollView(content: rows)
+    var onMove: ((BotSelection, [BotSelection]) -> Bool)?
+    let rows = BotUI.column(spacing: Spacing.hairline)
+    lazy var scroll = VerticalScrollView(content: rows)
     private var items: [BotSelection: BotSidebarRow] = [:]
     private var order: [BotSelection] = []
+    var topLevel: [BotSelection] { order.filter { items[$0]?.entry.parent == nil } }
+    var drag: BotSidebarDrag?
+    let dropGap = BotSidebarDropGap()
+    private var deferredEntries: [BotSidebarEntry]?
+    var beginDragSession: ((BotSidebarDrag, NSDraggingItem, NSEvent) -> Void)?
     private var rowWidth: NSLayoutDimension?
     private weak var addButton: NSButton?
 
     init(leading: CGFloat) {
         super.init(frame: .zero)
+        registerForDraggedTypes([BotSidebarDrag.type])
         orientation = .vertical
         alignment = .width
         spacing = 0
@@ -47,6 +54,11 @@ final class BotSidebarView: NSStackView {
 
     func alignRows(to width: NSLayoutDimension) { rowWidth = width }
 
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { updateDrop(sender) }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { updateDrop(sender) }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { leaveDrop() }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { completeDrop(sender) }
+
     private func showAddMenu() {
         guard let addButton else { return }
         let menu = NSMenu()
@@ -59,7 +71,7 @@ final class BotSidebarView: NSStackView {
 
     func show(_ center: BotCenter, work: BotWorkCoordinator?, selection: BotSelection?) {
         let groups = work.map { work in work.groups.map { BotSidebarGroup.make($0, center: center, work: work) } } ?? []
-        show(groups: groups, selection: selection) { claimed in
+        show(groups: groups, selection: selection, preferred: center.sidebarSelections) { claimed in
             center.bots.compactMap { bot in
                 let item = BotSelection.bot(bot.id)
                 guard claimed.insert(item).inserted else { return nil }
@@ -77,14 +89,37 @@ final class BotSidebarView: NSStackView {
         }
     }
 
-    private func show(groups: [BotSidebarGroup], selection: BotSelection?,
+    private func show(groups: [BotSidebarGroup], selection: BotSelection?, preferred: [BotSelection] = [],
                       standaloneEntries: (inout Set<BotSelection>) -> [BotSidebarEntry]) {
         var claimed = Set<BotSelection>()
         let groupEntries = groups.flatMap { group -> [BotSidebarEntry] in
             guard claimed.insert(.group(group.id)).inserted else { return [] }
             return group.entries(selection: selection, claiming: &claimed)
         }
-        let entries = groupEntries + standaloneEntries(&claimed)
+        let defaults = groupEntries + standaloneEntries(&claimed)
+        func root(_ entry: BotSidebarEntry) -> BotSelection { entry.parent.map(BotSelection.group) ?? entry.selection }
+        var blocks = Dictionary(grouping: defaults, by: root)
+        let entries = (preferred + defaults.map(root)).flatMap { blocks.removeValue(forKey: $0) ?? [] }
+        if drag != nil {
+            deferredEntries = entries
+            for var entry in entries {
+                guard let item = items[entry.selection] else { continue }
+                entry.parent = item.entry.parent
+                entry.role = item.entry.role
+                entry.collapsed = item.entry.collapsed
+                item.show(entry)
+            }
+            return
+        }
+        render(entries)
+    }
+
+    func applyDeferredEntries() {
+        if let deferredEntries { render(deferredEntries) }
+    }
+
+    private func render(_ entries: [BotSidebarEntry]) {
+        deferredEntries = nil
         let nextOrder = entries.map(\.selection)
         let visible = Set(nextOrder)
         let existingOrder = order.filter { visible.contains($0) }
@@ -113,6 +148,11 @@ final class BotSidebarView: NSStackView {
         }
         let structureChanged = order != nextOrder
         order = nextOrder
+        if structureChanged {
+            for key in topLevel {
+                items[key]?.setMoves(BotAction.sidebarMoves.filter { canMove(key, $0) })
+            }
+        }
         var groupTakingFocus: BotSidebarRow?
         if let focused, let responder {
             let current = items[focused.entry.selection]
@@ -141,8 +181,36 @@ final class BotSidebarView: NSStackView {
         }
     }
 
+    func canMove(_ item: BotSelection, _ move: BotAction) -> Bool {
+        moveDestination(item, move) != nil
+    }
+
+    @discardableResult
+    func move(_ item: BotSelection, _ move: BotAction) -> Bool {
+        guard let before = moveDestination(item, move), onMove?(item, before) == true else { return false }
+        (window?.contentView ?? self).layoutSubtreeIfNeeded()
+        if let row = items[item] { row.scrollToVisible(row.bounds) }
+        return true
+    }
+
+    private func moveDestination(_ item: BotSelection, _ move: BotAction) -> [BotSelection]? {
+        guard drag == nil else { return nil }
+        let top = topLevel
+        guard let index = top.firstIndex(of: item) else { return nil }
+        switch move {
+        case .moveUp where index > 0: return [top[index - 1]]
+        case .moveDown where index + 1 < top.count: return Array(top.dropFirst(index + 2).prefix(1))
+        default: return nil
+        }
+    }
+
     private func makeRow(_ entry: BotSidebarEntry) -> BotSidebarRow {
         let row = BotSidebarRow(entry)
+        if entry.parent == nil {
+            let item = entry.selection
+            row.onDrag = { [weak self] event in self?.startDrag(item, event: event) }
+            row.onMove = { [weak self] action in self?.move(item, action) == true }
+        }
         switch entry.selection {
         case .bot(let id):
             row.onSelect = { [weak self] in self?.onSelect?(id) }

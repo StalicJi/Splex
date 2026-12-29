@@ -273,6 +273,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.botSidebar?.onAction = { [weak self] action, id in self?.performBotAction(action, on: id) }
         sidebar.botSidebar?.onSelectGroup = { [weak self] in self?.showBotGroup($0) }
         sidebar.botSidebar?.onGroupAction = { [weak self] action, id in self?.performGroupAction(action, groupID: id) }
+        sidebar.botSidebar?.onMove = { [weak self] item, before in
+            guard let self, let botCenter, self.window?.attachedSheet == nil,
+                  botCenter.moveSidebarItem(item, before: before) else { return false }
+            if content.isShowingBotChat { presentBotPersistenceWarning(botCenter.persistenceError) }
+            return true
+        }
         content.onBotChatCoveredByGitLab = { [weak self] in self?.hideBot() }
         botCenter?.onChange = { [weak self] in self?.botCenterDidChange() }
         refreshBots()
@@ -2504,6 +2510,10 @@ extension MainWindowController {
 
     @objc func groupBotAction(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? BotAction else { return }
+        if BotAction.sidebarMoves.contains(action) {
+            if let selection = botChat?.selection { sidebar.botSidebar?.move(selection, action) }
+            return
+        }
         performGroupAction(action)
     }
 
@@ -2516,6 +2526,8 @@ extension MainWindowController {
 
     private func canPerformGroupAction(_ action: BotAction) -> Bool {
         switch action {
+        case .moveUp, .moveDown:
+            botChat?.selection.map { sidebar.botSidebar?.canMove($0, action) == true } == true
         case .createGroup: botWork != nil
         case .toggleGroup: groupForDisclosure != nil
         case .deleteGroup:

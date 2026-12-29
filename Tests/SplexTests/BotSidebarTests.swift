@@ -19,7 +19,7 @@ final class BotSidebarTests: XCTestCase {
         let table = try XCTUnwrap(botViews(NSTableView.self, in: host.window.contentView).first)
         XCTAssertGreaterThanOrEqual(table.visibleRect.height, table.rect(ofRow: 2).maxY)
         let row = try XCTUnwrap(botViews(NSButton.self, in: scroll.documentView).first)
-        XCTAssertEqual(row.menu?.items.map(\.title), ["編輯 Bot…", "刪除 Bot…"])
+        XCTAssertEqual(row.menu?.items.map(\.title), ["編輯 Bot…", "刪除 Bot…", "上移", "下移"])
         row.performClick(nil)
         XCTAssertEqual(host.controller.botChat?.botID, fixture.center.bots.first?.id)
     }

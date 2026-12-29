@@ -11,6 +11,21 @@ final class BotCenter {
     var bots: [Bot] { document.bots }
     var groups: [BotGroup] { document.groups }
     var works: [BotWork] { document.works }
+    var sidebarSelections: [BotSelection] { document.sidebarSelections }
+
+    @discardableResult
+    func moveSidebarItem(_ item: BotSelection, before candidates: [BotSelection]) -> Bool {
+        let current = sidebarSelections
+        guard isAcceptingTurns, let index = current.firstIndex(of: item) else { return false }
+        var next = current
+        next.remove(at: index)
+        let destination = candidates.lazy.compactMap { next.firstIndex(of: $0) }.first
+        next.insert(item, at: destination ?? next.endIndex)
+        guard current != next else { return false }
+        document.sidebarOrder = next.map(\.uuid)
+        publish()
+        return true
+    }
 
     var isAcceptingTurns: Bool { !terminating }
 
@@ -58,6 +73,9 @@ final class BotCenter {
 
     func removeGroup(_ group: BotGroup) throws {
         try ensureOpen()
+        document.sidebarOrder = sidebarSelections.flatMap { item in
+            item == .group(group.id) ? [group.leadID.rawValue, group.developerID.rawValue] : [item.uuid]
+        }
         document.groups.removeAll { $0.id == group.id }
         forgetGroupCollapse(group.id)
         document.works.removeAll { $0.groupID == group.id }
@@ -512,6 +530,7 @@ final class BotCenter {
     @discardableResult
     private func save() -> Bool {
         hasUnsavedChanges = true
+        if document.sidebarOrder != nil { document.sidebarOrder = sidebarSelections.map(\.uuid) }
         if pendingRecoveryRows > 0 {
             backUpPartialRecovery(pendingRecoveryRows)
             pendingRecoveryRows = 0

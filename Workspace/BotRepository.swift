@@ -8,13 +8,16 @@ struct BotDocument: VersionedDocument {
     var groups: [BotGroup] = []
     var works: [BotWork] = []
     var collapsedGroupIDs: [BotGroupID]?
+    var sidebarOrder: [UUID]?
     private(set) var partialRows = 0
 }
 
 typealias BotRepository = VersionedJSONFile<BotDocument>
 
 extension BotDocument {
-    private enum CodingKeys: String, CodingKey { case schemaVersion, bots, conversations, groups, works, collapsedGroupIDs }
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, bots, conversations, groups, works, collapsedGroupIDs, sidebarOrder
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -31,6 +34,10 @@ extension BotDocument {
         if let collapsed = try? values.decode([BotStoredRow<BotGroupID>].self, forKey: .collapsedGroupIDs) {
             let valid = collapsed.compactMap(\.value).filter { knownGroups.contains($0) }
             collapsedGroupIDs = valid.isEmpty ? nil : valid
+        }
+        if let order = try? values.decode([BotStoredRow<UUID>].self, forKey: .sidebarOrder) {
+            sidebarOrder = order.compactMap(\.value)
+            sidebarOrder = sidebarSelections.map(\.uuid)
         }
         partialRows += groupRows.count - groups.count + workRows.count - works.count
         for (key, bucket) in messageRows {

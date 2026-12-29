@@ -1,9 +1,15 @@
 import AppKit
 
 @MainActor
-final class BotSidebarRow: NSView {
+final class BotSidebarRow: NSView, NSMenuItemValidation {
     var onSelect: (() -> Void)?
     var onAction: ((BotAction) -> Void)?
+    var onDrag: ((NSEvent) -> Void)? {
+        get { conversation.onDrag }
+        set { conversation.onDrag = newValue }
+    }
+    var onMove: ((BotAction) -> Bool)?
+    private var moves: [BotAction] = []
     private(set) var entry: BotSidebarEntry
 
     private let conversation = BotSidebarConversationButton(frame: .zero)
@@ -93,6 +99,13 @@ final class BotSidebarRow: NSView {
             menu.addItem(withTitle: "編輯 Bot…", action: #selector(editBot), keyEquivalent: "").target = self
             menu.addItem(withTitle: "刪除 Bot…", action: #selector(deleteBot), keyEquivalent: "").target = self
         }
+        if !member {
+            for move in BotAction.sidebarMoves {
+                let item = menu.addItem(withTitle: move.groupTitle, action: #selector(moveRow(_:)), keyEquivalent: "")
+                item.representedObject = move
+                item.target = self
+            }
+        }
         conversation.menu = menu
         updateAvatar()
         updateLabels()
@@ -100,6 +113,24 @@ final class BotSidebarRow: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func setMoves(_ available: [BotAction]) {
+        moves = available
+        conversation.setAccessibilityCustomActions(moves.map { move in
+            NSAccessibilityCustomAction(name: move.groupTitle) { [weak self] in
+                self?.onMove?(move) == true
+            }
+        })
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let move = menuItem.representedObject as? BotAction else { return true }
+        return moves.contains(move)
+    }
+
+    @objc private func moveRow(_ sender: NSMenuItem) {
+        if let move = sender.representedObject as? BotAction { _ = onMove?(move) }
+    }
 
     func show(_ entry: BotSidebarEntry) {
         let previous = self.entry
@@ -164,6 +195,7 @@ final class BotSidebarRow: NSView {
 
 @MainActor
 private final class BotSidebarConversationButton: NSButton {
+    var onDrag: ((NSEvent) -> Void)?
     var selected = false {
         didSet { if oldValue != selected { needsDisplay = true } }
     }
@@ -172,6 +204,14 @@ private final class BotSidebarConversationButton: NSButton {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         super.hitTest(point) == nil ? nil : self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard onDrag != nil else {
+            super.mouseDown(with: event)
+            return
+        }
+        trackSidebarClick(event, onDrag: onDrag)
     }
 
     override var focusRingMaskBounds: NSRect { bounds }
@@ -198,6 +238,8 @@ private final class BotSidebarConversationButton: NSButton {
 private final class BotSidebarDisclosure: NSButton {
     override var acceptsFirstResponder: Bool { isEnabled }
 
+    override func mouseDown(with event: NSEvent) { trackSidebarClick(event) }
+
     override func keyDown(with event: NSEvent) {
         guard event.charactersIgnoringModifiers == " ",
               event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else {
@@ -205,6 +247,27 @@ private final class BotSidebarDisclosure: NSButton {
             return
         }
         if !event.isARepeat { performClick(nil) }
+    }
+}
+
+private extension NSButton {
+    func trackSidebarClick(_ event: NSEvent, onDrag: ((NSEvent) -> Void)? = nil) {
+        guard let window, isEnabled else { return }
+        highlight(true)
+        defer { highlight(false) }
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let isInside = bounds.contains(convert(next.locationInWindow, from: nil))
+            if next.type == .leftMouseUp {
+                if isInside { sendAction(action, to: target) }
+                return
+            }
+            if let onDrag, TerminalTransfer.isDrag(from: event.locationInWindow, to: next.locationInWindow) {
+                highlight(false)
+                onDrag(next)
+                return
+            }
+            highlight(isInside)
+        }
     }
 }
 
