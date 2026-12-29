@@ -1027,6 +1027,7 @@ final class AgentUsageTests: XCTestCase {
         try fixture.writeTitlebarUsage()
         let view = try usageView(in: toolbar)
         try assertUsageToolbarOrder(toolbar)
+        waitUntil("用量項目掛進視窗", timeout: 5) { view.window === window }
         XCTAssertTrue(view.window === window, "新資料出現在同一個視窗")
         assertCapsuleProviders([.claude, .codex], in: view)
         XCTAssertEqual(visibleLabelTexts(in: view), ["5h 42%  7d 18%", "7d 60%"])
