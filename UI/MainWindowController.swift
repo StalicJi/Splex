@@ -2528,6 +2528,7 @@ extension MainWindowController {
         switch action {
         case .moveUp, .moveDown:
             botChat?.selection.map { sidebar.botSidebar?.canMove($0, action) == true } == true
+        case .replyLatest: botChat?.latestReplyMember != nil
         case .createGroup: botWork != nil
         case .toggleGroup: groupForDisclosure != nil
         case .deleteGroup:
@@ -2541,6 +2542,8 @@ extension MainWindowController {
     private func performGroupAction(_ action: BotAction, groupID: BotGroupID? = nil) {
         guard let botWork, let botCenter, let window, window.attachedSheet == nil else { return }
         switch action {
+        case .replyLatest:
+            if let id = botChat?.latestReplyMember { botChat?.reply(to: id) }
         case .toggleGroup:
             guard let id = groupID ?? groupForDisclosure else { return }
             botCenter.toggleGroup(id)

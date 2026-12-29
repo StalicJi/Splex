@@ -620,7 +620,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     /// `GitLabMarkdown` 用外框字級排版；在檢視層換成閱讀字級：
     /// 字級放大（保留粗體、斜體與等寬，標題依層級放大）、加大行距（保留清單縮排，表格除外），
     /// 連結改回連結色才看得出能點；字變大後表格寬度要重新量。
-    private static func readingStyled(_ text: NSAttributedString) -> NSAttributedString {
+    static func readingStyled(_ text: NSAttributedString) -> NSAttributedString {
         let styled = NSMutableAttributedString(attributedString: text)
         let whole = NSRange(location: 0, length: styled.length)
         styled.enumerateAttributes(in: whole) { attributes, range, _ in

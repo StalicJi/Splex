@@ -112,6 +112,9 @@ extension XCTestCase {
         bitmap.size = rect.size
         view.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: rect, to: bitmap) }
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        if name.hasPrefix("chat-"), let directory = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"] {
+            try data.write(to: URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent(name + ".png"))
+        }
         let picture = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
         picture.name = name
         picture.lifetime = .keepAlways
