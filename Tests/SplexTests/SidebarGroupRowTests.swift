@@ -53,6 +53,103 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertLessThanOrEqual(chevron.convert(chevron.bounds, to: cell).maxX, cell.bounds.maxX)
     }
 
+    func testSingleMemberGroupsShowCountIndentationAndShortcuts() throws {
+        let missing = ProjectModel(id: ProjectID(), name: "D", rootDirectory: "/missing")
+        var document = WorkspaceDocument()
+        document.projects = [project, otherProject]
+        document.workspaces = [
+            storedWorkspace("S"), storedWorkspace("W", linkedTo: project),
+            storedWorkspace(otherProject.name, linkedTo: otherProject), storedWorkspace("D", linkedTo: missing),
+        ]
+        try makeSidebar(document: document)
+
+        XCTAssertEqual(table.numberOfRows, 6)
+        XCTAssertEqual(visibleTexts(row: 1), [project.name, "1 個"])
+        XCTAssertEqual(visibleTexts(row: 3), [otherProject.name, "1 個"])
+        let rows = [(0, "S"), (2, "W"), (4, otherProject.name), (5, "D")]
+        for (index, workspace) in rows.enumerated() {
+            let (row, name) = workspace
+            XCTAssertTrue(visibleTexts(row: row).contains(name))
+            XCTAssertTrue(visibleTexts(row: row).contains("⌘\(index + 1)"))
+        }
+        let standaloneX = try nameX("S", row: 0)
+        XCTAssertEqual(try nameX("W", row: 2) - standaloneX, 8, accuracy: 0.5)
+        XCTAssertEqual(try nameX(otherProject.name, row: 4) - standaloneX, 8, accuracy: 0.5)
+        XCTAssertEqual(try nameX("D", row: 5), standaloneX, accuracy: 0.5)
+    }
+
+    func testOnlyTaskIsGroupedWhileUnlinkedMainWorkspaceKeepsItsShortcut() throws {
+        var document = WorkspaceDocument()
+        document.projects = [project]
+        var task = storedWorkspace("T", linkedTo: project)
+        task.workingDirectory = project.rootDirectory + ".worktrees/t"
+        document.workspaces = [storedWorkspace("主 Workspace"), task]
+        try makeSidebar(document: document)
+
+        XCTAssertEqual(table.numberOfRows, 3)
+        XCTAssertTrue(visibleTexts(row: 0).contains("主 Workspace"))
+        XCTAssertTrue(visibleTexts(row: 0).contains("⌘1"))
+        XCTAssertEqual(visibleTexts(row: 1), [project.name, "1 個"])
+        XCTAssertTrue(visibleTexts(row: 2).contains("T"))
+        XCTAssertFalse(visibleTexts(row: 2).contains { $0.hasPrefix("⌘") })
+    }
+
+    func testDuplicateProjectIDsRenderOneGroupNamedAfterFirstProject() throws {
+        let duplicate = ProjectModel(id: project.id, name: "第二筆", rootDirectory: "/elsewhere")
+        var document = WorkspaceDocument()
+        document.projects = [project, duplicate]
+        document.workspaces = [storedWorkspace("W", linkedTo: duplicate)]
+        try makeSidebar(document: document)
+
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(visibleTexts(row: 0), [project.name, "1 個"])
+        XCTAssertTrue(visibleTexts(row: 1).contains("W"))
+    }
+
+    func testSameNameAndRootWithDistinctProjectIDsCollapseAndDragIndependently() throws {
+        let twin = ProjectModel(id: ProjectID(), name: project.name, rootDirectory: project.rootDirectory)
+        let first = storedWorkspace("甲", linkedTo: project)
+        let second = storedWorkspace("乙", linkedTo: twin)
+        var document = WorkspaceDocument()
+        document.projects = [project, twin]
+        document.workspaces = [first, second]
+        try makeSidebar(document: document)
+
+        XCTAssertEqual(table.numberOfRows, 4)
+        XCTAssertEqual(visibleTexts(row: 0), [project.name, "1 個"])
+        XCTAssertEqual(visibleTexts(row: 2), [project.name, "1 個"])
+        sidebar.activateRow(0)
+        XCTAssertTrue(manager.isGroupCollapsed(project.id))
+        XCTAssertFalse(manager.isGroupCollapsed(twin.id))
+        XCTAssertEqual(table.numberOfRows, 3)
+        XCTAssertFalse((0..<table.numberOfRows).contains { visibleTexts(row: $0).contains("甲") })
+        XCTAssertTrue(visibleTexts(row: 2).contains("乙"))
+
+        let drag = try beginDrag(row: 0)
+        let drop = try XCTUnwrap(SidebarLayout.drop(
+            proposedRow: table.numberOfRows, dragging: .group(project.id), entries: currentLayout(),
+            workspaces: manager.workspaces))
+        XCTAssertEqual(validate(drag, row: table.numberOfRows), .move)
+        XCTAssertTrue(accept(drag, row: drop.row))
+        XCTAssertEqual(manager.workspaces.map(\.id), [second.id, first.id])
+        XCTAssertEqual(visibleTexts(row: 0), [project.name, "1 個"])
+        XCTAssertEqual(visibleTexts(row: 2).last, "1 個")
+        XCTAssertTrue(visibleTexts(row: 1).contains("乙"))
+    }
+
+    func testReloadSurvivesDuplicateWorkspaceIDsWithOneLinkedWorkspace() throws {
+        let linked = storedWorkspace("甲", linkedTo: project)
+        let unlinked = WorkspaceModel(
+            id: linked.id, name: "乙", projectID: nil, workingDirectory: "/a/elsewhere",
+            createdAt: linked.createdAt, updatedAt: linked.updatedAt)
+        var document = WorkspaceDocument()
+        document.projects = [project]
+        document.workspaces = [linked, unlinked]
+        try makeSidebar(document: document)
+
+        sidebar.reload()
+    }
+
     /// 提示一行放得下時維持 60pt，不然下面空一大塊；放不下才加高到 74pt 換兩行。Sidebar 拖寬後重新判斷。
     func testNoticeRowGrowsOnlyWhenTextNeedsTwoLines() throws {
         try makeSidebar(workspaces: [("a", nil), ("b", nil)], selecting: "a", width: 240)
@@ -943,6 +1040,102 @@ final class SidebarGroupRowTests: XCTestCase {
         XCTAssertEqual(manager.workspaces.map(\.name), ["站場模擬器", "設備模擬器"] + members + ["splex"])
     }
 
+    func testSingleMemberAndItsGroupHeaderHaveIdenticalDropBehavior() throws {
+        let otherMembers = ["G1", "G2", "G3"]
+        for singletonFirst in [true, false] {
+            let members = singletonFirst ? ["W"] + otherMembers : otherMembers + ["W"]
+            let original = ["S1"] + members + ["S2"]
+            let movedAcrossGroup = ["S1"] + (singletonFirst ? otherMembers + ["W"] : ["W"] + otherMembers) + ["S2"]
+            let scenarios: [(target: String, order: [String]?)] = [
+                ("S1", ["W", "S1"] + otherMembers + ["S2"]),
+                ("清單尾端", ["S1"] + otherMembers + ["S2", "W"]),
+                ("G2", singletonFirst ? nil : movedAcrossGroup),
+                ("G3", singletonFirst ? movedAcrossGroup : nil),
+                ("W", nil),
+            ]
+            for hasSSH in [false, true] {
+                for scenario in scenarios + (hasSSH ? [("SSH", nil)] : []) {
+                    for dragHeader in [false, true] {
+                        try makeSingleMemberDragFixture(original, hasSSH: hasSSH)
+                        let layout = currentLayout()
+                        let workspaceRow = try rowIndex(of: "W")
+                        let proposed: Int
+                        switch scenario.target {
+                        case "清單尾端": proposed = table.numberOfRows
+                        case "SSH": proposed = workspaceRow + 1
+                        default: proposed = try rowIndex(of: scenario.target)
+                        }
+                        let drag = try beginDrag(row: dragHeader ? workspaceRow - 1 : workspaceRow)
+                        let dragging: SidebarDrag = dragHeader ? .group(project.id) : .workspace(try XCTUnwrap(ids["W"]))
+                        let target = SidebarLayout.drop(
+                            proposedRow: proposed, dragging: dragging, entries: layout, workspaces: manager.workspaces)
+                        let context = "順序 \(original)，落點 \(scenario.target)，SSH \(hasSSH)，拖群組列 \(dragHeader)"
+
+                        if let expected = scenario.order {
+                            XCTAssertEqual(validate(drag, row: proposed), .move, context)
+                            let adjusted = try XCTUnwrap(target, context)
+                            XCTAssertTrue(accept(drag, row: adjusted.row), context)
+                            XCTAssertEqual(manager.workspaces.map(\.name), expected, context)
+                            let movedRow = try rowIndex(of: "W")
+                            XCTAssertEqual(visibleTexts(row: movedRow - 1), [project.name, "1 個"], context)
+                        } else {
+                            XCTAssertNil(target, context)
+                            XCTAssertEqual(validate(drag, row: proposed), [], context)
+                            XCTAssertFalse(accept(drag, row: proposed), context)
+                            XCTAssertEqual(manager.workspaces.map(\.name), original, context)
+                        }
+                        sidebar.finishDrag()
+                    }
+                }
+
+                try makeSingleMemberDragFixture(original, hasSSH: hasSSH)
+                let layout = currentLayout()
+                let member = SidebarDrag.workspace(try XCTUnwrap(ids["W"]))
+                for row in 0...layout.count {
+                    let drop = SidebarLayout.drop(
+                        proposedRow: row, dragging: member, entries: layout, workspaces: manager.workspaces)
+                    XCTAssertEqual(drop, SidebarLayout.drop(
+                        proposedRow: row, dragging: .group(project.id), entries: layout, workspaces: manager.workspaces))
+                    if let drop {
+                        XCTAssertEqual(drop, SidebarLayout.drop(
+                            proposedRow: drop.row, dragging: member, entries: layout, workspaces: manager.workspaces))
+                    }
+                }
+                let memberRow = try rowIndex(of: "W")
+                let outsider = try XCTUnwrap(ids["S2"])
+                let drop = try XCTUnwrap(SidebarLayout.drop(
+                    proposedRow: memberRow, dragging: .workspace(outsider), entries: layout, workspaces: manager.workspaces))
+                XCTAssertEqual(drop.row, memberRow - 1)
+                XCTAssertEqual(drop.before, ids["W"])
+                let drag = try beginDrag(row: try rowIndex(of: "S2"))
+                XCTAssertEqual(validate(drag, row: memberRow), .move)
+                XCTAssertTrue(accept(drag, row: drop.row))
+                let expected = singletonFirst ? ["S1", "S2", "W"] + otherMembers : ["S1"] + otherMembers + ["S2", "W"]
+                XCTAssertEqual(manager.workspaces.map(\.name), expected)
+            }
+        }
+    }
+
+    private func makeSingleMemberDragFixture(_ order: [String], hasSSH: Bool) throws {
+        let setup = order.map { name -> (name: String, project: ProjectModel?) in
+            let owner = name == "W" ? project : name.hasPrefix("G") ? otherProject : nil
+            return (name, owner)
+        }
+        try makeSidebar(workspaces: setup, selecting: "S1")
+        if hasSSH {
+            try manager.addSSHConnection(
+                name: "SSH", command: SSHCommand.parse("task.invalid").get(), to: try XCTUnwrap(ids["W"]))
+            layoutWindow()
+        }
+    }
+
+    private func currentLayout() -> [SidebarEntry] {
+        SidebarLayout.entries(
+            workspaces: manager.workspaces, projects: manager.projects,
+            collapsed: manager.document.collapsedProjectIDs ?? [], status: { _ in nil },
+            sshEntries: { manager.sshEntries(in: $0) })
+    }
+
     func testDragIsForgottenWhenSessionEnds() throws {
         try makeDefaultSidebar()
         let drag = try beginDrag(row: 0)
@@ -970,6 +1163,58 @@ final class SidebarGroupRowTests: XCTestCase {
     }
 
     // MARK: - 鍵盤
+
+    func testSingleMemberGroupClickAndArrowKeysHideMemberAndSSHWithoutChangingSelection() throws {
+        try makeSidebar(workspaces: [("W", project)], selecting: "W")
+        let member = try XCTUnwrap(ids["W"])
+        try manager.addSSHConnection(name: "遠端", command: SSHCommand.parse("single.invalid").get(), to: member)
+        layoutWindow()
+        XCTAssertEqual(table.numberOfRows, 3)
+
+        click(row: 0)
+        try assertCollapsedSingleMemberSelection(member)
+        click(row: 0)
+        XCTAssertFalse(manager.isGroupCollapsed(project.id))
+        XCTAssertEqual(table.numberOfRows, 3)
+
+        pressArrow(keyCode: 123)
+        try assertCollapsedSingleMemberSelection(member)
+        pressArrow(keyCode: 124)
+        XCTAssertFalse(manager.isGroupCollapsed(project.id))
+        XCTAssertEqual(table.numberOfRows, 3)
+        XCTAssertEqual(try cardRows(), [1, 2])
+        XCTAssertEqual(manager.selectedWorkspace?.id, member)
+    }
+
+    private func assertCollapsedSingleMemberSelection(_ member: WorkspaceID) throws {
+        layoutWindow()
+        XCTAssertTrue(manager.isGroupCollapsed(project.id))
+        XCTAssertEqual(table.numberOfRows, 1)
+        XCTAssertEqual(table.selectedRow, -1)
+        XCTAssertEqual(try cardRows(), [0])
+        XCTAssertEqual(manager.selectedWorkspace?.id, member)
+    }
+
+    func testAddingToCollapsedSingleMemberGroupKeepsSelectionCardOnHeader() throws {
+        for select in [true, false] {
+            try makeSidebar(workspaces: [("W", project), ("X", nil)], selecting: "W")
+            let original = try XCTUnwrap(ids["W"])
+            manager.setGroupCollapsed(project.id, true)
+            let new = try manager.createWorkspace(
+                name: "新增", workingDirectory: "/outside", linkToProject: false, select: select, projectID: project.id)
+            layoutWindow()
+
+            XCTAssertTrue(manager.isGroupCollapsed(project.id))
+            XCTAssertEqual(table.numberOfRows, 2)
+            XCTAssertTrue(visibleTexts(row: 0).contains("2 個"))
+            XCTAssertEqual(manager.selectedWorkspace?.id, select ? new : original)
+            XCTAssertEqual(try cardRows(), [0])
+            manager.setGroupCollapsed(project.id, false)
+            layoutWindow()
+            XCTAssertTrue(visibleTexts(row: 2).contains("新增"))
+            XCTAssertEqual(manager.workspaces.map(\.name), ["W", "新增", "X"])
+        }
+    }
 
     func testLeftArrowCollapsesAndRightArrowExpandsSelectedMembersGroup() throws {
         try makeDefaultSidebar()
@@ -1103,6 +1348,24 @@ final class SidebarGroupRowTests: XCTestCase {
         }
         manager.selectWorkspace(try XCTUnwrap(ids[selected]))
 
+        try attachSidebar(width: width, height: height)
+    }
+
+    private func storedWorkspace(_ name: String, linkedTo project: ProjectModel? = nil) -> WorkspaceModel {
+        WorkspaceModel(
+            id: WorkspaceID(), name: name, projectID: project?.id, workingDirectory: "/a/\(name)",
+            createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: 0))
+    }
+
+    private func makeSidebar(document: WorkspaceDocument) throws {
+        manager = WorkspaceManager(
+            document: document, sessions: TerminalSessionManager(engine: engine), autosaver: nil,
+            directoryExists: { _ in true }, locateConversation: { _ in nil })
+        manager.restoreSessionsFromLastRun()
+        try attachSidebar(width: 260, height: 1000)
+    }
+
+    private func attachSidebar(width: CGFloat, height: CGFloat) throws {
         sidebar = WorkspaceSidebarViewController(manager: manager)
         let window = AlwaysKeyWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)

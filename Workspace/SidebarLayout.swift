@@ -62,7 +62,6 @@ enum SidebarLayout {
         workspaces: [WorkspaceModel], projects: [ProjectModel], collapsed: Set<ProjectID>,
         status: (WorkspaceID) -> SessionStatus?, sshEntries: (WorkspaceID) -> [SSHEntry] = { _ in [] }
     ) -> [SidebarEntry] {
-        // `groups` 會碰檔案系統，整個版面只算一次。
         let members = WorkspaceOrdering.groups(workspaces: workspaces, projects: projects)
         var groupByWorkspace: [WorkspaceID: ProjectID] = [:]
         for (projectID, ids) in members { for id in ids { groupByWorkspace[id] = projectID } }
@@ -149,9 +148,9 @@ enum SidebarLayout {
 
     /// 回傳 nil 代表這個位置不能放。
     /// - 落在 Workspace 列與它的 SSH 列之間（或 SSH 列彼此之間），改成這些 SSH 列之後，Workspace 和它的 SSH 列才不會被切開；
-    /// - 成員只能在自己的群組內換位置；
-    /// - 外人（獨立 Workspace、別組成員、整個群組）落在別組的成員之間時，改放到那一組的上方或下方，群組才不會被切開；
-    /// - 整個群組不能放進自己的範圍。
+    /// - 只有一個成員時，拖成員等同拖整組。有多個成員時，成員只能在自己的群組內換位置；
+    /// - 獨立 Workspace 或整個群組落在另一組的成員之間時，改放到那一組的上方或下方；
+    /// - 拖整組時，原始或調整後的落點在自己的範圍內都不能放。
     /// `before` 永遠不會是被拖動的 Workspace 自己，`WorkspaceOrdering.moving` 才不會找不到插入點。
     static func drop(
         proposedRow: Int, dragging: SidebarDrag, entries: [SidebarEntry], workspaces: [WorkspaceModel]
@@ -160,7 +159,16 @@ enum SidebarLayout {
         let proposedRow = rowAfterSSHRows(from: proposedRow, in: entries)
         let spans = groupSpans(in: entries)
 
-        switch dragging {
+        let drag: SidebarDrag
+        if case .workspace(let id) = dragging, let singleton = spans.first(where: {
+            !$0.group.isCollapsed && $0.group.memberCount == 1 && $0.group.members.contains(id)
+        }) {
+            drag = .group(singleton.group.projectID)
+        } else {
+            drag = dragging
+        }
+
+        switch drag {
         case .workspace(let id):
             guard let ownerGroup = ownerGroup(of: id, in: entries) else { return nil }
             let target: SidebarDrop
@@ -175,10 +183,11 @@ enum SidebarLayout {
             guard target.before == id else { return target }
             return SidebarDrop(row: target.row, before: workspaceID(after: id, in: workspaces))
         case .group(let projectID):
-            guard let own = spans.first(where: { $0.group.projectID == projectID }),
-                  !(own.headerRow...own.endRow).contains(proposedRow)
-            else { return nil }
-            return retargeted(row: proposedRow, entries: entries, spans: spans)
+            guard let own = spans.first(where: { $0.group.projectID == projectID }) else { return nil }
+            let ownRows = own.headerRow...own.endRow
+            guard !ownRows.contains(proposedRow) else { return nil }
+            let target = retargeted(row: proposedRow, entries: entries, spans: spans)
+            return ownRows.contains(target.row) ? nil : target
         }
     }
 

@@ -15,9 +15,9 @@ final class WorkspaceOrderingTests: XCTestCase {
 
     private func names(_ workspaces: [WorkspaceModel]) -> [String] { workspaces.map(\.name) }
 
-    func testGroupNeedsTwoMembers() {
+    func testSingleWorkspaceFormsGroup() {
         let single = [member("g1"), workspace("x")]
-        XCTAssertTrue(WorkspaceOrdering.groups(workspaces: single, projects: [projectA]).isEmpty)
+        XCTAssertEqual(WorkspaceOrdering.groups(workspaces: single, projects: [projectA]), [projectA.id: [single[0].id]])
 
         let pair = [member("g1"), workspace("x"), member("g2")]
         XCTAssertEqual(
@@ -34,22 +34,24 @@ final class WorkspaceOrderingTests: XCTestCase {
         XCTAssertTrue(WorkspaceOrdering.groups(workspaces: workspaces, projects: [projectA]).isEmpty)
     }
 
-    /// 2026-11-16 使用者改決定：任務 Workspace 收進它的專案群組（取代 spec D3「任務不併入群組」）。
-    func testTaskWorktreeIsMember() {
+    func testProjectScopeContainsTaskWorktree() {
         let task = workspace("t", dir: "/a/l1-ems.worktrees/x", project: projectA)
-        XCTAssertTrue(WorkspaceOrdering.isMember(task, of: projectA))
+        XCTAssertTrue(WorkspaceOrdering.contains(task.workingDirectory, in: projectA))
         XCTAssertTrue(WorkspaceOrdering.isTaskWorktree(task, of: projectA))
         XCTAssertFalse(WorkspaceOrdering.isTaskWorktree(member("g"), of: projectA))
     }
 
-    func testWorktreeFolderItselfOrOtherProjectIsNotMember() {
-        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("w", dir: "/a/l1-ems.worktrees", project: projectA), of: projectA))
-        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("w", dir: "/a/l1-ems2.worktrees/x", project: projectA), of: projectA))
-        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("w", dir: "/b/l1-ems.worktrees/x", project: projectA), of: projectA))
-        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("w", dir: "/a/l1-ems.worktrees/x"), of: projectA))
+    func testProjectScopeExcludesWorktreeFolderItselfAndOtherRepositories() {
+        XCTAssertFalse(WorkspaceOrdering.contains("/a/l1-ems.worktrees", in: projectA))
+        XCTAssertFalse(WorkspaceOrdering.contains("/a/l1-ems2.worktrees/x", in: projectA))
+        XCTAssertFalse(WorkspaceOrdering.contains("/b/l1-ems.worktrees/x", in: projectA))
+        let unlinked = workspace("w", dir: "/a/l1-ems.worktrees/x")
+        XCTAssertFalse(
+            WorkspaceOrdering.groups(workspaces: [unlinked, member("g1"), member("g2")], projects: [projectA])
+                .values.flatMap { $0 }.contains(unlinked.id))
     }
 
-    func testTaskJoinsGroupAndCountsTowardThreshold() {
+    func testTaskJoinsGroupInDocumentOrder() {
         let g1 = member("g1")
         let task = workspace("t", dir: "/a/l1-ems.worktrees/x", project: projectA)
         let result = WorkspaceOrdering.normalized([g1, workspace("x"), task], projects: [projectA])
@@ -72,19 +74,22 @@ final class WorkspaceOrderingTests: XCTestCase {
         XCTAssertEqual(WorkspaceOrdering.shortcutOrder(workspaces: [orphan], projects: [projectA]), [orphan.id])
     }
 
-    func testSubdirectoryIsMember() {
+    func testProjectScopeContainsSubdirectory() {
         let sub = workspace("s", dir: "/a/l1-ems/sub", project: projectA)
-        XCTAssertTrue(WorkspaceOrdering.isMember(sub, of: projectA))
+        XCTAssertTrue(WorkspaceOrdering.contains(sub.workingDirectory, in: projectA))
     }
 
-    func testDifferentProjectIDIsNotMemberEvenInsideRoot() {
+    func testWorkspaceGroupsUnderLinkedProjectEvenInsideOtherRoot() {
         let other = ProjectModel(id: ProjectID(), name: "other", rootDirectory: "/a/other")
-        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("s", dir: "/a/l1-ems", project: other), of: projectA))
+        let linked = workspace("s", dir: "/a/l1-ems", project: other)
+        XCTAssertEqual(
+            WorkspaceOrdering.groups(workspaces: [linked], projects: [projectA, other]),
+            [other.id: [linked.id]])
     }
 
-    func testMembershipUsesPathComponentsNotStringPrefix() throws {
-        XCTAssertFalse(WorkspaceOrdering.isMember(workspace("p", dir: "/a/l1-ems2", project: projectA), of: projectA))
-        XCTAssertTrue(WorkspaceOrdering.isMember(workspace("p", dir: "/a/l1-ems/", project: projectA), of: projectA))
+    func testProjectScopeUsesPathComponentsAndResolvesSymlinks() throws {
+        XCTAssertFalse(WorkspaceOrdering.contains("/a/l1-ems2", in: projectA))
+        XCTAssertTrue(WorkspaceOrdering.contains("/a/l1-ems/", in: projectA))
 
         let temp = FileManager.default.temporaryDirectory
             .appendingPathComponent("WorkspaceOrderingTests-\(UUID().uuidString)")
@@ -95,7 +100,21 @@ final class WorkspaceOrderingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: temp) }
 
         let project = ProjectModel(id: ProjectID(), name: "real", rootDirectory: real.path)
-        XCTAssertTrue(WorkspaceOrdering.isMember(workspace("l", dir: link.path, project: project), of: project))
+        XCTAssertTrue(WorkspaceOrdering.contains(link.path, in: project))
+    }
+
+    func testGroupIncludesOnlyLinkedWorkspacesInDocumentOrderRegardlessOfDirectory() {
+        let other = ProjectModel(id: ProjectID(), name: "B", rootDirectory: "/a/b")
+        let inside = member("A1")
+        let outside = workspace("A外", dir: "/outside", project: projectA)
+        let unlinked = workspace("X", dir: projectA.rootDirectory)
+        let otherRoot = workspace("A在B", dir: other.rootDirectory, project: projectA)
+        let subdirectory = workspace("A2", dir: "/a/l1-ems/sub", project: projectA)
+
+        XCTAssertEqual(
+            WorkspaceOrdering.groups(
+                workspaces: [inside, outside, unlinked, otherRoot, subdirectory], projects: [projectA, other]),
+            [projectA.id: [inside.id, outside.id, otherRoot.id, subdirectory.id]])
     }
 
     func testNormalizedPullsMembersToFirstMemberKeepingOthersInOrder() {
@@ -105,7 +124,7 @@ final class WorkspaceOrderingTests: XCTestCase {
         XCTAssertEqual(names(result), ["g1", "g2", "g3", "x", "y"])
     }
 
-    func testSymlinkedWorktreeParentCountsForMembershipAndShortcuts() throws {
+    func testSymlinkedWorktreeParentCountsForProjectScopeAndShortcuts() throws {
         let files = FileManager.default
         let temp = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let repo = temp.appendingPathComponent("repo")
@@ -119,11 +138,11 @@ final class WorkspaceOrderingTests: XCTestCase {
         let project = ProjectModel(id: ProjectID(), name: "repo", rootDirectory: repo.path)
         let task = workspace("t", dir: worktrees.appendingPathComponent("branch").path, project: project)
 
-        XCTAssertTrue(WorkspaceOrdering.isMember(task, of: project))
+        XCTAssertTrue(WorkspaceOrdering.contains(task.workingDirectory, in: project))
         XCTAssertEqual(WorkspaceOrdering.shortcutOrder(workspaces: [task], projects: [project]), [])
 
         try files.removeItem(at: branch)
-        XCTAssertTrue(WorkspaceOrdering.isMember(task, of: project), "仍能辨識已刪除的 worktree")
+        XCTAssertTrue(WorkspaceOrdering.contains(task.workingDirectory, in: project), "仍能辨識已刪除的 worktree")
     }
 
     func testNormalizedLeavesAlreadyAdjacentDocumentUnchanged() {

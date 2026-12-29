@@ -7,7 +7,7 @@ import AppKit
 /// - 清單順序固定，不因狀態改變重新排序，⌘1~9 的對應才不會跑掉。
 /// - 每列像一行終端機 prompt：固定欄位的狀態符號（黃色實心＝WAIT、綠色實心＝RUN、空心＝IDLE）、名稱、⌘N；
 ///   第二行是 branch（不在 Git repository 時是目錄），需要注意或 claude 仍在等你時改為通知內容，順序見 `detail(for:)`。
-/// - 同一個 Project 有 2 個以上成員時自動成群（`SidebarLayout`）：群組列點一下展開或收合，不是選取列；
+/// - 已連結同一個 Project 的 Workspace 自動成群（`SidebarLayout`），一個成員也顯示群組列。點群組列可展開或收合；
 ///   收合時整組收起，群組列顯示整組的狀態。群組前後靠留白分開（算在列高裡，`SidebarTableRowView`）。
 /// - 每個 Workspace 列底下是它的 SSH 項目（`SidebarSSHRowView`）：點一下開啟或跳到連線中的窗格，也不是選取列。
 /// - 選取卡片包住選取的 Workspace 和它的 SSH 列；選取的成員被收起來時畫在群組列上（表格沒有選取列）。
@@ -911,7 +911,7 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
 
     // MARK: 拖曳排序
 
-    /// 群組列拖的是整組（收合的群組沒有成員列，成員只能在展開時於群組內拖，規格 4.1）；
+    /// 拖群組列或群組唯一的成員都會移動整組，多個成員的群組只允許成員在組內重新排序；
     /// SSH 列跟著所屬的 Workspace，自己不能拖。
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         draggingItem = nil
@@ -936,7 +936,7 @@ extension WorkspaceSidebarViewController: NSTableViewDataSource, NSTableViewDele
         finishDrag()
     }
 
-    /// 排序：放置點交給 `SidebarLayout.drop` 調整（成員留在群組內、外人不切開群組、不切開 Workspace 和它的 SSH 列）。
+    /// 排序的放置點由 `SidebarLayout.drop` 調整，讓群組成員及 Workspace 的 SSH 列保持相鄰。
     /// 搬終端機：放到目標 Workspace 那一列或它的 SSH 列上，不能是終端機目前所在的 Workspace，群組列不接受。
     func tableView(
         _ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
