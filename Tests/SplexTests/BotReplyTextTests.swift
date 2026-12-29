@@ -12,8 +12,29 @@ final class BotReplyTextTests: XCTestCase {
         try XCTUnwrap(host.botWork).send("@主程 測試", in: fixture.group.id)
         let runner = try await fixture.runner(0)
         defer { runner.finish(.stopped) }
-        chat.composer.insertText("修正 邊界", replacementRange: NSRange(location: 0, length: 0))
         let reply = try botButton("回覆", in: chat.history.documentView)
+        let window = try XCTUnwrap(host.window)
+        let editor = chat.composer
+        let undo = try XCTUnwrap(editor.undoManager)
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            window.appearance = NSAppearance(named: appearance)
+            editor.insertText("@", replacementRange: editor.selectedRange())
+            let expected = try XCTUnwrap(editor.textStorage).attributes(at: 0, effectiveRange: nil)
+            undo.undo()
+            reply.performClick(nil)
+            for _ in 0..<2 {
+                XCTAssertEqual(editor.string, "@主程 ")
+                let inserted = try XCTUnwrap(editor.textStorage).attributes(at: 0, effectiveRange: nil)
+                XCTAssertEqual(inserted[.font] as? NSFont, expected[.font] as? NSFont)
+                XCTAssertEqual(inserted[.foregroundColor] as? NSColor, expected[.foregroundColor] as? NSColor)
+                undo.undo()
+                XCTAssertTrue(editor.string.isEmpty)
+                undo.redo()
+            }
+            undo.undo()
+        }
+
+        chat.composer.insertText("修正 邊界", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(reply.accessibilityLabel(), "回覆 主程")
         reply.performClick(nil)
         XCTAssertEqual(chat.composer.string, "@主程 修正 邊界")
@@ -142,7 +163,7 @@ extension BotReplyTextTests {
         let menu = try groupAction(.replyLatest)
         XCTAssertTrue(host.validateMenuItem(menu))
         host.groupBotAction(menu)
-        XCTAssertEqual(editor.string, "@新名字 ")
+        XCTAssertEqual(editor.string, "@主程 修正 ")
         let originalReply = try botButton("回覆", in: chat.history.documentView)
         editor.setSelectedRange(NSRange(location: 0, length: editor.string.utf16.count))
         editor.insertText("@主程 修正 原有草稿", replacementRange: editor.selectedRange())
@@ -150,5 +171,33 @@ extension BotReplyTextTests {
         XCTAssertEqual(editor.string, "@新名字 @主程 修正 原有草稿")
         XCTAssertTrue(botViews(NSTextField.self, in: chat.history.documentView).contains { $0.stringValue == "主程" })
         XCTAssertThrowsError(try work.send("模擬", in: fixture.group.id, preferred: BotID()))
+    }
+}
+
+extension BotReplyTextTests {
+    func testLatestReplySkipsUnansweredTurns() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try groupWindow(fixture)
+        host.showBotGroup(fixture.group.id)
+        let menu = try groupAction(.replyLatest)
+        let work = try XCTUnwrap(host.botWork)
+        try work.send("@主程 第一則", in: fixture.group.id)
+        let first = try await fixture.runner(0)
+        defer { first.finish(.stopped) }
+        XCTAssertFalse(host.validateMenuItem(menu))
+        try first.reply("已回覆")
+        try await fixture.wait { host.validateMenuItem(menu) }
+        try work.send("還沒回覆", in: fixture.group.id)
+        let second = try await fixture.runner(1)
+        defer { second.finish(.stopped) }
+        try work.send("排隊", in: fixture.group.id)
+        host.groupBotAction(menu)
+        XCTAssertEqual(host.botChat?.composer.string, "@主程 ")
+        second.finish(.failed("模擬失敗"))
+        let third = try await fixture.runner(2)
+        third.finish(.stopped)
+        try await fixture.wait { fixture.center.messages(in: fixture.group.conversationID).last?.state == .stopped }
+        host.groupBotAction(menu)
+        XCTAssertEqual(host.botChat?.composer.string, "@主程 ")
     }
 }

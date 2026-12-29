@@ -24,12 +24,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private var drafts: [BotSelection: Draft] = [:]
     private var replyTarget: ReplyTarget?
     private var members: [BotGroupMemberPresentation] = []
-    private let draftUndo: UndoManager = {
-        let undo = UndoManager()
-        undo.groupsByEvent = false
-        return undo
-    }()
-    private var typingUndoGroup = false
+    private let draftUndo = UndoManager()
+    private var followingReply = false
     private var renderedCards: [BotWorkID: WorkCard] = [:]
     private var rendered: [MessageRow] = []
     private(set) var markdownParseCount = 0
@@ -40,7 +36,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let ids = Set(members.map(\.id))
         return rendered.last {
             $0.message != nil && ids.contains($0.turn.botID)
-                && ($0.turn.responder != nil || $0.turn.reply != nil || $0.turn.sender.kind == .bot)
+                && $0.turn.state != .queued && $0.turn.state != .working
+                && $0.turn.reply?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }?.turn.botID
     }
     private var timer: Timer?
@@ -76,6 +73,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private struct HistoryPosition {
         let origin: NSPoint
         let followsBottom: Bool
+        let anchor: BotChatHistoryRow?
+        let anchorTop: CGFloat?
     }
 
     init(center: BotCenter, work: BotWorkCoordinator? = nil) {
@@ -88,6 +87,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         header.distribution = .fill
         headerAvatar.widthAnchor.constraint(equalToConstant: 32).isActive = true
         headerAvatar.heightAnchor.constraint(equalTo: headerAvatar.widthAnchor).isActive = true
+        header.heightAnchor.constraint(greaterThanOrEqualToConstant: 32 + 2 * Spacing.tight).isActive = true
         title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         editButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         header.edgeInsets = NSEdgeInsets(top: Spacing.tight, left: Spacing.section,
@@ -233,7 +233,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     private func replaceDraft(with draft: Draft) {
         composer.breakUndoCoalescing()
-        endTypingUndoGroup()
+        finishSynchronousTyping()
         composer.string = draft.text
         replyTarget = draft.target
         draftUndo.removeAllActions()
@@ -255,16 +255,28 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let previousSelection = composer.selectedRange()
         let userAction = !draftUndo.isUndoing && !draftUndo.isRedoing
         if userAction {
-            endTypingUndoGroup()
+            draftUndo.groupsByEvent = false
+            while draftUndo.groupingLevel > 0 { draftUndo.endUndoGrouping() }
             draftUndo.beginUndoGrouping()
         }
         draftUndo.registerUndo(withTarget: self) { view in
             MainActor.assumeIsolated { view.applyReply(previous, selection: previousSelection) }
         }
         draftUndo.setActionName("回覆")
-        if userAction { draftUndo.endUndoGrouping() }
-        let whole = NSRange(location: 0, length: composer.string.utf16.count)
-        composer.textStorage?.replaceCharacters(in: whole, with: draft.text)
+        if userAction {
+            draftUndo.endUndoGrouping()
+            draftUndo.groupsByEvent = true
+            followingReply = true
+            RunLoop.main.perform { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.finishSynchronousTyping()
+                    self?.followingReply = false
+                }
+            }
+        }
+        composer.textStorage?.setAttributedString(NSAttributedString(string: draft.text, attributes: [
+            .font: NSFont.systemFont(ofSize: ReadingType.bodySize), .foregroundColor: NSColor.labelColor,
+        ]))
         composer.setSelectedRange(selection)
         replyTarget = draft.target
         textDidChange(Notification(name: NSText.didChangeNotification))
@@ -273,18 +285,18 @@ final class BotChatView: NSView, NSTextViewDelegate {
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
         guard textView === composer else { return true }
         if let target = replyTarget, range.location < target.range.length { replyTarget = nil }
-        // AppKit 註冊輸入的還原動作。明確分組讓「回覆」和隨後的輸入各自還原。
-        if draftUndo.groupingLevel == 0 {
+        // 同一個事件內接續輸入時，AppKit 的自動分組可能還在等事件結束。
+        if followingReply, draftUndo.groupingLevel == 0 {
+            draftUndo.groupsByEvent = false
             draftUndo.beginUndoGrouping()
-            typingUndoGroup = true
         }
         return true
     }
 
-    private func endTypingUndoGroup() {
-        guard typingUndoGroup else { return }
-        if draftUndo.groupingLevel == 1 { draftUndo.endUndoGrouping() }
-        typingUndoGroup = false
+    private func finishSynchronousTyping() {
+        guard !draftUndo.groupsByEvent else { return }
+        draftUndo.endUndoGrouping()
+        draftUndo.groupsByEvent = true
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -295,7 +307,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     func focus() { window?.makeFirstResponder(composer) }
 
     func textDidChange(_ notification: Notification) {
-        endTypingUndoGroup()
+        finishSynchronousTyping()
         if let target = replyTarget, !composer.string.hasPrefix(target.prefix) { replyTarget = nil }
         actionError = nil
         preservingHistoryPosition { updateComposer() }
@@ -342,12 +354,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
                 cards[id] = WorkCard(title: item.brief.title, status: item.state.label)
             }
         }
-        let old = reset ? [:] : Dictionary(uniqueKeysWithValues: rendered.map { ($0.turn.id, $0) })
+        var old = reset ? [:] : Dictionary(grouping: rendered.reversed(), by: \.turn.id)
         let bots = Dictionary(center.bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let currentMembers = Dictionary(uniqueKeysWithValues: members.map { ($0.id, $0) })
+        let currentMembers = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         rendered = turns.map { turn in
+            let previous = old[turn.id]?.popLast()
             if turn.workNoticeKind != nil {
-                let previous = old[turn.id]
                 let row = previous?.view ?? BotChatHistoryRow(noticeRow(turn))
                 if let id = cardID(for: turn), previous == nil || renderedCards[id] != cards[id] {
                     updateCard(in: row.stack, id: id, card: cards[id])
@@ -358,8 +370,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
             let bot = bots[turn.botID]
             let identity = BotChatTurn.Identity(name: turn.responder?.name ?? bot?.name ?? name,
                 avatar: bot?.avatar ?? .legacyAvatar(for: turn.botID), member: currentMembers[turn.botID])
-            let mention = members.map { "@\($0.name)" }.filter { turn.content.hasPrefix($0) }.max { $0.count < $1.count }
-            let previous = old[turn.id]
+            let mention = identity.member.flatMap { turn.content.range(of: "@\($0.name)", options: .anchored) }
+                .map { NSRange($0, in: turn.content) }
             let message = previous?.message ?? BotChatTurn(turn, identity: identity, mention: mention,
                 onReply: groupID == nil ? nil : { [weak self] in self?.reply(to: $0) })
             message.updateIdentity(identity, mention: mention)
@@ -378,7 +390,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private var historyPosition: HistoryPosition {
         let clip = history.contentView
         let height = history.documentView?.bounds.height ?? 0
-        return HistoryPosition(origin: clip.bounds.origin, followsBottom: height - clip.bounds.maxY < 2)
+        let followsBottom = height - clip.bounds.maxY < 2
+        let anchor = followsBottom ? nil : messages.anchor(at: clip.bounds.minY)
+        return HistoryPosition(origin: clip.bounds.origin, followsBottom: followsBottom, anchor: anchor,
+                               anchorTop: anchor?.frame.minY)
     }
 
     private func rememberHistoryBeforeResize(to size: NSSize) {
@@ -389,22 +404,22 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     private func preservingHistoryPosition(forceBottom: Bool = false, _ update: () -> Void) {
         let previous = positionBeforeResize ?? historyPosition
-        let anchor = !forceBottom && !previous.followsBottom ? messages.anchor(at: previous.origin.y) : nil
-        let formerTop = anchor?.frame.minY
         update()
         // 訊息與輸入區的高度都會影響歷史區能捲到的底部。
         layoutSubtreeIfNeeded()
         messages.arrange(width: history.contentView.bounds.width)
-        var origin = previous.origin
-        if let anchor, anchor.superview === messages, let formerTop { origin.y += anchor.frame.minY - formerTop }
-        restoreHistoryPosition(HistoryPosition(origin: origin, followsBottom: forceBottom || previous.followsBottom))
+        restoreHistoryPosition(previous, forceBottom: forceBottom)
     }
 
-    private func restoreHistoryPosition(_ position: HistoryPosition) {
+    private func restoreHistoryPosition(_ position: HistoryPosition, forceBottom: Bool = false) {
         history.layoutSubtreeIfNeeded()
         let clip = history.contentView
         let bottom = max(0, (history.documentView?.bounds.height ?? 0) - clip.bounds.height)
-        clip.scroll(to: NSPoint(x: position.origin.x, y: position.followsBottom ? bottom : min(position.origin.y, bottom)))
+        var y = position.origin.y
+        if let anchor = position.anchor, anchor.superview === messages, let formerTop = position.anchorTop {
+            y += anchor.frame.minY - formerTop
+        }
+        clip.scroll(to: NSPoint(x: position.origin.x, y: forceBottom || position.followsBottom ? bottom : min(y, bottom)))
         history.reflectScrolledClipView(clip)
     }
 

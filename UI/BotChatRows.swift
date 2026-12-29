@@ -24,7 +24,7 @@ final class BotChatTurn {
     private var reply: String?
     private(set) var parseCount = 0
 
-    init(_ turn: BotMessage, identity: Identity, mention: String?, onReply: ((BotID) -> Void)?) {
+    init(_ turn: BotMessage, identity: Identity, mention: NSRange?, onReply: ((BotID) -> Void)?) {
         avatar = BotAvatar(identity.avatar, size: .message)
         author.font = Typography.textEmphasized
         role.font = Typography.token
@@ -71,7 +71,7 @@ final class BotChatTurn {
         updateIdentity(identity, mention: mention)
     }
 
-    func updateIdentity(_ next: Identity, mention: String?) {
+    func updateIdentity(_ next: Identity, mention: NSRange?) {
         if identity != next {
             let changesText = identity?.name != next.name || identity?.member?.roleName != next.member?.roleName
             identity = next
@@ -126,9 +126,9 @@ private final class BotChatPrompt: NSBox {
     private let content: String
     private let font = NSFont.systemFont(ofSize: ReadingType.bodySize)
     private var width: NSLayoutConstraint!
-    private var mention: String?
+    private var mention: NSRange?
 
-    init(_ turn: BotMessage, mention: String?) {
+    init(_ turn: BotMessage, mention: NSRange?) {
         content = turn.content
         label = BotUI.label(content, wraps: true)
         super.init(frame: .zero)
@@ -143,7 +143,7 @@ private final class BotChatPrompt: NSBox {
         label.font = font
         label.isSelectable = true
         label.allowsEditingTextAttributes = false
-        label.lineBreakMode = .byCharWrapping
+        label.lineBreakMode = .byWordWrapping
         let time = turn.time.formatted(date: .abbreviated, time: .shortened)
         toolTip = time
         label.toolTip = time
@@ -162,13 +162,13 @@ private final class BotChatPrompt: NSBox {
         needsDisplay = true
     }
 
-    func updateMention(_ next: String?) {
+    func updateMention(_ next: NSRange?) {
         guard next != mention else { return }
         mention = next
         let text = NSMutableAttributedString(string: content, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
         if let next {
             text.addAttribute(.backgroundColor, value: TechAccent.color.withAlphaComponent(0.2),
-                              range: NSRange(location: 0, length: next.utf16.count))
+                              range: next)
         }
         label.attributedStringValue = text
     }
@@ -178,7 +178,7 @@ private final class BotChatPrompt: NSBox {
             ($0 as NSString).size(withAttributes: [.font: font]).width
         }.max() ?? 0
         width.constant = min(floor(available * 0.78), ceil(lineWidth) + Spacing.small * 2 + 4)
-        label.preferredMaxLayoutWidth = max(1, width.constant - Spacing.small * 2)
+        label.preferredMaxLayoutWidth = max(1, width.constant - (Spacing.small + borderWidth) * 2)
     }
 }
 

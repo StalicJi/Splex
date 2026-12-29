@@ -191,9 +191,10 @@ extension BotChatViewTests {
         resize(NSSize(width: 790, height: 480))
         XCTAssertLessThan(clip.bounds.height, oldHeight)
         XCTAssertEqual(clip.bounds.maxY, history.bounds.height, accuracy: 1)
-        move(to: 160)
+        let anchor = botViews(BotChatHistoryRow.self, in: history)[9]
+        move(to: anchor.frame.minY + 5)
         resize(NSSize(width: 1180, height: 720))
-        XCTAssertEqual(clip.bounds.minY, 160, accuracy: 1)
+        XCTAssertEqual(clip.bounds.minY - anchor.frame.minY, 5, accuracy: 1)
     }
 }
 
@@ -206,6 +207,18 @@ extension BotChatViewTests {
         host.controller.showBot(first.id)
         let chat = try XCTUnwrap(host.controller.botChat)
         let editor = chat.composer
+        for character in "hello world" {
+            let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.window.windowNumber, context: nil,
+                characters: String(character), charactersIgnoringModifiers: String(character),
+                isARepeat: false, keyCode: character == " " ? 49 : 0))
+            host.window.sendEvent(key)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        XCTAssertEqual(editor.string, "hello world")
+        editor.undoManager?.undo()
+        XCTAssertEqual(editor.string, "")
+        XCTAssertEqual(editor.undoManager?.canUndo, false)
         editor.insertText("第一份草稿", replacementRange: editor.selectedRange())
         XCTAssertEqual(editor.undoManager?.canUndo, true)
         editor.undoManager?.undo()
