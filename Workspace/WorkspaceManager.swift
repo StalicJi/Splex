@@ -184,7 +184,7 @@ final class WorkspaceManager {
         return document.projects.first { $0.id == id }
     }
 
-    /// Workspace 所屬的群組；不成群（成員不到 2 個、任務 Workspace、沒有 Project）時為 nil。
+    /// Workspace 所屬的 Project 群組。未連結或連結的 Project 已不存在時回傳 nil。
     func groupID(of id: WorkspaceID) -> ProjectID? {
         WorkspaceOrdering.groups(workspaces: document.workspaces, projects: document.projects)
             .first { $0.value.contains(id) }?.key

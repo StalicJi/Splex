@@ -126,6 +126,50 @@ final class SidebarLayoutTests: XCTestCase {
         XCTAssertEqual(result[3], .workspace(members[0].id, group: project.id, shortcut: 3))
     }
 
+    func testSingleMemberGroupsAppearBetweenUnlinkedAndDanglingWorkspaces() {
+        let missing = ProjectModel(id: ProjectID(), name: "D", rootDirectory: "/missing")
+        let s = workspace("S")
+        let w = workspace("W", in: project)
+        let v = workspace(otherProject.name, in: otherProject)
+        let d = workspace("D", in: missing)
+
+        let layout = entries([s, w, v, d])
+
+        XCTAssertEqual(layout, [
+            .workspace(s.id, group: nil, shortcut: 1),
+            .group(SidebarGroup(
+                projectID: project.id, name: project.name, members: [w.id], isCollapsed: false,
+                collapsedStatus: nil, waitingCount: 0)),
+            .workspace(w.id, group: project.id, shortcut: 2),
+            .group(SidebarGroup(
+                projectID: otherProject.id, name: otherProject.name, members: [v.id], isCollapsed: false,
+                collapsedStatus: nil, waitingCount: 0)),
+            .workspace(v.id, group: otherProject.id, shortcut: 3),
+            .workspace(d.id, group: nil, shortcut: 4),
+        ])
+    }
+
+    func testMultiMemberGroupRetargetingRejectsItsOwnBoundary() {
+        let first = [workspace("P1", in: project), workspace("P2", in: project)]
+        let second = (1...3).map { workspace("Q\($0)", in: otherProject) }
+        let workspaces = first + second
+        let layout = entries(workspaces)
+        let drag = SidebarDrag.group(project.id)
+
+        // 0 [P]、1 P1、2 P2、3 [Q]、4 Q1、5 Q2、6 Q3。
+        XCTAssertNil(SidebarLayout.drop(proposedRow: 5, dragging: drag, entries: layout, workspaces: workspaces))
+        XCTAssertEqual(
+            SidebarLayout.drop(proposedRow: 6, dragging: drag, entries: layout, workspaces: workspaces),
+            SidebarDrop(row: 7, before: nil))
+        for row in 0...layout.count {
+            guard let drop = SidebarLayout.drop(proposedRow: row, dragging: drag, entries: layout, workspaces: workspaces)
+            else { continue }
+            XCTAssertEqual(
+                SidebarLayout.drop(proposedRow: drop.row, dragging: drag, entries: layout, workspaces: workspaces),
+                drop, "第 \(row) 列")
+        }
+    }
+
     // 版面：0 s1, 1 群組列, 2 m1, 3 m2, 4 m3, 5 s2
     private func makeDropFixture() -> (workspaces: [WorkspaceModel], entries: [SidebarEntry]) {
         let members = (1...3).map { workspace("m\($0)", in: project) }
