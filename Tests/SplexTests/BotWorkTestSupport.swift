@@ -108,6 +108,24 @@ final class BotWorkFixture {
         return work.id
     }
 
+    func approve(in controller: MainWindowController, extraFiles: Int = 0) async throws -> BotWorkID {
+        let id = try plan(start: false)
+        let botWork = try XCTUnwrap(controller.botWork)
+        let firstRunner = runners.count
+        try botWork.start(id)
+        let developer = try await runner(firstRunner)
+        let worktree = try XCTUnwrap(developer.request?.directory)
+        try write("sample.txt", "工作修改\n", in: worktree)
+        for index in 0..<extraFiles {
+            try write("extra-\(index).txt", "工作修改\n", in: worktree)
+        }
+        try developer.develop()
+        try await runner(firstRunner + 1).review(.pass)
+        try await waitForState(.awaitingDecision, id)
+        workspaces.selectWorkspace(try task(id).workspaceID)
+        return id
+    }
+
     func runner(_ index: Int) async throws -> BotFakeRunner {
         try await wait { self.runners.indices.contains(index) && self.runners[index].request != nil }
         return runners[index]

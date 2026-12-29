@@ -109,3 +109,116 @@ extension BotSidebarTests {
         }
     }
 }
+
+extension BotSidebarTests {
+    func testOpenGroupRowShowsFinishedSummaryAfterMergeAndReload() async throws {
+        let f = try await BotWorkFixture()
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        let id = try await f.approve(in: controller)
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: window.contentView).first)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        split.splitView.setPosition(220, ofDividerAt: 0)
+        botViews(NSScrollView.self, in: split.splitViewItems[0].viewController.view).forEach { $0.scrollerStyle = .overlay }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(split.splitViewItems[0].viewController.view.frame.width, 220, accuracy: 1)
+        let approved = "審查已通過，等你決定是否合併。"
+        let merged = "已結束 · 任務已合併。"
+        try assertGroupSummary(approved, in: sidebar, fits: false)
+        controller.mergeSelectedTask(nil)
+        try await f.wait { window.attachedSheet != nil }
+        try botButton("合併", in: window.attachedSheet?.contentView).performClick(nil)
+        try await f.waitForState(.finished, id)
+        try assertGroupSummary(merged, in: sidebar, fits: true)
+
+        f.reload()
+        let reopened = try groupWindow(f)
+        let reloadedSidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: reopened.window?.contentView).first)
+        try assertGroupSummary(merged, in: reloadedSidebar)
+
+        let message = String(repeating: "下一則小組對話", count: 12)
+        try XCTUnwrap(reopened.botWork).send(message, in: f.group.id)
+        let runner = try await f.runner(2)
+        try assertGroupSummary("工作中 · " + message, in: reloadedSidebar, fits: false)
+        try runner.finish(reply: BotLeadReply(reply: "新對話的回覆", remember: "", work: nil, plans: []))
+        try await f.wait { !f.center.status(in: f.group.conversationID).isWorking }
+        try assertGroupSummary("新對話的回覆", in: reloadedSidebar)
+    }
+
+    func testOpenGroupRowShowsDiscardedAndForgottenWork() async throws {
+        for forget in [false, true] {
+            let f = try await BotWorkFixture()
+            let controller = try groupWindow(f)
+            let id = try await f.approve(in: controller)
+            let task = try f.task(id)
+            let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: controller.window?.contentView).first)
+            try assertGroupSummary("審查已通過，等你決定是否合併。", in: sidebar)
+            if forget { try await f.run("worktree", "lock", task.worktreePath) }
+            await f.tasks.discard(task.id)
+            if forget {
+                guard case .cleanupFailed(.removeWorktree, _) = f.tasks.task(task.id)?.state else {
+                    return XCTFail("應因 worktree 鎖定而清理失敗")
+                }
+                f.tasks.forget(task.id)
+            }
+            try await f.waitForState(.finished, id)
+            try assertGroupSummary(forget ? "已結束 · 已移除任務紀錄。" : "已結束 · 任務已丟棄。", in: sidebar)
+        }
+    }
+
+    func testOpenGroupRowUpdatesWhenLaunchReconciliationFindsMissingTask() async throws {
+        let f = try await BotWorkFixture()
+        let work = BotWorkTestSupport.work(.awaitingDecision, in: f.group.id, taskID: TaskID())
+        let notice = BotWorkNotice(kind: .approved, text: "審查已通過，等你決定是否合併。")
+        f.center.updateWorks({ $0.append(work) }, notice: (f.group, work.id, notice))
+        f.reload()
+        let controller = try groupWindow(f)
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: controller.window?.contentView).first)
+        try assertGroupSummary(notice.text, in: sidebar)
+        try XCTUnwrap(controller.botWork).reconcileOnLaunch()
+        try assertGroupSummary("已結束 · 任務已不在", in: sidebar)
+    }
+
+    func testGroupSummaryFollowsLatestMessageWorkAndConversationActivity() async throws {
+        let f = try await BotWorkFixture()
+        let controller = try groupWindow(f)
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: controller.window?.contentView).first)
+        var first = BotWorkTestSupport.work(.finished, in: f.group.id)
+        first.reason = "任務已合併。"
+        var second = BotWorkTestSupport.work(.finished, in: f.group.id)
+        second.reason = "任務已丟棄。"
+        let pending = BotWorkTestSupport.work(.awaitingDecision, in: f.group.id)
+        f.center.updateWorks { $0 = [first, second, pending] }
+        let notice = BotWorkNotice(kind: .approved, text: "審查已通過，等你決定是否合併。")
+        for (id, summary) in [(first.id, "已結束 · 任務已合併。"), (second.id, "已結束 · 任務已丟棄。"),
+                              (pending.id, notice.text), (BotWorkID(), notice.text)] {
+            f.center.updateWorks({ _ in }, notice: (f.group, id, notice))
+            try assertGroupSummary(summary, in: sidebar, count: 1)
+        }
+        try f.center.send("模擬還沒回覆的工作訊息", to: f.group.leadID, in: f.group.conversationID,
+                          options: BotTurnOptions(workID: first.id))
+        let runner = try await f.runner(0)
+        try assertGroupSummary("工作中 · 已結束 · 任務已合併。", in: sidebar)
+        runner.finish(.stopped)
+        try await f.wait { !f.center.status(in: f.group.conversationID).isWorking }
+        try assertGroupSummary("已結束 · 任務已合併。", in: sidebar)
+    }
+
+    private func assertGroupSummary(_ summary: String, in sidebar: BotSidebarView,
+                                    fits: Bool? = nil, count: Int? = nil) throws {
+        sidebar.window?.contentView?.layoutSubtreeIfNeeded()
+        let row = try XCTUnwrap(botViews(NSButton.self, in: sidebar).first {
+            $0.accessibilityLabel()?.hasPrefix("測試小組，") == true
+        })
+        let labels = botViews(NSTextField.self, in: row)
+        let detail = labels.first { $0.stringValue == summary }
+        XCTAssertNotNil(detail, "預期摘要：\(summary)")
+        if let count { XCTAssertTrue(labels.contains { $0.stringValue == "需要你 \(count)" }) }
+        if let detail, let fits {
+            XCTAssertEqual(detail.lineBreakMode, .byTruncatingTail)
+            XCTAssertEqual(detail.frame.width + 0.5 >= detail.intrinsicContentSize.width, fits, summary)
+        }
+        XCTAssertTrue(row.toolTip?.contains(summary) == true, "預期提示：\(summary)")
+        XCTAssertTrue(row.accessibilityLabel()?.contains(summary) == true, "預期語音摘要：\(summary)")
+    }
+}

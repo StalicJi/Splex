@@ -439,7 +439,7 @@ final class TaskManager {
             _ = try await git.commitAll(worktree: task.worktreePath, message: "Splex: 合併前收齊 \(task.name) 的修改")
             stagedSquashes[id] = try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
         } catch {
-            busyTaskIDs.remove(id)
+            releaseBusy(id)
             throw error
         }
         return "\(task.name)\n\n\(task.prompt)"
@@ -459,14 +459,14 @@ final class TaskManager {
     /// 取消 commit 訊息 sheet：還原 squash，任務留在審閱中。
     func cancelMerge(_ id: TaskID) async throws {
         guard let task = task(id), let squash = stagedSquashes.removeValue(forKey: id) else { return }
-        defer { busyTaskIDs.remove(id) }
+        defer { releaseBusy(id) }
         try await git.resetMerge(squash, repository: task.repositoryRoot)
     }
 
     /// commit 後清理；commit 失敗（例如 pre-commit hook 拒絕）時還原 squash 並拋出錯誤，任務留在審閱中。
     func finishMerge(_ id: TaskID, message: String) async throws {
         guard let task = task(id), let squash = stagedSquashes.removeValue(forKey: id) else { return }
-        defer { busyTaskIDs.remove(id) }
+        defer { releaseBusy(id) }
         do {
             try await git.commit(repository: task.repositoryRoot, message: message)
         } catch {
@@ -538,7 +538,7 @@ final class TaskManager {
     /// 清理期間也算進行中，避免重試清理被連按。
     private func runCleanUp(_ id: TaskID, from firstStep: CleanupStep) async {
         busyTaskIDs.insert(id)
-        defer { busyTaskIDs.remove(id) }
+        defer { releaseBusy(id) }
         await onWillReleaseWorktree?(id)
         await cleanUp(id, from: firstStep)
     }
@@ -602,6 +602,10 @@ final class TaskManager {
     }
 
     // MARK: - 輔助
+
+    private func releaseBusy(_ id: TaskID) {
+        if busyTaskIDs.remove(id) != nil { onChange?() }
+    }
 
     private func update(_ id: TaskID, _ body: (inout TaskModel) -> Void) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }

@@ -69,9 +69,11 @@ final class BotSidebarView: NSStackView {
         func entry(_ entry: BotSelection, name: String, fallback: String, count: Int = 0) -> Entry {
             let latest = center.messages(in: entry.conversation).last
             let status = center.status(in: entry.conversation)
-            let body = latest.map { ($0.reply ?? $0.content).split(whereSeparator: \.isNewline)
+            let finished = latest?.workID.flatMap { work?.work($0) }.flatMap { $0.state == .finished ? $0 : nil }
+            let body = finished?.stateText ?? latest.map { ($0.reply ?? $0.content).split(whereSeparator: \.isNewline)
                 .first.map(String.init) ?? "" } ?? fallback
-            let state: BotMessageState? = status.isWorking ? .working : latest?.state
+            let messageState = finished == nil ? latest?.state : nil
+            let state: BotMessageState? = status.isWorking ? .working : messageState
             let summary = state.flatMap { $0 == .completed ? nil : $0.botStatusText }.map { $0 + " · " + body } ?? body
             return Entry(selection: entry, name: name, summary: summary, time: latest?.time,
                          selected: entry == selection, count: count)

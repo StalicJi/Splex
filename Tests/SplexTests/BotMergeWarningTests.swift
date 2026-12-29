@@ -154,3 +154,80 @@ extension BotMergeWarningTests {
         try await first.wait { firstWindow.attachedSheet == nil && !first.tasks.isBusy(firstID) }
     }
 }
+
+extension BotMergeWarningTests {
+    func testOpenDetailRestoresActionsAndScrollAfterMergeCancellationOrFailure() async throws {
+        enum Outcome: String, CaseIterable { case cancel, rejected, conflict }
+        let actions: Set<String> = ["開啟審閱", "繼續…"]
+        let hookMessage = "SPLEX_TEST_MERGE_REJECTED"
+        for outcome in Outcome.allCases {
+            let f = try await BotWorkFixture()
+            let controller = try groupWindow(f)
+            let window = try XCTUnwrap(controller.window)
+            let id = try await f.approve(in: controller, extraFiles: 20)
+            let task = try f.task(id)
+            controller.showBotGroup(f.group.id)
+            let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+            try botButton(BotWorkTestSupport.brief.title, in: panel).performClick(nil)
+            func visibleActions() -> Set<String> {
+                Set(botViews(NSButton.self, in: panel).filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.title))
+                    .intersection(actions)
+            }
+            XCTAssertEqual(visibleActions(), actions, outcome.rawValue)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let clip = panel.scroll.contentView
+            clip.scroll(to: NSPoint(x: 0, y: 32))
+            panel.scroll.reflectScrolledClipView(clip)
+            let scrollY = clip.bounds.minY
+            XCTAssertGreaterThan(scrollY, 0, outcome.rawValue)
+
+            switch outcome {
+            case .cancel: break
+            case .rejected:
+                let hooks = f.repository.appendingPathComponent(".git/hooks")
+                try f.write("pre-commit", """
+                    #!/bin/sh
+                    [ "$(git symbolic-ref --short HEAD)" = main ] || exit 0
+                    echo \(hookMessage) >&2
+                    exit 1
+                    """, in: hooks)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                                      ofItemAtPath: hooks.appendingPathComponent("pre-commit").path)
+                try await f.run("config", "core.hooksPath", hooks.path)
+            case .conflict:
+                try f.write("sample.txt", "主線修改\n")
+                try await f.run("add", "sample.txt")
+                try await f.run("commit", "-qm", "模擬主線修改")
+            }
+            let head = try await f.run("rev-parse", "HEAD")
+            controller.mergeSelectedTask(nil)
+            try await f.wait { window.attachedSheet != nil }
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            if outcome != .conflict {
+                XCTAssertTrue(f.tasks.isBusy(task.id), outcome.rawValue)
+                XCTAssertTrue(visibleActions().isEmpty, outcome.rawValue)
+                XCTAssertEqual(clip.bounds.minY, scrollY, accuracy: 1, outcome.rawValue)
+                try botButton(outcome == .cancel ? "取消" : "合併", in: sheet.contentView).performClick(nil)
+            }
+            if outcome == .cancel {
+                try await f.wait { window.attachedSheet == nil && !f.tasks.isBusy(task.id) }
+            } else {
+                let expected = outcome == .conflict ? "和 main 有衝突，已還原合併" : "合併沒有完成，已還原"
+                try await f.wait {
+                    let texts = self.botViews(NSTextField.self, in: window.attachedSheet?.contentView).map(\.stringValue)
+                    return texts.contains(expected) && (outcome == .conflict || texts.contains { $0.contains(hookMessage) })
+                }
+                XCTAssertFalse(f.tasks.isBusy(task.id), outcome.rawValue)
+            }
+            window.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(visibleActions(), actions, outcome.rawValue)
+            XCTAssertEqual(panel.selectedWork, id, outcome.rawValue)
+            XCTAssertEqual(clip.bounds.minY, scrollY, accuracy: 1, outcome.rawValue)
+            let main = try await f.run("rev-parse", "HEAD")
+            let staged = try await f.run("diff", "--cached", "--name-only")
+            XCTAssertEqual(main, head, outcome.rawValue)
+            XCTAssertEqual(staged, "", outcome.rawValue)
+            if let alert = window.attachedSheet { window.endSheet(alert) }
+        }
+    }
+}

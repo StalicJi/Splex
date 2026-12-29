@@ -137,6 +137,35 @@ final class ReviewCommentsKeptTests: XCTestCase {
         XCTAssertEqual(book.comments(for: task.id).count, 1, "取消合併時意見保留")
     }
 
+    func testCancelMergeKeepsOrdinaryReviewDiffSelectionAndFocus() throws {
+        let scopeKey = "SplexGitChangesScope"
+        let originalScope = UserDefaults.standard.object(forKey: scopeKey)
+        UserDefaults.standard.set("singleFile", forKey: scopeKey)
+        defer { UserDefaults.standard.set(originalScope, forKey: scopeKey) }
+        let (window, task, _) = try makeController()
+        XCTAssertNil(task.botName)
+        git.headBranches[Self.worktreePath] = task.branch
+        let review = try reviewView(in: window)
+        let outline = try XCTUnwrap(descendants(of: NSOutlineView.self, in: review).first)
+        let diff = try XCTUnwrap(descendants(of: GitDiffView.self, in: review).first { !$0.isHiddenOrHasHiddenAncestor })
+        waitUntil("逐檔 diff 已載入") { !diff.rows.isEmpty && outline.selectedRow >= 0 }
+        let selection = outline.selectedRowIndexes
+        XCTAssertTrue(window.makeFirstResponder(outline))
+        let responder = try XCTUnwrap(window.firstResponder)
+        try XCTUnwrap(controller).mergeSelectedTask(nil)
+        let sheet = try expectSheet(containing: "合併任務「Fix Login」到 main", in: window)
+        func reviewCalls() -> [String] {
+            git.callNames().filter { $0 == "review" || $0 == "reviewDiff" }
+        }
+        let calls = reviewCalls()
+        XCTAssertTrue(calls.contains("reviewDiff"))
+        try button("取消", in: sheet.contentView).performClick(nil)
+        waitUntil("合併視窗關閉且已還原") { window.attachedSheet == nil && !self.tasks.isBusy(task.id) }
+        XCTAssertEqual(reviewCalls(), calls)
+        XCTAssertEqual(outline.selectedRowIndexes, selection)
+        XCTAssertTrue(window.firstResponder === responder)
+    }
+
     // MARK: - 意見數
 
     func testSidebarAndTaskBarShowUnpastedCount() throws {

@@ -1085,3 +1085,124 @@ final class TaskManagerTests: XCTestCase {
             workspaceID: workspaceID, state: state, createdAt: Date(timeIntervalSince1970: 1_760_000_000))
     }
 }
+
+extension TaskManagerTests {
+    func testReleasingBusyNotifiesOnceAfterMergeOrCleanupEnds() async throws {
+        enum Operation { case begin, cancel, finish, discard, retry }
+        enum Event: Equatable { case release, change(busy: Bool), removed(TaskRemovalReason) }
+        struct Scenario {
+            let name: String
+            let operation: Operation
+            var failures: [(String, any Error)] = []
+            var error: (any Error)?
+            var state: TaskState? = .reviewing
+            var removal: TaskRemovalReason?
+            var merged = false
+        }
+
+        let commitError = GitError.commandFailed(stderr: "hook rejected")
+        let resetError = GitError.commandFailed(stderr: "reset rejected")
+        let conflict = TaskGitError.conflicts(["a.txt"])
+        let staged = TaskGitError.stagedChanges(["別人.txt"])
+        let cleanupError = GitError.commandFailed(stderr: "locked")
+        let cleanupFailed = TaskState.cleanupFailed(step: .removeWorktree, message: "locked")
+        let scenarios = [
+            Scenario(name: "取消", operation: .cancel),
+            Scenario(name: "取消時還原失敗", operation: .cancel, failures: [("resetMerge", resetError)], error: resetError),
+            Scenario(name: "收齊失敗", operation: .begin, failures: [("commitAll", commitError)], error: commitError),
+            Scenario(name: "衝突", operation: .begin, failures: [("squashMerge", conflict)], error: conflict),
+            Scenario(name: "暫存區有修改", operation: .begin, failures: [("squashMerge", staged)], error: staged),
+            Scenario(name: "提交失敗後還原", operation: .finish, failures: [("commit", commitError)], error: commitError),
+            Scenario(name: "提交失敗且無法還原", operation: .finish,
+                     failures: [("commit", commitError), ("resetMerge", resetError)],
+                     error: TaskManagerError.mergeNotReverted("hook rejected\nreset rejected")),
+            Scenario(name: "提交後清理失敗", operation: .finish, failures: [("removeWorktree", cleanupError)],
+                     state: cleanupFailed, merged: true),
+            Scenario(name: "合併成功", operation: .finish, state: nil, removal: .merged, merged: true),
+            Scenario(name: "丟棄成功", operation: .discard, state: nil, removal: .discarded),
+            Scenario(name: "丟棄時清理失敗", operation: .discard, failures: [("removeWorktree", cleanupError)],
+                     state: cleanupFailed),
+            Scenario(name: "重試清理成功", operation: .retry, state: nil, removal: .discarded),
+            Scenario(name: "重試清理再失敗", operation: .retry, failures: [("removeWorktree", cleanupError)],
+                     state: cleanupFailed),
+        ]
+        for scenario in scenarios {
+            git = FakeTaskGit()
+            let (manager, id) = try await makeReviewingTask()
+            if scenario.operation == .retry {
+                git.fail("removeWorktree", with: cleanupError)
+                await manager.discard(id)
+                XCTAssertEqual(manager.task(id)?.state, cleanupFailed)
+            }
+
+            var events: [Event] = []
+            var lastGitCallAtRelease: String?
+            manager.onWillReleaseWorktree = { _ in
+                XCTAssertTrue(manager.isBusy(id), scenario.name)
+                events.append(.release)
+            }
+            manager.onChange = {
+                let busy = manager.isBusy(id)
+                events.append(.change(busy: busy))
+                if !busy { lastGitCallAtRelease = self.git.callNames().last }
+            }
+            manager.onTaskRemoved = { removedID, reason in
+                XCTAssertEqual(removedID, id, scenario.name)
+                XCTAssertNil(manager.task(id), scenario.name)
+                events.append(.removed(reason))
+            }
+            defer {
+                manager.onChange = nil
+                manager.onTaskRemoved = nil
+                manager.onWillReleaseWorktree = nil
+            }
+
+            if scenario.operation == .cancel || scenario.operation == .finish {
+                _ = try await manager.beginMerge(id)
+                XCTAssertTrue(manager.isBusy(id), scenario.name)
+                XCTAssertEqual(events, [.release], scenario.name)
+                events.removeAll()
+            }
+            for (method, error) in scenario.failures { git.fail(method, with: error) }
+            let saveCount = saved.count
+            do {
+                switch scenario.operation {
+                case .begin: _ = try await manager.beginMerge(id)
+                case .cancel:
+                    try await manager.cancelMerge(id)
+                    try await manager.cancelMerge(id)
+                case .finish: try await manager.finishMerge(id, message: "合併")
+                case .discard: await manager.discard(id)
+                case .retry: await manager.retryCleanup(id)
+                }
+                XCTAssertNil(scenario.error, scenario.name)
+            } catch {
+                switch scenario.error {
+                case let expected as GitError: XCTAssertEqual(error as? GitError, expected, scenario.name)
+                case let expected as TaskGitError: XCTAssertEqual(error as? TaskGitError, expected, scenario.name)
+                case let expected as TaskManagerError: XCTAssertEqual(error as? TaskManagerError, expected, scenario.name)
+                default: XCTFail("\(scenario.name)：\(error)")
+                }
+            }
+
+            let idle = Event.change(busy: false)
+            XCTAssertEqual(events.filter { $0 == idle }, [idle], scenario.name)
+            XCTAssertEqual(events.last, idle, scenario.name)
+            if let removal = scenario.removal {
+                XCTAssertEqual(Array(events.suffix(2)), [.removed(removal), idle], scenario.name)
+            }
+            if scenario.operation == .begin || scenario.operation == .discard || scenario.operation == .retry {
+                XCTAssertEqual(events.first, .release, scenario.name)
+            }
+            if scenario.operation == .cancel {
+                XCTAssertEqual(saved.count, saveCount, scenario.name)
+            }
+            if scenario.operation == .cancel || (scenario.operation == .finish && scenario.error != nil) {
+                XCTAssertEqual(lastGitCallAtRelease, "resetMerge", scenario.name)
+            }
+            XCTAssertFalse(manager.isBusy(id), scenario.name)
+            XCTAssertEqual(manager.task(id)?.state, scenario.state, scenario.name)
+            XCTAssertEqual(manager.task(id)?.mergeCommitted, scenario.state == nil ? nil : scenario.merged, scenario.name)
+        }
+    }
+}
