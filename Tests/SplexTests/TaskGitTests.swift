@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import Splex
 
@@ -339,28 +340,23 @@ final class TaskGitTests: XCTestCase {
     }
 
     func testHiddenWorktreeChangesCompareAgainstIndex() async throws {
-        let edits = ["-開頭", "含\n換行", "字面*星號", "staged", "mode", "racy", "ordinary"]
+        let edits = ["-開頭", "含\n換行", "字面*星號", "staged", "mode", "ordinary"]
         for name in edits { try write(name, "old\n") }
         try FileManager.default.createSymbolicLink(atPath: repository.appendingPathComponent("link").path,
                                                    withDestinationPath: "a.txt")
         try run("add", "-A")
         try run("commit", "-qm", "tracked cases")
         let worktree = try await makeCleanWorktree()
-        try run("update-index", "--assume-unchanged", "--", "-開頭", "字面*星號", "a.txt", "racy", in: worktree)
+        try run("update-index", "--assume-unchanged", "--", "-開頭", "字面*星號", "a.txt", in: worktree)
         try run("update-index", "--skip-worktree", "--", "含\n換行", "字面*星號", "link", "mode", in: worktree)
         try write("staged", "staged version\n", in: worktree)
         try run("add", "staged", in: worktree)
         try write("intent", "new\n", in: worktree)
         try run("add", "-N", "intent", in: worktree)
         try run("update-index", "--assume-unchanged", "--", "staged", "intent", in: worktree)
-        let index = try output("rev-parse", "--path-format=absolute", "--git-path", "index", in: worktree)
-            .trimmingCharacters(in: .newlines)
-        let indexDate = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: index)[.modificationDate] as? Date)
         for name in edits where name != "mode" {
             try write(name, "new\n", in: worktree)
         }
-        try FileManager.default.setAttributes([.modificationDate: indexDate],
-                                              ofItemAtPath: worktree.appendingPathComponent("racy").path)
         try FileManager.default.setAttributes([.posixPermissions: 0o755],
                                               ofItemAtPath: worktree.appendingPathComponent("mode").path)
         try FileManager.default.removeItem(at: worktree.appendingPathComponent("a.txt"))
@@ -369,7 +365,48 @@ final class TaskGitTests: XCTestCase {
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "b.txt")
 
         let actual = try await git.hiddenWorktreeChanges(worktree: worktree.path)
-        XCTAssertEqual(Set(actual), Set(["-開頭", "含\n換行", "字面*星號", "staged", "mode", "racy", "a.txt", "link", "intent"]))
+        XCTAssertEqual(Set(actual), Set(["-開頭", "含\n換行", "字面*星號", "staged", "mode", "a.txt", "link", "intent"]))
+    }
+
+    func testHiddenWorktreeChangesFindsInPlaceSameSecondSameSizeEdit() async throws {
+        let worktree = try await makeCleanWorktree()
+        let file = worktree.appendingPathComponent("racy")
+        let indexPath = try output("rev-parse", "--path-format=absolute", "--git-path", "index", in: worktree)
+            .trimmingCharacters(in: .newlines)
+
+        func fileInfo(_ path: String) throws -> stat {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return info
+        }
+
+        for attempt in 0..<20 {
+            // 從整秒開始，在同一秒內記錄 index stat 並就地改寫。機器忙碌時重新取樣。
+            let now = Date().timeIntervalSince1970
+            try await Task.sleep(for: .seconds(now.rounded(.up) - now + 0.01))
+            try "old\(attempt)\n".write(to: file, atomically: false, encoding: .utf8)
+            try run("add", "--", "racy", in: worktree)
+            try run("update-index", "--assume-unchanged", "--", "racy", in: worktree)
+            let before = try fileInfo(file.path)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.write(contentsOf: Data("new\(attempt)\n".utf8))
+            try handle.close()
+            let after = try fileInfo(file.path)
+            let index = try fileInfo(indexPath)
+            guard before.st_ino == after.st_ino, before.st_size == after.st_size,
+                  before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+                  index.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec else {
+                try run("update-index", "--no-assume-unchanged", "--", "racy", in: worktree)
+                continue
+            }
+
+            // 查詢時已跨秒，暫存 index 要沿用 mtime 才會觸發 Git 的內容比對。
+            try await Task.sleep(for: .milliseconds(1500))
+            let changes = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+            XCTAssertEqual(changes, ["racy"])
+            return
+        }
+        XCTFail("無法讓 index 和就地改寫後的檔案落在同一秒")
     }
 
     func testHiddenWorktreeChangesIgnoresIdenticalAndMissingSkipEntries() async throws {

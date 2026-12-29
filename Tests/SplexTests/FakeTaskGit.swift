@@ -15,6 +15,7 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     private var _heldAddWorktree: Gate?
     private var _heldBranchExists: Gate?
     private var _heldWorktreeFingerprint: Gate?
+    private var _heldHiddenChanges: Gate?
     private var _fingerprints: [String] = ["fingerprint-0"]
     private var _fingerprintCallCount = 0
     private var _completedFingerprintCount = 0
@@ -90,6 +91,12 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     func holdWorktreeFingerprint() -> Gate {
         let gate = Gate()
         lock.withLock { _heldWorktreeFingerprint = gate }
+        return gate
+    }
+
+    func holdHiddenWorktreeChanges() -> Gate {
+        let gate = Gate()
+        lock.withLock { _heldHiddenChanges = gate }
         return gate
     }
 
@@ -242,7 +249,12 @@ final class FakeTaskGit: TaskGit, @unchecked Sendable {
     }
 
     func hiddenWorktreeChanges(worktree: String) async throws -> [String] {
-        try lock.withLock {
+        let gate = lock.withLock {
+            defer { _heldHiddenChanges = nil }
+            return _heldHiddenChanges
+        }
+        await gate?.wait()
+        return try lock.withLock {
             _hiddenChangesCallCount += 1
             let method = "hiddenWorktreeChanges"
             if let error = _failures[method]?.first {

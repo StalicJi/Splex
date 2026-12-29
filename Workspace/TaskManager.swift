@@ -523,7 +523,7 @@ final class TaskManager {
             $0.mergeCommitted = true
             $0.settledCommits = [squash.commit]
         }
-        _ = await runCleanUp(id, from: .deleteWorkspace, acknowledged: .paths([]))
+        _ = await runCleanUp(id, from: .deleteWorkspace, acknowledged: .paths([]), validateBeforeClosingWorkspace: { _ in })
     }
 
     // MARK: - 丟棄與清理
@@ -569,14 +569,23 @@ final class TaskManager {
     /// 合併進行中時不動作（UI 先用 `isBusy` 擋下並說明）。
     @discardableResult
     func discard(_ id: TaskID, acknowledged: HiddenWorktreeChanges = .paths([])) async -> HiddenWorktreeChanges? {
+        await discard(id, acknowledged: acknowledged, validateBeforeClosingWorkspace: { _ in })
+    }
+
+    func discard(
+        _ id: TaskID, acknowledged: HiddenWorktreeChanges = .paths([]),
+        validateBeforeClosingWorkspace: (TaskModel) throws -> Void
+    ) async rethrows -> HiddenWorktreeChanges? {
         guard !isBusy(id), let task = task(id) else { return nil }
-        return await runCleanUp(id, from: Self.discardStart(task), acknowledged: acknowledged)
+        return try await runCleanUp(
+            id, from: Self.discardStart(task), acknowledged: acknowledged,
+            validateBeforeClosingWorkspace: validateBeforeClosingWorkspace)
     }
 
     @discardableResult
     func retryCleanup(_ id: TaskID) async -> HiddenWorktreeChanges? {
         guard !isBusy(id), case .cleanupFailed(let step, _) = task(id)?.state else { return nil }
-        return await runCleanUp(id, from: step, acknowledged: .paths([]))
+        return await runCleanUp(id, from: step, acknowledged: .paths([]), validateBeforeClosingWorkspace: { _ in })
     }
 
     private static func discardStart(_ task: TaskModel) -> CleanupStep {
@@ -597,8 +606,9 @@ final class TaskManager {
 
     /// 清理期間也算進行中，避免重試清理被連按。
     private func runCleanUp(
-        _ id: TaskID, from firstStep: CleanupStep, acknowledged: HiddenWorktreeChanges
-    ) async -> HiddenWorktreeChanges? {
+        _ id: TaskID, from firstStep: CleanupStep, acknowledged: HiddenWorktreeChanges,
+        validateBeforeClosingWorkspace: (TaskModel) throws -> Void
+    ) async rethrows -> HiddenWorktreeChanges? {
         busyTaskIDs.insert(id)
         defer { releaseBusy(id) }
         await onWillReleaseWorktree?(id)
@@ -609,29 +619,35 @@ final class TaskManager {
             }
             return blocked
         }
-        return await cleanUp(task, from: firstStep, acknowledged: acknowledged)
+        return try await cleanUp(
+            task, from: firstStep, acknowledged: acknowledged, validateBeforeClosingWorkspace: validateBeforeClosingWorkspace)
     }
 
     /// 依序：結束終端機並刪 Workspace → 移除 worktree → 刪任務 branch → 刪紀錄。
     /// 任一步失敗時停在那一步（已完成的不回復），記下錯誤，之後從那一步重試。
     private func cleanUp(
-        _ task: TaskModel, from firstStep: CleanupStep, acknowledged: HiddenWorktreeChanges
-    ) async -> HiddenWorktreeChanges? {
+        _ task: TaskModel, from firstStep: CleanupStep, acknowledged: HiddenWorktreeChanges,
+        validateBeforeClosingWorkspace: (TaskModel) throws -> Void
+    ) async rethrows -> HiddenWorktreeChanges? {
         let id = task.id
+        // CLI 在隱藏修改查詢結束後，用當下的任務同步驗證。從這裡到刪 Workspace 不能再暫停。
+        if firstStep == .deleteWorkspace {
+            guard let current = self.task(id) else { return nil }
+            try validateBeforeClosingWorkspace(current)
+        }
         for step in CleanupStep.allCases.drop(while: { $0 != firstStep }) {
             do {
                 switch step {
                 case .deleteWorkspace:
                     if workspaces.workspace(task.workspaceID) != nil { workspaces.deleteWorkspace(task.workspaceID) }
                 case .removeWorktree:
-                    if try await hasLateChanges(task) {
-                        update(id) { $0.state = .cleanupFailed(step: .removeWorktree, message: Self.lateChangesNotice(task)) }
-                        return nil
-                    }
+                    if try await preserveLateChanges(task) { return nil }
                     if let blocked = await unacknowledgedChanges(task, acknowledged: acknowledged) {
                         recordHiddenCleanupFailure(task, step: step, changes: blocked)
                         return blocked
                     }
+                    // 隱藏修改查詢期間可能又有一般修改。查完後立刻接續移除 worktree。
+                    if task.mergeCommitted, try await preserveLateChanges(task) { return nil }
                     try await git.removeWorktree(repository: task.repositoryRoot, path: task.worktreePath)
                 case .deleteBranch:
                     try await git.deleteBranch(task.branch, repository: task.repositoryRoot)
@@ -693,20 +709,23 @@ final class TaskManager {
     /// commit 訊息 sheet 開著時 agent 又寫了檔案或自己 commit：都沒收進合併，移除 worktree、刪 branch 會把它們弄丟。
     /// 已合併的任務先把殘留的檔案 commit 起來，再看任務停在哪個 commit；有沒收進去的就回傳 true，清理停下來讓使用者決定。
     /// 說明過的 commit 記進 `settledCommits`，重試時不再停。
-    private func hasLateChanges(_ task: TaskModel) async throws -> Bool {
+    private func preserveLateChanges(_ task: TaskModel) async throws -> Bool {
         guard let current = self.task(task.id), current.mergeCommitted else { return false }
         let savedLeftovers = try await git.commitAll(worktree: task.worktreePath, message: Self.lateChangesCommitMessage)
         // 舊版紀錄的任務不知道合併到哪個 commit，只能看有沒有殘留的檔案。
-        guard !current.settledCommits.isEmpty else { return savedLeftovers }
-
-        // worktree 可能不在任務 branch 上（agent 切走或 detached HEAD），兩邊都要看。
-        var tips: Set<String> = [try await git.commit(of: "HEAD", repository: task.worktreePath)]
-        if try await git.branchExists(task.branch, repository: task.repositoryRoot) {
-            tips.insert(try await git.commit(of: "refs/heads/\(task.branch)", repository: task.repositoryRoot))
+        var unsettled: Set<String> = []
+        if !current.settledCommits.isEmpty {
+            // worktree 可能不在任務 branch 上（agent 切走或 detached HEAD），兩邊都要看。
+            var tips: Set<String> = [try await git.commit(of: "HEAD", repository: task.worktreePath)]
+            if try await git.branchExists(task.branch, repository: task.repositoryRoot) {
+                tips.insert(try await git.commit(of: "refs/heads/\(task.branch)", repository: task.repositoryRoot))
+            }
+            unsettled = tips.subtracting(current.settledCommits)
+            update(task.id) { $0.settledCommits += unsettled.sorted() }
         }
-        let unsettled = tips.subtracting(current.settledCommits)
-        update(task.id) { $0.settledCommits += unsettled.sorted() }
-        return savedLeftovers || !unsettled.isEmpty
+        guard savedLeftovers || !unsettled.isEmpty else { return false }
+        update(task.id) { $0.state = .cleanupFailed(step: .removeWorktree, message: Self.lateChangesNotice(task)) }
+        return true
     }
 
     private static func lateChangesNotice(_ task: TaskModel) -> String {

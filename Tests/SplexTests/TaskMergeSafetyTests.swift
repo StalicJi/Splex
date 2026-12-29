@@ -48,9 +48,9 @@ final class TaskMergeSafetyTests: XCTestCase {
         try? FileManager.default.removeItem(at: parent)
     }
 
-    private func makeManager(document: TaskDocument) -> TaskManager {
+    private func makeManager(document: TaskDocument, git: TaskGitCLI = TaskGitCLI()) -> TaskManager {
         TaskManager(
-            workspaces: workspaces, git: TaskGitCLI(), document: document,
+            workspaces: workspaces, git: git, document: document,
             save: { [unowned self] in saved = $0 },
             directoryExists: { FileManager.default.fileExists(atPath: $0) }, now: { Date() }, flush: {})
     }
@@ -329,6 +329,44 @@ final class TaskMergeSafetyTests: XCTestCase {
         XCTAssertFalse(exists(worktree))
         XCTAssertEqual(try output("branch", "--list", "task/*"), "")
         XCTAssertEqual(try output("show", "main:new.txt"), "task\n")
+    }
+
+    func testEditDuringSecondHiddenChangesQueryIsCommittedBeforeCleanup() async throws {
+        let script = parent.appendingPathComponent("git-write-during-query")
+        // 只在合併後的第二次隱藏修改查詢寫檔，第一次一般修改檢查此時已完成。
+        try #"""
+            #!/bin/sh
+            fixture="$(dirname "$0")"
+            case " $* " in
+                *" ls-files -v -z "*)
+                    if [ -f "$fixture/armed" ]; then
+                        if [ -f "$fixture/queried" ]; then
+                            printf 'written during hidden query\n' > "$2/late-during-query.txt" || exit 1
+                        else
+                            touch "$fixture/queried" || exit 1
+                        fi
+                    fi
+                    ;;
+            esac
+            exec /usr/bin/git "$@"
+            """#.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        manager = makeManager(document: saved, git: TaskGitCLI(runner: GitCommandRunner(executable: script)))
+        let task = try XCTUnwrap(manager.task(id))
+        _ = try await manager.beginMerge(id)
+        try Data().write(to: parent.appendingPathComponent("armed"))
+
+        try await manager.finishMerge(id, message: "m")
+
+        XCTAssertFalse(manager.isBusy(id))
+        XCTAssertFalse(try output("branch", "--list", task.branch).isEmpty)
+        XCTAssertTrue(exists(worktree))
+        guard case .cleanupFailed(.removeWorktree, let message)? = manager.task(id)?.state else {
+            return XCTFail("應保留清理未完成的紀錄")
+        }
+        XCTAssertTrue(message.contains("合併之後任務又有新的修改"), message)
+        XCTAssertEqual(try output("show", "\(task.branch):late-during-query.txt"), "written during hidden query\n")
+        XCTAssertEqual(try output("status", "--porcelain", in: worktree), "")
     }
 
     func testCommitMadeByAgentDuringMergeIsKept() async throws {

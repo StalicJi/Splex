@@ -40,21 +40,25 @@ final class TaskDiscarder {
         if work.uncommittedCount > 0 { throw TaskDiscardError.uncommittedChanges(count: work.uncommittedCount) }
         if work.unsettledCommitCount > 0 { throw TaskDiscardError.unsettledCommits(count: work.unsettledCommitCount) }
 
-        // git 查詢期間 agent 可能又開始工作、使用者可能開始合併或開了 Tab agent：在 MainActor 上再檢查一次就直接丟。
+        // 前置查詢與清理內的隱藏修改查詢都會暫停，兩次都要重新核對條件。
         guard let current = tasks.task(task.id) else { throw TaskManagerError.notFound }
         try checkWithoutGit(current, by: requesterPane)
-        let blocked = await tasks.discard(current.id)
+        let blocked = try await tasks.discard(current.id) { latest in
+            try checkWithoutGit(latest, by: requesterPane, ownsCleanup: true)
+        }
         if case .cleanupFailed(let step, let message) = tasks.task(current.id)?.state {
             throw TaskDiscardError.cleanupFailed(step: step, message: message)
         }
         if let blocked { throw TaskDiscardError.hiddenChanges(blocked) }
     }
 
-    private func checkWithoutGit(_ task: TaskModel, by requesterPane: PaneID) throws(TaskDiscardError) {
+    private func checkWithoutGit(
+        _ task: TaskModel, by requesterPane: PaneID, ownsCleanup: Bool = false
+    ) throws(TaskDiscardError) {
         guard task.origin?.paneID == requesterPane else { throw .notOpener }
         switch task.state {
         case .working, .reviewing:
-            guard !tasks.isBusy(task.id) else { throw .notActive(state: "合併或清理中") }
+            guard ownsCleanup || !tasks.isBusy(task.id) else { throw .notActive(state: "合併或清理中") }
         case .missing, .cleanupFailed:
             throw .notActive(state: AgentSummaries.stateName(task.state))
         }

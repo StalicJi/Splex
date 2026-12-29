@@ -482,7 +482,7 @@ enum ControlErrorCode: String, Codable, Sendable, Equatable {
     case forbidden
     /// `tab.close`、`task.discard`：agent 還在工作、在等使用者，或看不出是否停下來。
     case agentNotStopped = "agent_not_stopped"
-    /// `task.discard`：任務還有沒收好的東西（未 commit 的檔案、沒合併的 commit、worktree 裡的 Tab agent），
+    /// `task.discard`：任務還有沒收好的東西（未 commit 的檔案、被 Git 標記隱藏的修改、沒合併的 commit、worktree 裡的 Tab agent），
     /// 或狀態不能由 CLI 丟棄（清理失敗、遺失、合併中）。
     case notDiscardable = "not_discardable"
     case `internal`
