@@ -177,17 +177,16 @@ struct BotSidebarEntry: Equatable {
     struct Summary: Equatable {
         enum Content: Equatable {
             case plain(String)
-            case workingMembers(String)
+            case namedStatus(names: String, suffix: String)
         }
 
-        static let workingSuffix = " · 工作中"
         let content: Content
         var time: Date? = nil
 
         var text: String {
             switch content {
             case .plain(let text): text
-            case .workingMembers(let names): names + Self.workingSuffix
+            case .namedStatus(let names, let suffix): names + suffix
             }
         }
 
@@ -197,8 +196,8 @@ struct BotSidebarEntry: Equatable {
             self.time = time
         }
 
-        init(workingNames: String, time: Date?) {
-            content = .workingMembers(workingNames)
+        init(names: String, suffix: String, time: Date?) {
+            content = .namedStatus(names: names, suffix: suffix)
             self.time = time
         }
 
@@ -282,7 +281,7 @@ struct BotSidebarGroup {
             visibleSummary = .init(text: "目前對話：\(selected.bot.name)", time: selected.summary.time)
         } else if !working.isEmpty {
             let names = working.map(\.bot.name).joined(separator: "、")
-            visibleSummary = .init(workingNames: names, time: working.compactMap(\.summary.time).max())
+            visibleSummary = .init(names: names, suffix: " · 工作中", time: working.compactMap(\.summary.time).max())
         } else {
             visibleSummary = summary
         }
@@ -329,11 +328,12 @@ struct BotSidebarGroup {
               let worker = members.first(where: { $0.bot.id == message.botID }) else { return nil }
         switch job.state {
         case .developing:
-            let returned = job.rounds.dropLast().last?.verdict == .returnForChanges
-            let text = returned ? "退回修正，第 \(job.rejectionCount) 次" : "\(worker.bot.name)開發中"
-            return .init(text: text, time: message.time)
+            if job.rounds.dropLast().last?.verdict == .returnForChanges {
+                return .init(text: "退回修正，第 \(job.rejectionCount) 次", time: message.time)
+            }
+            return .init(names: worker.bot.name, suffix: "開發中", time: message.time)
         case .reviewing:
-            return .init(text: "\(worker.bot.name)審查中", time: message.time)
+            return .init(names: worker.bot.name, suffix: "審查中", time: message.time)
         default:
             return nil
         }

@@ -131,6 +131,34 @@ final class BotSidebarTreeTests: XCTestCase {
         XCTAssertEqual(after.bots, saved.bots)
     }
 
+    func testReloadKeepsFirstGroupAndBotRowsWhenDocumentHasDuplicateIDs() async throws {
+        let f = try await BotWorkFixture()
+        let ignoredMember = try f.makeBot("留在單獨清單")
+        let secondDeveloper = try f.makeBot("另一位開發者")
+        let solo = try f.makeBot("文件助理")
+        var duplicateSolo = solo
+        duplicateSolo.configuration.name = "重複的文件助理"
+        var saved = try BotRepository.decode(Data(contentsOf: f.botStore.fileURL))
+        saved.bots.append(duplicateSolo)
+        saved.groups += [
+            BotGroup(id: f.group.id, name: "重複的小組", leadID: f.group.leadID,
+                     developerID: ignoredMember.id, projectID: f.group.projectID),
+            BotGroup(id: .init(), name: "另一個小組", leadID: f.group.leadID,
+                     developerID: secondDeveloper.id, projectID: f.group.projectID),
+        ]
+        try f.botStore.save(saved)
+        let before = try Data(contentsOf: f.botStore.fileURL)
+        f.reload()
+
+        let host = try groupWindow(f)
+        let sidebar = try sidebar(in: host)
+        let expected = ["測試小組", "總監", "主程", "另一個小組", secondDeveloper.name, ignoredMember.name, solo.name]
+        XCTAssertEqual(names(in: sidebar), expected)
+        host.showBotGroup(f.group.id)
+        XCTAssertEqual(names(in: sidebar), expected)
+        XCTAssertEqual(try Data(contentsOf: f.botStore.fileURL), before)
+    }
+
     func testMenuCollapseRevealsGroupTakingFocusWithoutScrollingOnBackgroundUpdate() async throws {
         let f = try await BotWorkFixture()
         for index in 1...8 { _ = try f.makeBot("助理 \(index)") }
@@ -198,6 +226,59 @@ final class BotSidebarTreeTests: XCTestCase {
         XCTAssertLessThanOrEqual(textFrame.maxX, toggle.convert(toggle.bounds, to: group).minX + 0.5)
     }
 
+    func testNarrowGroupKeepsDevelopmentAndReviewSuffixesVisibleForLongNames() async throws {
+        let leadName = String(repeating: "審", count: 20)
+        let developerName = String(repeating: "開", count: 20)
+        let f = try await BotWorkFixture(leadName: leadName, developerName: developerName)
+        let host = try groupWindow(f)
+        let split = try XCTUnwrap(host.window?.contentViewController as? NSSplitViewController)
+        split.splitView.setPosition(220, ofDividerAt: 0)
+        let sidebar = try sidebar(in: host)
+        let toggle = try disclosure(in: sidebar)
+        let id = try f.plan(start: false)
+        try XCTUnwrap(host.botWork).start(id)
+        let developer = try await f.runner(0)
+        defer { developer.finish(.stopped) }
+        let group = try row("測試小組", in: sidebar)
+        XCTAssertEqual(split.splitViewItems[0].viewController.view.bounds.width, 220, accuracy: 0.5)
+
+        func assertVisibleSuffix(_ status: String, after name: String) {
+            host.window?.contentView?.layoutSubtreeIfNeeded()
+            let context = "\(status)／\(toggle.accessibilityValue() as? String ?? "")"
+            let full = name + status
+            XCTAssertTrue(group.toolTip?.contains(full) == true, context)
+            XCTAssertTrue(group.accessibilityLabel()?.contains(full) == true, context)
+            let fields = botViews(NSTextField.self, in: group)
+            if let combined = fields.first(where: { $0.stringValue == full }) {
+                XCTAssertGreaterThanOrEqual(combined.frame.width + 0.5, combined.intrinsicContentSize.width, context)
+                return
+            }
+            guard let member = fields.first(where: { $0.stringValue == name }),
+                  let suffix = fields.first(where: { $0.stringValue == status }), let line = suffix.superview else {
+                XCTFail(context)
+                return
+            }
+            XCTAssertEqual(member.lineBreakMode, .byTruncatingTail, context)
+            XCTAssertGreaterThan(member.frame.width, 0, context)
+            XCTAssertLessThan(member.frame.width, member.intrinsicContentSize.width, context)
+            XCTAssertGreaterThanOrEqual(suffix.frame.width + 0.5, suffix.intrinsicContentSize.width, context)
+            let textFrame = line.convert(suffix.alignmentRect(forFrame: suffix.frame), to: group)
+            XCTAssertTrue(group.bounds.contains(textFrame), context)
+            XCTAssertLessThanOrEqual(textFrame.maxX, toggle.convert(toggle.bounds, to: group).minX + 0.5, context)
+        }
+        assertVisibleSuffix("開發中", after: developerName)
+        toggle.performClick(nil)
+        assertVisibleSuffix("開發中", after: developerName)
+
+        try f.write("sample.txt", "工作修改\n", in: XCTUnwrap(developer.request?.directory))
+        try developer.develop()
+        let reviewer = try await f.runner(1)
+        defer { reviewer.finish(.stopped) }
+        assertVisibleSuffix("審查中", after: leadName)
+        toggle.performClick(nil)
+        assertVisibleSuffix("審查中", after: leadName)
+    }
+
     func testCollapsedSummaryNamesSecondMemberThenBothWorkingDirectly() async throws {
         let f = try await BotWorkFixture()
         let sidebar = try sidebar(in: groupWindow(f))
@@ -206,12 +287,12 @@ final class BotSidebarTreeTests: XCTestCase {
         try f.center.send("開發者的單獨對話", to: f.group.developerID)
         let developer = try await f.runner(0)
         defer { developer.finish(.stopped) }
-        XCTAssertTrue(hasWorkingSummary("主程", in: group))
+        XCTAssertTrue(hasNamedSummary("主程", suffix: " · 工作中", in: group))
 
         try f.center.send("負責人的單獨對話", to: f.group.leadID)
         let lead = try await f.runner(1)
         defer { lead.finish(.stopped) }
-        XCTAssertTrue(hasWorkingSummary("總監、主程", in: group))
+        XCTAssertTrue(hasNamedSummary("總監、主程", suffix: " · 工作中", in: group))
     }
 
     func testGroupSummaryTracksTheActiveTurnThroughQueuedChatAndReview() async throws {
@@ -228,19 +309,19 @@ final class BotSidebarTreeTests: XCTestCase {
         XCTAssertTrue(labels(in: group).contains("建立任務中"))
         let developer = try await f.runner(0)
         defer { developer.finish(.stopped) }
-        XCTAssertTrue(labels(in: group).contains("主程開發中"))
+        XCTAssertTrue(hasNamedSummary("主程", suffix: "開發中", in: group))
         try work.send("插話", in: f.group.id)
-        XCTAssertTrue(labels(in: group).contains("主程開發中"))
+        XCTAssertTrue(hasNamedSummary("主程", suffix: "開發中", in: group))
         XCTAssertTrue(labels(in: try row("主程", in: sidebar)).contains("工作中"))
 
         let toggle = try disclosure(in: sidebar)
         toggle.performClick(nil)
-        XCTAssertTrue(labels(in: group).contains("主程開發中"))
+        XCTAssertTrue(hasNamedSummary("主程", suffix: "開發中", in: group))
         let lead = try XCTUnwrap(f.center.bots.first { $0.id == f.group.leadID })
         try f.center.send("單獨問答", to: lead.id)
         let direct = try await f.runner(1)
         defer { direct.finish(.stopped) }
-        XCTAssertTrue(hasWorkingSummary("總監", in: group))
+        XCTAssertTrue(hasNamedSummary("總監", suffix: " · 工作中", in: group))
         XCTAssertTrue(group.toolTip?.contains("主程開發中") == true)
         XCTAssertTrue(group.accessibilityLabel()?.contains("主程開發中") == true)
         host.showBot(lead.id)
@@ -263,7 +344,7 @@ final class BotSidebarTreeTests: XCTestCase {
         check.finish(.passed)
         let reviewer = try await f.runner(3)
         defer { reviewer.finish(.stopped) }
-        XCTAssertTrue(labels(in: group).contains("總監審查中"))
+        XCTAssertTrue(hasNamedSummary("總監", suffix: "審查中", in: group))
         XCTAssertTrue(f.center.works.contains { $0.brief.title == "另一件" && $0.state == .planned })
         try reviewer.review(.returnForChanges, reason: "加上換行")
         let retry = try await f.runner(4)
@@ -297,7 +378,7 @@ final class BotSidebarTreeTests: XCTestCase {
         let developer = try await f.runner(0)
         defer { developer.finish(.stopped) }
         f.center.updateWorks({ _ in }, notice: (group, plan.id, .init(kind: .dispatch, text: "已另存規劃")))
-        XCTAssertTrue(labels(in: row).contains("總監開發中"))
+        XCTAssertTrue(hasNamedSummary("總監", suffix: "開發中", in: row))
         XCTAssertTrue(labels(in: try self.row("總監", in: sidebar)).contains("工作中"))
         developer.finish(.stopped)
         try await f.wait { !f.center.status(in: group.conversationID).isWorking }
@@ -365,9 +446,8 @@ final class BotSidebarTreeTests: XCTestCase {
         rows(in: sidebar).filter { $0.accessibilityValue() as? String == "已選取" }
     }
 
-    private func hasWorkingSummary(_ names: String, in group: NSButton) -> Bool {
+    private func hasNamedSummary(_ names: String, suffix: String, in group: NSButton) -> Bool {
         let fields = labels(in: group)
-        let suffix = " · 工作中"
         return fields.contains(names + suffix) || zip(fields, fields.dropFirst()).contains {
             $0.0 == names && $0.1 == suffix
         }

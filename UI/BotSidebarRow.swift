@@ -11,7 +11,7 @@ final class BotSidebarRow: NSView {
     private let disclosure: BotSidebarDisclosure?
     private let title = BotUI.label("")
     private let detail = BotUI.label("", subdued: true)
-    private let workingSuffix = BotUI.label(BotSidebarEntry.Summary.workingSuffix, subdued: true)
+    private let statusSuffix = BotUI.label("", subdued: true)
     private let stamp = Typography.dataLabel()
     private let badge = StatusBadge()
     private let avatarSlot = NSView()
@@ -44,8 +44,8 @@ final class BotSidebarRow: NSView {
         top.spacing = Spacing.tight
         let summary: NSView
         if disclosure != nil {
-            workingSuffix.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let summaryLine = NSStackView(views: [detail, workingSuffix])
+            statusSuffix.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let summaryLine = NSStackView(views: [detail, statusSuffix])
             summaryLine.alignment = .centerY
             summaryLine.spacing = 0
             summary = summaryLine
@@ -129,10 +129,11 @@ final class BotSidebarRow: NSView {
         switch entry.summary.content {
         case .plain(let text):
             detail.stringValue = text
-            workingSuffix.isHidden = true
-        case .workingMembers(let names):
+            statusSuffix.isHidden = true
+        case .namedStatus(let names, let suffix):
             detail.stringValue = names
-            workingSuffix.isHidden = false
+            statusSuffix.stringValue = suffix
+            statusSuffix.isHidden = false
         }
         stamp.stringValue = entry.role.map { entry.working ? "工作中" : $0 } ?? entry.stamp
         badge.status = entry.working ? .running : nil

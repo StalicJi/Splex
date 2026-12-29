@@ -59,21 +59,32 @@ final class BotSidebarView: NSStackView {
 
     func show(_ center: BotCenter, work: BotWorkCoordinator?, selection: BotSelection?) {
         let groups = work.map { work in work.groups.map { BotSidebarGroup.make($0, center: center, work: work) } } ?? []
-        let grouped = Set(groups.flatMap { $0.members.map(\.bot.id) })
-        let standalone = center.bots.filter { !grouped.contains($0.id) }.map { bot in
-            let item = BotSelection.bot(bot.id)
-            let summary = BotSidebarEntry.Summary(conversation: item.conversation, center: center,
-                                                  fallback: bot.agent.botDisplayName)
-            return BotSidebarEntry(selection: item, name: bot.name, summary: summary,
-                                   avatar: .bot(bot.avatar), selected: item == selection)
+        show(groups: groups, selection: selection) { claimed in
+            center.bots.compactMap { bot in
+                let item = BotSelection.bot(bot.id)
+                guard claimed.insert(item).inserted else { return nil }
+                let summary = BotSidebarEntry.Summary(conversation: item.conversation, center: center,
+                                                      fallback: bot.agent.botDisplayName)
+                return BotSidebarEntry(selection: item, name: bot.name, summary: summary,
+                                       avatar: .bot(bot.avatar), selected: item == selection)
+            }
         }
-        show(groups: groups, standalone: standalone, selection: selection)
     }
 
     func show(groups: [BotSidebarGroup], standalone: [BotSidebarEntry], selection: BotSelection?) {
+        show(groups: groups, selection: selection) { claimed in
+            standalone.filter { claimed.insert($0.selection).inserted }
+        }
+    }
+
+    private func show(groups: [BotSidebarGroup], selection: BotSelection?,
+                      standaloneEntries: (inout Set<BotSelection>) -> [BotSidebarEntry]) {
         var claimed = Set<BotSelection>()
-        let entries = groups.flatMap { $0.entries(selection: selection, claiming: &claimed) }
-            + standalone.filter { claimed.insert($0.selection).inserted }
+        let groupEntries = groups.flatMap { group -> [BotSidebarEntry] in
+            guard claimed.insert(.group(group.id)).inserted else { return [] }
+            return group.entries(selection: selection, claiming: &claimed)
+        }
+        let entries = groupEntries + standaloneEntries(&claimed)
         let nextOrder = entries.map(\.selection)
         let visible = Set(nextOrder)
         let existingOrder = order.filter { visible.contains($0) }
