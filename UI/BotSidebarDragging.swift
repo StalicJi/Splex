@@ -13,6 +13,7 @@ final class BotSidebarDrag: NSObject, NSDraggingSource {
     var before: BotSelection?
     var location: NSPoint?
     var scrolling: Timer?
+    weak var focusBeforeHiding: NSView?
 
     init(sidebar: BotSidebarView, item: BotSelection, blocks: [BotSelection: [BotSidebarRow]], frame: NSRect) {
         self.sidebar = sidebar
@@ -126,6 +127,10 @@ extension BotSidebarView {
             return point.y < frame.midY
         }
         if dropGap.superview == nil || drag.before != before {
+            if dropGap.superview == nil, let responder = window?.firstResponder as? NSView,
+               drag.block.contains(where: { responder.isDescendant(of: $0) }) {
+                drag.focusBeforeHiding = responder
+            }
             dropGap.removeFromSuperview()
             drag.before = before
             drag.block.forEach { $0.isHidden = true }
@@ -153,6 +158,12 @@ extension BotSidebarView {
 
     func leaveDrop() {
         guard let drag else { return }
+        clearDrop(drag)
+        restoreFocus(drag)
+    }
+
+    private func clearDrop(_ drag: BotSidebarDrag) {
+        if let window, window.firstResponder !== window { drag.focusBeforeHiding = nil }
         drag.scrolling?.invalidate()
         drag.scrolling = nil
         drag.location = nil
@@ -160,22 +171,33 @@ extension BotSidebarView {
         drag.block.forEach { $0.isHidden = false }
     }
 
+    private func restoreFocus(_ drag: BotSidebarDrag) {
+        defer { drag.focusBeforeHiding = nil }
+        // 列被隱藏時 AppKit 把焦點交回視窗。已有其他回應者時保留使用者的焦點。
+        guard let window, window.firstResponder === window, window.attachedSheet == nil,
+              let responder = drag.focusBeforeHiding, responder.window === window,
+              !responder.isHiddenOrHasHiddenAncestor else { return }
+        window.makeFirstResponder(responder)
+    }
+
     func completeDrop(_ sender: any NSDraggingInfo) -> Bool {
         guard let drag, accepts(sender), positionGap(at: sender.draggingLocation, for: drag) else { return false }
         let others = drag.topLevel.filter { $0 != drag.item }
         let originalNext = drag.topLevel.drop(while: { $0 != drag.item }).dropFirst().first
         let candidates = drag.before.map { anchor in Array(others.drop(while: { $0 != anchor })) } ?? []
-        leaveDrop()
+        clearDrop(drag)
         self.drag = nil
-        if drag.before != originalNext { _ = onMove?(drag.item, candidates) }
+        let accepted = drag.before == originalNext || onMove?(drag.item, candidates) == true
         applyDeferredEntries()
-        return true
+        restoreFocus(drag)
+        return accepted
     }
 
     func finishDrag(_ drag: BotSidebarDrag) {
         guard self.drag === drag else { return }
-        leaveDrop()
+        clearDrop(drag)
         self.drag = nil
         applyDeferredEntries()
+        restoreFocus(drag)
     }
 }

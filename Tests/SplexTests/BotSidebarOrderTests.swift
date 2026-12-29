@@ -170,6 +170,108 @@ final class BotSidebarOrderTests: XCTestCase {
         try assertVisible(moved, in: sidebar)
     }
 
+    func testDragRestoresFocusAfterDropCancelAndExitUnlessFocusMoved() async throws {
+        let f = try await BotWorkFixture()
+        let group = BotSelection.group(f.group.id)
+        let first = BotSelection.bot(try f.makeBot("丙").id)
+        let second = BotSelection.bot(try f.makeBot("丁").id)
+        let host = try groupWindow(f)
+        let sidebar = try sidebar(in: host)
+        let window = try XCTUnwrap(host.window)
+        let groupRow = try row(group, in: sidebar)
+        let member = try row(.bot(f.group.leadID), in: sidebar).button
+        let disclosure = try XCTUnwrap(botViews(NSButton.self, in: groupRow).first {
+            $0.accessibilityLabel()?.hasPrefix("收合 ") == true
+        })
+        let solo = try row(first, in: sidebar).button
+        let other = try row(second, in: sidebar).button
+        func begin(_ item: BotSelection, focused button: NSButton, near target: BotSelection,
+                   below: Bool = false) throws -> (BotSidebarDrag, BotDropInfo) {
+            XCTAssertTrue(window.makeFirstResponder(button))
+            let point = try midpoint(target, sidebar, below: below)
+            let source = try XCTUnwrap(sidebar.makeDrag(item))
+            let info = try BotDropInfo(source, at: point)
+            XCTAssertEqual(sidebar.draggingEntered(info), .move)
+            return (source, info)
+        }
+
+        let (_, drop) = try begin(group, focused: groupRow.button, near: second, below: true)
+        XCTAssertTrue(sidebar.performDragOperation(drop))
+        XCTAssertTrue(window.firstResponder === groupRow.button, "放下後回到小組按鈕")
+
+        let (cancel, _) = try begin(group, focused: member, near: first)
+        sidebar.finishDrag(cancel)
+        XCTAssertTrue(window.firstResponder === member, "取消後回到成員按鈕")
+
+        let (exit, info) = try begin(group, focused: disclosure, near: first)
+        sidebar.draggingExited(info)
+        XCTAssertTrue(window.firstResponder === disclosure, "拖出清單後回到收合按鈕")
+        sidebar.finishDrag(exit)
+
+        let (changed, _) = try begin(first, focused: solo, near: second, below: true)
+        XCTAssertTrue(window.makeFirstResponder(other))
+        sidebar.finishDrag(changed)
+        XCTAssertTrue(window.firstResponder === other, "保留使用者移過去的焦點")
+
+        let (soloCancel, _) = try begin(first, focused: solo, near: second, below: true)
+        sidebar.finishDrag(soloCancel)
+        XCTAssertTrue(window.firstResponder === solo, "取消後回到單獨 Bot 按鈕")
+
+        let (removedFocus, _) = try begin(first, focused: solo, near: second, below: true)
+        XCTAssertTrue(window.makeFirstResponder(other))
+        try f.center.delete(BotID(second.uuid))
+        sidebar.finishDrag(removedFocus)
+        XCTAssertFalse(window.firstResponder === solo, "焦點移到另一列後，即使該列被刪除也不搶回")
+
+        let (deleted, _) = try begin(first, focused: solo, near: group, below: true)
+        try f.center.delete(BotID(first.uuid))
+        sidebar.finishDrag(deleted)
+        XCTAssertNil(solo.window)
+        XCTAssertFalse(window.firstResponder === solo)
+    }
+
+    func testMoveMenuScrollsFocusedConversationRowIntoViewInLongList() throws {
+        let f = try BotCenterFixture()
+        let bots = try (1...9).map { try f.createBot("助理 \($0)") }
+        let host = try botTestWindow(center: f.center, workspaceCount: 5)
+        let sidebar = try sidebar(in: host.controller)
+        let moved = try row(.bot(bots[0].id), in: sidebar)
+        moved.button.performClick(nil)
+        let clip = sidebar.scroll.contentView
+        XCTAssertGreaterThan(clip.documentRect.height, clip.bounds.height)
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 0.5)
+        let down = try groupAction(.moveDown)
+        for _ in bots.dropFirst() {
+            XCTAssertTrue(host.controller.validateMenuItem(down))
+            host.controller.groupBotAction(down)
+            try assertVisible(moved, in: sidebar)
+        }
+        XCTAssertGreaterThan(clip.bounds.minY, 0)
+        XCTAssertEqual(visibleRows(sidebar).last?.entry.selection, .bot(bots[0].id))
+    }
+
+    func testDropRejectedByAttachedSheetCleansUpAndPreservesOrder() async throws {
+        let f = try await BotWorkFixture()
+        let solo = BotSelection.bot(try f.makeBot("單獨 Bot").id)
+        let host = try groupWindow(f)
+        let sidebar = try sidebar(in: host)
+        let point = try midpoint(.group(f.group.id), sidebar)
+        let source = try XCTUnwrap(sidebar.makeDrag(solo))
+        let info = try BotDropInfo(source, at: point)
+        XCTAssertEqual(sidebar.draggingEntered(info), .move)
+        XCTAssertTrue(source.block.allSatisfy(\.isHidden))
+        let saved = try Data(contentsOf: f.botStore.fileURL)
+        let before = f.center.sidebarSelections
+        host.newBot(nil)
+        try await f.wait { host.window?.attachedSheet != nil }
+        XCTAssertFalse(sidebar.performDragOperation(info))
+        XCTAssertNil(sidebar.drag)
+        XCTAssertNil(sidebar.dropGap.superview)
+        XCTAssertFalse(source.block.contains(where: \.isHidden))
+        XCTAssertEqual(f.center.sidebarSelections, before)
+        XCTAssertEqual(try Data(contentsOf: f.botStore.fileURL), saved)
+    }
+
     func testDuringDragRefreshesTextAndDefersStructureUntilDropOrCancel() async throws {
         for scenario in 0..<4 {
             let f = try await BotWorkFixture()
@@ -213,7 +315,7 @@ final class BotSidebarOrderTests: XCTestCase {
                 let next = try XCTUnwrap(sidebar.makeDrag(dragged))
                 sidebar.finishDrag(next)
             } else {
-                XCTAssertTrue(sidebar.performDragOperation(info))
+                XCTAssertEqual(sidebar.performDragOperation(info), scenario != 2)
             }
             XCTAssertNil(sidebar.dropGap.superview)
             XCTAssertEqual(visibleRows(sidebar).filter { $0.entry.parent == nil }.map(\.entry.selection), expected)
@@ -270,6 +372,45 @@ final class BotSidebarOrderTests: XCTestCase {
             XCTAssertEqual(visibleRows(sidebar).filter { $0.entry.parent == nil }.map(\.entry.selection), expected)
             XCTAssertEqual(f.center.sidebarSelections, expected)
         }
+    }
+
+    func testMembershipChangesRefreshMoveAvailabilityAndMouseDrag() async throws {
+        let f = try await BotWorkFixture()
+        let lead = try f.makeBot("新增負責人")
+        let developer = try f.makeBot("新增開發者")
+        let host = try groupWindow(f)
+        let sidebar = try sidebar(in: host)
+        let window = try XCTUnwrap(host.window)
+        window.makeKeyAndOrderFront(nil)
+        let moves = try [groupAction(.moveUp), groupAction(.moveDown)]
+        var started: BotSelection?
+        sidebar.beginDragSession = { [weak sidebar] source, _, _ in
+            started = source.item
+            sidebar?.finishDrag(source)
+        }
+        func check(_ bot: Bot, canDrag: Bool, enabled: [Bool]) throws {
+            let item = BotSelection.bot(bot.id)
+            let row = try row(item, in: sidebar)
+            row.button.performClick(nil)
+            XCTAssertEqual(moves.map(host.validateMenuItem), enabled)
+            let context = try XCTUnwrap(row.button.menu).items.filter { $0.representedObject is BotAction }
+            XCTAssertEqual(context.map(row.validateMenuItem), canDrag ? enabled : [])
+            let available = zip(enabled, ["上移", "下移"]).compactMap { $0 ? $1 : nil }
+            XCTAssertEqual((row.button.accessibilityCustomActions() ?? []).map(\.name), available)
+            row.scrollToVisible(row.bounds)
+            started = nil
+            try mouse(row.button, distance: 6, in: window)
+            XCTAssertEqual(started, canDrag ? item : nil)
+        }
+
+        try check(lead, canDrag: true, enabled: [true, true])
+        try check(developer, canDrag: true, enabled: [true, false])
+        let work = try XCTUnwrap(host.botWork)
+        let group = try await work.createGroup(name: "新增小組", leadID: lead.id, developerID: developer.id)
+        for member in [lead, developer] { try check(member, canDrag: false, enabled: [false, false]) }
+        try work.deleteGroup(group.id)
+        try check(lead, canDrag: true, enabled: [true, true])
+        try check(developer, canDrag: true, enabled: [true, false])
     }
 
     func testOrderModelAppendsNewItemsAndReplacesRemovedGroupWithItsMembers() throws {
