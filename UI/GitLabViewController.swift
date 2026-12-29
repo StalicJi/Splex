@@ -204,7 +204,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     private func buildBody(in root: NSView) {
         let separator = NSBox()
         separator.boxType = .separator
-        let body = NSView()
+        let controls = listView.controls
+        let body = GitLabBodyView(listView: listView)
         splitView.isVertical = true
         splitView.dividerStyle = .thin
         splitView.delegate = self
@@ -221,7 +222,6 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             subview.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(subview)
         }
-        let controls = listView.controls
         for subview in [controls, splitView, messageView] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             body.addSubview(subview)
@@ -238,7 +238,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             controlWidth,
             splitView.leadingAnchor.constraint(equalTo: body.leadingAnchor),
             splitView.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-            splitView.topAnchor.constraint(equalTo: controls.bottomAnchor),
+            splitView.topAnchor.constraint(equalTo: body.topAnchor),
             splitView.bottomAnchor.constraint(equalTo: body.bottomAnchor),
             messageView.leadingAnchor.constraint(equalTo: body.leadingAnchor),
             messageView.trailingAnchor.constraint(equalTo: body.trailingAnchor),
@@ -258,6 +258,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
             body.topAnchor.constraint(equalTo: separator.bottomAnchor),
             body.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
+        listView.placeRows(below: controls)
     }
 
     private func wireCallbacks() {
@@ -1005,6 +1006,36 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         let height = splitView.bounds.height
         list.frame = NSRect(x: 0, y: 0, width: listWidth, height: height)
         detail.frame = NSRect(x: listWidth + divider, y: 0, width: max(total - listWidth - divider, 0), height: height)
+    }
+}
+
+/// 搜尋與篩選列和分欄重疊，讓實際點到的控制項先處理點擊。
+@MainActor
+private final class GitLabBodyView: NSView {
+    private let controls: NSView
+
+    init(listView: GitLabListView) {
+        controls = listView.controls
+        super.init(frame: .zero)
+        // 搜尋框用內部 View 接點擊，視窗要從該 View 找到可供讀取的搜尋框。
+        let search = listView.searchField
+        search.setAccessibilityElement(true)
+        search.setAccessibilityRole(.textField)
+        search.setAccessibilitySubrole(.searchField)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("GitLabBodyView 不支援從 Interface Builder 建立")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let localPoint = convert(point, from: superview)
+        if !controls.isHidden, bounds.contains(localPoint),
+           let hit = controls.hitTest(localPoint), hit !== controls {
+            return hit
+        }
+        return super.hitTest(point)
     }
 }
 

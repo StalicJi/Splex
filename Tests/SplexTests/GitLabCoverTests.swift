@@ -1109,6 +1109,102 @@ private struct NotARepository: GitRepository {
 }
 
 extension GitLabCoverTests {
+    func testIssueKeyboardAndAccessibilityOrder() async throws {
+        let (controller, window) = try makeController()
+        let issues = try contentController(of: window).gitLab
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let sidebarItem = try XCTUnwrap(split.splitViewItems.first)
+        sidebarItem.isCollapsed = false
+        XCTAssertTrue(controller.isSidebarVisible)
+        let sidebar = sidebarItem.viewController.view
+        window.setContentSize(NSSize(width: 1200, height: 800))
+        window.center()
+        window.orderBack(nil)
+        controller.toggleGitLab(nil)
+        try await waitForIssueFilterState {
+            if case .loaded? = self.board.notesState(for: 1) { return self.board.selectedItem?.id == 1 }
+            return false
+        }
+        window.layoutIfNeeded()
+        let root = try XCTUnwrap(window.contentView)
+        root.layoutSubtreeIfNeeded()
+        window.recalculateKeyViewLoop()
+
+        let list = issues.listView
+        let search = list.searchField
+        let filter = list.filterControl
+        let find = try menuItem(forKey: "f", .command)
+        XCTAssertEqual(find.action, #selector(MainWindowController.startSearch(_:)))
+        XCTAssertTrue(controller.validateMenuItem(find))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(find.action), to: controller, from: find))
+        let editor = try XCTUnwrap(search.currentEditor() as? NSTextView)
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(list.control(search, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))))
+        XCTAssertTrue(window.firstResponder === list.table)
+
+        let forward = [
+            "主視窗/GitLabTableView/我的單", "右欄/GitLabTextView/", "右欄/IssueComposerTextView/新增留言",
+            "Sidebar/SidebarTableView/Workspace 清單",
+        ]
+        for backwards in [false, true] {
+            var stops: [String] = []
+            XCTAssertTrue(window.makeFirstResponder(search))
+            XCTAssertNotNil(search.currentEditor())
+            for _ in 0..<40 {
+                if search.currentEditor() != nil {
+                    // 搜尋框編輯結束後，AppKit 從搜尋框開始找下一個（或上一個）焦點。
+                    XCTAssertTrue(window.makeFirstResponder(nil))
+                    if backwards { window.selectKeyView(preceding: search) }
+                    else { window.selectKeyView(following: search) }
+                } else if backwards {
+                    window.selectPreviousKeyView(nil)
+                } else {
+                    window.selectNextKeyView(nil)
+                }
+                if search.currentEditor() != nil {
+                    stops.append("搜尋我的單")
+                    break
+                }
+                let focused = try XCTUnwrap(window.firstResponder as? NSView)
+                let location = focused.isDescendant(of: sidebar) ? "Sidebar"
+                    : focused.isDescendant(of: issues.detailView) ? "右欄" : "主視窗"
+                stops.append("\(location)/\(type(of: focused))/\(focused.accessibilityLabel() ?? "")")
+            }
+            print("我的單 \(backwards ? "⇧Tab" : "Tab") 焦點 \(stops)")
+            XCTAssertEqual(stops, (backwards ? Array(forward.reversed()) : forward) + ["搜尋我的單"])
+        }
+
+        XCTAssertTrue(window.makeFirstResponder(list.table))
+        let body = try XCTUnwrap(issues.splitView.superview)
+        let children = (body.accessibilityChildren() ?? []).map { child in
+            let view = (child as? NSView) ?? (child as? NSCell)?.controlView
+            return view?.accessibilityLabel() ?? String(describing: type(of: child))
+        }
+        print("我的單無障礙子元件 \(children)")
+        XCTAssertEqual(children, ["搜尋我的單", "我的單篩選", "NSSplitView"])
+        XCTAssertEqual(search.accessibilityRole(), .textField)
+        XCTAssertEqual(search.accessibilitySubrole(), .searchField)
+        XCTAssertEqual(search.accessibilityLabel(), "搜尋我的單")
+        XCTAssertEqual(filter.accessibilityLabel(), "我的單篩選")
+        XCTAssertEqual(list.table.accessibilityLabel(), "我的單")
+        for control in [search, filter] {
+            let center = NSPoint(x: control.bounds.midX, y: control.bounds.midY)
+            let screenPoint = window.convertPoint(toScreen: control.convert(center, to: nil))
+            var hit = window.accessibilityHitTest(screenPoint)
+            var path: [String] = []
+            for _ in 0..<10 {
+                guard let element = hit else { break }
+                path.append(String(describing: type(of: element)))
+                if (hit as AnyObject?) === control || (hit as? NSCell)?.controlView === control { break }
+                if let view = hit as? NSView { hit = view.accessibilityParent() }
+                else if let element = hit as? NSAccessibilityElement { hit = element.accessibilityParent() }
+                else { break }
+            }
+            print("我的單無障礙點位 \(control.accessibilityLabel() ?? "") \(path)")
+            XCTAssertTrue((hit as AnyObject?) === control || (hit as? NSCell)?.controlView === control)
+        }
+    }
+
     func testIssueFilterAtMinimumWindowWidthWithSidebar() async throws {
         defaults.removeObject(forKey: IssueListFilter.defaultsKey)
         transport.set("issues", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1, title: "更新部署檢查清單")])))
@@ -1142,11 +1238,23 @@ extension GitLabCoverTests {
         let labels = (0..<list.filterControl.segmentCount).compactMap { list.filterControl.label(forSegment: $0) }
         XCTAssertEqual(labels, ["全部", "指派給我", "與我有關"])
 
+        if ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"]?.isEmpty == false {
+            window.setContentSize(NSSize(width: 1200, height: 800))
+            root.layoutSubtreeIfNeeded()
+            issues.splitView.setPosition(GitLabLayout.listDefaultWidth, ofDividerAt: 0)
+            for (name, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
+                window.appearance = try XCTUnwrap(NSAppearance(named: appearance))
+                root.layoutSubtreeIfNeeded()
+                try writeIssueScreenshot("issue-top-gap-\(name)", of: root)
+            }
+            window.setContentSize(NSSize(width: window.minSize.width, height: 470))
+        }
+
         for (name, appearance) in [("all-dark", NSAppearance.Name.darkAqua), ("all-light", .aqua)] {
             window.appearance = try XCTUnwrap(NSAppearance(named: appearance))
             root.layoutSubtreeIfNeeded()
             assertIssueFilterLayout(content: issues, in: root)
-            try writeIssueFilterScreenshot(name, of: root)
+            try writeIssueScreenshot("issue-filter-\(name)", of: root)
         }
 
         window.appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
@@ -1157,7 +1265,7 @@ extension GitLabCoverTests {
         root.layoutSubtreeIfNeeded()
         XCTAssertTrue(issues.splitView.isHidden)
         assertIssueFilterLayout(content: issues, in: root, message: "這個專案沒有開著或最近關閉的單。")
-        try writeIssueFilterScreenshot("empty-dark", of: root)
+        try writeIssueScreenshot("issue-filter-empty-dark", of: root)
 
         board.reset()
         transport.set("issues", .fail(URLError(.cannotConnectToHost)))
@@ -1169,7 +1277,108 @@ extension GitLabCoverTests {
         assertIssueFilterLayout(
             content: issues, in: root, message: GitLabError.unreachable(host: "gitlab.internal").message,
             button: "打開隱私權與安全性設定")
-        try writeIssueFilterScreenshot("error-dark", of: root)
+        try writeIssueScreenshot("issue-filter-error-dark", of: root)
+    }
+
+    func testIssueMessageLayoutAndHitTargetsAfterResizingAndChangingScope() async throws {
+        defaults.set(IssueListFilter.all.rawValue, forKey: IssueListFilter.defaultsKey)
+        transport.set("project-issues/g/p", .respond(GitLabJSON.list([GitLabJSON.issue(id: 1)])))
+        transport.set("project-issues/g/empty", .respond("[]"))
+        transport.set("project-issues/g/uncached", .hold)
+        probe.set("/work/empty", .url("http://gitlab.internal/g/empty.git"))
+        probe.set("/work/uncached", .url("http://gitlab.internal/g/uncached.git"))
+        probe.set("/work/plain", .notRepository)
+        let (controller, window) = try makeController()
+        let issues = try contentController(of: window).gitLab
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        split.splitViewItems.first?.isCollapsed = false
+        XCTAssertTrue(controller.isSidebarVisible)
+        window.setContentSize(NSSize(width: window.minSize.width, height: 470))
+        let root = try XCTUnwrap(window.contentView)
+        let body = try XCTUnwrap(issues.splitView.superview)
+        let messagePanel = try XCTUnwrap(body.subviews.last)
+        let list = issues.listView
+        controller.toggleGitLab(nil)
+
+        func checkPopulated() async throws {
+            try await waitForIssueFilterState { issues.scope == .project(.gitLab, path: "g/p") && !issues.splitView.isHidden }
+            root.layoutSubtreeIfNeeded()
+            XCTAssertTrue(messagePanel.isHidden)
+            let bodyRect = body.convert(body.bounds, to: root)
+            let detail = issues.detailView
+            XCTAssertEqual(detail.convert(detail.bounds, to: root).maxY, bodyRect.maxY, accuracy: 0.5)
+            assertIssueFilterLayout(content: issues, in: root)
+        }
+
+        func hit(_ view: NSView) -> NSView? {
+            let center = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+            return body.hitTest(view.convert(center, to: body.superview))
+        }
+
+        func checkProjectMessage(_ text: String, button title: String? = nil) throws {
+            for height: CGFloat in [520, 470] {
+                window.setContentSize(NSSize(width: window.minSize.width, height: height))
+                root.layoutSubtreeIfNeeded()
+                XCTAssertTrue(issues.splitView.isHidden)
+                XCTAssertFalse(messagePanel.isHidden)
+                XCTAssertEqual(messagePanel.frame.maxY, list.controls.frame.minY, accuracy: 0.5)
+                XCTAssertEqual(messagePanel.frame.minX, body.bounds.minX, accuracy: 0.5)
+                XCTAssertEqual(messagePanel.frame.width, body.bounds.width, accuracy: 0.5)
+                XCTAssertEqual(messagePanel.frame.minY, body.bounds.minY, accuracy: 0.5)
+                assertIssueFilterLayout(content: issues, in: root, message: text, button: title)
+                XCTAssertTrue(hit(list.searchField)?.isDescendant(of: list.searchField) == true)
+                XCTAssertTrue(hit(list.filterControl) === list.filterControl)
+                if let title {
+                    let button = try XCTUnwrap(descendants(of: NSButton.self, in: messagePanel).first { $0.title == title })
+                    XCTAssertTrue(hit(button) === button)
+                }
+            }
+        }
+
+        try await checkPopulated()
+        try changeDirectory(of: taskWorkspaceID, to: "/work/empty")
+        try await waitForIssueFilterState {
+            issues.scope == .project(.gitLab, path: "g/empty") && self.board.projectState.snapshot != nil
+                && self.board.visibleItems.isEmpty
+        }
+        try checkProjectMessage("這個專案沒有開著或最近關閉的單。")
+        try changeDirectory(of: taskWorkspaceID, to: Self.taskDirectory)
+        try await checkPopulated()
+
+        try changeDirectory(of: taskWorkspaceID, to: "/work/uncached")
+        try await waitForIssueFilterState { self.transport.heldCount("project-issues/g/uncached") == 1 }
+        try checkProjectMessage("讀取中…")
+        transport.release("project-issues/g/uncached", json: "{}", status: 500)
+        try await waitForIssueFilterState { self.board.projectState.error != nil }
+        let error = try XCTUnwrap(board.projectState.error)
+        try checkProjectMessage(error.presentation(for: .gitLab).message, button: "重新整理")
+        try changeDirectory(of: taskWorkspaceID, to: Self.taskDirectory)
+        try await checkPopulated()
+
+        try changeDirectory(of: taskWorkspaceID, to: "/work/plain")
+        try await waitForIssueFilterState { issues.scope == .notRepository && !issues.isScopePending }
+        for height: CGFloat in [520, 470] {
+            window.setContentSize(NSSize(width: window.minSize.width, height: height))
+            root.layoutSubtreeIfNeeded()
+            XCTAssertTrue(list.controls.isHidden)
+            XCTAssertTrue(issues.splitView.isHidden)
+            XCTAssertEqual(messagePanel.frame, body.bounds)
+            XCTAssertTrue(hit(list.searchField) === messagePanel)
+            XCTAssertTrue(hit(list.filterControl) === messagePanel)
+            let labels = descendants(of: NSTextField.self, in: messagePanel)
+            XCTAssertEqual(labels.count, 2)
+            for label in labels {
+                XCTAssertTrue(messagePanel.bounds.contains(label.convert(label.bounds, to: messagePanel)))
+                XCTAssertGreaterThanOrEqual(label.bounds.height + 1, label.fittingSize.height)
+            }
+            let button = try XCTUnwrap(descendants(of: NSButton.self, in: messagePanel).first)
+            XCTAssertEqual(button.title, "Workspace 設定…")
+            XCTAssertTrue(messagePanel.bounds.contains(button.convert(button.bounds, to: messagePanel)))
+            XCTAssertGreaterThanOrEqual(button.bounds.width + 1, button.intrinsicContentSize.width)
+            XCTAssertTrue(hit(button) === button)
+        }
+        try changeDirectory(of: taskWorkspaceID, to: Self.taskDirectory)
+        try await checkPopulated()
     }
 
     private func waitForIssueFilterState(_ condition: () -> Bool) async throws {
@@ -1195,7 +1404,8 @@ extension GitLabCoverTests {
         XCTAssertEqual(filterRect.maxX, searchRect.maxX, accuracy: 0.5, line: line)
         XCTAssertGreaterThanOrEqual(filterRect.width, filter.intrinsicContentSize.width, line: line)
         if !content.splitView.isHidden {
-            let listRect = content.listView.convert(content.listView.bounds, to: root)
+            let scroll = content.listView.scrollView
+            let listRect = scroll.convert(scroll.bounds, to: root)
             XCTAssertFalse(listRect.intersects(filterRect), line: line)
         }
 
@@ -1224,7 +1434,7 @@ extension GitLabCoverTests {
         }
     }
 
-    private func writeIssueFilterScreenshot(_ name: String, of root: NSView) throws {
+    private func writeIssueScreenshot(_ name: String, of root: NSView) throws {
         guard let path = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"], !path.isEmpty else { return }
         let size = root.bounds.size
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
@@ -1237,7 +1447,7 @@ extension GitLabCoverTests {
             root.cacheDisplay(in: root.bounds, to: bitmap)
         }
         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("issue-filter-\(name).png")
+        let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("\(name).png")
         try png.write(to: url, options: .atomic)
     }
 }
