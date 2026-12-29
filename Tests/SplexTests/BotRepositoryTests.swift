@@ -59,17 +59,23 @@ final class BotRepositoryTests: XCTestCase {
         var configuration = lead.configuration
         configuration.avatar = .testing
         try f.center.edit(lead.id, configuration: configuration)
+        f.center.toggleGroup(group.id)
         let raw = try Data(contentsOf: f.repository.fileURL)
         XCTAssertTrue(String(decoding: raw, as: UTF8.self).contains(#""avatar" : "testing""#))
         XCTAssertTrue(String(decoding: raw, as: UTF8.self).contains(#""schemaVersion" : 1"#))
+        XCTAssertEqual(try BotRepository.decode(raw).collapsedGroupIDs, [group.id])
+        let json = try JSONSerialization.jsonObject(with: raw) as? [String: Any]
+        XCTAssertEqual(json?["collapsedGroupIDs"] as? [String], [group.id.description])
         let old = BotV1.BotRepository(fileURL: f.repository.fileURL)
         guard case .loaded(let oldDocument) = old.load() else { return XCTFail("舊版無法讀取") }
         XCTAssertEqual(oldDocument.partialRows, 0)
         try old.save(oldDocument)
         let rewritten = try Data(contentsOf: f.repository.fileURL)
         XCTAssertFalse(String(decoding: rewritten, as: UTF8.self).contains(#""avatar""#))
+        XCTAssertFalse(String(decoding: rewritten, as: UTF8.self).contains(#""collapsedGroupIDs""#))
         XCTAssertEqual(try BotRepository.decode(rewritten), baseline)
         XCTAssertEqual(f.makeCenter().bots.map(\.avatar), [.cyclops, .headphones])
+        XCTAssertFalse(f.makeCenter().isGroupCollapsed(group.id))
     }
 
     func testUnrecognizedAvatarsDoNotRequestRecovery() async throws {
@@ -93,6 +99,42 @@ final class BotRepositoryTests: XCTestCase {
             XCTAssertNil(reloaded.persistenceError)
             XCTAssertEqual(reloaded.bots.first, bot)
             XCTAssertEqual(reloaded.messages(in: bot.directConversationID), [message])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.directory.url.path), ["bots.json"])
+        }
+    }
+
+    func testCollapsedGroupIDsIgnoreMalformedValuesWithoutRecovery() throws {
+        let f = try BotCenterFixture()
+        let lead = try f.createBot("負責人")
+        let developer = try f.createBot("開發者")
+        let group = BotGroup(id: .init(), name: "小組", leadID: lead.id, developerID: developer.id, projectID: f.projectID)
+        let message = f.message(lead)
+        let work = BotWork(id: .init(), groupID: group.id, brief: BotWorkTestSupport.brief,
+                           createdAt: Date(timeIntervalSince1970: 200))
+        let baseline = BotDocument(bots: [lead, developer], conversations: [group.conversationID: [message]],
+                                   groups: [group], works: [work])
+        let raw = try BotRepository.encode(baseline)
+        let valid: [Any] = [group.id.description, 123, BotGroupID().description]
+        let variants: [(Any?, [String]?)] = [(nil, nil), ("型別錯誤", nil), ([BotGroupID().description], nil),
+                                             (valid, [group.id.description])]
+        for (value, expected) in variants {
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            json["collapsedGroupIDs"] = value
+            try f.repository.write(JSONSerialization.data(withJSONObject: json))
+            let center = f.makeCenter()
+            func assertReload(_ center: BotCenter) {
+                XCTAssertEqual(center.bots, baseline.bots)
+                XCTAssertEqual(center.groups, baseline.groups)
+                XCTAssertEqual(center.works, baseline.works)
+                XCTAssertEqual(center.messages(in: group.conversationID), [message])
+                XCTAssertNil(center.persistenceError)
+                XCTAssertTrue(center.loadedWithoutRecovery)
+            }
+            assertReload(center)
+            try center.rewriteMemory(lead.id, memory: lead.memory)
+            assertReload(f.makeCenter())
+            let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: f.repository.fileURL)) as? [String: Any]
+            XCTAssertEqual(saved?["collapsedGroupIDs"] as? [String], expected)
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.directory.url.path), ["bots.json"])
         }
     }

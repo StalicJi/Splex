@@ -163,6 +163,8 @@ Bot 文件以 `VersionedJSONFile` 的格式原子寫入 `bots.json`。重新讀�
 
 `BotConfiguration.avatar` 是版本 1 的選填字串欄位，未知值會回到由 Bot UUID 位元組決定的固定機器人。建立 Bot 時，`BotCenter` 依當下清單配給使用人數最少的機器人。建立或讀取小組遇到重複頭像時會更新開發者的設定，載入時的調整隨下次存檔一起寫入。編輯時透過 `onChange` 更新 Sidebar、對話及 Inspector。
 
+`BotDocument.collapsedGroupIDs` 是版本 1 的選填陣列。讀取時只保留現存小組的有效 ID，欄位缺漏或型別不符時預設展開。刪除小組時一併移除收合紀錄。Sidebar 透過 `onChange` 依識別碼更新原有列，並從實際進行中的訊息判斷工作成員。
+
 `BotWorkCoordinator` 管理雙人小組的派工、開發、檢查與審查。小組對話沿用 `BotCenter` 的回合與等待佇列，工作、每輪檢查輸出尾段、退回與差異摘要保存在 `bots.json`。輸出尾段在寫入前遮蔽憑證。MainWindowController 接上任務移除與檢查異動，放開 worktree 前先等 Bot 停止，再停止檢查。只有 `tasks.json` 與 `bots.json` 都正常讀取才會對帳，將對應任務已不在的工作標為已結束，並清理無對應工作的 `botName`。啟動後，剩下的進行中工作會移到「需要你」。
 
 工作明細的審閱動作進入既有任務審閱。合併確認顯示用實際收進 squash 的 commit 所核對的結果，警告不阻擋合併。合併衝突由使用者在任務終端機處理。

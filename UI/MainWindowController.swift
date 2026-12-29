@@ -2298,6 +2298,10 @@ extension MainWindowController {
         botWork?.groups.first { $0.id == botChat?.groupID }
     }
 
+    private var groupForDisclosure: BotGroupID? {
+        selectedGroup?.id ?? botChat?.botID.flatMap { botCenter?.group(containing: $0)?.id }
+    }
+
     private func showBotSelection(_ selection: BotSelection) {
         guard let botChat else { return }
         if !content.isShowingBotChat {
@@ -2513,6 +2517,7 @@ extension MainWindowController {
     private func canPerformGroupAction(_ action: BotAction) -> Bool {
         switch action {
         case .createGroup: botWork != nil
+        case .toggleGroup: groupForDisclosure != nil
         case .deleteGroup:
             selectedGroup.map { botWork?.groupDeletionRestriction($0.id) == nil } == true
         case .workList: selectedGroup != nil
@@ -2524,6 +2529,10 @@ extension MainWindowController {
     private func performGroupAction(_ action: BotAction, groupID: BotGroupID? = nil) {
         guard let botWork, let botCenter, let window, window.attachedSheet == nil else { return }
         switch action {
+        case .toggleGroup:
+            guard let id = groupID ?? groupForDisclosure else { return }
+            botCenter.toggleGroup(id)
+            if content.isShowingBotChat { presentBotPersistenceWarning(botCenter.persistenceError) }
         case .createGroup:
             let sheet = BotGroupSheet(center: botCenter, work: botWork, project: { [manager] in manager.project($0) },
                                       editChecks: { [manager, tasks] root, window, refresh in

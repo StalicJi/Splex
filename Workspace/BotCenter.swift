@@ -14,6 +14,29 @@ final class BotCenter {
 
     var isAcceptingTurns: Bool { !terminating }
 
+    func group(containing id: BotID) -> BotGroup? {
+        groups.first { $0.leadID == id || $0.developerID == id }
+    }
+
+    func isGroupCollapsed(_ id: BotGroupID) -> Bool {
+        document.collapsedGroupIDs?.contains(id) == true
+    }
+
+    func toggleGroup(_ id: BotGroupID) {
+        guard isAcceptingTurns, groups.contains(where: { $0.id == id }) else { return }
+        if isGroupCollapsed(id) {
+            forgetGroupCollapse(id)
+        } else {
+            document.collapsedGroupIDs = (document.collapsedGroupIDs ?? []) + [id]
+        }
+        publish()
+    }
+
+    private func forgetGroupCollapse(_ id: BotGroupID) {
+        document.collapsedGroupIDs?.removeAll { $0 == id }
+        if document.collapsedGroupIDs?.isEmpty == true { document.collapsedGroupIDs = nil }
+    }
+
     func insertGroup(_ group: BotGroup) throws {
         try ensureOpen()
         document.groups.append(group)
@@ -36,6 +59,7 @@ final class BotCenter {
     func removeGroup(_ group: BotGroup) throws {
         try ensureOpen()
         document.groups.removeAll { $0.id == group.id }
+        forgetGroupCollapse(group.id)
         document.works.removeAll { $0.groupID == group.id }
         document.conversations[group.conversationID] = nil
         publish()
@@ -414,7 +438,7 @@ final class BotCenter {
     }
 
     func avatarCompanion(of id: BotID) -> Bot? {
-        guard let group = groups.first(where: { $0.leadID == id || $0.developerID == id }) else { return nil }
+        guard let group = group(containing: id) else { return nil }
         let peerID = group.leadID == id ? group.developerID : group.leadID
         return bots.first { $0.id == peerID }
     }
@@ -430,7 +454,7 @@ final class BotCenter {
     }
 
     private func isGroupMember(_ id: BotID) -> Bool {
-        groups.contains { $0.leadID == id || $0.developerID == id }
+        group(containing: id) != nil
     }
 
     private func botIndex(_ id: BotID) throws -> Int {
