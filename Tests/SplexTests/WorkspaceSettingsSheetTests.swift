@@ -560,6 +560,29 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
         }
     }
 
+    func testFirstLinkKeepsSameTargetDraftWhenRecheckedWithoutChangingDirectory() throws {
+        try withDirectories { dirs in
+            let manager = makeManager()
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: dirs.b.path, linkToProject: false)
+            let b = try addProject("B", directory: dirs.b, to: manager)
+            let sheet = try openSettings(manager)
+            let link = try button("關聯 Project", in: sheet)
+            link.performClick(nil)
+            try assertProjectFields(in: sheet, name: b.name, environment: "FROM_B=2", sharedWith: "B 共用")
+            try projectNameField(in: sheet).stringValue = ""
+            try projectEditor(in: sheet).string = "FROM_B=edited"
+
+            link.performClick(nil)
+            XCTAssertEqual(link.state, .off)
+            link.performClick(nil)
+            XCTAssertEqual(link.state, .on)
+
+            try assertProjectFields(in: sheet, name: "", environment: "FROM_B=edited", sharedWith: "B 共用")
+            XCTAssertEqual(manager.projects, [b])
+            XCTAssertNil(manager.workspace(id)?.projectID)
+        }
+    }
+
     func testFirstLinkDiscardsDraftsOnCancel() throws {
         try withDirectories { dirs in
             let other = try dirs.directory("other")
