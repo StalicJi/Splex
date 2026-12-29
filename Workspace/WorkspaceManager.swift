@@ -35,7 +35,7 @@ enum WorkspaceManagerError: LocalizedError, Equatable {
         switch self {
         case .directoryNotFound(let path): "找不到工作目錄：\(path)"
         case .workspaceNotFound: "找不到指定的 Workspace。"
-        case .relinkTargetChanged: "要改關聯的 Project 已變動，請重新開啟 Workspace 設定。"
+        case .relinkTargetChanged: "要關聯的 Project 已變動，欄位已更新，請確認後再儲存。"
         }
     }
 }
@@ -676,14 +676,21 @@ final class WorkspaceManager {
             })
     }
 
-    /// 勾選「關聯 Project」時要帶入的內容：沿用已關聯的 Project，其次是同目錄的既有 Project，
-    /// 都沒有時以資料夾名稱作為新 Project 的名稱。
-    func projectDraft(forLinking id: WorkspaceID, directory: String) -> ProjectSettingsDraft {
-        let standardized = (directory as NSString).standardizingPath
-        let existing = project(workspace(id)?.projectID)
-            ?? document.projects.first { $0.rootDirectory == standardized }
-        return existing.map { ProjectSettingsDraft(name: $0.name, environment: $0.environment) }
-            ?? ProjectSettingsDraft(name: (standardized as NSString).lastPathComponent, environment: [:])
+    /// 先找根目錄字串相同的 Project，避免挑到存檔裡指向同一目錄的另一個 Project。
+    func firstLinkTarget(directory: String) -> ProjectRelinkTarget {
+        let existing = document.projects.first { $0.rootDirectory == directory }
+            ?? project(forRepository: directory)
+        return existing.map { .existing($0.id) } ?? .new(rootDirectory: directory)
+    }
+
+    func projectSettings(for target: ProjectRelinkTarget) -> ProjectSettingsDraft {
+        switch target {
+        case .existing(let id):
+            let project = project(id)
+            return ProjectSettingsDraft(name: project?.name ?? "", environment: project?.environment ?? [:])
+        case .new(let directory):
+            return ProjectSettingsDraft(name: (directory as NSString).lastPathComponent, environment: [:])
+        }
     }
 
     /// 只有目錄確實在原 Project 範圍外時才有改關聯對象。
@@ -708,8 +715,8 @@ final class WorkspaceManager {
     /// 套用設定。只影響之後啟動的終端機，執行中的程序不會被中斷。
     ///
     /// - 名稱空白時保留原名；指令空白表示使用登入 Shell。
-    /// - 改關聯時使用畫面選定的對象，只有真的為此新建 Project 才回傳它的 ID。
-    ///   其餘情況沿用舊關聯，首次關聯時沿用同目錄的既有 Project，解除關聯時保留 Project。
+    /// - 使用畫面選定的 Project。對象無效時拒絕套用，新建時回傳它的 ID。
+    /// - 未指定對象時沿用原關聯，沒有原關聯時按目錄找既有 Project 或新建。解除關聯時保留 Project。
     @discardableResult
     func applySettings(_ draft: WorkspaceSettingsDraft, to id: WorkspaceID) throws -> ProjectID? {
         guard let workspace = workspace(id) else { throw WorkspaceManagerError.workspaceNotFound }

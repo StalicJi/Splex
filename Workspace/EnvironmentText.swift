@@ -45,9 +45,16 @@ enum EnvironmentText {
         return environment
     }
 
-    /// 依名稱排序輸出，每行一個。
+    /// 依名稱排序輸出。只有引號能保留直接輸出會失去的內容時，才加一層引號。
     static func format(_ environment: [String: String]) -> String {
-        environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\n")
+        environment.sorted { $0.key < $1.key }.map { name, value in
+            let line = "\(name)=\(value)"
+            let quotedLine = "\(name)=\"\(value)\""
+            if (try? parse(line)[name]) != value, (try? parse(quotedLine)[name]) == value {
+                return quotedLine
+            }
+            return line
+        }.joined(separator: "\n")
     }
 
     private static func isValidName(_ name: String) -> Bool {

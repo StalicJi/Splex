@@ -405,9 +405,11 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
                 try button("儲存", in: sheet).performClick(nil)
 
                 XCTAssertTrue(controller?.window?.attachedSheet === sheet)
-                XCTAssertTrue(visibleText(in: sheet, contains: "要改關聯的 Project 已變動"))
+                XCTAssertTrue(visibleText(in: sheet, contains: "要關聯的 Project 已變動，欄位已更新，請確認後再儲存。"))
                 XCTAssertEqual(manager.workspaces, workspacesBefore)
                 XCTAssertEqual(manager.projects, projectsBefore)
+                XCTAssertEqual(try projectNameField(in: sheet).stringValue, "別處建立的 B")
+                XCTAssertEqual(try projectEditor(in: sheet).string, "FROM_B=1")
                 try button("取消", in: sheet).performClick(nil)
             }
         }
@@ -450,6 +452,553 @@ final class WorkspaceSettingsSheetTests: XCTestCase {
                 try capture(backdrop, appearance: appearance, filename: "project-relink-\(suffix).png")
             }
         }
+    }
+
+    // MARK: - 首次關聯
+
+    func testFirstLinkFollowsDirectoryForEveryEntryPoint() throws {
+        try withDirectories { dirs in
+            let other = try dirs.directory("other")
+            let new = try dirs.directory("new")
+            for (entry, start, destination) in [
+                ("typing", other, dirs.b), ("picker", other, dirs.b), ("recheck", other, dirs.b),
+                ("existing", dirs.b, dirs.c), ("new", dirs.b, new), ("task", other, dirs.b),
+            ] {
+                let manager = makeManager()
+                let id = try manager.createWorkspace(name: "待關聯", workingDirectory: start.path, linkToProject: false)
+                let b = try addProject("B", directory: dirs.b, to: manager)
+                let c = try addProject("C", directory: dirs.c, to: manager)
+                let tasks = entry == "task"
+                    ? makeTasks(manager, records: [taskRecord(for: id, root: other.path, worktree: other.path)]) : nil
+                let sheet = try openSettings(manager, tasks: tasks)
+                let cancel = try button("取消", in: sheet)
+                defer {
+                    if sheet.sheetParent != nil { cancel.performClick(nil) }
+                }
+                let link = try button("關聯 Project", in: sheet)
+                link.performClick(nil)
+
+                switch entry {
+                case "picker":
+                    let delegate = try XCTUnwrap(directoryField(in: sheet).delegate as? WorkspaceSettingsSheet)
+                    delegate.applyDirectorySelection(destination)
+                case "recheck":
+                    link.performClick(nil)
+                    try changeDirectory(to: destination.path, in: sheet)
+                    link.performClick(nil)
+                default:
+                    let editor = try editDirectory(in: sheet)
+                    replaceDirectory(with: destination.path, in: editor)
+                }
+
+                let target = destination == dirs.b ? b : destination == dirs.c ? c : nil
+                try assertProjectFields(
+                    in: sheet, name: target?.name ?? destination.lastPathComponent,
+                    environment: target.map { EnvironmentText.format($0.environment) } ?? "",
+                    sharedWith: target.map { "\(($0.rootDirectory as NSString).lastPathComponent) 共用" })
+                XCTAssertTrue(try relinkCheckbox(in: sheet).isHiddenOrHasHiddenAncestor, entry)
+
+                try button("儲存", in: sheet).performClick(nil)
+
+                XCTAssertNil(controller?.window?.attachedSheet, entry)
+                let stored = try XCTUnwrap(manager.project(manager.workspace(id)?.projectID), entry)
+                XCTAssertEqual(stored.rootDirectory, destination.path, entry)
+                XCTAssertEqual(stored.name, target?.name ?? destination.lastPathComponent, entry)
+                XCTAssertEqual(stored.environment, target?.environment ?? [:], entry)
+                if let target { XCTAssertEqual(stored.id, target.id, entry) }
+                XCTAssertEqual(manager.project(b.id), b, entry)
+                XCTAssertEqual(manager.project(c.id), c, entry)
+                XCTAssertEqual(manager.projects.count, target == nil ? 3 : 2, entry)
+            }
+        }
+    }
+
+    func testFirstLinkKeepsDraftsByTargetAndValidatesOnlyDisplayedTarget() throws {
+        try withDirectories { dirs in
+            let other = try dirs.directory("other")
+            let manager = makeManager()
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: other.path, linkToProject: false)
+            let b = try addProject("B", directory: dirs.b, to: manager)
+            let sheet = try openSettings(manager)
+            let link = try button("關聯 Project", in: sheet)
+            link.performClick(nil)
+
+            try projectNameField(in: sheet).stringValue = "other 草稿"
+            try projectEditor(in: sheet).string = "OTHER_INVALID"
+            try changeDirectory(to: dirs.b.path, in: sheet)
+            try assertProjectFields(in: sheet, name: b.name, environment: "FROM_B=2", sharedWith: "B 共用")
+            try projectNameField(in: sheet).stringValue = "B 草稿"
+            try projectEditor(in: sheet).string = "B_INVALID"
+
+            try changeDirectory(to: other.path, in: sheet)
+            try assertProjectFields(in: sheet, name: "other 草稿", environment: "OTHER_INVALID")
+            try changeDirectory(to: dirs.b.path, in: sheet)
+            try assertProjectFields(in: sheet, name: "B 草稿", environment: "B_INVALID", sharedWith: "B 共用")
+            let workspacesBefore = manager.workspaces
+            let projectsBefore = manager.projects
+
+            try button("儲存", in: sheet).performClick(nil)
+            XCTAssertTrue(controller?.window?.attachedSheet === sheet)
+            XCTAssertTrue(visibleText(in: sheet, contains: "第 1 行"))
+            XCTAssertEqual(manager.workspaces, workspacesBefore)
+            XCTAssertEqual(manager.projects, projectsBefore)
+
+            try projectNameField(in: sheet).stringValue = ""
+            try projectEditor(in: sheet).string = "FROM_B=edited"
+            link.performClick(nil)
+            link.performClick(nil)
+            try assertProjectFields(in: sheet, name: "", environment: "FROM_B=edited", sharedWith: "B 共用")
+            try projectNameField(in: sheet).stringValue = "B 草稿"
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspace(id)?.projectID, b.id)
+            XCTAssertEqual(manager.project(b.id)?.name, "B 草稿")
+            XCTAssertEqual(manager.project(b.id)?.environment, ["FROM_B": "edited"])
+            XCTAssertNil(manager.project(forRepository: other.path))
+            XCTAssertEqual(manager.projects.count, 1)
+        }
+    }
+
+    func testFirstLinkKeepsSameTargetDraftWhenRecheckedWithoutChangingDirectory() throws {
+        try withDirectories { dirs in
+            let manager = makeManager()
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: dirs.b.path, linkToProject: false)
+            let b = try addProject("B", directory: dirs.b, to: manager)
+            let sheet = try openSettings(manager)
+            let link = try button("關聯 Project", in: sheet)
+            link.performClick(nil)
+            try assertProjectFields(in: sheet, name: b.name, environment: "FROM_B=2", sharedWith: "B 共用")
+            try projectNameField(in: sheet).stringValue = ""
+            try projectEditor(in: sheet).string = "FROM_B=edited"
+
+            link.performClick(nil)
+            XCTAssertEqual(link.state, .off)
+            link.performClick(nil)
+            XCTAssertEqual(link.state, .on)
+
+            try assertProjectFields(in: sheet, name: "", environment: "FROM_B=edited", sharedWith: "B 共用")
+            XCTAssertEqual(manager.projects, [b])
+            XCTAssertNil(manager.workspace(id)?.projectID)
+        }
+    }
+
+    func testFirstLinkDiscardsDraftsOnCancel() throws {
+        try withDirectories { dirs in
+            let other = try dirs.directory("other")
+            let manager = makeManager()
+            _ = try manager.createWorkspace(name: "待關聯", workingDirectory: other.path, linkToProject: false)
+            let b = try addProject("B", directory: dirs.b, to: manager)
+            let workspacesBefore = manager.workspaces
+            let projectsBefore = manager.projects
+            let sheet = try openSettings(manager)
+            try button("關聯 Project", in: sheet).performClick(nil)
+            try projectNameField(in: sheet).stringValue = "other 草稿"
+            try projectEditor(in: sheet).string = "OTHER=edited"
+            try changeDirectory(to: dirs.b.path, in: sheet)
+            try projectNameField(in: sheet).stringValue = "B 草稿"
+            try projectEditor(in: sheet).string = "FROM_B=edited"
+
+            try button("取消", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspaces, workspacesBefore)
+            XCTAssertEqual(manager.projects, projectsBefore)
+            let reopened = try openSettings(manager)
+            try button("關聯 Project", in: reopened).performClick(nil)
+            try assertProjectFields(in: reopened, name: "other", environment: "")
+            try changeDirectory(to: dirs.b.path, in: reopened)
+            try assertProjectFields(in: reopened, name: b.name, environment: "FROM_B=2", sharedWith: "B 共用")
+        }
+    }
+
+    func testFirstLinkMatchesRootOrSymlinkButCreatesProjectForSubdirectory() throws {
+        try withDirectories { dirs in
+            let alias = try dirs.symlink("B-link", to: dirs.b)
+            let child = try dirs.directory("B/src")
+            let manager = makeManager()
+            let b = try addProject("B", directory: dirs.b, to: manager)
+            for input in [dirs.b, alias, child] {
+                let id = try manager.createWorkspace(name: "待關聯", workingDirectory: input.path, linkToProject: false)
+                let sheet = try openSettings(manager)
+                try button("關聯 Project", in: sheet).performClick(nil)
+
+                try assertProjectFields(in: sheet, name: input == child ? "src" : b.name,
+                                        environment: input == child ? "" : "FROM_B=2",
+                                        sharedWith: input == child ? nil : "B 共用")
+                try button("儲存", in: sheet).performClick(nil)
+
+                XCTAssertNil(controller?.window?.attachedSheet)
+                if input == child {
+                    let project = try XCTUnwrap(manager.project(manager.workspace(id)?.projectID))
+                    XCTAssertEqual(project.rootDirectory, child.path)
+                    XCTAssertEqual(project.name, "src")
+                    XCTAssertEqual(project.environment, [:])
+                    XCTAssertEqual(manager.projects.count, 2)
+                } else {
+                    XCTAssertEqual(manager.workspace(id)?.projectID, b.id, input.path)
+                    XCTAssertEqual(manager.projects, [b], input.path)
+                }
+            }
+        }
+    }
+
+    func testFirstLinkPrefersExactRootOverEarlierSymlinkProject() throws {
+        try withDirectories { dirs in
+            let alias = try dirs.symlink("B-link", to: dirs.b)
+            let linked = ProjectModel(id: ProjectID(), name: "符號連結", rootDirectory: alias.path, environment: ["ALIAS": "1"])
+            let exact = ProjectModel(id: ProjectID(), name: "實體路徑", rootDirectory: dirs.b.path, environment: ["EXACT": "2"])
+            var document = WorkspaceDocument()
+            document.projects = [linked, exact]
+            let manager = WorkspaceManager(
+                document: document, sessions: TerminalSessionManager(engine: FakeTerminalEngine()),
+                autosaver: nil, locateConversation: { _ in nil })
+            XCTAssertEqual(manager.project(forRepository: dirs.b.path)?.id, linked.id, "依實體路徑查找會先找到符號連結")
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: dirs.b.path, linkToProject: false)
+            let sheet = try openSettings(manager)
+
+            try button("關聯 Project", in: sheet).performClick(nil)
+            try assertProjectFields(in: sheet, name: exact.name, environment: "EXACT=2")
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspace(id)?.projectID, exact.id)
+            XCTAssertEqual(manager.project(linked.id), linked)
+            XCTAssertEqual(manager.project(exact.id), exact)
+            XCTAssertEqual(manager.projects.count, 2)
+        }
+    }
+
+    func testFirstLinkCreatesProjectWithoutBackfillingUnlinkedTasks() throws {
+        try withDirectories { dirs in
+            let manager = makeManager()
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: dirs.c.path, linkToProject: false)
+            let worktree = try dirs.directory("C.worktrees/task")
+            let task = try manager.createWorkspace(
+                name: "C 任務", workingDirectory: worktree.path, linkToProject: false, select: false)
+            let record = taskRecord(for: task, root: WorkspaceManager.canonicalPath(dirs.c.path), worktree: worktree.path)
+            let sheet = try openSettings(manager, tasks: makeTasks(manager, records: [record]))
+
+            try button("關聯 Project", in: sheet).performClick(nil)
+            try assertProjectFields(in: sheet, name: "C", environment: "")
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            let project = try XCTUnwrap(manager.project(manager.workspace(id)?.projectID))
+            XCTAssertEqual(project.name, "C")
+            XCTAssertEqual(project.rootDirectory, dirs.c.path)
+            XCTAssertEqual(manager.projects, [project])
+            XCTAssertNil(manager.workspace(task)?.projectID)
+        }
+    }
+
+    func testFirstLinkJoinsEndOfProjectGroupAndUpdatesShortcutOrder() throws {
+        try withDirectories { dirs in
+            let manager = makeManager()
+            let w = try manager.createWorkspace(name: "W", workingDirectory: dirs.a.path, linkToProject: false)
+            let x = try manager.createWorkspace(name: "X", workingDirectory: dirs.c.path, linkToProject: false, select: false)
+            let b1 = try manager.createWorkspace(name: "B1", workingDirectory: dirs.b.path, linkToProject: true, select: false)
+            let b2 = try manager.createWorkspace(name: "B2", workingDirectory: dirs.b.path, linkToProject: true, select: false)
+            XCTAssertEqual(manager.workspaces.map(\.id), [w, x, b1, b2])
+            let sheet = try openSettings(manager)
+            try changeDirectory(to: dirs.b.path, in: sheet)
+            try button("關聯 Project", in: sheet).performClick(nil)
+
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspace(w)?.projectID, manager.workspace(b1)?.projectID)
+            let expected = [x, b1, b2, w]
+            XCTAssertEqual(manager.workspaces.map(\.id), expected)
+            for (index, id) in expected.enumerated() {
+                manager.selectWorkspace(atIndex: index)
+                XCTAssertEqual(manager.selectedWorkspace?.id, id, "⌘\(index + 1)")
+            }
+        }
+    }
+
+    func testFirstLinkRefreshesBeforeSavingProjectCreatedElsewhere() throws {
+        try withDirectories { dirs in
+            let manager = makeManager()
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: dirs.b.path, linkToProject: false)
+            let sheet = try openSettings(manager)
+            try button("關聯 Project", in: sheet).performClick(nil)
+            try projectNameField(in: sheet).stringValue = "先前的新 Project 草稿"
+            try projectEditor(in: sheet).string = "DRAFT=1"
+            let b = try addProject("B", directory: dirs.b, to: manager)
+
+            try assertFirstSaveRefreshes(in: sheet, manager: manager, expected: b, sharedWith: "B 共用")
+
+            try button("儲存", in: sheet).performClick(nil)
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspace(id)?.projectID, b.id)
+            XCTAssertEqual(manager.projects, [b])
+        }
+    }
+
+    func testFirstLinkRefreshesBeforeSavingAfterSymlinkIsRetargeted() throws {
+        try withDirectories { dirs in
+            let alias = try dirs.symlink("current", to: dirs.b)
+            let manager = makeManager()
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: alias.path, linkToProject: false)
+            let b = try addProject("B", directory: dirs.b, to: manager)
+            let c = try addProject("C", directory: dirs.c, to: manager)
+            let sheet = try openSettings(manager)
+            try button("關聯 Project", in: sheet).performClick(nil)
+            try assertProjectFields(in: sheet, name: b.name, environment: "FROM_B=2", sharedWith: "B 共用")
+            try projectNameField(in: sheet).stringValue = "B 草稿"
+            try projectEditor(in: sheet).string = "FROM_B=edited"
+            try FileManager.default.removeItem(at: alias)
+            _ = try dirs.symlink("current", to: dirs.c)
+
+            try assertFirstSaveRefreshes(in: sheet, manager: manager, expected: c, sharedWith: "C 共用")
+
+            try button("儲存", in: sheet).performClick(nil)
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspace(id)?.projectID, c.id)
+            XCTAssertEqual(manager.workspace(id)?.workingDirectory, alias.path)
+            XCTAssertEqual(manager.projects, [b, c])
+        }
+    }
+
+    func testFirstLinkKeepsDraftWhenDirectoryDoesNotExistUntilRetry() throws {
+        try withDirectories { dirs in
+            let other = try dirs.directory("other")
+            let manager = makeManager()
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: other.path, linkToProject: false)
+            let sheet = try openSettings(manager)
+            try button("關聯 Project", in: sheet).performClick(nil)
+            let missing = dirs.root.appendingPathComponent("missing").path
+            let path = missing.hasPrefix("/private/") ? String(missing.dropFirst("/private".count)) : missing
+            try changeDirectory(to: path, in: sheet)
+            try assertProjectFields(in: sheet, name: "missing", environment: "")
+            try projectNameField(in: sheet).stringValue = "要建立的 Project"
+            try projectEditor(in: sheet).string = "KEEP=1"
+            let before = manager.workspaces
+
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertTrue(controller?.window?.attachedSheet === sheet)
+            XCTAssertTrue(visibleText(in: sheet, contains: "找不到工作目錄"))
+            XCTAssertEqual(manager.workspaces, before)
+            XCTAssertTrue(manager.projects.isEmpty)
+            try assertProjectFields(in: sheet, name: "要建立的 Project", environment: "KEEP=1")
+
+            _ = try dirs.directory("missing")
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            let project = try XCTUnwrap(manager.project(manager.workspace(id)?.projectID))
+            XCTAssertEqual(project.rootDirectory, (path as NSString).standardizingPath)
+            XCTAssertEqual(project.name, "要建立的 Project")
+            XCTAssertEqual(project.environment, ["KEEP": "1"])
+            XCTAssertEqual(manager.projects, [project])
+        }
+    }
+
+    func testFirstLinkTracksPartialDirectoryInputAndRejectsEmptyDirectory() throws {
+        try withDirectories { dirs in
+            let child = try dirs.directory("B/src")
+            let manager = makeManager()
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: dirs.root.path, linkToProject: false)
+            let b = try addProject("B", directory: dirs.b, to: manager)
+            let sheet = try openSettings(manager)
+            try button("關聯 Project", in: sheet).performClick(nil)
+            let editor = try editDirectory(in: sheet)
+            editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+            for character in "/B/src" {
+                editor.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+                let path = (editor.string as NSString).standardizingPath
+                if path == dirs.b.path {
+                    try assertProjectFields(in: sheet, name: b.name, environment: "FROM_B=2", sharedWith: "B 共用")
+                } else {
+                    try assertProjectFields(in: sheet, name: (path as NSString).lastPathComponent, environment: "")
+                }
+            }
+            XCTAssertEqual(editor.string, child.path)
+            for _ in "/src" { editor.deleteBackward(nil) }
+            XCTAssertEqual(editor.string, dirs.b.path)
+            try assertProjectFields(in: sheet, name: b.name, environment: "FROM_B=2", sharedWith: "B 共用")
+            try projectEditor(in: sheet).string = "FROM_B=edited"
+            replaceDirectory(with: "", in: editor)
+            let before = manager.workspaces
+
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertTrue(controller?.window?.attachedSheet === sheet)
+            XCTAssertTrue(visibleText(in: sheet, contains: "找不到工作目錄"))
+            XCTAssertEqual(manager.workspaces, before)
+            XCTAssertEqual(manager.projects, [b])
+            let activeEditor = try editDirectory(in: sheet)
+            replaceDirectory(with: dirs.b.path, in: activeEditor)
+            try assertProjectFields(in: sheet, name: b.name, environment: "FROM_B=edited", sharedWith: "B 共用")
+            XCTAssertTrue(sheet.firstResponder === activeEditor)
+
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspace(id)?.workingDirectory, dirs.b.path)
+            XCTAssertEqual(manager.workspace(id)?.projectID, b.id)
+            XCTAssertEqual(manager.project(b.id)?.environment, ["FROM_B": "edited"])
+        }
+    }
+
+    func testFirstLinkRechecksAfterUndoingDirectoryPaste() throws {
+        try assertSaveRechecksAfterUndoingDirectoryPaste(alreadyLinked: false)
+    }
+
+    func testRelinkRechecksAfterUndoingDirectoryPaste() throws {
+        try assertSaveRechecksAfterUndoingDirectoryPaste(alreadyLinked: true)
+    }
+
+    func testFirstLinkPreservesUneditedProjectAndWorkspaceEnvironment() throws {
+        try withDirectories { dirs in
+            let manager = makeManager()
+            let environment = [
+                "PADDED": " x ", "SPACE": " ", "DOUBLE": "\"a\"", "SINGLE": "'a'", "PAIR": "\"\"",
+                "ONE": "'", "JSON": #"{"a": "b"}"#, "PLAIN": "two words",
+            ]
+            let id = try manager.createWorkspace(name: "待關聯", workingDirectory: dirs.b.path, linkToProject: false)
+            var initial = try XCTUnwrap(manager.settingsDraft(for: id))
+            initial.environment = environment
+            try manager.applySettings(initial, to: id)
+            let sharing = try manager.createWorkspace(
+                name: "B 共用", workingDirectory: dirs.b.path, linkToProject: true, select: false)
+            var project = try XCTUnwrap(manager.settingsDraft(for: sharing))
+            project.project = ProjectSettingsDraft(name: "專案 B", environment: environment)
+            try manager.applySettings(project, to: sharing)
+            let before = try XCTUnwrap(manager.project(manager.workspace(sharing)?.projectID))
+            let sheet = try openSettings(manager)
+
+            try button("關聯 Project", in: sheet).performClick(nil)
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspace(id)?.projectID, before.id)
+            XCTAssertEqual(manager.project(before.id)?.environment, environment)
+            XCTAssertEqual(manager.workspace(id)?.settings.environment, environment)
+        }
+    }
+
+    private func addProject(_ letter: String, directory: URL, to manager: WorkspaceManager) throws -> ProjectModel {
+        let id = try manager.createWorkspace(
+            name: "\(letter) 共用", workingDirectory: directory.path, linkToProject: true, select: false)
+        var draft = try XCTUnwrap(manager.settingsDraft(for: id))
+        draft.project = ProjectSettingsDraft(name: "專案 \(letter)", environment: ["FROM_\(letter)": letter == "B" ? "2" : "3"])
+        try manager.applySettings(draft, to: id)
+        return try XCTUnwrap(manager.project(manager.workspace(id)?.projectID))
+    }
+
+    private func assertProjectFields(
+        in sheet: NSWindow, name: String, environment: String, sharedWith: String? = nil,
+        file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        XCTAssertEqual(try projectNameField(in: sheet).stringValue, name, file: file, line: line)
+        XCTAssertEqual(try projectEditor(in: sheet).string, environment, file: file, line: line)
+        if let sharedWith {
+            XCTAssertTrue(visibleText(in: sheet, contains: "也被「\(sharedWith)"), file: file, line: line)
+        } else {
+            XCTAssertFalse(visibleText(in: sheet, contains: "也被「"), file: file, line: line)
+        }
+    }
+
+    private func assertFirstSaveRefreshes(
+        in sheet: NSWindow, manager: WorkspaceManager, expected: ProjectModel, sharedWith: String
+    ) throws {
+        let workspacesBefore = manager.workspaces
+        let projectsBefore = manager.projects
+
+        try button("儲存", in: sheet).performClick(nil)
+
+        XCTAssertTrue(controller?.window?.attachedSheet === sheet)
+        XCTAssertTrue(visibleText(in: sheet, contains: "要關聯的 Project 已變動，欄位已更新，請確認後再儲存。"))
+        XCTAssertEqual(manager.workspaces, workspacesBefore)
+        XCTAssertEqual(manager.projects, projectsBefore)
+        try assertProjectFields(in: sheet, name: expected.name, environment: EnvironmentText.format(expected.environment),
+                                sharedWith: sharedWith)
+    }
+
+    private func assertSaveRechecksAfterUndoingDirectoryPaste(alreadyLinked: Bool) throws {
+        try withDirectories { dirs in
+            let manager: WorkspaceManager
+            let id: WorkspaceID
+            let original: ProjectModel?
+            let b: ProjectModel
+            let start: URL
+            if alreadyLinked {
+                let fixture = try makeRelinkFixture(dirs, existingB: true)
+                manager = fixture.manager
+                id = fixture.workspace
+                original = fixture.aProject
+                b = try XCTUnwrap(manager.project(fixture.bProject))
+                start = dirs.a
+            } else {
+                manager = makeManager()
+                start = try dirs.directory("other")
+                id = try manager.createWorkspace(name: "待關聯", workingDirectory: start.path, linkToProject: false)
+                b = try addProject("B", directory: dirs.b, to: manager)
+                original = nil
+            }
+            let sheet = try openSettings(manager)
+            if !alreadyLinked { try button("關聯 Project", in: sheet).performClick(nil) }
+            let editor = try editDirectory(in: sheet)
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            XCTAssertTrue(pasteboard.setString(dirs.b.path, forType: .string))
+            editor.selectAll(nil)
+            XCTAssertTrue(editor.readSelection(from: pasteboard, type: .string))
+            editor.breakUndoCoalescing()
+            try assertProjectFields(in: sheet, name: b.name, environment: "FROM_B=2", sharedWith: "B 共用")
+            XCTAssertEqual(editor.string, dirs.b.path)
+            XCTAssertTrue(sheet.firstResponder === editor)
+            XCTAssertEqual(editor.undoManager?.canUndo, true)
+            let undo = try XCTUnwrap(MainMenu.make().items.first { $0.title == "編輯" }?.submenu?.items.first {
+                $0.keyEquivalent == "z" && $0.keyEquivalentModifierMask == .command
+            })
+
+            _ = editor.tryToPerform(try XCTUnwrap(undo.action), with: undo)
+
+            XCTAssertEqual(editor.string, start.path, "⌘Z 應將目錄退回貼上前的值")
+            let workspacesBefore = manager.workspaces
+            let projectsBefore = manager.projects
+
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertTrue(controller?.window?.attachedSheet === sheet)
+            XCTAssertTrue(visibleText(in: sheet, contains: "要關聯的 Project 已變動，欄位已更新，請確認後再儲存。"))
+            XCTAssertEqual(manager.workspaces, workspacesBefore)
+            XCTAssertEqual(manager.projects, projectsBefore)
+            try assertProjectFields(in: sheet, name: original?.name ?? "other",
+                                    environment: original == nil ? "" : "FROM_A=1",
+                                    sharedWith: original == nil ? nil : "A 共用")
+
+            try button("儲存", in: sheet).performClick(nil)
+
+            XCTAssertNil(controller?.window?.attachedSheet)
+            XCTAssertEqual(manager.workspace(id)?.workingDirectory, start.path)
+            let stored = try XCTUnwrap(manager.project(manager.workspace(id)?.projectID))
+            if let original {
+                XCTAssertEqual(stored, original)
+                XCTAssertEqual(manager.projects, projectsBefore)
+            } else {
+                XCTAssertEqual(stored.rootDirectory, start.path)
+                XCTAssertEqual(stored.name, "other")
+                XCTAssertEqual(stored.environment, [:])
+                XCTAssertEqual(manager.projects.count, 2)
+            }
+            XCTAssertEqual(manager.project(b.id), b)
+        }
+    }
+
+    private func editDirectory(in sheet: NSWindow) throws -> NSTextView {
+        let field = try directoryField(in: sheet)
+        XCTAssertTrue(sheet.makeFirstResponder(field))
+        return try XCTUnwrap(field.currentEditor() as? NSTextView)
+    }
+
+    private func replaceDirectory(with path: String, in editor: NSTextView) {
+        editor.insertText(path, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.breakUndoCoalescing()
     }
 
     // MARK: - 輔助
