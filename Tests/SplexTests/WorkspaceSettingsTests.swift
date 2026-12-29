@@ -117,10 +117,12 @@ final class WorkspaceSettingsTests: XCTestCase {
         try manager.applySettings(updatedA, to: a)
         let b = try manager.createWorkspace(name: "B", workingDirectory: "/work/a", linkToProject: false)
 
-        let suggestion = manager.projectDraft(forLinking: b, directory: "/work/a")
+        let target = manager.firstLinkTarget(directory: "/work/a")
+        let suggestion = manager.projectSettings(for: target)
         XCTAssertEqual(suggestion.environment, ["TOKEN": "x"], "勾選關聯時帶入既有 Project 的設定")
         var updatedB = try draft(manager, b)
         updatedB.project = suggestion
+        updatedB.relinkTarget = target
         try manager.applySettings(updatedB, to: b)
 
         XCTAssertEqual(manager.workspace(b)?.projectID, manager.workspace(a)?.projectID)
@@ -129,9 +131,10 @@ final class WorkspaceSettingsTests: XCTestCase {
 
     func testProjectDraftForNewDirectoryUsesFolderName() throws {
         let manager = makeManager()
-        let id = try manager.createWorkspace(name: "A", workingDirectory: "/work/b", linkToProject: false)
-        XCTAssertEqual(manager.projectDraft(forLinking: id, directory: "/work/b"),
-                       ProjectSettingsDraft(name: "b", environment: [:]))
+        _ = try manager.createWorkspace(name: "A", workingDirectory: "/work/b", linkToProject: false)
+        let target = manager.firstLinkTarget(directory: "/work/b")
+        XCTAssertEqual(target, .new(rootDirectory: "/work/b"))
+        XCTAssertEqual(manager.projectSettings(for: target), ProjectSettingsDraft(name: "b", environment: [:]))
     }
 
     func testUnlinkingKeepsProjectForOtherWorkspaces() throws {
@@ -197,6 +200,26 @@ final class WorkspaceSettingsTests: XCTestCase {
         update.workingDirectory = "/work/b"
         update.relinkTarget = .existing(missingTarget)
         update.project = ProjectSettingsDraft(name: "已不存在的 Project", environment: ["FROM_DRAFT": "1"])
+        changes.removeAll()
+
+        XCTAssertThrowsError(try manager.applySettings(update, to: id)) { error in
+            XCTAssertEqual(error as? WorkspaceManagerError, .relinkTargetChanged)
+        }
+        XCTAssertEqual(manager.workspaces, workspacesBefore)
+        XCTAssertEqual(manager.projects, projectsBefore)
+        XCTAssertTrue(changes.isEmpty)
+    }
+
+    func testFirstLinkRejectsNewTargetWhenProjectAlreadyExists() throws {
+        let manager = makeManager()
+        let id = try manager.createWorkspace(name: "待關聯", workingDirectory: "/work/a", linkToProject: false)
+        _ = try manager.createWorkspace(name: "B", workingDirectory: "/work/b", linkToProject: true, select: false)
+        let workspacesBefore = manager.workspaces
+        let projectsBefore = manager.projects
+        var update = try draft(manager, id)
+        update.workingDirectory = "/work/b"
+        update.relinkTarget = .new(rootDirectory: "/work/b")
+        update.project = ProjectSettingsDraft(name: "先前的新 Project 草稿", environment: ["DRAFT": "1"])
         changes.removeAll()
 
         XCTAssertThrowsError(try manager.applySettings(update, to: id)) { error in

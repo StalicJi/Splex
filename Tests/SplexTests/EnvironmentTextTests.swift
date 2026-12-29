@@ -53,4 +53,30 @@ final class EnvironmentTextTests: XCTestCase {
         XCTAssertEqual(text, "A=has space\nB=2\nC=")
         XCTAssertEqual(try EnvironmentText.parse(text), environment)
     }
+
+    func testFormatQuotesOnlyValuesThatWouldChangeWhenParsed() throws {
+        let environment = [
+            "DOUBLE": #""a""#, "EMPTY": "", "JSON": #"{"a": "b"}"#, "ONE": "'", "PADDED": " x ",
+            "PAIR": "\"\"", "PLAIN": "two words", "SINGLE": "'a'", "SPACE": " ", "TAB": "\tx\t",
+        ]
+        let text = EnvironmentText.format(environment)
+        XCTAssertEqual(try EnvironmentText.parse(text), environment)
+        XCTAssertEqual(text, #"""
+            DOUBLE=""a""
+            EMPTY=
+            JSON={"a": "b"}
+            ONE='
+            PADDED=" x "
+            PAIR=""""
+            PLAIN=two words
+            SINGLE="'a'"
+            SPACE=" "
+            TAB="\#("\tx\t")"
+            """#)
+    }
+
+    func testFormatDoesNotQuoteWhenParserWouldRetainTheAddedQuotes() {
+        let value = " x\u{0600}"
+        XCTAssertEqual(EnvironmentText.format(["VALUE": value]), "VALUE=\(value)")
+    }
 }
