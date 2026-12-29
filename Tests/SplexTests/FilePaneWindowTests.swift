@@ -453,6 +453,47 @@ final class FilePaneWindowTests: XCTestCase {
         try await waitFor("視窗恢復可見後補讀", timeout: 2) { view.text.string == "視窗不可見時修改" }
     }
 
+    func testBotChatPausesFileObservationAndRestoresFileViewport() async throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        let meter = ReadMeter()
+        let disk = FilePaneReader()
+        try makeScene(reader: FilePaneReader(read: { url, previous in
+            await meter.record(url)
+            return await disk.read(url, previous)
+        }), botCenter: fixture.center)
+        let lines = (1...800).map { "第 \($0) 行\n" }.joined()
+        let doc = try file("covered.md", lines + "初版")
+        let pane = try await open(doc, waitFor: "初版")
+        manager.setFilePaneMode(.source, in: workspace)
+        try await waitFor("原始碼已顯示", timeout: 2) { pane.text.string == lines + "初版" }
+        try setViewport(2_000, in: pane)
+        XCTAssertTrue(window.makeFirstResponder(pane.text))
+        controller.windowDidUpdate(Notification(name: NSWindow.didUpdateNotification, object: window))
+        try await waitFor("蓋住前正在監看", timeout: 2) { meter.count(for: doc) >= 2 }
+        let viewport = pane.scroll.contentView.bounds.origin.y
+        let original = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.filePane)
+
+        controller.showBot(bot.id)
+        let chat = try XCTUnwrap(controller.botChat)
+        XCTAssertTrue(content.isTerminalCovered)
+        XCTAssertTrue(pane.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(window.firstResponder === chat.composer)
+        content.reload()
+        content.focusActiveTerminal(force: true)
+        XCTAssertTrue(window.firstResponder === chat.composer)
+        try await verifyNoRead(doc, meter: meter, contents: lines + "新版")
+        XCTAssertTrue(pane.text.string.hasSuffix("初版"))
+
+        controller.toggleBot(nil)
+        XCTAssertFalse(content.isTerminalCovered)
+        try await waitFor("關閉 Bot 對話後補讀且還原捲動", timeout: 2) {
+            pane.text.string.hasSuffix("新版") && abs(pane.scroll.contentView.bounds.origin.y - viewport) < 1
+        }
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.filePane, original)
+        XCTAssertTrue(window.firstResponder === pane.text)
+    }
+
     private func verifyNoRead(_ doc: URL, meter: ReadMeter, contents: String) async throws {
         try await Task.sleep(for: .milliseconds(100))
         let count = meter.count(for: doc)
@@ -921,7 +962,7 @@ final class FilePaneWindowTests: XCTestCase {
         return Int(longest * 1000)
     }
 
-    private func makeScene(reader: FilePaneReader = FilePaneReader()) throws {
+    private func makeScene(reader: FilePaneReader = FilePaneReader(), botCenter: BotCenter? = nil) throws {
         window?.orderOut(nil)
         content?.setFilePaneOccluded(true)
         engine = FakeTerminalEngine()
@@ -930,7 +971,7 @@ final class FilePaneWindowTests: XCTestCase {
                                    autosaver: nil, locateConversation: { _ in nil }, filePaneReader: reader)
         let boards = makeIssueListDoubles()
         controller = MainWindowController(
-            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, logRoot: TestCheckLogs.root,
+            manager: manager, agentSources: AgentUsageHomeFixture.emptyAgentSources, botCenter: botCenter, logRoot: TestCheckLogs.root,
             gitLab: boards.gitLab, gitHub: boards.gitHub, scopeResolver: boards.scopeResolver, frameAutosaveName: "")
         window = try XCTUnwrap(controller.window)
         window.setFrameAutosaveName("")

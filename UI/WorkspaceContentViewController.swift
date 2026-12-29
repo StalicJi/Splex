@@ -353,6 +353,7 @@ final class WorkspaceContentViewController: NSViewController {
         if isShowingBotChat {
             if let workspace = manager.selectedWorkspace { reloadTabStrip(for: workspace) }
             searchBar.bind(to: nil)
+            updateFilePane()
             reportCoverageChange()
             return
         }
@@ -445,6 +446,11 @@ final class WorkspaceContentViewController: NSViewController {
     }
 
     private func updateFilePane() {
+        if isShowingBotChat {
+            // Bot 對話開著時保留被蓋住的內容區版面。
+            terminalArea.filePaneView?.stop()
+            return
+        }
         let tab = manager.selectedWorkspace?.selectedTab
         let state = tab?.zoomedPaneID == nil ? tab?.filePane : nil
         terminalArea.setFilePane(
