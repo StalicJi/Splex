@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import Splex
 
@@ -336,6 +337,205 @@ final class TaskGitTests: XCTestCase {
         let base = try await git.commit(of: "main", repository: repository.path)
         try await git.addWorktree(repository: repository.path, path: worktreePath, branch: "task/a", baseCommit: base)
         return URL(fileURLWithPath: worktreePath)
+    }
+
+    func testHiddenWorktreeChangesCompareAgainstIndex() async throws {
+        let edits = ["-開頭", "含\n換行", "字面*星號", "staged", "mode", "ordinary"]
+        for name in edits { try write(name, "old\n") }
+        try FileManager.default.createSymbolicLink(atPath: repository.appendingPathComponent("link").path,
+                                                   withDestinationPath: "a.txt")
+        try run("add", "-A")
+        try run("commit", "-qm", "tracked cases")
+        let worktree = try await makeCleanWorktree()
+        try run("update-index", "--assume-unchanged", "--", "-開頭", "字面*星號", "a.txt", in: worktree)
+        try run("update-index", "--skip-worktree", "--", "含\n換行", "字面*星號", "link", "mode", in: worktree)
+        try write("staged", "staged version\n", in: worktree)
+        try run("add", "staged", in: worktree)
+        try write("intent", "new\n", in: worktree)
+        try run("add", "-N", "intent", in: worktree)
+        try run("update-index", "--assume-unchanged", "--", "staged", "intent", in: worktree)
+        for name in edits where name != "mode" {
+            try write(name, "new\n", in: worktree)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755],
+                                              ofItemAtPath: worktree.appendingPathComponent("mode").path)
+        try FileManager.default.removeItem(at: worktree.appendingPathComponent("a.txt"))
+        let link = worktree.appendingPathComponent("link")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "b.txt")
+
+        let actual = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+        XCTAssertEqual(Set(actual), Set(["-開頭", "含\n換行", "字面*星號", "staged", "mode", "a.txt", "link", "intent"]))
+    }
+
+    func testHiddenWorktreeChangesFindsInPlaceSameSecondSameSizeEdit() async throws {
+        let worktree = try await makeCleanWorktree()
+        let file = worktree.appendingPathComponent("racy")
+        let indexPath = try output("rev-parse", "--path-format=absolute", "--git-path", "index", in: worktree)
+            .trimmingCharacters(in: .newlines)
+
+        func fileInfo(_ path: String) throws -> stat {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return info
+        }
+
+        for attempt in 0..<20 {
+            // 從整秒開始，在同一秒內記錄 index stat 並就地改寫。機器忙碌時重新取樣。
+            let now = Date().timeIntervalSince1970
+            try await Task.sleep(for: .seconds(now.rounded(.up) - now + 0.01))
+            try "old\(attempt)\n".write(to: file, atomically: false, encoding: .utf8)
+            try run("add", "--", "racy", in: worktree)
+            try run("update-index", "--assume-unchanged", "--", "racy", in: worktree)
+            let before = try fileInfo(file.path)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.write(contentsOf: Data("new\(attempt)\n".utf8))
+            try handle.close()
+            let after = try fileInfo(file.path)
+            let index = try fileInfo(indexPath)
+            guard before.st_ino == after.st_ino, before.st_size == after.st_size,
+                  before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec,
+                  index.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec else {
+                try run("update-index", "--no-assume-unchanged", "--", "racy", in: worktree)
+                continue
+            }
+
+            // 查詢時已跨秒，暫存 index 要沿用 mtime 才會觸發 Git 的內容比對。
+            try await Task.sleep(for: .milliseconds(1500))
+            let changes = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+            XCTAssertEqual(changes, ["racy"])
+            return
+        }
+        XCTFail("無法讓 index 和就地改寫後的檔案落在同一秒")
+    }
+
+    func testHiddenWorktreeChangesIgnoresIdenticalAndMissingSkipEntries() async throws {
+        try write(".gitattributes", "b.txt text eol=crlf\n")
+        try run("add", ".gitattributes")
+        try run("commit", "-qm", "attributes")
+        let worktree = try await makeCleanWorktree()
+        try run("update-index", "--assume-unchanged", "--", "a.txt", "b.txt", in: worktree)
+        try run("update-index", "--skip-worktree", "--", "a.txt", in: worktree)
+        XCTAssertEqual(try output("show", ":b.txt", in: worktree), "b\n")
+        XCTAssertEqual(try Data(contentsOf: worktree.appendingPathComponent("b.txt")), Data("b\r\n".utf8))
+        try write("b.txt", "b\r\n", in: worktree)
+        try FileManager.default.removeItem(at: worktree.appendingPathComponent("a.txt"))
+        let actual = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+        XCTAssertEqual(actual, [])
+    }
+
+    func testHiddenWorktreeChangesSeesAllThreeKindsOfSubmoduleDirt() async throws {
+        let source = parent.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try run("init", "-q", "-b", "main", in: source)
+        try write("content", "initial\n", in: source)
+        try run("add", "content", in: source)
+        try run("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                "commit", "-qm", "base", in: source)
+        let names = ["new-commit", "tracked-dirty", "untracked-dirty"]
+        for name in names {
+            try run("-c", "protocol.file.allow=always", "submodule", "add", "-q", source.path, name)
+        }
+        try run("commit", "-qm", "submodules")
+        let worktree = try await makeCleanWorktree()
+        try run("-c", "protocol.file.allow=always", "submodule", "update", "--init", in: worktree)
+        try run("update-index", "--assume-unchanged", "--", "new-commit", "tracked-dirty", "untracked-dirty", in: worktree)
+        let first = worktree.appendingPathComponent("new-commit")
+        try write("content", "edit\n", in: first)
+        try run("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                "commit", "-qam", "change", in: first)
+        try write("content", "edit\n", in: worktree.appendingPathComponent("tracked-dirty"))
+        try write("new", "edit\n", in: worktree.appendingPathComponent("untracked-dirty"))
+
+        let actual = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+        XCTAssertEqual(Set(actual), Set(names))
+    }
+
+    func testHiddenWorktreeChangesLeavesSparsePathsOutsideCheckout() async throws {
+        try write("included/a", "inside\n")
+        try write("excluded/b", "outside\n")
+        try run("add", "-A")
+        try run("commit", "-qm", "sparse directories")
+        let worktree = try await makeCleanWorktree()
+        try run("sparse-checkout", "set", "--cone", "included", in: worktree)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktree.appendingPathComponent("excluded/b").path))
+        XCTAssertEqual(try output("ls-files", "-v", "excluded/b", in: worktree), "S excluded/b\n")
+        let actual = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+        XCTAssertEqual(actual, [])
+    }
+
+    func testHiddenWorktreeChangesReportsEditWhileAnotherPathIsUnmerged() async throws {
+        let worktree = try await makeCleanWorktree()
+        try write("a.txt", "main edit\n")
+        try run("commit", "-qam", "main edit")
+        try write("a.txt", "task edit\n", in: worktree)
+        try run("commit", "-qam", "task edit", in: worktree)
+        _ = try await GitCommandRunner().run(
+            ["merge", "--no-edit", "main"], in: worktree.path, isReadOnly: false, acceptedExitCodes: [1])
+        XCTAssertFalse(try output("ls-files", "-u", in: worktree).isEmpty)
+        try run("update-index", "--assume-unchanged", "--", "b.txt", in: worktree)
+        try write("b.txt", "hidden\n", in: worktree)
+        let actual = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+        XCTAssertEqual(actual, ["b.txt"])
+    }
+
+    func testHiddenWorktreeChangesPropagatesRequiredCleanFilterFailure() async throws {
+        try write(".gitattributes", "a.txt filter=splex-test\n")
+        try run("add", ".gitattributes")
+        try run("commit", "-qm", "required filter setup")
+        let worktree = try await makeCleanWorktree()
+        try run("update-index", "--assume-unchanged", "--", "a.txt", in: worktree)
+        try run("config", "filter.splex-test.clean", "/usr/bin/false")
+        try run("config", "filter.splex-test.required", "true")
+        try write("a.txt", "z\n", in: worktree)
+        // 維持檔案大小並改 mtime，讓 Git 進一步讀取內容、執行 clean filter。
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)],
+            ofItemAtPath: worktree.appendingPathComponent("a.txt").path)
+        do {
+            _ = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+            XCTFail("clean filter 失敗時應回報 Git 查詢錯誤")
+        } catch GitError.commandFailed(let stderr) {
+            XCTAssertTrue(stderr.contains("a.txt") && stderr.contains("filter"), stderr)
+        }
+    }
+
+    func testHiddenWorktreeChangesLeavesLockedSplitIndexIntact() async throws {
+        let worktree = try await makeCleanWorktree()
+        try run("config", "core.splitIndex", "true", in: worktree)
+        try run("update-index", "--split-index", in: worktree)
+        try write("b.txt", "staged\n", in: worktree)
+        try run("add", "b.txt", in: worktree)
+        try write("untracked", "untracked\n", in: worktree)
+        try run("update-index", "--assume-unchanged", "--", "a.txt", in: worktree)
+        try write("a.txt", "hidden\n", in: worktree)
+        let indexPath = try output("rev-parse", "--path-format=absolute", "--git-path", "index", in: worktree)
+            .trimmingCharacters(in: .newlines)
+        let index = URL(fileURLWithPath: indexPath)
+        let sharedIndexPath = try output("rev-parse", "--path-format=absolute", "--shared-index-path", in: worktree)
+            .trimmingCharacters(in: .newlines)
+        let sharedIndex = URL(fileURLWithPath: sharedIndexPath, relativeTo: worktree)
+        let bytes = try Data(contentsOf: index)
+        let sharedBytes = try Data(contentsOf: sharedIndex)
+        let date = try FileManager.default.attributesOfItem(atPath: indexPath)[.modificationDate] as? Date
+        let flags = try output("ls-files", "-v", "-z", in: worktree)
+        let lock = index.appendingPathExtension("lock")
+        try Data().write(to: lock)
+        defer { try? FileManager.default.removeItem(at: lock) }
+
+        let temporaryRoot = FileManager.default.temporaryDirectory
+        func temporaryIndexes() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: temporaryRoot.path)
+                .filter { $0.hasPrefix("splex-hidden-index-") })
+        }
+        let before = try temporaryIndexes()
+        let actual = try await git.hiddenWorktreeChanges(worktree: worktree.path)
+        XCTAssertEqual(actual, ["a.txt"])
+        XCTAssertEqual(try temporaryIndexes(), before)
+        XCTAssertEqual(try Data(contentsOf: index), bytes)
+        XCTAssertEqual(try Data(contentsOf: sharedIndex), sharedBytes)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: indexPath)[.modificationDate] as? Date, date)
+        XCTAssertEqual(try output("ls-files", "-v", "-z", in: worktree), flags)
     }
 
     func testFingerprintChangesWithTrackedAndUntrackedFiles() async throws {

@@ -98,7 +98,7 @@ Claude Code 的 Pro／Max／Ultra 訂閱會提供 5 小時與每週用量，兩�
 - 滑鼠選取、捲動；複製（⌘C）、貼上（⌘V）、全選（⌘A）
 - 終端機右鍵會將點到的窗格設為作用中。選單依序為「拷貝、貼上、全選」｜「尋找…、使用所選範圍尋找」｜「開啟連結」（點在畫面上的 HTTP 或 HTTPS 網址時）｜「向右分割、向下分割」｜「清除畫面」｜「關閉窗格」。終端程式啟用滑鼠回報時，右鍵會送給程式，按住 Shift 再按右鍵可開啟選單。
 - ⌘F 在窗格右上角搜尋 scrollback（英文不分大小寫），↩／⌘G 往上、⇧↩／⌘⇧G 往下（到頭會循環），⌘E 用選取文字搜尋，Esc 回到終端機、再按一次關閉；搜尋字與系統的尋找剪貼簿同步
-- 不安全貼上確認（例如內容含換行時）
+- ⌘V 可以貼上剪貼簿中的檔案與網址物件。剪貼簿有文字時優先貼文字；檔案轉成跳脫後的路徑，含換行等不安全的內容會先詢問確認。
 - 拖放：把檔案拖進終端機會輸入跳脫後的路徑（多個檔案以空白分隔，例如把圖片拖給 Claude Code），網址與文字直接輸入；不會自動執行
 - 視窗縮放時同步調整終端機欄列數
 - Shell 結束時自動關閉該窗格；結束 App 時釋放所有終端機資源
@@ -156,10 +156,10 @@ codex 卡在授權畫面時，Splex 看到的是忙碌中，`wait` 不會把它�
 - 任務是 `cleanupFailed`、`missing`，或正在合併、清理。
 - agent 不是 `idle` 或 `exited`。
 - worktree 裡還有 Tab agent（先 `splex tab close`）。
-- worktree 有還沒 commit 的檔案。
+- worktree 有還沒 commit 的檔案、有被 Git 標記隱藏的修改，或無法檢查這些隱藏的修改。
 - `task/` branch 或 worktree 目前的 commit 有既沒合併進基底 branch、也沒 push 的 commit。合併請用 merge 或 fast-forward，squash 合併看不出已經合併；只 push 不合併（例如推到 `Feat/…` 等人審）也算收好，但本機的 `origin/…` 追蹤分支要跟著更新，用完整網址 push 的話之後要 `git fetch`。
 
-沒合併、要放棄的任務請在畫面上丟棄，畫面會先列出會丟掉什麼。清理中途失敗時任務停在 `cleanupFailed`、仍佔名額，到畫面上重試清理。
+沒合併、要放棄的任務請在畫面上丟棄，畫面會先列出會丟掉什麼，包含被 Git 標記隱藏的修改。清理中途失敗時任務停在 `cleanupFailed`、仍佔名額，到畫面上重試清理。
 
 **Tab agent**：`splex tab` 在同一個 Workspace、同一個目錄開一個背景 Tab，讓另一個 claude 或 codex 帶著描述啟動，之後可以查狀態與等待。沒有 worktree、沒有 branch，也沒有隔離。
 
@@ -198,7 +198,7 @@ EOF
 
 **等待任務**：`wait` 可能等很久。在 Claude Code 裡請用背景執行（Bash 工具設定 `run_in_background: true`），任務停下來時會通知 claude。若在前景執行，Bash 工具預設 120 秒就逾時，請把 Bash 工具的 `timeout` 設成 600000（10 分鐘）、`--timeout` 用 540，結束碼 4 時再呼叫一次。`wait` 返回時若有任務是 `waiting`、`unknown` 或 `starting`，代表它在等你到 Splex 處理，claude 會告訴你是哪個任務與原因，不會馬上再 wait（會立刻返回）。`task new` 中途被中斷時任務可能已經建立，先 `splex task list` 確認再決定要不要重開。
 
-**允許清單**：建議只把這八條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行，`--full-access` 也會在這時被你看到）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent；`task discard` 也可以放行，因為 Splex 只讓它丟自己開的、commit 都已合併或已 push、沒有未 commit 檔案的任務：
+**允許清單**：建議只把這八條加進 Claude Code 的允許清單，`task new` 與 `tab new` 保留詢問（它們會把描述交給一個新的 agent（claude 或 codex）執行，`--full-access` 也會在這時被你看到）；`tab close` 可以放行，因為 Splex 只讓它關自己開的、已經停下來的 Tab agent；`task discard` 也可以放行，因為 Splex 只讓它丟自己開的、commit 都已合併或已 push、沒有未 commit 檔案或被 Git 標記隱藏的修改，且隱藏修改檢查成功的任務：
 
 ```
 Bash(splex task list:*)

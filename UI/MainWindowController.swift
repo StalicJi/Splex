@@ -52,6 +52,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private var selectedBotWork: BotWorkID?
     private var pendingBotPersistenceWarning: String?
     private var lastPresentedBotPersistenceWarning: String?
+    private var windowIsClosing = false
     private var inspectorBeforeBot: (collapsed: Bool, autoHidden: Bool, windowSize: NSSize?)?
     /// 讀取 Claude Code 自己的狀態與對話紀錄：窗格標題列的計數，以及在等你、子代理失敗、回答完成的提示。
     private let agentMonitor: AgentMonitor
@@ -1390,6 +1391,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
 
     func windowWillClose(_ notification: Notification) {
+        windowIsClosing = true
         usageView.stopPolling()
     }
 
@@ -1446,7 +1448,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             tasks.resumeWork(id)
             content.focusActiveTerminal(force: true)
         case .discard: discardTask(id)
-        case .retryCleanup: Task { await tasks.retryCleanup(id) }
+        case .retryCleanup: retryTaskCleanup(id)
         case .merge: confirmMergingWithComments(of: id) { [weak self] in self?.mergeTask(id) }
         case .forget: forgetTask(id)
         case .pasteFeedback: pasteFeedback(for: id)
@@ -1756,27 +1758,75 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     /// 丟棄前確認：列出會刪除的 branch、worktree 與 Workspace。
     func discardTask(_ id: TaskID) {
-        guard let window, let task = tasks.task(id) else { return }
+        guard let window else { return }
+        Task { await presentDiscard(id, on: window) }
+    }
+
+    private func retryTaskCleanup(_ id: TaskID) {
+        guard let window else { return }
         Task {
-            let summary = try? await tasks.discardSummary(id)
-            let commits = summary.map { "（相對建任務時多了 \($0.commitCount) 個 commit）" } ?? ""
-            let uncommitted = summary.map { "（含 \($0.uncommittedCount) 個尚未 commit 的檔案）" } ?? ""
-            let sshNote = WorkspaceActions.sshDeletionNote(count: manager.sshConnections(in: task.workspaceID).count)
-            let detail = [
-                "會刪除：",
-                "・branch \(task.branch)\(commits)",
-                "・worktree 資料夾 \(task.worktreePath)\(uncommitted)",
-                "・這個任務的 Workspace 與其中的終端機",
-                sshNote.map { "・\($0)" },
-                "無法復原。",
-            ].compactMap { $0 }.joined(separator: "\n")
-            WorkspaceActions.confirm(
-                on: window, message: "要丟棄任務「\(task.name)」嗎？", detail: detail, confirmTitle: "丟棄"
-            ) { [weak self] in
-                guard let self else { return }
-                Task { await self.tasks.discard(id) }
+            if let blocked = await tasks.retryCleanup(id) {
+                await presentDiscard(id, on: window, blocked: blocked)
             }
         }
+    }
+
+    private func presentDiscard(
+        _ id: TaskID, on window: NSWindow, blocked: HiddenWorktreeChanges? = nil
+    ) async {
+        guard canPresentDiscard(id, on: window) else { return }
+        guard let summary = try? await tasks.discardSummary(id, observed: blocked),
+              canPresentDiscard(id, on: window), let task = tasks.task(id) else { return }
+
+        let changes = summary.hiddenChanges
+        let hiddenLine: String?
+        let warning: String?
+        switch changes {
+        case .paths(let paths):
+            hiddenLine = paths.isEmpty ? nil
+                : "・被 Git 標記隱藏、git status 看不到的修改（\(paths.count) 個檔案）：\(HiddenWorktreeChanges.displayList(paths))"
+            warning = nil
+        case .inspectionFailed(let reason):
+            hiddenLine = nil
+            warning = "注意：無法檢查有沒有被 Git 標記隱藏的修改，可能會一起刪除。原因：\(reason)"
+        }
+        let sshNote = WorkspaceActions.sshDeletionNote(count: manager.sshConnections(in: task.workspaceID).count)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "要丟棄任務「\(task.name)」嗎？"
+        alert.informativeText = [
+            task.mergeCommitted ? "這個任務已經合併到 \(task.baseBranch)，丟棄只會清掉剩下的內容。" : nil,
+            "會刪除：",
+            "・branch \(task.branch)（相對建任務時多了 \(summary.commitCount) 個 commit）",
+            "・worktree 資料夾 \(task.worktreePath)（含 \(summary.uncommittedCount) 個尚未 commit 的檔案）",
+            hiddenLine,
+            "・這個任務的 Workspace 與其中的終端機",
+            sshNote.map { "・\($0)" },
+            warning,
+            "無法復原。",
+        ].compactMap { $0 }.joined(separator: "\n")
+        alert.addButton(withTitle: "丟棄").hasDestructiveAction = true
+        alert.addButton(withTitle: "取消")
+        let sheet = alert.window
+        alert.beginSheetModal(for: window) { [weak self, weak window, weak sheet] response in
+            guard response == .alertFirstButtonReturn, let self, let window else { return }
+            Task {
+                guard let blocked = await self.tasks.discard(id, acknowledged: changes) else { return }
+                // AppKit 的完成回呼可能先於 sheet 收合，等待這一張即可。
+                while let sheet, window.attachedSheet === sheet, self.isDiscardTargetAvailable(id, on: window) {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+                await self.presentDiscard(id, on: window, blocked: blocked)
+            }
+        }
+    }
+
+    private func canPresentDiscard(_ id: TaskID, on window: NSWindow) -> Bool {
+        isDiscardTargetAvailable(id, on: window) && window.attachedSheet == nil
+    }
+
+    private func isDiscardTargetAvailable(_ id: TaskID, on window: NSWindow) -> Bool {
+        !windowIsClosing && self.window === window && tasks.task(id) != nil && !tasks.isBusy(id)
     }
 
     /// 任務的 Workspace 改走丟棄任務：只刪 Workspace 會留下 worktree 與 branch。

@@ -260,6 +260,182 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         XCTAssertTrue(copied.contains("pasted-from-clipboard"))
     }
 
+    func testPasteInsertsFilesAndURLObjects() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = ["My Shot (1) & $HOME.png", "second file"].map { directory.appendingPathComponent($0) }
+        for file in files { try Data().write(to: file) }
+        let url = try XCTUnwrap(URL(string: "https://example.test/path?a=1&b=2"))
+
+        let session = try startSession(Self.isolatedShell)
+        let view = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        view.standardPasteboardOverride = pasteboard
+        let menu = try XCTUnwrap(MainMenu.make().item(withTitle: "編輯")?.submenu)
+        let action = try XCTUnwrap(menu.item(withTitle: "貼上"))
+        var inputs = 0
+        view.onUserInput = { inputs += 1 }
+        run("echo paste-ready", in: session)
+        waitForLine(in: session, description: "測試 Shell 已就緒") { $0 == "paste-ready" }
+
+        for (index, objects) in [Array(files.prefix(1)), files, [url]].enumerated() {
+            pasteboard.clearContents()
+            XCTAssertTrue(pasteboard.writeObjects(objects.map { $0 as NSURL }))
+            XCTAssertNil(pasteboard.string(forType: .string))
+            XCTAssertTrue(view.validateUserInterfaceItem(action))
+            if index < 2 {
+                session.sendText("ls -1 ")
+            } else {
+                session.sendText("printf '%s\\n' '")
+            }
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(action.action), to: view, from: action))
+            XCTAssertEqual(inputs, index + 1)
+            if index == 2 { session.sendText("'") }
+            let expected = index < 2 ? objects[objects.count - 1].lastPathComponent : url.absoluteString
+            XCTAssertFalse(session.visibleText().split(separator: "\n").contains { $0 == expected },
+                           "在使用者按 Return 前沒有執行指令")
+            session.sendReturnKey()
+            waitForLine(in: session, description: "Shell 收到物件轉換結果") {
+                index < 2 ? $0.hasSuffix(expected) : $0 == expected
+            }
+        }
+    }
+
+    func testPasteOfPathWithNewlineAsksFirst() throws {
+        let session = try startSession(Self.isolatedShell)
+        let view = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
+        let window = try XCTUnwrap(view.window)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        view.standardPasteboardOverride = pasteboard
+        let file = URL(fileURLWithPath: "/tmp/line\nbreak")
+        XCTAssertTrue(pasteboard.writeObjects([file as NSURL]))
+        let converted = try XCTUnwrap(TerminalDropContent.text(from: pasteboard))
+        let directory = try pasteCaptureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        for (index, buttonTitle) in ["取消", "允許"].enumerated() {
+            let bytes = directory.appendingPathComponent("capture-\(index)")
+            startPasteCapture(in: session, at: bytes, marker: "paste-\(index)")
+            view.paste(nil)
+            waitUntil("含換行的路徑需要確認", timeout: 2) { window.attachedSheet != nil }
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            XCTAssertEqual(try Data(contentsOf: bytes), Data())
+            func button(in view: NSView) -> NSButton? {
+                if let button = view as? NSButton, button.title == buttonTitle { return button }
+                return view.subviews.lazy.compactMap(button).first
+            }
+            try XCTUnwrap(button(in: XCTUnwrap(sheet.contentView))).performClick(nil)
+            waitForLine(in: session, description: "前景程式已收完輸入") { $0 == "paste-\(index)-done" }
+            let expected = index == 0 ? Data() : Data(converted.replacingOccurrences(of: "\n", with: "\r").utf8)
+            XCTAssertEqual(try Data(contentsOf: bytes), expected)
+        }
+    }
+
+    func testProgramCannotReadFileOrURLObjects() throws {
+        let directory = try pasteCaptureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let config = directory.appendingPathComponent("ghostty.conf")
+        try "clipboard-read = allow\n".write(to: config, atomically: true, encoding: .utf8)
+        engine = GhosttyTerminalEngine(configSource: .files([config.path]))
+        let session = try startSession(Self.isolatedShell)
+        let view = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        view.standardPasteboardOverride = pasteboard
+        let file = URL(fileURLWithPath: "/tmp/only-file-object")
+        let url = try XCTUnwrap(URL(string: "https://example.test/only-url-object"))
+        let testText = "clipboard-positive-control"
+        let encoded = Data(testText.utf8).base64EncodedString()
+
+        let objects: [NSPasteboardWriting] = [file as NSURL, url as NSURL, testText as NSString]
+        for (index, object) in objects.enumerated() {
+            pasteboard.clearContents()
+            XCTAssertTrue(pasteboard.writeObjects([object]))
+            let bytes = directory.appendingPathComponent("osc-\(index)")
+            startPasteCapture(in: session, at: bytes, marker: "osc-\(index)", request: #"printf '\033]52;c;?\007'"#)
+            waitForLine(in: session, description: "OSC 52 已收完回應") { $0 == "osc-\(index)-done" }
+            let response = String(decoding: try Data(contentsOf: bytes), as: UTF8.self)
+            if index < 2 {
+                XCTAssertTrue(response.isEmpty || response == "\u{1b}]52;c;\u{7}", response)
+            } else {
+                XCTAssertTrue(response.contains(encoded), response)
+            }
+        }
+    }
+
+    func testPasteWithoutUsableContentSendsNothing() throws {
+        let session = try startSession(Self.isolatedShell)
+        let view = try XCTUnwrap(session.focusView as? GhosttySurfaceView)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        view.standardPasteboardOverride = pasteboard
+        let directory = try pasteCaptureDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = URL(fileURLWithPath: "/tmp/path with space")
+        let url = try XCTUnwrap(URL(string: "https://example.test/with-title"))
+        let inputs: [(NSPasteboard.PasteboardType?, URL?, String?, Bool, String)] = [
+            (nil, nil, "text", true, "text"),
+            (nil, file, "filename", true, "filename"),
+            (nil, url, "web title", true, "web title"),
+            (.png, nil, nil, false, ""),
+            (nil, nil, nil, false, ""),
+            (nil, nil, "", true, ""),
+            (.fileURL, nil, nil, true, ""),
+            (.URL, nil, nil, true, ""),
+            (nil, file, "", true, TerminalDropContent.shellEscaped(file.path)),
+        ]
+        var notifications = 0
+        view.onUserInput = { notifications += 1 }
+        for (index, input) in inputs.enumerated() {
+            let (type, object, text, enabled, expected) = input
+            pasteboard.clearContents()
+            if let type {
+                pasteboard.declareTypes([type], owner: nil)
+                if type == .png {
+                    let image = try XCTUnwrap(NSBitmapImageRep(
+                        bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1,
+                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                    image.setColor(.black, atX: 0, y: 0)
+                    XCTAssertTrue(pasteboard.setData(try XCTUnwrap(image.representation(using: .png, properties: [:])),
+                                                     forType: .png))
+                }
+            }
+            var objects: [NSPasteboardWriting] = []
+            if let object { objects.append(object as NSURL) }
+            if let text { objects.append(text as NSString) }
+            if !objects.isEmpty { XCTAssertTrue(pasteboard.writeObjects(objects)) }
+            XCTAssertEqual(view.canPaste, enabled, "情境 \(index)")
+            let bytes = directory.appendingPathComponent("paste-\(index)")
+            startPasteCapture(in: session, at: bytes, marker: "formats-\(index)")
+            view.paste(nil)
+            XCTAssertEqual(notifications, index + 1)
+            waitForLine(in: session, description: "貼上情境 \(index) 收完輸入") { $0 == "formats-\(index)-done" }
+            XCTAssertNil(view.window?.attachedSheet)
+            XCTAssertEqual(try Data(contentsOf: bytes), Data(expected.utf8), "情境 \(index)")
+        }
+    }
+
+    private func pasteCaptureDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("SplexPaste-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func startPasteCapture(
+        in session: GhosttyTerminalSession, at output: URL, marker: String, request: String = ":",
+        tenths: Int = 15
+    ) {
+        run("saved_tty=$(stty -g); stty raw -echo min 0 time \(tenths); "
+            + ": > '\(output.path)'; printf '\\r\\n%s\\r\\n' '\(marker)-ready'; \(request); "
+            + "/bin/dd bs=1 of='\(output.path)' 2>/dev/null; stty \"$saved_tty\"; "
+            + "printf '\\r\\n%s\\r\\n' '\(marker)-done'", in: session)
+        waitForLine(in: session, description: "前景程式已就緒") { $0 == "\(marker)-ready" }
+    }
+
     func testInitialInputRunsInDefaultShell() throws {
         let session = try startSession(TerminalSessionConfiguration(initialInput: "echo marker-$((40+2))\n"))
         waitForLine(in: session, timeout: 15, description: "輸入被執行") { $0 == "marker-42" }

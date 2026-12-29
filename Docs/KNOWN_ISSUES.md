@@ -20,7 +20,7 @@
 ## 功能限制（第一階段刻意不做）
 
 - 只有單一主視窗；關閉主視窗會結束 App（Workspace 會保存，下次開啟可還原）。
-- 剪貼簿只支援純文字（`text/plain`），不支援圖片等其他格式；從 Finder 拷貝的檔案用 ⌘V 無法貼上成路徑（改用拖放）。在 Claude Code 中貼上剪貼簿圖片請用 Ctrl+V，由 Claude Code 自行讀取系統剪貼簿。
+- ⌘V 遇到剪貼簿同時有檔案或網址物件與文字時，會貼文字。不支援圖片等其他格式。Ghostty 設定裡自訂的 `paste_from_clipboard` 按鍵與中鍵貼上也只處理文字。檔名含換行時，允許不安全貼上後會送出 Return，可能執行指令。Claude Code 的剪貼簿圖片由 Claude Code 自行讀取，可用 Ctrl+V。
 - 沒有 Terminal Inspector、設定介面（設定沿用 `~/.config/ghostty/config`）。
 - 沒有 App 圖示與 About 視窗的客製內容。
 - Ghostty 設定檔中的 `new_tab`、`new_split`、`goto_split`、`resize_split`、`equalize_splits`、`toggle_split_zoom`、`close_tab` 會轉給 Workspace 處理；`new_window`、`goto_tab` 尚未支援。
@@ -51,6 +51,8 @@
 - 環境變數存檔後，註解與空行不會保留（內部以 dictionary 儲存）。
 - 沒有獨立的 Project 管理畫面；Project 只能從關聯它的 Workspace 設定中編輯。
 - 「從 Worktree 開啟」（⌥⌘O）可以開啟既有的 worktree；建立與刪除 worktree 只透過任務（新任務、合併、丟棄）。需要系統有 `/usr/bin/git`。
+- 任務 worktree 的隱藏修改檢查涵蓋最外層 index 的 `assume-unchanged` 與 `skip-worktree`。Submodule 自己的 index 與 `submodule.<name>.ignore` 設定造成的隱藏修改可能看不到。要收進任務的 submodule 修改，請先在 submodule 內 commit，再提交任務 worktree 的 submodule 指標。
+- 刪除 worktree 前的最後一次檢查只涵蓋當時已寫入的修改。外部程序或還沒停下的 claude 背景工作在檢查後寫入的修改，仍可能隨 worktree 一起刪除。
 - 任務的啟動指令透過 `"${SHELL:-/bin/zsh}" -lic` 執行 claude；登入 shell 是 fish 等不支援這組參數的 shell 時無法啟動。任務 Workspace 最後的 shell 結束時，窗格會停在 libghostty 的「按任意鍵關閉」畫面。
 - Workspace 設定（`workspaces.json`）或任務紀錄（`tasks.json`）無法讀取時，啟動會顯示原因並改用空白資料。備份失敗時會保留原檔，該檔在本次執行期間停止儲存。無法還原的任務所留下的 worktree 與 `task/` branch 需要手動處理。
 - Inspector 只列 Claude Code 與 Codex 窗格；讀不到狀態時卡片內只有一行說明。

@@ -89,6 +89,40 @@ final class TerminalContextMenuTests: XCTestCase {
         XCTAssertTrue(selectedLink.items.allSatisfy { $0.keyEquivalent.isEmpty })
     }
 
+    func testContextMenuPastesFileAndURLObjects() throws {
+        let (_, _, session) = try openWorkspace()
+        let surface = try surface(of: session)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        surface.standardPasteboardOverride = pasteboard
+        let file = home.appendingPathComponent("Menu (1) & $HOME")
+        try Data().write(to: file)
+        let other = home.appendingPathComponent("another file")
+        try Data().write(to: other)
+        let url = try XCTUnwrap(URL(string: "https://example.test/context-menu"))
+        var inputs = 0
+        surface.onUserInput = { inputs += 1 }
+        let cases = [
+            ([file], "ls -1 ", "", [file.path]),
+            ([file, other], "printf '<%s>\\n' ", "", ["<\(file.path)>", "<\(other.path)>"]),
+            ([url], "printf '%s\\n' '", "'", [url.absoluteString]),
+        ]
+        for (index, item) in cases.enumerated() {
+            let (objects, prefix, suffix, expected) = item
+            pasteboard.clearContents()
+            XCTAssertTrue(pasteboard.writeObjects(objects.map { $0 as NSURL }))
+            let menu = try menu(in: session, column: 0, row: 0)
+            session.sendText(prefix)
+            try choose("貼上", in: menu)
+            XCTAssertEqual(inputs, index + 1)
+            session.sendText(suffix)
+            session.sendReturnKey()
+            for line in expected {
+                waitForLine(in: session, description: "右鍵選單的貼上結果") { $0 == line }
+            }
+        }
+    }
+
     func testMouseReportingSendsRightButtonAndShiftLetsUserOpenMenu() throws {
         let (_, _, session) = try openWorkspace()
         let surface = try surface(of: session)

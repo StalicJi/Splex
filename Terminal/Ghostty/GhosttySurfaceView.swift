@@ -575,7 +575,14 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     @objc func paste(_ sender: Any?) {
         hasUserInteraction = true
-        performBindingAction("paste_from_clipboard")
+        if let surface, let pasteboard = pasteboard(for: GHOSTTY_CLIPBOARD_STANDARD),
+           (pasteboard.string(forType: .string) ?? "").isEmpty,
+           let text = TerminalDropContent.objectText(from: pasteboard) {
+            // 走 libghostty 的貼上流程，含不安全貼上確認。
+            text.withCString { ghostty_surface_paste_text(surface, $0, UInt(text.utf8.count)) }
+        } else {
+            performBindingAction("paste_from_clipboard")
+        }
         onUserInput?()
     }
 
@@ -608,7 +615,8 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     var canPaste: Bool {
-        hasSurface && pasteboard(for: GHOSTTY_CLIPBOARD_STANDARD)?.string(forType: .string) != nil
+        guard hasSurface, let pasteboard = pasteboard(for: GHOSTTY_CLIPBOARD_STANDARD) else { return false }
+        return pasteboard.types?.contains(.string) == true || pasteboard.canReadObject(forClasses: [NSURL.self], options: nil)
     }
 
     func pasteboard(for location: ghostty_clipboard_e) -> NSPasteboard? {

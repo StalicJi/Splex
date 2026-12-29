@@ -702,7 +702,7 @@ enum ControlCommandLine {
             任務的 state 不是 working 或 reviewing（例如 cleanupFailed、missing），或正在合併、清理；
             agent 不是 idle 或 exited（還在工作就先 splex task wait <ID>）；
             worktree 裡還有 Tab agent（先用 splex tab close <ID> 關掉）；
-            worktree 有還沒 commit 的檔案；
+            worktree 有還沒 commit 的檔案、有被 Git 標記隱藏的修改，或無法檢查這些隱藏的修改；
             task/ branch 或 worktree 目前的 commit 有既沒合併進基底 branch、也沒 push 的 commit
               （合併請用 merge 或 fast-forward，squash 合併看不出已合併；push 時本機的 origin/… 追蹤分支要跟著更新，用完整網址 push 後請 git fetch）。
           成功時印出 discarded（ID）、name、branch。清理中途失敗時結束碼 1，任務停在 cleanupFailed、仍佔名額，請使用者到 Splex 重試清理。
@@ -809,7 +809,7 @@ enum ControlCommandLine {
             Bash(splex tab wait:*)
             Bash(splex tab close:*)
           task new 請保留詢問，因為新任務會把描述交給一個新的 agent（claude 或 codex）執行；--full-access 也會在這時一起被看到。
-          task discard 可以放行，因為 Splex 只讓你丟自己開的、commit 都已合併或已 push、沒有未 commit 檔案的任務。
+          task discard 可以放行，因為 Splex 只讓你丟自己開的、commit 都已合併或已 push、沒有未 commit 檔案或被 Git 標記隱藏的修改，且隱藏修改檢查成功的任務。
           tab new 請保留詢問，因為它會把描述交給一個新的 agent 執行。
           tab close 可以放行，因為 Splex 只讓你關自己開的、已經停下來的 Tab agent。
         不要印出或寫下 SPLEX_SESSION_TOKEN（這個終端機連到 Splex 的憑證）。

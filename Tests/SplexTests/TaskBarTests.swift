@@ -23,7 +23,8 @@ final class TaskBarTests: XCTestCase {
     /// 建立「App」與任務「Fix Login」兩個 Workspace，選取任務那個。
     private func makeController(
         taskState: TaskState = .working, agentType: TaskAgent = .claude,
-        activitySource: AgentActivitySource = AgentUsageHomeFixture.emptyAgentSources.activity
+        activitySource: AgentActivitySource = AgentUsageHomeFixture.emptyAgentSources.activity,
+        worktreeExists: Bool = false, mergeCommitted: Bool = false
     ) throws -> (MainWindowController, NSWindow, TaskModel) {
         workspaces = WorkspaceManager(
             document: WorkspaceDocument(), sessions: TerminalSessionManager(engine: engine), autosaver: nil,
@@ -37,7 +38,10 @@ final class TaskBarTests: XCTestCase {
             baseCommit: String(repeating: "a", count: 40), branch: "task/fix-login",
             worktreePath: "/work/app.worktrees/fix-login", workspaceID: workspaceID, state: taskState, createdAt: Date())
         task.agentType = agentType
-        tasks = TaskManager(workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in })
+        task.mergeCommitted = mergeCommitted
+        tasks = TaskManager(
+            workspaces: workspaces, git: git, document: TaskDocument(tasks: [task]), save: { _ in },
+            directoryExists: { _ in worktreeExists })
         let issueList = makeIssueListDoubles()
         let controller = MainWindowController(
             manager: workspaces,
@@ -482,6 +486,120 @@ final class TaskBarTests: XCTestCase {
         waitUntil("丟棄完成") { self.tasks.tasks.isEmpty }
         XCTAssertTrue(git.callNames().contains("removeWorktree") && git.callNames().contains("deleteBranch"))
         XCTAssertNil(workspaces.workspace(task.workspaceID))
+    }
+
+    func testDiscardAcknowledgesAllPathsAndReopensWhenEleventhChanges() throws {
+        let (controller, window, task) = try makeController(worktreeExists: true)
+        let original = ["01\ncontinued"] + (2...11).map { String(format: "%02d", $0) }
+        git.hiddenChangesValue = original
+        controller.discardTask(task.id)
+        waitUntil("顯示第一張確認") { window.attachedSheet != nil }
+        let first = try XCTUnwrap(window.attachedSheet)
+        let detail = texts(in: first.contentView).joined(separator: "\n")
+        XCTAssertTrue(detail.contains("修改（11 個檔案）：01\\ncontinued、02"), detail)
+        XCTAssertTrue(detail.contains("、10 等 11 個檔案"), detail)
+        XCTAssertFalse(detail.contains("、11"), detail)
+
+        git.hiddenChangesValue = Array(original.dropLast()) + ["replacement"]
+        try button("丟棄", in: first.contentView).performClick(nil)
+        waitUntil("顯示更新後的確認") { window.attachedSheet.map { $0 !== first } == true }
+        let second = try XCTUnwrap(window.attachedSheet)
+        XCTAssertFalse(tasks.isBusy(task.id))
+        XCTAssertNotNil(workspaces.workspace(task.workspaceID))
+        XCTAssertFalse(git.callNames().contains("removeWorktree"))
+        try button("丟棄", in: second.contentView).performClick(nil)
+        waitUntil("確認過完整的新清單後完成") { self.tasks.task(task.id) == nil }
+        XCTAssertEqual(git.callNames().filter { $0 == "removeWorktree" }.count, 1)
+    }
+
+    func testDiscardAfterAcknowledgingInspectionFailure() throws {
+        for repeats in [true, false] {
+            let (controller, window, task) = try makeController(worktreeExists: true)
+            let failure = GitError.commandFailed(stderr: "fatal: filter failed")
+            git.fail("hiddenWorktreeChanges", with: failure)
+            if repeats {
+                git.fail("hiddenWorktreeChanges", with: failure)
+                git.fail("hiddenWorktreeChanges", with: failure)
+            }
+            controller.discardTask(task.id)
+            waitUntil("顯示查詢失敗的確認") { window.attachedSheet != nil }
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            let detail = texts(in: sheet.contentView).joined(separator: "\n")
+            XCTAssertTrue(detail.contains("注意：無法檢查有沒有被 Git 標記隱藏的修改，可能會一起刪除。原因：fatal: filter failed\n無法復原。"), detail)
+            try button("丟棄", in: sheet.contentView).performClick(nil)
+            waitUntil("確認過查詢失敗後完成") { self.tasks.task(task.id) == nil }
+            window.orderOut(nil)
+        }
+    }
+
+    func testRetryOfMergedTaskExplainsWhatWasAlreadyMerged() throws {
+        let (controller, window, task) = try makeController(
+            taskState: .cleanupFailed(step: .deleteWorkspace, message: "preserved"), worktreeExists: true,
+            mergeCommitted: true)
+        git.hiddenChangesValue = ["hidden after merge"]
+        git.hasLeftovers = false
+        XCTAssertNil(window.attachedSheet)
+
+        controller.retrySelectedTaskCleanup(nil)
+        waitUntil("已合併任務的丟棄確認") { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        let detail = try XCTUnwrap(texts(in: sheet.contentView).first { $0.contains("會刪除：") })
+        XCTAssertTrue(detail.hasPrefix("這個任務已經合併到 main，丟棄只會清掉剩下的內容。\n"), detail)
+        XCTAssertTrue(detail.contains("修改（1 個檔案）：hidden after merge"), detail)
+        XCTAssertNotNil(workspaces.workspace(task.workspaceID))
+
+        try button("丟棄", in: sheet.contentView).performClick(nil)
+        waitUntil("丟棄確認後完成清理") { self.tasks.task(task.id) == nil }
+    }
+
+    func testMissingOrUnmodifiedWorktreeKeepsOriginalDiscardText() throws {
+        for exists in [true, false] {
+            let (controller, window, task) = try makeController(worktreeExists: exists)
+            git.hiddenChangesValue = exists ? [] : ["must not be inspected"]
+            let before = git.hiddenChangesCallCount
+            controller.discardTask(task.id)
+            waitUntil("顯示原本的丟棄確認") { window.attachedSheet != nil }
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            let detail = try XCTUnwrap(texts(in: sheet.contentView).first { $0.contains("會刪除：") })
+            XCTAssertEqual(detail, """
+                會刪除：
+                ・branch task/fix-login（相對建任務時多了 0 個 commit）
+                ・worktree 資料夾 /work/app.worktrees/fix-login（含 0 個尚未 commit 的檔案）
+                ・這個任務的 Workspace 與其中的終端機
+                無法復原。
+                """)
+            XCTAssertEqual(git.hiddenChangesCallCount - before, exists ? 1 : 0)
+            try button("取消", in: sheet.contentView).performClick(nil)
+            waitUntil("取消丟棄確認") { window.attachedSheet == nil }
+            XCTAssertNotNil(tasks.task(task.id))
+            window.orderOut(nil)
+        }
+    }
+
+    func testRetryDoesNotQueueConfirmationBehindAnotherSheet() throws {
+        let (controller, window, task) = try makeController(
+            taskState: .cleanupFailed(step: .removeWorktree, message: "locked"), worktreeExists: true)
+        git.hiddenChangesValue = ["protected"]
+        let other = NSAlert()
+        other.messageText = "其他確認"
+        other.beginSheetModal(for: window)
+        controller.retrySelectedTaskCleanup(nil)
+        waitUntil("重試已擋下並釋放忙碌") {
+            self.git.hiddenChangesCallCount > 0 && !self.tasks.isBusy(task.id)
+        }
+        XCTAssertTrue(window.attachedSheet === other.window)
+        XCTAssertNotNil(tasks.task(task.id))
+        XCTAssertFalse(git.callNames().contains("removeWorktree"))
+        window.endSheet(other.window)
+        waitUntil("其他 sheet 關閉，沒有排隊的確認") { window.attachedSheet == nil }
+
+        controller.retrySelectedTaskCleanup(nil)
+        waitUntil("再次重試會顯示確認") { window.attachedSheet != nil }
+        let confirmation = try XCTUnwrap(window.attachedSheet)
+        XCTAssertTrue(texts(in: confirmation.contentView).joined(separator: "\n").contains("protected"))
+        try button("取消", in: confirmation.contentView).performClick(nil)
+        waitUntil("取消確認") { window.attachedSheet == nil }
+        XCTAssertNotNil(tasks.task(task.id))
     }
 
     /// Workspace 已經刪掉、清理卻沒做完的任務，在 Sidebar 底部的任務區重試。

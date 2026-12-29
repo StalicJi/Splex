@@ -549,6 +549,7 @@ final class TaskManagerTests: XCTestCase {
 
         XCTAssertEqual(writes(after: before), [
             "commit 修登入（調整）", "commitAll \(TaskManager.lateChangesCommitMessage)",
+            "commitAll \(TaskManager.lateChangesCommitMessage)",
             "removeWorktree \(Self.worktreePath)", "deleteBranch task/fix-login",
         ])
         XCTAssertNil(workspaces.workspace(workspaceID))
@@ -579,7 +580,8 @@ final class TaskManagerTests: XCTestCase {
         await manager.retryCleanup(id)
 
         XCTAssertEqual(writes(after: beforeRetry), [
-            "commitAll \(TaskManager.lateChangesCommitMessage)", "removeWorktree \(Self.worktreePath)",
+            "commitAll \(TaskManager.lateChangesCommitMessage)", "commitAll \(TaskManager.lateChangesCommitMessage)",
+            "removeWorktree \(Self.worktreePath)",
             "deleteBranch task/fix-login",
         ])
         XCTAssertTrue(manager.tasks.isEmpty)

@@ -850,6 +850,70 @@ final class ControlCommandHandlerTests: XCTestCase {
         await assertClaudeStopped()
     }
 
+    func testTaskDiscardReportsHiddenEditAndInspectionFailure() async throws {
+        let task = try await finishedTask()
+        let current = try XCTUnwrap(tasks.tasks.first)
+        let command = request(.taskDiscard(id: task.id))
+        git.hiddenChangesValue = ["config/local.json"]
+        let hidden = await handler.handle(command)
+        assertFailure(hidden, .notDiscardable, containing: "worktree 有 1 個檔案的修改被 Git 標記隱藏，git status 看不到：config/local.json")
+        XCTAssertTrue(failureMessage(hidden)?.contains("git update-index --no-assume-unchanged -- <檔案>") == true)
+        XCTAssertTrue(failureMessage(hidden)?.contains("git update-index --no-skip-worktree -- <檔案>") == true)
+        XCTAssertTrue(audit.entries.last?.outcome.hasPrefix("rejected not_discardable:") == true)
+
+        git.hiddenChangesValue = []
+        git.fail("hiddenWorktreeChanges", with: GitError.commandFailed(stderr: "fatal: cannot read index"))
+        let failed = await handler.handle(command)
+        assertFailure(failed, .gitFailed, containing: "原因：fatal: cannot read index。請排除後再試")
+        XCTAssertTrue(audit.entries.last?.outcome.hasPrefix("rejected git_failed:") == true)
+        XCTAssertEqual(tasks.task(current.id)?.state, current.state)
+        XCTAssertNotNil(workspaces.workspace(current.workspaceID))
+        XCTAssertTrue(git.worktrees.contains(current.worktreePath))
+        XCTAssertTrue(git.existingBranches.contains(current.branch))
+        XCTAssertFalse(tasks.isBusy(current.id))
+
+        let success = await handler.handle(command)
+        XCTAssertEqual(success, .taskDiscarded(ControlTaskDiscarded(id: task.id, name: current.name, branch: task.branch)))
+    }
+
+    func testTaskDiscardRechecksAgentAfterHiddenChangesQuery() async throws {
+        try await assertDiscardRejectedAfterHiddenChangesQuery(.agentNotStopped, containing: "agent 是 running") { _ in
+            taskAgentStatus = .busy
+        }
+    }
+
+    func testTaskDiscardRechecksTabAgentsAfterHiddenChangesQuery() async throws {
+        try await assertDiscardRejectedAfterHiddenChangesQuery(
+            .notDiscardable, containing: "worktree 裡還有 1 個 Tab agent"
+        ) { task in
+            _ = try createdTab(await handler.handle(newTab(agentType: .codex, cwd: task.worktreePath)))
+        }
+    }
+
+    private func assertDiscardRejectedAfterHiddenChangesQuery(
+        _ code: ControlErrorCode, containing text: String, change: (TaskModel) async throws -> Void
+    ) async throws {
+        let task = try await finishedTask()
+        let current = try XCTUnwrap(tasks.tasks.first)
+        let gate = git.holdHiddenWorktreeChanges()
+        let command = request(.taskDiscard(id: task.id))
+        let discard = Task { await handler.handle(command) }
+        defer { gate.release() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !gate.isWaiting && ContinuousClock.now < deadline { await Task.yield() }
+        guard gate.isWaiting else { return XCTFail("丟棄應停在第一次隱藏修改查詢") }
+        XCTAssertTrue(tasks.isBusy(current.id))
+
+        try await change(current)
+        gate.release()
+        assertFailure(await discard.value, code, containing: text)
+        XCTAssertFalse(tasks.isBusy(current.id))
+        XCTAssertEqual(tasks.task(current.id), current)
+        XCTAssertNotNil(workspaces.workspace(current.workspaceID))
+        XCTAssertTrue(git.worktrees.contains(current.worktreePath))
+        XCTAssertTrue(git.existingBranches.contains(current.branch))
+    }
+
     private func simulateBackgroundAttach(_ sessionID: SessionID) throws {
         let client = try XCTUnwrap(workspaces.liveSession(sessionID) as? FakeTerminalSession)
         client.codingAgent = .claude
