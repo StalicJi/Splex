@@ -11,6 +11,7 @@ final class BotSidebarRow: NSView {
     private let disclosure: BotSidebarDisclosure?
     private let title = BotUI.label("")
     private let detail = BotUI.label("", subdued: true)
+    private let workingSuffix = BotUI.label(BotSidebarEntry.Summary.workingSuffix, subdued: true)
     private let stamp = Typography.dataLabel()
     private let badge = StatusBadge()
     private let avatarSlot = NSView()
@@ -41,12 +42,22 @@ final class BotSidebarRow: NSView {
         let top = NSStackView(views: [title, tail])
         top.alignment = .centerY
         top.spacing = Spacing.tight
-        let text = BotUI.column(member ? [top] : [top, detail], spacing: Spacing.hairline)
+        let summary: NSView
+        if disclosure != nil {
+            workingSuffix.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let summaryLine = NSStackView(views: [detail, workingSuffix])
+            summaryLine.alignment = .centerY
+            summaryLine.spacing = 0
+            summary = summaryLine
+        } else {
+            summary = detail
+        }
+        let text = BotUI.column(member ? [top] : [top, summary], spacing: Spacing.hairline)
         top.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
         tail.trailingAnchor.constraint(equalTo: top.trailingAnchor).isActive = true
         if !member {
-            detail.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor,
-                                         constant: disclosure == nil ? 0 : -Spacing.section).isActive = true
+            summary.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor,
+                                          constant: disclosure == nil ? 0 : -Spacing.section).isActive = true
         }
         let line = NSStackView(views: [avatarSlot, text])
         line.alignment = .centerY
@@ -115,7 +126,14 @@ final class BotSidebarRow: NSView {
 
     private func updateLabels() {
         title.stringValue = entry.name
-        detail.stringValue = entry.summary.text
+        switch entry.summary.content {
+        case .plain(let text):
+            detail.stringValue = text
+            workingSuffix.isHidden = true
+        case .workingMembers(let names):
+            detail.stringValue = names
+            workingSuffix.isHidden = false
+        }
         stamp.stringValue = entry.role.map { entry.working ? "工作中" : $0 } ?? entry.stamp
         badge.status = entry.working ? .running : nil
         badge.isHidden = !entry.working

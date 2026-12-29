@@ -175,12 +175,30 @@ extension BotAction {
 
 struct BotSidebarEntry: Equatable {
     struct Summary: Equatable {
-        let text: String
+        enum Content: Equatable {
+            case plain(String)
+            case workingMembers(String)
+        }
+
+        static let workingSuffix = " · 工作中"
+        let content: Content
         var time: Date? = nil
+
+        var text: String {
+            switch content {
+            case .plain(let text): text
+            case .workingMembers(let names): names + Self.workingSuffix
+            }
+        }
 
         @MainActor
         init(text: String, time: Date? = nil) {
-            self.text = text
+            content = .plain(text)
+            self.time = time
+        }
+
+        init(workingNames: String, time: Date?) {
+            content = .workingMembers(workingNames)
             self.time = time
         }
 
@@ -254,15 +272,17 @@ struct BotSidebarGroup {
     var decisionCount = 0
 
     @MainActor
-    func entries(selection: BotSelection?) -> [BotSidebarEntry] {
-        let selected = collapsed ? members.first { selection == .bot($0.bot.id) } : nil
-        let working = collapsed ? members.filter(\.workingDirectly) : []
+    func entries(selection: BotSelection?, claiming claimed: inout Set<BotSelection>) -> [BotSidebarEntry] {
+        // 即使小組已收合，重複成員也保留在第一個小組的清單位置。
+        let visibleMembers = members.filter { claimed.insert(.bot($0.bot.id)).inserted }
+        let selected = collapsed ? visibleMembers.first { selection == .bot($0.bot.id) } : nil
+        let working = collapsed ? visibleMembers.filter(\.workingDirectly) : []
         let visibleSummary: BotSidebarEntry.Summary
         if let selected {
             visibleSummary = .init(text: "目前對話：\(selected.bot.name)", time: selected.summary.time)
         } else if !working.isEmpty {
             let names = working.map(\.bot.name).joined(separator: "、")
-            visibleSummary = .init(text: "\(names) · 工作中", time: working.compactMap(\.summary.time).max())
+            visibleSummary = .init(workingNames: names, time: working.compactMap(\.summary.time).max())
         } else {
             visibleSummary = summary
         }
@@ -272,7 +292,7 @@ struct BotSidebarGroup {
             collapsed: collapsed, decisionCount: decisionCount,
             originalSummary: selected != nil || !working.isEmpty ? summary.text : nil, selectedMember: selected?.bot.name)
         guard !collapsed else { return [group] }
-        return [group] + members.map { member in
+        return [group] + visibleMembers.map { member in
             let bot = member.bot
             return BotSidebarEntry(selection: .bot(bot.id), name: bot.name, summary: member.summary,
                 avatar: .bot(bot.avatar), selected: selection == .bot(bot.id), parent: id,

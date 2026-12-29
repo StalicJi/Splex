@@ -71,7 +71,9 @@ final class BotSidebarView: NSStackView {
     }
 
     func show(groups: [BotSidebarGroup], standalone: [BotSidebarEntry], selection: BotSelection?) {
-        let entries = groups.flatMap { $0.entries(selection: selection) } + standalone
+        var claimed = Set<BotSelection>()
+        let entries = groups.flatMap { $0.entries(selection: selection, claiming: &claimed) }
+            + standalone.filter { claimed.insert($0.selection).inserted }
         let nextOrder = entries.map(\.selection)
         let visible = Set(nextOrder)
         let existingOrder = order.filter { visible.contains($0) }
@@ -100,16 +102,29 @@ final class BotSidebarView: NSStackView {
         }
         let structureChanged = order != nextOrder
         order = nextOrder
+        var groupTakingFocus: BotSidebarRow?
         if let focused, let responder {
             let current = items[focused.entry.selection]
+            let parent = focused.entry.parent.flatMap { items[.group($0)] }
             let target = if current === focused { responder }
-                else { current?.button ?? focused.entry.parent.flatMap { items[.group($0)]?.button } }
+                else { current?.button ?? parent?.button }
             if let target, window?.firstResponder !== target { window?.makeFirstResponder(target) }
+            if current == nil, let parent, parent.entry.collapsed == true, window?.firstResponder === parent.button {
+                groupTakingFocus = parent
+            }
         }
-        if structureChanged, scrollY > 0 {
+        if structureChanged, scrollY > 0 || groupTakingFocus != nil {
             (window?.contentView ?? self).layoutSubtreeIfNeeded()
             var bounds = clip.bounds
             bounds.origin.y = scrollY
+            if let groupTakingFocus {
+                let frame = groupTakingFocus.convert(groupTakingFocus.bounds, to: clip)
+                if frame.minY < bounds.minY {
+                    bounds.origin.y = frame.minY
+                } else if frame.maxY > bounds.maxY {
+                    bounds.origin.y = frame.maxY - bounds.height
+                }
+            }
             clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
             scroll.reflectScrolledClipView(clip)
         }

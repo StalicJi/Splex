@@ -89,18 +89,129 @@ final class BotSidebarTreeTests: XCTestCase {
         XCTAssertEqual(toggle.accessibilityValue() as? String, "已收合")
         toggle.performClick(nil)
         host.showBotGroup(f.group.id)
-        let member = try row("總監", in: sidebar)
-        XCTAssertTrue(window.makeFirstResponder(member))
+        XCTAssertTrue(window.makeFirstResponder(toggle))
         let action = try toggleAction()
         let maxY = scroll.contentView.documentRect.maxY - scroll.contentView.bounds.height
         scroll.contentView.scroll(to: CGPoint(x: 0, y: maxY))
         host.groupBotAction(action)
-        XCTAssertTrue(window.firstResponder === group)
+        XCTAssertTrue(window.firstResponder === toggle)
         XCTAssertEqual(scroll.contentView.bounds.minY, scroll.contentView.documentRect.maxY - scroll.contentView.bounds.height,
                        accuracy: 1)
         let spoken = botViews(NSButton.self, in: sidebar).compactMap { $0.accessibilityLabel() }
         XCTAssertEqual(Set(spoken).count, spoken.count)
         XCTAssertLessThanOrEqual(scroll.bounds.height, 236)
+    }
+
+    func testReloadShowsSharedMemberOnlyUnderFirstGroup() async throws {
+        let f = try await BotWorkFixture()
+        let developer = try f.makeBot("另一位開發者")
+        let solo = try f.makeBot("文件助理")
+        var saved = try BotRepository.decode(Data(contentsOf: f.botStore.fileURL))
+        let second = BotGroup(id: .init(), name: "另一個小組", leadID: f.group.leadID,
+                              developerID: developer.id, projectID: f.group.projectID)
+        saved.groups.append(second)
+        try f.botStore.save(saved)
+        let before = try Data(contentsOf: f.botStore.fileURL)
+        f.reload()
+
+        let sidebar = try sidebar(in: groupWindow(f))
+        XCTAssertEqual(names(in: sidebar), ["測試小組", "總監", "主程", second.name, developer.name, solo.name])
+        XCTAssertEqual(try Data(contentsOf: f.botStore.fileURL), before)
+        let firstToggle = try disclosure(in: sidebar)
+        let secondToggle = try disclosure(in: sidebar, groupName: second.name)
+        firstToggle.performClick(nil)
+        XCTAssertEqual(names(in: sidebar), ["測試小組", second.name, developer.name, solo.name])
+        secondToggle.performClick(nil)
+        XCTAssertEqual(names(in: sidebar), ["測試小組", second.name, solo.name])
+        firstToggle.performClick(nil)
+        secondToggle.performClick(nil)
+        XCTAssertEqual(names(in: sidebar), ["測試小組", "總監", "主程", second.name, developer.name, solo.name])
+        let after = try BotRepository.decode(Data(contentsOf: f.botStore.fileURL))
+        XCTAssertEqual(after.groups, saved.groups)
+        XCTAssertEqual(after.bots, saved.bots)
+    }
+
+    func testMenuCollapseRevealsGroupTakingFocusWithoutScrollingOnBackgroundUpdate() async throws {
+        let f = try await BotWorkFixture()
+        for index in 1...8 { _ = try f.makeBot("助理 \(index)") }
+        let host = try groupWindow(f)
+        let sidebar = try sidebar(in: host)
+        let scroll = try XCTUnwrap(botViews(NSScrollView.self, in: sidebar).first)
+        let document = try XCTUnwrap(scroll.documentView)
+        let window = try XCTUnwrap(host.window)
+        host.showBotGroup(f.group.id)
+        let group = try row("測試小組", in: sidebar)
+        let member = try row("總監", in: sidebar)
+        let groupFrame = group.convert(group.bounds, to: document)
+        let memberFrame = member.convert(member.bounds, to: document)
+        XCTAssertTrue(window.makeFirstResponder(member))
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: groupFrame.maxY + 1))
+        scroll.reflectScrolledClipView(clip)
+        let before = document.visibleRect
+        XCTAssertLessThan(groupFrame.maxY, before.minY)
+        XCTAssertTrue(before.contains(memberFrame))
+
+        f.center.updateWorks({ _ in }, notice: (f.group, .init(), .init(kind: .dispatch, text: "背景更新")))
+        XCTAssertEqual(document.visibleRect.minY, before.minY, accuracy: 0.5)
+        XCTAssertTrue(window.firstResponder === member)
+
+        host.groupBotAction(try toggleAction())
+        XCTAssertTrue(window.firstResponder === group)
+        XCTAssertGreaterThan(clip.documentRect.height, clip.bounds.height + before.minY)
+        XCTAssertTrue(document.visibleRect.contains(group.convert(group.bounds, to: document)))
+        XCTAssertEqual(document.visibleRect.minY, groupFrame.minY, accuracy: 0.5)
+    }
+
+    func testNarrowCollapsedGroupKeepsWorkingSuffixVisibleForLongName() async throws {
+        let name = String(repeating: "長", count: 20)
+        let f = try await BotWorkFixture(developerName: name)
+        let host = try groupWindow(f)
+        let window = try XCTUnwrap(host.window)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        split.splitView.setPosition(220, ofDividerAt: 0)
+        let sidebar = try sidebar(in: host)
+        let toggle = try disclosure(in: sidebar)
+        toggle.performClick(nil)
+        try f.center.send("單獨工作", to: f.group.developerID)
+        let runner = try await f.runner(0)
+        defer { runner.finish(.stopped) }
+        let group = try row("測試小組", in: sidebar)
+        XCTAssertEqual(split.splitViewItems[0].viewController.view.bounds.width, 220, accuracy: 0.5)
+        XCTAssertTrue(group.toolTip?.contains("\(name) · 工作中") == true)
+        XCTAssertTrue(group.accessibilityLabel()?.contains("\(name) · 工作中") == true)
+        let fields = botViews(NSTextField.self, in: group)
+        if let combined = fields.first(where: { $0.stringValue == "\(name) · 工作中" }) {
+            XCTAssertGreaterThanOrEqual(combined.frame.width + 0.5, combined.intrinsicContentSize.width,
+                                        "同一欄尾端省略時會截掉工作中")
+        }
+        let suffix = try XCTUnwrap(fields.first { $0.stringValue == " · 工作中" })
+        let member = try XCTUnwrap(fields.first { $0.stringValue == name })
+        XCTAssertEqual(member.lineBreakMode, .byTruncatingTail)
+        XCTAssertGreaterThan(member.frame.width, 0)
+        XCTAssertLessThan(member.frame.width, member.intrinsicContentSize.width)
+        XCTAssertGreaterThanOrEqual(suffix.frame.width + 0.5, suffix.intrinsicContentSize.width)
+        let suffixFrame = suffix.convert(suffix.bounds, to: group)
+        XCTAssertTrue(group.bounds.contains(suffixFrame))
+        let suffixParent = try XCTUnwrap(suffix.superview)
+        let textFrame = suffixParent.convert(suffix.alignmentRect(forFrame: suffix.frame), to: group)
+        XCTAssertLessThanOrEqual(textFrame.maxX, toggle.convert(toggle.bounds, to: group).minX + 0.5)
+    }
+
+    func testCollapsedSummaryNamesSecondMemberThenBothWorkingDirectly() async throws {
+        let f = try await BotWorkFixture()
+        let sidebar = try sidebar(in: groupWindow(f))
+        let group = try row("測試小組", in: sidebar)
+        try disclosure(in: sidebar).performClick(nil)
+        try f.center.send("開發者的單獨對話", to: f.group.developerID)
+        let developer = try await f.runner(0)
+        defer { developer.finish(.stopped) }
+        XCTAssertTrue(hasWorkingSummary("主程", in: group))
+
+        try f.center.send("負責人的單獨對話", to: f.group.leadID)
+        let lead = try await f.runner(1)
+        defer { lead.finish(.stopped) }
+        XCTAssertTrue(hasWorkingSummary("總監、主程", in: group))
     }
 
     func testGroupSummaryTracksTheActiveTurnThroughQueuedChatAndReview() async throws {
@@ -129,7 +240,7 @@ final class BotSidebarTreeTests: XCTestCase {
         try f.center.send("單獨問答", to: lead.id)
         let direct = try await f.runner(1)
         defer { direct.finish(.stopped) }
-        XCTAssertTrue(labels(in: group).contains("總監 · 工作中"))
+        XCTAssertTrue(hasWorkingSummary("總監", in: group))
         XCTAssertTrue(group.toolTip?.contains("主程開發中") == true)
         XCTAssertTrue(group.accessibilityLabel()?.contains("主程開發中") == true)
         host.showBot(lead.id)
@@ -254,10 +365,18 @@ final class BotSidebarTreeTests: XCTestCase {
         rows(in: sidebar).filter { $0.accessibilityValue() as? String == "已選取" }
     }
 
-    private func disclosure(in sidebar: BotSidebarView) throws -> NSButton {
+    private func hasWorkingSummary(_ names: String, in group: NSButton) -> Bool {
+        let fields = labels(in: group)
+        let suffix = " · 工作中"
+        return fields.contains(names + suffix) || zip(fields, fields.dropFirst()).contains {
+            $0.0 == names && $0.1 == suffix
+        }
+    }
+
+    private func disclosure(in sidebar: BotSidebarView, groupName: String = "測試小組") throws -> NSButton {
         try XCTUnwrap(botViews(NSButton.self, in: sidebar).first {
             let name = $0.accessibilityLabel() ?? ""
-            return name == "收合 測試小組" || name == "展開 測試小組"
+            return name == "收合 \(groupName)" || name == "展開 \(groupName)"
         })
     }
 
