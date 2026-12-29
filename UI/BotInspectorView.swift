@@ -3,7 +3,7 @@ import AppKit
 @MainActor
 final class BotInspectorView: NSView {
     var onEditMemory: (() -> Void)?
-    private let avatar = BotAvatar("")
+    private let avatar = BotAvatar(.square, size: .profile)
     private let name = BotUI.label("", wraps: true)
     private let context = BotUI.label("", subdued: true, wraps: true)
     private let responsibility = BotUI.label("", wraps: true)
@@ -40,7 +40,7 @@ final class BotInspectorView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ bot: Bot, projectName: String?) {
-        avatar.show(bot.name)
+        avatar.show(bot.avatar)
         name.stringValue = bot.name
         context.stringValue = "\(bot.agent.botDisplayName) · \(projectName ?? "找不到專案")"
         responsibility.stringValue = bot.responsibility.isEmpty ? "尚未設定職責" : bot.responsibility

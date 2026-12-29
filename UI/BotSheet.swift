@@ -3,7 +3,8 @@ import AppKit
 @MainActor
 class BotSheet: NSWindowController {
     let form = BotUI.column(spacing: Spacing.gutter)
-    let save = NSButton(title: "儲存", target: nil, action: nil)
+    let save: NSButton = BotSheetButton(title: "儲存", target: nil, action: nil)
+    fileprivate let cancel: NSButton = BotSheetButton(title: "取消", target: nil, action: nil)
     let error = BotUI.label("", subdued: true, wraps: true)
     private weak var parentWindow: NSWindow?
     var readPersistenceWarning: (() -> String?)?
@@ -13,7 +14,7 @@ class BotSheet: NSWindowController {
 
     init(title: String, height: CGFloat) {
         let frame = NSRect(x: 0, y: 0, width: 430, height: height)
-        let panel = NSPanel(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let panel = BotSheetPanel(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         panel.title = title
         panel.contentView = ChromePanelView(frame: frame)
         super.init(window: panel)
@@ -27,7 +28,8 @@ class BotSheet: NSWindowController {
         guard let container = window?.contentView else { return }
         let title = BotUI.label(window?.title ?? "")
         title.font = Typography.textEmphasized
-        let cancel = NSButton(title: "取消", target: self, action: #selector(cancelSheet))
+        cancel.target = self
+        cancel.action = #selector(cancelSheet)
         cancel.bezelStyle = .rounded
         save.bezelStyle = .rounded
         cancel.keyEquivalent = "\u{1b}"
@@ -93,23 +95,48 @@ class BotSheet: NSWindowController {
 }
 
 @MainActor
+private final class BotSheetPanel: NSPanel {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, let sheet = windowController as? BotConfigurationSheet,
+           sheet.handleKeyboard(event) { return }
+        super.sendEvent(event)
+    }
+}
+
+@MainActor
+private final class BotSheetButton: NSButton {
+    override var acceptsFirstResponder: Bool {
+        window?.windowController is BotConfigurationSheet ? isEnabled : super.acceptsFirstResponder
+    }
+}
+
+@MainActor
+private final class BotSheetPopup: NSPopUpButton {
+    override var acceptsFirstResponder: Bool { isEnabled }
+}
+
+@MainActor
 final class BotConfigurationSheet: BotSheet {
     let name = NSTextField(string: "")
     let responsibility: NSTextView
-    let agent = NSPopUpButton()
-    let project = NSPopUpButton()
+    let agent: NSPopUpButton = BotSheetPopup()
+    let project: NSPopUpButton = BotSheetPopup()
     let nameError = BotUI.label("", subdued: true, wraps: true)
     let projectError = BotUI.label("", subdued: true, wraps: true)
     let privacy = BotUI.label("", subdued: true, wraps: true)
     private let lockNote = BotUI.label("", subdued: true, wraps: true)
     var readLockedConfiguration: (() -> BotConfiguration?)?
     private var lockedConfiguration: BotConfiguration?
+    private var avatarChoices: [[BotAvatarChoice]] = []
+    private let avatarOutline = BotAvatarSelectionOutline()
+    private var chosenAvatar: BotAvatarStyle?
 
     private(set) var savedBot: Bot?
     private let projects: [ProjectModel]
     private let saveConfiguration: (BotConfiguration) throws -> Bot
 
-    init(bot: Bot?, projects: [ProjectModel], save: @escaping (BotConfiguration) throws -> Bot) {
+    init(bot: Bot?, projects: [ProjectModel], suggestedAvatar: BotAvatarStyle = .square, avatarCompanion: Bot? = nil,
+         save: @escaping (BotConfiguration) throws -> Bot) {
         let editor = NSTextView.scrollableTextView()
         responsibility = editor.documentView as! NSTextView
         self.projects = projects
@@ -157,10 +184,15 @@ final class BotConfigurationSheet: BotSheet {
         configure(fields: [
             field("名字", control: name, error: nameError),
             field("職責", control: editor, focusedView: responsibility),
+            field("頭像", control: avatarPicker(selected: bot?.avatar ?? suggestedAvatar, companion: avatarCompanion)),
             field("AI", control: agent, error: privacy),
             field("專案", control: project, error: projectError),
             lockNote,
         ], fitsContent: true)
+        form.addSubview(avatarOutline, positioned: .above, relativeTo: nil)
+        if let selected = avatarChoices.joined().first(where: { $0.state == .on }) {
+            avatarOutline.show(around: selected)
+        }
         lockNote.isHidden = true
         resizeToFit()
     }
@@ -211,7 +243,7 @@ final class BotConfigurationSheet: BotSheet {
         do {
             let config = BotConfiguration(name: name.stringValue, responsibility: responsibility.string,
                                           agent: lockedConfiguration?.agent ?? TaskAgent.allCases[agent.indexOfSelectedItem],
-                                          projectID: projectID)
+                                          projectID: projectID, avatar: chosenAvatar)
             savedBot = try saveConfiguration(config)
             finishSave()
         } catch let problem as BotActionError {
@@ -225,6 +257,90 @@ final class BotConfigurationSheet: BotSheet {
         } catch {
             showError(error.localizedDescription)
         }
+    }
+
+    private func avatarPicker(selected: BotAvatarStyle, companion: Bot?) -> NSView {
+        let rows = [BotAvatarStyle.robots, BotAvatarStyle.roles].map { styles in
+            let buttons = styles.map { style in
+                let button = BotAvatarChoice(style)
+                button.target = self
+                button.action = #selector(selectAvatar(_:))
+                if let companion, companion.avatar == style {
+                    button.isEnabled = false
+                    button.toolTip = "\(companion.name)正在使用"
+                    button.setAccessibilityHelp(button.toolTip)
+                }
+                button.markSelected(style == selected)
+                return button
+            }
+            avatarChoices.append(buttons)
+            let row = NSStackView(views: buttons)
+            row.spacing = Spacing.tight
+            return row
+        }
+        return BotUI.column(rows, spacing: Spacing.tight)
+    }
+
+    @objc private func selectAvatar(_ button: BotAvatarChoice) {
+        guard button.isEnabled else { return }
+        chosenAvatar = button.style
+        avatarChoices.joined().forEach { $0.markSelected($0 === button) }
+        avatarOutline.show(around: button)
+    }
+
+    fileprivate func handleKeyboard(_ event: NSEvent) -> Bool {
+        guard let window, event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        if let editor = window.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
+        let key = event.charactersIgnoringModifiers
+        if key == "\t" || key == "\u{19}" {
+            moveTabFocus(in: window, backwards: event.modifierFlags.contains(.shift))
+            return true
+        }
+        guard let choice = window.firstResponder as? BotAvatarChoice else { return false }
+        if key == " " {
+            selectAvatar(choice)
+            return true
+        }
+        let next: BotAvatarChoice?
+        switch event.specialKey {
+        case .leftArrow: next = nextAvatar(from: choice, offset: -1)
+        case .rightArrow: next = nextAvatar(from: choice, offset: 1)
+        case .upArrow: next = adjacentRowAvatar(from: choice, offset: -1)
+        case .downArrow: next = adjacentRowAvatar(from: choice, offset: 1)
+        default: return false
+        }
+        if let next { window.makeFirstResponder(next) }
+        return true
+    }
+
+    private func moveTabFocus(in window: NSWindow, backwards: Bool) {
+        // AppKit 會依系統鍵盤導覽設定略過按鈕，表單需要固定的順序。
+        let avatar = avatarChoices.joined().first { $0.state == .on }
+        let candidates: [NSView?] = [name, responsibility, avatar, agent, project, cancel, save]
+        let stops = candidates.compactMap { $0 }.filter { ($0 as? NSControl)?.isEnabled != false }
+        let current = window.firstResponder.flatMap { focused in
+            stops.firstIndex { view in
+                view === focused || (view as? NSTextField)?.currentEditor() === focused
+                    || (view is BotAvatarChoice && focused is BotAvatarChoice)
+            }
+        }
+        let index = current.map { ($0 + (backwards ? -1 : 1) + stops.count) % stops.count }
+            ?? (backwards ? stops.count - 1 : 0)
+        window.makeFirstResponder(stops[index])
+    }
+
+    private func nextAvatar(from choice: BotAvatarChoice, offset: Int) -> BotAvatarChoice? {
+        let enabled = avatarChoices.joined().filter(\.isEnabled)
+        guard let index = enabled.firstIndex(where: { $0 === choice }) else { return nil }
+        return enabled[(index + offset + enabled.count) % enabled.count]
+    }
+
+    private func adjacentRowAvatar(from choice: BotAvatarChoice, offset: Int) -> BotAvatarChoice? {
+        guard let rowIndex = avatarChoices.firstIndex(where: { $0.contains(where: { $0 === choice }) }),
+              let column = avatarChoices[rowIndex].firstIndex(where: { $0 === choice }),
+              avatarChoices.indices.contains(rowIndex + offset) else { return nil }
+        return avatarChoices[rowIndex + offset].enumerated().filter { $0.element.isEnabled }
+            .min { abs($0.offset - column) < abs($1.offset - column) }?.element
     }
 
     private func field(
@@ -243,6 +359,91 @@ final class BotConfigurationSheet: BotSheet {
             error.trailingAnchor.constraint(equalTo: column.trailingAnchor).isActive = true
         }
         return column
+    }
+}
+
+@MainActor
+private final class BotAvatarChoice: NSButton {
+    private let icon: BotAvatar
+    var style: BotAvatarStyle { icon.style }
+
+    init(_ style: BotAvatarStyle) {
+        icon = BotAvatar(style, size: .picker)
+        super.init(frame: icon.frame)
+        isBordered = false
+        title = ""
+        setButtonType(.pushOnPushOff)
+        setAccessibilityLabel(style.spokenName)
+        toolTip = style.spokenName
+        focusRingType = .exterior
+        BotUI.embed(icon, in: self)
+        widthAnchor.constraint(equalToConstant: 40).isActive = true
+        heightAnchor.constraint(equalTo: widthAnchor).isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { isEnabled }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func draw(_ dirtyRect: NSRect) {}
+    override var focusRingMaskBounds: NSRect { bounds }
+    override func drawFocusRingMask() {
+        NSBezierPath(roundedRect: bounds, xRadius: 9.6, yRadius: 9.6).fill()
+    }
+
+    func markSelected(_ selected: Bool) {
+        state = selected ? .on : .off
+        setAccessibilityValue(selected ? "已選取" : "")
+        icon.alphaValue = isEnabled ? 1 : 0.45
+    }
+}
+
+@MainActor
+private final class BotAvatarSelectionOutline: NSView {
+    private let stroke = CAShapeLayer()
+    private var position: [NSLayoutConstraint] = []
+
+    init() {
+        // 40pt 圖樣外預留 1pt 間隔和 2pt 外框，整個筆畫都在容器內。
+        let side = BotAvatar.Size.picker.rawValue + 6
+        super.init(frame: NSRect(x: 0, y: 0, width: side, height: side))
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: side).isActive = true
+        heightAnchor.constraint(equalTo: widthAnchor).isActive = true
+        setAccessibilityElement(false)
+        wantsLayer = true
+        stroke.frame = bounds
+        stroke.fillColor = nil
+        stroke.lineWidth = 2
+        stroke.path = BotAvatar.silhouette(bounds.insetBy(dx: 3, dy: 3), outset: 2)
+        layer?.addSublayer(stroke)
+        updateStrokeColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(around choice: NSView) {
+        NSLayoutConstraint.deactivate(position)
+        position = [centerXAnchor.constraint(equalTo: choice.centerXAnchor),
+                    centerYAnchor.constraint(equalTo: choice.centerYAnchor)]
+        NSLayoutConstraint.activate(position)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateStrokeColor()
+    }
+
+    private func updateStrokeColor() {
+        stroke.strokeColor = TechAccent.border(against: Chrome.panel, in: effectiveAppearance).cgColor
     }
 }
 

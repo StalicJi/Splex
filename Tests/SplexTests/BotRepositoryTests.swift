@@ -3,6 +3,104 @@ import XCTest
 
 @MainActor
 final class BotRepositoryTests: XCTestCase {
+    func testAutomaticAvatarsAreSavedInOrderAndReuseAFreeStyle() async throws {
+        let fixture = try BotCenterFixture()
+        for index in 0..<9 { _ = try fixture.createBot("助理 \(index)") }
+
+        func savedAvatars() throws -> [String] {
+            let raw = try Data(contentsOf: fixture.repository.fileURL)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            XCTAssertEqual(json["schemaVersion"] as? Int, 1)
+            let bots = try XCTUnwrap(json["bots"] as? [[String: Any]])
+            return bots.compactMap { ($0["configuration"] as? [String: Any])?["avatar"] as? String }
+        }
+        let order = ["square", "visor", "antennae", "headphones", "cyclops", "rover", "screen", "tiltedAntenna"]
+        XCTAssertEqual(try savedAvatars(), order + ["square"])
+        try fixture.center.delete(fixture.center.bots[5].id)
+        _ = try fixture.createBot("新助理")
+        XCTAssertEqual(try savedAvatars(), order.filter { $0 != "rover" } + ["square", "rover"])
+    }
+
+    func testLegacyAvatarsStayStableAndRepairGroupCollisionInMemory() async throws {
+        let f = try BotCenterFixture()
+        let lead = try legacyBot("負責人", id: "01020304-0506-4708-890A-0B0C0D0E0F18", in: f)
+        let peer = try legacyBot("開發者", id: "00000000-0000-4000-8000-000000000008", in: f)
+        let group = BotGroup(id: BotGroupID(), name: "原有小組", leadID: lead.id, developerID: peer.id, projectID: f.projectID)
+        try f.repository.save(BotDocument(bots: [lead, peer], groups: [group]))
+        let raw = try Data(contentsOf: f.repository.fileURL)
+        for _ in 0..<3 {
+            let center = f.makeCenter()
+            XCTAssertEqual(center.bots.map(\.avatar), [.square, .visor])
+            XCTAssertNil(center.bots[0].configuration.avatar)
+            XCTAssertEqual(center.bots[1].configuration.avatar, .visor)
+            XCTAssertEqual(try Data(contentsOf: f.repository.fileURL), raw)
+        }
+        try f.center.removeGroup(group)
+        XCTAssertEqual(f.makeCenter().bots.map(\.avatar), [.square, .visor])
+        var configuration = f.configuration("新搭檔")
+        configuration.avatar = .visor
+        let newcomer = try f.center.create(configuration)
+        try f.center.insertGroup(.init(id: BotGroupID(), name: "重組", leadID: peer.id, developerID: newcomer.id,
+                                      projectID: f.projectID))
+        XCTAssertEqual(f.makeCenter().bots.map(\.avatar), [.square, .visor, .antennae])
+    }
+
+    func testAvatarFieldRoundTripsThroughFrozenV1Document() async throws {
+        let f = try BotCenterFixture()
+        let lead = try legacyBot("負責人", id: "00000000-0000-4000-8000-000000000004", in: f)
+        let developer = try legacyBot("開發者", id: "00000000-0000-4000-8000-000000000003", in: f)
+        let group = BotGroup(id: BotGroupID(), name: "原有小組", leadID: lead.id, developerID: developer.id,
+                             projectID: f.projectID)
+        let work = BotWork(id: BotWorkID(), groupID: group.id, brief: BotWorkTestSupport.brief,
+                           createdAt: Date(timeIntervalSince1970: 200))
+        let baseline = BotDocument(bots: [lead, developer],
+                                   conversations: [group.conversationID: [f.message(lead)]], groups: [group], works: [work])
+        try f.repository.save(baseline)
+        var configuration = lead.configuration
+        configuration.avatar = .testing
+        try f.center.edit(lead.id, configuration: configuration)
+        let raw = try Data(contentsOf: f.repository.fileURL)
+        XCTAssertTrue(String(decoding: raw, as: UTF8.self).contains(#""avatar" : "testing""#))
+        XCTAssertTrue(String(decoding: raw, as: UTF8.self).contains(#""schemaVersion" : 1"#))
+        let old = BotV1.BotRepository(fileURL: f.repository.fileURL)
+        guard case .loaded(let oldDocument) = old.load() else { return XCTFail("舊版無法讀取") }
+        XCTAssertEqual(oldDocument.partialRows, 0)
+        try old.save(oldDocument)
+        let rewritten = try Data(contentsOf: f.repository.fileURL)
+        XCTAssertFalse(String(decoding: rewritten, as: UTF8.self).contains(#""avatar""#))
+        XCTAssertEqual(try BotRepository.decode(rewritten), baseline)
+        XCTAssertEqual(f.makeCenter().bots.map(\.avatar), [.cyclops, .headphones])
+    }
+
+    func testUnrecognizedAvatarsDoNotRequestRecovery() async throws {
+        for invalid: Any in ["未來的圖樣", 93, NSNull()] {
+            let f = try BotCenterFixture()
+            let bot = try legacyBot("舊助理", id: "00000000-0000-4000-8000-000000000006", in: f)
+            let message = f.message(bot)
+            let raw = try BotRepository.encode(.init(bots: [bot], conversations: [bot.directConversationID: [message]]))
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            var bots = try XCTUnwrap(json["bots"] as? [[String: Any]])
+            var config = try XCTUnwrap(bots[0]["configuration"] as? [String: Any])
+            config["avatar"] = invalid
+            bots[0]["configuration"] = config
+            json["bots"] = bots
+            try f.repository.write(JSONSerialization.data(withJSONObject: json))
+            XCTAssertEqual(f.center.bots.first?.avatar, .screen)
+            XCTAssertNil(f.center.bots.first?.configuration.avatar)
+            XCTAssertNil(f.center.persistenceError)
+            _ = try f.createBot("第二位")
+            let reloaded = f.makeCenter()
+            XCTAssertNil(reloaded.persistenceError)
+            XCTAssertEqual(reloaded.bots.first, bot)
+            XCTAssertEqual(reloaded.messages(in: bot.directConversationID), [message])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.directory.url.path), ["bots.json"])
+        }
+    }
+
+    private func legacyBot(_ name: String, id: String, in fixture: BotCenterFixture) throws -> Bot {
+        Bot(id: BotID(try XCTUnwrap(UUID(uuidString: id))), configuration: fixture.configuration(name), memory: "原有記憶")
+    }
+
     func testReloadRetainsHistoryAndInterruptsPendingRounds() async throws {
         let fixture = try BotCenterFixture()
         var first = try fixture.createBot()

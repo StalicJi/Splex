@@ -4,6 +4,233 @@ import XCTest
 
 @MainActor
 final class BotSheetTests: XCTestCase {
+    func testNewBotSheetTabOrderAndAvatarSelectionUseKeyboardEvents() throws {
+        let f = try BotCenterFixture()
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "模擬專案", rootDirectory: f.directory.url.path),
+        ])
+        host.window.orderFront(nil)
+        host.controller.newBot(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        let window = try XCTUnwrap(sheet.window)
+
+        func press(_ code: UInt16, _ text: String, flags: NSEvent.ModifierFlags = []) throws {
+            window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)))
+        }
+        let choices = avatarButtons(in: sheet)
+        let square = try XCTUnwrap(choices.first { $0.accessibilityLabel() == "方頭機器人" })
+        let visor = try XCTUnwrap(choices.first { $0.accessibilityLabel() == "面罩機器人" })
+        waitUntil("新增表單聚焦名字") { sheet.name.currentEditor() != nil }
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.responsibility)
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === square)
+        try press(124, "\u{F703}", flags: [.numericPad, .function])
+        XCTAssertTrue(window.firstResponder === visor)
+        let development = try XCTUnwrap(choices.first { $0.accessibilityLabel() == "開發圖示" })
+        try press(125, "\u{F701}", flags: [.numericPad, .function])
+        XCTAssertTrue(window.firstResponder === development)
+        try press(126, "\u{F700}", flags: [.numericPad, .function])
+        XCTAssertTrue(window.firstResponder === visor)
+        XCTAssertEqual(square.state, .on)
+        try press(49, " ")
+        XCTAssertEqual(visor.state, .on)
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.agent)
+        try press(48, "\u{19}", flags: .shift)
+        XCTAssertTrue(window.firstResponder === visor)
+        try press(48, "\t")
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.project)
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === (try botButton("取消", in: window.contentView)))
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.save)
+        try press(48, "\t")
+        XCTAssertTrue(window.firstResponder === sheet.name.currentEditor())
+        try press(48, "\u{19}", flags: .shift)
+        XCTAssertTrue(window.firstResponder === sheet.save)
+        sheet.name.stringValue = "鍵盤選頭像"
+        sheet.save.performClick(nil)
+        XCTAssertEqual(f.center.bots.first?.avatar, .visor)
+    }
+
+    func testMarkedNameAndResponsibilityKeepFocusForCompositionKeys() throws {
+        let f = try BotCenterFixture()
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "模擬專案", rootDirectory: f.directory.url.path),
+        ])
+        host.window.orderFront(nil)
+        host.controller.newBot(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        let window = try XCTUnwrap(sheet.window)
+        waitUntil("新增表單聚焦名字") { sheet.name.currentEditor() != nil }
+
+        let keys: [(String, UInt16, String, NSEvent.ModifierFlags)] = [
+            ("Tab", 48, "\t", []), ("Shift+Tab", 48, "\u{19}", .shift), ("空白", 49, " ", []),
+            ("左", 123, "\u{F702}", [.numericPad, .function]), ("右", 124, "\u{F703}", [.numericPad, .function]),
+            ("下", 125, "\u{F701}", [.numericPad, .function]), ("上", 126, "\u{F700}", [.numericPad, .function]),
+        ]
+        for (field, control): (String, NSView) in [("名字", sheet.name), ("職責", sheet.responsibility)] {
+            for (key, code, text, flags) in keys {
+                XCTAssertTrue(window.makeFirstResponder(control))
+                let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+                editor.setMarkedText("ㄓ", selectedRange: NSRange(location: 1, length: 0),
+                                     replacementRange: NSRange(location: NSNotFound, length: 0))
+                XCTAssertTrue(editor.hasMarkedText(), "\(field)正在組字")
+                window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)))
+                XCTAssertTrue(window.firstResponder === editor, "\(field)組字時按 \(key)")
+                editor.unmarkText()
+            }
+        }
+    }
+
+    func testAvatarOutlineFitsItsDrawingContainer() throws {
+        let f = try BotCenterFixture()
+        let sheet = BotConfigurationSheet(bot: nil, projects: [], save: f.center.create)
+        let content = try XCTUnwrap(sheet.window?.contentView)
+        let choices = avatarButtons(in: sheet)
+
+        func visibleOutline(in view: NSView) -> CAShapeLayer? {
+            if let outline = view.layer?.sublayers?.compactMap({ $0 as? CAShapeLayer }).first(where: {
+                !$0.isHidden && $0.lineWidth == 2 && $0.path != nil
+            }) { return outline }
+            return view.subviews.lazy.compactMap(visibleOutline).first
+        }
+
+        for choice in choices {
+            choice.performClick(nil)
+            content.layoutSubtreeIfNeeded()
+            let outline = try XCTUnwrap(visibleOutline(in: content))
+            let stroke = try XCTUnwrap(outline.path).boundingBoxOfPath.insetBy(dx: -1, dy: -1)
+            XCTAssertTrue(outline.bounds.contains(stroke), "\(choice.accessibilityLabel() ?? "")外框超出繪製範圍")
+            let container = try XCTUnwrap(outline.superlayer)
+            XCTAssertTrue(container.bounds.contains(outline.convert(stroke, to: container)))
+            XCTAssertEqual(stroke.size, NSSize(width: 46, height: 46))
+            XCTAssertEqual(choice.bounds.size, NSSize(width: 40, height: 40))
+        }
+        let frames = choices.map { $0.convert($0.bounds, to: content) }
+        XCTAssertEqual(frames[1].minX - frames[0].maxX, Spacing.tight)
+        XCTAssertEqual(abs(frames[8].minY - frames[0].minY) - frames[0].height, Spacing.tight)
+    }
+
+    func testLightAvatarSelectionOutlineContrastsWithItsSurroundingSurface() throws {
+        let f = try BotCenterFixture()
+        let form = BotConfigurationSheet(bot: nil, projects: [], save: f.center.create)
+        let window = try XCTUnwrap(form.window)
+        window.appearance = try XCTUnwrap(NSAppearance(named: .aqua))
+        let content = try XCTUnwrap(window.contentView)
+        for choice in avatarButtons(in: form) {
+            choice.performClick(nil)
+            let image = try botBitmap(content, scale: 2)
+            let rect = choice.convert(choice.bounds, to: content)
+            let y = image.pixelsHigh - 1 - Int(2 * rect.midY)
+            func pixel(_ dx: Int) throws -> NSColor {
+                try XCTUnwrap(image.colorAt(x: Int(2 * rect.minX) + dx, y: y))
+            }
+            let outline = try pixel(-4)
+            XCTAssertGreaterThanOrEqual(outline.contrastRatio(with: try pixel(-1)), 3, choice.accessibilityLabel() ?? "")
+        }
+    }
+
+    func testAvatarOnlyEditRefreshesSameWindowWhileProviderIsLocked() async throws {
+        let f = try BotCenterFixture()
+        let bot = try f.createBot("小組負責人")
+        let peer = try f.createBot("小組開發者")
+        try f.center.insertGroup(.init(id: BotGroupID(), name: "測試小組", leadID: bot.id, developerID: peer.id,
+                                       projectID: f.projectID))
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "原專案", rootDirectory: f.directory.url.path),
+        ])
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: host.window.contentView).first)
+        func botRow() throws -> NSButton {
+            try XCTUnwrap(botViews(NSButton.self, in: sidebar).first {
+                $0.accessibilityLabel()?.hasPrefix(bot.name + "，") == true
+            })
+        }
+        try botRow().performClick(nil)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        chat.composer.string = "檢查模擬資料"
+        chat.textDidChange(Notification(name: NSText.didChangeNotification))
+        chat.sendButton.performClick(nil)
+        let runner = try await f.runner(0)
+        defer { runner.finish(.stopped) }
+
+        try botButton("編輯", in: chat).performClick(nil)
+        let sheet = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        let choices = avatarButtons(in: sheet)
+        XCTAssertEqual(choices.count, 12)
+        XCTAssertEqual(Set(choices.compactMap { $0.accessibilityLabel() }).count, 12)
+        let disabled = try XCTUnwrap(choices.first { $0.accessibilityLabel() == peer.avatar.spokenName })
+        XCTAssertFalse(disabled.isEnabled)
+        XCTAssertEqual(disabled.toolTip, "小組開發者正在使用")
+        XCTAssertFalse(sheet.agent.isEnabled || sheet.project.isEnabled)
+
+        let testing = try XCTUnwrap(choices.first { $0.accessibilityLabel() == "測試圖示" })
+        XCTAssertTrue(try XCTUnwrap(sheet.window).makeFirstResponder(testing))
+        testing.performClick(nil)
+        XCTAssertEqual(testing.accessibilityValue() as? String, "已選取")
+        XCTAssertEqual(choices.filter { $0.state == .on }.count, 1)
+        var occupied = peer.configuration
+        occupied.avatar = .testing
+        try f.center.edit(peer.id, configuration: occupied)
+        sheet.save.performClick(nil)
+        XCTAssertTrue(sheet.error.stringValue.contains("小組開發者正在使用"))
+        try f.center.edit(peer.id, configuration: peer.configuration)
+        sheet.save.performClick(nil)
+        let refreshed = await botEventually {
+            let inspector = self.botViews(BotInspectorView.self, in: host.window.contentView).first
+            return (try? self.botViews(BotAvatar.self, in: botRow()).map(\.style)) == [.testing]
+                && self.botViews(BotAvatar.self, in: chat.history.documentView).map(\.style) == [.testing]
+                && self.botViews(BotAvatar.self, in: inspector).map(\.style) == [.testing]
+        }
+        XCTAssertTrue(refreshed)
+        XCTAssertTrue(host.controller.botChat === chat)
+        XCTAssertEqual(f.makeCenter().bots.first?.configuration.avatar, .testing)
+
+        waitUntil("表單關閉", timeout: 2) { host.window.attachedSheet == nil }
+        try botButton("編輯", in: chat).performClick(nil)
+        let rename = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        rename.name.stringValue = "改名後"
+        rename.save.performClick(nil)
+        XCTAssertEqual(f.center.bots.first?.name, "改名後")
+        XCTAssertEqual(f.center.bots.first?.avatar, .testing)
+    }
+
+    func testCreationPreviewDoesNotReserveAvatarAndExplicitChoicePersists() async throws {
+        let f = try BotCenterFixture()
+        let host = try botTestWindow(center: f.center, projects: [
+            ProjectModel(id: f.projectID, name: "模擬專案", rootDirectory: f.directory.url.path),
+        ])
+        host.controller.newBot(nil)
+        let first = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        XCTAssertEqual(avatarButtons(in: first).first { $0.state == .on }?.accessibilityLabel(), "方頭機器人")
+        _ = try f.createBot("先用掉預覽頭像")
+        first.name.stringValue = "照自動配"
+        first.save.performClick(nil)
+        XCTAssertEqual(first.savedBot?.configuration.avatar, .visor)
+        waitUntil("表單關閉", timeout: 2) { host.window.attachedSheet == nil }
+
+        host.controller.newBot(nil)
+        let second = try XCTUnwrap(host.window.attachedSheet?.windowController as? BotConfigurationSheet)
+        try XCTUnwrap(avatarButtons(in: second).first { $0.accessibilityLabel() == "測試圖示" }).performClick(nil)
+        second.name.stringValue = "自選頭像"
+        second.save.performClick(nil)
+        XCTAssertEqual(f.makeCenter().bots.last?.configuration.avatar, .testing)
+    }
+
+    private func avatarButtons(in sheet: BotConfigurationSheet) -> [NSButton] {
+        let names = Set(BotAvatarStyle.allCases.map(\.spokenName))
+        return botViews(NSButton.self, in: sheet.window?.contentView).filter {
+            $0.accessibilityLabel().map(names.contains) == true
+        }
+    }
+
     func testCreateValidatesNameShowsAgentPrivacyAndOpensChat() async throws {
         let fixture = try BotCenterFixture()
         try fixture.createBot("現有 Bot")

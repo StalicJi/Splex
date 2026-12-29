@@ -52,6 +52,57 @@ final class BotScreenshotTests: XCTestCase {
         }
     }
 
+    func testAvatarWindowsAndPickerAt2x() async throws {
+        let f = try BotCenterFixture()
+        let projects = [ProjectModel(id: f.projectID, name: "模擬專案", rootDirectory: f.directory.url.path)]
+        for index in 1...8 { _ = try f.createBot("模擬助理 \(index)") }
+        let lead = f.center.bots[0]
+        let group = BotGroup(id: BotGroupID(), name: "模擬小組", leadID: lead.id, developerID: f.center.bots[1].id,
+                             projectID: f.projectID)
+        try f.center.insertGroup(group)
+        let host = try botTestWindow(center: f.center, projects: projects, workspaceCount: 4)
+        let root = try XCTUnwrap(host.window.contentView)
+        let sidebar = try XCTUnwrap(botViews(BotSidebarView.self, in: root).first)
+        try XCTUnwrap(botViews(NSButton.self, in: sidebar).first {
+            $0.accessibilityLabel()?.hasPrefix("模擬小組，") == true
+        }).performClick(nil)
+        XCTAssertEqual(host.controller.botChat?.groupID, group.id)
+        try f.center.send("請核對專案資料。", to: lead.id, in: group.conversationID)
+        try await f.runner(0).reply("已核對模擬資料，接下來整理檢查項目。")
+        let replied = await botEventually { f.center.messages(in: group.conversationID).last?.state == .completed }
+        XCTAssertTrue(replied)
+
+        let split = try XCTUnwrap(host.window.contentViewController as? NSSplitViewController)
+        for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            host.window.appearance = NSAppearance(named: appearance)
+            let windowShot = try botBitmap(root, scale: 2)
+            XCTAssertEqual(windowShot.pixelsWide, 2360)
+            XCTAssertEqual(windowShot.pixelsHigh, 1440)
+            try writeAvatarShot(windowShot, name: "avatars-window-\(mode)")
+
+            let form = BotConfigurationSheet(bot: nil, projects: projects, suggestedAvatar: f.center.suggestedAvatar,
+                                             save: f.center.create)
+            form.name.stringValue = "模擬助理"
+            form.responsibility.string = "檢查模擬輸入\n核對匯入資料\n列出差異\n記錄待確認事項"
+            form.window?.appearance = NSAppearance(named: appearance)
+            let content = try XCTUnwrap(form.window?.contentView)
+            try writeAvatarShot(botBitmap(content, scale: 2), name: "avatars-sheet-\(mode)")
+            let frames = botViews(BotAvatar.self, in: content).map { $0.convert($0.bounds, to: content) }
+            XCTAssertEqual(frames.count, 12)
+            for (index, frame) in frames.enumerated() {
+                XCTAssertEqual(frame.size, NSSize(width: 40, height: 40))
+                XCTAssertTrue(content.bounds.contains(frame))
+                XCTAssertFalse(frames.dropFirst(index + 1).contains { $0.intersects(frame) })
+            }
+        }
+        split.splitView.setPosition(220, ofDividerAt: 0)
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(split.splitViewItems[0].viewController.view.bounds.width, 220, accuracy: 0.5)
+        let table = try XCTUnwrap(botViews(SidebarTableView.self, in: root).first)
+        XCTAssertGreaterThanOrEqual(table.visibleRect.height, table.rect(ofRow: 2).maxY)
+        try writeAvatarShot(botBitmap(root, scale: 2), name: "avatars-sidebar-220-dark")
+    }
+
     private func captureWindows(_ window: NSWindow, root: NSView, count: Int) throws {
         let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
         for (mode, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {

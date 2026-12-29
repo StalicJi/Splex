@@ -36,6 +36,56 @@ final class BotGroupTests: XCTestCase {
         XCTAssertNoThrow(try f.center.delete(developer.id))
     }
 
+    func testGroupingIdenticalAvatarsKeepsLeadAndRejectsLaterConflict() async throws {
+        let f = try await BotWorkFixture()
+        let configuration = BotConfiguration(name: "新負責人", responsibility: "", agent: .codex,
+                                             projectID: f.projectID, avatar: .review)
+        let lead = try f.center.create(configuration)
+        var peerConfig = configuration
+        peerConfig.name = "新開發者"
+        let peer = try f.center.create(peerConfig)
+        let group = try await f.coordinator.createGroup(name: "同頭像小組", leadID: lead.id, developerID: peer.id)
+        XCTAssertEqual(f.coordinator.members(of: group).lead?.avatar, .review)
+        XCTAssertEqual(f.coordinator.members(of: group).developer?.configuration.avatar, .antennae)
+        XCTAssertThrowsError(try f.center.edit(peer.id, configuration: peerConfig)) {
+            XCTAssertTrue($0.localizedDescription.contains("新負責人正在使用"))
+        }
+        peerConfig.avatar = nil
+        XCTAssertEqual(try f.center.edit(peer.id, configuration: peerConfig).configuration.avatar, .antennae)
+        f.reload()
+        XCTAssertEqual(f.coordinator.members(of: group).developer?.configuration.avatar, .antennae)
+    }
+
+    func testSquareCollisionSkipsOccupiedVisorBeforePickingFirstUnusedRobot() async throws {
+        let f = try await BotWorkFixture()
+        XCTAssertEqual(f.center.bots.map(\.avatar), [.square, .visor])
+        var config = BotConfiguration(name: "方頭負責人", responsibility: "", agent: .codex,
+                                      projectID: f.projectID, avatar: .square)
+        let lead = try f.center.create(config)
+        config.name = "方頭開發者"
+        let developer = try f.center.create(config)
+
+        let group = try await f.coordinator.createGroup(name: "方頭小組", leadID: lead.id, developerID: developer.id)
+        let members = f.coordinator.members(of: group)
+        XCTAssertEqual(members.lead?.avatar, .square)
+        XCTAssertEqual(members.developer?.configuration.avatar, .antennae)
+    }
+
+    func testCollisionUsesNextDistinctRobotWhenAllRobotsAreTaken() async throws {
+        let f = try await BotWorkFixture()
+        for style in BotAvatarStyle.robots.dropFirst(2) {
+            try f.center.create(.init(name: style.spokenName, responsibility: "", agent: .codex,
+                                      projectID: f.projectID, avatar: style))
+        }
+        var configuration = BotConfiguration(name: "新負責人", responsibility: "", agent: .codex,
+                                             projectID: f.projectID, avatar: .tiltedAntenna)
+        let lead = try f.center.create(configuration)
+        configuration.name = "新開發者"
+        let peer = try f.center.create(configuration)
+        let group = try await f.coordinator.createGroup(name: "全部有人使用", leadID: lead.id, developerID: peer.id)
+        XCTAssertEqual(f.coordinator.members(of: group).developer?.avatar, .square)
+    }
+
     func testRejectsSubdirectoryAndLinkedWorktreeProjects() async throws {
         let f = try await BotWorkFixture()
         let child = f.repository.appendingPathComponent("child")

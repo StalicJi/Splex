@@ -4,6 +4,43 @@ import XCTest
 
 @MainActor
 final class BotGroupChatTests: XCTestCase {
+    func testGroupRowAnnouncesMembersInRoleOrderAndSurvivesMemoryEdit() async throws {
+        let f = try await BotWorkFixture()
+        let host = try botTestWindow(center: f.center, projects: f.workspaces.projects)
+        func groupRow() throws -> NSButton {
+            try XCTUnwrap(botViews(NSButton.self, in: host.window.contentView).first {
+                $0.accessibilityLabel()?.hasPrefix(f.group.name + "，") == true
+            })
+        }
+        let row = try groupRow()
+        let label = try XCTUnwrap(row.accessibilityLabel())
+        let members = BotGroupMemberPresentation.members(of: f.group, in: f.coordinator)
+        XCTAssertEqual(members.map(\.name), ["總監", "主程"])
+        XCTAssertEqual(members.map(\.roleName), ["負責人", "開發者"])
+        XCTAssertTrue(label.contains("負責人 總監，開發者 主程"), label)
+        try f.center.rewriteMemory(f.group.leadID, memory: "模擬新記憶")
+        XCTAssertTrue(try groupRow() === row)
+    }
+
+    func testQueuedGroupReplyShowsTheRecipientNameAndAvatar() async throws {
+        let f = try await BotWorkFixture()
+        let controller = try groupWindow(f)
+        controller.showBotGroup(f.group.id)
+        let chat = try XCTUnwrap(controller.botChat)
+        let work = try XCTUnwrap(controller.botWork)
+        try work.send("先請負責人確認", in: f.group.id)
+        let runner = try await f.runner(0)
+        defer {
+            f.center.stop(f.group.conversationID)
+            runner.finish(.stopped)
+        }
+        try work.send("@主程 下一則由開發者回覆", in: f.group.id)
+        XCTAssertEqual(f.center.messages(in: f.group.conversationID).last?.state, .queued)
+        let avatar = try XCTUnwrap(botViews(BotAvatar.self, in: chat.history.documentView).last)
+        XCTAssertEqual(avatar.style, .visor)
+        XCTAssertEqual(botViews(NSTextField.self, in: avatar.superview).first?.stringValue, "主程")
+    }
+
     func testSidebarOpensSimulatedGroupWithoutSwitchingWorkspace() async throws {
         let fixture = try await BotWorkFixture()
         let host = try botTestWindow(center: fixture.center, projects: fixture.workspaces.projects)
@@ -147,6 +184,32 @@ extension BotGroupChatTests {
         XCTAssertEqual(f.center.messages(in: f.group.conversationID).last?.botID, developer.id)
         XCTAssertEqual(retry.request?.agent, .codex)
         XCTAssertEqual(retry.request?.permission, .readOnly)
+    }
+
+    func testAvatarOnlyEditPreservesSelectedReplyAndItsView() async throws {
+        let f = try await BotWorkFixture()
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        try XCTUnwrap(controller.botWork).send("模擬問題", in: f.group.id)
+        try await f.runner(0).finish(reply: BotLeadReply(reply: "保持原本選取的回覆", remember: "", work: nil, plans: []))
+        try await f.wait { f.center.messages(in: f.group.conversationID).last?.state == .completed }
+        let history = try XCTUnwrap(controller.botChat?.history.documentView)
+        let reply = try XCTUnwrap(botViews(NSTextField.self, in: history).first { $0.stringValue == "保持原本選取的回覆" })
+        reply.selectText(nil)
+        let editor = try XCTUnwrap(reply.currentEditor())
+        let selected = NSRange(location: 1, length: 4)
+        editor.selectedRange = selected
+        let avatar = try XCTUnwrap(botViews(BotAvatar.self, in: history).first)
+
+        var config = try XCTUnwrap(f.coordinator.members(of: f.group).lead?.configuration)
+        config.avatar = .testing
+        try f.center.edit(f.group.leadID, configuration: config)
+        XCTAssertTrue(botViews(NSTextField.self, in: history).contains { $0 === reply })
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertEqual(reply.currentEditor()?.selectedRange, selected)
+        XCTAssertTrue(botViews(BotAvatar.self, in: history).first === avatar)
+        XCTAssertEqual(avatar.style, .testing)
     }
 
     func testBackgroundRoundUpdateKeepsSelectedTextAfterWorkCard() async throws {
