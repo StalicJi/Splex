@@ -20,7 +20,7 @@
 ## 功能限制（第一階段刻意不做）
 
 - 只有單一主視窗；關閉主視窗會結束 App（Workspace 會保存，下次開啟可還原）。
-- 剪貼簿只支援純文字（`text/plain`），不支援圖片等其他格式；從 Finder 拷貝的檔案用 ⌘V 無法貼上成路徑（改用拖放）。在 Claude Code 中貼上剪貼簿圖片請用 Ctrl+V，由 Claude Code 自行讀取系統剪貼簿。
+- ⌘V 遇到剪貼簿同時有檔案或網址物件與文字時，會貼文字。Ghostty 設定裡自訂的 `paste_from_clipboard` 按鍵與中鍵貼上也只處理文字。檔名含換行時，允許不安全貼上後會送出 Return，可能執行指令。Claude Code 的剪貼簿圖片由 Claude Code 自行讀取，可用 Ctrl+V。
 - 沒有 Terminal Inspector、設定介面（設定沿用 `~/.config/ghostty/config`）。
 - 沒有 App 圖示與 About 視窗的客製內容。
 - Ghostty 設定檔中的 `new_tab`、`new_split`、`goto_split`、`resize_split`、`equalize_splits`、`toggle_split_zoom`、`close_tab` 會轉給 Workspace 處理；`new_window`、`goto_tab` 尚未支援。

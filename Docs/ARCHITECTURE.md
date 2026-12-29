@@ -144,7 +144,7 @@ UI 與 App 層看不到任何 `ghostty_*` 型別，未來替換終端機引擎�
 | `Terminal/Ghostty/GhosttyRuntime.swift` | 每個行程一個：`ghostty_init`、讀取使用者 Ghostty 設定、`ghostty_app_t`、所有 C 回呼的轉送、App 焦點同步 |
 | `Terminal/Ghostty/GhosttyTerminalSession.swift` | 一個 surface（Shell + PTY）的生命週期；處理標題、游標、開啟 URL、剪貼簿讀寫與確認、關閉要求 |
 | `Terminal/Ghostty/GhosttySurfaceView.swift` | AppKit 整合：鍵盤（含 IME / `NSTextInputClient`）、滑鼠、捲動、尺寸與縮放、焦點、編輯選單、拖放 |
-| `Terminal/TerminalDropContent.swift` | 拖放內容轉成輸入文字：檔案 → 跳脫後的路徑，網址與文字原樣輸入（與 Ghostty macOS App 相同） |
+| `Terminal/TerminalDropContent.swift` | 拖放與「貼上」共用檔案和網址物件轉換。檔案轉成跳脫後的路徑，網址原樣輸入 |
 | `Terminal/Ghostty/GhosttyInput.swift` | NSEvent → libghostty 輸入結構的純函式轉換（可單元測試） |
 | `Terminal/Ghostty/GhosttyClipboard.swift` | NSPasteboard 與 libghostty 剪貼簿 C 結構的轉換；目前只支援 `text/plain` |
 | `Terminal/PaneNavigation.swift` | 引擎中立的版面型別（`SplitPlacement`、`PaneFocusTarget`） |
@@ -170,6 +170,8 @@ Bot 文件以 `VersionedJSONFile` 的格式原子寫入 `bots.json`。重新讀�
 `TerminalAreaView` 透過各窗格的 `TerminalSession` 接線。右鍵將點到的窗格設為作用中，由引擎帶著按下前的選取狀態及點到的連結向 UI 取得選單。UI 透過該窗格的 session 判斷並執行終端機指令，分割與關閉則送出同一窗格的 `PaneHeaderAction`。程式啟用滑鼠回報時，右鍵交給 libghostty，Shift＋右鍵開啟選單。
 
 選單依序為「拷貝、貼上、全選」｜「尋找…、使用所選範圍尋找」｜「開啟連結」（點在 HTTP 或 HTTPS 網址上時）｜「向右分割、向下分割」｜「清除畫面」｜「關閉窗格」。快捷鍵以文字顯示，按鍵由主選單或 libghostty 處理。連結取自所點列的畫面文字，由 `TerminalLinkOpener` 依既有規則處理。清除畫面使用 `clear_screen` binding。
+
+「貼上」優先用剪貼簿的文字。只有檔案或網址物件時，`GhosttySurfaceView` 會共用 `TerminalDropContent` 的轉換，透過 `ghostty_surface_paste_text` 套用不安全貼上確認。OSC 52 與 Kitty 剪貼簿協定由 `GhosttyClipboard` 讀取文字，程式讀不到由檔案或網址物件轉成的路徑或網址。
 
 ### Control 層與 `splex` 指令
 

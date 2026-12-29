@@ -58,6 +58,21 @@ final class TerminalDropContentTests: XCTestCase {
         XCTAssertEqual(TerminalDropContent.text(from: pasteboard), "echo 'hello world'")
     }
 
+    func testDropPrefersFileThenURLOverTextAndIgnoresImages() throws {
+        let file = URL(fileURLWithPath: "/tmp/有 空白")
+        let url = try XCTUnwrap(URL(string: "https://example.test/drop"))
+        XCTAssertTrue(pasteboard.writeObjects([url as NSURL, file as NSURL, "caption" as NSString]))
+        XCTAssertEqual(TerminalDropContent.text(from: pasteboard), #"/tmp/有\ 空白"#)
+
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.writeObjects([url as NSURL, "title" as NSString]))
+        XCTAssertEqual(TerminalDropContent.text(from: pasteboard), url.absoluteString)
+
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.png], owner: nil)
+        XCTAssertNil(TerminalDropContent.text(from: pasteboard))
+    }
+
     func testEmptyPasteboardHasNoContent() {
         XCTAssertNil(TerminalDropContent.text(from: pasteboard))
     }

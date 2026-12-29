@@ -13,6 +13,12 @@ enum TerminalDropContent {
 
     /// 依檔案 → 網址 → 文字的順序取第一種可用的內容；都沒有時回傳 nil。
     static func text(from pasteboard: NSPasteboard) -> String? {
+        if let text = objectText(from: pasteboard) { return text }
+        if let string = pasteboard.string(forType: .string), !string.isEmpty { return string }
+        return nil
+    }
+
+    static func objectText(from pasteboard: NSPasteboard) -> String? {
         let fileURLs = pasteboard.readObjects(
             forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if !fileURLs.isEmpty {
@@ -20,9 +26,6 @@ enum TerminalDropContent {
         }
         if let url = (pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first {
             return url.absoluteString
-        }
-        if let string = pasteboard.string(forType: .string), !string.isEmpty {
-            return string
         }
         return nil
     }
