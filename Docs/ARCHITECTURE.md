@@ -165,6 +165,8 @@ Bot 文件以 `VersionedJSONFile` 的格式原子寫入 `bots.json`。重新讀�
 
 `BotDocument.collapsedGroupIDs` 是版本 1 的選填陣列。讀取時只保留現存小組的有效 ID，欄位缺漏或型別不符時預設展開。刪除小組時一併移除收合紀錄。Sidebar 透過 `onChange` 依識別碼更新原有列，並從實際進行中的訊息判斷工作成員。
 
+`BotDocument.sidebarOrder` 是版本 1 的選填 UUID 字串陣列，保存小組和單獨 Bot 的順序。載入時逐項略過無效或重複的 ID，缺漏項目依小組在前、單獨 Bot 在後的預設順序補在末尾。刪除小組時，該組成員依角色順序接替小組的位置。拖曳期間，Sidebar 保留當下的列結構，透過原有的 `onChange` 更新文字與狀態，落下或取消後再套用最新的列結構。
+
 `BotWorkCoordinator` 管理雙人小組的派工、開發、檢查與審查。小組對話沿用 `BotCenter` 的回合與等待佇列，工作、每輪檢查輸出尾段、退回與差異摘要保存在 `bots.json`。輸出尾段在寫入前遮蔽憑證。MainWindowController 接上任務移除與檢查異動，放開 worktree 前先等 Bot 停止，再停止檢查。只有 `tasks.json` 與 `bots.json` 都正常讀取才會對帳，將對應任務已不在的工作標為已結束，並清理無對應工作的 `botName`。啟動後，剩下的進行中工作會移到「需要你」。
 
 工作明細的審閱動作進入既有任務審閱。合併確認顯示用實際收進 squash 的 commit 所核對的結果，警告不阻擋合併。合併衝突由使用者在任務終端機處理。

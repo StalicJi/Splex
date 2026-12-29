@@ -56,7 +56,7 @@ final class BotSidebarTreeTests: XCTestCase {
         try await f.wait { host.window?.attachedSheet != nil }
         try botButton("刪除", in: host.window?.attachedSheet?.contentView).performClick(nil)
         try await f.wait { self.names(in: sidebar).contains("總監") }
-        XCTAssertEqual(names(in: sidebar), [another.name, anotherLead.name, anotherDeveloper.name, "總監", "主程", solo.name])
+        XCTAssertEqual(names(in: sidebar), ["總監", "主程", another.name, anotherLead.name, anotherDeveloper.name, solo.name])
         XCTAssertNil(try json(f.botStore)["collapsedGroupIDs"])
     }
 

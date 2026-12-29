@@ -4,6 +4,7 @@ enum BotAction: CaseIterable {
     case toggle, create, edit, editMemory, stop, delete
     case createGroup, deleteGroup, toggleGroup, workList, editChecks
     case openReview, openTerminal, resumeWork, stopWork, startWork, deletePlan
+    case moveUp, moveDown
 }
 
 extension TaskAgent {
@@ -116,18 +117,6 @@ struct BotGroupMemberPresentation: Equatable {
     }
 }
 
-enum BotSelection: Hashable {
-    case bot(BotID)
-    case group(BotGroupID)
-
-    var conversation: BotConversationID {
-        switch self {
-        case .bot(let id): BotConversationID(id.rawValue)
-        case .group(let id): BotConversationID(id.rawValue)
-        }
-    }
-}
-
 extension BotWork.Section {
     var title: String {
         switch self {
@@ -155,6 +144,8 @@ extension BotWork.Action {
 }
 
 extension BotAction {
+    static let sidebarMoves: [Self] = [.moveUp, .moveDown]
+
     var groupTitle: String {
         switch self {
         case .createGroup: "新增小組…"
@@ -168,6 +159,8 @@ extension BotAction {
         case .stopWork: "停止工作"
         case .startWork: "派工"
         case .deletePlan: "刪除工作…"
+        case .moveUp: "上移"
+        case .moveDown: "下移"
         default: ""
         }
     }
