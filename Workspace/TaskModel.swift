@@ -50,6 +50,7 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
     /// 手動建立的任務沒有來源；舊紀錄也沒有這個欄位。
     var origin: TaskOrigin? = nil
     var botName: String? = nil
+    var issueURL: String? = nil
     /// 執行任務的 AI CLI；舊紀錄沒有這個欄位，讀成 claude。
     var agentType: TaskAgent = .claude
     /// 驗收條件，一行一條，建立後不變。
@@ -68,7 +69,7 @@ struct TaskModel: Codable, Equatable, Sendable, Identifiable {
 extension TaskModel {
     private enum CodingKeys: String, CodingKey {
         case id, name, prompt, repositoryRoot, baseBranch, baseCommit, branch, worktreePath
-        case workspaceID, state, createdAt, origin, agentType, botName
+        case workspaceID, state, createdAt, origin, agentType, botName, issueURL
         case acceptanceCriteria, confirmedCriteria, lastCheck, mergeCommitted, settledCommits
     }
 
@@ -89,6 +90,11 @@ extension TaskModel {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         origin = try container.decodeIfPresent(TaskOrigin.self, forKey: .origin)
         botName = try? container.decodeIfPresent(String.self, forKey: .botName)
+        if let value = try? container.decode(String.self, forKey: .issueURL),
+           let url = URL(string: value), let host = url.host, !host.isEmpty,
+           ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+            issueURL = value
+        }
         let agentName = (try? container.decodeIfPresent(String.self, forKey: .agentType)) ?? nil
         agentType = agentName.flatMap(TaskAgent.init(rawValue:)) ?? .claude
         // 檢查相關的新欄位同樣單獨容錯，讀不懂時取預設值。
@@ -115,6 +121,7 @@ extension TaskModel {
         try container.encode(createdAt, forKey: .createdAt)
         try container.encodeIfPresent(origin, forKey: .origin)
         try container.encodeIfPresent(botName, forKey: .botName)
+        try container.encodeIfPresent(issueURL, forKey: .issueURL)
         try container.encode(agentType.rawValue, forKey: .agentType)
         try container.encode(acceptanceCriteria, forKey: .acceptanceCriteria)
         try container.encode(confirmedCriteria.sorted(), forKey: .confirmedCriteria)

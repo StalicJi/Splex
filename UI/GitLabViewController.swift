@@ -8,6 +8,7 @@ import AppKit
     func openGitLabItemInBrowser(_ sender: Any?)
     func copyGitLabLink(_ sender: Any?)
     func copyGitLabPrompt(_ sender: Any?)
+    func openIssueTask(_ sender: Any?)
 }
 
 /// 版面數值（spec 4.3）。
@@ -44,6 +45,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         #selector(GitLabActions.copyGitLabPrompt(_:)),
         #selector(GitLabActions.openGitLabItemInBrowser(_:)),
         #selector(GitLabActions.copyGitLabLink(_:)),
+        #selector(GitLabActions.openIssueTask(_:)),
     ]
 
     /// 不同的置中說明；相同就不重建。
@@ -73,6 +75,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     }
 
     var onClose: (() -> Void)?
+    var handoffRecords: ((String) -> [IssueHandoffRecord])?
+    private(set) var latestHandoff: IssueHandoffRecord.Destination?
 
     private let gitLabBoard: GitLabBoard
     private let gitHubBoard: GitLabBoard
@@ -298,6 +302,46 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     /// 待定期間畫面上的單不一定屬於目前位置，所以沒有選取（⌘↩、⌥⌘C、拷貝連結跟著停用）。
     var selectedItem: GitLabItem? { isScopePending ? nil : currentBoard?.selectedItem }
+
+    var canOpenIssueTask: Bool { isOpen && selectedItem.flatMap(IssueHandoff.webURL(for:)) != nil }
+
+    func issueTaskInput() -> NewTaskSheet.IssueInput? {
+        guard isOpen, let item = selectedItem,
+              let handoff = IssueHandoff(item: item, introduction: "請處理這張 \(item.source.displayName) 單：") else {
+            return nil
+        }
+        let settings = IssueScopeSettings(gitLabBaseURL: settings().gitLabBaseURL, isGitHubEnabled: true)
+        return .init(handoff: handoff, directory: appliedDirectory, checkRepository: { [resolver] directory in
+            let scope = await resolver.freshScope(for: directory, settings: settings)
+            let target = handoff.target
+            let mismatch = "這個 repository 不是 \(target.projectPath)，不能用來處理這張單。"
+            switch scope {
+            case .project(let source, let path):
+                return source == target.source && path.caseInsensitiveCompare(target.projectPath) == .orderedSame
+                    ? nil : mismatch
+            case .unsupportedHost:
+                return mismatch
+            default:
+                return "無法確認這個 repository 的 origin，請再試一次。"
+            }
+        })
+    }
+
+    func reloadHandoffs() {
+        guard isViewLoaded else { return }
+        if isOpen && isScopePending && currentBoard == nil {
+            latestHandoff = nil
+            detailView.handoffs.setNavigationEnabled(false)
+            return
+        }
+        // 待定期間仍可能顯示或切換舊範圍的單，紀錄要跟著實際畫出的單。
+        let records = isOpen
+            ? currentBoard?.selectedItem.flatMap(IssueHandoff.webURL(for:)).flatMap { handoffRecords?($0) } ?? []
+            : []
+        latestHandoff = isScopePending ? nil : records.lazy.compactMap(\.destination).first
+        detailView.showHandoffs(records)
+        detailView.handoffs.setNavigationEnabled(!isScopePending)
+    }
 
     var canRefresh: Bool {
         guard isOpen else { return false }
@@ -576,7 +620,8 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     private func render() {
         guard isViewLoaded else { return }
-        detailView.setActionsEnabled(!isScopePending)
+        detailView.setActionsEnabled(!isScopePending && selectedItem != nil, canOpenTask: canOpenIssueTask)
+        reloadHandoffs()
         refreshButton.isEnabled = canRefresh
         let hasProject = currentBoard != nil
         listView.controls.isHidden = !hasProject

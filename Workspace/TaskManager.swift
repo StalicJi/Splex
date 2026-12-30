@@ -124,6 +124,7 @@ final class TaskManager {
         var acceptanceCriteria: [String] = []
         /// 只有 CLI 開的 codex 任務會用到（`splex task new --full-access`）。
         var fullAccess = false
+        var issueURL: String? = nil
     }
 
     private(set) var tasks: [TaskModel]
@@ -352,7 +353,7 @@ final class TaskManager {
             id: TaskID(), name: name, prompt: draft.prompt, repositoryRoot: draft.repositoryRoot,
             baseBranch: draft.baseBranch, baseCommit: baseCommit, branch: preview.branch,
             worktreePath: preview.worktreePath, workspaceID: workspaceID, state: .working, createdAt: now(),
-            origin: origin, botName: botName, agentType: draft.agentType)
+            origin: origin, botName: botName, issueURL: draft.issueURL, agentType: draft.agentType)
         task.acceptanceCriteria = draft.acceptanceCriteria
         tasks.append(task)
         commit()
@@ -471,6 +472,7 @@ final class TaskManager {
     func beginMerge(_ id: TaskID) async throws -> String {
         guard let task = task(id) else { throw TaskManagerError.notFound }
         guard !isBusy(id) else { throw TaskManagerError.busy }
+        let issueTitle = task.issueURL.map { _ in Self.issueMergeTitle(for: task) }
         busyTaskIDs.insert(id)
         await onWillReleaseWorktree?(id)
         do {
@@ -478,13 +480,28 @@ final class TaskManager {
             guard hiddenChanges.isCovered(by: .paths([])) else {
                 throw TaskManagerError.hiddenChangesPreventMerge(hiddenChanges)
             }
-            _ = try await git.commitAll(worktree: task.worktreePath, message: "Splex: 合併前收齊 \(task.name) 的修改")
+            _ = try await git.commitAll(
+                worktree: task.worktreePath, message: "Splex: 合併前收齊 \(issueTitle ?? task.name) 的修改")
             stagedSquashes[id] = try await git.squashMerge(branch: task.branch, repository: task.repositoryRoot)
         } catch {
             releaseBusy(id)
             throw error
         }
-        return "\(task.name)\n\n\(task.prompt)"
+        return issueTitle ?? "\(task.name)\n\n\(task.prompt)"
+    }
+
+    /// 單據文字可能含關閉其他單的指令，合併時只帶去掉半形標點的名稱。
+    private static func issueMergeTitle(for task: TaskModel) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in task.name.unicodeScalars {
+            let asciiPunctuation = scalar.isASCII && !(65...90).contains(scalar.value)
+                && !(97...122).contains(scalar.value) && !(48...57).contains(scalar.value)
+            scalars.append(asciiPunctuation ? " " : scalar)
+        }
+        guard scalars.contains(where: { $0.properties.isAlphabetic || $0.properties.numericType != nil }) else {
+            return task.branch
+        }
+        return scalars.split { $0.properties.isWhitespace }.map(String.init).joined(separator: " ")
     }
 
     func stagedTaskCommit(_ id: TaskID) -> String? {

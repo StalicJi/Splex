@@ -31,6 +31,74 @@ final class TaskRepositoryTests: XCTestCase {
         XCTAssertEqual(repository.load(), .loaded(document))
     }
 
+    func testIssueURLRoundTripsAndMalformedValuesKeepTheDocument() throws {
+        let url = "https://github.com/octo/demo/issues/12"
+        var issue = Self.sampleTask(state: .working)
+        issue.issueURL = url
+        let manual = Self.sampleTask(state: .reviewing)
+        var cli = Self.sampleTask(state: .working)
+        cli.origin = TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "CLI")
+        var group = Self.sampleTask(state: .working)
+        group.botName = "demo 小組"
+        let document = TaskDocument(tasks: [issue, manual, cli, group])
+        try repository.save(document)
+        XCTAssertEqual(repository.load(), .loaded(document))
+        let encoded = try Data(contentsOf: repository.fileURL)
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(json["schemaVersion"] as? Int, 1)
+        var records = try XCTUnwrap(json["tasks"] as? [[String: Any]])
+        XCTAssertEqual(records[0]["issueURL"] as? String, url)
+        XCTAssertTrue(records.dropFirst().allSatisfy { $0["issueURL"] == nil })
+
+        issue.issueURL = nil
+        for bad: Any in [12, ["unexpected": url], NSNull(), "", "/issues/12", "javascript:alert(1)", "https://"] {
+            records[0]["issueURL"] = bad
+            json["tasks"] = records
+            try JSONSerialization.data(withJSONObject: json).write(to: repository.fileURL)
+            XCTAssertEqual(repository.load(), .loaded(TaskDocument(tasks: [issue, manual, cli, group])))
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["tasks.json"])
+    }
+
+    @MainActor
+    func testResavingWith467a13dLosesOnlyIssueURLAndRestoresTheOriginalMergeMessage() async throws {
+        var issue = Self.sampleTask(state: .reviewing)
+        issue.name = "#12 Closes #8"
+        issue.issueURL = "https://github.com/octo/demo/issues/12"
+        issue.agentType = .codex
+        issue.acceptanceCriteria = ["重新登入"]
+        issue.confirmedCriteria = [0]
+        issue.settledCommits = ["fixture"]
+        issue.lastCheck = TaskCheckRun(startFingerprint: "前", endFingerprint: "後",
+            startedAt: issue.createdAt, finishedAt: issue.createdAt, steps: [], outcome: .passed)
+        let manual = Self.sampleTask(state: .working)
+        var cli = Self.sampleTask(state: .working)
+        cli.origin = TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "CLI")
+        var group = Self.sampleTask(state: .cleanupFailed(step: .deleteBranch, message: "測試資料"))
+        group.botName = "測試小組"
+        group.mergeCommitted = true
+        let document = TaskDocument(tasks: [issue, manual, cli, group])
+        try repository.save(document)
+
+        let legacy = VersionedJSONFile<TaskDocument467a13d>(fileURL: repository.fileURL)
+        guard case .loaded(let oldDocument) = legacy.load() else { return XCTFail("舊版應讀到新版存檔") }
+        XCTAssertEqual(oldDocument.schemaVersion, 1)
+        XCTAssertEqual(oldDocument.tasks.map(\.id), document.tasks.map(\.id))
+        try legacy.save(oldDocument)
+
+        guard case .loaded(let reopened) = repository.load() else { return XCTFail("新版應讀到舊版重存的檔案") }
+        issue.issueURL = nil
+        XCTAssertEqual(reopened, TaskDocument(schemaVersion: 1, tasks: [issue, manual, cli, group]))
+        let json = try String(contentsOf: repository.fileURL, encoding: .utf8)
+        XCTAssertFalse(json.contains("\"issueURL\""))
+        let workspaces = WorkspaceManager(document: WorkspaceDocument(),
+            sessions: TerminalSessionManager(engine: FakeTerminalEngine()), autosaver: nil, locateConversation: { _ in nil })
+        let manager = TaskManager(workspaces: workspaces, git: FakeTaskGit(), document: reopened, save: { _ in })
+        let message = try await manager.beginMerge(issue.id)
+        XCTAssertEqual(message, "\(issue.name)\n\n\(issue.prompt)")
+        try await manager.cancelMerge(issue.id)
+    }
+
     func testDefaultFileSitsNextToWorkspaces() throws {
         XCTAssertEqual(try TaskRepository.defaultFileURL().deletingLastPathComponent(),
                        try WorkspaceRepository.defaultFileURL().deletingLastPathComponent())
@@ -231,4 +299,90 @@ final class TaskRepositoryTests: XCTestCase {
             worktreePath: "/w/splex.worktrees/20261018-1", workspaceID: WorkspaceID(), state: state,
             createdAt: Date(timeIntervalSince1970: 1_760_000_000))
     }
+}
+
+/// 凍結 467a13d 的欄位、預設值與編碼規則，用來驗證降版重存。
+private struct TaskModel467a13d: Codable, Equatable, Sendable {
+    let id: TaskID
+    var name: String
+    var prompt: String
+    let repositoryRoot: String
+    var baseBranch: String
+    let baseCommit: String
+    let branch: String
+    let worktreePath: String
+    let workspaceID: WorkspaceID
+    var state: TaskState
+    let createdAt: Date
+    var origin: TaskOrigin? = nil
+    var botName: String? = nil
+    var agentType: TaskAgent = .claude
+    var acceptanceCriteria: [String] = []
+    var confirmedCriteria: Set<Int> = []
+    var lastCheck: TaskCheckRun? = nil
+    var mergeCommitted = false
+    var settledCommits: [String] = []
+}
+
+extension TaskModel467a13d {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, prompt, repositoryRoot, baseBranch, baseCommit, branch, worktreePath
+        case workspaceID, state, createdAt, origin, agentType, botName
+        case acceptanceCriteria, confirmedCriteria, lastCheck, mergeCommitted, settledCommits
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(TaskID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        prompt = try container.decode(String.self, forKey: .prompt)
+        repositoryRoot = try container.decode(String.self, forKey: .repositoryRoot)
+        baseBranch = try container.decode(String.self, forKey: .baseBranch)
+        baseCommit = try container.decode(String.self, forKey: .baseCommit)
+        branch = try container.decode(String.self, forKey: .branch)
+        worktreePath = try container.decode(String.self, forKey: .worktreePath)
+        workspaceID = try container.decode(WorkspaceID.self, forKey: .workspaceID)
+        state = try container.decode(TaskState.self, forKey: .state)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        origin = try container.decodeIfPresent(TaskOrigin.self, forKey: .origin)
+        botName = try? container.decodeIfPresent(String.self, forKey: .botName)
+        let agentName = (try? container.decodeIfPresent(String.self, forKey: .agentType)) ?? nil
+        agentType = agentName.flatMap(TaskAgent.init(rawValue:)) ?? .claude
+        acceptanceCriteria = (try? container.decodeIfPresent([String].self, forKey: .acceptanceCriteria)) ?? []
+        let confirmed = (try? container.decodeIfPresent(Set<Int>.self, forKey: .confirmedCriteria)) ?? []
+        confirmedCriteria = confirmed.filter { acceptanceCriteria.indices.contains($0) }
+        lastCheck = (try? container.decodeIfPresent(TaskCheckRun.self, forKey: .lastCheck)) ?? nil
+        mergeCommitted = (try? container.decodeIfPresent(Bool.self, forKey: .mergeCommitted)) ?? false
+        settledCommits = (try? container.decodeIfPresent([String].self, forKey: .settledCommits)) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(prompt, forKey: .prompt)
+        try container.encode(repositoryRoot, forKey: .repositoryRoot)
+        try container.encode(baseBranch, forKey: .baseBranch)
+        try container.encode(baseCommit, forKey: .baseCommit)
+        try container.encode(branch, forKey: .branch)
+        try container.encode(worktreePath, forKey: .worktreePath)
+        try container.encode(workspaceID, forKey: .workspaceID)
+        try container.encode(state, forKey: .state)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encodeIfPresent(origin, forKey: .origin)
+        try container.encodeIfPresent(botName, forKey: .botName)
+        try container.encode(agentType.rawValue, forKey: .agentType)
+        try container.encode(acceptanceCriteria, forKey: .acceptanceCriteria)
+        try container.encode(confirmedCriteria.sorted(), forKey: .confirmedCriteria)
+        try container.encodeIfPresent(lastCheck, forKey: .lastCheck)
+        if mergeCommitted { try container.encode(true, forKey: .mergeCommitted) }
+        if !settledCommits.isEmpty { try container.encode(settledCommits, forKey: .settledCommits) }
+    }
+}
+
+private struct TaskDocument467a13d: VersionedDocument {
+    static let currentSchemaVersion = 1
+
+    var schemaVersion = TaskDocument467a13d.currentSchemaVersion
+    var tasks: [TaskModel467a13d] = []
 }

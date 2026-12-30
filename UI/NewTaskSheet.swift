@@ -6,12 +6,24 @@ import AppKit
 /// 描述欄按 Return 換行，⌘Return 送出。
 @MainActor
 final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
+    typealias RepositoryPicker = @MainActor (NSWindow, String, @escaping @MainActor (URL) -> Void) -> Void
+
+    struct IssueInput {
+        let handoff: IssueHandoff
+        let directory: String?
+        let checkRepository: (String) async -> String?
+        var pickRepository: RepositoryPicker = NewTaskSheet.pickRepository
+    }
+
     /// sheet 顯示期間保留參照，關閉後釋放。
     private static var presented: NewTaskSheet?
 
     private let tasks: TaskManager
     private let workspaces: WorkspaceManager
     private let panel: CommandReturnPanel
+    private let issue: IssueInput?
+    private var checkingIssueRepository = false
+    private var createdTaskID: TaskID?
 
     private let repositoryLabel = NSTextField(labelWithString: "")
     private let branchPopup = NSPopUpButton()
@@ -28,6 +40,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let progress = NSProgressIndicator()
     private let createButton = NSButton(title: "建立", target: nil, action: nil)
+    private var draftControls: [NSControl] = []
 
     private var repositoryRoot = ""
     private var previewTask: Task<Void, Never>?
@@ -37,27 +50,41 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private var problem: String? = "請選擇 Repository。"
 
     /// `directory`：作用中終端機所在的目錄，用來找預設的 repository。
-    static func present(tasks: TaskManager, workspaces: WorkspaceManager, directory: String?, window: NSWindow) {
+    static func present(
+        tasks: TaskManager, workspaces: WorkspaceManager, directory: String?, window: NSWindow,
+        issue: IssueInput? = nil, onCreated: ((TaskID) -> Void)? = nil
+    ) {
         guard presented == nil else { return }
-        let sheet = NewTaskSheet(tasks: tasks, workspaces: workspaces)
+        let sheet = NewTaskSheet(tasks: tasks, workspaces: workspaces, issue: issue)
         presented = sheet
         window.beginSheet(sheet.panel) { _ in
             presented?.previewTask?.cancel()
             presented = nil
+            if let id = sheet.createdTaskID { onCreated?(id) }
         }
-        sheet.panel.makeFirstResponder(sheet.nameField)
+        if issue != nil {
+            sheet.panel.makeFirstResponder(sheet.promptView)
+            sheet.promptView.setSelectedRange(NSRange(location: 0, length: 0))
+        } else {
+            sheet.panel.makeFirstResponder(sheet.nameField)
+        }
         if let directory { sheet.loadDefaults(forDirectory: directory) }
     }
 
-    private init(tasks: TaskManager, workspaces: WorkspaceManager) {
+    private init(tasks: TaskManager, workspaces: WorkspaceManager, issue: IssueInput?) {
         self.tasks = tasks
         self.workspaces = workspaces
+        self.issue = issue
         promptScrollView = NSTextView.scrollableTextView()
         promptView = promptScrollView.documentView as! NSTextView
         criteriaScrollView = NSTextView.scrollableTextView()
         criteriaView = criteriaScrollView.documentView as! NSTextView
         panel = CommandReturnPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
         super.init()
+        if let issue {
+            nameField.stringValue = issue.handoff.taskName
+            promptView.string = issue.handoff.prompt
+        }
         panel.onCommandReturn = { [weak self] in self?.create() }
         panel.contentView = makeContentView()
         updateState()
@@ -91,7 +118,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
         promptScrollView.borderType = .bezelBorder
         promptScrollView.widthAnchor.constraint(equalToConstant: 380).isActive = true
-        promptScrollView.heightAnchor.constraint(equalToConstant: 120).isActive = true
+        promptScrollView.heightAnchor.constraint(equalToConstant: issue == nil ? 120 : 200).isActive = true
         promptView.font = Typography.text
         promptView.isRichText = false
         promptView.isAutomaticQuoteSubstitutionEnabled = false
@@ -119,6 +146,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         editChecksButton.font = Typography.text
         let setupButton = NSButton(title: "Worktree 初始化…", target: self, action: #selector(editWorktreeSetup))
         setupButton.font = Typography.text
+        draftControls = [chooseButton, branchPopup, agentPopup, nameField, editChecksButton, setupButton]
         let checksRow = NSStackView(views: [checksLabel, editChecksButton, setupButton])
         checksRow.spacing = 12
         updateChecksLine()
@@ -129,18 +157,34 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         previewLabel.textColor = .secondaryLabelColor
         problemLabel.textColor = .secondaryLabelColor
 
-        let grid = NSGridView(views: [
+        var rows: [[NSView]] = []
+        if let issue {
+            let byline = label(issue.handoff.byline)
+            byline.lineBreakMode = .byTruncatingTail
+            byline.toolTip = byline.stringValue
+            byline.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            rows.append([label("單據："), byline])
+        }
+        rows += [
             [label("Repository："), repositoryRow],
             [label("基底 branch："), branchPopup],
             [label("Agent："), agentPopup],
             [label("名稱："), nameField],
             [NSGridCell.emptyContentView, previewLabel],
             [label("任務描述："), promptScrollView],
+        ]
+        if issue != nil {
+            let notice = label("單據內容是別人寫的，建立前請先看過。")
+            configureHint(notice)
+            rows.append([NSGridCell.emptyContentView, notice])
+        }
+        rows += [
             [label("驗收條件：", font: Typography.text), criteriaScrollView],
             [NSGridCell.emptyContentView, criteriaHintLabel],
             [label("檢查：", font: Typography.text), checksRow],
             [NSGridCell.emptyContentView, problemLabel],
-        ])
+        ]
+        let grid = NSGridView(views: rows)
         grid.rowSpacing = 6
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
@@ -211,7 +255,8 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         TaskManager.Draft(
             repositoryRoot: repositoryRoot, baseBranch: branchPopup.titleOfSelectedItem ?? "",
             name: nameField.stringValue, prompt: promptView.string,
-            agentType: selectedAgent, acceptanceCriteria: TaskBrief.normalizedCriteria(criteriaView.string))
+            agentType: selectedAgent, acceptanceCriteria: TaskBrief.normalizedCriteria(criteriaView.string),
+            issueURL: issue?.handoff.url)
     }
 
     private func loadDefaults(forDirectory directory: String) {
@@ -260,6 +305,14 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         resizeToFit()
     }
 
+    private func setIssueDraftEditable(_ editable: Bool) {
+        guard issue != nil else { return }
+        if !editable, nameField.currentEditor() != nil { panel.makeFirstResponder(nil) }
+        for control in draftControls { control.isEnabled = editable }
+        promptView.isEditable = editable
+        criteriaView.isEditable = editable
+    }
+
     private func showError(_ message: String) {
         errorLabel.stringValue = message
         errorLabel.isHidden = false
@@ -299,15 +352,13 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     }
 
     @objc private func chooseRepository() {
-        let openPanel = NSOpenPanel()
-        openPanel.canChooseDirectories = true
-        openPanel.canChooseFiles = false
-        openPanel.allowsMultipleSelection = false
-        if !repositoryRoot.isEmpty { openPanel.directoryURL = URL(fileURLWithPath: repositoryRoot) }
-        openPanel.beginSheetModal(for: panel) { [weak self] response in
-            guard response == .OK, let url = openPanel.url, let self else { return }
+        let pick = issue?.pickRepository ?? Self.pickRepository
+        pick(panel, repositoryRoot) { [weak self] url in
+            guard let self else { return }
             Task {
-                guard let defaults = await self.tasks.formDefaults(forDirectory: url.path) else {
+                let defaults = await self.tasks.formDefaults(forDirectory: url.path)
+                guard self.issue == nil || !self.isCreating else { return }
+                guard let defaults else {
                     self.showError("\(url.path) 不在 Git repository 內。")
                     return
                 }
@@ -317,25 +368,45 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         }
     }
 
+    static func pickRepository(on panel: NSWindow, directory: String, onPick: @escaping @MainActor (URL) -> Void) {
+        let openPanel = NSOpenPanel()
+        openPanel.canChooseDirectories = true
+        openPanel.canChooseFiles = false
+        openPanel.allowsMultipleSelection = false
+        if !directory.isEmpty { openPanel.directoryURL = URL(fileURLWithPath: directory) }
+        openPanel.beginSheetModal(for: panel) { response in
+            if response == .OK, let url = openPanel.url { onPick(url) }
+        }
+    }
+
     @objc private func create() {
-        guard createButton.isEnabled else { return }
+        guard !isCreating, createButton.isEnabled else { return }
+        setIssueDraftEditable(false)
         let draft = draft
         errorLabel.isHidden = true
         progress.startAnimation(nil)
         createTask = Task { [weak self] in
             guard let self else { return }
             do {
-                try await tasks.create(draft)
+                if let issue {
+                    let problem = await issue.checkRepository(draft.repositoryRoot)
+                    checkingIssueRepository = false
+                    try Task.checkCancellation()
+                    if let problem { throw TaskManagerError.invalidDraft(problem) }
+                }
+                createdTaskID = try await tasks.create(draft)
                 close()
             } catch is CancellationError {
                 close()
             } catch {
                 createTask = nil
                 progress.stopAnimation(nil)
+                setIssueDraftEditable(true)
                 showError((error as? WorktreeSetupError)?.formMessage ?? TaskManager.describe(error))
                 updateState()
             }
         }
+        checkingIssueRepository = issue != nil
         updateState()
     }
 
@@ -343,6 +414,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     @objc private func cancel() {
         if let createTask {
             createTask.cancel()
+            if checkingIssueRepository { close() }
             return
         }
         close()

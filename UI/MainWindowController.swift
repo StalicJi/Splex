@@ -285,6 +285,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         content.onGitLabVisibilityChange = { [weak self] in self?.updateGitLabButton() }
+        content.gitLab.handoffRecords = { [weak self] url in self?.issueHandoffRecords(for: url) ?? [] }
+        content.gitLab.detailView.handoffs.onNavigate = { [weak self] destination in self?.navigateToHandoff(destination) }
         updateGitLabItemPresence()
         NotificationCenter.default.addObserver(
             self, selector: #selector(issueUnreadDidChange(_:)), name: GitLabBoard.unreadDidChange, object: gitLabBoard)
@@ -573,6 +575,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private func reloadAll() {
         sidebar.reload()
         content.reload()
+        content.gitLab.reloadHandoffs()
         inspector.reload()
         updateWindowTitle()
         updateNotificationsButton()
@@ -873,6 +876,43 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     @objc func copyGitLabPrompt(_ sender: Any?) {
         guard content.isShowingGitLab else { return }
         content.gitLab.copySelectedPrompt()
+    }
+
+    var issueTaskRepositoryPicker: NewTaskSheet.RepositoryPicker = NewTaskSheet.pickRepository
+
+    @objc func openIssueTask(_ sender: Any?) {
+        guard content.isShowingGitLab, let window, window.attachedSheet == nil,
+              var issue = content.gitLab.issueTaskInput() else { return }
+        issue.pickRepository = issueTaskRepositoryPicker
+        NewTaskSheet.present(tasks: tasks, workspaces: manager, directory: issue.directory, window: window, issue: issue) {
+            [weak self] id in
+            guard let self, let task = tasks.task(id) else { return }
+            jump(to: .workspace(task.workspaceID))
+        }
+    }
+
+    private func issueHandoffRecords(for url: String) -> [IssueHandoffRecord] {
+        tasks.tasks.reversed().filter { $0.issueURL == url }
+            .map { task in
+                IssueHandoffRecord(createdAt: task.createdAt, title: "任務「\(task.name)」", status: task.state.title,
+                                   destination: manager.workspace(task.workspaceID) == nil ? nil : .workspace(task.workspaceID))
+            }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    @objc func goToLatestIssueHandoff(_ sender: Any?) {
+        guard let destination = content.gitLab.latestHandoff else { return }
+        navigateToHandoff(destination)
+    }
+
+    private func navigateToHandoff(_ destination: IssueHandoffRecord.Destination) {
+        guard content.isShowingGitLab else { return }
+        switch destination {
+        case .workspace(let id):
+            guard manager.workspace(id) != nil else { return }
+            manager.selectWorkspace(id)
+            content.setGitLabVisible(false)
+        }
     }
 
     @objc func addIssueComment(_ sender: Any?) {
@@ -2264,6 +2304,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return content.isShowingGitLab || content.canSearchGitHistory
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
             return content.isShowingGitLab && content.gitLab.selectedItem != nil
+        case #selector(openIssueTask(_:)):
+            return content.isShowingGitLab && content.gitLab.canOpenIssueTask
+        case #selector(goToLatestIssueHandoff(_:)):
+            return content.isShowingGitLab && content.gitLab.latestHandoff != nil
         case #selector(toggleFocusMode(_:)):
             menuItem.state = isFocusModeOn ? .on : .off
             return true
