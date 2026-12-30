@@ -239,4 +239,45 @@ final class ClaudeBackgroundSessionTests: XCTestCase {
         let resumes = try await fixture.execute(restoredClient.configuration, attachStatus: "1")
         XCTAssertEqual(resumes, ["attach", "abc12345", "--resume", "dialogue-123", "shell"])
     }
+
+    func testBackgroundRestoreIgnoresDirectoryInSavedConversation() async throws {
+        let runner = ClaudeStopFixture(expectCall: false)
+        let workspaces = makeManager(runner: runner)
+        let (workspace, tab) = try launch(in: workspaces)
+        let originalID = try XCTUnwrap(workspaces.sessionID(for: tab.paneID, in: workspace))
+        var saved = workspaces.document
+        saved.workspaces[0].sessions[originalID]?.claudeBackgroundJobID = "abc12345"
+        saved.workspaces[0].sessions[originalID]?.agentConversation = AgentConversation(agent: .claude, id: "dialogue-123")
+
+        let home = try ClaudeHomeFixture()
+        defer { home.remove() }
+        let repository = WorkspaceRepository(fileURL: home.home.appendingPathComponent("workspaces.json"))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: WorkspaceRepository.encode(saved)) as? [String: Any])
+        var rows = try XCTUnwrap(json["workspaces"] as? [[String: Any]])
+        var sessions = try XCTUnwrap(rows[0]["sessions"] as? [String: [String: Any]])
+        let key = try XCTUnwrap(sessions.first { $0.value["agentConversation"] != nil }?.key)
+        var conversation = try XCTUnwrap(sessions[key]?["agentConversation"] as? [String: Any])
+        conversation["directory"] = "/work/b"
+        sessions[key]?["agentConversation"] = conversation
+        rows[0]["sessions"] = sessions
+        json["workspaces"] = rows
+        try repository.write(JSONSerialization.data(withJSONObject: json))
+        guard case .loaded(let document) = repository.load() else { return XCTFail("應載入存檔") }
+
+        engine = FakeTerminalEngine()
+        let restored = makeManager(runner: runner, document: document)
+        restored.restoreSessionsFromLastRun()
+
+        let configuration = try XCTUnwrap(engine.createdSessions.last?.configuration)
+        XCTAssertEqual(configuration.workingDirectory, directory)
+        let legacy = ClaudeBackgroundSession.restore(jobID: "abc12345", conversation: AgentConversation(agent: .claude, id: "dialogue-123"))
+        XCTAssertEqual(configuration.command, legacy.command)
+        XCTAssertEqual(configuration.environment, legacy.environment)
+        let fixture = try ClaudeCommandFixture()
+        defer { fixture.remove() }
+        let attaches = try await fixture.execute(configuration)
+        XCTAssertEqual(attaches, ["attach", "abc12345", "shell"])
+        let resumes = try await fixture.execute(configuration, attachStatus: "1")
+        XCTAssertEqual(resumes, ["attach", "abc12345", "--resume", "dialogue-123", "shell"])
+    }
 }

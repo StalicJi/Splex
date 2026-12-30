@@ -26,6 +26,24 @@ final class WorkspaceRepositoryTests: XCTestCase {
         XCTAssertEqual(repository.load(), .loaded(document))
     }
 
+    func testLegacyClaudeConversationRoundTripsWithoutDirectoryKey() throws {
+        var original = Self.sampleDocument()
+        let sessionID = try XCTUnwrap(original.workspaces[0].sessions.keys.first)
+        let conversation = AgentConversation(agent: .claude, id: "legacy")
+        original.workspaces[0].sessions[sessionID]?.agentConversation = conversation
+        try repository.save(original)
+        let legacy = try Data(contentsOf: repository.fileURL)
+
+        guard case .loaded(let loaded) = repository.load() else {
+            return XCTFail("沒有 directory 的舊存檔應正常載入")
+        }
+        XCTAssertEqual(loaded.schemaVersion, 1)
+        XCTAssertEqual(loaded.workspaces[0].sessions[sessionID]?.agentConversation, conversation)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("\"directory\""))
+        try repository.save(loaded)
+        XCTAssertEqual(try Data(contentsOf: repository.fileURL), legacy)
+    }
+
     func testDictionaryKeyedByIDIsWrittenAsJSONObject() throws {
         try repository.save(Self.sampleDocument())
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: repository.fileURL)) as? [String: Any]

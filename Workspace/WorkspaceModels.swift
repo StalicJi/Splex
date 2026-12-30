@@ -105,6 +105,8 @@ struct AgentConversation: Codable, Equatable, Sendable {
     let agent: CodingAgent
     /// nil 表示知道是哪個 CLI、但分不出是哪段對話（同一個目錄有好幾個 Codex），接回時改開 CLI 自己的對話選單。
     let id: String?
+    /// 前景 Claude Code 對話所在的目錄，重開 App 時用來接回。
+    var directory: String? = nil
 }
 
 /// 一個 Tab：一組分割版面，每個 Pane 對應一個 Session。

@@ -50,7 +50,8 @@ libghostty 在 macOS 上以 `/usr/bin/login` 包裝 Shell，PTY 由 Splex 持有
 |---|---|
 | 還原版面 | 載入 Workspace、Tab、分割版面、選取狀態與 Session 資料 |
 | 重啟終端機 | 上次結束或當掉時仍在執行的窗格，開啟 App 時會在原目錄啟動新的 Shell，並嘗試接回已記錄的 AI 對話 |
-| 接回背景 Claude Code | 只有 `splex task new`／`splex tab new` 開的 claude 會以 `claude --bg` 啟動，窗格使用 `claude attach`。App 結束後背景工作繼續跑，重開時先 attach，失敗才以互動式 `claude --resume` 接回對話 |
+| 接回前景 Claude Code | 若已記下 `/cd` 換到的資料夾，重開後會從該資料夾接回同一段對話。進不去時，從窗格實際啟動的目錄接回。離開 Claude Code 後，登入 Shell 回到窗格實際啟動的目錄 |
+| 接回背景 Claude Code | 只有 `splex task new`／`splex tab new` 開的 claude 會以 `claude --bg` 啟動，窗格使用 `claude attach`。App 結束後背景工作繼續跑，重開時先 attach，失敗才從窗格啟動的目錄以互動式 `claude --resume` 接回對話 |
 
 Splex 從前景 attach 指令記下背景工作 ID 和對話 ID，換新的終端機 Session 時會一起帶過去。RUN、WAIT、IDLE 和最後回覆來自背景 worker 的登記檔與對話紀錄，worker 換 PID 後仍依同一個工作 ID 查詢。背景啟動失敗或無法解析工作 ID 時，直接開啟互動式 claude。
 
@@ -62,12 +63,13 @@ Splex 從前景 attach 指令記下背景工作 ID 和對話 ID，換新的終�
 
 啟動或重新啟動 Session 時，依序使用第一個**仍存在**的目錄：
 
-1. Session 最後回報的目錄（`lastWorkingDirectory`，需要 shell integration / OSC 7）
-2. Session 啟動時的目錄（`configuration.workingDirectory`）
-3. Workspace 目錄（`workingDirectory`）
-4. 使用者家目錄
+1. Session 最後回報的目錄（`lastWorkingDirectory`，需要 shell integration / OSC 7）。沒有回報時才使用 Session 啟動時的目錄（`configuration.workingDirectory`）
+2. Workspace 目錄（`workingDirectory`）
+3. 使用者家目錄
 
 所以原本的目錄被刪除時不會崩潰，Pane 也會事先提示「這個目錄已不存在」。新 Tab 與新分割沿用目前作用中終端機的目錄。
+
+Sidebar、Git 歷史和我的單以 Shell 的目錄為準。Claude Code 可能在另一個資料夾工作。
 
 ## 5. 資源清理
 
