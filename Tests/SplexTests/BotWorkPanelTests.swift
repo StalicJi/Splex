@@ -500,3 +500,48 @@ extension BotWorkPanelTests {
         XCTAssertTrue(stop.accessibilityLabel()?.contains(reason) == true, "節點語音包含小字")
     }
 }
+
+extension BotWorkPanelTests {
+    func testReturningToLongWorkListScrollsOnlyToRestoredFocus() async throws {
+        let f = try await BotWorkFixture()
+        let works = (1...30).map { sampleWork("模擬工作 \($0)", state: .planned, in: f.group) }
+        f.center.updateWorks { $0.append(contentsOf: works.reversed()) }
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        let clip = panel.scroll.contentView
+
+        func assertVisibleFocus(_ work: BotWork) throws {
+            let row = try botButton(work.brief.title, in: panel)
+            XCTAssertTrue(window.firstResponder === row)
+            let content = try XCTUnwrap(row.superview)
+            XCTAssertTrue(clip.bounds.insetBy(dx: -1, dy: -1).contains(content.convert(content.bounds, to: clip)), work.brief.title)
+        }
+
+        for index in [14, 29] {
+            try botButton(works[index].brief.title, in: panel).performClick(nil)
+            let back = try botButton("‹ 工作清單", in: panel)
+            XCTAssertTrue(window.makeFirstResponder(back))
+            if index == 14 { back.performClick(nil) } else { controller.cancelOperation(nil) }
+            try assertVisibleFocus(works[index])
+        }
+
+        let last = try botButton(works[29].brief.title, in: panel)
+        last.scrollToVisible(last.bounds)
+        XCTAssertTrue(window.makeFirstResponder(last))
+        f.center.updateWorks { $0.removeAll { $0.id == works[29].id } }
+        try assertVisibleFocus(works[0])
+
+        clip.scroll(to: NSPoint(x: 0, y: 420))
+        f.center.updateWorks { $0[0].reason = "背景更新保留面板焦點" }
+        XCTAssertEqual(clip.bounds.minY, 420, accuracy: 1)
+        XCTAssertTrue(window.firstResponder === (try botButton(works[0].brief.title, in: panel)))
+
+        let editor = try XCTUnwrap(controller.botChat).composer
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        f.center.updateWorks { $0[0].reason = "背景更新" }
+        XCTAssertEqual(clip.bounds.minY, 420, accuracy: 1)
+        XCTAssertTrue(window.firstResponder === editor)
+    }
+}

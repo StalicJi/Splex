@@ -48,3 +48,23 @@ final class BotWorkTimelineTests: XCTestCase {
         XCTAssertEqual(timeline.nodes.last?.notes, ["已達自動退回上限。", "任務清理未完成，無法開啟審閱或繼續。"])
     }
 }
+
+extension BotWorkTimelineTests {
+    func testDispatchAtPersistedRoundBoundaryBelongsToLaterRound() throws {
+        let start = Date(timeIntervalSince1970: 200)
+        for failures in [1, 2] {
+            let rounds = (0...failures).map { number in
+                BotWorkRound(startedAt: start.addingTimeInterval(Double(number)),
+                             issue: number < failures ? "模擬派工失敗" : nil)
+            }
+            var work = BotWorkTestSupport.work(.developing, in: .init(), rounds: rounds)
+            work.base = .init(branch: "main", commit: "0123456789abcdef", hasUncommittedChanges: false)
+            let date = try XCTUnwrap(rounds.last?.startedAt)
+            let nodes = BotWorkTimeline(work, lead: "總監", developer: "主程", taskState: .working, dispatchedAt: date).nodes
+            let dispatch = try XCTUnwrap(nodes.firstIndex { $0.title == "總監派工" })
+            XCTAssertEqual(nodes[dispatch].date, date)
+            XCTAssertEqual(nodes[...dispatch].compactMap(\.round).last, failures + 1)
+            XCTAssertEqual(nodes[..<dispatch].count { $0.title == "停下" }, failures)
+        }
+    }
+}

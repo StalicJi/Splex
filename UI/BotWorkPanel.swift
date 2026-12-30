@@ -84,15 +84,20 @@ final class BotWorkPanel: NSView {
         if let work = presentation.selected { detail(work, presentation: presentation) }
         else { list(presentation) }
         layoutSubtreeIfNeeded()
+        var rowToReveal: NSView?
         if let focusedControl {
             let firstWork = presentation.sections.compactMap(\.first).first?.id
             let listFallback = previousWork.flatMap { buttons[.work($0)] } ?? firstWork.flatMap { buttons[.work($0)] }
             let fallback = presentation.selected == nil ? listFallback : buttons[.back]
-            if let button = buttons[focusedControl] ?? fallback { window?.makeFirstResponder(button) }
+            if let button = buttons[focusedControl] ?? fallback, window?.makeFirstResponder(button) == true,
+               presentation.selected == nil, resetScroll || buttons[focusedControl] == nil {
+                rowToReveal = button.superview
+            }
         }
         let bottom = max(0, (scroll.documentView?.bounds.height ?? 0) - clip.bounds.height)
         clip.scroll(to: NSPoint(x: 0, y: resetScroll ? 0 : min(before.y, bottom)))
         scroll.reflectScrolledClipView(clip)
+        if let rowToReveal { rowToReveal.scrollToVisible(rowToReveal.bounds) }
         updateClock()
     }
 

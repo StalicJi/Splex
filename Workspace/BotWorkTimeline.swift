@@ -112,16 +112,16 @@ struct BotWorkTimeline {
 
     private static func roundForDispatch(at date: Date?, rounds: [BotWorkRound]) -> Int? {
         guard let date else { return rounds.count == 1 ? rounds.indices.first : nil }
-        // 存檔以秒為單位，若交界的兩輪都符合，就保留未標時間的派工資訊。
-        let matches = rounds.indices.filter { index in
-            rounds[index].startedAt <= date && (index + 1 == rounds.count || date <= rounds[index + 1].startedAt)
-        }
-        return matches.count == 1 ? matches.first : nil
+        // 存檔以秒為單位，派工和開輪同秒時算在後一輪。
+        return rounds.lastIndex { $0.startedAt <= date }
     }
 
     private static func checkNode(_ round: BotWorkRound, previous: BotWorkRound?) -> Node {
         guard let check = round.check else { return Node(status: .idle, title: "尚未執行檢查。") }
+        let earlierRun = if case .finished(let run) = check { run.startedAt < round.startedAt } else { false }
+        // 檢查可在不同輪次個別停止。檢查相等時，還要有先前已進入審查或執行檢查的紀錄。
         let carried = round.developerReply == nil && round.developedAt == nil && previous?.check == check
+            && (previous?.changes != nil || earlierRun)
         var notes: [String] = []
         if carried { notes.append("這一輪沿用上一輪的檢查結果。") }
         if round.checkWasStale == true || round.checkApplies == false {

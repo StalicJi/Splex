@@ -88,10 +88,15 @@ final class BotGroupScreenshotTests: XCTestCase {
         let f = try await BotWorkFixture()
         let task = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬工作",
                                                      prompt: "模擬派工", botName: "主程")
-        var round = BotWorkTestSupport.round()
-        round.developedAt = round.startedAt
+        let id = BotWorkID()
+        f.center.updateWorks({ _ in }, notice: (f.group, id, .init(kind: .dispatch, text: "模擬派工至 main")))
+        let dispatchDate = try XCTUnwrap(f.center.messages(in: f.group.conversationID).last?.time)
+        let finishedAt = Date()
+        var round = BotWorkRound(startedAt: dispatchDate, finishedAt: finishedAt, developerReply: "完成開發",
+                                 check: .unconfigured, reviewReply: "已核對", verdict: .pass, developedAt: finishedAt)
         round.changes = (1...30).map { .init(path: "Sources/File\($0).swift", insertions: 4, deletions: 2) }
-        var work = BotWorkTestSupport.work(.awaitingDecision, in: f.group.id, taskID: task, rounds: [round])
+        var work = BotWork(id: id, groupID: f.group.id, brief: BotWorkTestSupport.brief, createdAt: dispatchDate,
+                           taskID: task, state: .awaitingDecision, rounds: [round])
         work.base = .init(branch: "main", commit: "0123456789abcdef", hasUncommittedChanges: false)
         f.center.updateWorks { $0.append(work) }
         let controller = try groupWindow(f)
@@ -109,6 +114,9 @@ final class BotGroupScreenshotTests: XCTestCase {
                 inspector.view.layoutSubtreeIfNeeded()
                 let clip = panel.scroll.contentView
                 XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+                let dispatch = try XCTUnwrap(botViews(NSTextField.self, in: panel).first { $0.stringValue == "總監派工" })
+                XCTAssertEqual(botViews(NSTextField.self, in: dispatch.superview).last?.toolTip,
+                               dispatchDate.formatted(date: .complete, time: .standard), "派工有時間")
                 let heading = try XCTUnwrap(botViews(NSTextField.self, in: panel).first { $0.stringValue == "經過" })
                 let edit = try botButton("編輯檢查…", in: panel)
                 XCTAssertTrue(heading.superview === edit.superview)
