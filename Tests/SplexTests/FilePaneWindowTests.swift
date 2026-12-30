@@ -451,6 +451,10 @@ final class FilePaneWindowTests: XCTestCase {
         try await verifyNoRead(doc, meter: meter, contents: "視窗不可見時修改")
         content.setFilePaneOccluded(false)
         try await waitFor("視窗恢復可見後補讀", timeout: 2) { view.text.string == "視窗不可見時修改" }
+
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification, object: window))
+        try await verifyNoRead(doc, meter: meter, contents: "視窗關閉後修改")
+        XCTAssertEqual(view.text.string, "視窗不可見時修改")
     }
 
     func testBotChatPausesFileObservationAndRestoresFileViewport() async throws {

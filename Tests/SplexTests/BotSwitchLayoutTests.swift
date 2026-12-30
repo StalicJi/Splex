@@ -38,6 +38,70 @@ final class BotSwitchLayoutTests: XCTestCase {
         }
     }
 
+    func testOpenFilePaneKeepsLayoutAndFocusAcrossIssueHandoff() async throws {
+        let host = try await makeHost(width: 950)
+        host.window.appearance = NSAppearance(named: .darkAqua)
+        let manager = host.fixture.workspaces
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+        let file = host.fixture.repository.appendingPathComponent("README.md")
+        try "# 檔案窗格\n\n這份 Markdown 會留在原本的 Tab。\n".write(to: file, atomically: true, encoding: .utf8)
+        host.content.setFilePaneOccluded(false)
+        manager.openFilePaneLink(TerminalLink(text: file.path, source: .detected), in: tab) { _ in
+            XCTFail("文字檔應在檔案窗格開啟")
+        }
+        try await host.fixture.wait {
+            self.botViews(FilePaneView.self, in: host.content.view).first?.text.string.contains("留在原本的 Tab") == true
+        }
+        let pane = try XCTUnwrap(botViews(FilePaneView.self, in: host.content.view).first)
+        let root = try XCTUnwrap(host.window.contentView)
+        root.layoutSubtreeIfNeeded()
+        XCTAssertTrue(host.window.makeFirstResponder(pane.text))
+        host.content.synchronizeFilePaneFocus()
+        let state = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.filePane)
+        let width = pane.frame.width
+        XCTAssertGreaterThan(width, 0)
+        try writeScreenshot("file-pane-switch-terminal", of: root)
+
+        func assertScreen(issues: Bool, bot: Bool, focus: NSResponder, file: StaticString = #filePath, line: UInt = #line) {
+            host.content.reload()
+            root.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.window.frame.width, 950, accuracy: 1, file: file, line: line)
+            XCTAssertEqual(host.content.isShowingGitLab, issues, file: file, line: line)
+            XCTAssertEqual(host.content.isShowingBotChat, bot, file: file, line: line)
+            XCTAssertEqual(pane.isHiddenOrHasHiddenAncestor, issues || bot, file: file, line: line)
+            XCTAssertTrue(host.window.firstResponder === focus, file: file, line: line)
+            XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.filePane, state, file: file, line: line)
+        }
+
+        try await host.openIssue()
+        try await apply(.legacy, to: host.scroll)
+        let table = host.content.gitLab.listView.table
+        assertScreen(issues: true, bot: false, focus: table)
+        try writeScreenshot("file-pane-switch-issues", of: root)
+        let guardrail = LayoutGuard(host.scroll)
+        let issue = try XCTUnwrap(host.content.gitLab.selectedItem)
+        let handoff = try XCTUnwrap(IssueHandoff(item: issue, introduction: "請處理這張單："))
+        let choice = NSMenuItem()
+        choice.representedObject = IssueBotMenu.Choice(selection: .group(host.fixture.group.id), handoff: handoff)
+        host.controller.chooseIssueBot(choice)
+        try await host.fixture.wait { host.controller.botChat?.composer.string == handoff.prompt }
+        try await settle()
+        let chat = try XCTUnwrap(host.controller.botChat)
+        XCTAssertEqual(chat.groupID, host.fixture.group.id)
+        assertScreen(issues: false, bot: true, focus: chat.composer)
+        XCTAssertLessThan(guardrail.changes, LayoutGuard.limit)
+        try writeScreenshot("file-pane-switch-bot", of: root)
+
+        host.controller.toggleGitLab(nil)
+        try await settle()
+        assertScreen(issues: true, bot: false, focus: table)
+        host.controller.toggleGitLab(nil)
+        try await settle()
+        assertScreen(issues: false, bot: false, focus: pane.text)
+        XCTAssertEqual(pane.frame.width, width, accuracy: 1)
+        XCTAssertTrue(pane.text.string.contains("留在原本的 Tab"))
+    }
+
     /// 第一組是窄視窗；第二組是預設視窗配長單號的已關閉單。兩組第一次打開 Bot 就會停不下來。
     func testOpeningBotSettlesAtRiskyWidths() async throws {
         for (width, detailWidth, repo, closed) in [(CGFloat(950), CGFloat(127), "demo", false), (1180, 357, Self.longRepo, true)] {
@@ -229,12 +293,17 @@ final class BotSwitchLayoutTests: XCTestCase {
             XCTAssertEqual(host.content.isShowingBotChat, showsBot, name)
             XCTAssertEqual(host.content.isShowingGitLab, !showsBot, name)
             XCTAssertEqual(host.scroll.scrollerStyle, .legacy)
-            let root = try XCTUnwrap(host.window.contentView), image = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
-            root.cacheDisplay(in: root.bounds, to: image)
-            try XCTUnwrap(image.representation(using: .png, properties: [:]))
-                .write(to: URL(fileURLWithPath: folder).appendingPathComponent("bot-switch-\(name).png"))
+            try writeScreenshot("bot-switch-\(name)", of: XCTUnwrap(host.window.contentView))
             XCTAssertEqual(host.window.frame.size, size, name)
         }
+    }
+
+    private func writeScreenshot(_ name: String, of root: NSView) throws {
+        guard let folder = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"], !folder.isEmpty else { return }
+        let image = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+        root.cacheDisplay(in: root.bounds, to: image)
+        try XCTUnwrap(image.representation(using: .png, properties: [:]))
+            .write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
     }
 
     // MARK: - 輔助
