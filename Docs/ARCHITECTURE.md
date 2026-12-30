@@ -169,6 +169,8 @@ Bot 文件以 `VersionedJSONFile` 的格式原子寫入 `bots.json`。重新讀�
 
 `BotWorkCoordinator` 管理雙人小組的派工、開發、檢查與審查。小組對話沿用 `BotCenter` 的回合與等待佇列，工作、每輪檢查輸出尾段、退回與差異摘要保存在 `bots.json`。輸出尾段在寫入前遮蔽憑證。MainWindowController 接上任務移除與檢查異動，放開 worktree 前先等 Bot 停止，再停止檢查。只有 `tasks.json` 與 `bots.json` 都正常讀取才會對帳，將對應任務已不在的工作標為已結束，並清理無對應工作的 `botName`。啟動後，剩下的進行中工作會移到「需要你」。
 
+`BotChatTimeline` 依訊息順序、工作及成員資料建立聊天列。段首以該段第一則訊息識別，回合則以訊息 ID 識別；延伸工作線時，原有的文字 View 與選取可沿用。決定卡片固定在對話底部，由工作目前的狀態與 `BotWorkCoordinator.actions(for:)` 決定內容和動作。派工原文保留於存檔及段首提示，`BotPrompt` 維持讀取已存的訊息。
+
 工作明細的審閱動作進入既有任務審閱。合併確認顯示用實際收進 squash 的 commit 所核對的結果，警告不阻擋合併。合併衝突由使用者在任務終端機處理。
 
 ### 終端機右鍵選單

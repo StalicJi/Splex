@@ -103,21 +103,151 @@ final class BotGroupScreenshotTests: XCTestCase {
 @MainActor
 extension XCTestCase {
     func captureGroupUI(_ view: NSView, as name: String) throws {
-        view.layoutSubtreeIfNeeded()
-        let rect = view.bounds
+        try attachGroupUI(groupSnapshot(view), as: name)
+    }
+
+    fileprivate func groupBitmap(size: NSSize) throws -> NSBitmapImageRep {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(ceil(rect.width * 2)), pixelsHigh: Int(ceil(rect.height * 2)),
+            bitmapDataPlanes: nil, pixelsWide: Int(ceil(size.width * 2)), pixelsHigh: Int(ceil(size.height * 2)),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        bitmap.size = rect.size
-        view.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: rect, to: bitmap) }
+        bitmap.size = size
+        return bitmap
+    }
+
+    fileprivate func groupSnapshot(_ view: NSView) throws -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        let bitmap = try groupBitmap(size: view.bounds.size)
+        view.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
+        return bitmap
+    }
+
+    fileprivate func attachGroupUI(_ bitmap: NSBitmapImageRep, as name: String) throws {
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        if name.hasPrefix("chat-"), let directory = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"] {
+        if name.hasPrefix("chat-") || name.hasPrefix("thread-"), let directory = ProcessInfo.processInfo.environment["SPLEX_UI_SHOTS"] {
             try data.write(to: URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent(name + ".png"))
         }
         let picture = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
         picture.name = name
         picture.lifetime = .keepAlways
         add(picture)
+    }
+}
+
+extension BotGroupScreenshotTests {
+    func testThreadMembersUseTheirOwnRoleAndAvatarAtBothWidths() throws {
+        let frame = NSRect(x: 0, y: 0, width: 960, height: 560)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.appearance = NSAppearance(named: .darkAqua)
+        let root = try XCTUnwrap(window.contentView)
+        let fixture = try BotCenterFixture()
+        let styles: [BotAvatarStyle] = [.visor, .testing, .review, .document, .development]
+        let names = ["禾", "小組裡名字特別長的成員", "宋", "文件整理夥伴", "王"]
+        var bots: [Bot] = []
+        for (name, style) in zip(names, styles) {
+            var configuration = fixture.configuration(name)
+            configuration.avatar = style
+            bots.append(try fixture.center.create(configuration))
+        }
+        let members = zip(bots, ["開發者", "負責人", "測試", "文件", "審查"]).map {
+            BotGroupMemberPresentation(bot: $0, roleName: $1)
+        }
+        guard case .loaded(var document) = fixture.repository.load() else { return XCTFail("缺少成員存檔") }
+        let groups = [1, 3, 5].map { count -> BotGroup in
+            let group = BotGroup(id: BotGroupID(), name: "\(count) 位成員", leadID: bots[0].id,
+                                 developerID: bots[1].id, projectID: fixture.projectID)
+            let work = threadWork("成員測試", in: group.id, state: .planned)
+            document.groups.append(group)
+            document.works.append(work)
+            document.conversations[group.conversationID] = members.prefix(count).map {
+                threadMessage("開發", bot: $0.id, work: work.id, reply: "回覆")
+            }
+            return group
+        }
+        try fixture.repository.save(document)
+        let center = fixture.makeCenter()
+        let strip = try groupBitmap(size: frame.size)
+        let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: strip)).cgContext
+        for (column, count) in [1, 3, 5].enumerated() {
+            let shown = Array(members.prefix(count))
+            let chat = BotChatView(center: center)
+            root.addSubview(chat)
+            for width: CGFloat in [712, 320] {
+                chat.frame = NSRect(x: 0, y: 0, width: width, height: frame.height)
+                chat.show(groups[column], members: shown)
+                chat.layoutSubtreeIfNeeded()
+                let rows = botViews(BotChatHistoryRow.self, in: chat.history.documentView)
+                XCTAssertEqual(rows.count, count)
+                for (row, member) in zip(rows, shown) {
+                    let avatar = try XCTUnwrap(botViews(BotAvatar.self, in: row).first)
+                    let header = try XCTUnwrap(avatar.superview as? NSStackView)
+                    let author = try XCTUnwrap(botViews(NSTextField.self, in: header).first { $0.stringValue == member.name })
+                    let role = try XCTUnwrap(botViews(NSTextField.self, in: header).first { $0.stringValue == member.roleName })
+                    let reply = try botButton("回覆", in: header)
+                    XCTAssertEqual(avatar.style, member.avatar)
+                    XCTAssertEqual(author.lineBreakMode, .byTruncatingTail)
+                    XCTAssertLessThanOrEqual(header.convert(author.bounds, from: author).maxX,
+                                             header.convert(role.bounds, from: role).minX + 0.5)
+                    XCTAssertGreaterThanOrEqual(role.frame.width + 0.5, role.intrinsicContentSize.width)
+                    XCTAssertGreaterThanOrEqual(reply.frame.width, 32)
+                    XCTAssertLessThanOrEqual(row.convert(reply.bounds, from: reply).maxX, row.bounds.width + 1)
+                }
+            }
+            let snapshot = try groupSnapshot(chat)
+            let image = try XCTUnwrap(snapshot.cgImage)
+            context.draw(image, in: CGRect(x: CGFloat(column) * snapshot.size.width, y: 0,
+                                           width: snapshot.size.width, height: snapshot.size.height))
+            chat.removeFromSuperview()
+        }
+        try attachGroupUI(strip, as: "thread-members-1-3-5")
+    }
+}
+
+extension BotGroupScreenshotTests {
+    func testFirstApprovalThreadSnapshots() async throws {
+        let f = try await BotWorkFixture(leadName: "Splex總監", developerName: "Splex 技術主管")
+        let host = try groupWindow(f)
+        let jobID = try await f.approve(in: host)
+        guard case .loaded(var saved) = f.botStore.load(),
+              let index = saved.works.firstIndex(where: { $0.id == jobID }) else { return XCTFail("缺少審查存檔") }
+        let old = saved.works[index]
+        let title = "在 README.md 最後加一行"
+        saved.works[index] = BotWork(id: jobID, groupID: f.group.id,
+            brief: .init(title: title, items: ["新增一行「Bot 測試」", "不改其他檔案"]), createdAt: old.createdAt,
+            taskID: old.taskID, base: .init(branch: "main", commit: "479e0eb12345", hasUncommittedChanges: false),
+            state: old.state, rounds: old.rounds)
+        let lead = f.group.leadID
+        let dev = f.group.developerID
+        saved.conversations[f.group.conversationID] = [
+            threadMessage("@Splex總監 請技術主管在 README.md 最後加一行「Bot 測試」，不要改其他檔案", bot: lead,
+                          user: true, reply: "已交給技術主管：在 `README.md` 最後加一行「Bot 測試」，不改其他檔案。完成後我會看差異。"),
+            threadMessage("已派工至 main 的 479e0eb12345。", bot: lead, work: jobID, kind: .dispatch),
+            threadMessage("開發", bot: dev, work: jobID, reply: """
+                已完成，檔尾新增一個空行與「Bot 測試」。
+
+                ```text
+                +
+                +Bot 測試
+                ```
+
+                - `git diff --check` 通過
+                - 只有 README.md 變更
+                """),
+            threadMessage("沒有設定檢查", bot: lead, work: jobID, kind: .check),
+            threadMessage("審查", bot: lead, work: jobID, reply: "**通過。** 只有 README.md 多兩行，沒有動到其他內容。"),
+            threadMessage("審查已通過，等你決定是否合併。", bot: lead, work: jobID, kind: .approved),
+        ]
+        try f.botStore.save(saved)
+        f.reload()
+        let snapshot = try groupWindow(f)
+        let window = try XCTUnwrap(snapshot.window)
+        snapshot.showBotGroup(f.group.id)
+        try botButton(title, in: snapshot.botChat?.history.documentView).performClick(nil)
+        let root = try XCTUnwrap(window.contentView)
+        for (appearance, name) in [(NSAppearance.Name.darkAqua, "ask-dark"), (.aqua, "ask-light"), (.darkAqua, "min-dark")] {
+            window.appearance = NSAppearance(named: appearance)
+            if name == "min-dark" { window.setContentSize(NSSize(width: window.minSize.width, height: 720)) }
+            try captureGroupUI(root, as: "thread-\(name)")
+        }
     }
 }

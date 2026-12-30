@@ -5,6 +5,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     var onEdit: (() -> Void)?
     var onEscape: (() -> Void)?
     var onOpenWork: ((BotWorkID) -> Void)?
+    var onWorkAction: ((BotWork.Action, BotWorkID) -> Void)?
     private let work: BotWorkCoordinator?
     private let center: BotCenter
     private(set) var selection: BotSelection?
@@ -26,19 +27,21 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private var members: [BotGroupMemberPresentation] = []
     private let draftUndo = UndoManager()
     private var followingReply = false
-    private var renderedCards: [BotWorkID: WorkCard] = [:]
-    private var rendered: [MessageRow] = []
+    private var rendered: [RenderedRow] = []
     private(set) var markdownParseCount = 0
     var heightMeasurementCount: Int { messages.measurementCount }
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     var latestReplyMember: BotID? {
         guard groupID != nil else { return nil }
         let ids = Set(members.map(\.id))
-        return rendered.last {
-            $0.message != nil && ids.contains($0.turn.botID)
-                && $0.turn.state != .queued && $0.turn.state != .working
-                && $0.turn.reply?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        }?.turn.botID
+        for row in rendered.reversed() {
+            if case .turn(let turn, _) = row.content, ids.contains(turn.botID),
+               turn.state != .queued, turn.state != .working,
+               turn.reply?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                return turn.botID
+            }
+        }
+        return nil
     }
     private var timer: Timer?
     private var startedAt: Date?
@@ -59,21 +62,18 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private var actionError: String?
     private var positionBeforeResize: HistoryPosition?
 
-    private struct WorkCard: Equatable {
-        let title: String
-        let status: String
-    }
-
-    private struct MessageRow {
-        let turn: BotMessage
-        let view: BotChatHistoryRow
-        let message: BotChatTurn?
+    private struct RenderedRow {
+        let id: BotChatTimeline.ID
+        let content: BotChatTimeline.Content
+        let view: BotChatHistoryItem
+        var turn: BotChatTurn? = nil
+        var actions: Set<BotWork.Action> = []
     }
 
     private struct HistoryPosition {
         let origin: NSPoint
         let followsBottom: Bool
-        let anchor: BotChatHistoryRow?
+        let anchor: BotChatHistoryItem?
         let anchorTop: CGFloat?
         let text: TextReadingPosition?
     }
@@ -117,6 +117,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         headerAvatar.heightAnchor.constraint(equalTo: headerAvatar.widthAnchor).isActive = true
         header.heightAnchor.constraint(greaterThanOrEqualToConstant: 32 + 2 * Spacing.tight).isActive = true
         title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        provider.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         editButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         header.edgeInsets = NSEdgeInsets(top: Spacing.tight, left: Spacing.section,
                                         bottom: Spacing.tight, right: Spacing.gutter)
@@ -208,8 +209,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         show(.bot(bot.id), name: bot.name, detail: bot.agent.botDisplayName, avatar: .bot(bot.avatar))
     }
 
-    func show(_ group: BotGroup) {
-        let members = work.map { BotGroupMemberPresentation.members(of: group, in: $0) } ?? []
+    func show(_ group: BotGroup, members: [BotGroupMemberPresentation]) {
         show(.group(group.id), name: group.name, detail: members.map(\.name).joined(separator: "、"),
              avatar: .group(members))
     }
@@ -375,43 +375,66 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
 
     private func render(_ turns: [BotMessage], name: String, reset: Bool) {
-        var cards: [BotWorkID: WorkCard] = [:]
-        for turn in turns {
-            if let id = cardID(for: turn), cards[id] == nil, let item = work?.work(id) {
-                cards[id] = WorkCard(title: item.brief.title, status: item.state.label)
-            }
-        }
-        var old = reset ? [:] : Dictionary(grouping: rendered.reversed(), by: \.turn.id)
+        let jobs = groupID.map { id in center.works.filter { $0.groupID == id } } ?? []
+        let rows = BotChatTimeline.rows(messages: turns, works: jobs, members: members)
         let bots = Dictionary(center.bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let currentMembers = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        rendered = turns.map { turn in
-            let previous = old[turn.id]?.popLast()
-            if turn.workNoticeKind != nil {
-                let row = previous?.view ?? BotChatHistoryRow(noticeRow(turn))
-                if let id = cardID(for: turn), previous == nil || renderedCards[id] != cards[id] {
-                    updateCard(in: row.stack, id: id, card: cards[id])
-                    row.invalidateMeasurement()
+        var old = reset ? [:] : Dictionary(grouping: rendered.reversed(), by: \.id)
+        rendered = rows.map { row in
+            let previous = old[row.id]?.popLast()
+            let result: RenderedRow
+            if case .turn(let turn, let member) = row.content {
+                let bot = groupID == nil ? bots[turn.botID] : nil
+                let savedName = turn.responder?.name ?? (turn.sender.kind == .user ? nil : turn.sender.name)
+                let author = turn.sender.kind == .user ? savedName ?? member?.name : member?.name ?? savedName
+                let identity = BotChatTurn.Identity(name: author ?? bot?.name ?? name,
+                    avatar: member?.avatar ?? bot?.avatar ?? .legacyAvatar(for: turn.botID), member: member)
+                let mention = member.flatMap { turn.content.range(of: "@\($0.name)", options: .anchored) }
+                    .map { NSRange($0, in: turn.content) }
+                let message = previous?.turn ?? BotChatTurn(turn, identity: identity, mention: mention,
+                    onReply: groupID == nil ? nil : { [weak self] in self?.reply(to: $0) })
+                message.updateIdentity(identity, mention: mention)
+                let oldTurn: BotMessage? = if case .turn(let message, _) = previous?.content { message } else { nil }
+                if oldTurn != turn {
+                    let count = message.parseCount
+                    message.update(turn, delegate: self, actions: actions(for: turn))
+                    markdownParseCount += message.parseCount - count
                 }
-                return MessageRow(turn: turn, view: row, message: nil)
+                if turn.state == .working { workingLabel = message.status }
+                result = RenderedRow(id: row.id, content: row.content, view: message.row, turn: message)
+            } else {
+                result = workRow(row, previous: previous)
             }
-            let bot = bots[turn.botID]
-            let identity = BotChatTurn.Identity(name: turn.responder?.name ?? bot?.name ?? name,
-                avatar: bot?.avatar ?? .legacyAvatar(for: turn.botID), member: currentMembers[turn.botID])
-            let mention = identity.member.flatMap { turn.content.range(of: "@\($0.name)", options: .anchored) }
-                .map { NSRange($0, in: turn.content) }
-            let message = previous?.message ?? BotChatTurn(turn, identity: identity, mention: mention,
-                onReply: groupID == nil ? nil : { [weak self] in self?.reply(to: $0) })
-            message.updateIdentity(identity, mention: mention)
-            if previous?.turn != turn {
-                let count = message.parseCount
-                message.update(turn, delegate: self, actions: actions(for: turn))
-                markdownParseCount += message.parseCount - count
-            }
-            if turn.state == .working { workingLabel = message.status }
-            return MessageRow(turn: turn, view: message.row, message: message)
+            result.view.thread = row.thread
+            return result
         }
-        renderedCards = cards
         messages.show(rendered.isEmpty ? [empty] : rendered.map(\.view))
+    }
+
+    private func workRow(_ row: BotChatTimeline.Row, previous: RenderedRow?) -> RenderedRow {
+        let actions: Set<BotWork.Action>
+        if case .decision(let job, _) = row.content {
+            actions = (work?.actions(for: job.id) ?? []).intersection([.openReview, .resume])
+        } else {
+            actions = []
+        }
+        if let previous, previous.content == row.content, previous.actions == actions { return previous }
+        let view: BotChatHistoryItem
+        switch row.content {
+        case .turn:
+            preconditionFailure("Bot 回合由 render 建立")
+        case .heading(let heading):
+            view = BotChatWorkRows.heading(heading) { [weak self] in self?.onOpenWork?($0) }
+        case .notice(let text, let original):
+            let isMessage = if case .message = row.id { true } else { false }
+            view = BotChatWorkRows.notice(text, original: original, isMessage: isMessage)
+        case .decision(let job, let reason):
+            view = BotChatWorkRows.decision(job, reason: reason, actions: actions) { [weak self] in
+                self?.onOpenWork?(job.id)
+            } perform: { [weak self] in
+                self?.onWorkAction?($0, job.id)
+            }
+        }
+        return RenderedRow(id: row.id, content: row.content, view: view, actions: actions)
     }
 
     private func historyPosition(anchoringText: Bool = false) -> HistoryPosition {
@@ -420,7 +443,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let followsBottom = height - clip.bounds.maxY < 2
         let anchor = followsBottom ? nil : messages.anchor(at: clip.bounds.minY)
         let text = anchoringText && (anchor?.bounds.height ?? 0) > clip.bounds.height
-            ? rendered.first(where: { $0.view === anchor })?.message?.replyTextView : nil
+            ? rendered.first(where: { $0.view === anchor })?.turn?.replyTextView : nil
         return HistoryPosition(origin: clip.bounds.origin, followsBottom: followsBottom, anchor: anchor,
                                anchorTop: anchor?.frame.minY, text: text.flatMap { TextReadingPosition(view: $0, clip: clip) })
     }
@@ -466,38 +489,6 @@ final class BotChatView: NSView, NSTextViewDelegate {
             return [BotUI.button("再試一次") { [weak self] in self?.retry(turn) }]
         }
         return []
-    }
-
-    private func noticeRow(_ turn: BotMessage) -> NSStackView {
-        let text = BotChatColors.secondaryLabel(turn.content, wraps: true)
-        text.font = NSFont.systemFont(ofSize: 11)
-        text.alignment = .center
-        text.isSelectable = true
-        let row = BotUI.column([text])
-        row.alignment = .centerX
-        text.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
-        return row
-    }
-
-    private func cardID(for turn: BotMessage) -> BotWorkID? {
-        guard turn.workNoticeKind == .needsAttention || turn.workNoticeKind == .approved else { return nil }
-        return turn.workID
-    }
-
-    private func updateCard(in row: NSStackView, id: BotWorkID, card: WorkCard?) {
-        row.arrangedSubviews.dropFirst().forEach { $0.removeFromSuperview() }
-        guard let card else { return }
-        let title = BotUI.label(card.title, wraps: true)
-        let status = BotChatColors.secondaryLabel(card.status)
-        let contents = BotUI.column([
-            title, status, BotUI.button("看工作") { [weak self] in self?.onOpenWork?(id) },
-        ], spacing: Spacing.tight)
-        for label in [title, status] {
-            label.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true
-        }
-        let view = InspectorGroupView(content: contents)
-        row.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.7).isActive = true
     }
 
     private func retry(_ turn: BotMessage) {

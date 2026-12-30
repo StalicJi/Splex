@@ -62,11 +62,12 @@ enum BotUI {
         return label
     }
 
-    static func button(_ text: String, action: @escaping () -> Void) -> NSButton {
+    static func button(_ text: String, accented: Bool = false, action: @escaping () -> Void) -> NSButton {
         let button = BotButton(title: text, target: nil, action: nil)
         button.target = button
         button.action = #selector(BotButton.press)
         button.handler = action
+        if accented { button.applyAccent() }
         return button
     }
 
@@ -91,24 +92,35 @@ enum BotUI {
 @MainActor
 private final class BotButton: NSButton {
     var handler: (() -> Void)?
+    private var accented = false
+
+    func applyAccent() {
+        if !accented {
+            accented = true
+            isBordered = false
+            wantsLayer = true
+            layer?.cornerRadius = 7
+            widthAnchor.constraint(equalToConstant: 78).isActive = true
+            heightAnchor.constraint(equalToConstant: 24).isActive = true
+        }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let foreground = Chrome.isDark(effectiveAppearance) ? NSColor(srgbRed: 0, green: 0.1, blue: 0.125, alpha: 1) : .white
+            layer?.backgroundColor = TechAccent.text.resolvedSRGB.cgColor
+            attributedTitle = NSAttributedString(string: title, attributes: [
+                .foregroundColor: foreground, .font: Typography.textEmphasized,
+            ])
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if accented { applyAccent() }
+    }
+
     @objc func press() { handler?() }
 }
 
-struct BotGroupMemberPresentation: Equatable {
-    let id: BotID
-    let name: String
-    let roleName: String
-    let avatar: BotAvatarStyle
-    let agent: TaskAgent
-
-    init(bot: Bot, roleName: String) {
-        id = bot.id
-        name = bot.name
-        self.roleName = roleName
-        avatar = bot.avatar
-        agent = bot.agent
-    }
-
+extension BotGroupMemberPresentation {
     @MainActor
     static func members(of group: BotGroup, in work: BotWorkCoordinator) -> [Self] {
         let members = work.members(of: group)
