@@ -128,7 +128,10 @@ final class BotWorkTimelineView: NSStackView {
 
 @MainActor
 final class BotWorkFlow: NSView {
-    init(_ views: [NSView]) {
+    private let centersSingleRow: Bool
+
+    init(_ views: [NSView], centersSingleRow: Bool = false) {
+        self.centersSingleRow = centersSingleRow
         super.init(frame: .zero)
         views.forEach(addSubview)
     }
@@ -159,7 +162,7 @@ final class BotWorkFlow: NSView {
         var x: CGFloat = 0
         var y: CGFloat = 0
         var bottom: CGFloat = 0
-        return subviews.map { view in
+        let positions = subviews.map { view in
             let size = view.fittingSize
             if x > 0 && x + size.width > bounds.width {
                 x = 0
@@ -170,5 +173,7 @@ final class BotWorkFlow: NSView {
             bottom = max(bottom, frame.maxY)
             return frame
         }
+        guard centersSingleRow, y == 0 else { return positions }
+        return positions.map { $0.offsetBy(dx: 0, dy: (bottom - $0.height) / 2) }
     }
 }

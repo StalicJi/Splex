@@ -172,6 +172,10 @@ extension BotWorkTimeline.Status {
         case .running: SessionStatus.running.indicator
         case .waiting: SessionStatus.waiting.indicator
         case .failed: SessionStatus.failed.indicator
+        case .stopped: Subagent.State.stopped.indicator
+        case .merged:
+            StatusIndicator(token: "DONE", symbolName: TaskCheckSummary.Category.passed.symbolName,
+                            spokenName: "已合併", tone: .running)
         case .completed: StatusIndicator(token: "DONE", symbolName: "checkmark", spokenName: "完成", tone: .running)
         }
     }

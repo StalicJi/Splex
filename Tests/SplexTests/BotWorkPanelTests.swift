@@ -109,7 +109,9 @@ final class BotWorkPanelTests: XCTestCase {
 @MainActor
 @discardableResult
 func addSimulatedHistory(to f: BotWorkFixture) -> BotWork {
+    let id = BotWorkID()
     var first = BotWorkTestSupport.round()
+    f.center.updateWorks({ _ in }, notice: (f.group, id, .init(kind: .dispatch, text: "模擬派工至 main")))
     first.verdict = .returnForChanges
     first.reason = String(repeating: "這是模擬退回理由，請補上零值和空白輸入的測試。", count: 9)
     let step = TaskCheckStep(checkID: CheckID(), name: "模擬單元測試", command: "exit 1",
@@ -117,10 +119,11 @@ func addSimulatedHistory(to f: BotWorkFixture) -> BotWork {
     let failed = TaskCheckRun(startFingerprint: nil, endFingerprint: nil, startedAt: Date(),
                               finishedAt: Date(), steps: [step], outcome: .failed(step: 0))
     first.check = .finished(failed)
+    first.finishedAt = failed.finishedAt
     var reused = BotWorkRound(startedAt: Date(), check: first.check, checkApplies: false)
     reused.changes = (1...30).map { BotReviewFile(path: "Sources/模擬資料/DelayField\($0).swift", insertions: 4, deletions: 2) }
     reused.changes?.append(.init(path: "模擬圖檔.png", insertions: nil, deletions: nil))
-    var approved = BotWork(id: BotWorkID(), groupID: f.group.id, brief: BotWorkTestSupport.brief, createdAt: Date(),
+    var approved = BotWork(id: id, groupID: f.group.id, brief: BotWorkTestSupport.brief, createdAt: Date(),
                            taskID: TaskID(), base: .init(branch: "main", commit: String(repeating: "a", count: 40),
                                                         hasUncommittedChanges: true),
                            state: .awaitingDecision, rejectionCount: 1, rounds: [first, reused])
@@ -133,15 +136,15 @@ func addSimulatedHistory(to f: BotWorkFixture) -> BotWork {
     f.center.updateWorks { $0.append(contentsOf: [approved,
         sampleWork("正在開發", state: .developing, in: f.group),
         sampleWork("規劃中的工作", state: .planned, in: f.group),
-        sampleWork("已合併的工作", state: .finished, in: f.group),
-        sampleWork("已丟棄的工作", state: .finished, in: f.group),
+        sampleWork("已合併的工作", state: .finished, in: f.group, removalReason: .merged),
+        sampleWork("已丟棄的工作", state: .finished, in: f.group, removalReason: .discarded),
     ]) }
     return approved
 }
 
-private func sampleWork(_ title: String, state: BotWork.State, in group: BotGroup) -> BotWork {
+private func sampleWork(_ title: String, state: BotWork.State, in group: BotGroup, removalReason: TaskRemovalReason? = nil) -> BotWork {
     BotWork(id: BotWorkID(), groupID: group.id, brief: .init(title: title, items: ["模擬內容"]),
-            createdAt: Date(), state: state)
+            createdAt: Date(), state: state, removalReason: removalReason)
 }
 
 extension BotWorkPanelTests {
@@ -366,5 +369,134 @@ extension BotWorkPanelTests {
         _ = try label("第 4 輪審查時的差異")
         assertOnlyLastNodeIsRunning()
         try await stop(repair)
+    }
+}
+
+extension BotWorkPanelTests {
+    func testDispatchAppearsInRetryRoundWithNoticeTime() async throws {
+        let f = try await BotWorkFixture()
+        try await f.run("checkout", "--detach", "-q")
+        let id = try f.plan(start: false)
+        let controller = try groupWindow(f)
+        let coordinator = try XCTUnwrap(controller.botWork)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        try botButton(BotWorkTestSupport.brief.title, in: panel).performClick(nil)
+        try botButton("派工", in: panel).performClick(nil)
+        try await f.wait { coordinator.actions(for: id).contains(.resume) }
+        XCTAssertTrue(f.tasks.tasks.isEmpty)
+        try await f.run("checkout", "-q", "main")
+        try await Task.sleep(for: .milliseconds(1_100))
+        try botButton("繼續…", in: panel).performClick(nil)
+        try botButton("繼續", in: window.attachedSheet?.contentView).performClick(nil)
+        let developer = try await f.runner(0)
+        defer { coordinator.stop(id); developer.finish(.stopped) }
+
+        let timeline = try XCTUnwrap(botViews(BotWorkTimelineView.self, in: panel).first)
+        let labels = botViews(NSTextField.self, in: timeline).map(\.stringValue)
+        let stop = try XCTUnwrap(labels.firstIndex(of: "停下"))
+        let retry = try XCTUnwrap(labels.firstIndex(of: "第 2 輪"))
+        let dispatch = try XCTUnwrap(labels.firstIndex(of: "總監派工"))
+        XCTAssertLessThan(try XCTUnwrap(labels.firstIndex(of: "第 1 輪")), stop)
+        XCTAssertLessThan(stop, retry)
+        XCTAssertLessThan(retry, dispatch)
+        let notice = try XCTUnwrap(f.center.messages(in: f.group.conversationID).first {
+            $0.workID == id && $0.workNoticeKind == .dispatch
+        })
+        let dispatchLabel = try XCTUnwrap(botViews(NSTextField.self, in: timeline).first { $0.stringValue == "總監派工" })
+        let date = try XCTUnwrap(botViews(NSTextField.self, in: dispatchLabel.superview).last)
+        XCTAssertEqual(date.toolTip, notice.time.formatted(date: .complete, time: .standard))
+    }
+
+    func testWorkListRestoresFocusAfterBackEscapeAndRemoval() async throws {
+        let f = try await BotWorkFixture()
+        let taskID = try await f.tasks.createBotTask(repository: f.repository.path, name: "模擬工作",
+                                                     prompt: "模擬派工", botName: "主程")
+        let selected = BotWorkTestSupport.work(.awaitingDecision, in: f.group.id, taskID: taskID)
+        let fallback = BotWork(id: .init(), groupID: f.group.id, brief: .init(title: "另一件工作", items: ["模擬"]),
+                               createdAt: Date())
+        let finished = sampleWork("已結束的工作", state: .finished, in: f.group)
+        f.center.updateWorks { $0.append(contentsOf: [selected, fallback, finished]) }
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        try botButton(selected.brief.title, in: panel).performClick(nil)
+        let back = try botButton("‹ 工作清單", in: panel)
+        XCTAssertTrue(window.makeFirstResponder(back))
+        back.performClick(nil)
+        XCTAssertTrue(window.firstResponder === (try botButton(selected.brief.title, in: panel)), "返回清單")
+
+        try botButton(selected.brief.title, in: panel).performClick(nil)
+        XCTAssertTrue(window.makeFirstResponder(try botButton("繼續…", in: panel)))
+        controller.cancelOperation(nil)
+        XCTAssertTrue(window.firstResponder === (try botButton(selected.brief.title, in: panel)), "Esc 返回清單")
+
+        XCTAssertTrue(window.makeFirstResponder(try botButton(selected.brief.title, in: panel)))
+        f.center.updateWorks { $0.removeAll { $0.id == selected.id } }
+        XCTAssertTrue(window.firstResponder === (try botButton(fallback.brief.title, in: panel)), "清單移除焦點列")
+
+        try botButton(fallback.brief.title, in: panel).performClick(nil)
+        XCTAssertTrue(window.makeFirstResponder(try botButton("‹ 工作清單", in: panel)))
+        f.center.updateWorks { $0.removeAll { $0.id == fallback.id } }
+        XCTAssertTrue(window.firstResponder === (try botButton(finished.brief.title, in: panel)), "明細的工作被移除")
+
+        let editor = try XCTUnwrap(controller.botChat).composer
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        f.center.updateWorks { $0[0].reason = "背景更新" }
+        XCTAssertTrue(window.firstResponder === editor, "對話輸入框保留焦點")
+    }
+
+    func testEndedWorkUsesMatchingStatusAndAnnouncementInListAndDetail() async throws {
+        let f = try await BotWorkFixture()
+        let endings: [(TaskRemovalReason?, String, String)] = [
+            (.merged, "checkmark.circle", "已合併"), (.discarded, "stop.circle", "停止"),
+            (.forgotten, "stop.circle", "停止"), (nil, "stop.circle", "停止"),
+        ]
+        let works = endings.enumerated().map { index, ending in
+            BotWork(id: .init(), groupID: f.group.id, brief: .init(title: "模擬結束 \(index)", items: ["模擬"]),
+                    createdAt: Date(), state: .finished, removalReason: ending.0)
+        }
+        f.center.updateWorks { $0.append(contentsOf: works) }
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        for (index, pair) in zip(works, endings).enumerated() {
+            let (work, ending) = pair
+            let (_, symbol, spoken) = ending
+            let row = try botButton(work.brief.title, in: panel)
+            let listBadges = botViews(StatusBadge.self, in: panel)
+            let listBadge = try XCTUnwrap(listBadges.reversed().dropFirst(index).first)
+            XCTAssertEqual(listBadge.symbolName, symbol, work.brief.title)
+            XCTAssertTrue(row.accessibilityLabel()?.contains(spoken) == true, work.brief.title)
+            row.performClick(nil)
+            let badges = botViews(StatusBadge.self, in: panel)
+            XCTAssertEqual(badges.first?.symbolName, symbol, work.brief.title)
+            XCTAssertEqual(badges.last?.symbolName, symbol, work.brief.title)
+            XCTAssertEqual(badges.last?.indicator?.spokenName, spoken, work.brief.title)
+            try botButton("‹ 工作清單", in: panel).performClick(nil)
+        }
+    }
+
+    func testStopNodeShowsAndAnnouncesItsOwnReason() async throws {
+        let f = try await BotWorkFixture()
+        let controller = try groupWindow(f)
+        let id = try f.plan(start: false)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        try botButton(BotWorkTestSupport.brief.title, in: panel).performClick(nil)
+        try botButton("派工", in: panel).performClick(nil)
+        let developer = try await f.runner(0)
+        let reason = "模擬開發中斷原因"
+        developer.finish(.failed(reason))
+        try await f.waitForState(.needsAttention, id)
+        let timeline = try XCTUnwrap(botViews(BotWorkTimelineView.self, in: panel).first)
+        let stop = try XCTUnwrap(botViews(NSTextField.self, in: timeline).first { $0.stringValue == "停下" })
+        let details = botViews(NSTextField.self, in: stop.superview?.superview).map(\.stringValue)
+        XCTAssertTrue(details.contains { $0.contains(reason) }, "停下保留自己的原因")
+        XCTAssertTrue(stop.accessibilityLabel()?.contains(reason) == true, "節點語音包含小字")
     }
 }

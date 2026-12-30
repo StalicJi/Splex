@@ -15,6 +15,7 @@ final class BotWorkTimelineTests: XCTestCase {
             work.base = .init(branch: "main", commit: "0123456789abcdef", hasUncommittedChanges: true)
             let timeline = BotWorkTimeline(work, lead: "總監", developer: "主程", taskState: nil)
             XCTAssertEqual(timeline.nodes.first?.title, "總監派工")
+            XCTAssertNil(timeline.nodes.first?.date, "缺少派工事件時不推算")
             XCTAssertEqual(timeline.nodes.first?.notes, ["總監 → 主程", "基底 main · 0123456789ab", "開工時的未提交修改未帶入。"])
             XCTAssertEqual(timeline.nodes[1].title, "開發完成")
             XCTAssertNil(timeline.nodes[1].date)
@@ -22,6 +23,9 @@ final class BotWorkTimelineTests: XCTestCase {
             XCTAssertEqual(timeline.nodes.suffix(2).map(\.title), ["總監審查通過", "等你決定"])
             let times = timeline.nodes.compactMap(\.date)
             XCTAssertEqual(times, times.sorted())
+            let dispatchDate = start.addingTimeInterval(1)
+            let dated = BotWorkTimeline(work, lead: "總監", developer: "主程", taskState: nil, dispatchedAt: dispatchDate)
+            XCTAssertEqual(dated.nodes.first?.date, dispatchDate)
         }
     }
 

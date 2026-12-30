@@ -116,6 +116,10 @@ final class BotWorkCoordinator {
     func work(_ id: BotWorkID) -> BotWork? { center.works.first { $0.id == id } }
     func work(for taskID: TaskID) -> BotWork? { center.works.first { $0.taskID == taskID } }
 
+    func dispatchedAt(for id: BotWorkID, in group: BotGroup) -> Date? {
+        center.messages(in: group.conversationID).first { $0.workID == id && $0.workNoticeKind == .dispatch }?.time
+    }
+
     func turnStartedAt(for work: BotWork, in group: BotGroup) -> Date? {
         let botID: BotID
         switch work.state {

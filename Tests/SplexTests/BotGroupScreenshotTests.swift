@@ -12,8 +12,6 @@ final class BotGroupScreenshotTests: XCTestCase {
         try await f.wait { f.center.messages(in: f.group.conversationID).last?.state == .completed }
         let work = addSimulatedHistory(to: f)
         f.center.updateWorks({ _ in },
-                             notice: (f.group, work.id, .init(kind: .dispatch, text: "模擬派工至 main")))
-        f.center.updateWorks({ _ in },
                              notice: (f.group, work.id, .init(kind: .returned, text: "模擬退回：補上零值測試")))
         f.center.updateWorks({ _ in },
                              notice: (f.group, work.id, .init(kind: .approved, text: "模擬審查已通過")))
@@ -37,11 +35,14 @@ final class BotGroupScreenshotTests: XCTestCase {
                 inspector.showBotWork(panel)
                 panel.show(f.group, canEditChecks: true)
                 XCTAssertEqual(botViews(StatusBadge.self, in: panel).compactMap(\.symbolName),
-                               ["circle.fill", "circle.fill", "circle", "checkmark", "checkmark"])
+                               ["circle.fill", "circle.fill", "circle", "stop.circle", "checkmark.circle"])
                 try captureGroupUI(inspector.view, as: "simulated-group-list-\(Int(width))-\(style)")
                 let timelineShot = width == 320 ? style == "dark" : style == "light"
                 if timelineShot {
                     try captureGroupUI(inspector.view, as: "timeline-list-\(Int(width))-\(style)")
+                }
+                if width == 320 && style == "light" {
+                    try captureGroupUI(inspector.view, as: "timeline-list-ended-320-light")
                 }
                 panel.show(f.group, workID: work.id, canEditChecks: true)
                 try captureGroupUI(inspector.view, as: "simulated-group-detail-\(Int(width))-\(style)")
@@ -108,6 +109,11 @@ final class BotGroupScreenshotTests: XCTestCase {
                 inspector.view.layoutSubtreeIfNeeded()
                 let clip = panel.scroll.contentView
                 XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+                let heading = try XCTUnwrap(botViews(NSTextField.self, in: panel).first { $0.stringValue == "經過" })
+                let edit = try botButton("編輯檢查…", in: panel)
+                XCTAssertTrue(heading.superview === edit.superview)
+                XCTAssertEqual(heading.alignmentRect(forFrame: heading.frame).midY,
+                               edit.alignmentRect(forFrame: edit.frame).midY, accuracy: 0.5, "經過標題與按鈕置中")
                 for title in ["開啟審閱", "前往終端機", "繼續…"] {
                     let button = try botButton(title, in: panel)
                     let rect = button.convert(button.bounds, to: clip)

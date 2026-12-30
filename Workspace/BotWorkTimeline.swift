@@ -2,7 +2,7 @@ import Foundation
 
 struct BotWorkTimeline {
     enum Status: Equatable {
-        case idle, running, completed, failed, waiting
+        case idle, running, completed, failed, waiting, merged, stopped
     }
 
     struct Node: Equatable {
@@ -25,34 +25,41 @@ struct BotWorkTimeline {
         case .dispatching, .developing, .checking, .reviewing: .running
         case .needsAttention: .failed
         case .awaitingDecision: .waiting
-        case .finished: .completed
+        case .finished: work.removalReason == .merged ? .merged : .stopped
         }
     }
 
-    init(_ work: BotWork, lead: String, developer: String, taskState: TaskState?, turnStartedAt: Date? = nil) {
+    init(_ work: BotWork, lead: String, developer: String, taskState: TaskState?,
+         turnStartedAt: Date? = nil, dispatchedAt: Date? = nil) {
         let isRepairing = work.state == .developing && work.rounds.dropLast().last?.verdict == .returnForChanges
         status = Self.status(for: work)
         statusText = isRepairing ? "修正中" : work.state.label
         let assignee = "\(lead) → \(developer)"
         let assignment: Node
+        let assignmentRound: Int?
         if let base = work.base {
+            assignmentRound = Self.roundForDispatch(at: dispatchedAt, rounds: work.rounds)
             var notes = [assignee, "基底 \(base.branch) · \(base.commit.prefix(12))"]
             if base.hasUncommittedChanges { notes.append("開工時的未提交修改未帶入。") }
-            assignment = Node(status: .completed, title: "\(lead)派工", date: work.rounds.first?.startedAt, notes: notes)
+            assignment = Node(status: .completed, title: "\(lead)派工",
+                              date: assignmentRound == nil ? nil : dispatchedAt, notes: notes)
         } else {
+            assignmentRound = work.rounds.indices.first
             assignment = Node(status: .idle, title: "尚未派工", notes: [assignee, "派工時會記錄基底。"])
         }
 
-        var entries = [assignment]
+        var entries = assignmentRound == nil ? [assignment] : []
         var rejections = 0
         let restriction = Self.restriction(for: work, taskState: taskState)
         for (index, round) in work.rounds.enumerated() {
-            let first = index == 0 ? 0 : entries.count
+            let first = entries.count
             let previous = index > 0 ? work.rounds[index - 1] : nil
             if let previous, round.continuationNote != nil || previous.verdict != .returnForChanges || previous.issue != nil {
                 entries.append(Node(status: .completed, title: "繼續", date: round.startedAt,
                                     notes: round.continuationNote.map { [$0] } ?? []))
             }
+            let dispatchAfterEnd = if let date = assignment.date, let end = round.finishedAt { date > end } else { false }
+            if index == assignmentRound && !dispatchAfterEnd { entries.append(assignment) }
             let current = index == work.rounds.count - 1 && round.verdict == nil
             let developed = round.developerReply != nil || round.developedAt != nil
             let developing = current && work.state == .developing && !developed
@@ -85,6 +92,7 @@ struct BotWorkTimeline {
             if let issue = round.issue {
                 entries.append(Node(status: .failed, title: "停下", date: round.finishedAt, notes: [issue]))
             }
+            if index == assignmentRound && dispatchAfterEnd { entries.append(assignment) }
             if work.rounds.count > 1 { entries[first].round = index + 1 }
         }
         if work.rounds.isEmpty { entries[0].notes.append("尚未執行檢查。") }
@@ -100,6 +108,15 @@ struct BotWorkTimeline {
             entries[entries.count - 1].notes.append(contentsOf: [work.reason, restriction].compactMap { $0 })
         }
         nodes = entries
+    }
+
+    private static func roundForDispatch(at date: Date?, rounds: [BotWorkRound]) -> Int? {
+        guard let date else { return rounds.count == 1 ? rounds.indices.first : nil }
+        // 存檔以秒為單位，若交界的兩輪都符合，就保留未標時間的派工資訊。
+        let matches = rounds.indices.filter { index in
+            rounds[index].startedAt <= date && (index + 1 == rounds.count || date <= rounds[index + 1].startedAt)
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     private static func checkNode(_ round: BotWorkRound, previous: BotWorkRound?) -> Node {

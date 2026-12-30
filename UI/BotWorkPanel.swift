@@ -34,6 +34,7 @@ final class BotWorkPanel: NSView {
         let taskState: TaskState?
         let canEditChecks: Bool
         let turnStartedAt: Date?
+        let dispatchedAt: Date?
     }
 
     init(coordinator: BotWorkCoordinator) {
@@ -56,11 +57,13 @@ final class BotWorkPanel: NSView {
         let next = Presentation(group: group, lead: members.lead?.name, developer: members.developer?.name,
                                 sections: sections, selected: work, actions: actions,
                                 taskState: work.flatMap { coordinator.taskState(for: $0.id) }, canEditChecks: canEditChecks,
-                                turnStartedAt: work.flatMap { coordinator.turnStartedAt(for: $0, in: group) })
+                                turnStartedAt: work.flatMap { coordinator.turnStartedAt(for: $0, in: group) },
+                                dispatchedAt: work.flatMap { coordinator.dispatchedAt(for: $0.id, in: group) })
         guard next != presentation else { return }
+        let previousWork = presentation?.selected?.id
         presentation = next
         if selectionChanged { openedOutputs.removeAll() }
-        render(resetScroll: selectionChanged)
+        render(resetScroll: selectionChanged, previousWork: previousWork)
     }
 
     var onSelect: ((BotWorkID?) -> Void)?
@@ -70,7 +73,7 @@ final class BotWorkPanel: NSView {
         else { nextResponder?.doCommand(by: #selector(cancelOperation(_:))) }
     }
 
-    private func render(resetScroll: Bool = false) {
+    private func render(resetScroll: Bool = false, previousWork: BotWorkID? = nil) {
         guard let presentation else { return }
         let clip = scroll.contentView
         let before = clip.bounds.origin
@@ -81,8 +84,11 @@ final class BotWorkPanel: NSView {
         if let work = presentation.selected { detail(work, presentation: presentation) }
         else { list(presentation) }
         layoutSubtreeIfNeeded()
-        if let focusedControl, let button = buttons[focusedControl] ?? buttons[.back] {
-            window?.makeFirstResponder(button)
+        if let focusedControl {
+            let firstWork = presentation.sections.compactMap(\.first).first?.id
+            let listFallback = previousWork.flatMap { buttons[.work($0)] } ?? firstWork.flatMap { buttons[.work($0)] }
+            let fallback = presentation.selected == nil ? listFallback : buttons[.back]
+            if let button = buttons[focusedControl] ?? fallback { window?.makeFirstResponder(button) }
         }
         let bottom = max(0, (scroll.documentView?.bounds.height ?? 0) - clip.bounds.height)
         clip.scroll(to: NSPoint(x: 0, y: resetScroll ? 0 : min(before.y, bottom)))
@@ -136,11 +142,13 @@ final class BotWorkPanel: NSView {
                 let button = button(work.brief.title, for: .work(work.id)) { [weak self] in self?.onSelect?(work.id) }
                 button.alignment = .left
                 button.lineBreakMode = .byTruncatingTail
-                button.setAccessibilityLabel("\(work.brief.title)，\(work.stateText)")
+                let marker = BotWorkTimeline.status(for: work)
+                let ending = work.state == .finished ? "，\(marker.spokenName)" : ""
+                button.setAccessibilityLabel("\(work.brief.title)，\(work.stateText)\(ending)")
                 button.toolTip = work.stateText
                 let row = BotUI.column([button, status(work)], spacing: Spacing.hairline)
                 button.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
-                let line = NSStackView(views: [BotWorkTimeline.status(for: work).badge(), row])
+                let line = NSStackView(views: [marker.badge(), row])
                 line.alignment = .top
                 line.spacing = Spacing.tight
                 add(line)
@@ -151,7 +159,8 @@ final class BotWorkPanel: NSView {
     private func detail(_ work: BotWork, presentation: Presentation) {
         let timeline = BotWorkTimeline(work, lead: presentation.lead ?? "負責人",
                                        developer: presentation.developer ?? "開發者",
-                                       taskState: presentation.taskState, turnStartedAt: presentation.turnStartedAt)
+                                       taskState: presentation.taskState, turnStartedAt: presentation.turnStartedAt,
+                                       dispatchedAt: presentation.dispatchedAt)
         add(button("‹ 工作清單", for: .back) { [weak self] in self?.onSelect?(nil) })
         add(heading(work.brief.title))
         add(statusRow(timeline))
@@ -218,7 +227,7 @@ final class BotWorkPanel: NSView {
     private func section(_ title: String, action: NSButton? = nil) {
         if let previous = column.arrangedSubviews.last { column.setCustomSpacing(Spacing.section, after: previous) }
         let label = sectionHeading(title)
-        if let action { add(BotWorkFlow([label, action])) }
+        if let action { add(BotWorkFlow([label, action], centersSingleRow: true)) }
         else { add(label) }
     }
 
