@@ -111,6 +111,100 @@ final class IssueBotWindowTests: XCTestCase {
         XCTAssertEqual(empty.items.last?.isEnabled, true)
     }
 
+    func testFailedScopeIsRetriedWhenReopeningMenu() async throws {
+        let fixture = try await BotWorkFixture()
+        let probe = ControlledIssueOrigin()
+        await probe.set(.url("https://github.com/octo/demo.git"), for: fixture.repository.path)
+        let clone = try makeProject("重試專案", fixture: fixture)
+        let bot = try fixture.makeBot("稍後可用", project: clone.id)
+        var stableDirectories: [String] = []
+        for (name, result) in [("相符", OriginLookup.url("https://github.com/octo/demo.git")),
+                               ("不相符", .url("https://github.com/octo/other.git")),
+                               ("非 repository", .notRepository), ("沒有 origin", .noOrigin)] {
+            let project = try makeProject(name, fixture: fixture)
+            _ = try fixture.makeBot(name, project: project.id)
+            await probe.set(result, for: project.rootDirectory)
+            stableDirectories.append(project.rootDirectory)
+        }
+        await probe.set(.failed("逾時"), for: clone.rootDirectory)
+        let host = try await issueBotWindow(fixture, probe: probe)
+        await host.drainChoice()
+        await probe.set(.url("https://github.com/octo/demo.git"), for: clone.rootDirectory)
+        await probe.holdNext(clone.rootDirectory)
+        let pending = try await host.menu()
+        XCTAssertTrue(pending.items.contains { !$0.isEnabled && $0.title == "正在確認其他 Bot 的專案…" })
+        try await waitForOrigin(probe, clone.rootDirectory)
+        await probe.releaseAll()
+        try await fixture.wait { host.content.gitLab.cachedScope(for: .init(directory: clone.rootDirectory, isSSHPane: false)) != nil }
+        XCTAssertFalse(pending.items.contains { $0.issueBotName == bot.name })
+        let ready = try await host.menu()
+        XCTAssertTrue(ready.items.contains { $0.isEnabled && $0.issueBotName == bot.name })
+        for directory in stableDirectories {
+            let count = await probe.queryCount(directory)
+            XCTAssertEqual(count, 1)
+        }
+    }
+
+    func testIssueURLRequiresACompleteMatch() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture, includesIssueOne: true)
+        for order in [[1, 12], [12, 1]] {
+            let bot = try fixture.makeBot("順序" + String(order[0]))
+            let chat = try await host.handoff(bot.name, to: .bot(bot.id), issue: order[0])
+            _ = try await host.handoff(bot.name, to: .bot(bot.id), issue: order[1])
+            for suffix in ["", "\n後文", " 後文", "，後文", "。"] {
+                let text = String(host.url.dropLast()) + suffix
+                host.replaceText(text, in: chat)
+                _ = try await host.handoff(bot.name, to: .bot(bot.id), issue: 1)
+                XCTAssertEqual(chat.composer.string, text)
+            }
+            host.replaceText(host.url, in: chat)
+            _ = try await host.handoff(bot.name, to: .bot(bot.id), issue: 1)
+            XCTAssertTrue(chat.composer.string.contains("\n" + host.url.dropLast() + "\n"))
+        }
+    }
+
+    func testFinishingCompositionUpdatesAttachmentAndUndo() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture)
+        for (index, outcome) in ["取消", "還原", "確定"].enumerated() {
+            let bot = try fixture.makeBot(outcome)
+            let chat = try await host.handoff(bot.name, to: .bot(bot.id))
+            let editor = chat.composer
+            let original = editor.string
+            editor.setSelectedRange(NSRange(location: 0, length: original.utf16.count))
+            editor.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0), replacementRange: editor.selectedRange())
+            XCTAssertTrue(editor.hasMarkedText())
+            await host.drainChoice()
+            if outcome != "確定" {
+                editor.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: editor.markedRange())
+            }
+            editor.unmarkText()
+            XCTAssertFalse(editor.hasMarkedText())
+            if outcome != "確定" {
+                XCTAssertEqual(editor.string, "")
+                XCTAssertEqual(try XCTUnwrap(editor.enclosingScrollView).frame.height, 56, accuracy: 1)
+                if outcome == "還原" {
+                    await host.drainChoice()
+                    let undo = try XCTUnwrap(editor.undoManager)
+                    undo.undo()
+                    XCTAssertEqual(editor.string, original)
+                    undo.redo()
+                    XCTAssertEqual(editor.string, "")
+                    XCTAssertEqual(try XCTUnwrap(editor.enclosingScrollView).frame.height, 56, accuracy: 1)
+                    undo.undo()
+                    XCTAssertEqual(editor.string, original)
+                } else {
+                    editor.insertText("普通文字", replacementRange: editor.selectedRange())
+                }
+            }
+            chat.send()
+            try await fixture.runner(index).reply("收到")
+            try await host.waitForMessage(in: bot.directConversationID, at: 0)
+            XCTAssertEqual(try host.savedURLs(in: bot.directConversationID), [outcome == "取消" ? nil : [host.url]], outcome)
+        }
+    }
+
     func testChoosingRechecksOriginEvenWithAnOlderBackgroundQuery() async throws {
         let fixture = try await BotWorkFixture()
         let probe = ControlledIssueOrigin()
@@ -549,6 +643,17 @@ extension IssueBotWindowTests {
         undo.redo()
         XCTAssertEqual(clip.bounds.maxY, last.frame.maxY, accuracy: 1)
 
+        clip.scroll(to: NSPoint(x: 0, y: history.bounds.height - clip.bounds.height))
+        chat.history.reflectScrolledClipView(clip)
+        let bottom = clip.bounds.minY
+        chat.composer.insertText("字", replacementRange: chat.composer.selectedRange())
+        XCTAssertEqual(clip.bounds.minY, bottom, accuracy: 1)
+        clip.scroll(to: NSPoint(x: 0, y: bottom))
+        chat.history.reflectScrolledClipView(clip)
+        _ = try fixture.makeBot("背景變動")
+        XCTAssertEqual(clip.bounds.minY, bottom, accuracy: 1)
+        undo.undo()
+
         let heading = try XCTUnwrap(botViews(BotChatWorkRows.Heading.self, in: history).first)
         let longReply = try XCTUnwrap(history.subviews.first { $0.frame.height > 800 })
         let ordinary = try XCTUnwrap(history.subviews.first { $0 is BotChatHistoryRow })
@@ -612,6 +717,37 @@ extension IssueBotWindowTests {
         try runner.finish(reply: BotLeadReply(reply: "完成", remember: "", work: nil, plans: []))
         let next = try await fixture.runner(4)
         try next.finish(reply: BotLeadReply(reply: "完成", remember: "", work: nil, plans: []))
+    }
+
+    func testIssueActionPaintedTextBaseline() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture)
+        host.window.appearance = NSAppearance(named: .aqua)
+        let bot = try host.entry
+        let row = try XCTUnwrap(bot.superview)
+        let task = try botButton("開任務…", in: row)
+        // 使用同一字形與字型，從兩顆按鈕實際繪製的像素量字底。
+        for button in [task, bot] {
+            button.title = "目"
+            button.font = Typography.text
+        }
+        host.layout()
+        func inkBottom(_ button: NSButton) throws -> Int {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil,
+                pixelsWide: Int(row.bounds.width * 2), pixelsHigh: Int(row.bounds.height * 2),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            bitmap.size = row.bounds.size
+            row.effectiveAppearance.performAsCurrentDrawingAppearance { row.cacheDisplay(in: row.bounds, to: bitmap) }
+            let frame = button.frame
+            let middle = (Int(frame.minX * 2 + 12)..<Int(frame.midX * 2 + 4))
+            let ys = Int(frame.minY * 2 + 7)..<Int(frame.maxY * 2 - 8)
+            return try XCTUnwrap(ys.last { y in middle.contains { x in
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                return color.alphaComponent > 0.45 && color.redComponent < 0.35
+            } })
+        }
+        XCTAssertEqual(try inkBottom(bot), try inkBottom(task), accuracy: 1)
     }
 
     func testOffscreenIssueAndDraftScreenshots() async throws {
@@ -875,7 +1011,7 @@ extension XCTestCase {
     @MainActor
     func issueBotWindow(_ fixture: BotWorkFixture, probe: any IssueLocationProbing = IssueLocationProbe(),
                         source: IssueSource = .gitHub, invalidURL: Bool = false,
-                        mock: Bool = false) async throws -> IssueBotWindow {
+                        mock: Bool = false, includesIssueOne: Bool = false) async throws -> IssueBotWindow {
         let root = fixture.repository.path
         if probe is IssueLocationProbe, try await fixture.run("remote").isEmpty {
             try await fixture.run("remote", "add", "origin",
@@ -896,6 +1032,7 @@ extension XCTestCase {
             gitLab = doubles.gitLab
             transport.set("user", .respond(GitHubTestJSON.user))
             var demo = [first, second]
+            if includesIssueOne { demo.append(GitHubJSON.issue(id: 1, number: 1)) }
             var comment = GitHubJSON.comment(id: 1)
             if mock {
                 let body = #"蓋上螢幕超過一小時再打開，按「登入」App 就關掉。\n\n- macOS 27.3，每次都會發生\n- 沒有睡眠時正常\n\n紀錄檔最後一行是 `token expired`。"#

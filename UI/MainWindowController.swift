@@ -1005,6 +1005,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
                 let location = IssueLocation(directory: directory, isSSHPane: false)
                 let scope = await content.gitLab.scope(for: location)
                 issueBotScopeQueries.remove(directory)
+                switch scope {
+                case .failed, .gitUnavailable: return
+                default: break
+                }
                 if content.gitLab.cachedScope(for: location) == nil {
                     issueBotFallbackScopes[directory] = scope
                 }

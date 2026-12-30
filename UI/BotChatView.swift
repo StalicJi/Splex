@@ -98,6 +98,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private struct HistoryPosition {
         let origin: NSPoint
         let followsBottom: Bool
+        let bottomInset: CGFloat
+        let clipHeight: CGFloat
         let anchor: BotChatHistoryItem?
         let anchorTop: CGFloat?
         let text: TextReadingPosition?
@@ -320,7 +322,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
         var draft = currentDraft
         var issues = draft.issues ?? AttachedIssues(project: project, urls: [])
         if issues.urls.contains(handoff.url) {
-            if draft.text.contains(handoff.url) { return }
+            let url = NSRegularExpression.escapedPattern(for: handoff.url)
+            if draft.text.range(of: url + #"(?![\p{L}\p{N}\p{M}._~:/?#\[\]@!$&'()*+,;=%-])"#,
+                                options: .regularExpression) != nil { return }
         } else {
             issues.urls.append(handoff.url)
         }
@@ -394,6 +398,24 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
 
     func focus() { window?.makeFirstResponder(composer) }
+
+    fileprivate func compositionDidEnd() {
+        guard !composer.hasMarkedText(), composer.string.isEmpty, let attachedIssues else { return }
+        registerIssueUndo(restoring: attachedIssues, inverse: nil)
+        preservingHistoryPosition { composerDidChange() }
+    }
+
+    private func registerIssueUndo(restoring issues: AttachedIssues?, inverse: AttachedIssues?) {
+        draftUndo.registerUndo(withTarget: self) { view in
+            MainActor.assumeIsolated {
+                view.registerIssueUndo(restoring: inverse, inverse: issues)
+                view.preservingHistoryPosition {
+                    view.attachedIssues = issues
+                    view.updateComposer()
+                }
+            }
+        }
+    }
 
     func textDidChange(_ notification: Notification) {
         preservingHistoryPosition { composerDidChange() }
@@ -542,7 +564,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let anchor = followsBottom ? nil : messages.anchor(at: clip.bounds.minY)
         let text = anchoringText && (anchor?.bounds.height ?? 0) > clip.bounds.height
             ? rendered.first(where: { $0.view === anchor })?.turn?.replyTextView : nil
-        return HistoryPosition(origin: clip.bounds.origin, followsBottom: followsBottom, anchor: anchor,
+        return HistoryPosition(origin: clip.bounds.origin, followsBottom: followsBottom,
+                               bottomInset: max(0, clip.bounds.maxY - historyBottomEdge),
+                               clipHeight: clip.bounds.height, anchor: anchor,
                                anchorTop: anchor?.frame.minY, text: text.flatMap { TextReadingPosition(view: $0, clip: clip) })
     }
 
@@ -564,7 +588,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private func restoreHistoryPosition(_ position: HistoryPosition, forceBottom: Bool = false) {
         history.layoutSubtreeIfNeeded()
         let clip = history.contentView
-        let bottom = max(0, historyBottomEdge - clip.bounds.height)
+        let inset = !forceBottom && position.clipHeight == clip.bounds.height ? position.bottomInset : 0
+        let bottom = max(0, historyBottomEdge + inset - clip.bounds.height)
         var y = position.origin.y
         if let textY = position.text?.origin(in: clip) {
             y = textY
@@ -621,5 +646,12 @@ final class BotChatView: NSView, NSTextViewDelegate {
         if let startedAt {
             workingLabel?.stringValue = "工作中 · \(BotUI.duration(Date().timeIntervalSince(startedAt)))"
         }
+    }
+}
+
+extension IssueComposerTextView {
+    override func unmarkText() {
+        super.unmarkText()
+        (delegate as? BotChatView)?.compositionDidEnd()
     }
 }

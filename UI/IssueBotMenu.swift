@@ -3,6 +3,18 @@ import AppKit
 /// 保留 mouseDown 的原事件供主視窗彈出選單，鍵盤與語音仍走按鈕的 action。
 @MainActor
 final class IssueBotButton: NSButton {
+    private final class Cell: NSButtonCell {
+        override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+            let offset: CGFloat = controlView.isFlipped ? -1.5 : 1.5
+            super.drawInterior(withFrame: cellFrame.offsetBy(dx: 0, dy: offset), in: controlView)
+        }
+    }
+
+    override class var cellClass: AnyClass? {
+        get { Cell.self }
+        set { }
+    }
+
     private(set) var menuEvent: NSEvent?
 
     override func mouseDown(with event: NSEvent) {
