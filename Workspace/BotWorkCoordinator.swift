@@ -79,11 +79,11 @@ final class BotWorkCoordinator {
     }
 
     @discardableResult
-    func send(_ content: String, in id: BotGroupID, preferred: BotID? = nil) throws -> BotMessageID {
+    func send(_ content: String, in id: BotGroupID, preferred: BotID? = nil, issueURLs: [String]? = nil) throws -> BotMessageID {
         guard let group = group(id), let recipient = recipient(of: content, in: id, preferred: preferred) else {
             throw denied("找不到小組或成員。")
         }
-        return try send(content, to: recipient.id, in: group)
+        return try send(content, to: recipient.id, in: group, issueURLs: issueURLs)
     }
 
     func retry(_ messageID: BotMessageID, in id: BotGroupID) throws {
@@ -94,15 +94,15 @@ final class BotWorkCoordinator {
         guard turn.sender.kind == .user, [.failed, .stopped, .interrupted].contains(turn.state) else {
             throw BotActionError.cannotRetry
         }
-        _ = try send(turn.content, to: turn.botID, in: group)
+        _ = try send(turn.content, to: turn.botID, in: group, issueURLs: turn.issueURLs)
     }
 
-    private func send(_ content: String, to recipientID: BotID, in group: BotGroup) throws -> BotMessageID {
+    private func send(_ content: String, to recipientID: BotID, in group: BotGroup, issueURLs: [String]?) throws -> BotMessageID {
         guard recipientID == group.leadID || recipientID == group.developerID else { throw BotActionError.missingBot }
         let role: BotGroupRole = recipientID == group.leadID ? .lead : .developer
         return try center.send(
             content, to: recipientID, in: group.conversationID,
-            options: .init(schema: role == .lead ? BotLeadReply.schema : nil, groupRole: role)
+            options: .init(schema: role == .lead ? BotLeadReply.schema : nil, groupRole: role), issueURLs: issueURLs
         ) { [weak self] _, data in
             guard role == .lead, let data, let reply = try? JSONDecoder().decode(BotLeadReply.self, from: data) else { return }
             self?.receive(reply, in: group)

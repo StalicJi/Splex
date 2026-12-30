@@ -62,6 +62,7 @@ final class MainMenuShortcutTests: XCTestCase {
             ("有未讀的專案…", "", [.command], #selector(MainWindowController.showIssueProjectsMenu(_:))),
             ("重新整理", "r", [.command], #selector(MainWindowController.refreshGitLab(_:))),
             ("開任務…", "", [.command], #selector(MainWindowController.openIssueTask(_:))),
+            ("交給 Bot…", "", [.command], #selector(MainWindowController.showIssueBotMenu(_:))),
             ("前往最近的交辦", "", [.command], #selector(MainWindowController.goToLatestIssueHandoff(_:))),
             ("在瀏覽器開啟", "\r", [.command], #selector(MainWindowController.openGitLabItemInBrowser(_:))),
             ("拷貝連結", "", [.command], #selector(MainWindowController.copyGitLabLink(_:))),

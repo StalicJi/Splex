@@ -94,6 +94,43 @@ struct BotMessage: Codable, Equatable, Sendable, Identifiable {
     var addedToMemory = false
     var workID: BotWorkID?
     var workNoticeKind: WorkNoticeKind?
+    @BotIssueURLs var issueURLs: [String]? = nil
+}
+
+/// 只容忍單據關聯欄位的格式錯誤，讓整則訊息仍可正常載入。
+@propertyWrapper
+struct BotIssueURLs: Codable, Equatable, Sendable {
+    var wrappedValue: [String]?
+
+    init(wrappedValue: [String]?) {
+        self.wrappedValue = wrappedValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let urls = try LossyArray<String>(from: decoder).elements.filter { value in
+            guard let url = URL(string: value), let host = url.host, !host.isEmpty else { return false }
+            return ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        }
+        wrappedValue = urls.isEmpty ? nil : urls
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try LossyArray(wrappedValue ?? []).encode(to: encoder)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode(_ type: BotIssueURLs.Type, forKey key: Key) throws -> BotIssueURLs {
+        try decodeIfPresent(type, forKey: key) ?? BotIssueURLs(wrappedValue: nil)
+    }
+}
+
+extension KeyedEncodingContainer {
+    mutating func encode(_ value: BotIssueURLs, forKey key: Key) throws {
+        if value.wrappedValue?.isEmpty == false {
+            try encodeIfPresent(Optional(value), forKey: key)
+        }
+    }
 }
 
 struct BotWorkNotice {

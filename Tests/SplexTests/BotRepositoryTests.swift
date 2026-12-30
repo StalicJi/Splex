@@ -385,3 +385,54 @@ extension BotRepositoryTests {
         XCTAssertEqual(try BotRepository.decode(rewritten), baseline)
     }
 }
+
+extension BotRepositoryTests {
+    func testIssueURLsDecodeLossilyAndDisappearAfterFrozenV1RoundTrip() throws {
+        let f = try BotCenterFixture()
+        let lead = try f.createBot("負責人")
+        let developer = try f.createBot("開發者")
+        let group = BotGroup(id: .init(), name: "小組", leadID: lead.id, developerID: developer.id, projectID: f.projectID)
+        let attached = "https://github.com/octo/demo/issues/12"
+        var issue = f.message(lead, content: "單據資料")
+        issue.issueURLs = [attached]
+        let plain = f.message(developer, content: "一般訊息")
+        let document = BotDocument(bots: [lead, developer], conversations: [group.conversationID: [issue, plain]], groups: [group])
+        let baseline = try BotRepository.encode(document)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: baseline) as? [String: Any])
+        let key = group.conversationID.description
+        var conversations = try XCTUnwrap(root["conversations"] as? [String: [[String: Any]]])
+        XCTAssertEqual(root["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(conversations[key]?[0]["issueURLs"] as? [String], [attached])
+        XCTAssertNil(conversations[key]?[1]["issueURLs"])
+        let mixed: [Any] = [attached, 7, "", "javascript:x", "https:missing-host"]
+        let variants: [(Any, [String]?)] = [(attached, nil), (7, nil), (NSNull(), nil), (mixed, [attached])]
+        for (value, expected) in variants {
+            var malformed = root
+            conversations[key]?[0]["issueURLs"] = value
+            malformed["conversations"] = conversations
+            try f.repository.write(JSONSerialization.data(withJSONObject: malformed))
+            let center = f.makeCenter()
+            XCTAssertTrue(center.loadedWithoutRecovery)
+            XCTAssertNil(center.persistenceError)
+            var expectedIssue = issue
+            expectedIssue.issueURLs = expected
+            XCTAssertEqual(center.messages(in: group.conversationID), [expectedIssue, plain])
+            try center.rewriteMemory(lead.id, memory: lead.memory)
+            XCTAssertEqual(f.makeCenter().messages(in: group.conversationID), [expectedIssue, plain])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.directory.url.path), ["bots.json"])
+        }
+        try f.repository.write(baseline)
+        let old = BotV1.BotRepository(fileURL: f.repository.fileURL)
+        guard case .loaded(let frozen) = old.load() else { return XCTFail("舊版無法讀取") }
+        XCTAssertEqual(frozen.partialRows, 0)
+        XCTAssertEqual(frozen.conversations[group.conversationID]?.count, 2)
+        try old.save(frozen)
+        let rewritten = try Data(contentsOf: f.repository.fileURL)
+        XCTAssertFalse(String(decoding: rewritten, as: UTF8.self).contains(#""issueURLs""#))
+        var expected = document
+        for index in expected.bots.indices { expected.bots[index].configuration.avatar = nil }
+        issue.issueURLs = nil
+        expected.conversations[group.conversationID] = [issue, plain]
+        XCTAssertEqual(try BotRepository.decode(rewritten), expected)
+    }
+}

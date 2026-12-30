@@ -44,6 +44,29 @@ struct IssueHandoff {
         }
     }
 
+    static func forBot(_ item: GitLabItem, isGroup: Bool) -> Self? {
+        let source = item.source.displayName
+        let introduction = isGroup
+            ? "請處理這張 \(source) 單："
+            : "請看這張 \(source) 單，說明問題與建議的做法，先不要改檔："
+        return Self(item: item, introduction: introduction)
+    }
+
+    static func matches(_ scope: IssueScope, target: IssueCommentTarget) -> Bool {
+        guard case .project(let source, let path) = scope else { return false }
+        return source == target.source && path.caseInsensitiveCompare(target.projectPath) == .orderedSame
+    }
+
+    static func repositoryProblem(_ scope: IssueScope, target: IssueCommentTarget) -> String? {
+        if matches(scope, target: target) { return nil }
+        switch scope {
+        case .project, .unsupportedHost:
+            return "這個 repository 不是 \(target.projectPath)，不能用來處理這張單。"
+        default:
+            return "無法確認這個 repository 的 origin，請再試一次。"
+        }
+    }
+
     private static func clean(_ text: String) -> String {
         var result = String.UnicodeScalarView()
         var lastWasVariation = false

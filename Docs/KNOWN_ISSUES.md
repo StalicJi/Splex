@@ -80,6 +80,10 @@
 - 我的單（GitHub）：組織開了 OAuth App 存取限制又沒核准 GitHub CLI 時，該組織的單可能不會出現（未證實）。
 - 單元測試以 Test Host 方式執行，測試期間 Splex.app 會啟動但不開視窗；整合測試會建立不顯示的視窗。
 
+## 單據交給 Bot
+- 舊版可以開啟附有單據的對話。用舊版重新儲存 `bots.json` 會移除單據關聯，訊息文字仍保留。升回新版後，明細找不到這些舊對話的交辦紀錄。從對話按「再試一次」時，該則訊息會依一般訊息的規則自動更新記憶。
+- 小組依單據派工時，合併訊息可能包含單據文字。合併前請檢視訊息，再確認提交。
+
 ## 行為說明（libghostty 既有行為，非 Splex 錯誤）
 
 - 指定 `TerminalSessionConfiguration.command` 時，指令結束後畫面會保留，按任意鍵才關閉（libghostty 對嵌入式 `command` 強制 `wait-after-command`）。

@@ -85,13 +85,14 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private let suggestionButton = NSButton(title: "套用 AI 草稿", target: nil, action: nil)
     private let suggestionActions = NSStackView()
     private let taskButton = NSButton(title: "開任務…", target: nil, action: #selector(GitLabActions.openIssueTask(_:)))
+    private let botButton = IssueBotButton(title: "交給 Bot", target: nil, action: #selector(GitLabActions.showIssueBotMenu(_:)))
     private let promptButton = NSButton(title: GitLabDetailView.promptTitle, target: nil,
                                         action: #selector(GitLabActions.copyGitLabPrompt(_:)))
     private let openButton = NSButton(title: GitLabDetailView.openTitle, target: nil,
                                       action: #selector(GitLabActions.openGitLabItemInBrowser(_:)))
     private let linkButton = NSButton(title: GitLabDetailView.linkTitle, target: nil,
                                       action: #selector(GitLabActions.copyGitLabLink(_:)))
-    private lazy var actionRow = GitLabFlowView(views: [taskButton, promptButton, openButton, linkButton], spacing: Spacing.small)
+    private lazy var actionRow = GitLabFlowView(views: [taskButton, botButton, promptButton, openButton, linkButton], spacing: Spacing.small)
     let handoffs = IssueHandoffListView()
     private var revertWorkItems: [CopyKind: DispatchWorkItem] = [:]
 
@@ -183,13 +184,19 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     }
 
     private func configureButtons() {
-        for button in [taskButton, promptButton, openButton, linkButton] {
+        for button in [taskButton, botButton, promptButton, openButton, linkButton] {
             button.bezelStyle = .rounded
             button.controlSize = .small
             button.font = Typography.text
             button.target = nil
         }
         taskButton.font = Typography.textEmphasized
+        botButton.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
+        botButton.imagePosition = .imageTrailing
+        botButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
+        botButton.cell?.setAccessibilityLabel("交給 Bot")
+        botButton.setAccessibilityLabel("交給 Bot")
+        botButton.setAccessibilityHelp("開啟交給 Bot 的選單")
         promptButton.isBordered = false
         openButton.isBordered = false
         linkButton.isBordered = false
@@ -261,8 +268,10 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     /// 範圍判斷中畫面上的單不一定是動作會作用的單。
     func setActionsEnabled(_ isEnabled: Bool, canOpenTask: Bool) {
         for button in [promptButton, openButton, linkButton] { button.isEnabled = isEnabled }
-        taskButton.isEnabled = isEnabled && canOpenTask
-        taskButton.toolTip = isEnabled && !canOpenTask ? "這張單沒有可用的網址" : nil
+        for button in [taskButton, botButton] {
+            button.isEnabled = isEnabled && canOpenTask
+            button.toolTip = isEnabled && !canOpenTask ? "這張單沒有可用的網址" : nil
+        }
     }
 
     func showHandoffs(_ records: [IssueHandoffRecord]) {

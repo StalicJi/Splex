@@ -93,6 +93,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private(set) lazy var attentionMenu = AttentionMenu(
         manager: manager, inbox: { [weak self] in self?.makeAttentionInbox() ?? AttentionInbox() })
     private let issueUnreadMenu = IssueUnreadMenu()
+    private var issueBotScopeQueries: Set<String> = []
+    private var issueBotFallbackScopes: [String: IssueScope] = [:]
+    private var issueBotChoice: UUID?
     private let usageSource: AgentUsageSource
     private let usageView: AgentUsageStatusView
     private var usageLayoutPending = false
@@ -284,7 +287,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         refreshBots()
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
-        content.onGitLabVisibilityChange = { [weak self] in self?.updateGitLabButton() }
+        content.onGitLabVisibilityChange = { [weak self] in
+            guard let self else { return }
+            updateGitLabButton()
+            issueBotChoice = nil
+            if content.isShowingGitLab {
+                issueBotFallbackScopes.removeAll()
+                warmIssueBotScopes()
+            }
+        }
         content.gitLab.handoffRecords = { [weak self] url in self?.issueHandoffRecords(for: url) ?? [] }
         content.gitLab.detailView.handoffs.onNavigate = { [weak self] destination in self?.navigateToHandoff(destination) }
         updateGitLabItemPresence()
@@ -617,6 +628,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         scheduleUsageLayout()
     }
 
+    func windowWillBeginSheet(_ notification: Notification) {
+        issueBotChoice = nil
+    }
+
     func windowDidEndSheet(_ notification: Notification) {
         presentPendingBotPersistenceWarning()
     }
@@ -891,13 +906,134 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
     }
 
+    /// 最後的呈現動作。滑鼠保留原始事件，鍵盤與選單列依傳入的錨點定位。
+    var presentIssueBotMenu: @MainActor (NSMenu, NSEvent?, NSPoint, NSView) -> Void = { menu, event, point, view in
+        if let event {
+            NSMenu.popUpContextMenu(menu, with: event, for: view)
+        } else {
+            menu.popUp(positioning: nil, at: point, in: view)
+        }
+    }
+
+    @objc func showIssueBotMenu(_ sender: Any?) {
+        guard content.isShowingGitLab, let window, window.attachedSheet == nil,
+              content.gitLab.canOpenIssueTask, let item = content.gitLab.selectedItem else { return }
+        let target = IssueCommentTarget(item: item)
+        let candidates = issueBotCandidates
+        let matching = candidates.filter { entry in
+            guard let scope = cachedIssueBotScope(for: entry.project.rootDirectory) else { return false }
+            return IssueHandoff.matches(scope, target: target)
+        }
+        let pending = candidates.contains { cachedIssueBotScope(for: $0.project.rootDirectory) == nil }
+        warmIssueBotScopes()
+        let menu = IssueBotMenu.make(entries: matching, pending: pending, item: item, target: self)
+        let button = sender as? IssueBotButton
+        if let button, let event = button.menuEvent {
+            let point = button.convert(event.locationInWindow, from: nil)
+            presentIssueBotMenu(menu, event, point, button)
+            return
+        }
+        RunLoop.afterCurrentEvent { [weak self, weak button] in
+            guard let self, content.isShowingGitLab, window.attachedSheet == nil else { return }
+            if let button, button.window != nil {
+                let bottom = button.isFlipped ? button.bounds.maxY + 1 : button.bounds.minY - 1
+                presentIssueBotMenu(menu, nil, NSPoint(x: button.bounds.minX, y: bottom), button)
+            } else if let view = window.contentView {
+                let rect = window.contentLayoutRect
+                let point = NSPoint(x: rect.maxX - menu.size.width - Spacing.gutter, y: rect.maxY - Spacing.small)
+                presentIssueBotMenu(menu, nil, point, view)
+            }
+        }
+    }
+
+    @objc func chooseIssueBot(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? IssueBotMenu.Choice,
+              content.isShowingGitLab, let window, window.attachedSheet == nil,
+              content.gitLab.selectedItem != nil else { return }
+        let request = UUID()
+        issueBotChoice = request
+        guard let destination = issueBotCandidate(choice.selection) else { return }
+        let selectionVersion = content.gitLab.handoffSelectionVersion
+        let checkRepository = content.gitLab.repositoryCheck(for: choice.handoff.target)
+        Task { [weak self] in
+            let problem = await checkRepository(destination.project.rootDirectory)
+            guard let self, issueBotChoice == request, content.isShowingGitLab, window.attachedSheet == nil,
+                  selectionVersion == content.gitLab.handoffSelectionVersion,
+                  let current = issueBotCandidate(choice.selection),
+                  current.project.id == destination.project.id,
+                  current.project.rootDirectory == destination.project.rootDirectory else { return }
+            issueBotChoice = nil
+            if let problem {
+                WorkspaceActions.presentError(BotActionError.forbidden(problem), window: window)
+                return
+            }
+            showBotSelection(choice.selection)
+            botChat?.attachIssue(choice.handoff, project: current.project.id)
+        }
+    }
+
+    private var issueBotCandidates: [IssueBotMenu.Entry] {
+        botCenter?.sidebarSelections.compactMap { issueBotCandidate($0) } ?? []
+    }
+
+    private func issueBotCandidate(_ selection: BotSelection) -> IssueBotMenu.Entry? {
+        let name: String
+        let projectID: ProjectID
+        switch selection {
+        case .bot(let id):
+            guard let bot = botCenter?.bots.first(where: { $0.id == id }) else { return nil }
+            (name, projectID) = (bot.name, bot.projectID)
+        case .group(let id):
+            guard let group = botCenter?.groups.first(where: { $0.id == id }) else { return nil }
+            (name, projectID) = (group.name, group.projectID)
+        }
+        guard let project = manager.project(projectID) else { return nil }
+        return .init(selection: selection, name: name, project: project)
+    }
+
+    private func cachedIssueBotScope(for directory: String) -> IssueScope? {
+        content.gitLab.cachedScope(for: IssueLocation(directory: directory, isSSHPane: false))
+            ?? issueBotFallbackScopes[directory]
+    }
+
+    private func warmIssueBotScopes() {
+        for entry in issueBotCandidates {
+            let directory = entry.project.rootDirectory
+            guard cachedIssueBotScope(for: directory) == nil, issueBotScopeQueries.insert(directory).inserted else { continue }
+            Task { [weak self] in
+                guard let self else { return }
+                let location = IssueLocation(directory: directory, isSSHPane: false)
+                let scope = await content.gitLab.scope(for: location)
+                issueBotScopeQueries.remove(directory)
+                switch scope {
+                case .failed, .gitUnavailable: return
+                default: break
+                }
+                if content.gitLab.cachedScope(for: location) == nil {
+                    issueBotFallbackScopes[directory] = scope
+                }
+            }
+        }
+    }
+
     private func issueHandoffRecords(for url: String) -> [IssueHandoffRecord] {
-        tasks.tasks.reversed().filter { $0.issueURL == url }
+        var records = tasks.tasks.reversed().filter { $0.issueURL == url }
             .map { task in
                 IssueHandoffRecord(createdAt: task.createdAt, title: "任務「\(task.name)」", status: task.state.title,
                                    destination: manager.workspace(task.workspaceID) == nil ? nil : .workspace(task.workspaceID))
             }
-            .sorted { $0.createdAt > $1.createdAt }
+        if let botCenter {
+            let conversations = botCenter.groups.map { (BotSelection.group($0.id), $0.name) }
+                + botCenter.bots.map { (BotSelection.bot($0.id), $0.name) }
+            for (selection, name) in conversations {
+                guard let time = botCenter.messages(in: selection.conversation).lazy
+                    .filter({ $0.issueURLs?.contains(url) == true }).map(\.time).max() else { continue }
+                let day = Calendar.current.isDateInToday(time) ? "今天" : time.formatted(.dateTime.month().day())
+                records.append(.init(createdAt: time, title: name, status: "\(day) \(GitLabDisplayText.clockTime(time)) 交辦",
+                                     destination: .conversation(selection)))
+            }
+        }
+        return records.sorted { $0.createdAt > $1.createdAt }
     }
 
     @objc func goToLatestIssueHandoff(_ sender: Any?) {
@@ -912,6 +1048,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             guard manager.workspace(id) != nil else { return }
             manager.selectWorkspace(id)
             content.setGitLabVisible(false)
+        case .conversation(let selection):
+            guard window?.attachedSheet == nil else { return }
+            showBotSelection(selection)
         }
     }
 
@@ -1100,6 +1239,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let isGitLabToggled = isGitLabEnabled != handledGitLabEnabled
         let isGitHubChanged = isGitHubEnabled != handledGitHubEnabled
         guard isGitLabURLChanged || isGitLabToggled || isGitHubChanged else { return }
+        issueBotChoice = nil
+        issueBotFallbackScopes.removeAll()
         handledGitLabURL = url
         handledGitLabEnabled = isGitLabEnabled
         handledGitHubEnabled = isGitHubEnabled
@@ -2304,7 +2445,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
             return content.isShowingGitLab || content.canSearchGitHistory
         case #selector(openGitLabItemInBrowser(_:)), #selector(copyGitLabLink(_:)), #selector(copyGitLabPrompt(_:)):
             return content.isShowingGitLab && content.gitLab.selectedItem != nil
-        case #selector(openIssueTask(_:)):
+        case #selector(openIssueTask(_:)), #selector(showIssueBotMenu(_:)):
             return content.isShowingGitLab && content.gitLab.canOpenIssueTask
         case #selector(goToLatestIssueHandoff(_:)):
             return content.isShowingGitLab && content.gitLab.latestHandoff != nil
@@ -2442,6 +2583,10 @@ extension MainWindowController {
 
     private func botCenterDidChange() {
         refreshBots()
+        if content.isShowingGitLab {
+            content.gitLab.reloadHandoffs()
+            warmIssueBotScopes()
+        }
         content.refreshTaskBar()
         let warning = botPersistenceFailure(botCenter?.persistenceError)
         if warning == nil { lastPresentedBotPersistenceWarning = nil }
