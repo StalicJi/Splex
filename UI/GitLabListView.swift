@@ -65,6 +65,8 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     private let noResultsLabel = NSTextField(wrappingLabelWithString: "")
     private let footer = NSTextField(labelWithString: GitLabListView.truncatedNote)
     private let footerBox = NSView()
+    private let rowsStack = NSStackView()
+    private lazy var rowsAtTop = rowsStack.topAnchor.constraint(equalTo: topAnchor)
 
     var onSelect: ((Int) -> Void)?
     var onCopyLink: (() -> Void)?
@@ -121,25 +123,31 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         footer.translatesAutoresizingMaskIntoConstraints = false
         footerBox.addSubview(footer)
+        // 分欄第一次排版可能還沒有高度，這時連截斷提示的留白也要能退讓。
+        let footerTop = footer.topAnchor.constraint(equalTo: footerBox.topAnchor, constant: Spacing.small)
+        let footerBottom = footer.bottomAnchor.constraint(equalTo: footerBox.bottomAnchor, constant: -Spacing.small)
+        footerTop.priority = .defaultHigh
+        footerBottom.priority = .defaultHigh
         NSLayoutConstraint.activate([
             footer.leadingAnchor.constraint(equalTo: footerBox.leadingAnchor, constant: Spacing.gutter),
             footer.trailingAnchor.constraint(equalTo: footerBox.trailingAnchor, constant: -Spacing.gutter),
-            footer.topAnchor.constraint(equalTo: footerBox.topAnchor, constant: Spacing.small),
-            footer.bottomAnchor.constraint(equalTo: footerBox.bottomAnchor, constant: -Spacing.small),
+            footerTop,
+            footerBottom,
         ])
 
-        let stack = NSStackView(views: [scrollView, footerBox])
-        stack.orientation = .vertical
-        stack.alignment = .width
-        stack.spacing = 0
-        stack.detachesHiddenViews = true
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        rowsStack.addArrangedSubview(scrollView)
+        rowsStack.addArrangedSubview(footerBox)
+        rowsStack.orientation = .vertical
+        rowsStack.alignment = .width
+        rowsStack.spacing = 0
+        rowsStack.detachesHiddenViews = true
+        rowsStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rowsStack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            rowsStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rowsStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rowsAtTop,
+            rowsStack.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
         // 篩選後沒有單時，說明放在清單的位置（表格是空的，疊在它上面）。
         addSubview(noResultsLabel)
@@ -147,6 +155,17 @@ final class GitLabListView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             noResultsLabel.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: Spacing.gutter),
             noResultsLabel.trailingAnchor.constraint(lessThanOrEqualTo: scrollView.trailingAnchor, constant: -Spacing.gutter),
             noResultsLabel.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: Spacing.gutter),
+        ])
+    }
+
+    func placeRows(below controls: NSView) {
+        rowsAtTop.isActive = false
+        let belowControls = rowsStack.topAnchor.constraint(equalTo: controls.bottomAnchor)
+        // 欄高不足時移動清單，搜尋框與篩選列仍維持原來的高度。
+        belowControls.priority = .defaultLow - 1
+        NSLayoutConstraint.activate([
+            rowsStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+            belowControls,
         ])
     }
 

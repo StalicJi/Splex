@@ -21,7 +21,10 @@ private final class RecordingActions: NSResponder, GitLabActions {
 @MainActor
 private final class FixedScaleTestWindow: NSWindow {
     private let scale: CGFloat
+    var mouseLocation: NSPoint?
     override var backingScaleFactor: CGFloat { scale }
+    override var isKeyWindow: Bool { mouseLocation != nil || super.isKeyWindow }
+    override var mouseLocationOutsideOfEventStream: NSPoint { mouseLocation ?? super.mouseLocationOutsideOfEventStream }
 
     init(contentRect: NSRect, scale: CGFloat) {
         self.scale = scale
@@ -427,6 +430,167 @@ final class GitLabViewTests: XCTestCase {
     }
 
     // MARK: 版面與工具列
+
+    func testIssueDetailAndDividerStartBelowToolbar() async throws {
+        let title = "驗證部署與回滾流程"
+        serve([issueJSON(id: 1, title: title)])
+        transport.set("discussions/1", .respond("[]"))
+        await makeController(width: 1200)
+        await refreshAndWait()
+
+        let split = controller.splitView
+        let detail = controller.detailView
+        let separator = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? NSBox }.first)
+        let body = try XCTUnwrap(split.superview)
+        let heading = try label(title, in: detail)
+        for width: CGFloat in [260, 340, 480] {
+            split.setPosition(width, ofDividerAt: 0)
+            layOut()
+            let clip = detail.scrollView.contentView
+            clip.scroll(to: .zero)
+            detail.scrollView.reflectScrolledClipView(clip)
+
+            XCTAssertEqual(controller.listView.frame.width, width, accuracy: 0.5)
+            XCTAssertFalse(split.isHidden)
+            let separatorAlignment = separator.alignmentRect(forFrame: separator.frame)
+            let top = controller.view.convert(separatorAlignment, to: nil).minY
+            let bottom = frameInWindow(body).minY
+            for pane in [split, detail] {
+                XCTAssertEqual(frameInWindow(pane).maxY, top, accuracy: 0.5, "左欄寬 \(width)")
+                XCTAssertEqual(frameInWindow(pane).minY, bottom, accuracy: 0.5, "左欄寬 \(width)")
+            }
+            XCTAssertEqual(frameInWindow(detail).maxY - frameInWindow(heading).maxY, 12, accuracy: 0.5)
+        }
+    }
+
+    func testIssueControlsAndRowsReceiveClicksAcrossListWidths() async throws {
+        let title = "驗證部署與回滾流程"
+        serve([issueJSON(id: 1, title: title, assigned: true)])
+        transport.set("discussions/1", .respond("[]"))
+        await makeController(width: 1200, backingScaleFactor: 2)
+        await refreshAndWait()
+
+        let split = controller.splitView
+        let body = try XCTUnwrap(split.superview)
+        let list = controller.listView
+        let searchField = list.searchField
+        let filter = list.filterControl
+        let heading = try label(title, in: controller.detailView)
+        let filterPoints = [0.167, 0.5, 0.833]
+        for width: CGFloat in [260, 340, 480] {
+            split.setPosition(width, ofDividerAt: 0)
+            layOut()
+            let searchRect = frameInWindow(searchField)
+            let filterRect = frameInWindow(filter)
+            let scrollRect = frameInWindow(list.scrollView)
+            XCTAssertGreaterThanOrEqual(searchRect.minY, filterRect.maxY)
+            XCTAssertEqual(filterRect.minY - scrollRect.maxY, Spacing.small, accuracy: 0.5)
+            XCTAssertEqual(list.controls.frame.width, list.frame.width, accuracy: 0.5)
+
+            let row = list.table.rect(ofRow: try itemRow(1))
+            let rowCenter = list.table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
+            XCTAssertTrue(try XCTUnwrap(hit(in: body, at: rowCenter)).isDescendant(of: list.table))
+            XCTAssertTrue(try XCTUnwrap(hit(in: body, at: centerInWindow(heading))).isDescendant(of: controller.detailView))
+
+            let dividerX = frameInWindow(list).maxX + split.dividerThickness / 2
+            for y in [filterRect.midY, rowCenter.y] {
+                for offset: CGFloat in [-2, 0, 2] {
+                    XCTAssertTrue(hit(in: body, at: NSPoint(x: dividerX + offset, y: y)) === split,
+                                  "左欄寬 \(width)，\(y == filterRect.midY ? "篩選列" : "清單")，分隔線偏移 \(offset)")
+                }
+            }
+
+            XCTAssertTrue(window.makeFirstResponder(nil))
+            XCTAssertNil(searchField.currentEditor())
+            let searchHit = hit(in: body, at: centerInWindow(searchField))
+            XCTAssertTrue(searchHit?.isDescendant(of: searchField) == true)
+            XCTAssertTrue(window.makeFirstResponder(searchField))
+            let editor = try XCTUnwrap(searchField.currentEditor())
+            XCTAssertTrue(hit(in: body, at: centerInWindow(searchField)) === editor)
+            XCTAssertTrue(window.makeFirstResponder(list.table))
+            for fraction in filterPoints {
+                let point = NSPoint(x: filterRect.minX + filterRect.width * fraction, y: filterRect.midY)
+                XCTAssertTrue(hit(in: body, at: point) === filter)
+            }
+        }
+
+        let originalBounds = body.bounds.origin
+        body.setBoundsOrigin(NSPoint(x: 17, y: 23))
+        XCTAssertTrue(hit(in: body, at: centerInWindow(searchField))?.isDescendant(of: searchField) == true)
+        XCTAssertTrue(hit(in: body, at: centerInWindow(filter)) === filter)
+        body.setBoundsOrigin(originalBounds)
+
+        let location = centerInWindow(filter)
+        let target = try XCTUnwrap(hit(in: body, at: location))
+        if target === filter {
+            window.orderBack(nil)
+            try XCTUnwrap(window as? FixedScaleTestWindow).mouseLocation = location
+            let now = ProcessInfo.processInfo.systemUptime
+            func mouseEvent(_ type: NSEvent.EventType, timestamp: TimeInterval) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: [], timestamp: timestamp,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            let down = try mouseEvent(.leftMouseDown, timestamp: now)
+            let up = try mouseEvent(.leftMouseUp, timestamp: now + 0.05)
+            window.postEvent(up, atStart: true)
+            window.sendEvent(down)
+            if let pendingUp = window.nextEvent(matching: .leftMouseUp, until: .distantPast,
+                                                inMode: .default, dequeue: true) {
+                window.sendEvent(pendingUp)
+            }
+        }
+        XCTAssertEqual(controller.filter, .assignedToMe)
+        search("找不到的內容")
+        let message = try label("沒有符合「找不到的內容」的單。", in: list)
+        XCTAssertFalse(message.isHiddenOrHasHiddenAncestor)
+        XCTAssertLessThan(frameInWindow(message).maxY, frameInWindow(filter).minY)
+    }
+
+    private func centerInWindow(_ view: NSView) -> NSPoint {
+        NSPoint(x: frameInWindow(view).midX, y: frameInWindow(view).midY)
+    }
+
+    private func hit(in body: NSView, at windowPoint: NSPoint) -> NSView? {
+        body.hitTest(body.superview?.convert(windowPoint, from: nil) ?? windowPoint)
+    }
+
+    func testTruncatedIssueListRecoversAfterZeroHeight() async throws {
+        serve([issueJSON(id: 1)])
+        await makeController(width: 1200)
+        await refreshAndWait()
+        let split = controller.splitView
+        let list = controller.listView
+        let item = try XCTUnwrap(controller.selectedItem)
+        list.apply(sections: GitLabSections.make([item]), collapsesClosed: { _ in true }, isTruncated: true,
+                   selectedID: item.id, isFresh: { _ in false }, now: Date())
+        layOut()
+        let controlsFrame = frameInWindow(list.controls)
+        let body = try XCTUnwrap(split.superview)
+        let splitBottom = try XCTUnwrap(body.constraints.first {
+            $0.firstItem === split && $0.firstAttribute == .bottom && $0.secondItem === body
+        })
+        splitBottom.isActive = false
+        let zeroHeight = split.heightAnchor.constraint(equalToConstant: 0)
+        zeroHeight.isActive = true
+        layOut()
+        XCTAssertEqual(split.frame.height, 0)
+        XCTAssertEqual(list.frame.height, 0)
+        XCTAssertEqual(frameInWindow(list.controls), controlsFrame)
+        zeroHeight.isActive = false
+        splitBottom.isActive = true
+        layOut()
+
+        let footer = try label(GitLabListView.truncatedNote, in: list)
+        XCTAssertFalse(footer.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(frameInWindow(list.controls), controlsFrame)
+        XCTAssertEqual(frameInWindow(list.scrollView).maxY, controlsFrame.minY, accuracy: 0.5)
+        XCTAssertLessThan(frameInWindow(footer).maxY, frameInWindow(list.scrollView).minY)
+
+        let standalone = GitLabListView(frame: NSRect(x: 0, y: 0, width: 340, height: 300))
+        standalone.layoutSubtreeIfNeeded()
+        XCTAssertEqual(frameInWindow(standalone.scrollView).maxY, frameInWindow(standalone).maxY, accuracy: 0.5)
+    }
 
     func testLayoutMatchesSpec() async throws {
         serveTwoTasksAndAnIssue()
