@@ -140,7 +140,8 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private func configureScrollView() {
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = false
-        scrollView.autohidesScrollers = true
+        // 固定顯示的捲軸若會自動收起，欄位窄時會和文字折行互相觸發，排版停不下來而當掉。
+        scrollView.autohidesScrollers = false
         scrollView.documentView = documentView
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scrollView)

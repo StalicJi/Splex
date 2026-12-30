@@ -61,6 +61,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private(set) lazy var sendButton = BotUI.button("送出 ⌘↩") { [weak self] in self?.send() }
     private var actionError: String?
     private var positionBeforeResize: HistoryPosition?
+    private var footerWidth: NSLayoutConstraint!
 
     private struct RenderedRow {
         let id: BotChatTimeline.ID
@@ -155,8 +156,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let footerArea = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
         footerArea.addSubview(footer)
-        let fit = footer.widthAnchor.constraint(equalTo: footerArea.widthAnchor, constant: -Spacing.section * 2)
+        // 寬度在 layout() 算好，不跟容器綁在一起；否則 680pt 上限會反過來縮窄視窗、撐寬 Sidebar。
+        let fit = footer.widthAnchor.constraint(equalToConstant: BotChatHistoryView.maximumWidth)
         fit.priority = .defaultHigh
+        footerWidth = fit
         NSLayoutConstraint.activate([
             fit, footer.widthAnchor.constraint(lessThanOrEqualToConstant: BotChatHistoryView.maximumWidth),
             footer.centerXAnchor.constraint(equalTo: footerArea.centerXAnchor),
@@ -196,6 +199,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
 
     override func layout() {
+        // 先更新再排版，同一輪就能排對。
+        let width = min(BotChatHistoryView.maximumWidth, bounds.width - Spacing.section * 2)
+        if width > 0, footerWidth.constant != width { footerWidth.constant = width }
         super.layout()
         messages.arrange(width: history.contentView.bounds.width)
         guard let position = positionBeforeResize else { return }
