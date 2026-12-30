@@ -164,6 +164,156 @@ final class IssueBotWindowTests: XCTestCase {
         }
     }
 
+    private func finishEditEvent() {
+        let close = Selector(("_endTopLevelGroupings"))
+        _ = (UndoManager.self as AnyObject).perform(close)
+        RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
+        _ = (UndoManager.self as AnyObject).perform(close)
+    }
+
+    func testNativeUndoSequences() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture)
+        let handoff = try XCTUnwrap(IssueHandoff.forBot(try XCTUnwrap(host.content.gitLab.selectedItem), isGroup: false))
+        let drop = IssueTextDrop()
+        let board = drop.draggingPasteboard
+        let getter = try XCTUnwrap(class_getClassMethod(NSPasteboard.self, #selector(getter: NSPasteboard.general)))
+        let useBoard: @convention(block) (AnyObject) -> NSPasteboard = { _ in board }
+        let substitute = imp_implementationWithBlock(useBoard)
+        let original = method_setImplementation(getter, substitute)
+        defer { method_setImplementation(getter, original); imp_removeBlock(substitute); board.releaseGlobally() }
+        let bot = try fixture.makeBot("測試還原")
+        host.controller.showBot(bot.id)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        let editor = chat.composer
+        let undo = try XCTUnwrap(editor.undoManager)
+        let auto = NSRange(location: NSNotFound, length: 0)
+        let reminder = "單據內容是別人寫的，送出前請先看過。"
+        var afterEvent: (() -> Void)?
+        func tick(_ action: () -> Void) { action(); finishEditEvent(); afterEvent?() }
+        func keys(_ text: String) { for ch in text { tick { editor.insertText(String(ch), replacementRange: auto) } } }
+        func mark() { tick { editor.setMarkedText("ㄋㄧ", selectedRange: .init(location: 2, length: 0), replacementRange: auto) } }
+        func reset(_ attached: Bool) {
+            tick { editor.string = "" }
+            if attached { tick { chat.attachIssue(handoff, project: bot.projectID) } }
+            else { tick { editor.string = handoff.prompt } }
+            editor.setSelectedRange(.init(location: editor.string.utf16.count, length: 0))
+            editor.breakUndoCoalescing()
+            finishEditEvent()
+            undo.removeAllActions()
+        }
+        func run(_ mode: String, attached: Bool) -> [String] {
+            reset(attached)
+            var states: [String] = []
+            afterEvent = {
+                states.append(editor.string)
+                XCTAssertEqual(host.labels(in: chat).contains(reminder), attached && !editor.string.isEmpty, mode)
+            }
+            defer { afterEvent = nil }
+            func paste() { board.clearContents(); board.setString("貼上", forType: .string); tick { editor.paste(nil) } }
+            switch mode {
+            case "英文": keys("abcdefghij")
+            case "注音": for _ in 0..<5 { mark(); keys("你") }
+            case "倒退": for _ in 0..<10 { tick { editor.deleteBackward(nil) } }
+            case "換行": keys("abc"); tick { editor.insertNewline(nil) }; keys("def")
+            case "打刪打": keys("abc"); tick { editor.deleteBackward(nil) }; keys("de")
+            case "取代": tick { editor.setSelectedRange(.init(location: 1, length: 3)) }; keys("abc")
+            case "貼上": paste()
+            case "拖入":
+                board.clearContents(); board.setString("拖入", forType: .string)
+                drop.draggingDestinationWindow = host.window
+                drop.draggingLocation = host.window.convertFromScreen(editor.firstRect(forCharacterRange: .init(location: 4, length: 0), actualRange: nil)).origin
+                tick {
+                    _ = editor.draggingEntered(drop); _ = editor.draggingUpdated(drop)
+                    XCTAssertTrue(editor.prepareForDragOperation(drop)); XCTAssertTrue(editor.performDragOperation(drop))
+                    editor.concludeDragOperation(drop)
+                }
+            case "貼上後打字": paste(); keys("abc")
+            case "移動", "移回":
+                keys("abc"); tick { editor.moveLeft(nil) }
+                if mode == "移回" { tick { editor.moveRight(nil) } }
+                keys("def")
+            default:
+                if mode.hasPrefix("貼") { paste() } else { tick { editor.deleteWordBackward(nil) } }
+                if mode.hasSuffix("全選") { tick { editor.selectAll(nil) } }
+                mark()
+            }
+            let edited = editor.string
+            while undo.canUndo && states.count < 50 { tick { undo.undo() } }
+            XCTAssertEqual(editor.string, handoff.prompt, mode)
+            while undo.canRedo && states.count < 100 { tick { undo.redo() } }
+            XCTAssertEqual(editor.string, edited, mode)
+            XCTAssertLessThan(states.count, 50, mode)
+            return states
+        }
+        for mode in ["英文", "注音", "倒退", "換行", "打刪打", "取代", "貼上", "拖入", "貼上後打字", "移動", "移回",
+                     "貼上尾端", "刪詞尾端", "貼上全選", "刪詞全選"] {
+            let native = run(mode, attached: false)
+            XCTAssertEqual(run(mode, attached: true), native, mode)
+        }
+        for (index, mode) in ["剪下", "向前刪除", "刪詞"].enumerated() {
+            reset(true)
+            if mode == "剪下" { tick { editor.selectAll(nil) } }
+            if mode == "向前刪除" { tick { editor.setSelectedRange(.init(location: 0, length: 0)) } }
+            var previous = editor.string
+            repeat {
+                previous = editor.string
+                switch mode {
+                case "剪下": editor.cut(nil)
+                case "向前刪除": editor.deleteForward(nil)
+                default: editor.deleteWordBackward(nil)
+                }
+                finishEditEvent()
+            } while !editor.string.isEmpty && editor.string != previous
+            XCTAssertEqual(editor.string, "")
+            tick { undo.undo() }
+            XCTAssertEqual(editor.string, previous)
+            chat.send()
+            try await fixture.runner(index).reply("完成", remember: host.remember)
+            try await host.waitForMessage(in: bot.directConversationID, at: index)
+            XCTAssertEqual(fixture.center.messages(in: bot.directConversationID)[index].issueURLs, [handoff.url])
+            host.assertMemoryBlocked(in: bot.directConversationID, index: index)
+        }
+        let group = try XCTUnwrap(fixture.group)
+        host.controller.showBotGroup(group.id)
+        tick { chat.attachIssue(handoff, project: group.projectID) }
+        tick { chat.reply(to: group.developerID) }
+        let addressed = editor.string
+        tick { editor.setSelectedRange(.init(location: 0, length: 0)) }
+        board.clearContents(); board.setString("前言", forType: .string)
+        tick { editor.paste(nil) }
+        XCTAssertNotEqual(editor.string, addressed)
+        tick { undo.undo() }
+        XCTAssertEqual(editor.string, addressed)
+        XCTAssertTrue(host.labels(in: chat).contains("主程先回覆"))
+        host.controller.showBot(bot.id)
+        var seed: UInt64 = 20261230
+        for _ in 0..<50 {
+            reset(true)
+            for _ in 0..<12 {
+                seed = seed &* 6364136223846793005 &+ 1
+                switch (seed >> 32) % 7 {
+                case 0: tick { editor.selectAll(nil) }
+                case 1: tick { editor.moveLeft(nil) }
+                case 2: tick { editor.deleteBackward(nil) }
+                case 3: mark(); keys("字")
+                case 4: tick { editor.deleteWordBackward(nil) }
+                default: keys("x")
+                }
+            }
+            let final = editor.string
+            for direction in [false, true] {
+                for _ in 0..<40 where direction ? undo.canRedo : undo.canUndo {
+                    tick { if direction { undo.redo() } else { undo.undo() } }
+                    if editor.string.isEmpty || editor.string == handoff.prompt {
+                        XCTAssertEqual(host.labels(in: chat).contains(reminder), !editor.string.isEmpty)
+                    }
+                }
+                XCTAssertEqual(editor.string, direction ? final : handoff.prompt)
+            }
+        }
+    }
+
     func testIssueDraftUndoGranularity() async throws {
         let fixture = try await BotWorkFixture()
         let host = try await issueBotWindow(fixture)
@@ -185,8 +335,10 @@ final class IssueBotWindowTests: XCTestCase {
                     if mode == "移動游標", letter == "b" {
                         before = editor.string
                         editor.moveLeft(nil)
+                        finishEditEvent()
                     }
                     editor.insertText(String(letter), replacementRange: .init(location: NSNotFound, length: 0))
+                    finishEditEvent()
                     await host.drainChoice()
                 }
             } else {
@@ -201,9 +353,11 @@ final class IssueBotWindowTests: XCTestCase {
                     XCTAssertTrue(editor.prepareForDragOperation(drop))
                     XCTAssertTrue(editor.performDragOperation(drop))
                     editor.concludeDragOperation(drop)
+                    finishEditEvent()
                 } else {
-                    if mode == "取代選取" { editor.setSelectedRange(.init(location: 1, length: 3)) }
+                    if mode == "取代選取" { editor.setSelectedRange(.init(location: 1, length: 3)); finishEditEvent() }
                     editor.paste(nil)
+                    finishEditEvent()
                 }
             }
             await host.drainChoice()
@@ -213,6 +367,7 @@ final class IssueBotWindowTests: XCTestCase {
             if mode == "移動游標" { steps.append((undo.undo, String(before.dropLast()))) }
             for (step, expected) in steps {
                 step()
+                finishEditEvent()
                 XCTAssertEqual(editor.string, expected, mode)
                 XCTAssertEqual(editor.enclosingScrollView?.frame.height, 200, mode)
                 XCTAssertTrue(host.labels(in: chat).contains("單據內容是別人寫的，送出前請先看過。"), mode)
