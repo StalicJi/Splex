@@ -705,13 +705,15 @@ final class GitLabViewTests: XCTestCase {
 
         XCTAssertGreaterThan(detail.frame.width, 760 + 24, "右欄要比上限寬，才驗得到上限")
         XCTAssertEqual(body.frame.width, 760, accuracy: 0.5, "內容寬度上限 760pt")
-        XCTAssertEqual(frameInWindow(body).midX, frameInWindow(detail).midX, accuracy: 0.5, "寬視窗置中")
+        // 捲軸固定顯示時佔用右側寬度，邊距與置中以實際可視範圍為準。
+        let visible = try XCTUnwrap(body.enclosingScrollView).contentView
+        XCTAssertEqual(frameInWindow(body).midX, frameInWindow(visible).midX, accuracy: 0.5, "寬視窗置中")
 
         let wideTitleHeight = title.frame.height
         window.setContentSize(NSSize(width: 660, height: 600))
         layOut()
-        XCTAssertEqual(frameInWindow(body).minX - frameInWindow(detail).minX, 12, accuracy: 0.5, "窄視窗保留左邊距")
-        XCTAssertEqual(frameInWindow(detail).maxX - frameInWindow(body).maxX, 12, accuracy: 0.5, "窄視窗保留右邊距")
+        XCTAssertEqual(frameInWindow(body).minX - frameInWindow(visible).minX, 12, accuracy: 0.5, "窄視窗保留左邊距")
+        XCTAssertEqual(frameInWindow(visible).maxX - frameInWindow(body).maxX, 12, accuracy: 0.5, "窄視窗保留右邊距")
         XCTAssertGreaterThan(title.frame.height, wideTitleHeight, "中文長標題隨窄視窗換行")
     }
 
