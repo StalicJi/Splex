@@ -32,7 +32,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     private var drafts: [BotSelection: Draft] = [:]
     private var replyTarget: ReplyTarget?
-    private var attachedIssues: AttachedIssues?
+    private var attachedIssues: AttachedIssues? { didSet { typingEnd = nil } }
     private var currentDraft: Draft {
         Draft(text: composer.string, target: replyTarget, issues: attachedIssues)
     }
@@ -47,11 +47,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
     }
     private var members: [BotGroupMemberPresentation] = []
     private let draftUndo = UndoManager()
-    private struct EditSnapshot {
-        let draft: Draft
-        let selection: NSRange
-    }
+    private typealias EditSnapshot = (draft: Draft, selection: NSRange)
 
+    private var typingEnd: NSRange?
     private var pendingEdit: EditSnapshot?
     private var performingInput = false
     private var followingDraftAction = false
@@ -345,10 +343,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
         applyDraft(draft, selection: NSRange(location: draft.text.utf16.count, length: 0), action: "交給 Bot")
     }
 
-    private func applyDraft(_ draft: Draft, selection: NSRange, action: String) {
+    private func applyDraft(_ draft: Draft, selection: NSRange, action: String, separateGroup: Bool = true) {
         composer.breakUndoCoalescing()
         finishSynchronousTyping()
-        registerEditUndo(EditSnapshot(draft: currentDraft, selection: composer.selectedRange()), action: action)
+        registerEditUndo((currentDraft, composer.selectedRange()), action: action, separateGroup: separateGroup)
         preservingHistoryPosition {
             composer.textStorage?.setAttributedString(NSAttributedString(string: draft.text, attributes: [
                 .font: NSFont.systemFont(ofSize: ReadingType.bodySize), .foregroundColor: NSColor.labelColor,
@@ -360,8 +358,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
         }
     }
 
-    private func registerEditUndo(_ previous: EditSnapshot, action: String) {
-        let userAction = !draftUndo.isUndoing && !draftUndo.isRedoing
+    private func registerEditUndo(_ previous: EditSnapshot, action: String, separateGroup: Bool = true) {
+        let userAction = separateGroup && !draftUndo.isUndoing && !draftUndo.isRedoing
         if userAction {
             draftUndo.groupsByEvent = false
             draftUndo.beginUndoGrouping()
@@ -374,11 +372,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
             draftUndo.endUndoGrouping()
             draftUndo.groupsByEvent = true
             followingDraftAction = true
-            RunLoop.main.perform { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.finishSynchronousTyping()
-                    self?.followingDraftAction = false
-                }
+            RunLoop.afterCurrentEvent { [weak self] in
+                self?.finishSynchronousTyping()
+                self?.followingDraftAction = false
             }
         }
     }
@@ -386,11 +382,13 @@ final class BotChatView: NSView, NSTextViewDelegate {
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
         guard textView === composer else { return true }
         if performingInput { return true }
-        if attachedIssues != nil, !draftUndo.isUndoing, !draftUndo.isRedoing, let replacementString {
+        typingEnd = nil
+        if attachedIssues != nil, !draftUndo.isUndoing, !draftUndo.isRedoing, let replacementString,
+           range.location < (replyTarget?.range.length ?? 0) || (replacementString.isEmpty && range.length == composer.string.utf16.count) {
             var next = currentDraft
             next.text = (next.text as NSString).replacingCharacters(in: range, with: replacementString)
             let cursor = NSRange(location: range.location + replacementString.utf16.count, length: 0)
-            applyDraft(next, selection: cursor, action: next.text.isEmpty ? "清空" : "編輯")
+            applyDraft(next, selection: cursor, action: next.text.isEmpty ? "清空" : "編輯", separateGroup: false)
             return false
         }
         if let target = replyTarget, range.location < target.range.length { replyTarget = nil }
@@ -417,12 +415,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     // AppKit 可能在一個輸入法呼叫內再呼叫另一個，且組字會跨事件。
     // 從第一個呼叫保留整份草稿，到組字結束才登記一次還原。
-    fileprivate func performInput(_ edit: () -> Void) {
-        guard !performingInput, attachedIssues != nil, !draftUndo.isUndoing, !draftUndo.isRedoing else {
-            edit()
-            return
-        }
-        if pendingEdit == nil {
+    fileprivate func performInput(typing: Bool, _ edit: () -> Void) {
+        guard !performingInput, attachedIssues != nil, !draftUndo.isUndoing, !draftUndo.isRedoing else { return edit() }
+        if pendingEdit == nil, !typing || typingEnd != composer.selectedRange() {
             composer.breakUndoCoalescing()
             finishSynchronousTyping()
             pendingEdit = EditSnapshot(draft: currentDraft, selection: composer.selectedRange())
@@ -433,6 +428,11 @@ final class BotChatView: NSView, NSTextViewDelegate {
         draftUndo.enableUndoRegistration()
         performingInput = false
         preservingHistoryPosition { composerDidChange() }
+        typingEnd = typing ? composer.selectedRange() : nil
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        if !performingInput { typingEnd = nil }
     }
 
     func textDidChange(_ notification: Notification) {
@@ -443,12 +443,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private func composerDidChange() {
         finishSynchronousTyping()
         if !composer.hasMarkedText() {
-            if let previous = pendingEdit {
-                pendingEdit = nil
-                if previous.draft.text != composer.string {
-                    registerEditUndo(previous, action: composer.string.isEmpty ? "清空" : "編輯")
-                }
+            if let previous = pendingEdit, previous.draft.text != composer.string {
+                registerEditUndo(previous, action: composer.string.isEmpty ? "清空" : "編輯")
             }
+            pendingEdit = nil
             if composer.string.isEmpty { attachedIssues = nil }
             if let target = replyTarget, !composer.string.hasPrefix(target.prefix) { replyTarget = nil }
         }
@@ -677,8 +675,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
 }
 
 extension IssueComposerTextView {
-    private func editingBotDraft(_ edit: () -> Void) {
-        if let chat = delegate as? BotChatView { chat.performInput(edit) } else { edit() }
+    private func editingBotDraft(typing: Bool = false, _ edit: () -> Void) {
+        if let chat = delegate as? BotChatView { chat.performInput(typing: typing, edit) } else { edit() }
     }
 
     override var string: String {
@@ -691,19 +689,13 @@ extension IssueComposerTextView {
     }
 
     override func insertText(_ text: Any, replacementRange: NSRange) {
-        editingBotDraft { super.insertText(text, replacementRange: replacementRange) }
+        let typing = !hasMarkedText() && selectedRange().length == 0 && replacementRange.location == NSNotFound
+            && (text as? String)?.count == 1
+        editingBotDraft(typing: typing) { super.insertText(text, replacementRange: replacementRange) }
     }
 
     override func deleteBackward(_ sender: Any?) {
         editingBotDraft { super.deleteBackward(sender) }
-    }
-
-    override func deleteForward(_ sender: Any?) {
-        editingBotDraft { super.deleteForward(sender) }
-    }
-
-    override func cut(_ sender: Any?) {
-        editingBotDraft { super.cut(sender) }
     }
 
     override func unmarkText() {

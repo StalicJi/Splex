@@ -164,6 +164,62 @@ final class IssueBotWindowTests: XCTestCase {
         }
     }
 
+    func testIssueDraftUndoGranularity() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture)
+        let drop = IssueTextDrop()
+        let board = drop.draggingPasteboard
+        let getter = try XCTUnwrap(class_getClassMethod(NSPasteboard.self, #selector(getter: NSPasteboard.general)))
+        let useBoard: @convention(block) (AnyObject) -> NSPasteboard = { _ in board }
+        let substitute = imp_implementationWithBlock(useBoard)
+        let original = method_setImplementation(getter, substitute)
+        defer { method_setImplementation(getter, original); imp_removeBlock(substitute); board.releaseGlobally() }
+        for mode in ["短貼上", "多行貼上", "取代選取", "拖入", "連續按鍵", "移動游標"] {
+            let bot = try fixture.makeBot(mode)
+            let chat = try await host.handoff(bot.name, to: .bot(bot.id))
+            let editor = chat.composer
+            let undo = try XCTUnwrap(editor.undoManager)
+            var before = editor.string
+            if mode == "連續按鍵" || mode == "移動游標" {
+                for letter in "abcdefghij" {
+                    if mode == "移動游標", letter == "b" {
+                        before = editor.string
+                        editor.moveLeft(nil)
+                    }
+                    editor.insertText(String(letter), replacementRange: .init(location: NSNotFound, length: 0))
+                    await host.drainChoice()
+                }
+            } else {
+                board.clearContents()
+                board.setString(mode == "多行貼上" ? "第一行\n第二行" : "外來文字", forType: .string)
+                if mode == "拖入" {
+                    let rect = editor.firstRect(forCharacterRange: .init(location: 4, length: 0), actualRange: nil)
+                    drop.draggingDestinationWindow = host.window
+                    drop.draggingLocation = host.window.convertFromScreen(rect).origin
+                    _ = editor.draggingEntered(drop)
+                    _ = editor.draggingUpdated(drop)
+                    XCTAssertTrue(editor.prepareForDragOperation(drop))
+                    XCTAssertTrue(editor.performDragOperation(drop))
+                    editor.concludeDragOperation(drop)
+                } else {
+                    if mode == "取代選取" { editor.setSelectedRange(.init(location: 1, length: 3)) }
+                    editor.paste(nil)
+                }
+            }
+            await host.drainChoice()
+            let after = editor.string
+            XCTAssertNotEqual(before, after, mode)
+            var steps = [(undo.undo, before), (undo.redo, after), (undo.undo, before)]
+            if mode == "移動游標" { steps.append((undo.undo, String(before.dropLast()))) }
+            for (step, expected) in steps {
+                step()
+                XCTAssertEqual(editor.string, expected, mode)
+                XCTAssertEqual(editor.enclosingScrollView?.frame.height, 200, mode)
+                XCTAssertTrue(host.labels(in: chat).contains("單據內容是別人寫的，送出前請先看過。"), mode)
+            }
+        }
+    }
+
     func testFinishingCompositionUpdatesAttachmentAndUndo() async throws {
         let fixture = try await BotWorkFixture()
         let host = try await issueBotWindow(fixture)
@@ -1231,4 +1287,23 @@ extension IssueBotWindowTests {
 
 private extension NSMenuItem {
     var issueBotName: String { title.components(separatedBy: "\t")[0] }
+}
+
+@MainActor private final class IssueTextDrop: NSObject, @preconcurrency NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    var draggingSource: Any? { nil }
+    var draggingDestinationWindow: NSWindow?
+    var draggingLocation = NSPoint.zero
+    var draggingSourceOperationMask: NSDragOperation { [.move, .copy, .generic] }
+    var draggedImageLocation: NSPoint { draggingLocation }
+    var draggedImage: NSImage? { nil }
+    var draggingSequenceNumber: Int { 77 }
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
 }
