@@ -2324,12 +2324,15 @@ extension MainWindowController {
         case .bot(let id):
             if let bot = botCenter?.bots.first(where: { $0.id == id }) { botChat.show(bot) }
         case .group(let id):
-            if let group = botWork?.groups.first(where: { $0.id == id }) { botChat.show(group) }
+            if let botWork, let group = botWork.groups.first(where: { $0.id == id }) {
+                botChat.show(group, members: BotGroupMemberPresentation.members(of: group, in: botWork))
+            }
         }
         lastBotSelection = botChat.selection
         botChat.onEdit = { [weak self] in self?.editBot(nil) }
         botChat.onEscape = { [weak self] in self?.escapeBot() }
         botChat.onOpenWork = { [weak self] in self?.showBotWork($0) }
+        botChat.onWorkAction = { [weak self] action, id in self?.performWorkAction(action, id: id) }
         refreshBots()
         updateGitHistoryButton()
         botChat.focus()
@@ -2377,9 +2380,9 @@ extension MainWindowController {
         if let bot = selectedBot {
             botChat?.show(bot)
             inspector.showBot(bot, projectName: manager.project(bot.projectID)?.name) { [weak self] in self?.editBotMemory(nil) }
-        } else if let group = selectedGroup, let panel = botWorkPanel {
-            botChat?.show(group)
-            if let id = selectedBotWork, botWork?.work(id) == nil { selectedBotWork = nil }
+        } else if let group = selectedGroup, let panel = botWorkPanel, let botWork {
+            botChat?.show(group, members: BotGroupMemberPresentation.members(of: group, in: botWork))
+            if let id = selectedBotWork, botWork.work(id) == nil { selectedBotWork = nil }
             panel.onSelect = { [weak self] in self?.showBotWork($0) }
             panel.onAction = { [weak self] action, id in self?.performWorkAction(action, id: id) }
             panel.onEditChecks = { [weak self] in self?.performGroupAction(.editChecks) }

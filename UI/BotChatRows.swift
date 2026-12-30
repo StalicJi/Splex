@@ -12,6 +12,7 @@ final class BotChatTurn {
     private let author = BotUI.label("")
     let status = BotChatColors.secondaryLabel("")
     private let role = BotChatColors.secondaryLabel("")
+    private let rolePlate = NSBox()
     private let avatar: BotAvatar
     private let prompt: BotChatPrompt?
     private let body = BotUI.column(spacing: Spacing.tight)
@@ -28,18 +29,28 @@ final class BotChatTurn {
     init(_ turn: BotMessage, identity: Identity, mention: NSRange?, onReply: ((BotID) -> Void)?) {
         avatar = BotAvatar(identity.avatar, size: .message)
         author.font = Typography.textEmphasized
-        role.font = Typography.token
+        role.font = NSFont.systemFont(ofSize: 11)
+        role.setContentCompressionResistancePriority(.required, for: .horizontal)
+        rolePlate.boxType = .custom
+        rolePlate.titlePosition = .noTitle
+        rolePlate.cornerRadius = 4
+        rolePlate.borderWidth = 1
+        rolePlate.borderColor = Chrome.hairline(increasesContrast: Chrome.increasesContrast)
+        rolePlate.contentViewMargins = NSSize(width: Spacing.tight, height: 1)
+        if let content = rolePlate.contentView { BotUI.embed(role, in: content) }
+        author.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         let time = turn.time.formatted(date: .omitted, time: .shortened)
         let timestamp = BotChatColors.secondaryLabel(time)
         timestamp.font = Typography.data
         timestamp.toolTip = turn.time.formatted(date: .abbreviated, time: .shortened)
-        let header = NSStackView(views: [avatar, author, role, badge, status, timestamp, NSView()])
+        let header = NSStackView(views: [avatar, author, rolePlate, badge, status, timestamp, NSView()])
         header.distribution = .fill
         header.alignment = .centerY
         header.spacing = Spacing.small
         if let onReply, let member = identity.member {
             let button = BotUI.button("回覆") { onReply(member.id) }
             button.isBordered = false
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
             header.addArrangedSubview(button)
             replyButton = button
@@ -54,9 +65,6 @@ final class BotChatTurn {
             sections.insert(alignment, at: 0)
         } else {
             prompt = nil
-            let step = BotChatColors.secondaryLabel("\(turn.sender.name) · \(turn.content)")
-            step.font = Typography.token
-            sections.insert(step, at: 0)
         }
         let stack = BotUI.column(sections, spacing: Spacing.small)
         for section in sections {
@@ -80,7 +88,7 @@ final class BotChatTurn {
             author.stringValue = next.name
             let roleName = next.member?.roleName ?? ""
             role.stringValue = roleName
-            role.isHidden = roleName.isEmpty
+            rolePlate.isHidden = roleName.isEmpty
             author.toolTip = next.name
             replyButton?.setAccessibilityLabel("回覆 \(next.member?.name ?? next.name)")
             if changesText { row.invalidateMeasurement() }
@@ -195,5 +203,156 @@ enum BotChatColors {
         let label = BotUI.label(text, wraps: wraps)
         label.textColor = secondary
         return label
+    }
+}
+
+@MainActor
+enum BotChatWorkRows {
+    final class Heading: BotChatHistoryItem {
+        private let title: NSButton
+        private let badge = StatusBadge()
+        private let missing = BotChatColors.secondaryLabel("工作紀錄已不在")
+        private let continued = BotChatColors.secondaryLabel("接續")
+        private let base = BotChatColors.secondaryLabel("")
+        private let warning: NSTextField
+        private let plate: NSBox
+
+        init(open: @escaping () -> Void) {
+            let stack = BotUI.column(spacing: Spacing.tight)
+            let title = BotUI.button("", action: open)
+            self.title = title
+            title.font = Typography.textEmphasized
+            title.lineBreakMode = .byTruncatingTail
+            title.isBordered = false
+            let chip = NSStackView(views: [badge, title])
+            chip.spacing = Spacing.tight
+            plate = box(chip, fill: Chrome.selected, radius: 6, margins: NSSize(width: Spacing.tight, height: 2))
+            let name = NSStackView(views: [plate, missing, continued])
+            name.alignment = .centerY
+            let line = NSStackView(views: [name, base])
+            line.alignment = .centerY
+            stack.addArrangedSubview(line)
+            line.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor).isActive = true
+            warning = addNote("主工作目錄有未提交的修改，開發者拿不到這些修改。", to: stack)
+            super.init(stack)
+            prepare = { [weak self] width in
+                guard let self else { return }
+                let chipWidth = title.intrinsicContentSize.width + StatusBadge.size + chip.spacing
+                    + 2 * (plate.contentViewMargins.width + plate.borderWidth)
+                let nameWidth = chipWidth + (continued.isHidden ? 0 : name.spacing + continued.intrinsicContentSize.width)
+                let wraps = !base.isHidden && nameWidth + Spacing.small + base.intrinsicContentSize.width > width
+                line.orientation = wraps ? .vertical : .horizontal
+                line.alignment = wraps ? .leading : .centerY
+                line.spacing = wraps ? Spacing.tight : Spacing.small
+            }
+        }
+
+        func update(_ heading: BotChatTimeline.Heading) {
+            let work = heading.work
+            plate.isHidden = work == nil
+            missing.isHidden = work != nil
+            continued.isHidden = !heading.continued
+            if let work {
+                title.title = work.title
+                title.setAccessibilityLabel("\(work.title)，\(work.status)")
+                title.toolTip = heading.dispatch ?? work.title
+                badge.indicator = indicator(work)
+            }
+            base.stringValue = heading.base.map { "從 \($0.branch) \($0.commit.prefix(7)) 開工" } ?? ""
+            base.isHidden = heading.base == nil
+            base.toolTip = heading.dispatch
+            toolTip = heading.dispatch
+            warning.isHidden = heading.base?.hasUncommittedChanges != true
+            invalidateMeasurement()
+        }
+    }
+
+    static func notice(_ text: String, original: String?, isMessage: Bool) -> BotChatHistoryItem {
+        let stack = BotUI.column()
+        let row = isMessage ? BotChatHistoryRow(stack) : BotChatHistoryItem(stack)
+        row.toolTip = original
+        addNote(text, to: stack, tooltip: original)
+        return row
+    }
+
+    final class Decision: BotChatHistoryItem {
+        private let title = BotUI.label("", wraps: true)
+        private let badge = StatusBadge()
+        private let note: NSTextField
+        private let buttons: [(BotWork.Action, NSButton)]
+        private let controls = NSStackView()
+
+        init(open: @escaping () -> Void, perform: @escaping (BotWork.Action) -> Void) {
+            title.font = Typography.textEmphasized
+            let header = NSStackView(views: [badge, title])
+            header.alignment = .centerY
+            let content = BotUI.column([header])
+            header.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor).isActive = true
+            note = addNote("", to: content)
+            let actions: [BotWork.Action] = [.openReview, .resume]
+            buttons = actions.map { action in
+                (action, BotUI.button(action.menuAction.groupTitle, accented: action == .openReview) { perform(action) })
+            }
+            controls.addArrangedSubview(BotUI.button("看工作", action: open))
+            content.addArrangedSubview(controls)
+            let plate = box(content, fill: Chrome.hover, radius: 10, margins: NSSize(width: 14, height: 12))
+            let stack = BotUI.column([plate])
+            plate.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            super.init(stack)
+        }
+
+        func update(_ work: BotChatTimeline.Work, reason: String, actions: Set<BotWork.Action>) {
+            title.stringValue = work.title
+            title.setAccessibilityLabel("\(work.title)，\(work.status)")
+            badge.indicator = indicator(work)
+            note.stringValue = reason
+            var index = 0
+            for (action, button) in buttons {
+                if actions.contains(action) {
+                    if button.superview == nil { controls.insertArrangedSubview(button, at: index) }
+                    index += 1
+                } else if button.superview != nil {
+                    controls.removeArrangedSubview(button)
+                    button.removeFromSuperview()
+                }
+            }
+            invalidateMeasurement()
+        }
+    }
+
+    private static func indicator(_ work: BotChatTimeline.Work) -> StatusIndicator {
+        switch work.state {
+        case .planned: SessionStatus.idle.indicator
+        case .awaitingDecision: SessionStatus.waiting.indicator
+        case .needsAttention: SessionStatus.failed.indicator
+        case .finished where work.merged:
+            StatusIndicator(token: "DONE", symbolName: TaskCheckSummary.Category.passed.symbolName,
+                            spokenName: work.status, tone: .running)
+        case .finished: Subagent.State.stopped.indicator
+        default: SessionStatus.running.indicator
+        }
+    }
+
+    @discardableResult
+    private static func addNote(_ text: String, to stack: NSStackView, tooltip: String? = nil) -> NSTextField {
+        let label = BotChatColors.secondaryLabel(text, wraps: true)
+        label.toolTip = tooltip
+        label.isSelectable = true
+        stack.addArrangedSubview(label)
+        label.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        return label
+    }
+
+    private static func box(_ content: NSView, fill: NSColor, radius: CGFloat, margins: NSSize) -> NSBox {
+        let box = NSBox()
+        box.boxType = .custom
+        box.titlePosition = .noTitle
+        box.cornerRadius = radius
+        box.borderWidth = 1
+        box.borderColor = Chrome.hairline(increasesContrast: Chrome.increasesContrast)
+        box.fillColor = fill
+        box.contentViewMargins = margins
+        if let container = box.contentView { BotUI.embed(content, in: container) }
+        return box
     }
 }
