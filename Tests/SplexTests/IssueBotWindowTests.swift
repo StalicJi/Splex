@@ -732,6 +732,68 @@ extension IssueBotWindowTests {
         XCTAssertEqual(try host.savedURLs(in: group.conversationID).last, [host.url, host.url11])
     }
 
+    func testCompositionBeforeAssignedRecipientRestoresDraft() async throws {
+        try await checkRecipientUndo(composing: true)
+    }
+
+    func testDeletingAssignedRecipientRestoresDelivery() async throws {
+        try await checkRecipientUndo(composing: false)
+    }
+
+    private func checkRecipientUndo(composing: Bool) async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture)
+        let group = try XCTUnwrap(fixture.group)
+        let chat = try await host.handoff(group.name, to: .group(group.id))
+        let editor = chat.composer
+        let undo = try XCTUnwrap(editor.undoManager)
+        let body = editor.string
+        chat.reply(to: group.developerID)
+        finishEditEvent()
+        let addressed = editor.string
+
+        // 草稿仍保留舊的 @名稱，只有還原指定收件人的 ID 才會送到主程。
+        var config = try XCTUnwrap(fixture.coordinator.members(of: group).developer?.configuration)
+        config.name = "更名後的主程"
+        try fixture.center.edit(group.developerID, configuration: config)
+        XCTAssertEqual(fixture.coordinator.recipient(of: addressed, in: group.id)?.id, group.leadID)
+        if composing {
+            editor.setSelectedRange(.init(location: 0, length: 0))
+            finishEditEvent()
+            let automatic = NSRange(location: NSNotFound, length: 0)
+            editor.setMarkedText("ㄋ", selectedRange: .init(location: 1, length: 0), replacementRange: automatic)
+            XCTAssertTrue(editor.hasMarkedText())
+            finishEditEvent()
+            editor.insertText("你", replacementRange: automatic)
+            XCTAssertFalse(editor.hasMarkedText())
+        } else {
+            let prefixLength = addressed.utf16.count - body.utf16.count
+            editor.setSelectedRange(.init(location: 0, length: prefixLength))
+            finishEditEvent()
+            editor.deleteBackward(nil)
+        }
+        finishEditEvent()
+        let edited = composing ? "你" + addressed : body
+        XCTAssertEqual(editor.string, edited)
+        undo.undo()
+        finishEditEvent()
+        XCTAssertEqual(editor.string, addressed)
+        if composing {
+            XCTAssertTrue(host.labels(in: chat).contains("更名後的主程先回覆"))
+            undo.redo()
+            finishEditEvent()
+            XCTAssertEqual(editor.string, edited)
+            XCTAssertTrue(host.labels(in: chat).contains("總監先回覆"))
+            undo.undo()
+            finishEditEvent()
+        }
+        chat.send()
+        let delivered = try XCTUnwrap(fixture.center.messages(in: group.conversationID).last)
+        XCTAssertEqual(delivered.content, addressed)
+        XCTAssertEqual(delivered.botID, group.developerID)
+        XCTAssertEqual(delivered.issueURLs, [host.url])
+    }
+
     func testUndoAndClearKeepIssueMetadataInTheStepThatSuppliedIt() async throws {
         let fixture = try await BotWorkFixture()
         let host = try await issueBotWindow(fixture)
@@ -766,7 +828,9 @@ extension IssueBotWindowTests {
                 XCTAssertEqual(chat.composer.string, attached)
             default:
                 host.clear(chat)
+                finishEditEvent()
                 host.replaceText("普通訊息", in: chat)
+                finishEditEvent()
                 await host.drainChoice()
                 undo.undo()
                 XCTAssertEqual(chat.composer.string, "")
