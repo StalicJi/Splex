@@ -205,6 +205,128 @@ final class IssueBotWindowTests: XCTestCase {
         }
     }
 
+    func testCancelledCompositionDraftTransactions() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture)
+        let automatic = NSRange(location: NSNotFound, length: 0)
+        var index = 0
+        for method in ["unmarkText", "setMarkedText", "insertText"] {
+            for outcome in ["普通文字", "還原", "重做再還原"] {
+                let bot = try fixture.makeBot(method + outcome)
+                let chat = try await host.handoff(bot.name, to: .bot(bot.id))
+                let editor = chat.composer
+                let original = editor.string
+                let undo = try XCTUnwrap(editor.undoManager)
+                editor.selectAll(nil)
+                editor.setMarkedText("ㄉ", selectedRange: NSRange(location: 1, length: 0), replacementRange: automatic)
+                XCTAssertTrue(editor.hasMarkedText())
+                await host.drainChoice()
+                switch method {
+                case "unmarkText":
+                    editor.deleteBackward(nil)
+                    editor.unmarkText()
+                case "setMarkedText":
+                    editor.setMarkedText("", selectedRange: .init(location: 0, length: 0), replacementRange: automatic)
+                default:
+                    editor.insertText("", replacementRange: automatic)
+                }
+                func check(_ expected: String, attached: Bool) throws {
+                    XCTAssertFalse(editor.hasMarkedText(), bot.name)
+                    XCTAssertEqual(editor.string, expected, bot.name)
+                    XCTAssertEqual(try XCTUnwrap(editor.enclosingScrollView).frame.height, attached ? 200 : 56, accuracy: 1, bot.name)
+                    XCTAssertEqual(host.labels(in: chat).contains("單據內容是別人寫的，送出前請先看過。"), attached, bot.name)
+                }
+                try check("", attached: false)
+                await host.drainChoice()
+                if outcome == "普通文字" {
+                    editor.insertText(outcome, replacementRange: automatic)
+                    try check(outcome, attached: false)
+                } else {
+                    undo.undo()
+                    try check(original, attached: true)
+                    if outcome == "重做再還原" {
+                        undo.redo()
+                        try check("", attached: false)
+                        undo.undo()
+                        try check(original, attached: true)
+                    }
+                }
+                guard !editor.string.isEmpty else { continue }
+                chat.send()
+                try await fixture.runner(index).reply("已完成", remember: host.remember)
+                index += 1
+                try await host.waitForMessage(in: bot.directConversationID, at: 0)
+                let message = try XCTUnwrap(fixture.center.messages(in: bot.directConversationID).first)
+                XCTAssertEqual(message.content, outcome == "普通文字" ? outcome : original)
+                XCTAssertEqual(message.issueURLs, outcome == "普通文字" ? nil : [host.url])
+                if outcome != "普通文字" { host.assertMemoryBlocked(in: bot.directConversationID, index: 0) }
+                XCTAssertFalse(undo.canUndo)
+            }
+        }
+    }
+
+    func testDirectDraftReplacementRestoresRecipientAndResetsUndoOnSwitch() async throws {
+        let fixture = try await BotWorkFixture()
+        let other = try fixture.makeBot("另一段對話")
+        let host = try await issueBotWindow(fixture)
+        let group = try XCTUnwrap(fixture.group)
+        let chat = try await host.handoff(group.name, to: .group(group.id))
+        chat.reply(to: group.developerID)
+        let original = chat.composer.string
+        chat.composer.string = ""
+        let input = try XCTUnwrap(chat.composer.enclosingScrollView)
+        XCTAssertEqual(input.frame.height, 56, accuracy: 1)
+        let undo = try XCTUnwrap(chat.composer.undoManager)
+        undo.undo()
+        XCTAssertEqual(chat.composer.string, original)
+        XCTAssertEqual(input.frame.height, 200, accuracy: 1)
+        XCTAssertTrue(host.labels(in: chat).contains("主程先回覆"))
+        host.controller.showBot(other.id)
+        XCTAssertFalse(undo.canUndo)
+        XCTAssertEqual(chat.composer.string, "")
+        host.controller.showBotGroup(group.id)
+        XCTAssertFalse(undo.canUndo)
+        chat.send()
+        let message = try XCTUnwrap(fixture.center.messages(in: group.conversationID).first)
+        XCTAssertEqual(message.content, original)
+        XCTAssertEqual(message.issueURLs, [host.url])
+        XCTAssertEqual(message.botID, group.developerID)
+        XCTAssertFalse(undo.canUndo)
+    }
+
+    func testShortIssueHistoryStaysWithinDocumentAsRepliesGrow() async throws {
+        let fixture = try await BotWorkFixture()
+        let bot = try fixture.makeBot("短對話")
+        let host = try await issueBotWindow(fixture)
+        try fixture.center.send("先問一句", to: bot.id)
+        let chat = try await host.handoff(bot.name, to: .bot(bot.id))
+        let clip = chat.history.contentView
+        let document = try XCTUnwrap(chat.history.documentView)
+        XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+        for index in 0..<2 {
+            if index > 0 { try fixture.center.send("繼續", to: bot.id) }
+            try await fixture.runner(index).reply(String(repeating: "長回覆。\n\n", count: 80))
+            try await host.waitForMessage(in: bot.directConversationID, at: index)
+            XCTAssertGreaterThan(document.frame.height, clip.bounds.height)
+            XCTAssertEqual(clip.bounds.maxY, document.frame.height, accuracy: 1)
+        }
+        host.window.setContentSize(NSSize(width: 900, height: 500))
+        host.layout()
+        XCTAssertLessThanOrEqual(clip.bounds.maxY, document.frame.height + 1)
+        XCTAssertGreaterThanOrEqual(clip.bounds.maxY, document.frame.height - 17)
+        host.clear(chat)
+        XCTAssertEqual(try XCTUnwrap(chat.composer.enclosingScrollView).frame.height, 56, accuracy: 1)
+        XCTAssertEqual(clip.bounds.maxY, document.frame.height, accuracy: 1)
+    }
+
+    func testIssueBotCellAnnouncesMenuAction() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture)
+        let cell = try XCTUnwrap(host.entry.cell)
+        XCTAssertEqual(cell.accessibilityLabel(), "交給 Bot")
+        XCTAssertEqual(cell.accessibilityHelp(), "開啟交給 Bot 的選單")
+    }
+
     func testChoosingRechecksOriginEvenWithAnOlderBackgroundQuery() async throws {
         let fixture = try await BotWorkFixture()
         let probe = ControlledIssueOrigin()

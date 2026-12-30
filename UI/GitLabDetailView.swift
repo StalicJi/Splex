@@ -194,6 +194,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         botButton.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)
         botButton.imagePosition = .imageTrailing
         botButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
+        botButton.cell?.setAccessibilityLabel("交給 Bot")
         botButton.setAccessibilityLabel("交給 Bot")
         botButton.setAccessibilityHelp("開啟交給 Bot 的選單")
         promptButton.isBordered = false
