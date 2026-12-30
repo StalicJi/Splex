@@ -201,3 +201,21 @@ extension BotReplyTextTests {
         XCTAssertEqual(host.botChat?.composer.string, "@主程 ")
     }
 }
+
+extension BotReplyTextTests {
+    func testReplyAfterTypingLeavesTheEventUndoGroupOpen() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try groupWindow(fixture)
+        host.showBotGroup(fixture.group.id)
+        let chat = try XCTUnwrap(host.botChat)
+        let editor = chat.composer
+        let undo = try XCTUnwrap(editor.undoManager)
+        undo.beginUndoGrouping()
+        let initialLevel = undo.groupingLevel
+        editor.insertText("同一輪輸入", replacementRange: editor.selectedRange())
+        chat.reply(to: fixture.group.leadID)
+        XCTAssertGreaterThanOrEqual(undo.groupingLevel, initialLevel)
+        XCTAssertEqual(editor.string, "@總監 同一輪輸入")
+        if undo.groupingLevel >= initialLevel { undo.endUndoGrouping() }
+    }
+}

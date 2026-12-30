@@ -19,6 +19,7 @@ final class BotChatTurn {
     private let badge = StatusBadge()
     private var replyButton: NSButton?
     private var replyBody: BotReplyText?
+    var replyTextView: GitLabTextView? { replyBody?.textView }
     private var notes: [NSTextField] = []
     private var identity: Identity?
     private var reply: String?

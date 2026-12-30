@@ -75,6 +75,34 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let followsBottom: Bool
         let anchor: BotChatHistoryRow?
         let anchorTop: CGFloat?
+        let text: TextReadingPosition?
+    }
+
+    @MainActor
+    private struct TextReadingPosition {
+        let view: GitLabTextView
+        let character: Int
+        let offset: CGFloat
+
+        init?(view: GitLabTextView, clip: NSClipView) {
+            let y = view.convert(NSPoint(x: 0, y: clip.bounds.minY), from: clip).y - view.textContainerOrigin.y
+            guard y >= 0, y < view.bounds.height, let layout = view.layoutManager, let container = view.textContainer,
+                  layout.numberOfGlyphs > 0 else { return nil }
+            let glyph = min(layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container), layout.numberOfGlyphs - 1)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            self.view = view
+            character = layout.characterIndexForGlyph(at: glyph)
+            offset = max(0, min(y - line.minY, line.height - 1))
+        }
+
+        func origin(in clip: NSClipView) -> CGFloat? {
+            guard view.isDescendant(of: clip), let layout = view.layoutManager,
+                  character < (view.textStorage?.length ?? 0) else { return nil }
+            let glyph = layout.glyphIndexForCharacter(at: character)
+            let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let y = view.textContainerOrigin.y + line.minY + min(offset, max(0, line.height - 1))
+            return clip.convert(NSPoint(x: 0, y: y), from: view).y
+        }
     }
 
     init(center: BotCenter, work: BotWorkCoordinator? = nil) {
@@ -256,7 +284,6 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let userAction = !draftUndo.isUndoing && !draftUndo.isRedoing
         if userAction {
             draftUndo.groupsByEvent = false
-            while draftUndo.groupingLevel > 0 { draftUndo.endUndoGrouping() }
             draftUndo.beginUndoGrouping()
         }
         draftUndo.registerUndo(withTarget: self) { view in
@@ -387,23 +414,25 @@ final class BotChatView: NSView, NSTextViewDelegate {
         messages.show(rendered.isEmpty ? [empty] : rendered.map(\.view))
     }
 
-    private var historyPosition: HistoryPosition {
+    private func historyPosition(anchoringText: Bool = false) -> HistoryPosition {
         let clip = history.contentView
         let height = history.documentView?.bounds.height ?? 0
         let followsBottom = height - clip.bounds.maxY < 2
         let anchor = followsBottom ? nil : messages.anchor(at: clip.bounds.minY)
+        let text = anchoringText && (anchor?.bounds.height ?? 0) > clip.bounds.height
+            ? rendered.first(where: { $0.view === anchor })?.message?.replyTextView : nil
         return HistoryPosition(origin: clip.bounds.origin, followsBottom: followsBottom, anchor: anchor,
-                               anchorTop: anchor?.frame.minY)
+                               anchorTop: anchor?.frame.minY, text: text.flatMap { TextReadingPosition(view: $0, clip: clip) })
     }
 
     private func rememberHistoryBeforeResize(to size: NSSize) {
         guard selection != nil, frame.size != size, positionBeforeResize == nil else { return }
-        positionBeforeResize = historyPosition
+        positionBeforeResize = historyPosition(anchoringText: frame.width != size.width)
         needsLayout = true
     }
 
     private func preservingHistoryPosition(forceBottom: Bool = false, _ update: () -> Void) {
-        let previous = positionBeforeResize ?? historyPosition
+        let previous = positionBeforeResize ?? historyPosition()
         update()
         // 訊息與輸入區的高度都會影響歷史區能捲到的底部。
         layoutSubtreeIfNeeded()
@@ -416,7 +445,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let clip = history.contentView
         let bottom = max(0, (history.documentView?.bounds.height ?? 0) - clip.bounds.height)
         var y = position.origin.y
-        if let anchor = position.anchor, anchor.superview === messages, let formerTop = position.anchorTop {
+        if let textY = position.text?.origin(in: clip) {
+            y = textY
+        } else if let anchor = position.anchor, anchor.superview === messages, let formerTop = position.anchorTop {
             y += anchor.frame.minY - formerTop
         }
         clip.scroll(to: NSPoint(x: position.origin.x, y: forceBottom || position.followsBottom ? bottom : min(y, bottom)))

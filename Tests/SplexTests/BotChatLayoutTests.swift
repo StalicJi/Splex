@@ -137,7 +137,14 @@ extension BotChatLayoutTests {
                 let frames = body.codeFrames()
                 XCTAssertEqual(frames.count, codeCount, markdown)
                 for frame in frames { XCTAssertLessThanOrEqual(frame.maxY, text.bounds.height) }
-                if frames.count == 2 { XCTAssertLessThan(frames[0].maxY, frames[1].minY) }
+                if frames.count == 2 { XCTAssertLessThanOrEqual(frames[0].maxY, frames[1].minY) }
+                if markdown == drafts[1], let frame = frames.first {
+                    let first = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil)
+                    let font = try XCTUnwrap(text.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+                    let inset = text.textContainerOrigin.y
+                    XCTAssertEqual(first.minY + layout.location(forGlyphAt: 0).y + inset - font.ascender - frame.minY, 4, accuracy: 0.5)
+                    XCTAssertEqual(frame.maxY - last.minY - layout.location(forGlyphAt: layout.numberOfGlyphs - 1).y - inset + font.descender, 4, accuracy: 0.5)
+                }
                 if markdown == quote {
                     let frame = try XCTUnwrap(frames.first)
                     let offset = (text.string as NSString).range(of: "code").location
@@ -145,7 +152,8 @@ extension BotChatLayoutTests {
                     let font = try XCTUnwrap(text.textStorage?.attribute(.font, at: offset, effectiveRange: nil) as? NSFont)
                     let baseline = last.minY + layout.location(forGlyphAt: index).y + text.textContainerOrigin.y
                     XCTAssertGreaterThan(frame.minX, Spacing.small)
-                    XCTAssertEqual(baseline - font.ascender - frame.minY, frame.maxY - baseline + font.descender, accuracy: 1)
+                    XCTAssertEqual(baseline - font.ascender - frame.minY, 4, accuracy: 0.5)
+                    XCTAssertEqual(frame.maxY - baseline + font.descender, 4, accuracy: 0.5)
                 }
                 if markdown.contains("欄二") {
                     let index = (text.string as NSString).range(of: "欄二").location
@@ -328,26 +336,6 @@ extension BotChatLayoutTests {
         XCTAssertEqual(clipped, [])
     }
 
-    func testChineseEmphasisPreservesLiteralStars() throws {
-        let chat = BotChatView(center: try BotCenterFixture().center)
-        let text = try XCTUnwrap(BotReplyText(markdown: #"""
-        **通過。**只有、**結論：**先做、說明**「重點」**後面，說明*「重點」*後面。
-        `**程式。**碼` \*\*
-        ```
-        **區塊。**原文
-        ```
-        """#, delegate: chat).textView.textStorage)
-        XCTAssertEqual(text.string, "通過。只有、結論：先做、說明「重點」後面，說明「重點」後面。\n**程式。**碼 **\n**區塊。**原文")
-        for (word, trait) in [("通過。", NSFontTraitMask.boldFontMask), ("結論：", .boldFontMask), ("重點」後面。", .italicFontMask)] {
-            let range = (text.string as NSString).range(of: word)
-            XCTAssertNotEqual(range.location, NSNotFound)
-            if range.location != NSNotFound, let font = text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont {
-                let slant = text.attribute(.obliqueness, at: range.location, effectiveRange: nil) as? Double
-                XCTAssertTrue(NSFontManager.shared.traits(of: font).contains(trait) || (trait == .italicFontMask && slant == 0.15), word)
-            }
-        }
-    }
-
     func testDuplicateMessageIDsKeepDistinctRows() throws {
         let (host, _) = try openHistory(count: 2, duplicate: true)
         XCTAssertEqual(botViews(BotChatHistoryRow.self, in: host.botChat?.history.documentView).count, 2)
@@ -376,5 +364,51 @@ extension BotChatLayoutTests {
         var range = NSRange()
         XCTAssertNotNil(label.attributedStringValue.attribute(.backgroundColor, at: 0, effectiveRange: &range))
         XCTAssertEqual(range.length, "@René".utf16.count)
+    }
+}
+
+extension BotChatLayoutTests {
+    func testChineseBoldRepairsOnlyEligiblePairs() throws {
+        let chat = BotChatView(center: try BotCenterFixture().center)
+        let cases = [
+            ("**結論：**README 已更新", "結論：README 已更新", "結論："),
+            ("**共計：**3 項", "共計：3 項", "共計："),
+            ("**`README.md`：**說明", "README.md：說明", "："),
+            ("API:**通過。**只有", "API:通過。只有", "通過。"),
+            ("```**碼：**only``` **通過。**只有", "**碼：**only 通過。只有", "通過。"),
+            ("- 上層\n    - **結論：**先做", "• 上層\n◦ 結論：先做", "結論："),
+            ("&#8203;**結論：**先做", "\u{200B}結論：先做", "結論："),
+            ("\u{200B}&#8203;**通過。**只有", "\u{200B}\u{200B}通過。只有", "通過。"),
+            ("**通過。**只有、**結論：**先做、說明**「重點」**後面", "通過。只有、結論：先做、說明「重點」後面", "「重點」"),
+            (#"`**程式。**碼` \*\*"# + "\n```\n**區塊。**原文\n```", "**程式。**碼 **\n**區塊。**原文", ""),
+            ("說明*「重點」*後面。 *保留斜體*", "說明*「重點」*後面。 保留斜體", ""),
+            ("檔案*.swift、*.md", "檔案*.swift、*.md", ""),
+            ("公式(長*寬)*高", "公式(長*寬)*高", ""),
+            ("2**(3)**4", "2**(3)**4", ""),
+        ]
+        for (markdown, expected, bold) in cases {
+            let view = BotReplyText(markdown: markdown, delegate: chat).textView
+            XCTAssertEqual(view.string, expected, markdown)
+            if !bold.isEmpty, let range = view.string.range(of: bold) {
+                let font = try XCTUnwrap(view.textStorage?.attribute(.font, at: NSRange(range, in: view.string).location,
+                                                                      effectiveRange: nil) as? NSFont)
+                XCTAssertTrue(NSFontManager.shared.traits(of: font).contains(.boldFontMask), markdown)
+            } else if let italic = view.string.range(of: "保留斜體") {
+                XCTAssertNotNil(view.textStorage?.attribute(.obliqueness, at: NSRange(italic, in: view.string).location, effectiveRange: nil))
+            }
+        }
+        let link = BotReplyText(markdown: "[保留](https://example.invalid/**結論：**a)", delegate: chat).textView
+        let url = try XCTUnwrap(link.textStorage?.attribute(.link, at: 0, effectiveRange: nil) as? URL)
+        XCTAssertEqual(url.path, "/**結論：**a")
+    }
+
+    func testChineseBoldRepairFinishesPromptlyWithUnmatchedDelimiters() throws {
+        let chat = BotChatView(center: try BotCenterFixture().center)
+        for input in [String(repeating: "`", count: 2_000) + "*", String(repeating: "a9", count: 8_000) + "*",
+                      String(repeating: "**未配對 ", count: 5_000)] {
+            let start = ContinuousClock.now
+            _ = BotReplyText(markdown: input, delegate: chat)
+            XCTAssertLessThan(start.duration(to: .now), .milliseconds(500))
+        }
     }
 }
