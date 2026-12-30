@@ -70,16 +70,19 @@ final class BotWorkCoordinator {
         try center.removeGroup(group)
     }
 
-    func recipient(of content: String, in id: BotGroupID) -> Bot? {
+    func recipient(of content: String, in id: BotGroupID, preferred: BotID? = nil) -> Bot? {
         guard let group = group(id) else { return nil }
         let members = [bot(group.leadID), bot(group.developerID)].compactMap { $0 }
+        if let preferred { return members.first { $0.id == preferred } }
         return members.filter { content.hasPrefix("@\($0.name)") }.max { $0.name.count < $1.name.count }
             ?? bot(group.leadID)
     }
 
     @discardableResult
-    func send(_ content: String, in id: BotGroupID) throws -> BotMessageID {
-        guard let group = group(id), let recipient = recipient(of: content, in: id) else { throw denied("找不到小組或成員。") }
+    func send(_ content: String, in id: BotGroupID, preferred: BotID? = nil) throws -> BotMessageID {
+        guard let group = group(id), let recipient = recipient(of: content, in: id, preferred: preferred) else {
+            throw denied("找不到小組或成員。")
+        }
         return try send(content, to: recipient.id, in: group)
     }
 

@@ -191,9 +191,10 @@ extension BotChatViewTests {
         resize(NSSize(width: 790, height: 480))
         XCTAssertLessThan(clip.bounds.height, oldHeight)
         XCTAssertEqual(clip.bounds.maxY, history.bounds.height, accuracy: 1)
-        move(to: 160)
+        let anchor = botViews(BotChatHistoryRow.self, in: history)[9]
+        move(to: anchor.frame.minY + 5)
         resize(NSSize(width: 1180, height: 720))
-        XCTAssertEqual(clip.bounds.minY, 160, accuracy: 1)
+        XCTAssertEqual(clip.bounds.minY - anchor.frame.minY, 5, accuracy: 1)
     }
 }
 
@@ -206,6 +207,18 @@ extension BotChatViewTests {
         host.controller.showBot(first.id)
         let chat = try XCTUnwrap(host.controller.botChat)
         let editor = chat.composer
+        for character in "hello world" {
+            let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.window.windowNumber, context: nil,
+                characters: String(character), charactersIgnoringModifiers: String(character),
+                isARepeat: false, keyCode: character == " " ? 49 : 0))
+            host.window.sendEvent(key)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        XCTAssertEqual(editor.string, "hello world")
+        editor.undoManager?.undo()
+        XCTAssertEqual(editor.string, "")
+        XCTAssertEqual(editor.undoManager?.canUndo, false)
         editor.insertText("第一份草稿", replacementRange: editor.selectedRange())
         XCTAssertEqual(editor.undoManager?.canUndo, true)
         editor.undoManager?.undo()
@@ -255,5 +268,46 @@ extension BotChatViewTests {
         host.controller.showBot(bot.id)
         let chat = try XCTUnwrap(host.controller.botChat)
         XCTAssertTrue(botViews(NSTextField.self, in: chat).contains { $0.stringValue == "已完成" })
+    }
+}
+
+extension BotChatViewTests {
+    func testResizingTallReplyKeepsTheVisibleParagraph() throws {
+        let fixture = try BotCenterFixture()
+        let bot = try fixture.createBot()
+        var document = BotDocument()
+        document.bots = [bot]
+        var message = fixture.message(bot)
+        message.reply = (1...60).map { "\($0)段：" + String(repeating: "閱讀位置應該跟著文字。", count: 14) }.joined(separator: "\n\n")
+        document.conversations[bot.directConversationID] = [message]
+        try fixture.repository.save(document)
+        let host = try botTestWindow(center: fixture.makeCenter())
+        host.controller.showBot(bot.id)
+        let chat = try XCTUnwrap(host.controller.botChat)
+        let scroll = chat.history
+        let clip = scroll.contentView
+        let text = try XCTUnwrap(botViews(GitLabTextView.self, in: scroll.documentView).first)
+        let layout = try XCTUnwrap(text.layoutManager)
+        let container = try XCTUnwrap(text.textContainer)
+        func setWidth(_ width: CGFloat) {
+            host.window.setContentSize(NSSize(width: width, height: 720))
+            host.window.contentView?.layoutSubtreeIfNeeded()
+        }
+        func topParagraph() -> Int {
+            let y = text.convert(NSPoint(x: 0, y: clip.bounds.minY + 1), from: clip).y - text.textContainerOrigin.y
+            let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
+            let content = text.string as NSString
+            return content.paragraphRange(for: NSRange(location: layout.characterIndexForGlyph(at: glyph), length: 0)).location
+        }
+        for (fraction, widths) in [(0.5, [1500, 640]), (0.8, [760, 900, 1100, 1500, 1100, 900, 760, 640])] {
+            setWidth(640)
+            clip.scroll(to: NSPoint(x: 0, y: text.bounds.height * fraction))
+            scroll.reflectScrolledClipView(clip)
+            let paragraph = topParagraph()
+            for width in widths {
+                setWidth(CGFloat(width))
+                XCTAssertEqual(topParagraph(), paragraph, "讀到 \(fraction) 時改寬至 \(width)pt")
+            }
+        }
     }
 }

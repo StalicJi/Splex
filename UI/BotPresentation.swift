@@ -4,7 +4,7 @@ enum BotAction: CaseIterable {
     case toggle, create, edit, editMemory, stop, delete
     case createGroup, deleteGroup, toggleGroup, workList, editChecks
     case openReview, openTerminal, resumeWork, stopWork, startWork, deletePlan
-    case moveUp, moveDown
+    case moveUp, moveDown, replyLatest
 }
 
 extension TaskAgent {
@@ -161,6 +161,7 @@ extension BotAction {
         case .deletePlan: "刪除工作…"
         case .moveUp: "上移"
         case .moveDown: "下移"
+        case .replyLatest: "回覆最近的 Bot 訊息"
         default: ""
         }
     }

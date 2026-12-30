@@ -195,9 +195,9 @@ extension BotGroupChatTests {
         try await f.runner(0).finish(reply: BotLeadReply(reply: "保持原本選取的回覆", remember: "", work: nil, plans: []))
         try await f.wait { f.center.messages(in: f.group.conversationID).last?.state == .completed }
         let history = try XCTUnwrap(controller.botChat?.history.documentView)
-        let reply = try XCTUnwrap(botViews(NSTextField.self, in: history).first { $0.stringValue == "保持原本選取的回覆" })
-        reply.selectText(nil)
-        let editor = try XCTUnwrap(reply.currentEditor())
+        let reply = try XCTUnwrap(botViews(NSTextView.self, in: history).first { $0.string == "保持原本選取的回覆" })
+        XCTAssertTrue(window.makeFirstResponder(reply))
+        let editor = reply
         let selected = NSRange(location: 1, length: 4)
         editor.selectedRange = selected
         let avatar = try XCTUnwrap(botViews(BotAvatar.self, in: history).first)
@@ -205,9 +205,9 @@ extension BotGroupChatTests {
         var config = try XCTUnwrap(f.coordinator.members(of: f.group).lead?.configuration)
         config.avatar = .testing
         try f.center.edit(f.group.leadID, configuration: config)
-        XCTAssertTrue(botViews(NSTextField.self, in: history).contains { $0 === reply })
+        XCTAssertTrue(botViews(NSTextView.self, in: history).contains { $0 === reply })
         XCTAssertTrue(window.firstResponder === editor)
-        XCTAssertEqual(reply.currentEditor()?.selectedRange, selected)
+        XCTAssertEqual(reply.selectedRange, selected)
         XCTAssertTrue(botViews(BotAvatar.self, in: history).first === avatar)
         XCTAssertEqual(avatar.style, .testing)
     }
@@ -224,21 +224,73 @@ extension BotGroupChatTests {
         try await f.runner(0).finish(reply: BotLeadReply(reply: "可選取的模擬回覆", remember: "", work: nil, plans: []))
         try await f.wait { f.center.messages(in: f.group.conversationID).last?.state == .completed }
         let chat = try XCTUnwrap(controller.botChat)
-        let reply = try XCTUnwrap(botViews(NSTextField.self, in: chat.history.documentView).first {
-            $0.stringValue == "可選取的模擬回覆"
+        let reply = try XCTUnwrap(botViews(NSTextView.self, in: chat.history.documentView).first {
+            $0.string == "可選取的模擬回覆"
         })
         XCTAssertTrue(reply.isSelectable)
-        reply.selectText(nil)
+        XCTAssertTrue(window.makeFirstResponder(reply))
         let selection = NSRange(location: 0, length: 3)
-        let editor = try XCTUnwrap(reply.currentEditor())
+        let editor = reply
         editor.selectedRange = selection
         XCTAssertTrue(window.firstResponder === editor)
         f.center.updateWorks { $0[0].rounds[0].changes = [] }
-        XCTAssertTrue(botViews(NSTextField.self, in: chat.history.documentView).contains { $0 === reply })
-        XCTAssertEqual(reply.currentEditor()?.selectedRange, selection)
+        XCTAssertTrue(botViews(NSTextView.self, in: chat.history.documentView).contains { $0 === reply })
+        XCTAssertEqual(reply.selectedRange, selection)
 
         f.center.updateWorks { $0[0].state = .needsAttention }
         XCTAssertTrue(botViews(NSTextField.self, in: chat.history.documentView).contains { $0.stringValue == "需要你" })
-        XCTAssertEqual(reply.currentEditor()?.selectedRange, selection)
+        XCTAssertEqual(reply.selectedRange, selection)
+        XCTAssertTrue(window.firstResponder === reply)
+        let pasteboard = NSPasteboard(name: .init("Bot-selected-reply"))
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertTrue(reply.writeSelection(to: pasteboard, types: reply.writablePasteboardTypes))
+        let rtf = pasteboard.data(forType: .rtf).flatMap {
+            NSAttributedString(rtf: $0, documentAttributes: nil)?.string
+        }
+        XCTAssertEqual(pasteboard.string(forType: .string) ?? rtf, "可選取")
+
+        try botButton("看工作", in: chat.history.documentView).performClick(nil)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        XCTAssertEqual(panel.selectedWork, work.id)
+        XCTAssertTrue(window.makeFirstResponder(reply))
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        window.sendEvent(escape)
+        XCTAssertNil(panel.selectedWork)
+        XCTAssertTrue(try botContent(window).isShowingBotChat)
+        window.sendEvent(escape)
+        XCTAssertFalse(try botContent(window).isShowingBotChat)
+    }
+}
+
+extension BotGroupChatTests {
+    func testWorkCardHeightChangeKeepsTheVisibleTurnInPlace() async throws {
+        let fixture = try await BotWorkFixture()
+        let work = BotWorkTestSupport.work(.awaitingDecision, in: fixture.group.id)
+        let conversation = fixture.group.conversationID
+        fixture.center.updateWorks({ $0.append(work) },
+                                   notice: (fixture.group, work.id, .init(kind: .approved, text: "審查已通過")))
+        guard case .loaded(var document) = fixture.botStore.load() else { return XCTFail("缺少測試對話") }
+        let bot = try XCTUnwrap(fixture.coordinator.members(of: fixture.group).lead)
+        document.conversations[conversation, default: []] += (1...24).map {
+            BotMessage(id: BotMessageID(), botID: bot.id, sender: .user, content: "第 \($0) 則",
+                       time: Date(timeIntervalSince1970: 100), state: .completed, reply: "模擬回覆 \($0)")
+        }
+        try fixture.botStore.save(document)
+        fixture.reload()
+        let host = try groupWindow(fixture)
+        host.showBotGroup(fixture.group.id)
+        let scroll = try XCTUnwrap(host.botChat?.history)
+        let rows = botViews(BotChatHistoryRow.self, in: scroll.documentView)
+        XCTAssertEqual(rows.count, 25)
+        let row = rows[10]
+        let oldTop = row.frame.minY
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: oldTop + 2))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        fixture.center.updateWorks { $0.removeAll() }
+        XCTAssertLessThan(row.frame.minY, oldTop)
+        XCTAssertEqual(row.frame.minY - scroll.contentView.bounds.minY, -2, accuracy: 1)
+        XCTAssertTrue(botViews(BotChatHistoryRow.self, in: scroll.documentView)[10] === row)
     }
 }
