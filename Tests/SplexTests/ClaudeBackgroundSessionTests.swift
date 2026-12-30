@@ -36,12 +36,13 @@ final class ClaudeBackgroundSessionTests: XCTestCase {
 
     private func makeManager(
         runner: ClaudeStopFixture, document: WorkspaceDocument = WorkspaceDocument(),
-        repository: WorkspaceRepository? = nil
+        repository: WorkspaceRepository? = nil, additionalDirectories: Set<String> = []
     ) -> WorkspaceManager {
         WorkspaceManager(
             document: document, sessions: TerminalSessionManager(engine: engine),
             autosaver: repository.map { WorkspaceAutosaver(repository: $0) }, claudeStopRunner: runner,
-            directoryExists: { [directory] in $0 == directory }, locateConversation: { _ in nil })
+            directoryExists: { [directory] in $0 == directory || additionalDirectories.contains($0) },
+            locateConversation: { _ in nil })
     }
 
     private func launch(in workspaces: WorkspaceManager, jobID: String = "abc12345") throws -> (WorkspaceID, TabAgentModel) {
@@ -241,6 +242,7 @@ final class ClaudeBackgroundSessionTests: XCTestCase {
     }
 
     func testBackgroundRestoreIgnoresDirectoryInSavedConversation() async throws {
+        let conversationDirectory = "/work/b"
         let runner = ClaudeStopFixture(expectCall: false)
         let workspaces = makeManager(runner: runner)
         let (workspace, tab) = try launch(in: workspaces)
@@ -257,7 +259,7 @@ final class ClaudeBackgroundSessionTests: XCTestCase {
         var sessions = try XCTUnwrap(rows[0]["sessions"] as? [String: [String: Any]])
         let key = try XCTUnwrap(sessions.first { $0.value["agentConversation"] != nil }?.key)
         var conversation = try XCTUnwrap(sessions[key]?["agentConversation"] as? [String: Any])
-        conversation["directory"] = "/work/b"
+        conversation["directory"] = conversationDirectory
         sessions[key]?["agentConversation"] = conversation
         rows[0]["sessions"] = sessions
         json["workspaces"] = rows
@@ -265,7 +267,7 @@ final class ClaudeBackgroundSessionTests: XCTestCase {
         guard case .loaded(let document) = repository.load() else { return XCTFail("應載入存檔") }
 
         engine = FakeTerminalEngine()
-        let restored = makeManager(runner: runner, document: document)
+        let restored = makeManager(runner: runner, document: document, additionalDirectories: [conversationDirectory])
         restored.restoreSessionsFromLastRun()
 
         let configuration = try XCTUnwrap(engine.createdSessions.last?.configuration)

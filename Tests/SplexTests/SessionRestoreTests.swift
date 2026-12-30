@@ -303,10 +303,12 @@ extension SessionRestoreTests {
         defer { fixture.remove() }
         let sub = fixture.a.appendingPathComponent("sub", isDirectory: true)
         try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        try fixture.writeTranscript("other-conversation", in: .c)
         for (directory, folder, scenario) in [
             (sub, PaneDirectoryRestoreFixture.ProjectFolder.a, "程序在 A 的子資料夾"),
             (fixture.home, .home, "程序在家目錄"),
             (fixture.b, .uppercaseB, "專案資料夾只有不同大小寫的名稱"),
+            (fixture.c, .a, "C 的專案資料夾只有其他對話"),
         ] {
             let original = try fixture.start()
             let pane = try original.activePane()
