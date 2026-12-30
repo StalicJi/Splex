@@ -26,26 +26,43 @@ struct AgentConversationLocator: Sendable {
     let homeDirectory: URL
 
     func conversation(of agent: CodingAgent, in process: AgentProcess) -> AgentConversation? {
-        let id: String?? = switch agent {
-        case .claude: claudeConversation(pid: process.pid).map { .some($0) }
-        case .copilot: copilotConversation(pid: process.pid).map { .some($0) }
-        case .codex: codexConversation(in: process)
+        switch agent {
+        case .claude: return claudeConversation(in: process)
+        case .copilot: return copilotConversation(pid: process.pid).map { AgentConversation(agent: agent, id: $0) }
+        case .codex: return codexConversation(in: process).map { AgentConversation(agent: agent, id: $0) }
         }
-        return id.map { AgentConversation(agent: agent, id: $0) }
     }
 
     // MARK: - Claude Code
 
     /// 前景程序把對話停放成背景 job 時（2.1.319，見 `ClaudeActivityReader`），接回 fork 出來、仍在進行的那段；
     /// 找不到背景 job 或它還沒有對話內容時，退回前景自己的對話。
-    private func claudeConversation(pid: Int32) -> String? {
-        guard let own = claudeRegistration(pid: pid) else { return nil }
+    private func claudeConversation(in process: AgentProcess) -> AgentConversation? {
+        guard let own = claudeRegistration(pid: process.pid) else { return nil }
+        let projects = home(".claude/projects")
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: projects.path)) ?? []
+
+        func hasTranscript(_ sessionID: String, in folder: String) -> Bool {
+            let file = projects.appendingPathComponent(folder).appendingPathComponent("\(sessionID).jsonl")
+            return FileManager.default.fileExists(atPath: file.path)
+        }
+
         if let jobId = own.parkedJobId,
            let job = claudeRegisteredPids().lazy.compactMap(claudeRegistration(pid:)).first(where: { $0.jobId == jobId }),
-           hasClaudeTranscript(job.sessionId) {
-            return job.sessionId
+           folders.contains(where: { hasTranscript(job.sessionId, in: $0) }) {
+            return AgentConversation(agent: .claude, id: job.sessionId)
         }
-        return hasClaudeTranscript(own.sessionId) ? own.sessionId : nil
+
+        let directory = process.workingDirectory
+        let projectFolder = directory.unicodeScalars.map { scalar in
+            scalar.isASCII && CharacterSet.alphanumerics.contains(scalar) ? String(scalar) : "-"
+        }.joined()
+        // 檔案系統可能忽略大小寫，先比對實際列出的專案資料夾名稱。
+        if directory != homeDirectory.path, folders.contains(projectFolder), hasTranscript(own.sessionId, in: projectFolder) {
+            return AgentConversation(agent: .claude, id: own.sessionId, directory: directory)
+        }
+        guard folders.contains(where: { hasTranscript(own.sessionId, in: $0) }) else { return nil }
+        return AgentConversation(agent: .claude, id: own.sessionId)
     }
 
     private struct ClaudeRegistration: Decodable {
@@ -64,15 +81,6 @@ struct AgentConversationLocator: Sendable {
         return names.compactMap { name in
             guard name.hasSuffix(".json") else { return nil }
             return Int32(name.dropLast(".json".count))
-        }
-    }
-
-    private func hasClaudeTranscript(_ sessionId: String) -> Bool {
-        let projects = home(".claude/projects")
-        let folders = (try? FileManager.default.contentsOfDirectory(atPath: projects.path)) ?? []
-        return folders.contains { folder in
-            FileManager.default.fileExists(
-                atPath: projects.appendingPathComponent(folder).appendingPathComponent("\(sessionId).jsonl").path)
         }
     }
 
@@ -126,5 +134,23 @@ extension AgentConversation {
         }
         let command = #""${SHELL:-/bin/zsh}" -lic '\#(resume); unset SPLEX_RESUME_CONVERSATION; exec "${SHELL:-/bin/zsh}" -l'"#
         return SessionLaunch(command: command, environment: id.map { [Self.resumeEnvironmentKey: $0] } ?? [:])
+    }
+
+    /// 暫時切到已記錄的 Claude Code 對話目錄，離開後回到 Shell 實際啟動的位置。
+    func resumeLaunch(startingIn startingDirectory: String) -> SessionLaunch {
+        guard agent == .claude, let id, let directory, directory != startingDirectory else { return resumeLaunch }
+        let command = #"""
+            "${SHELL:-/bin/zsh}" -lic '
+            splex_shell_directory=$PWD
+            builtin cd -q "$SPLEX_RESUME_DIRECTORY" 2>/dev/null || builtin cd "$SPLEX_RESUME_DIRECTORY" 2>/dev/null || :
+            claude --resume "$SPLEX_RESUME_CONVERSATION"
+            builtin cd -q "$splex_shell_directory" 2>/dev/null || builtin cd "$splex_shell_directory" 2>/dev/null || :
+            unset SPLEX_RESUME_CONVERSATION SPLEX_RESUME_DIRECTORY
+            exec "${SHELL:-/bin/zsh}" -l'
+            """#
+        return SessionLaunch(command: command, environment: [
+            Self.resumeEnvironmentKey: id,
+            "SPLEX_RESUME_DIRECTORY": directory,
+        ])
     }
 }

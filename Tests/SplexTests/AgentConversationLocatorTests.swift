@@ -31,10 +31,23 @@ final class AgentConversationLocatorTests: XCTestCase {
         XCTAssertNil(locator.conversation(of: .claude, in: process), "還沒有對話內容時沒有可接回的對話")
 
         try write("{}", to: ".claude/projects/-work-app/abc.jsonl")
-        XCTAssertEqual(locator.conversation(of: .claude, in: process), AgentConversation(agent: .claude, id: "abc"))
+        XCTAssertEqual(locator.conversation(of: .claude, in: process),
+                       AgentConversation(agent: .claude, id: "abc", directory: "/work/app"))
 
         let other = AgentProcess(pid: 9999, startedAt: startedAt, workingDirectory: "/work/app")
         XCTAssertNil(locator.conversation(of: .claude, in: other), "別的 pid 不能借用這段對話")
+    }
+
+    func testClaudeEncodesDirectoryFromMatchingTranscriptWithPunctuationAndChinese() throws {
+        let directory = "/private/tmp/專案.a_b"
+        let moved = AgentProcess(pid: 4242, startedAt: startedAt, workingDirectory: directory)
+        try write(#"{"pid":4242,"sessionId":"abc","cwd":"/work/app"}"#, to: ".claude/sessions/4242.json")
+        try write("{}", to: ".claude/projects/-private-tmp----a-b/abc.jsonl")
+
+        let conversation = try XCTUnwrap(locator.conversation(of: .claude, in: moved))
+        XCTAssertEqual(conversation.id, "abc")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(conversation)) as? [String: Any])
+        XCTAssertEqual(json["directory"] as? String, directory)
     }
 
     /// 2.1.319 把對話停放成背景 job：前景登記檔多了 parkedJobId，對話 fork 成新 session 交給背景程序繼續。
@@ -55,7 +68,8 @@ final class AgentConversationLocatorTests: XCTestCase {
         try write(#"{"pid":4242,"sessionId":"front","parkedJobId":"job1"}"#, to: ".claude/sessions/4242.json")
         try write("{}", to: ".claude/projects/-work-app/front.jsonl")
 
-        XCTAssertEqual(locator.conversation(of: .claude, in: process), AgentConversation(agent: .claude, id: "front"),
+        XCTAssertEqual(locator.conversation(of: .claude, in: process),
+                       AgentConversation(agent: .claude, id: "front", directory: "/work/app"),
                        "背景 job 已結束時用前景自己的對話")
     }
 

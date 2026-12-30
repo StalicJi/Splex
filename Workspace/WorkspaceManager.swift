@@ -1099,7 +1099,7 @@ final class WorkspaceManager {
         }
         if conversation != nil { resumesInProgress[newSessionID] = false }
         let firstLaunch = launch ?? backgroundJob.map { ClaudeBackgroundSession.restore(jobID: $0, conversation: conversation) }
-            ?? conversation?.resumeLaunch
+            ?? conversation?.resumeLaunch(startingIn: directory ?? workspace.workingDirectory)
         // 重開後是全新的本機 Shell，還沒按過鍵，點 SSH 項目時可以在同一個區塊連線。
         // 會跑指令的不是閒置的 Shell（接回的 AI 對話、窗格自己的指令、defaultCommand）；SSH 連線由 `markLaunched` 接手。
         let startsPlainShell = firstLaunch == nil
