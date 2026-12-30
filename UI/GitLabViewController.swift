@@ -9,6 +9,7 @@ import AppKit
     func copyGitLabLink(_ sender: Any?)
     func copyGitLabPrompt(_ sender: Any?)
     func openIssueTask(_ sender: Any?)
+    func showIssueBotMenu(_ sender: Any?)
 }
 
 /// 版面數值（spec 4.3）。
@@ -46,6 +47,7 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         #selector(GitLabActions.openGitLabItemInBrowser(_:)),
         #selector(GitLabActions.copyGitLabLink(_:)),
         #selector(GitLabActions.openIssueTask(_:)),
+        #selector(GitLabActions.showIssueBotMenu(_:)),
     ]
 
     /// 不同的置中說明；相同就不重建。
@@ -77,6 +79,20 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
     var onClose: (() -> Void)?
     var handoffRecords: ((String) -> [IssueHandoffRecord])?
     private(set) var latestHandoff: IssueHandoffRecord.Destination?
+    private(set) var handoffSelectionVersion = 0
+    private struct HandoffSelection: Equatable {
+        let source: IssueSource
+        let id: Int
+        let path: String
+
+        init(_ item: GitLabItem) {
+            source = item.source
+            id = item.id
+            path = item.projectPath.lowercased()
+        }
+    }
+    private var handoffSelection: HandoffSelection?
+    private var handoffRowsSelection: IssueCommentTarget?
 
     private let gitLabBoard: GitLabBoard
     private let gitHubBoard: GitLabBoard
@@ -310,31 +326,28 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
               let handoff = IssueHandoff(item: item, introduction: "請處理這張 \(item.source.displayName) 單：") else {
             return nil
         }
+        return .init(handoff: handoff, directory: appliedDirectory,
+                     checkRepository: repositoryCheck(for: handoff.target))
+    }
+
+    func repositoryCheck(for target: IssueCommentTarget) -> @MainActor (String) async -> String? {
         let settings = IssueScopeSettings(gitLabBaseURL: settings().gitLabBaseURL, isGitHubEnabled: true)
-        return .init(handoff: handoff, directory: appliedDirectory, checkRepository: { [resolver] directory in
+        return { [resolver] directory in
             let scope = await resolver.freshScope(for: directory, settings: settings)
-            let target = handoff.target
-            let mismatch = "這個 repository 不是 \(target.projectPath)，不能用來處理這張單。"
-            switch scope {
-            case .project(let source, let path):
-                return source == target.source && path.caseInsensitiveCompare(target.projectPath) == .orderedSame
-                    ? nil : mismatch
-            case .unsupportedHost:
-                return mismatch
-            default:
-                return "無法確認這個 repository 的 origin，請再試一次。"
-            }
-        })
+            return IssueHandoff.repositoryProblem(scope, target: target)
+        }
     }
 
     func reloadHandoffs() {
         guard isViewLoaded else { return }
-        if isOpen && isScopePending && currentBoard == nil {
+        let shown = isOpen ? currentBoard?.selectedItem.map(IssueCommentTarget.init(item:)) : nil
+        if isScopePending && (shown == nil || shown == handoffRowsSelection) {
             latestHandoff = nil
             detailView.handoffs.setNavigationEnabled(false)
             return
         }
-        // 待定期間仍可能顯示或切換舊範圍的單，紀錄要跟著實際畫出的單。
+        handoffRowsSelection = shown
+        // 待定期間切換舊範圍的單時，紀錄跟著實際畫出的單，仍停用導覽。
         let records = isOpen
             ? currentBoard?.selectedItem.flatMap(IssueHandoff.webURL(for:)).flatMap { handoffRecords?($0) } ?? []
             : []
@@ -620,6 +633,11 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
 
     private func render() {
         guard isViewLoaded else { return }
+        let selection = isOpen ? selectedItem.map(HandoffSelection.init) : nil
+        if selection != handoffSelection {
+            handoffSelection = selection
+            handoffSelectionVersion += 1
+        }
         detailView.setActionsEnabled(!isScopePending && selectedItem != nil, canOpenTask: canOpenIssueTask)
         reloadHandoffs()
         refreshButton.isEnabled = canRefresh

@@ -17,6 +17,7 @@ private final class RecordingActions: NSResponder, GitLabActions {
     func copyGitLabLink(_ sender: Any?) { received.append(#selector(GitLabActions.copyGitLabLink(_:))) }
     func copyGitLabPrompt(_ sender: Any?) { received.append(#selector(GitLabActions.copyGitLabPrompt(_:))) }
     func openIssueTask(_ sender: Any?) { received.append(#selector(GitLabActions.openIssueTask(_:))) }
+    func showIssueBotMenu(_ sender: Any?) { received.append(#selector(GitLabActions.showIssueBotMenu(_:))) }
 }
 
 @MainActor
@@ -1566,14 +1567,14 @@ final class GitLabViewTests: XCTestCase {
         let recorder = RecordingActions()
         controller.nextResponder = recorder
 
-        let titles = ["重新整理", "關閉", "拷貝成 prompt", "在瀏覽器開啟", "拷貝連結", "開任務…"]
+        let titles = ["重新整理", "關閉", "拷貝成 prompt", "在瀏覽器開啟", "拷貝連結", "開任務…", "交給 Bot"]
         for title in titles {
             let target = try button(title, in: controller.view)
             let action = try XCTUnwrap(target.action, title)
             XCTAssertTrue(GitLabViewController.buttonActions.contains(action), "\(title) 的 action 不在 buttonActions")
             XCTAssertNil(target.target, "\(title) 的 target 要是 nil")
         }
-        XCTAssertEqual(GitLabViewController.buttonActions.count, 6)
+        XCTAssertEqual(GitLabViewController.buttonActions.count, 7)
 
         // nil target 的動作沿 responder chain 找人：從按鈕往上走，直到有人接。
         let promptButton = try button("拷貝成 prompt", in: controller.view)

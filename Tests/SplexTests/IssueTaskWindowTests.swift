@@ -841,7 +841,7 @@ private final class IssueTaskFocusView: NSView {
     override var acceptsFirstResponder: Bool { true }
 }
 
-private actor ControlledIssueOrigin: IssueLocationProbing {
+actor ControlledIssueOrigin: IssueLocationProbing {
     private var origins: [String: OriginLookup] = [:]
     private var counts: [String: Int] = [:]
     private var holds: Set<String> = []
@@ -868,4 +868,13 @@ private actor ControlledIssueOrigin: IssueLocationProbing {
     }
 
     func sshHostname(for host: String) async -> String? { nil }
+}
+
+extension IssueTaskWindowTests {
+    func testDetailOffersTheBotHandoffEntry() async throws {
+        try await prepare()
+        let action = try button("交給 Bot", in: content.gitLab.detailView)
+        XCTAssertTrue(action.isEnabled)
+        XCTAssertEqual(action.accessibilityLabel(), "交給 Bot")
+    }
 }

@@ -260,6 +260,7 @@ enum MainMenu {
         menu.addItem(item("有未讀的專案…", #selector(MainWindowController.showIssueProjectsMenu(_:)), ""))
         menu.addItem(item("重新整理", #selector(MainWindowController.refreshGitLab(_:)), "r"))
         menu.addItem(item("開任務…", #selector(MainWindowController.openIssueTask(_:)), ""))
+        menu.addItem(item("交給 Bot…", #selector(MainWindowController.showIssueBotMenu(_:)), ""))
         menu.addItem(item("前往最近的交辦", #selector(MainWindowController.goToLatestIssueHandoff(_:)), ""))
         menu.addItem(item("在瀏覽器開啟", #selector(MainWindowController.openGitLabItemInBrowser(_:)), "\r"))
         menu.addItem(item("拷貝連結", #selector(MainWindowController.copyGitLabLink(_:)), ""))

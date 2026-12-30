@@ -12,8 +12,16 @@ final class BotChatView: NSView, NSTextViewDelegate {
     var botID: BotID? { if case .bot(let id) = selection { id } else { nil } }
     var groupID: BotGroupID? { if case .group(let id) = selection { id } else { nil } }
     private struct Draft {
-        var text = ""
+        var text: String
         var target: ReplyTarget?
+        var issues: AttachedIssues?
+
+        static let empty = Draft(text: "", target: nil, issues: nil)
+    }
+
+    private struct AttachedIssues {
+        let project: ProjectID
+        var urls: [String]
     }
 
     private struct ReplyTarget {
@@ -24,9 +32,22 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
     private var drafts: [BotSelection: Draft] = [:]
     private var replyTarget: ReplyTarget?
+    private var attachedIssues: AttachedIssues?
+    private var currentDraft: Draft {
+        Draft(text: composer.string, target: replyTarget, issues: attachedIssues)
+    }
+
+    private var projectChanged: Bool {
+        guard let attachedIssues, let selection else { return false }
+        let project = switch selection {
+        case .bot(let id): center.bots.first { $0.id == id }?.projectID
+        case .group(let id): center.groups.first { $0.id == id }?.projectID
+        }
+        return project != attachedIssues.project
+    }
     private var members: [BotGroupMemberPresentation] = []
     private let draftUndo = UndoManager()
-    private var followingReply = false
+    private var followingDraftAction = false
     private var rendered: [RenderedRow] = []
     private(set) var markdownParseCount = 0
     var heightMeasurementCount: Int { messages.measurementCount }
@@ -58,6 +79,9 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private let recipient = BotChatColors.secondaryLabel("", wraps: true)
     private lazy var editButton = BotUI.button("編輯") { [weak self] in self?.onEdit?() }
     private let feedback = BotChatColors.secondaryLabel("", wraps: true)
+    private let issueReminder = BotChatColors.secondaryLabel("單據內容是別人寫的，送出前請先看過。", wraps: true)
+    private var issueLayout: [NSLayoutConstraint] = []
+    private var standardInputHeight: NSLayoutConstraint!
     private(set) lazy var sendButton = BotUI.button("送出 ⌘↩") { [weak self] in self?.send() }
     private var actionError: String?
     private var positionBeforeResize: HistoryPosition?
@@ -150,9 +174,15 @@ final class BotChatView: NSView, NSTextViewDelegate {
 
         let input = NSStackView(views: [inputScroll, sendButton])
         input.alignment = .centerY
-        inputScroll.heightAnchor.constraint(equalToConstant: 56).isActive = true
+        standardInputHeight = inputScroll.heightAnchor.constraint(equalToConstant: 56)
+        standardInputHeight.isActive = true
+        let expandedHeight = inputScroll.heightAnchor.constraint(equalToConstant: 200)
+        expandedHeight.priority = .defaultLow
+        issueLayout = [inputScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 56),
+                       history.heightAnchor.constraint(greaterThanOrEqualToConstant: 80), expandedHeight]
         sendButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let footer = BotUI.column([input, recipient, feedback], spacing: Spacing.tight)
+        issueReminder.isHidden = true
+        let footer = BotUI.column([input, recipient, issueReminder, feedback], spacing: Spacing.tight)
         let footerArea = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
         footerArea.addSubview(footer)
@@ -167,7 +197,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
             footer.bottomAnchor.constraint(equalTo: footerArea.bottomAnchor, constant: -Spacing.gutter),
             input.widthAnchor.constraint(equalTo: footer.widthAnchor),
         ])
-        for note in [recipient, feedback] {
+        for note in [recipient, issueReminder, feedback] {
             note.widthAnchor.constraint(lessThanOrEqualTo: input.widthAnchor).isActive = true
         }
 
@@ -226,7 +256,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
             if switching {
                 saveDraft()
                 selection = next
-                replaceDraft(with: drafts[next] ?? Draft())
+                replaceDraft(with: drafts[next] ?? .empty)
                 actionError = nil
             }
             if case .group(let groupMembers) = avatar { members = groupMembers } else { members = [] }
@@ -270,6 +300,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         finishSynchronousTyping()
         composer.string = draft.text
         replyTarget = draft.target
+        attachedIssues = draft.issues
         draftUndo.removeAllActions()
     }
 
@@ -279,13 +310,30 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let current = composer.string as NSString
         let range = replyTarget?.range ?? NSRange(location: 0, length: 0)
         let text = current.replacingCharacters(in: range, with: target.prefix)
-        applyReply(Draft(text: text, target: target), selection: NSRange(location: target.range.length, length: 0))
+        applyDraft(Draft(text: text, target: target, issues: attachedIssues),
+                   selection: NSRange(location: target.range.length, length: 0), action: "回覆")
         focus()
     }
 
-    private func applyReply(_ draft: Draft, selection: NSRange) {
+    func attachIssue(_ handoff: IssueHandoff, project: ProjectID) {
+        guard selection != nil, !projectChanged, !composer.hasMarkedText() else { return }
+        var draft = currentDraft
+        var issues = draft.issues ?? AttachedIssues(project: project, urls: [])
+        if issues.urls.contains(handoff.url) {
+            if draft.text.contains(handoff.url) { return }
+        } else {
+            issues.urls.append(handoff.url)
+        }
+        if !draft.text.isEmpty { draft.text += "\n\n" }
+        draft.text += handoff.prompt
+        draft.issues = issues
+        applyDraft(draft, selection: NSRange(location: draft.text.utf16.count, length: 0), action: "交給 Bot")
+    }
+
+    private func applyDraft(_ draft: Draft, selection: NSRange, action: String) {
         composer.breakUndoCoalescing()
-        let previous = Draft(text: composer.string, target: replyTarget)
+        finishSynchronousTyping()
+        let previous = currentDraft
         let previousSelection = composer.selectedRange()
         let userAction = !draftUndo.isUndoing && !draftUndo.isRedoing
         if userAction {
@@ -293,33 +341,41 @@ final class BotChatView: NSView, NSTextViewDelegate {
             draftUndo.beginUndoGrouping()
         }
         draftUndo.registerUndo(withTarget: self) { view in
-            MainActor.assumeIsolated { view.applyReply(previous, selection: previousSelection) }
+            MainActor.assumeIsolated { view.applyDraft(previous, selection: previousSelection, action: action) }
         }
-        draftUndo.setActionName("回覆")
+        draftUndo.setActionName(action)
         if userAction {
             draftUndo.endUndoGrouping()
             draftUndo.groupsByEvent = true
-            followingReply = true
+            followingDraftAction = true
             RunLoop.main.perform { [weak self] in
                 MainActor.assumeIsolated {
                     self?.finishSynchronousTyping()
-                    self?.followingReply = false
+                    self?.followingDraftAction = false
                 }
             }
         }
-        composer.textStorage?.setAttributedString(NSAttributedString(string: draft.text, attributes: [
-            .font: NSFont.systemFont(ofSize: ReadingType.bodySize), .foregroundColor: NSColor.labelColor,
-        ]))
-        composer.setSelectedRange(selection)
-        replyTarget = draft.target
-        textDidChange(Notification(name: NSText.didChangeNotification))
+        preservingHistoryPosition {
+            composer.textStorage?.setAttributedString(NSAttributedString(string: draft.text, attributes: [
+                .font: NSFont.systemFont(ofSize: ReadingType.bodySize), .foregroundColor: NSColor.labelColor,
+            ]))
+            composer.setSelectedRange(selection)
+            replyTarget = draft.target
+            attachedIssues = draft.issues
+            composerDidChange()
+        }
     }
 
     func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
         guard textView === composer else { return true }
+        if attachedIssues != nil, !composer.hasMarkedText(), !draftUndo.isUndoing, !draftUndo.isRedoing,
+           replacementString == "", range.length == composer.string.utf16.count, range.length > 0 {
+            applyDraft(.empty, selection: NSRange(location: 0, length: 0), action: "清空")
+            return false
+        }
         if let target = replyTarget, range.location < target.range.length { replyTarget = nil }
         // 同一個事件內接續輸入時，AppKit 的自動分組可能還在等事件結束。
-        if followingReply, draftUndo.groupingLevel == 0 {
+        if followingDraftAction, draftUndo.groupingLevel == 0 {
             draftUndo.groupsByEvent = false
             draftUndo.beginUndoGrouping()
         }
@@ -340,43 +396,65 @@ final class BotChatView: NSView, NSTextViewDelegate {
     func focus() { window?.makeFirstResponder(composer) }
 
     func textDidChange(_ notification: Notification) {
+        preservingHistoryPosition { composerDidChange() }
+    }
+
+    private func composerDidChange() {
         finishSynchronousTyping()
         if let target = replyTarget, !composer.string.hasPrefix(target.prefix) { replyTarget = nil }
+        if composer.string.isEmpty, !composer.hasMarkedText() { attachedIssues = nil }
         actionError = nil
-        preservingHistoryPosition { updateComposer() }
+        updateComposer()
     }
 
     func send() {
-        guard let selection, sendButton.isEnabled, !composer.hasMarkedText() else { return }
-        do {
-            switch selection {
-            case .bot(let id): try center.send(composer.string, to: id)
-            case .group(let id): try work?.send(composer.string, in: id, preferred: replyTarget?.id)
+        guard let selection, sendButton.isEnabled, !composer.hasMarkedText(), !projectChanged else { return }
+        preservingHistoryPosition {
+            do {
+                switch selection {
+                case .bot(let id): try center.send(composer.string, to: id, issueURLs: attachedIssues?.urls)
+                case .group(let id): try work?.send(composer.string, in: id, preferred: replyTarget?.id,
+                                                    issueURLs: attachedIssues?.urls)
+                }
+                replaceDraft(with: .empty)
+                drafts[selection] = nil
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
             }
-            replaceDraft(with: Draft())
-            drafts[selection] = nil
-            actionError = nil
-        } catch {
-            actionError = error.localizedDescription
+            updateComposer()
         }
-        preservingHistoryPosition { updateComposer() }
     }
 
     private func saveDraft() {
-        if let selection { drafts[selection] = composer.string.isEmpty ? nil : Draft(text: composer.string, target: replyTarget) }
+        if let selection { drafts[selection] = composer.string.isEmpty ? nil : currentDraft }
     }
 
     private func updateComposer() {
         guard let selection else { return }
+        let hasIssue = attachedIssues != nil
+        if hasIssue == standardInputHeight.isActive {
+            if hasIssue {
+                standardInputHeight.isActive = false
+                NSLayoutConstraint.activate(issueLayout)
+            } else {
+                NSLayoutConstraint.deactivate(issueLayout)
+                standardInputHeight.isActive = true
+            }
+        }
+        issueReminder.isHidden = !hasIssue
+        let wrongProject = projectChanged
         let queued = center.status(in: selection.conversation).hasQueuedMessage
         let tooLong = composer.string.count > BotPrompt.messageLimit
         let first = groupID.flatMap { work?.recipient(of: composer.string, in: $0, preferred: replyTarget?.id) }
         recipient.stringValue = first.map { "\($0.name)先回覆" } ?? ""
         recipient.isHidden = first == nil
-        sendButton.isEnabled = !queued && !tooLong && !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        sendButton.isEnabled = !wrongProject && !queued && !tooLong
+            && !composer.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let projectHint = wrongProject ? "這個 Bot 已經換了專案，請清空後重新交辦。" : nil
         let hint = actionError ?? (queued ? BotActionError.queueFull.localizedDescription
                                     : tooLong ? BotActionError.longMessage.localizedDescription : nil)
-        feedback.stringValue = [hint, center.persistenceError].compactMap { $0 }.joined(separator: "\n")
+        feedback.stringValue = [projectHint, hint, center.persistenceError].compactMap { $0 }.joined(separator: "\n")
         feedback.isHidden = feedback.stringValue.isEmpty
     }
 
@@ -453,10 +531,14 @@ final class BotChatView: NSView, NSTextViewDelegate {
         return RenderedRow(id: row.id, content: row.content, view: view, actions: actions)
     }
 
+    private var historyBottomEdge: CGFloat {
+        if attachedIssues != nil, let last = rendered.last?.view { return last.frame.maxY }
+        return history.documentView?.bounds.height ?? 0
+    }
+
     private func historyPosition(anchoringText: Bool = false) -> HistoryPosition {
         let clip = history.contentView
-        let height = history.documentView?.bounds.height ?? 0
-        let followsBottom = height - clip.bounds.maxY < 2
+        let followsBottom = historyBottomEdge - clip.bounds.maxY < 2
         let anchor = followsBottom ? nil : messages.anchor(at: clip.bounds.minY)
         let text = anchoringText && (anchor?.bounds.height ?? 0) > clip.bounds.height
             ? rendered.first(where: { $0.view === anchor })?.turn?.replyTextView : nil
@@ -482,7 +564,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private func restoreHistoryPosition(_ position: HistoryPosition, forceBottom: Bool = false) {
         history.layoutSubtreeIfNeeded()
         let clip = history.contentView
-        let bottom = max(0, (history.documentView?.bounds.height ?? 0) - clip.bounds.height)
+        let bottom = max(0, historyBottomEdge - clip.bounds.height)
         var y = position.origin.y
         if let textY = position.text?.origin(in: clip) {
             y = textY

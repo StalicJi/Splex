@@ -230,7 +230,7 @@ final class BotCenter {
     @discardableResult
     func send(
         _ content: String, to botID: BotID, in conversation: BotConversationID? = nil,
-        from sender: BotSender = .user, options: BotTurnOptions = .init(),
+        from sender: BotSender = .user, options: BotTurnOptions = .init(), issueURLs: [String]? = nil,
         onFinish: ((BotMessage, Data?) -> Void)? = nil
     ) throws -> BotMessageID {
         try ensureOpen()
@@ -240,7 +240,7 @@ final class BotCenter {
         guard content.count <= BotPrompt.messageLimit else { throw BotActionError.longMessage }
         guard pending[conversation] == nil else { throw BotActionError.queueFull }
         let message = BotMessage(id: BotMessageID(), botID: botID, sender: sender, content: content,
-                                 time: Date(), state: .queued, workID: options.workID)
+                                 time: Date(), state: .queued, workID: options.workID, issueURLs: issueURLs)
         document.conversations[conversation, default: []].append(message)
         pending[conversation] = Pending(message: message, options: options, onFinish: onFinish)
         startNext(in: conversation)
@@ -252,7 +252,8 @@ final class BotCenter {
     func retry(_ id: BotMessageID, in conversation: BotConversationID, options: BotTurnOptions = .init()) throws -> BotMessageID {
         guard let message = messages(in: conversation).first(where: { $0.id == id }) else { throw BotActionError.missingMessage }
         guard [.failed, .stopped, .interrupted].contains(message.state) else { throw BotActionError.cannotRetry }
-        return try send(message.content, to: message.botID, in: conversation, from: message.sender, options: options)
+        return try send(message.content, to: message.botID, in: conversation, from: message.sender,
+                        options: options, issueURLs: message.issueURLs)
     }
 
     func stop(_ conversation: BotConversationID) {
@@ -415,14 +416,31 @@ final class BotCenter {
     private func remember(_ value: String, for id: BotMessageID, in conversation: BotConversationID) -> (Bool, String?) {
         let line = value.split(whereSeparator: \.isNewline).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !line.isEmpty, let message = messages(in: conversation).first(where: { $0.id == id }),
-              message.sender.kind == .user, let index = try? botIndex(message.botID) else { return (false, nil) }
+        let turns = messages(in: conversation)
+        guard !line.isEmpty, let position = turns.firstIndex(where: { $0.id == id }),
+              turns[position].sender.kind == .user, let index = try? botIndex(turns[position].botID) else { return (false, nil) }
+        if hasRecentIssue(in: turns, at: position) {
+            return (false, "最近的對話附有單據，這次沒有加到記憶。需要時請到右側「記憶」自己加。")
+        }
         let bot = bots[index]
         if let reason = editRestriction?(bot) { return (false, reason) }
         let memory = bot.memory + (bot.memory.isEmpty || bot.memory.last?.isNewline == true ? "" : "\n") + line
         guard memory.count <= Self.memoryLimit else { return (false, "記憶最多 8,000 字，這次未加入。") }
         document.bots[index].memory = memory
         return (true, nil)
+    }
+
+    private func hasRecentIssue(in turns: [BotMessage], at position: Int) -> Bool {
+        if turns[position].issueURLs?.isEmpty == false { return true }
+        // 用未轉義字數估算，涵蓋提示詞可能帶入的最後一筆（含只帶入尾端的情況）。
+        var remaining = BotPrompt.historyLimit
+        for turn in turns[..<position].reversed() where turn.state == .completed {
+            if turn.issueURLs?.isEmpty == false { return true }
+            remaining -= turn.content.count
+            if let reply = turn.reply, turn.responder != nil { remaining -= reply.count }
+            if remaining < 0 { break }
+        }
+        return false
     }
 
     private func stopPending(_ conversation: BotConversationID) {

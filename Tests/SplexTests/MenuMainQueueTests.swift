@@ -118,3 +118,78 @@ final class MenuMainQueueTests: XCTestCase {
         return root.subviews.flatMap { [$0 as? View].compactMap { $0 } + descendants(of: type, in: $0) }
     }
 }
+
+extension MenuMainQueueTests {
+    func testIssueBotMenuTracksFromMenuBarMouseDownAndKeyboard() async throws {
+        let fixture = try await BotWorkFixture()
+        let host = try await issueBotWindow(fixture)
+        let entry = try host.entry
+        let menuItem = try host.menuItem("交給 Bot…")
+        let taskItem = try host.menuItem("開任務…")
+        XCTAssertTrue(menuItem.keyEquivalent.isEmpty)
+        XCTAssertEqual(host.controller.validateMenuItem(menuItem), host.controller.validateMenuItem(taskItem))
+        XCTAssertEqual(entry.accessibilityLabel(), "交給 Bot")
+        XCTAssertTrue(entry.accessibilityHelp()?.contains("選單") == true)
+        host.controller.toggleGitLab(nil)
+        XCTAssertFalse(host.controller.validateMenuItem(menuItem))
+        try await host.open()
+
+        let scroll = host.content.gitLab.detailView.scrollView
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: scroll.documentView?.bounds.height ?? 0))
+        scroll.reflectScrolledClipView(clip)
+        let contentView = try XCTUnwrap(host.window.contentView)
+        let clickPoint = entry.convert(NSPoint(x: 10, y: 5), to: nil)
+        let mouse = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: clickPoint, modifierFlags: [],
+            timestamp: 0, windowNumber: host.window.windowNumber, context: nil, eventNumber: 8, clickCount: 1, pressure: 1))
+        var contents: [[String]] = []
+        entry.target = host.controller
+        defer { entry.target = nil }
+        for mode in ["選單列", "滑鼠", "鍵盤"] {
+            let probe = TrackingProbe()
+            host.controller.presentIssueBotMenu = { menu, event, point, view in
+                contents.append(menu.items.map(\.title))
+                switch mode {
+                case "選單列":
+                    let rect = host.window.contentLayoutRect
+                    XCTAssertTrue(view === contentView)
+                    XCTAssertEqual(point.x, rect.maxX - menu.size.width - Spacing.gutter, accuracy: 1)
+                    XCTAssertEqual(point.y, rect.maxY - Spacing.small, accuracy: 1)
+                    XCTAssertNil(event)
+                case "滑鼠":
+                    XCTAssertTrue(event === mouse)
+                    XCTAssertTrue(view === entry)
+                    XCTAssertEqual(point, entry.convert(clickPoint, from: nil))
+                default:
+                    XCTAssertNil(event)
+                    XCTAssertTrue(view === entry)
+                    XCTAssertEqual(point.y, entry.isFlipped ? entry.bounds.maxY + 1 : entry.bounds.minY - 1)
+                }
+                probe.track()
+            }
+            switch mode {
+            case "選單列": try host.activate(menuItem)
+            case "滑鼠": RunLoop.afterCurrentEvent { entry.mouseDown(with: mouse) }
+            default: entry.performClick(nil)
+            }
+            try await fixture.wait { probe.mainQueueRan != nil }
+            XCTAssertEqual(probe.mainQueueRan, true, mode)
+        }
+        XCTAssertEqual(contents.count, 3)
+        XCTAssertEqual(contents[0], contents[1])
+        XCTAssertEqual(contents[0], contents[2])
+        XCTAssertTrue(contents[0].contains { $0.hasPrefix(fixture.group.name + "\t") })
+        let count = contents.count
+        let sheet = NSPanel()
+        host.window.beginSheet(sheet, completionHandler: nil)
+        try host.activate(menuItem)
+        await host.drainChoice()
+        XCTAssertEqual(contents.count, count)
+        host.window.endSheet(sheet)
+
+        let bad = try await issueBotWindow(try await BotWorkFixture(), invalidURL: true)
+        XCTAssertFalse(try bad.entry.isEnabled)
+        XCTAssertEqual(try bad.entry.toolTip, "這張單沒有可用的網址")
+        XCTAssertFalse(bad.controller.validateMenuItem(try bad.menuItem("交給 Bot…")))
+    }
+}

@@ -1,7 +1,10 @@
 import AppKit
 
 struct IssueHandoffRecord: Equatable {
-    enum Destination: Equatable { case workspace(WorkspaceID) }
+    enum Destination: Equatable {
+        case workspace(WorkspaceID)
+        case conversation(BotSelection)
+    }
 
     let createdAt: Date
     let title: String
@@ -28,12 +31,13 @@ final class IssueHandoffListView: NSStackView {
             title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let status = NSTextField(labelWithString: record.status)
             status.font = Typography.text
-            status.textColor = .secondaryLabelColor
+            status.textColor = BotChatColors.secondary
             var views: [NSView] = [title, status]
-            if record.destination != nil {
-                let button = GitLabTextButton(title: "前往", action: #selector(navigate(_:)), target: self)
+            if let destination = record.destination {
+                let action = if case .conversation = destination { "開啟對話" } else { "前往" }
+                let button = GitLabTextButton(title: action, action: #selector(navigate(_:)), target: self)
                 button.tag = index
-                button.setAccessibilityLabel("前往\(record.title)")
+                button.setAccessibilityLabel("\(action)\(record.title)")
                 views.append(button)
             }
             let spacer = NSView()
