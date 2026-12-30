@@ -18,22 +18,27 @@ final class BotWorkPanelTests: XCTestCase {
         try botButton(work.brief.title, in: panel).performClick(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         let labels = botViews(NSTextField.self, in: panel).map(\.stringValue)
-        for phrase in ["派工內容", work.brief.items[0], "退回紀錄（1 次）", "測試結果", "第 1 輪", "第 2 輪",
+        for phrase in ["交辦內容", work.brief.items[0], "第 1 次退回", "經過", "第 1 輪", "第 2 輪",
                        "檢查結果不適用", "沿用上一輪", "第 3 輪", "沒有設定", "未開啟自動檢查",
-                       "無法開始檢查", "檢查已停止", "逾時", "尚未執行檢查", "差異", "+4  −2", "任務已不在"] {
+                       "無法開始檢查", "檢查已停止", "逾時", "尚未執行檢查", "差異", "+4  −2", "任務已不在",
+                       "總監 → 主程", "基底 main · aaaaaaaaaaaa", "未提交修改未帶入", "二進位檔", "模擬單元測試 · 失敗 · 2 秒"] {
             XCTAssertTrue(labels.contains { $0.contains(phrase) }, phrase)
         }
         try botButton("展開輸出", in: panel).performClick(nil)
         XCTAssertTrue(botViews(NSTextField.self, in: panel).contains { $0.stringValue == "模擬失敗輸出" })
         let clip = panel.scroll.contentView
+        XCTAssertTrue(window.makeFirstResponder(try botButton("編輯檢查…", in: panel)))
         clip.scroll(to: NSPoint(x: 0, y: 120))
         fixture.center.updateWorks { works in
             let index = works.firstIndex { $0.id == work.id }!
             works[index].reason = "背景更新了工作紀錄"
+            works[index].rounds.append(.init(startedAt: Date()))
         }
         XCTAssertEqual(panel.selectedWork, work.id)
         XCTAssertEqual(clip.bounds.minY, 120, accuracy: 1)
         XCTAssertTrue(botViews(NSTextField.self, in: panel).contains { $0.stringValue == "模擬失敗輸出" })
+        XCTAssertTrue(window.firstResponder === (try botButton("編輯檢查…", in: panel)))
+        XCTAssertEqual(try botButton("收起輸出", in: panel).accessibilityLabel(), "第 1 輪第 1 項輸出")
         XCTAssertFalse(controller.validateMenuItem(try groupAction(.openReview)))
     }
 
@@ -61,6 +66,17 @@ final class BotWorkPanelTests: XCTestCase {
         try development.develop()
         try await f.runner(1).review(.pass)
         try await f.waitForState(.awaitingDecision, plan)
+        let clip = panel.scroll.contentView
+        let reviewButton = try botButton("開啟審閱", in: panel)
+        XCTAssertTrue(clip.bounds.insetBy(dx: -1, dy: -1).contains(reviewButton.convert(reviewButton.bounds, to: clip)))
+        let document = try XCTUnwrap(panel.scroll.documentView)
+        let labels = botViews(NSTextField.self, in: panel)
+        let positions = try ["Modbus V2", "等你決定", "交辦內容", "經過", "差異"].map { title in
+            let label = try XCTUnwrap(labels.first { $0.stringValue == title })
+            return label.convert(label.bounds, to: document).minY
+        }
+        XCTAssertEqual(positions, positions.sorted())
+        XCTAssertTrue((positions[1]..<positions[2]).contains(reviewButton.convert(reviewButton.bounds, to: document).minY))
         try botButton("開啟審閱", in: panel).performClick(nil)
         XCTAssertEqual(f.workspaces.selectedWorkspace?.id, task.workspaceID)
         XCTAssertEqual(f.tasks.task(task.id)?.state, .reviewing)
@@ -103,9 +119,10 @@ func addSimulatedHistory(to f: BotWorkFixture) -> BotWork {
     first.check = .finished(failed)
     var reused = BotWorkRound(startedAt: Date(), check: first.check, checkApplies: false)
     reused.changes = (1...30).map { BotReviewFile(path: "Sources/模擬資料/DelayField\($0).swift", insertions: 4, deletions: 2) }
+    reused.changes?.append(.init(path: "模擬圖檔.png", insertions: nil, deletions: nil))
     var approved = BotWork(id: BotWorkID(), groupID: f.group.id, brief: BotWorkTestSupport.brief, createdAt: Date(),
                            taskID: TaskID(), base: .init(branch: "main", commit: String(repeating: "a", count: 40),
-                                                        hasUncommittedChanges: false),
+                                                        hasUncommittedChanges: true),
                            state: .awaitingDecision, rejectionCount: 1, rounds: [first, reused])
     var timedOut = failed
     timedOut.steps[0].state = .timedOut
@@ -212,5 +229,142 @@ extension BotWorkPanelTests {
         XCTAssertTrue(try botContent(window).isShowingBotChat)
         controller.cancelOperation(nil)
         XCTAssertFalse(try botContent(window).isShowingBotChat)
+    }
+}
+
+extension BotWorkPanelTests {
+    func testTimelineFollowsLiveWorkThroughStopsQueueInterjectionAndRepair() async throws {
+        let f = try await BotWorkFixture()
+        let check = ProjectCheck(id: CheckID(), name: "模擬檢查", command: "true")
+        f.workspaces.saveCheckSettings(.init(checks: [check]), forRepository: f.repository.path)
+        var checkRunners: [FakeTaskCheckRunner] = []
+        let controller = try groupWindow(f, makeCheck: {
+            let runner = FakeTaskCheckRunner()
+            checkRunners.append(runner)
+            return runner
+        })
+        let window = try XCTUnwrap(controller.window)
+        let coordinator = try XCTUnwrap(controller.botWork)
+        let id = try f.plan(start: false)
+        controller.showBotGroup(f.group.id)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: window.contentView).first)
+        try botButton(BotWorkTestSupport.brief.title, in: panel).performClick(nil)
+        func label(_ text: String) throws -> NSTextField {
+            try XCTUnwrap(botViews(NSTextField.self, in: panel).last { $0.stringValue == text }, text)
+        }
+        func time(for title: String) throws -> NSTextField {
+            try XCTUnwrap(botViews(NSTextField.self, in: label(title).superview).last)
+        }
+        func assertOnlyLastNodeIsRunning(file: StaticString = #filePath, line: UInt = #line) {
+            let timeline = botViews(BotWorkTimelineView.self, in: panel).first
+            let badges = botViews(StatusBadge.self, in: timeline)
+            XCTAssertEqual(badges.filter { $0.status == .running }.count, 1, file: file, line: line)
+            XCTAssertEqual(badges.last?.status, .running, file: file, line: line)
+        }
+        func resume(_ note: String = "") throws {
+            try botButton("繼續…", in: panel).performClick(nil)
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            try XCTUnwrap(botViews(NSTextView.self, in: sheet.contentView).first).string = note
+            try botButton("繼續", in: sheet.contentView).performClick(nil)
+        }
+        func stop(_ runner: BotFakeRunner? = nil) async throws {
+            try botButton("停止", in: panel).performClick(nil)
+            runner?.finish(.stopped)
+            try await f.wait { coordinator.actions(for: id).contains(.resume) }
+            _ = try label("停下")
+        }
+
+        let peer = try await f.tasks.create(.init(repositoryRoot: f.repository.path, baseBranch: "main",
+                                                  name: "先執行的檢查", prompt: "測試佇列"))
+        controller.taskChecks.toggleRun(peer)
+        defer {
+            coordinator.stop(id)
+            controller.taskChecks.stop(peer)
+            f.runners.last?.finish(.stopped)
+        }
+        try botButton("派工", in: panel).performClick(nil)
+        let first = try await f.runner(0)
+        XCTAssertTrue(try time(for: "主程開發中").stringValue.hasSuffix(" 秒"))
+        try await stop(first)
+        try resume("模擬續作話語")
+        let developer = try await f.runner(1)
+        _ = try label("模擬續作話語")
+        try f.write("sample.txt", "模擬差異\n", in: developer.request?.directory)
+        try developer.develop()
+        let task = try f.task(id)
+        try await f.wait { controller.taskChecks.status(of: task.id).queuedBehind == peer }
+        assertOnlyLastNodeIsRunning()
+        XCTAssertEqual(try time(for: "檢查中").stringValue, "")
+        let completedDevelopment = try XCTUnwrap(coordinator.work(id)?.rounds.last?.developedAt)
+        let saved = try BotRepository.decode(Data(contentsOf: f.botStore.fileURL))
+        XCTAssertEqual(saved.works.first { $0.id == id }?.rounds.last?.developedAt?.timeIntervalSince1970,
+                       completedDevelopment.timeIntervalSince1970.rounded(.down))
+        let developmentTime = try XCTUnwrap(time(for: "開發完成").toolTip)
+        try await stop()
+        try resume()
+        try await f.wait { controller.taskChecks.status(of: task.id).queuedBehind == peer }
+        await controller.taskChecks.stopAndWait(peer)
+        let chat = try XCTUnwrap(controller.botChat)
+        chat.composer.string = "請問檢查的用途"
+        chat.textDidChange(Notification(name: NSText.didChangeNotification, object: chat.composer))
+        chat.send()
+        let interjection = try await f.runner(2)
+        try await f.wait { checkRunners.count == 2 && checkRunners[1].isRunning }
+        checkRunners[1].finish(.passed)
+        try await f.waitForState(.reviewing, id)
+        XCTAssertEqual(try time(for: "總監審查中").stringValue, "")
+        let checkRound = try XCTUnwrap(coordinator.work(id)?.rounds.last)
+        XCTAssertNil(checkRound.developedAt)
+        XCTAssertNil(checkRound.developerReply)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(checkRound.check?.run?.finishedAt), completedDevelopment)
+        XCTAssertNotNil(try time(for: "檢查通過").toolTip)
+
+        try interjection.finish(reply: BotLeadReply(reply: "說明檢查", remember: "", work: nil, plans: []))
+        let review = try await f.runner(3)
+        let clock = try time(for: "總監審查中")
+        let initial = clock.stringValue
+        XCTAssertFalse(initial.isEmpty)
+        assertOnlyLastNodeIsRunning()
+        XCTAssertTrue(try label("總監審查中").accessibilityLabel()?.contains(initial) == true)
+        try await f.wait { clock.stringValue != initial }
+        XCTAssertTrue(try time(for: "總監審查中") === clock)
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        split.splitViewItems.last?.isCollapsed = true
+        let before = clock.stringValue
+        try await Task.sleep(for: .milliseconds(1_100))
+        XCTAssertEqual(clock.stringValue, before)
+        let reopenedAt = Date()
+        split.splitViewItems.last?.isCollapsed = false
+        try await f.wait { clock.stringValue != before }
+        let work = try XCTUnwrap(coordinator.work(id))
+        let start = try XCTUnwrap(coordinator.turnStartedAt(for: work, in: f.group))
+        XCTAssertTrue([reopenedAt, Date()].map { BotUI.duration($0.timeIntervalSince(start)) }.contains(clock.stringValue))
+
+        try await stop(review)
+        try resume()
+        let repeated = try await f.runner(4)
+        let carried = try XCTUnwrap(coordinator.work(id)?.rounds.last)
+        XCTAssertNil(carried.developerReply)
+        XCTAssertEqual(carried.check, checkRound.check)
+        _ = try label("這一輪沿用上一輪的檢查結果。")
+        let checkTimes = try botViews(NSTextField.self, in: panel)
+            .filter { $0.stringValue == "檢查通過" }.map { title in
+                try XCTUnwrap(botViews(NSTextField.self, in: title.superview).last).toolTip
+            }
+        XCTAssertEqual(checkTimes.count, 2)
+        XCTAssertNotNil(checkTimes.first ?? nil)
+        XCTAssertNil(checkTimes.last ?? nil)
+        XCTAssertEqual(botViews(NSTextField.self, in: panel).count { $0.stringValue == "開發完成" }, 1)
+        XCTAssertEqual(try time(for: "開發完成").toolTip, developmentTime)
+
+        try repeated.review(.returnForChanges, reason: "請補零值測試")
+        let repair = try await f.runner(5)
+        _ = try label("主程修正中")
+        _ = try label("修正中")
+        _ = try label("第 1 次退回")
+        _ = try label("請補零值測試")
+        _ = try label("第 4 輪審查時的差異")
+        assertOnlyLastNodeIsRunning()
+        try await stop(repair)
     }
 }

@@ -100,6 +100,26 @@ struct BotWorkRound: Codable, Equatable, Sendable {
     var reason: String?
     var issue: String?
     var continuationNote: String?
+    var developedAt: Date?
+}
+
+extension BotWorkRound {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        startedAt = try fields.decode(Date.self, forKey: .startedAt)
+        finishedAt = try fields.decodeIfPresent(Date.self, forKey: .finishedAt)
+        developerReply = try fields.decodeIfPresent(String.self, forKey: .developerReply)
+        check = try fields.decodeIfPresent(BotCheckOutcome.self, forKey: .check)
+        checkWasStale = try fields.decodeIfPresent(Bool.self, forKey: .checkWasStale)
+        checkApplies = try fields.decodeIfPresent(Bool.self, forKey: .checkApplies)
+        changes = try fields.decodeIfPresent([BotReviewFile].self, forKey: .changes)
+        reviewReply = try fields.decodeIfPresent(String.self, forKey: .reviewReply)
+        verdict = try fields.decodeIfPresent(BotReviewReply.Verdict.self, forKey: .verdict)
+        reason = try fields.decodeIfPresent(String.self, forKey: .reason)
+        issue = try fields.decodeIfPresent(String.self, forKey: .issue)
+        continuationNote = try fields.decodeIfPresent(String.self, forKey: .continuationNote)
+        developedAt = try? fields.decode(Date.self, forKey: .developedAt)
+    }
 }
 
 enum BotCheckOutcome: Codable, Equatable, Sendable {
