@@ -7,7 +7,8 @@ final class BotChatTimelineTests: XCTestCase {
     func testInterleavedWorkKeepsChronologyAndOnlyRealDispatchStartsFromBase() throws {
         let group = BotGroupID()
         let bot = BotID()
-        let first = threadWork("甲", in: group)
+        var first = threadWork("甲", in: group, state: .finished)
+        first.removalReason = .merged
         let second = threadWork("乙", in: group)
         let queued = threadMessage("開發中插話", bot: bot, user: true, reply: "稍後回覆")
         let planned = threadMessage("小組正在處理另一件工作，已儲存為規劃。", bot: bot, work: second.id, kind: .dispatch)
@@ -33,6 +34,9 @@ final class BotChatTimelineTests: XCTestCase {
         XCTAssertNil(interruption.thread)
         XCTAssertEqual(interruption.content, .turn(queued, nil))
         XCTAssertEqual(rows.first { $0.id == .message(planned.id) }?.content, .notice(text: planned.content))
+        let finalTurn = try XCTUnwrap(rows.firstIndex { $0.id == .message(history[6].id) })
+        XCTAssertEqual(rows.enumerated().compactMap { $0.element.id == .ending(first.id) ? $0.offset : nil }, [finalTurn + 1])
+        XCTAssertEqual(rows.first { $0.id == .ending(first.id) }?.content, .notice(text: "任務已合併。"))
     }
 
     func testLegacyUnknownMessagesDeletedWorkAndWorkWithoutMessagesRemainVisible() throws {

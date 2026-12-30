@@ -328,13 +328,22 @@ extension BotGroupChatTests {
             XCTAssertGreaterThanOrEqual(segment.count, 2)
             for (upper, lower) in zip(segment, segment.dropFirst()) {
                 XCTAssertEqual(upper.frame.maxY, lower.frame.minY, accuracy: 0.01)
+                if botViews(NSTextField.self, in: upper).contains(where: { $0.stringValue == "沒有設定檢查" }) {
+                    XCTAssertEqual(upper.frame.height - upper.measuredHeight, 18, "檢查小字到下一回合的距離")
+                }
             }
+            let bitmap = try groupSnapshot(XCTUnwrap(segment.first))
+            let line = try XCTUnwrap(bitmap.colorAt(x: 23, y: bitmap.pixelsHigh / 2))
+            let beside = try XCTUnwrap(bitmap.colorAt(x: 19, y: bitmap.pixelsHigh / 2))
+            XCTAssertNotEqual(line, beside, "段首左側應畫出工作線")
             try captureGroupUI(root, as: "thread-\(name)")
         }
         if f.center.isGroupCollapsed(f.group.id) == false {
             controller.groupBotAction(try groupAction(.toggleGroup))
         }
         try botButton(brief.title, in: history).performClick(nil)
+        let panel = try XCTUnwrap(botViews(BotWorkPanel.self, in: root).first)
+        XCTAssertEqual(panel.selectedWork, job.id, "段首應開啟這件工作的明細")
         try shot("dev-dark", .darkAqua)
         try f.write("README.md", "\nBot 測試\n", in: developer.request?.directory)
         try developer.finish(reply: BotDevelopmentReply(reply: """
@@ -370,6 +379,15 @@ extension BotGroupChatTests {
         XCTAssertFalse(labels().contains("Splex · 審查"))
         XCTAssertTrue(botViews(NSTextView.self, in: history).contains { $0 === reply })
         XCTAssertEqual(reply.selectedRange(), selected)
+        let heading = try botButton(brief.title, in: history)
+        XCTAssertEqual(heading.accessibilityLabel(), "\(brief.title)，等你決定")
+        XCTAssertEqual(botViews(StatusBadge.self, in: heading.superview).first?.indicator?.token, "WAIT")
+        for (id, name) in [(f.group.leadID, "更名負責人"), (f.group.developerID, "更名開發者")] {
+            var configuration = try XCTUnwrap(f.center.bots.first { $0.id == id }).configuration
+            configuration.name = name
+            try f.center.edit(id, configuration: configuration)
+        }
+        XCTAssertEqual(turns.map { botViews(NSTextField.self, in: $0).first?.stringValue }, ["Splex 技術主管", "Splex總監"])
         let reviewButton = try botButton("開啟審閱", in: history)
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             window.appearance = NSAppearance(named: appearance)
@@ -449,9 +467,17 @@ extension BotGroupChatTests {
         try openGroup()
         XCTAssertEqual(buttons(cards().first), ["看工作", "繼續…", "開啟審閱"])
 
+        let retained = try botButton("看工作", in: cards().first)
+        XCTAssertTrue(window.makeFirstResponder(retained))
+        let approvedIndex = try XCTUnwrap(f.center.works.firstIndex { $0.id == approved })
+        f.center.updateWorks { $0[approvedIndex].state = .needsAttention }
+        XCTAssertTrue(try botButton("看工作", in: cards().first) === retained)
+        XCTAssertTrue(window.firstResponder === retained, "決定卡片換內容時維持鍵盤焦點")
+        f.center.updateWorks { $0[approvedIndex].state = .awaitingDecision }
         controller.mergeSelectedTask(nil)
         try await f.wait { window.attachedSheet != nil && f.tasks.isBusy(task.id) }
         XCTAssertEqual(buttons(cards().first), ["看工作"])
+        XCTAssertTrue(try botButton("看工作", in: cards().first) === retained)
         try botButton("取消", in: window.attachedSheet?.contentView).performClick(nil)
         try await f.wait { window.attachedSheet == nil && !f.tasks.isBusy(task.id) }
         XCTAssertEqual(buttons(cards().first), ["看工作", "繼續…", "開啟審閱"])
@@ -520,6 +546,13 @@ extension BotGroupChatTests {
         let pending = botViews(BotChatHistoryItem.self, in: history).filter { $0.thread == creating.id }
         XCTAssertNoThrow(try botButton("新的工作", in: pending.first))
         XCTAssertTrue(botViews(NSTextField.self, in: pending.last).contains { $0.stringValue == "建立任務中" })
+        var plan = threadWork("另一件規劃", in: f.group.id, state: .planned)
+        plan.base = nil
+        let savedPlan = plan
+        let notice = "小組正在處理另一件工作，已儲存為規劃。"
+        f.center.updateWorks({ $0.append(savedPlan) }, notice: (f.group, plan.id, .init(kind: .dispatch, text: notice)))
+        let planRows = botViews(BotChatHistoryItem.self, in: history).filter { $0.thread == savedPlan.id }
+        XCTAssertTrue(planRows.flatMap { botViews(NSTextField.self, in: $0).map(\.stringValue) }.contains(notice))
     }
 }
 
@@ -562,5 +595,47 @@ extension BotGroupChatTests {
                              notice: (f.group, job.id, .init(kind: .approved, text: "審查已通過")))
         XCTAssertEqual(clip.bounds.maxY, history.bounds.height, accuracy: 1)
         XCTAssertNoThrow(try botButton("看工作", in: history))
+    }
+}
+
+extension BotGroupChatTests {
+    func testHeadingKeepsFocusAndReadingPositionWhenDispatchChanges() async throws {
+        let f = try await BotWorkFixture()
+        let work = threadWork(String(repeating: "設定", count: 16), in: f.group.id, state: .dispatching)
+        let controller = try groupWindow(f)
+        let window = try XCTUnwrap(controller.window)
+        controller.showBotGroup(f.group.id)
+        let chat = try XCTUnwrap(controller.botChat)
+        let history = try XCTUnwrap(chat.history.documentView)
+        f.center.updateWorks({ $0.append(work) }, notice: (f.group, work.id, .init(kind: .dispatch, text: "先存成規劃")))
+        f.center.updateWorks({ _ in }, notice: (f.group, work.id, .init(kind: .check, text: String(repeating: "文字\n", count: 60))))
+        let button = try botButton(work.brief.title, in: history)
+        XCTAssertTrue(window.makeFirstResponder(button))
+        let clip = chat.history.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 18))
+        chat.history.reflectScrolledClipView(clip)
+        let previousY = clip.bounds.minY
+        XCTAssertGreaterThan(previousY, 0)
+        let branch = "feature/" + String(repeating: "a", count: 22)
+        f.center.updateWorks({
+            $0[0].state = .developing
+            $0[0].base = .init(branch: branch, commit: "479e0eb12345", hasUncommittedChanges: true)
+        }, notice: (f.group, work.id, .init(kind: .dispatch, text: "已派工")))
+        XCTAssertTrue(try botButton(work.brief.title, in: history) === button)
+        XCTAssertTrue(window.firstResponder === button)
+        XCTAssertEqual(clip.bounds.minY, previousY, accuracy: 0.5)
+        XCTAssertEqual(button.accessibilityLabel(), "\(work.brief.title)，開發中")
+        let labels = botViews(NSTextField.self, in: history)
+        XCTAssertTrue(labels.contains {
+            !$0.isHiddenOrHasHiddenAncestor && $0.stringValue == "主工作目錄有未提交的修改，開發者拿不到這些修改。"
+        }, "段首應顯示未提交修改提醒")
+        window.setContentSize(NSSize(width: 640, height: 720))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let title = try botButton(work.brief.title, in: history)
+        let base = try XCTUnwrap(labels.first { $0.stringValue.hasPrefix("從 \(branch)") })
+        XCTAssertLessThan(title.convert(title.bounds, to: history).maxY, base.convert(base.bounds, to: history).minY + 1)
+        XCTAssertEqual(title.lineBreakMode, .byTruncatingTail)
+        XCTAssertGreaterThan(title.bounds.width, 48)
+        XCTAssertGreaterThan(base.bounds.width, 48)
     }
 }

@@ -379,14 +379,14 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let rows = BotChatTimeline.rows(messages: turns, works: jobs, members: members)
         let bots = Dictionary(center.bots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var old = reset ? [:] : Dictionary(grouping: rendered.reversed(), by: \.id)
-        rendered = rows.map { row in
+        rendered = rows.enumerated().map { index, row in
             let previous = old[row.id]?.popLast()
             let result: RenderedRow
             if case .turn(let turn, let member) = row.content {
                 let bot = groupID == nil ? bots[turn.botID] : nil
-                let savedName = turn.responder?.name ?? (turn.sender.kind == .user ? nil : turn.sender.name)
-                let author = turn.sender.kind == .user ? savedName ?? member?.name : member?.name ?? savedName
-                let identity = BotChatTurn.Identity(name: author ?? bot?.name ?? name,
+                let senderName = turn.sender.kind == .user ? nil : turn.sender.name
+                let author = turn.responder?.name ?? member?.name ?? bot?.name ?? senderName ?? name
+                let identity = BotChatTurn.Identity(name: author,
                     avatar: member?.avatar ?? bot?.avatar ?? .legacyAvatar(for: turn.botID), member: member)
                 let mention = member.flatMap { turn.content.range(of: "@\($0.name)", options: .anchored) }
                     .map { NSRange($0, in: turn.content) }
@@ -405,6 +405,10 @@ final class BotChatView: NSView, NSTextViewDelegate {
                 result = workRow(row, previous: previous)
             }
             result.view.thread = row.thread
+            if case .notice = row.content {
+                let nextIsTurn = if index + 1 < rows.count, case .turn = rows[index + 1].content { true } else { false }
+                result.view.threadSpacing = nextIsTurn ? 18 : Spacing.small
+            }
             return result
         }
         messages.show(rendered.isEmpty ? [empty] : rendered.map(\.view))
@@ -423,16 +427,22 @@ final class BotChatView: NSView, NSTextViewDelegate {
         case .turn:
             preconditionFailure("Bot 回合由 render 建立")
         case .heading(let heading):
-            view = BotChatWorkRows.heading(heading) { [weak self] in self?.onOpenWork?($0) }
+            let cell = previous?.view as? BotChatWorkRows.Heading ?? BotChatWorkRows.Heading { [weak self, id = row.thread] in
+                if let id { self?.onOpenWork?(id) }
+            }
+            cell.update(heading)
+            view = cell
         case .notice(let text, let original):
             let isMessage = if case .message = row.id { true } else { false }
             view = BotChatWorkRows.notice(text, original: original, isMessage: isMessage)
         case .decision(let job, let reason):
-            view = BotChatWorkRows.decision(job, reason: reason, actions: actions) { [weak self] in
-                self?.onOpenWork?(job.id)
-            } perform: { [weak self] in
-                self?.onWorkAction?($0, job.id)
+            let cell = previous?.view as? BotChatWorkRows.Decision ?? BotChatWorkRows.Decision { [weak self, id = job.id] in
+                self?.onOpenWork?(id)
+            } perform: { [weak self, id = job.id] in
+                self?.onWorkAction?($0, id)
             }
+            cell.update(job, reason: reason, actions: actions)
+            view = cell
         }
         return RenderedRow(id: row.id, content: row.content, view: view, actions: actions)
     }

@@ -115,7 +115,7 @@ extension XCTestCase {
         return bitmap
     }
 
-    fileprivate func groupSnapshot(_ view: NSView) throws -> NSBitmapImageRep {
+    func groupSnapshot(_ view: NSView) throws -> NSBitmapImageRep {
         view.layoutSubtreeIfNeeded()
         let bitmap = try groupBitmap(size: view.bounds.size)
         view.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: bitmap) }
