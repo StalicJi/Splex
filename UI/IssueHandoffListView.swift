@@ -46,7 +46,14 @@ final class IssueHandoffListView: NSStackView {
         }
     }
 
+    func setNavigationEnabled(_ enabled: Bool) {
+        for case let row as NSStackView in arrangedSubviews {
+            for case let button as GitLabTextButton in row.arrangedSubviews { button.isEnabled = enabled }
+        }
+    }
+
     @objc private func navigate(_ sender: NSButton) {
+        guard sender.isEnabled, records.indices.contains(sender.tag) else { return }
         if let destination = records[sender.tag].destination { onNavigate?(destination) }
     }
 }

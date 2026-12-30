@@ -37,7 +37,8 @@ struct IssueHandoff {
         let remaining = 16_000 - header.unicodeScalars.count
         let notice = "\n（描述太長，後面省略。）"
         if quotedBody.unicodeScalars.count > remaining {
-            prompt = header + String(quotedBody.unicodeScalars.prefix(max(0, remaining - notice.unicodeScalars.count))) + notice
+            let prefix = quotedBody.unicodeScalars.prefix(max(0, remaining - notice.unicodeScalars.count))
+            prompt = header + String(prefix.last == "\n" ? prefix.dropLast() : prefix) + notice
         } else {
             prompt = header + quotedBody
         }

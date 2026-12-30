@@ -847,18 +847,31 @@ final class GitLabFlowView: NSView {
     private func place(width: CGFloat, apply: Bool) -> CGFloat {
         var x: CGFloat = 0
         var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
+        var row: [(view: NSView, x: CGFloat, size: NSSize, baseline: CGFloat)] = []
+        func placeRow() {
+            let baseline = row.map(\.baseline).max() ?? 0
+            if apply {
+                for item in row {
+                    item.view.frame = NSRect(origin: NSPoint(x: item.x, y: y + baseline - item.baseline), size: item.size)
+                }
+            }
+            y += baseline + (row.map { $0.size.height - $0.baseline }.max() ?? 0)
+            row.removeAll(keepingCapacity: true)
+        }
         for view in subviews {
             let size = (view as? GitLabTagView)?.preferredSize ?? view.fittingSize
-            if x > 0, x + size.width > width {
+            let button = view as? NSButton
+            // 有框按鈕的底色畫到邊緣，留出無框按鈕文字原有的左側空間。
+            let inset: CGFloat = button?.isBordered == true ? 2 : 0
+            if !row.isEmpty, x + inset + size.width > width {
+                placeRow()
+                y += spacing
                 x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
             }
-            if apply { view.frame = NSRect(origin: NSPoint(x: x, y: y), size: size) }
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            row.append((view, x + inset, size, button?.firstBaselineOffsetFromTop ?? 0))
+            x += inset + size.width + spacing
         }
-        return y + rowHeight
+        placeRow()
+        return y
     }
 }

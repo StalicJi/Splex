@@ -40,6 +40,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let progress = NSProgressIndicator()
     private let createButton = NSButton(title: "建立", target: nil, action: nil)
+    private var draftControls: [NSControl] = []
 
     private var repositoryRoot = ""
     private var previewTask: Task<Void, Never>?
@@ -145,6 +146,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         editChecksButton.font = Typography.text
         let setupButton = NSButton(title: "Worktree 初始化…", target: self, action: #selector(editWorktreeSetup))
         setupButton.font = Typography.text
+        draftControls = [chooseButton, branchPopup, agentPopup, nameField, editChecksButton, setupButton]
         let checksRow = NSStackView(views: [checksLabel, editChecksButton, setupButton])
         checksRow.spacing = 12
         updateChecksLine()
@@ -303,6 +305,14 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         resizeToFit()
     }
 
+    private func setIssueDraftEditable(_ editable: Bool) {
+        guard issue != nil else { return }
+        if !editable, nameField.currentEditor() != nil { panel.makeFirstResponder(nil) }
+        for control in draftControls { control.isEnabled = editable }
+        promptView.isEditable = editable
+        criteriaView.isEditable = editable
+    }
+
     private func showError(_ message: String) {
         errorLabel.stringValue = message
         errorLabel.isHidden = false
@@ -346,7 +356,9 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
         pick(panel, repositoryRoot) { [weak self] url in
             guard let self else { return }
             Task {
-                guard let defaults = await self.tasks.formDefaults(forDirectory: url.path) else {
+                let defaults = await self.tasks.formDefaults(forDirectory: url.path)
+                guard self.issue == nil || !self.isCreating else { return }
+                guard let defaults else {
                     self.showError("\(url.path) 不在 Git repository 內。")
                     return
                 }
@@ -369,6 +381,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
 
     @objc private func create() {
         guard !isCreating, createButton.isEnabled else { return }
+        setIssueDraftEditable(false)
         let draft = draft
         errorLabel.isHidden = true
         progress.startAnimation(nil)
@@ -388,6 +401,7 @@ final class NewTaskSheet: NSObject, NSTextFieldDelegate, NSTextViewDelegate {
             } catch {
                 createTask = nil
                 progress.stopAnimation(nil)
+                setIssueDraftEditable(true)
                 showError((error as? WorktreeSetupError)?.formMessage ?? TaskManager.describe(error))
                 updateState()
             }

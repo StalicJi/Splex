@@ -54,7 +54,18 @@ final class IssueHandoffTests: XCTestCase {
             XCTAssertTrue(handoff.prompt.hasPrefix("請處理這張 GitHub 單：" + String(repeating: "號", count: 199)
                 + "…（" + String(repeating: "類", count: 199) + "…）\n"))
             XCTAssertTrue(handoff.prompt.components(separatedBy: "\(warning)\n\n")[1]
-                .split(separator: "\n").dropLast().allSatisfy { $0.hasPrefix(">") })
+                .split(separator: "\n", omittingEmptySubsequences: false).dropLast().allSatisfy { $0.hasPrefix(">") })
+        }
+    }
+
+    func testTruncationNeverLeavesAnUnquotedBlankLine() throws {
+        for length in 0..<12 {
+            let handoff = try make(body: String(repeating: "x", count: length) + String(repeating: "\n", count: 20_000))
+            let lines = handoff.prompt.components(separatedBy: "\(warning)\n\n")[1]
+                .split(separator: "\n", omittingEmptySubsequences: false)
+            XCTAssertTrue(lines.dropLast().allSatisfy { $0.hasPrefix(">") }, "描述前綴長度 \(length)")
+            XCTAssertEqual(lines.last, "（描述太長，後面省略。）")
+            XCTAssertLessThanOrEqual(handoff.prompt.unicodeScalars.count, 16_000)
         }
     }
 }

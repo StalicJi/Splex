@@ -225,6 +225,81 @@ final class IssueTaskWindowTests: XCTestCase {
         XCTAssertTrue(tasks.tasks.isEmpty)
     }
 
+    func testUnsupportedOriginIdentifiesTheWrongRepository() async throws {
+        try await prepare()
+        let sheet = try await openTask()
+        await probe.set(.url("https://bitbucket.org/octo/demo.git"), for: root)
+        let create = try button("建立", in: sheet.contentView)
+        create.performClick(nil)
+        try await wait { create.isEnabled }
+        XCTAssertTrue(labels(sheet).contains("這個 repository 不是 octo/demo，不能用來處理這張單。"))
+        XCTAssertTrue(tasks.tasks.isEmpty)
+        XCTAssertTrue(git.worktrees.isEmpty)
+    }
+
+    private func draftControls(in sheet: NSWindow) throws -> [NSControl] {
+        let buttons = try ["選擇…", "編輯檢查…", "Worktree 初始化…"].map { try button($0, in: sheet.contentView) }
+        return buttons.map { $0 as NSControl } + views(NSPopUpButton.self, in: sheet.contentView) + [try nameField(in: sheet)]
+    }
+
+    func testIssueFormLocksTheDraftThroughOriginCheckAndWorktreeCreation() async throws {
+        try await prepare()
+        let sheet = try await openTask()
+        let controls = try draftControls(in: sheet)
+        let name = try nameField(in: sheet)
+        let savedName = name.stringValue
+        let prompt = try prompt(in: sheet)
+        let criteria = try XCTUnwrap(views(NSTextView.self, in: sheet.contentView).first {
+            $0.identifier?.rawValue == "acceptanceCriteria"
+        })
+        criteria.string = "驗收草稿"
+        let savedPrompt = prompt.string + String(repeating: "\n> 多行描述", count: 40)
+        prompt.string = savedPrompt
+        prompt.setSelectedRange(NSRange(location: 0, length: 5))
+        let selection = prompt.selectedRange()
+        let clip = try XCTUnwrap(prompt.enclosingScrollView?.contentView)
+        clip.scroll(to: NSPoint(x: 0, y: 30))
+        let offset = clip.bounds.origin
+        let popups = controls.compactMap { $0 as? NSPopUpButton }
+        let chosen = popups.map(\.indexOfSelectedItem)
+        let create = try button("建立", in: sheet.contentView)
+        let cancel = try button("取消", in: sheet.contentView)
+
+        func assertLocked() {
+            XCTAssertTrue(controls.allSatisfy { !$0.isEnabled })
+            XCTAssertFalse(prompt.isEditable)
+            XCTAssertFalse(criteria.isEditable)
+            XCTAssertTrue(prompt.isSelectable)
+            XCTAssertTrue(cancel.isEnabled)
+        }
+        await probe.set(.noOrigin, for: root)
+        await probe.holdNext(root)
+        create.performClick(nil)
+        try await waitAsync { await self.probe.isSuspended(self.root) }
+        assertLocked()
+        await probe.releaseAll()
+        try await wait { self.labels(sheet).contains("無法確認這個 repository 的 origin，請再試一次。") }
+        XCTAssertTrue(controls.allSatisfy(\.isEnabled))
+        XCTAssertTrue(prompt.isEditable && criteria.isEditable)
+        XCTAssertEqual(name.stringValue, savedName)
+        XCTAssertEqual(prompt.string, savedPrompt)
+        XCTAssertEqual(criteria.string, "驗收草稿")
+        XCTAssertEqual(popups.map(\.indexOfSelectedItem), chosen)
+        XCTAssertEqual(prompt.selectedRange(), selection)
+        XCTAssertEqual(clip.bounds.origin, offset)
+
+        await probe.set(origin, for: root)
+        let gate = git.holdAddWorktree()
+        defer { gate.release() }
+        create.performClick(nil)
+        try await wait { gate.isWaiting }
+        assertLocked()
+        cancel.performClick(nil)
+        gate.release()
+        try await wait { self.window.attachedSheet == nil }
+        XCTAssertTrue(tasks.tasks.isEmpty)
+    }
+
     func testDuplicateSubmissionAndCancellationDuringOriginOrWorktree() async throws {
         try await prepare()
         for key in ["取消", "Esc"] {
@@ -361,6 +436,56 @@ final class IssueTaskWindowTests: XCTestCase {
             .contains { $0.stringValue == "任務「\(task.name)」" })
     }
 
+    func testRefreshKeepsHandoffRowsInPlaceUntilNavigationIsSafe() async throws {
+        try await prepare()
+        let task = try await createTask()
+        try await reopen()
+        try await wait { !self.board.isLoading && self.content.gitLab.canRefresh }
+        let detail = content.gitLab.detailView
+        let go = try button("前往", in: detail.handoffs)
+        let body = try XCTUnwrap(views(GitLabTextView.self, in: detail).first)
+        let menu = try menuItem("前往最近的交辦")
+        window.setContentSize(NSSize(width: 800, height: 360))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let clip = detail.scrollView.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 30))
+        let position = clip.bounds.origin
+        let bodyFrame = body.convert(body.bounds, to: detail)
+        await probe.holdNext(pane)
+        controller.refreshGitLab(nil)
+        XCTAssertTrue(content.gitLab.isScopePending)
+        try await waitAsync { await self.probe.isSuspended(self.pane) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(views(NSButton.self, in: detail.handoffs).first === go)
+        XCTAssertFalse(go.isEnabled)
+        XCTAssertEqual(clip.bounds.origin, position)
+        XCTAssertEqual(body.convert(body.bounds, to: detail), bodyFrame)
+        XCTAssertFalse(controller.validateMenuItem(menu))
+        if !go.isEnabled { go.performClick(nil) }
+        try runMenu(menu.title)
+        XCTAssertTrue(content.isShowingGitLab)
+        XCTAssertEqual(workspaces.selectedWorkspace?.id, source)
+        await probe.releaseAll()
+        try await wait { self.controller.validateMenuItem(menu) }
+
+        await probe.holdNext(root)
+        workspaces.selectWorkspace(other)
+        XCTAssertTrue(content.gitLab.isScopePending)
+        try await waitAsync { await self.probe.isSuspended(self.root) }
+        XCTAssertTrue(views(NSButton.self, in: detail.handoffs).first === go)
+        XCTAssertFalse(go.isEnabled)
+        XCTAssertFalse(controller.validateMenuItem(menu))
+        board.select(11, byUser: true)
+        XCTAssertTrue(detail.handoffs.isHidden, "待定期間換單，清掉原本的交辦紀錄")
+        board.select(12, byUser: true)
+        XCTAssertFalse(try button("前往", in: detail.handoffs).isEnabled)
+        await probe.releaseAll()
+        try await wait { self.controller.validateMenuItem(menu) }
+        try button("前往", in: detail.handoffs).performClick(nil)
+        XCTAssertEqual(workspaces.selectedWorkspace?.id, task.workspaceID)
+        XCTAssertTrue(window.firstResponder === engine.createdSessions.last?.view)
+    }
+
     func testMergeSheetAndStagingUseCleanTitle() async throws {
         try await prepare()
         let cases = [
@@ -478,6 +603,16 @@ final class IssueTaskWindowTests: XCTestCase {
         await probe.releaseAll()
         try await wait { self.content.gitLab.selectedItem?.id == 12 }
 
+        let search = content.gitLab.listView.searchField
+        search.stringValue = "找不到的單據"
+        search.sendAction(search.action, to: search.target)
+        XCTAssertNil(content.gitLab.selectedItem)
+        XCTAssertFalse(controller.validateMenuItem(item))
+        try runMenu(item.title)
+        XCTAssertNil(window.attachedSheet)
+        search.stringValue = ""
+        search.sendAction(search.action, to: search.target)
+
         let target = IssueCommentTarget(item: try XCTUnwrap(content.gitLab.selectedItem))
         controller.toggleGitLab(nil)
         await controller.revealIssueComment(target)
@@ -500,7 +635,16 @@ final class IssueTaskWindowTests: XCTestCase {
         let editor = try prompt(in: manual)
         editor.string = "從快捷鍵建立"
         editor.didChangeText()
-        let task = try await createTask(from: manual, name: "From shortcut")
+        let gate = git.holdAddWorktree()
+        defer { gate.release() }
+        let submission = Task { try await createTask(from: manual, name: "From shortcut") }
+        try await wait { gate.isWaiting }
+        XCTAssertTrue(try draftControls(in: manual).allSatisfy(\.isEnabled))
+        XCTAssertTrue(editor.isEditable)
+        XCTAssertTrue(views(NSTextView.self, in: manual.contentView)
+            .first { $0.identifier?.rawValue == "acceptanceCriteria" }?.isEditable == true)
+        gate.release()
+        let task = try await submission.value
         XCTAssertNil(task.issueURL)
         let after = await probe.queryCount(root)
         XCTAssertEqual(after, before)
@@ -537,6 +681,10 @@ final class IssueTaskWindowTests: XCTestCase {
             root.layoutSubtreeIfNeeded()
             content.gitLab.splitView.setPosition(340, ofDividerAt: 0)
             root.layoutSubtreeIfNeeded()
+            let baseline = actions[0].frame.minY + actions[0].firstBaselineOffsetFromTop
+            for action in actions.dropFirst() {
+                XCTAssertEqual(action.frame.minY + action.firstBaselineOffsetFromTop, baseline, accuracy: 0.5)
+            }
             try screenshot(root, name: "issue-task-detail-\(name)")
         }
         window.appearance = NSAppearance(named: .darkAqua)

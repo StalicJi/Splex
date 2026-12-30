@@ -313,24 +313,34 @@ final class GitLabViewController: NSViewController, NSSplitViewDelegate {
         let settings = IssueScopeSettings(gitLabBaseURL: settings().gitLabBaseURL, isGitHubEnabled: true)
         return .init(handoff: handoff, directory: appliedDirectory, checkRepository: { [resolver] directory in
             let scope = await resolver.freshScope(for: directory, settings: settings)
-            guard case .project(let source, let path) = scope else {
+            let target = handoff.target
+            let mismatch = "這個 repository 不是 \(target.projectPath)，不能用來處理這張單。"
+            switch scope {
+            case .project(let source, let path):
+                return source == target.source && path.caseInsensitiveCompare(target.projectPath) == .orderedSame
+                    ? nil : mismatch
+            case .unsupportedHost:
+                return mismatch
+            default:
                 return "無法確認這個 repository 的 origin，請再試一次。"
             }
-            let target = handoff.target
-            guard source == target.source, path.caseInsensitiveCompare(target.projectPath) == .orderedSame else {
-                return "這個 repository 不是 \(target.projectPath)，不能用來處理這張單。"
-            }
-            return nil
         })
     }
 
     func reloadHandoffs() {
         guard isViewLoaded else { return }
+        if isOpen && isScopePending && currentBoard == nil {
+            latestHandoff = nil
+            detailView.handoffs.setNavigationEnabled(false)
+            return
+        }
+        // 待定期間仍可能顯示或切換舊範圍的單，紀錄要跟著實際畫出的單。
         let records = isOpen
-            ? selectedItem.flatMap(IssueHandoff.webURL(for:)).flatMap { handoffRecords?($0) } ?? []
+            ? currentBoard?.selectedItem.flatMap(IssueHandoff.webURL(for:)).flatMap { handoffRecords?($0) } ?? []
             : []
-        latestHandoff = records.lazy.compactMap(\.destination).first
+        latestHandoff = isScopePending ? nil : records.lazy.compactMap(\.destination).first
         detailView.showHandoffs(records)
+        detailView.handoffs.setNavigationEnabled(!isScopePending)
     }
 
     var canRefresh: Bool {
