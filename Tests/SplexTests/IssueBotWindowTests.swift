@@ -1323,7 +1323,9 @@ final class IssueBotWindow {
             captured = try await menu()
         }
         try choose(name, from: captured)
-        return try await chat(selection)
+        let result = try await chat(selection)
+        await drainChoice()
+        return result
     }
 
     func chat(_ selection: BotSelection) async throws -> BotChatView {
