@@ -31,6 +31,35 @@ final class TaskRepositoryTests: XCTestCase {
         XCTAssertEqual(repository.load(), .loaded(document))
     }
 
+    func testIssueURLRoundTripsAndMalformedValuesKeepTheDocument() throws {
+        let url = "https://github.com/octo/demo/issues/12"
+        var issue = Self.sampleTask(state: .working)
+        issue.issueURL = url
+        let manual = Self.sampleTask(state: .reviewing)
+        var cli = Self.sampleTask(state: .working)
+        cli.origin = TaskOrigin(workspaceID: WorkspaceID(), paneID: PaneID(), workspaceName: "CLI")
+        var group = Self.sampleTask(state: .working)
+        group.botName = "demo 小組"
+        let document = TaskDocument(tasks: [issue, manual, cli, group])
+        try repository.save(document)
+        XCTAssertEqual(repository.load(), .loaded(document))
+        let encoded = try Data(contentsOf: repository.fileURL)
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(json["schemaVersion"] as? Int, 1)
+        var records = try XCTUnwrap(json["tasks"] as? [[String: Any]])
+        XCTAssertEqual(records[0]["issueURL"] as? String, url)
+        XCTAssertTrue(records.dropFirst().allSatisfy { $0["issueURL"] == nil })
+
+        issue.issueURL = nil
+        for bad: Any in [12, ["unexpected": url], NSNull(), "", "/issues/12", "javascript:alert(1)", "https://"] {
+            records[0]["issueURL"] = bad
+            json["tasks"] = records
+            try JSONSerialization.data(withJSONObject: json).write(to: repository.fileURL)
+            XCTAssertEqual(repository.load(), .loaded(TaskDocument(tasks: [issue, manual, cli, group])))
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["tasks.json"])
+    }
+
     func testDefaultFileSitsNextToWorkspaces() throws {
         XCTAssertEqual(try TaskRepository.defaultFileURL().deletingLastPathComponent(),
                        try WorkspaceRepository.defaultFileURL().deletingLastPathComponent())

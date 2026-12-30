@@ -139,15 +139,23 @@ final class IssueScopeResolver {
         await scope(for: location, settings: settings, usesOriginCache: false)
     }
 
+    /// 交辦前直接核對 origin，連進行中的清單查詢與 SSH 別名快取都不共用。
+    func freshScope(for directory: String, settings: IssueScopeSettings) async -> IssueScope {
+        await scope(for: probe.origin(of: directory), settings: settings, usesHostCache: false)
+    }
+
     private func scope(
         for location: IssueLocation, settings: IssueScopeSettings, usesOriginCache: Bool
     ) async -> IssueScope {
         if let early = Self.scopeWithoutDirectory(location) { return early }
         guard let directory = location.directory else { return .noWorkspace }
-        let lookup = await originLookup(for: directory, usesCache: usesOriginCache)
+        return await scope(for: originLookup(for: directory, usesCache: usesOriginCache), settings: settings, usesHostCache: true)
+    }
+
+    private func scope(for lookup: OriginLookup, settings: IssueScopeSettings, usesHostCache: Bool) async -> IssueScope {
         guard case .url(let url) = lookup else { return Self.scope(for: lookup) }
         guard let remote = GitRemote.parse(url) else { return .unparsableOrigin(url) }
-        let host = await resolvedHost(for: remote)
+        let host = await resolvedHost(for: remote, usesCache: usesHostCache)
         return Self.scope(for: remote, resolvedHost: host, settings: settings)
     }
 
@@ -226,11 +234,11 @@ final class IssueScopeResolver {
         return lookup
     }
 
-    private func resolvedHost(for remote: GitRemote) async -> String {
+    private func resolvedHost(for remote: GitRemote, usesCache: Bool) async -> String {
         guard remote.isSSH else { return remote.host }
-        if let cached = hostCache[remote.host] { return cached }
+        if usesCache, let cached = hostCache[remote.host] { return cached }
         guard let resolved = await probe.sshHostname(for: remote.host) else { return remote.host }
-        hostCache[remote.host] = resolved
+        if usesCache { hostCache[remote.host] = resolved }
         return resolved
     }
 }

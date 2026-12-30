@@ -33,6 +33,7 @@ Splex 是 macOS 原生終端機，終端機引擎使用 Ghostty 的 libghostty�
 - 終端機區的字型與配色由使用者的 Ghostty 設定決定，外框 UI 不可覆蓋，必須與任意終端機配色搭配。
 - 單一主視窗；不支援多視窗。
 - 我的單只支援一台 GitLab 與 github.com、只讀（不支援 Merge Request、不改單據、不支援 GitHub Enterprise）；token 不寫進設定檔，GitLab 只讀 Keychain，GitHub 向 gh 取得。
+- 從我的單的明細開任務時，使用者可先檢視與修改預填內容。建立前核對 Repository，建立後可從同一張單的交辦紀錄回到對應 Workspace。
 
 ## Brand Commitments
 

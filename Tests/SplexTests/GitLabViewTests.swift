@@ -16,6 +16,7 @@ private final class RecordingActions: NSResponder, GitLabActions {
     func openGitLabItemInBrowser(_ sender: Any?) { received.append(#selector(GitLabActions.openGitLabItemInBrowser(_:))) }
     func copyGitLabLink(_ sender: Any?) { received.append(#selector(GitLabActions.copyGitLabLink(_:))) }
     func copyGitLabPrompt(_ sender: Any?) { received.append(#selector(GitLabActions.copyGitLabPrompt(_:))) }
+    func openIssueTask(_ sender: Any?) { received.append(#selector(GitLabActions.openIssueTask(_:))) }
 }
 
 @MainActor
@@ -693,8 +694,12 @@ final class GitLabViewTests: XCTestCase {
         XCTAssertGreaterThan(frameInWindow(prompt).minY, frameInWindow(descriptionTitle).maxY, "動作按鈕在描述上方")
         XCTAssertGreaterThan(frameInWindow(title).minY, frameInWindow(reference).maxY, "標題是第一行")
         XCTAssertGreaterThan(frameInWindow(byline).minX, frameInWindow(reference).maxX, "摘要接在單號旁")
-        XCTAssertEqual(prompt.font, Typography.textEmphasized)
-        XCTAssertTrue(prompt.isBordered)
+        let task = try button("開任務…", in: detail)
+        XCTAssertEqual(task.font, Typography.textEmphasized)
+        XCTAssertTrue(task.isBordered)
+        XCTAssertEqual(prompt.font, try button("在瀏覽器開啟", in: detail).font)
+        XCTAssertEqual(prompt.font, try button("拷貝連結", in: detail).font)
+        XCTAssertFalse(prompt.isBordered)
         XCTAssertFalse(try button("在瀏覽器開啟", in: detail).isBordered)
         XCTAssertFalse(try button("拷貝連結", in: detail).isBordered)
 
@@ -1559,14 +1564,14 @@ final class GitLabViewTests: XCTestCase {
         let recorder = RecordingActions()
         controller.nextResponder = recorder
 
-        let titles = ["重新整理", "關閉", "拷貝成 prompt", "在瀏覽器開啟", "拷貝連結"]
+        let titles = ["重新整理", "關閉", "拷貝成 prompt", "在瀏覽器開啟", "拷貝連結", "開任務…"]
         for title in titles {
             let target = try button(title, in: controller.view)
             let action = try XCTUnwrap(target.action, title)
             XCTAssertTrue(GitLabViewController.buttonActions.contains(action), "\(title) 的 action 不在 buttonActions")
             XCTAssertNil(target.target, "\(title) 的 target 要是 nil")
         }
-        XCTAssertEqual(GitLabViewController.buttonActions.count, 5)
+        XCTAssertEqual(GitLabViewController.buttonActions.count, 6)
 
         // nil target 的動作沿 responder chain 找人：從按鈕往上走，直到有人接。
         let promptButton = try button("拷貝成 prompt", in: controller.view)

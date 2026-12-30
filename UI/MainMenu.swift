@@ -259,6 +259,8 @@ enum MainMenu {
         // 和標題列「我的單」按鈕同一份選單（依 repo 列出未讀），從這裡叫出時貼在視窗右上。
         menu.addItem(item("有未讀的專案…", #selector(MainWindowController.showIssueProjectsMenu(_:)), ""))
         menu.addItem(item("重新整理", #selector(MainWindowController.refreshGitLab(_:)), "r"))
+        menu.addItem(item("開任務…", #selector(MainWindowController.openIssueTask(_:)), ""))
+        menu.addItem(item("前往最近的交辦", #selector(MainWindowController.goToLatestIssueHandoff(_:)), ""))
         menu.addItem(item("在瀏覽器開啟", #selector(MainWindowController.openGitLabItemInBrowser(_:)), "\r"))
         menu.addItem(item("拷貝連結", #selector(MainWindowController.copyGitLabLink(_:)), ""))
         menu.addItem(item("拷貝成 prompt", #selector(MainWindowController.copyGitLabPrompt(_:)), "c",

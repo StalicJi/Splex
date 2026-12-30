@@ -84,13 +84,15 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private let suggestionReview = NSTextField(wrappingLabelWithString: "")
     private let suggestionButton = NSButton(title: "套用 AI 草稿", target: nil, action: nil)
     private let suggestionActions = NSStackView()
+    private let taskButton = NSButton(title: "開任務…", target: nil, action: #selector(GitLabActions.openIssueTask(_:)))
     private let promptButton = NSButton(title: GitLabDetailView.promptTitle, target: nil,
                                         action: #selector(GitLabActions.copyGitLabPrompt(_:)))
     private let openButton = NSButton(title: GitLabDetailView.openTitle, target: nil,
                                       action: #selector(GitLabActions.openGitLabItemInBrowser(_:)))
     private let linkButton = NSButton(title: GitLabDetailView.linkTitle, target: nil,
                                       action: #selector(GitLabActions.copyGitLabLink(_:)))
-    private let actionRow = NSStackView()
+    private lazy var actionRow = GitLabFlowView(views: [taskButton, promptButton, openButton, linkButton], spacing: Spacing.small)
+    let handoffs = IssueHandoffListView()
     private var revertWorkItems: [CopyKind: DispatchWorkItem] = [:]
 
     private var shownItem: GitLabItem?
@@ -180,19 +182,20 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     }
 
     private func configureButtons() {
-        for button in [promptButton, openButton, linkButton] {
+        for button in [taskButton, promptButton, openButton, linkButton] {
             button.bezelStyle = .rounded
             button.controlSize = .small
             button.font = Typography.text
             button.target = nil
         }
-        promptButton.font = Typography.textEmphasized
+        taskButton.font = Typography.textEmphasized
+        promptButton.isBordered = false
         openButton.isBordered = false
         linkButton.isBordered = false
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
-        actionRow.setViews([promptButton, openButton, linkButton, spacer], in: .leading)
-        actionRow.spacing = Spacing.small
+        handoffs.orientation = .vertical
+        handoffs.alignment = .leading
+        handoffs.spacing = Spacing.tight
+        handoffs.isHidden = true
         suggestionStack.orientation = .vertical
         suggestionStack.alignment = .leading
         suggestionStack.spacing = Spacing.small
@@ -254,14 +257,24 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
-    /// 範圍判斷中（spec 5.4 的待定期間）三顆動作按鈕停用，畫面上的單不一定是動作會作用的單。
-    func setActionsEnabled(_ isEnabled: Bool) {
+    /// 範圍判斷中畫面上的單不一定是動作會作用的單。
+    func setActionsEnabled(_ isEnabled: Bool, canOpenTask: Bool) {
         for button in [promptButton, openButton, linkButton] { button.isEnabled = isEnabled }
+        taskButton.isEnabled = isEnabled && canOpenTask
+        taskButton.toolTip = isEnabled && !canOpenTask ? "這張單沒有可用的網址" : nil
+    }
+
+    func showHandoffs(_ records: [IssueHandoffRecord]) {
+        handoffs.show(records)
+        if itemStack.arrangedSubviews.contains(actionRow) {
+            itemStack.setCustomSpacing(records.isEmpty ? Spacing.section : Spacing.small, after: actionRow)
+        }
     }
 
     func showCopied(_ kind: CopyKind) {
         let button = self.button(for: kind)
         button.title = Self.copiedTitle
+        actionRow.needsLayout = true
         revertWorkItems[kind]?.cancel()
         let workItem = DispatchWorkItem { [weak self] in self?.revert(kind) }
         revertWorkItems[kind] = workItem
@@ -271,6 +284,7 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
     private func revert(_ kind: CopyKind) {
         revertWorkItems[kind] = nil
         button(for: kind).title = originalTitle(of: kind)
+        actionRow.needsLayout = true
     }
 
     private func resetCopyFeedback() {
@@ -320,14 +334,15 @@ final class GitLabDetailView: NSView, NSTextViewDelegate {
         if !tags.isEmpty { views.append(GitLabFlowView(tags: tags)) }
 
         // 動作按鈕緊接在單的資訊之後，打開就看得到，不必捲過描述與留言。
-        views.append(actionRow)
+        views += [actionRow, handoffs]
         let separator = Self.makeSeparator()
         views.append(separator)
         views.append(Typography.subsectionTitle("描述"))
         views.append(descriptionView(for: item, baseURL: baseURL))
         setViews(views, in: itemStack)
         // 分隔線上下的距離和留言段一致：上方 16pt、下方 8pt。
-        itemStack.setCustomSpacing(Spacing.section, after: actionRow)
+        itemStack.setCustomSpacing(Spacing.section, after: handoffs)
+        itemStack.setCustomSpacing(handoffs.isHidden ? Spacing.section : Spacing.small, after: actionRow)
     }
 
     private func descriptionView(for item: GitLabItem, baseURL: URL?) -> NSView {
@@ -791,15 +806,20 @@ final class GitLabTagView: NSView {
     }
 }
 
-/// 小標太多時自動換行的容器；高度由寬度決定，所以排版時回報新的固有高度。
+/// 小標與動作按鈕的換行容器；高度由寬度決定，所以排版時回報新的固有高度。
 @MainActor
 final class GitLabFlowView: NSView {
-    private static let spacing: CGFloat = Spacing.tight
+    private let spacing: CGFloat
     private var reportedHeight: CGFloat = 0
 
-    init(tags: [GitLabTagView]) {
+    convenience init(tags: [GitLabTagView]) {
+        self.init(views: tags, spacing: Spacing.tight)
+    }
+
+    init(views: [NSView], spacing: CGFloat) {
+        self.spacing = spacing
         super.init(frame: .zero)
-        for tag in tags { addSubview(tag) }
+        for view in views { addSubview(view) }
         translatesAutoresizingMaskIntoConstraints = false
     }
 
@@ -828,15 +848,15 @@ final class GitLabFlowView: NSView {
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
-        for case let tag as GitLabTagView in subviews {
-            let size = tag.preferredSize
+        for view in subviews {
+            let size = (view as? GitLabTagView)?.preferredSize ?? view.fittingSize
             if x > 0, x + size.width > width {
                 x = 0
-                y += rowHeight + Self.spacing
+                y += rowHeight + spacing
                 rowHeight = 0
             }
-            if apply { tag.frame = NSRect(origin: NSPoint(x: x, y: y), size: size) }
-            x += size.width + Self.spacing
+            if apply { view.frame = NSRect(origin: NSPoint(x: x, y: y), size: size) }
+            x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
         return y + rowHeight

@@ -1208,3 +1208,61 @@ extension TaskManagerTests {
         }
     }
 }
+
+extension TaskManagerTests {
+    func testMergeWithoutIssueURLKeepsManualAndGroupMessages() async throws {
+        let manager = makeManager()
+        git.mainWorktreeRoots[Self.repositoryRoot] = Self.repositoryRoot
+        var draft = draft
+        draft.name = "Closes #8"
+        draft.prompt = "舊版存檔後的描述"
+        let manual = try await manager.create(draft)
+        let group = try await manager.createBotTask(
+            repository: Self.repositoryRoot, name: draft.name, prompt: draft.prompt, botName: "小組")
+        for id in [manual, group] {
+            let message = try await manager.beginMerge(id)
+            XCTAssertEqual(message, "Closes #8\n\n舊版存檔後的描述")
+            XCTAssertEqual(git.calls.last(where: { $0.hasPrefix("commitAll ") }),
+                           "commitAll Splex: 合併前收齊 Closes #8 的修改")
+            try await manager.cancelMerge(id)
+        }
+    }
+
+    func testBothAgentCommandsReceiveOneUnchangedIssuePromptArgument() throws {
+        let bin = FileManager.default.temporaryDirectory.appendingPathComponent("IssueTaskCLI-\(UUID())")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: bin) }
+        let fakeShell = bin.appendingPathComponent("shell")
+        let output = bin.appendingPathComponent("args")
+        let marker = bin.appendingPathComponent("executed")
+        let seed = "單據描述\n`touch \"\(marker.path)\"` $(touch \"\(marker.path)\") ' \" \\ 中文\n"
+        let prompt = seed + String(repeating: "測", count: 16_000 - seed.unicodeScalars.count)
+        let expected = Data(("2\u{0}--\u{0}" + prompt + "\u{0}").utf8)
+        let cli = #"""
+            #!/bin/sh
+            printf '%s\0' "$#" "$@" > "$ARGS_PATH"
+            """#
+        try #"""
+            #!/bin/sh
+            if [ "$1" = "-lic" ]; then exec /bin/sh -c "$2"; fi
+            exit 0
+            """#.write(to: fakeShell, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeShell.path)
+        for agent in TaskAgent.allCases {
+            let executable = bin.appendingPathComponent(agent.rawValue)
+            try cli.write(to: executable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+            if FileManager.default.fileExists(atPath: output.path) { try FileManager.default.removeItem(at: output) }
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/bash")
+            shell.arguments = ["--noprofile", "--norc", "-c", "exec -l \(TaskManager.launchCommand(for: agent))"]
+            shell.environment = ["SHELL": fakeShell.path, "PATH": "\(bin.path):/usr/bin:/bin", "ARGS_PATH": output.path,
+                                 TaskManager.promptEnvironmentKey: prompt]
+            try shell.run()
+            shell.waitUntilExit()
+            XCTAssertEqual(shell.terminationStatus, 0)
+            XCTAssertEqual(try Data(contentsOf: output), expected, agent.rawValue)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        }
+    }
+}
