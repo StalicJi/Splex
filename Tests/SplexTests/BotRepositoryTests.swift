@@ -321,3 +321,67 @@ final class BotRepositoryTests: XCTestCase {
         XCTAssertEqual(notifications, 1)
     }
 }
+
+extension BotRepositoryTests {
+    func testDevelopmentTimestampIsOptionalAcrossFrozenV1RoundTrip() throws {
+        let f = try BotCenterFixture()
+        var lead = try legacyBot("負責人", id: "00000000-0000-4000-8000-000000000004", in: f)
+        let developer = try legacyBot("開發者", id: "00000000-0000-4000-8000-000000000003", in: f)
+        let solo = try legacyBot("單獨 Bot", id: "00000000-0000-4000-8000-000000000002", in: f)
+        let group = BotGroup(id: .init(), name: "模擬小組", leadID: lead.id, developerID: developer.id, projectID: f.projectID)
+        let message = f.message(lead)
+        let date = Date(timeIntervalSince1970: 200)
+        let round = BotWorkRound(startedAt: date, developerReply: "已開發", developedAt: date)
+        let work = BotWork(id: .init(), groupID: group.id, brief: BotWorkTestSupport.brief,
+                           createdAt: date, state: .awaitingDecision, rounds: [round])
+        lead.configuration.avatar = .testing
+        let order: [BotSelection] = [.bot(solo.id), .group(group.id)]
+        let original = BotDocument(bots: [lead, developer, solo], conversations: [group.conversationID: [message]],
+                                   groups: [group], works: [work], collapsedGroupIDs: [group.id], sidebarOrder: order.map(\.uuid))
+        let raw = try BotRepository.encode(original)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        var works = try XCTUnwrap(json["works"] as? [[String: Any]])
+        var rounds = try XCTUnwrap(works[0]["rounds"] as? [[String: Any]])
+        XCTAssertEqual(json["schemaVersion"] as? Int, 1)
+        XCTAssertEqual(rounds[0]["developedAt"] as? String, "1970-01-01T00:03:20Z")
+        XCTAssertEqual(json["collapsedGroupIDs"] as? [String], [group.id.description])
+        XCTAssertEqual(json["sidebarOrder"] as? [String], order.map { $0.uuid.uuidString })
+        XCTAssertTrue(String(decoding: raw, as: UTF8.self).contains(#""avatar" : "testing""#))
+        var expectedWork = work
+        expectedWork.rounds[0].developedAt = nil
+        for invalid: Any in [200, ["值": 200], "無效日期"] {
+            var malformed = json
+            rounds[0]["developedAt"] = invalid
+            works[0]["rounds"] = rounds
+            malformed["works"] = works
+            try f.repository.write(JSONSerialization.data(withJSONObject: malformed))
+            let center = f.makeCenter()
+            try center.rewriteMemory(lead.id, memory: lead.memory)
+            for loaded in [center, f.makeCenter()] {
+                XCTAssertTrue(loaded.loadedWithoutRecovery)
+                XCTAssertNil(loaded.persistenceError)
+                XCTAssertEqual(loaded.bots, original.bots)
+                XCTAssertEqual(loaded.works, [expectedWork])
+                XCTAssertEqual(loaded.messages(in: group.conversationID), [message])
+                XCTAssertTrue(loaded.isGroupCollapsed(group.id))
+                XCTAssertEqual(loaded.sidebarSelections, order)
+            }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: f.directory.url.path), ["bots.json"])
+        }
+        try f.repository.write(raw)
+        let frozen = BotV1.BotRepository(fileURL: f.repository.fileURL)
+        guard case .loaded(let stored) = frozen.load() else { return XCTFail("舊版讀取失敗") }
+        XCTAssertEqual(stored.partialRows, 0)
+        try frozen.save(stored)
+        let rewritten = try Data(contentsOf: f.repository.fileURL)
+        for field in ["avatar", "collapsedGroupIDs", "sidebarOrder", "developedAt"] {
+            XCTAssertFalse(String(decoding: rewritten, as: UTF8.self).contains("\"\(field)\""))
+        }
+        var baseline = original
+        baseline.bots[0].configuration.avatar = nil
+        baseline.works = [expectedWork]
+        baseline.collapsedGroupIDs = nil
+        baseline.sidebarOrder = nil
+        XCTAssertEqual(try BotRepository.decode(rewritten), baseline)
+    }
+}

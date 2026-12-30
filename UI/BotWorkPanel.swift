@@ -10,8 +10,16 @@ final class BotWorkPanel: NSView {
     private var presentation: Presentation?
     private var openedOutputs: Set<CheckOutput> = []
     private let coordinator: BotWorkCoordinator
+    private var buttons: [Control: NSButton] = [:]
+    private var updateTime: ((Date) -> Void)?
+    private var timer: Timer?
+
+    private enum Control: Hashable {
+        case back, editChecks, work(BotWorkID), action(BotWork.Action), output(CheckOutput)
+    }
 
     private struct CheckOutput: Hashable {
+        let work: BotWorkID
         let round: Int
         let step: Int
     }
@@ -25,6 +33,8 @@ final class BotWorkPanel: NSView {
         let actions: Set<BotWork.Action>
         let taskState: TaskState?
         let canEditChecks: Bool
+        let turnStartedAt: Date?
+        let dispatchedAt: Date?
     }
 
     init(coordinator: BotWorkCoordinator) {
@@ -46,11 +56,14 @@ final class BotWorkPanel: NSView {
         let actions = work.map { coordinator.actions(for: $0.id) } ?? []
         let next = Presentation(group: group, lead: members.lead?.name, developer: members.developer?.name,
                                 sections: sections, selected: work, actions: actions,
-                                taskState: work.flatMap { coordinator.taskState(for: $0.id) }, canEditChecks: canEditChecks)
+                                taskState: work.flatMap { coordinator.taskState(for: $0.id) }, canEditChecks: canEditChecks,
+                                turnStartedAt: work.flatMap { coordinator.turnStartedAt(for: $0, in: group) },
+                                dispatchedAt: work.flatMap { coordinator.dispatchedAt(for: $0.id, in: group) })
         guard next != presentation else { return }
+        let previousWork = presentation?.selected?.id
         presentation = next
         if selectionChanged { openedOutputs.removeAll() }
-        render(resetScroll: selectionChanged)
+        render(resetScroll: selectionChanged, previousWork: previousWork)
     }
 
     var onSelect: ((BotWorkID?) -> Void)?
@@ -60,85 +73,126 @@ final class BotWorkPanel: NSView {
         else { nextResponder?.doCommand(by: #selector(cancelOperation(_:))) }
     }
 
-    private func render(resetScroll: Bool = false) {
+    private func render(resetScroll: Bool = false, previousWork: BotWorkID? = nil) {
         guard let presentation else { return }
         let clip = scroll.contentView
         let before = clip.bounds.origin
-        let focusedLabel = (window?.firstResponder as? NSButton).flatMap { button in
-            button.isDescendant(of: column) ? button.accessibilityLabel() ?? button.title : nil
-        }
+        let focusedControl = buttons.first { $0.value === window?.firstResponder }?.key
+        buttons.removeAll()
+        updateTime = nil
         column.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if let work = presentation.selected { detail(work, presentation: presentation) }
         else { list(presentation) }
         layoutSubtreeIfNeeded()
+        var rowToReveal: NSView?
+        if let focusedControl {
+            let firstWork = presentation.sections.compactMap(\.first).first?.id
+            let listFallback = previousWork.flatMap { buttons[.work($0)] } ?? firstWork.flatMap { buttons[.work($0)] }
+            let fallback = presentation.selected == nil ? listFallback : buttons[.back]
+            if let button = buttons[focusedControl] ?? fallback, window?.makeFirstResponder(button) == true,
+               presentation.selected == nil, resetScroll || buttons[focusedControl] == nil {
+                rowToReveal = button.superview
+            }
+        }
         let bottom = max(0, (scroll.documentView?.bounds.height ?? 0) - clip.bounds.height)
         clip.scroll(to: NSPoint(x: 0, y: resetScroll ? 0 : min(before.y, bottom)))
         scroll.reflectScrolledClipView(clip)
-        if let focusedLabel {
-            let buttons = column.arrangedSubviews.flatMap { view in
-                (view as? NSButton).map { [$0] } ?? view.subviews.compactMap { $0 as? NSButton }
-            }
-            let button = buttons.first { ($0.accessibilityLabel() ?? $0.title) == focusedLabel } ?? buttons.first
-            if let button { window?.makeFirstResponder(button) }
+        if let rowToReveal { rowToReveal.scrollToVisible(rowToReveal.bounds) }
+        updateClock()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateClock()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        updateClock()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateClock()
+    }
+
+    override func layout() {
+        super.layout()
+        updateClock()
+    }
+
+    private func updateClock() {
+        guard let updateTime, window != nil, !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty else {
+            timer?.invalidate()
+            timer = nil
+            return
         }
+        updateTime(Date())
+        guard timer == nil else { return }
+        let clock = Timer(timeInterval: 1, repeats: true) { [weak self] clock in
+            guard let self else { clock.invalidate(); return }
+            MainActor.assumeIsolated { self.updateClock() }
+        }
+        timer = clock
+        RunLoop.main.add(clock, forMode: .common)
     }
 
     private func list(_ presentation: Presentation) {
         add(heading(presentation.group.name))
         let count = presentation.sections.reduce(0) { $0 + $1.count }
-        add(BotUI.label("\(count) 件工作", subdued: true))
+        add(reading("\(count) 件工作", subdued: true))
         for (section, works) in zip(BotWork.Section.allCases, presentation.sections) where !works.isEmpty {
-            add(Typography.sectionHeader("\(section.title)（\(works.count)）"))
+            add(sectionHeading("\(section.title)（\(works.count)）"))
             for work in works {
-                let button = BotUI.button(work.brief.title) { [weak self] in self?.onSelect?(work.id) }
+                let button = button(work.brief.title, for: .work(work.id)) { [weak self] in self?.onSelect?(work.id) }
                 button.alignment = .left
                 button.lineBreakMode = .byTruncatingTail
-                button.setAccessibilityLabel("\(work.brief.title)，\(work.stateText)")
+                let marker = BotWorkTimeline.status(for: work)
+                let ending = work.state == .finished ? "，\(marker.spokenName)" : ""
+                button.setAccessibilityLabel("\(work.brief.title)，\(work.stateText)\(ending)")
                 button.toolTip = work.stateText
                 let row = BotUI.column([button, status(work)], spacing: Spacing.hairline)
                 button.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
-                add(row)
+                let line = NSStackView(views: [marker.badge(), row])
+                line.alignment = .top
+                line.spacing = Spacing.tight
+                add(line)
             }
         }
     }
 
     private func detail(_ work: BotWork, presentation: Presentation) {
-        add(BotUI.button("‹ 工作清單") { [weak self] in self?.onSelect?(nil) })
+        let timeline = BotWorkTimeline(work, lead: presentation.lead ?? "負責人",
+                                       developer: presentation.developer ?? "開發者",
+                                       taskState: presentation.taskState, turnStartedAt: presentation.turnStartedAt,
+                                       dispatchedAt: presentation.dispatchedAt)
+        add(button("‹ 工作清單", for: .back) { [weak self] in self?.onSelect?(nil) })
         add(heading(work.brief.title))
-        add(status(work))
-        if let reason = work.reason { add(reading(reason, subdued: true)) }
-        section("派工內容")
-        let lead = presentation.lead ?? "負責人"
-        let developer = presentation.developer ?? "開發者"
-        add(reading("\(lead) → \(developer)"))
-        if let base = work.base {
-            add(reading("基底 \(base.branch) · \(base.commit.prefix(12))", subdued: true))
-            if base.hasUncommittedChanges { add(reading("開工時的未提交修改未帶入。", subdued: true)) }
-        } else {
-            add(reading("派工時會記錄基底。", subdued: true))
+        add(statusRow(timeline))
+        let actions = BotWork.Action.displayOrder.filter(presentation.actions.contains).map { action in
+            let title = action == .deletePlan ? "刪除" : action == .stop ? "停止" : action.menuAction.groupTitle
+            return button(title, for: .action(action), accented: action == .openReview) { [weak self] in
+                self?.onAction?(action, work.id)
+            }
         }
-        for item in work.brief.items { add(reading("• \(item)")) }
+        if !actions.isEmpty { add(BotWorkFlow(actions)) }
+        section("交辦內容")
+        let items = BotUI.column(work.brief.items.map { reading("• \($0)") }, spacing: Spacing.tight)
+        for item in items.arrangedSubviews { item.widthAnchor.constraint(equalTo: items.widthAnchor).isActive = true }
+        add(items)
 
-        section("測試結果")
-        let edit = BotUI.button("編輯檢查…") { [weak self] in self?.onEditChecks?() }
+        let edit = button("編輯檢查…", for: .editChecks) { [weak self] in self?.onEditChecks?() }
         edit.isEnabled = presentation.canEditChecks
-        add(edit)
-        if work.rounds.isEmpty { add(reading("尚未執行檢查。", subdued: true)) }
-        for (index, round) in work.rounds.enumerated() {
-            add(heading("第 \(index + 1) 輪"))
-            showCheck(round, index: index, previous: index > 0 ? work.rounds[index - 1] : nil)
+        section("經過", action: edit)
+        let events = BotWorkTimelineView(nodes: timeline.nodes) { round, step, output in
+            showOutput(output, at: CheckOutput(work: work.id, round: round, step: step))
         }
-
-        section("退回紀錄（\(work.rejectionCount) 次）")
-        for (index, reason) in work.rounds.filter({ $0.verdict == .returnForChanges }).compactMap(\.reason).enumerated() {
-            add(reading("第 \(index + 1) 次 · \(reason)"))
-        }
+        updateTime = events.updateTime
+        add(events)
 
         section("差異")
-        if work.state == .dispatching || work.state == .developing {
-            add(reading("開發完成後顯示", subdued: true))
-        } else if let index = work.rounds.lastIndex(where: { $0.changes != nil }),
-                  let files = work.rounds[index].changes, !files.isEmpty {
+        if let index = work.rounds.lastIndex(where: { $0.changes != nil }),
+           let files = work.rounds[index].changes, !files.isEmpty {
             if index < work.rounds.count - 1 {
                 add(reading("第 \(index + 1) 輪審查時的差異", subdued: true))
             }
@@ -146,80 +200,57 @@ final class BotWorkPanel: NSView {
                 let changes = if let added = file.insertions, let deleted = file.deletions {
                     "+\(added)  −\(deleted)"
                 } else { "二進位檔" }
-                add(reading("\(file.path)\n\(changes)"))
+                add(reading("\(file.path)  \(changes)"))
             }
         } else {
-            add(reading("沒有差異紀錄。", subdued: true))
-        }
-
-        if work.taskID != nil {
-            let restriction: String? = switch presentation.taskState {
-            case nil: "任務已不在，無法開啟審閱、前往終端機或繼續。"
-            case .missing: "worktree 遺失，無法開啟審閱或繼續。"
-            case .cleanupFailed: "任務清理未完成，無法開啟審閱或繼續。"
-            case .working, .reviewing: nil
-            }
-            if let restriction { add(reading(restriction, subdued: true)) }
-        }
-        for action in BotWork.Action.displayOrder where presentation.actions.contains(action) {
-            let title = action == .deletePlan ? "刪除" : action == .stop ? "停止" : action.menuAction.groupTitle
-            add(BotUI.button(title) { [weak self] in self?.onAction?(action, work.id) })
+            let activeDevelopment = work.state == .dispatching || work.state == .developing
+            add(reading(activeDevelopment ? "開發完成後顯示" : "沒有差異紀錄。", subdued: true))
         }
     }
 
-    private func showCheck(_ round: BotWorkRound, index: Int, previous: BotWorkRound?) {
-        guard let check = round.check else {
-            add(reading("尚未執行檢查。", subdued: true))
-            return
-        }
-        if round.developerReply == nil, previous?.check == check {
-            add(reading("這一輪沿用上一輪的檢查結果。", subdued: true))
-        }
-        if round.checkWasStale == true || round.checkApplies == false {
-            add(reading("內容已變更，以下檢查結果不適用於這份差異。", subdued: true))
-        }
-        add(reading(check.statusText))
-        for (stepIndex, step) in (check.run?.steps ?? []).enumerated() {
-            let result: String = switch step.state {
-            case .pending, .skipped: "未執行"
-            case .running: "執行中"
-            case .passed: "通過"
-            case .failed: "失敗"
-            case .timedOut: "逾時"
-            }
-            let duration = step.duration.map { " · \(BotUI.duration($0))" } ?? ""
-            add(reading("\(step.name) · \(result)\(duration)"))
-            switch step.state {
-            case .failed, .timedOut:
-                guard !step.outputTail.isEmpty else { continue }
-                showOutput(step.outputTail, at: CheckOutput(round: index, step: stepIndex))
-            default: break
-            }
-        }
-    }
-
-    private func showOutput(_ output: String, at id: CheckOutput) {
+    private func showOutput(_ output: String, at id: CheckOutput) -> [NSView] {
         let open = openedOutputs.contains(id)
-        let disclosure = BotUI.button(open ? "收起輸出" : "展開輸出") { [weak self] in
+        let disclosure = button(open ? "收起輸出" : "展開輸出", for: .output(id)) { [weak self] in
             guard let self else { return }
             if open { openedOutputs.remove(id) } else { openedOutputs.insert(id) }
             render()
         }
-        disclosure.setAccessibilityLabel("第 \(id.round + 1) 輪第 \(id.step + 1) 項輸出")
-        add(disclosure)
-        if open {
-            let label = reading(output, subdued: true)
-            label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-            label.lineBreakMode = .byCharWrapping
-            add(label)
-        }
+        disclosure.setAccessibilityLabel("第 \(id.round) 輪第 \(id.step + 1) 項輸出")
+        guard open else { return [disclosure] }
+        let label = reading(output, subdued: true)
+        label.font = Typography.data
+        label.lineBreakMode = .byCharWrapping
+        return [disclosure, label]
     }
 
-    private func section(_ title: String) {
-        let rule = ChromeRuleView()
-        rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        add(rule)
-        add(Typography.sectionHeader(title))
+    private func button(_ title: String, for control: Control, accented: Bool = false, action: @escaping () -> Void) -> NSButton {
+        let button = BotUI.button(title, accented: accented, action: action)
+        buttons[control] = button
+        return button
+    }
+
+    private func section(_ title: String, action: NSButton? = nil) {
+        if let previous = column.arrangedSubviews.last { column.setCustomSpacing(Spacing.section, after: previous) }
+        let label = sectionHeading(title)
+        if let action { add(BotWorkFlow([label, action], centersSingleRow: true)) }
+        else { add(label) }
+    }
+
+    private func sectionHeading(_ title: String) -> NSTextField {
+        let label = Typography.sectionHeader(title)
+        let text = NSMutableAttributedString(attributedString: label.attributedStringValue)
+        text.addAttribute(.foregroundColor, value: BotUI.workSecondaryColor, range: NSRange(location: 0, length: text.length))
+        label.attributedStringValue = text
+        return label
+    }
+
+    private func statusRow(_ timeline: BotWorkTimeline) -> NSView {
+        let label = reading(timeline.statusText)
+        label.setAccessibilityLabel("\(timeline.status.spokenName)，\(timeline.statusText)")
+        let row = NSStackView(views: [timeline.status.badge(), label])
+        row.alignment = .top
+        row.spacing = Spacing.tight
+        return row
     }
 
     private func status(_ work: BotWork) -> NSTextField {
@@ -241,6 +272,7 @@ final class BotWorkPanel: NSView {
 
     private func reading(_ text: String, subdued: Bool = false) -> NSTextField {
         let label = BotUI.label(text, subdued: subdued, wraps: true)
+        if subdued { label.textColor = BotUI.workSecondaryColor }
         label.isSelectable = true
         return label
     }

@@ -450,3 +450,109 @@ extension BotWorkIntegrationTests {
         XCTAssertEqual(f.runners.count, 1)
     }
 }
+
+extension BotWorkIntegrationTests {
+    func testDispatchRetryKeepsItsRoundBeforeAndAfterReload() async throws {
+        for failures in [1, 2] {
+            let f = try await BotWorkFixture()
+            let id = try f.plan(start: false)
+            try await assertDispatchAfterRetries(id, failures: failures, in: f)
+        }
+    }
+
+    func testPlanSavedWhileBusyUsesActualDispatchBeforeAndAfterReload() async throws {
+        for failures in [0, 1] {
+            let f = try await BotWorkFixture()
+            let active = try f.plan()
+            let developer = try await f.runner(0)
+            try f.coordinator.send("再派一件工作", in: f.group.id)
+            try developer.develop()
+            try await f.runner(1).finish(reply: BotLeadReply(reply: "再交辦一件", remember: "",
+                                                             work: BotWorkTestSupport.brief, plans: []))
+            let review = try await f.runner(2)
+            let planned = try XCTUnwrap(f.coordinator.works(in: f.group.id, section: .planned).first)
+            let notice = try XCTUnwrap(f.center.messages(in: f.group.conversationID).last {
+                $0.workID == planned.id && $0.workNoticeKind == .dispatch
+            })
+            XCTAssertTrue(notice.content.contains("已儲存為規劃"))
+            XCTAssertNil(planned.taskID)
+            try review.review(.pass)
+            try await f.wait { f.coordinator.work(active)?.state == .awaitingDecision
+                && f.coordinator.actions(for: planned.id).contains(.start) }
+            try await Task.sleep(for: .milliseconds(1_100))
+            try await assertDispatchAfterRetries(planned.id, failures: failures, in: f)
+        }
+    }
+
+    private func assertDispatchAfterRetries(_ id: BotWorkID, failures: Int, in f: BotWorkFixture) async throws {
+        if failures > 0 { try await f.run("checkout", "--detach", "-q") }
+        for attempt in 0..<failures {
+            if attempt == 0 { try f.coordinator.start(id) } else { try f.coordinator.resume(id) }
+            try await f.wait { f.coordinator.actions(for: id).contains(.resume) }
+            XCTAssertNil(f.coordinator.work(id)?.taskID)
+        }
+        if failures > 0 { try await f.run("checkout", "-q", "main") }
+        let runnerIndex = f.runners.count
+        if failures == 0 { try f.coordinator.start(id) } else { try f.coordinator.resume(id) }
+        let developer = try await f.runner(runnerIndex)
+
+        func assertTimeline() throws {
+            let work = try XCTUnwrap(f.coordinator.work(id))
+            let dispatches = f.center.messages(in: f.group.conversationID).filter {
+                $0.workID == id && $0.workNoticeKind == .dispatch
+            }
+            let notice = try XCTUnwrap(dispatches.last)
+            XCTAssertTrue(notice.content.hasPrefix("已派工至"))
+            if dispatches.count > 1 { XCTAssertLessThan(dispatches[0].time, notice.time) }
+            let actual = f.coordinator.dispatchedAt(for: id, in: f.group)
+            XCTAssertEqual(actual, notice.time)
+            let timeline = BotWorkTimeline(work, lead: "總監", developer: "主程", taskState: .working, dispatchedAt: actual)
+            let dispatch = try XCTUnwrap(timeline.nodes.firstIndex { $0.title == "總監派工" })
+            XCTAssertEqual(timeline.nodes[dispatch].date, notice.time)
+            XCTAssertEqual(timeline.nodes[...dispatch].compactMap(\.round).last, failures == 0 ? nil : failures + 1)
+            XCTAssertEqual(timeline.nodes[..<dispatch].count { $0.title == "停下" }, failures)
+            let times = timeline.nodes.compactMap(\.date)
+            XCTAssertEqual(times, times.sorted())
+        }
+        f.coordinator.stop(id)
+        developer.finish(.stopped)
+        await f.coordinator.willReleaseWorktree(try f.task(id).id)
+        try assertTimeline()
+        f.reload()
+        try assertTimeline()
+    }
+
+    func testStoppingTwoCheckAttemptsDoesNotClaimCarryover() async throws {
+        let settings = ProjectCheckSettings(checks: [.init(id: .init(), name: "模擬檢查", command: "true")])
+        let first = FakeTaskCheckRunner()
+        let second = FakeTaskCheckRunner()
+        let third = FakeTaskCheckRunner()
+        var runners = [first, second, third]
+        let f = try await BotWorkFixture(settings: settings, makeCheck: { runners.removeFirst() })
+        let id = try f.plan()
+        try await f.runner(0).develop()
+        for (index, runner) in [first, second].enumerated() {
+            try await f.wait { runner.isRunning }
+            f.coordinator.stop(id)
+            try await f.wait { f.coordinator.actions(for: id).contains(.resume) }
+            if index == 0 { try f.coordinator.resume(id) }
+        }
+        let work = try XCTUnwrap(f.coordinator.work(id))
+        XCTAssertEqual(work.rounds.map(\.check), [.stopped, .stopped])
+        let timeline = BotWorkTimeline(work, lead: "總監", developer: "主程", taskState: .working)
+        XCTAssertFalse(timeline.nodes.flatMap(\.notes).contains("這一輪沿用上一輪的檢查結果。"))
+
+        try f.coordinator.resume(id)
+        try await f.wait { third.isRunning }
+        f.checks.stop(try f.task(id).id)
+        let review = try await f.runner(1)
+        f.coordinator.stop(id)
+        review.finish(.stopped)
+        try await f.wait { f.coordinator.actions(for: id).contains(.resume) }
+        try f.coordinator.resume(id)
+        let resumedReview = try await f.runner(2)
+        defer { f.coordinator.stop(id); resumedReview.finish(.stopped) }
+        let resumed = BotWorkTimeline(try XCTUnwrap(f.coordinator.work(id)), lead: "總監", developer: "主程", taskState: .working)
+        XCTAssertEqual(resumed.nodes.flatMap(\.notes).filter { $0 == "這一輪沿用上一輪的檢查結果。" }.count, 1)
+    }
+}

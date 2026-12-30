@@ -62,6 +62,19 @@ enum BotUI {
         return label
     }
 
+    static let workSecondaryColor = NSColor(name: nil) { appearance in
+        var result = NSColor.labelColor
+        appearance.performAsCurrentDrawingAppearance {
+            result = MainActor.assumeIsolated {
+                let background = Chrome.panel.resolvedSRGB
+                guard let color = NSColor.secondaryLabelColor.usingColorSpace(.sRGB) else { return .labelColor }
+                let blended = background.blended(withFraction: color.alphaComponent, of: color.resolvedSRGB) ?? color
+                return blended.adjusted(toContrast: StatusColors.minimumTextContrast, against: background)
+            }
+        }
+        return result
+    }
+
     static func button(_ text: String, accented: Bool = false, action: @escaping () -> Void) -> NSButton {
         let button = BotButton(title: text, target: nil, action: nil)
         button.target = button
@@ -94,14 +107,19 @@ private final class BotButton: NSButton {
     var handler: (() -> Void)?
     private var accented = false
 
+    override var intrinsicContentSize: NSSize {
+        accented ? NSSize(width: 78, height: 24) : super.intrinsicContentSize
+    }
+
     func applyAccent() {
         if !accented {
             accented = true
             isBordered = false
             wantsLayer = true
             layer?.cornerRadius = 7
-            widthAnchor.constraint(equalToConstant: 78).isActive = true
-            heightAnchor.constraint(equalToConstant: 24).isActive = true
+            setContentCompressionResistancePriority(.required, for: .horizontal)
+            setContentCompressionResistancePriority(.required, for: .vertical)
+            invalidateIntrinsicContentSize()
         }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let foreground = Chrome.isDark(effectiveAppearance) ? NSColor(srgbRed: 0, green: 0.1, blue: 0.125, alpha: 1) : .white
@@ -138,6 +156,31 @@ extension BotWork.Section {
         case .finished: "已完成"
         }
     }
+}
+
+extension BotWorkTimeline.Status {
+    @MainActor
+    func badge() -> StatusBadge {
+        let badge = StatusBadge()
+        badge.indicator = indicator
+        return badge
+    }
+
+    private var indicator: StatusIndicator {
+        switch self {
+        case .idle: .idle
+        case .running: SessionStatus.running.indicator
+        case .waiting: SessionStatus.waiting.indicator
+        case .failed: SessionStatus.failed.indicator
+        case .stopped: Subagent.State.stopped.indicator
+        case .merged:
+            StatusIndicator(token: "DONE", symbolName: TaskCheckSummary.Category.passed.symbolName,
+                            spokenName: "已合併", tone: .running)
+        case .completed: StatusIndicator(token: "DONE", symbolName: "checkmark", spokenName: "完成", tone: .running)
+        }
+    }
+
+    var spokenName: String { indicator.spokenName }
 }
 
 extension BotWork.Action {

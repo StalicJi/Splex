@@ -116,6 +116,24 @@ final class BotWorkCoordinator {
     func work(_ id: BotWorkID) -> BotWork? { center.works.first { $0.id == id } }
     func work(for taskID: TaskID) -> BotWork? { center.works.first { $0.taskID == taskID } }
 
+    func dispatchedAt(for id: BotWorkID, in group: BotGroup) -> Date? {
+        center.messages(in: group.conversationID).last { $0.workID == id && $0.workNoticeKind == .dispatch }?.time
+    }
+
+    func turnStartedAt(for work: BotWork, in group: BotGroup) -> Date? {
+        let botID: BotID
+        switch work.state {
+        case .developing: botID = group.developerID
+        case .reviewing: botID = group.leadID
+        default: return nil
+        }
+        guard let startedAt = center.status(in: group.conversationID).startedAt,
+              center.messages(in: group.conversationID).last(where: { $0.state == .working }).map({
+                  $0.workID == work.id && $0.botID == botID
+              }) == true else { return nil }
+        return startedAt
+    }
+
     func taskState(for id: BotWorkID) -> TaskState? {
         work(id)?.taskID.flatMap(tasks.task).map(taskState)
     }
@@ -360,7 +378,9 @@ final class BotWorkCoordinator {
         _ = try activeWork(work.id)
         let reply = try JSONDecoder().decode(BotDevelopmentReply.self, from: data)
         update(work.id) {
-            $0.rounds[$0.rounds.count - 1].developerReply = reply.reply
+            let index = $0.rounds.count - 1
+            $0.rounds[index].developerReply = reply.reply
+            $0.rounds[index].developedAt = Date()
             $0.nextStep = .check
         }
     }
