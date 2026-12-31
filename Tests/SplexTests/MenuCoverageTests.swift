@@ -54,7 +54,7 @@ final class MenuCoverageTests: XCTestCase {
         case .editMemory: #selector(MainWindowController.editBotMemory(_:))
         case .stop: #selector(MainWindowController.stopBot(_:))
         case .delete: #selector(MainWindowController.deleteBot(_:))
-        case .createDiscussion, .retryDiscussion, .saveDiscussion, .createGroup, .deleteGroup, .toggleGroup, .moveUp, .moveDown, .replyLatest, .workList, .editChecks, .openReview, .openTerminal,
+        case .createDiscussion, .retryDiscussion, .continueDiscussion, .saveDiscussion, .createGroup, .deleteGroup, .toggleGroup, .moveUp, .moveDown, .replyLatest, .workList, .editChecks, .openReview, .openTerminal,
              .resumeWork, .stopWork, .startWork, .deletePlan: #selector(MainWindowController.groupBotAction(_:))
         }
     }

@@ -2797,6 +2797,7 @@ extension MainWindowController {
         case .deleteGroup: .delete
         case .stop: .stop
         case .retryDiscussion: discussion?.group(id)?.messages.last.map { .retry($0.message.id) }
+        case .continueDiscussion: .continueDiscussion
         case .saveDiscussion: .saveAgain
         default: nil
         }
@@ -2867,7 +2868,7 @@ extension MainWindowController {
         case .toggleGroup: groupForDisclosure != nil || discussionForDisclosure != nil
         case .deleteGroup:
             selectedDiscussion != nil || selectedGroup.map { botWork?.groupDeletionRestriction($0.id) == nil } == true
-        case .retryDiscussion, .saveDiscussion:
+        case .retryDiscussion, .continueDiscussion, .saveDiscussion:
             selectedDiscussion.map { discussionAction(action, in: $0.id) != nil } == true
         case .workList: selectedGroup != nil
         case .editChecks: selectedGroup.map { manager.project($0.projectID) != nil } == true

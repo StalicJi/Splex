@@ -37,7 +37,7 @@ final class BotDiscussionTests: XCTestCase {
                     XCTAssertTrue(request.prompt.contains(try XCTUnwrap(f.manager.project(bot.projectID)?.name)))
                 }
                 if index == 1 { XCTAssertTrue(request.prompt.contains("模擬第 0 則回覆")) }
-                try f.runners[index].reply("模擬第 \(index) 則回覆")
+                try f.runners[index].handoff("模擬第 \(index) 則回覆")
                 try await f.wait { f.discussion.state(group.id) == .idle }
             }
         }
@@ -49,7 +49,10 @@ final class BotDiscussionTests: XCTestCase {
         let other = try work.makeBot("核對助理", agent: .claude)
         let runner = BotFakeRunner()
         let retry = BotFakeRunner()
-        var runners = [runner, retry]
+        let sender = BotFakeRunner()
+        let receiver = BotFakeRunner()
+        let final = BotFakeRunner()
+        var runners = [runner, retry, sender, receiver, final]
         try work.center.rewriteMemory(host.id, memory: "回答者的合成記憶")
         try work.center.rewriteMemory(other.id, memory: "成員的合成記憶")
         let store = BotDiscussionStore(fileURL: work.directory.url.appendingPathComponent("bot-discussions.json"))
@@ -66,7 +69,9 @@ final class BotDiscussionTests: XCTestCase {
         try await work.wait { retry.request != nil }
         let brief = BotWorkTestSupport.brief
         let reply = BotLeadReply(reply: "模擬討論回覆", remember: "不要寫入的模擬文字", work: brief, plans: [brief])
-        let data = try JSONEncoder().encode(reply)
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(reply)) as? [String: Any])
+        payload["next"] = NSNull()
+        let data = try JSONSerialization.data(withJSONObject: payload)
         for run in [runner, retry] {
             let request = try XCTUnwrap(run.request)
             XCTAssertEqual(request.permission, .readOnly)
@@ -79,10 +84,28 @@ final class BotDiscussionTests: XCTestCase {
         try await work.wait { discussion.state(group.id) == .idle }
         XCTAssertEqual(discussion.messages(group.id).last?.reply, reply.reply)
         XCTAssertTrue(discussion.messages(group.id).last?.note?.contains("討論小組不會自動加到記憶") == true)
+        try discussion.send("請把資料交接給核對助理", in: group.id)
+        try await work.wait { sender.request != nil }
+        XCTAssertEqual(sender.request?.permission, .readOnly)
+        try sender.handoff("規格已備妥", to: other.name, message: "請核對")
+        try await work.wait { receiver.request != nil }
+        XCTAssertEqual(receiver.request?.permission, .readOnly)
+        payload["next"] = ["to": host.name, "message": "請總結"]
+        let handoff = try JSONSerialization.data(withJSONObject: payload)
+        XCTAssertTrue(receiver.request?.schema.accepts(handoff) == true)
+        receiver.finish(.completed(handoff))
+        try await work.wait { final.request != nil }
+        XCTAssertEqual(final.request?.permission, .readOnly)
+        XCTAssertEqual(discussion.messages(group.id).dropLast().last?.reply, reply.reply)
+        XCTAssertEqual(discussion.messages(group.id).last?.sender.name, other.name)
+        XCTAssertEqual(discussion.messages(group.id).last?.botID, host.id)
+        try final.handoff("總結完成")
+        try await work.wait { discussion.state(group.id) == .idle }
         XCTAssertTrue(work.tasks.tasks.isEmpty)
         XCTAssertTrue(work.center.works.isEmpty)
         XCTAssertEqual(work.workspaces.selectedWorkspace?.id, work.selected)
         XCTAssertEqual(work.center.bots.first { $0.id == host.id }?.memory, "回答者的合成記憶")
+        XCTAssertEqual(work.center.bots.first { $0.id == other.id }?.memory, "成員的合成記憶")
         let branches = try await work.run("branch", "--list")
         let worktrees = try await work.run("worktree", "list")
         XCTAssertEqual(branches, oldBranches)
@@ -126,7 +149,7 @@ final class BotDiscussionTests: XCTestCase {
         XCTAssertEqual(f.disk.discussions[0].messages.last?.message.state, .working)
         XCTAssertEqual(f.writes.count, 3)
         f.failWrite = true
-        try f.runners[0].reply("還沒存好的回答")
+        try f.runners[0].handoff("還沒存好的回答")
         try await f.wait { f.discussion.state(group.id) == .unsaved }
         XCTAssertEqual(f.discussion.statusText(group.id), "回覆還沒存好")
         XCTAssertNil(f.discussion.messages(group.id).last?.reply)
@@ -135,7 +158,7 @@ final class BotDiscussionTests: XCTestCase {
         f.failWrite = false
         try f.discussion.send("另一組的訊息", in: other.id)
         _ = try await f.request(1)
-        try f.runners[1].reply("另一組成功")
+        try f.runners[1].handoff("另一組成功")
         try await f.wait { f.discussion.state(other.id) == .idle }
         XCTAssertNil(f.disk.discussions[0].messages.last?.message.reply)
         XCTAssertEqual(f.disk.discussions[1].messages.last?.message.reply, "另一組成功")
@@ -149,7 +172,7 @@ final class BotDiscussionTests: XCTestCase {
         _ = try await f.request(2)
         try f.discussion.perform(.stop, in: group.id)
         f.failWrite = true
-        try f.runners[2].reply("停止後回覆必須丟掉")
+        try f.runners[2].handoff("停止後回覆必須丟掉")
         try await f.wait { f.discussion.state(group.id) == .unsaved }
         XCTAssertEqual(f.disk.discussions[0].messages.last?.message.state, .working)
         f.failWrite = false
@@ -204,7 +227,7 @@ final class BotDiscussionTests: XCTestCase {
         let request = try await f.request(1)
         XCTAssertTrue(request.prompt.contains("新名字"))
         XCTAssertEqual(f.discussion.messages(group.id).last?.botID, third.id)
-        try f.runners[1].reply("完成")
+        try f.runners[1].handoff("完成")
         try await f.wait { f.discussion.state(group.id) == .idle }
     }
 
@@ -233,7 +256,7 @@ final class BotDiscussionTests: XCTestCase {
             let request = try await f.request(0)
             XCTAssertEqual(f.discussion.messages(group.id).last?.botID, expected.id)
             XCTAssertEqual(request.directory.path, group.members.first { $0.botID == expected.id }?.projectRoot)
-            try f.runners[0].reply("模擬完成")
+            try f.runners[0].handoff("模擬完成")
             try await f.wait { f.discussion.state(group.id) == .idle }
         }
     }
@@ -253,7 +276,7 @@ final class BotDiscussionTests: XCTestCase {
                 assertActions(f.discussion, group.id, send: false, stop: false, retry: false, save: false, delete: false)
                 XCTAssertThrowsError(try f.discussion.perform(.stop, in: group.id))
                 try f.discussion.perform(.toggle, in: group.id)
-                try runner.reply("收尾才收到的回覆")
+                try runner.handoff("收尾才收到的回覆")
             } else {
                 runner.timeOut()
                 XCTAssertEqual(f.discussion.state(group.id), .answering)
@@ -270,7 +293,7 @@ final class BotDiscussionTests: XCTestCase {
             }
         }
         assertActions(f.discussion, group.id, send: true, stop: false, retry: false, save: false, delete: true)
-        XCTAssertTrue(f.discussion.statusText(group.id).contains("請重新送出"))
+        XCTAssertEqual(f.discussion.statusText(group.id), "已達 6 次，可以繼續討論")
         XCTAssertThrowsError(try f.discussion.perform(.retry(id), in: group.id))
         for old in f.discussion.messages(group.id).dropLast() {
             XCTAssertThrowsError(try f.discussion.perform(.retry(old.id), in: group.id))
@@ -279,7 +302,7 @@ final class BotDiscussionTests: XCTestCase {
         XCTAssertEqual(f.runners.count, 6)
         try f.discussion.send("重開一組", in: group.id)
         _ = try await f.request(6)
-        try f.runners[6].reply("完成")
+        try f.runners[6].handoff("完成")
         try await f.wait { f.discussion.state(group.id) == .idle }
         XCTAssertThrowsError(try f.discussion.perform(.stop, in: group.id))
         assertActions(f.discussion, group.id, send: true, stop: false, retry: false, save: false, delete: true)
@@ -296,7 +319,7 @@ final class BotDiscussionTests: XCTestCase {
         }
         try f.discussion.perform(.stop, in: second.id)
         f.failWrite = true
-        try f.runners[2].reply("結束後消失")
+        try f.runners[2].handoff("結束後消失")
         try await f.wait { f.discussion.state(third.id) == .unsaved }
         assertActions(f.discussion, third.id, send: false, stop: false, retry: false, save: true, delete: false)
         let delegate = AppDelegate(terminalEngine: FakeTerminalEngine(), botCenter: f.center, discussion: f.discussion)
@@ -360,6 +383,7 @@ final class BotDiscussionFixture {
     var failWrite = false
     var writes: [BotDiscussionDocument] = []
     var runners: [BotFakeRunner] = []
+    var starts: [BotDiscussionDocument] = []
     lazy var center = oldCenter()
     lazy var discussion = makeDiscussion(center: center)
 
@@ -381,7 +405,9 @@ final class BotDiscussionFixture {
 
     func makeDiscussion(center: BotCenter, runner: (() -> any BotTurnRunning)? = nil) -> BotDiscussionCoordinator {
         BotDiscussionCoordinator(center: center, store: store, project: manager.project, makeRunner: runner ?? { [unowned self] in
-            let runner = BotFakeRunner()
+            let runner = BotFakeRunner { [weak self] in
+                if let self { starts.append(disk) }
+            }
             runners.append(runner)
             return runner
         }, save: { [unowned self] document in

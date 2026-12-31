@@ -46,7 +46,7 @@ final class BotDiscussionScreenshotTests: XCTestCase {
                 XCTAssertTrue(botViews(NSTextField.self, in: inspector.view).contains { $0.stringValue.contains("主持人") })
             }
         }
-        try f.runners[0].reply("模擬完成")
+        try f.runners[0].handoff("模擬完成")
         try await f.wait { discussion.state(group.id) == .idle }
     }
 
@@ -139,7 +139,7 @@ final class BotDiscussionScreenshotTests: XCTestCase {
         XCTAssertTrue(row === botViews(BotChatHistoryRow.self, in: chat.history.documentView).first)
         controller.groupBotAction(retryMenu)
         _ = try await f.request(1)
-        try f.runners[1].reply("模擬完成")
+        try f.runners[1].handoff("模擬完成")
         try await f.wait { f.discussion.state(group.id) == .idle }
     }
 }
