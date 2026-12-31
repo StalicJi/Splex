@@ -32,6 +32,26 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     private var selectionBeforeRightClick: Bool?
     private var rightClickBypassedCapture = false
 
+    var pathQuery = TerminalPathQuery()
+    var pathForegroundPID: (() -> pid_t?)?
+    var openPath: ((String) -> Void)?
+    var hoveredLink: String?
+    private var ownsLeftButton = false
+    private var previousLeftWasOwned = false
+    private var pendingPath: (path: String, location: NSPoint)?
+    var pressedMouseButtons: () -> Int = { NSEvent.pressedMouseButtons }
+
+    func cancelPathClick(clearHover: Bool = false) {
+        pendingPath = nil
+        previousLeftWasOwned = false
+        if clearHover { hoveredLink = nil }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        cancelPathClick()
+    }
+
     var hasSurface: Bool { surface != nil }
 
     var hasSelection: Bool {
@@ -68,6 +88,8 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     /// 在 surface 被釋放前呼叫，之後所有事件都不再轉送。
     func detachSurface() {
+        cancelPathClick(clearHover: true)
+        ownsLeftButton = false
         surface = nil
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
@@ -101,6 +123,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        cancelPathClick()
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
@@ -169,6 +192,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         focusObservers = names.map { name, object in
             center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    if name == NSWindow.didResignKeyNotification { self?.cancelPathClick() }
                     self?.updateSurfaceFocus()
                     if name == NSApplication.didBecomeActiveNotification {
                         self?.onApplicationDidBecomeActive?()
@@ -234,10 +258,31 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
 
     override func mouseDown(with event: NSEvent) {
         hasUserInteraction = true
-        sendMouseButton(GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_LEFT, event: event)
+        pendingPath = nil
+        ownsLeftButton = false
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+        if modifiers == .command, pressedMouseButtons() & ~1 == 0 {
+            if event.clickCount > 1 {
+                ownsLeftButton = previousLeftWasOwned
+            } else if event.clickCount == 1,
+                      let path = pathQuery.lookup(sample: { pathSample(for: event) }) {
+                pendingPath = (path, event.locationInWindow)
+                ownsLeftButton = true
+            }
+        }
+        previousLeftWasOwned = ownsLeftButton
+        if !ownsLeftButton { sendMouseButton(GHOSTTY_MOUSE_PRESS, button: GHOSTTY_MOUSE_LEFT, event: event) }
     }
 
     override func mouseUp(with event: NSEvent) {
+        if ownsLeftButton {
+            ownsLeftButton = false
+            let pending = pendingPath
+            pendingPath = nil
+            if let pending, hypot(event.locationInWindow.x - pending.location.x,
+                                  event.locationInWindow.y - pending.location.y) < 4 { openPath?(pending.path) }
+            return
+        }
         sendMouseButton(GHOSTTY_MOUSE_RELEASE, button: GHOSTTY_MOUSE_LEFT, event: event)
     }
 
@@ -304,6 +349,7 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard !ownsLeftButton else { return }
         sendMousePosition(for: event)
     }
 
@@ -357,9 +403,9 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
             surface, location.x, bounds.height - location.y, GhosttyInput.mods(from: event.modifierFlags))
     }
 
-    // MARK: - 右鍵位置的文字
+    // MARK: - 滑鼠所在格子的文字
 
-    private func link(at point: NSPoint) -> TerminalLink? {
+    private func cell(at point: NSPoint) -> (row: Int, column: Int)? {
         guard let surface, bounds.contains(point) else { return nil }
         let size = ghostty_surface_size(surface)
         let width = Int(size.cell_width_px)
@@ -379,8 +425,29 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
         guard x >= 0, y >= 0 else { return nil }
         let column = Int(x) / width
         let row = Int(y) / height
-        guard column < size.columns, row < size.rows,
-              let line = viewportText(on: surface, row: row, columns: 0...(Int(size.columns) - 1)),
+        guard column < size.columns, row < size.rows else { return nil }
+        return (row, column)
+    }
+
+    private func pathSample(for event: NSEvent) -> TerminalPathSample? {
+        guard let surface, hoveredLink.flatMap({ URL(string: $0)?.scheme }) == nil || isMouseCaptured,
+              let pid = pathForegroundPID?(),
+              let (row, column) = cell(at: convert(event.locationInWindow, from: nil)) else { return nil }
+        let size = ghostty_surface_size(surface)
+        guard let full = viewportText(on: surface, row: 0, columns: 0...(Int(size.columns) - 1),
+                                      endRow: Int(size.rows) - 1),
+              let prefix = viewportText(on: surface, row: 0, columns: 0...column, endRow: row),
+              let clicked = viewportText(on: surface, row: row, columns: column...column),
+              !clicked.text.isEmpty, full.text.utf8.starts(with: prefix.text.utf8),
+              prefix.text.utf8.suffix(clicked.text.utf8.count).elementsEqual(clicked.text.utf8) else { return nil }
+        return TerminalPathSample(text: full.text, offset: prefix.text.utf16.count - clicked.text.utf16.count,
+                                  pid: pid, home: NSHomeDirectory())
+    }
+
+    private func link(at point: NSPoint) -> TerminalLink? {
+        guard let surface, let (row, column) = cell(at: point) else { return nil }
+        let size = ghostty_surface_size(surface)
+        guard let line = viewportText(on: surface, row: row, columns: 0...(Int(size.columns) - 1)),
               let clicked = viewportText(on: surface, row: row, columns: column...column), !clicked.text.isEmpty,
               let prefix = viewportText(on: surface, row: row, columns: 0...column),
               line.text.utf16.starts(with: prefix.text.utf16) else { return nil }
@@ -390,19 +457,21 @@ final class GhosttySurfaceView: NSView, NSUserInterfaceValidations {
     }
 
     private func viewportText(
-        on surface: ghostty_surface_t, row: Int, columns: ClosedRange<Int>
+        on surface: ghostty_surface_t, row: Int, columns: ClosedRange<Int>, endRow: Int? = nil
     ) -> (text: String, baseline: NSPoint)? {
         let selection = ghostty_selection_s(
             top_left: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_EXACT,
                                       x: UInt32(columns.lowerBound), y: UInt32(row)),
             bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_EXACT,
-                                          x: UInt32(columns.upperBound), y: UInt32(row)),
+                                          x: UInt32(columns.upperBound), y: UInt32(endRow ?? row)),
             rectangle: false)
         var text = ghostty_text_s()
         guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
         defer { ghostty_surface_free_text(surface, &text) }
         guard let pointer = text.text, text.tl_px_x >= 0, text.tl_px_y >= 0 else { return nil }
-        return (String(cString: pointer), NSPoint(x: text.tl_px_x, y: text.tl_px_y))
+        let bytes = UnsafeRawBufferPointer(start: pointer, count: Int(text.text_len))
+        guard let contents = String(bytes: bytes, encoding: .utf8) else { return nil }
+        return (contents, NSPoint(x: text.tl_px_x, y: text.tl_px_y))
     }
 
     // MARK: - 鍵盤

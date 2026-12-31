@@ -39,6 +39,12 @@ final class GhosttyTerminalSession: TerminalSession {
             app: app, view: surfaceView, userdata: userdata, configuration: configuration)
         self.surface = surface
         surfaceView.attach(surface)
+        surfaceView.pathForegroundPID = { [weak self] in self?.foregroundProcessID }
+        surfaceView.openPath = { [weak self] path in
+            guard let self else { return }
+            _ = self.delegate?.terminalSession(self, open: TerminalLink(text: path, source: .detected),
+                                               fallback: { [weak self] in self?.linkOpener.handle($0) })
+        }
         surfaceView.onBecomeFirstResponder = { [weak self] in
             guard let self else { return }
             self.delegate?.terminalSessionDidBecomeFocused(self)
@@ -137,6 +143,7 @@ final class GhosttyTerminalSession: TerminalSession {
     var isVisible = true {
         didSet {
             guard isVisible != oldValue, let surface else { return }
+            if !isVisible { surfaceView.cancelPathClick(clearHover: true) }
             ghostty_surface_set_occlusion(surface, isVisible)
         }
     }
@@ -275,6 +282,14 @@ final class GhosttyTerminalSession: TerminalSession {
             guard let rawTitle = action.action.set_title.title else { return false }
             title = String(cString: rawTitle)
             delegate?.terminalSession(self, didChangeTitle: title)
+            return true
+
+        case GHOSTTY_ACTION_MOUSE_OVER_LINK:
+            let report = action.action.mouse_over_link
+            surfaceView.hoveredLink = report.url.flatMap {
+                String(bytes: UnsafeRawBufferPointer(start: $0, count: report.len), encoding: .utf8)
+            }
+            if surfaceView.hoveredLink?.isEmpty == true { surfaceView.hoveredLink = nil }
             return true
 
         case GHOSTTY_ACTION_MOUSE_SHAPE:
