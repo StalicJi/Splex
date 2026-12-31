@@ -164,7 +164,8 @@ final class BotDiscussionCoordinator {
             return try target(mention.id, from: members)
         }
         guard available.count >= 2 else { throw BotActionError.forbidden("有效成員少於兩位，目前只能查看對話。") }
-        return available.first { $0.id == group.hostID } ?? available[0]
+        guard let host = members.firstIndex(where: { $0.id == group.hostID }) else { return available[0] }
+        return members[host...].first(where: \.isAvailable) ?? available[0]
     }
 
     private func target(_ id: BotID, from members: [Member]) throws -> Member {

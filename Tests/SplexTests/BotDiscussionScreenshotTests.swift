@@ -50,6 +50,49 @@ final class BotDiscussionScreenshotTests: XCTestCase {
         try await f.wait { discussion.state(group.id) == .idle }
     }
 
+    func testOnlyTheLastFailedMessageCanRetryBeforeTheLimit() async throws {
+        let f = try BotDiscussionFixture()
+        let group = try f.create([f.bot("甲"), f.bot("乙")])
+        let controller = try f.window(self)
+        controller.showBotDiscussion(group.id)
+        let chat = try XCTUnwrap(controller.botChat)
+        let first = try f.discussion.send("要重試的訊息", in: group.id)
+        _ = try await f.request(0)
+        f.runners[0].finish(.failed("模擬第一次失敗"))
+        try await f.wait { f.discussion.state(group.id) == .retryable }
+        try f.discussion.perform(.retry(first), in: group.id)
+        _ = try await f.request(1)
+        f.runners[1].finish(.failed("模擬第二次失敗"))
+        try await f.wait { f.discussion.state(group.id) == .retryable }
+        let last = try XCTUnwrap(f.discussion.messages(group.id).last?.id)
+        XCTAssertNotEqual(first, last)
+        XCTAssertEqual(f.discussion.group(group.id)?.round?.used, 2)
+
+        let rows = botViews(BotChatHistoryRow.self, in: chat.history.documentView)
+        let firstRow = try XCTUnwrap(rows.first)
+        let lastRow = try XCTUnwrap(rows.last)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertFalse(botViews(NSButton.self, in: firstRow).contains { $0.title == "再試一次" })
+        let retry = try botButton("再試一次", in: lastRow)
+        XCTAssertTrue(retry.isEnabled)
+
+        XCTAssertNotNil(f.discussion.restriction(.retry(first), in: group.id))
+        XCTAssertNil(f.discussion.restriction(.retry(last), in: group.id))
+        XCTAssertThrowsError(try f.discussion.perform(.retry(first), in: group.id))
+        guard f.runners.count == 2 else {
+            XCTFail("舊的訊息啟動了新的 runner。")
+            _ = try await f.request(2)
+            f.runners[2].finish(.stopped)
+            try await f.wait { f.discussion.state(group.id) == .retryable }
+            return
+        }
+        retry.performClick(nil)
+        _ = try await f.request(2)
+        XCTAssertEqual(f.discussion.group(group.id)?.round?.used, 3)
+        f.runners[2].finish(.stopped)
+        try await f.wait { f.discussion.state(group.id) == .retryable }
+    }
+
     func testSharedRowAndMenuUpdateWhenMessageIsUnchanged() async throws {
         let f = try BotDiscussionFixture()
         let bots = try [f.bot("甲"), f.bot("乙"), f.bot("丙")]

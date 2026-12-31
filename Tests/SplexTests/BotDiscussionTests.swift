@@ -208,6 +208,36 @@ final class BotDiscussionTests: XCTestCase {
         try await f.wait { f.discussion.state(group.id) == .idle }
     }
 
+    func testPausedHostRoutesForwardInMemberOrderThenWraps() async throws {
+        for wraps in [false, true] {
+            let f = try BotDiscussionFixture()
+            let first = try f.bot("甲")
+            let host = try f.bot("乙")
+            let next = try f.bot("丙")
+            let bots = wraps ? try [first, f.bot("丁"), host, next] : [first, host, next]
+            let group = try f.create(bots, host: host)
+            let expected = wraps ? first : next
+            for bot in wraps ? [host, next] : [host] {
+                let project = try XCTUnwrap(f.manager.project(bot.projectID))
+                try FileManager.default.moveItem(atPath: project.rootDirectory, toPath: project.rootDirectory + "-移走")
+            }
+
+            let controller = try f.window(self)
+            controller.showBotDiscussion(group.id)
+            let chat = try XCTUnwrap(controller.botChat)
+            chat.composer.string = "請先回答"
+            chat.textDidChange(Notification(name: NSText.didChangeNotification))
+            XCTAssertTrue(botViews(NSTextField.self, in: chat).contains { $0.stringValue == "\(expected.name)先回覆" })
+            XCTAssertTrue(chat.sendButton.isEnabled)
+            chat.send()
+            let request = try await f.request(0)
+            XCTAssertEqual(f.discussion.messages(group.id).last?.botID, expected.id)
+            XCTAssertEqual(request.directory.path, group.members.first { $0.botID == expected.id }?.projectRoot)
+            try f.runners[0].reply("模擬完成")
+            try await f.wait { f.discussion.state(group.id) == .idle }
+        }
+    }
+
     func testStopWaitsForCleanupAndSixAttemptsExhaustTheRound() async throws {
         let f = try BotDiscussionFixture()
         let group = try f.create([f.bot("甲"), f.bot("乙")])

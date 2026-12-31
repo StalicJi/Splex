@@ -60,6 +60,68 @@ final class BotDiscussionSheetTests: XCTestCase {
         XCTAssertEqual(discussion.groups.count, 2)
     }
 
+    func testCreateFailureSurvivesWindowRefreshUntilTheFormChangesOrRetries() async throws {
+        let f = try BotDiscussionFixture()
+        let first = try f.bot("甲")
+        let second = try f.bot("乙")
+        let other = try f.bot("丙")
+        let controller = try f.window(self)
+        let window = try XCTUnwrap(controller.window)
+        controller.groupBotAction(try groupAction(.createDiscussion))
+        let sheet = try XCTUnwrap(window.attachedSheet?.windowController as? BotDiscussionSheet)
+        let content = sheet.window?.contentView
+        sheet.name.stringValue = "保留的小組名字"
+        try botButton(first.name, in: content).performClick(nil)
+        try botButton(second.name, in: content).performClick(nil)
+        sheet.host.selectItem(withTitle: second.name)
+        let selectedHost = try XCTUnwrap(sheet.host.selectedItem)
+
+        f.failWrite = true
+        sheet.save.performClick(nil)
+        let message = sheet.error.stringValue
+        XCTAssertTrue(message.contains("無法儲存 bot-discussions.json"))
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(sheet.error.stringValue, message)
+        XCTAssertFalse(sheet.error.isHidden)
+        XCTAssertTrue(sheet.host.selectedItem === selectedHost)
+        XCTAssertTrue(window.attachedSheet === sheet.window)
+        XCTAssertEqual(sheet.name.stringValue, "保留的小組名字")
+        XCTAssertEqual(sheet.host.titleOfSelectedItem, second.name)
+        XCTAssertEqual(try botButton(first.name, in: content).state, .on)
+        XCTAssertEqual(try botButton(second.name, in: content).state, .on)
+        XCTAssertTrue(f.discussion.groups.isEmpty)
+
+        let project = try XCTUnwrap(f.manager.project(other.projectID))
+        try FileManager.default.moveItem(atPath: project.rootDirectory, toPath: project.rootDirectory + "-移走")
+        try await f.wait { (try? self.botButton(other.name, in: content).isEnabled) == false }
+        XCTAssertEqual(sheet.error.stringValue, message)
+
+        sheet.host.selectItem(withTitle: first.name)
+        if let action = sheet.host.action { _ = NSApp.sendAction(action, to: sheet.host.target, from: sheet.host) }
+        XCTAssertTrue(sheet.error.isHidden)
+        sheet.save.performClick(nil)
+        XCTAssertEqual(sheet.error.stringValue, message)
+
+        sheet.name.stringValue = "修改名字"
+        sheet.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        XCTAssertTrue(sheet.error.isHidden)
+        sheet.save.performClick(nil)
+        try botButton(second.name, in: content).performClick(nil)
+        XCTAssertTrue(sheet.error.stringValue.contains("至少"))
+        try botButton(second.name, in: content).performClick(nil)
+        XCTAssertTrue(sheet.error.isHidden)
+
+        sheet.save.performClick(nil)
+        XCTAssertEqual(sheet.error.stringValue, message)
+        f.failWrite = false
+        sheet.save.performClick(nil)
+        let group = try XCTUnwrap(sheet.savedGroup)
+        XCTAssertEqual(group.name, "修改名字")
+        XCTAssertEqual(group.hostID, first.id)
+        XCTAssertEqual(group.members.map(\.botID), [first.id, second.id])
+        try await f.wait { window.attachedSheet == nil && controller.botChat?.discussionID == group.id }
+    }
+
     func testDisclosureTracksSelectedProviders() throws {
         let f = try BotDiscussionFixture()
         let claude = try f.bot("甲", agent: .claude)

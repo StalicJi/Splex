@@ -13,10 +13,14 @@ final class BotDiscussionSheet: BotSheet, NSTextFieldDelegate {
     private var chosen: [BotID] = []
     private var boxes: [BotID: NSButton] = [:]
     private var rows: [Candidate] = []
+    private var creationProblem: String?
+    private var submissionError: String?
     private(set) var savedGroup: BotDiscussion?
 
     private struct Candidate: Equatable {
-        let bot: Bot
+        let id: BotID
+        let name: String
+        let agent: TaskAgent
         let projectName: String
         let problem: String?
     }
@@ -29,6 +33,8 @@ final class BotDiscussionSheet: BotSheet, NSTextFieldDelegate {
         name.delegate = self
         name.setAccessibilityLabel("名字")
         host.setAccessibilityLabel("主持人")
+        host.target = self
+        host.action = #selector(hostChanged)
         save.title = "新增"
         let memberList = VerticalScrollView(content: candidates)
         memberList.hasVerticalScroller = true
@@ -51,40 +57,48 @@ final class BotDiscussionSheet: BotSheet, NSTextFieldDelegate {
 
     func refreshCandidates() {
         let next = center.bots.map { bot in
-            Candidate(bot: bot, projectName: project(bot.projectID)?.name ?? "找不到專案",
+            Candidate(id: bot.id, name: bot.name, agent: bot.agent,
+                      projectName: project(bot.projectID)?.name ?? "找不到專案",
                       problem: discussion.ineligibility(bot))
         }
-        if rows != next || boxes.isEmpty {
-            rows = next
-            let ids = Set(next.map { $0.bot.id })
-            chosen.removeAll { !ids.contains($0) }
-            candidates.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            boxes.removeAll()
-            for row in next {
-                let bot = row.bot
-                let box = NSButton(checkboxWithTitle: bot.name, target: self, action: #selector(changeMember(_:)))
-                box.setAccessibilityLabel("加入 \(bot.name)")
-                box.isEnabled = row.problem == nil || chosen.contains(bot.id)
-                box.state = chosen.contains(bot.id) ? .on : .off
-                let detail = [bot.agent.botDisplayName, row.projectName, row.problem].compactMap { $0 }.joined(separator: " · ")
-                box.setAccessibilityHelp(detail)
-                let label = BotUI.label(detail, subdued: true, wraps: true)
-                let line = BotUI.column([box, label], spacing: 2)
-                candidates.addArrangedSubview(line)
-                line.widthAnchor.constraint(equalTo: candidates.widthAnchor).isActive = true
-                label.widthAnchor.constraint(equalTo: line.widthAnchor).isActive = true
-                boxes[bot.id] = box
-            }
+        let nextCreationProblem = discussion.creationProblem
+        let candidatesChanged = rows != next || host.numberOfItems == 0
+        guard candidatesChanged || creationProblem != nextCreationProblem else { return }
+        creationProblem = nextCreationProblem
+        guard candidatesChanged else {
+            validate()
+            return
+        }
+
+        rows = next
+        let ids = Set(next.map(\.id))
+        chosen.removeAll { !ids.contains($0) }
+        candidates.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        boxes.removeAll()
+        for row in next {
+            let box = NSButton(checkboxWithTitle: row.name, target: self, action: #selector(changeMember(_:)))
+            box.setAccessibilityLabel("加入 \(row.name)")
+            box.isEnabled = row.problem == nil || chosen.contains(row.id)
+            box.state = chosen.contains(row.id) ? .on : .off
+            let detail = [row.agent.botDisplayName, row.projectName, row.problem].compactMap { $0 }.joined(separator: " · ")
+            box.setAccessibilityHelp(detail)
+            let label = BotUI.label(detail, subdued: true, wraps: true)
+            let line = BotUI.column([box, label], spacing: 2)
+            candidates.addArrangedSubview(line)
+            line.widthAnchor.constraint(equalTo: candidates.widthAnchor).isActive = true
+            label.widthAnchor.constraint(equalTo: line.widthAnchor).isActive = true
+            boxes[row.id] = box
         }
         updateSelection()
     }
 
     @objc private func changeMember(_ sender: NSButton) {
         guard let id = boxes.first(where: { $0.value === sender })?.key else { return }
+        submissionError = nil
         if sender.state == .on { chosen.append(id) }
         else {
             chosen.removeAll { $0 == id }
-            sender.isEnabled = rows.first { $0.bot.id == id }?.problem == nil
+            sender.isEnabled = rows.first { $0.id == id }?.problem == nil
         }
         updateSelection()
     }
@@ -93,8 +107,8 @@ final class BotDiscussionSheet: BotSheet, NSTextFieldDelegate {
         let previous = host.selectedItem?.representedObject as? BotID
         host.removeAllItems()
         for id in chosen {
-            guard let bot = rows.first(where: { $0.bot.id == id })?.bot else { continue }
-            host.addItem(withTitle: bot.name)
+            guard let row = rows.first(where: { $0.id == id }) else { continue }
+            host.addItem(withTitle: row.name)
             host.lastItem?.representedObject = id
         }
         host.isEnabled = !chosen.isEmpty
@@ -102,30 +116,41 @@ final class BotDiscussionSheet: BotSheet, NSTextFieldDelegate {
         else if let previous, let item = host.itemArray.first(where: { $0.representedObject as? BotID == previous }) {
             host.select(item)
         }
-        let agents = Set(rows.filter { chosen.contains($0.bot.id) }.map { $0.bot.agent })
+        let agents = Set(rows.filter { chosen.contains($0.id) }.map(\.agent))
         let vendors = [(TaskAgent.claude, "Anthropic"), (.codex, "OpenAI")].filter { agents.contains($0.0) }.map(\.1)
         let destinations = vendors.isEmpty ? "勾選成員所使用的 AI 廠商" : vendors.joined(separator: "、")
         disclosure.stringValue = "Splex 會把對話、成員的記憶和讀到的檔案內容送到\(destinations)，其他成員也看得到。"
         validate()
     }
 
-    func controlTextDidChange(_ notification: Notification) { validate() }
+    func controlTextDidChange(_ notification: Notification) { formDidChange() }
+
+    @objc private func hostChanged() { formDidChange() }
+
+    private func formDidChange() {
+        submissionError = nil
+        validate()
+    }
 
     private func validate() {
-        let invalidMember = rows.first { chosen.contains($0.bot.id) && $0.problem != nil }
-        let reason = discussion.creationProblem
-            ?? invalidMember.flatMap { member in member.problem.map { "\(member.bot.name) · \($0)" } }
+        let invalidMember = rows.first { chosen.contains($0.id) && $0.problem != nil }
+        let reason = creationProblem
+            ?? invalidMember.flatMap { member in member.problem.map { "\(member.name) · \($0)" } }
             ?? (chosen.count < 2 ? "請至少勾選兩位成員。" : chosen.count > 6 ? "最多可以勾選六位成員。" : nil)
             ?? (name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "請輸入小組名字。" : nil)
         save.isEnabled = reason == nil
-        showError(reason ?? "")
+        showError([reason, submissionError == reason ? nil : submissionError].compactMap { $0 }.joined(separator: "\n"))
     }
 
     override func saveSheet() {
+        submissionError = nil
         do {
             savedGroup = try discussion.create(name: name.stringValue, members: chosen,
                                                hostID: host.selectedItem?.representedObject as? BotID)
             finishSave()
-        } catch { showError(error.localizedDescription) }
+        } catch {
+            submissionError = error.localizedDescription
+            validate()
+        }
     }
 }
