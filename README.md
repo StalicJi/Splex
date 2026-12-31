@@ -19,7 +19,7 @@ Splex 是 macOS 原生終端機應用程式，以 Swift + AppKit 撰寫，終端
 - 重新命名、關閉（結束終端機但保留版面）、刪除（有執行中的終端機時警告）
 - Workspace 設定自動保存。重新開啟 App 時還原版面，並重新啟動上次仍在執行的終端機
 - 畫面以終端機為主角：標題列（Sidebar 上方的 App 名稱、Tab 列、Claude／Codex 用量圓環、Sidebar／我的單／Git 歷史／通知／Inspector 切換）、左側 Workspace Sidebar、終端機區域、底部狀態列（作用中終端機狀態、branch、目錄）、右側 Inspector（預設收起）
-- Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，只留終端機；再按一次還原
+- Focus Mode（⌥⌘F）：收起 Sidebar、Inspector 與狀態列，保留終端機和已開啟的檔案窗格。再按一次還原
 - 從 Project／Worktree 開啟（⇧⌘O／⌥⌘O，在視窗中央彈出選單）：從已建立的 Project，或目前 repository 的 Git worktree 開啟 Workspace（已有同目錄的 Workspace 就切換過去）
 - 任務（⇧⌘N）：填名稱與描述，自動建立 `task/` branch 與 worktree，開一個 Workspace 並以描述啟動 claude 或 codex（建立時選）；完成後在 Splex 內審閱 diff（含未 commit 的修改），squash 合併回基底 branch 或丟棄，worktree、branch 與 Workspace 一併清除；審閱時可以在 diff 上雙擊或右鍵留意見，按「貼到 {agent}」（claude 或 codex）把所有意見整理成一段貼進該任務 agent 的輸入框（不會自動送出，確認後自己按 Return）
 - Workspace 設定（⌘I 或 Sidebar 右鍵）：名稱、工作目錄、預設指令（例如 `claude`）、環境變數（`KEY=VALUE` 多行文字），以及關聯 Project 的名稱與共用環境變數；只套用到之後啟動的終端機
@@ -105,6 +105,7 @@ Claude Code 的 Pro／Max／Ultra 訂閱會提供 5 小時與每週用量，兩�
 - 鍵盤輸入，包含輸入法組字（注音、日文等）與 Ctrl 組合鍵
 - 滑鼠選取、捲動；複製（⌘C）、貼上（⌘V）、全選（⌘A）
 - 終端機右鍵會將點到的窗格設為作用中。選單依序為「拷貝、貼上、全選」｜「尋找…、使用所選範圍尋找」｜「開啟連結」（點在畫面上的 HTTP 或 HTTPS 網址時）｜「向右分割、向下分割」｜「清除畫面」｜「關閉窗格」。終端程式啟用滑鼠回報時，右鍵會送給程式，按住 Shift 再按右鍵可開啟選單。
+- 以 Ghostty 的連結手勢開啟文字檔時，檔案窗格會出現在同一個 Tab 的終端機右側，鍵盤焦點留在終端機。Markdown 可切換預覽與原始碼，窗格可搜尋、拷貝、拖曳調整寬度，並在看得見時自動更新。
 - ⌘F 在窗格右上角搜尋 scrollback（英文不分大小寫），↩／⌘G 往上、⇧↩／⌘⇧G 往下（到頭會循環），⌘E 用選取文字搜尋，Esc 回到終端機、再按一次關閉；搜尋字與系統的尋找剪貼簿同步
 - ⌘V 可以貼上剪貼簿中的檔案與網址物件。剪貼簿有文字時優先貼文字；檔案轉成跳脫後的路徑，含換行等不安全的內容會先詢問確認。
 - 拖放：把檔案拖進終端機會輸入跳脫後的路徑（多個檔案以空白分隔，例如把圖片拖給 Claude Code），網址與文字直接輸入；不會自動執行

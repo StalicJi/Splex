@@ -98,6 +98,9 @@ final class WorkspaceManager {
 
     private let sessions: TerminalSessionManager
     private let autosaver: WorkspaceAutosaver?
+    let filePaneReader: FilePaneReader
+    private var filePaneContents: [TabID: FilePaneContents] = [:]
+    private var fileOpenRequests: [TabID: UUID] = [:]
     private let claudeStopRunner: any ProcessRunning
     /// 只有 CLI 啟動／還原的 Claude Code 窗格可以登記背景工作。
     private var claudeBackgroundSessions: Set<SessionID> = []
@@ -148,7 +151,8 @@ final class WorkspaceManager {
         commandFinishRule: @escaping () -> CommandFinishRule = { .default },
         locateConversation: @escaping @MainActor (TerminalSession) -> AgentConversation?,
         now: @escaping () -> Date = Date.init,
-        sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])? = nil
+        sessionEnvironment: (@MainActor (SessionID, [String: String]) -> [String: String])? = nil,
+        filePaneReader: FilePaneReader = FilePaneReader()
     ) {
         self.document = Self.normalizedForLaunch(document)
         self.sessions = sessions
@@ -160,6 +164,7 @@ final class WorkspaceManager {
         self.locateConversation = locateConversation
         self.now = now
         self.sessionEnvironment = sessionEnvironment
+        self.filePaneReader = filePaneReader
     }
 
     // MARK: - 查詢
@@ -926,6 +931,7 @@ final class WorkspaceManager {
     @discardableResult
     func transfer(_ transfer: TerminalTransfer, to target: WorkspaceID) -> Bool {
         guard canTransfer(transfer, to: target), let source = workspaceID(containing: transfer) else { return false }
+        let fileSource = workspace(source)?.filePaneSource(for: transfer)
         var moved: (tab: TerminalTabModel, sessions: [SessionMetadata])?
         mutateWorkspace(source) { workspace in
             guard let tab = workspace.detachTab(for: transfer) else { return }
@@ -941,6 +947,9 @@ final class WorkspaceManager {
             }
             workspace.tabs.append(moved.tab)
             workspace.selectedTabID = moved.tab.id
+        }
+        if let fileSource, let contents = filePaneContents[fileSource] {
+            filePaneContents[moved.tab.id] = contents
         }
         pendingAttention.reassign(Set(moved.tab.paneSessions.values), to: target)
         document.selectedWorkspaceID = target
@@ -986,6 +995,14 @@ final class WorkspaceManager {
         _ transfer: TerminalTransfer, to destination: TerminalDropDestination, in workspaceID: WorkspaceID
     ) -> Bool {
         guard canMove(transfer, to: destination, in: workspaceID) else { return false }
+        let fileSource = workspace(workspaceID)?.filePaneSource(for: transfer)
+        let acceptsFile: Bool
+        if case .beside(let pane, _) = destination, let workspace = workspace(workspaceID),
+           let index = workspace.tabIndex(containing: pane) {
+            acceptsFile = workspace.tabs[index].filePane == nil
+        } else {
+            acceptsFile = true
+        }
         mutateWorkspace(workspaceID) { workspace in
             switch destination {
             case .beside(let target, let placement):
@@ -993,6 +1010,10 @@ final class WorkspaceManager {
             case .newTab(let index):
                 workspace.moveIntoNewTab(transfer, at: index)
             }
+        }
+        if acceptsFile, let fileSource, let contents = filePaneContents[fileSource],
+           let tabID = workspace(workspaceID)?.selectedTabID {
+            filePaneContents[tabID] = contents
         }
         commit([.list, .content(workspaceID)])
         return true
@@ -1002,6 +1023,7 @@ final class WorkspaceManager {
     func setActivePane(_ pane: PaneID, in workspaceID: WorkspaceID) {
         guard let workspace = workspace(workspaceID), let tabIndex = workspace.tabIndex(containing: pane),
               workspace.tabs[tabIndex].activePaneID != pane || workspace.selectedTabID != workspace.tabs[tabIndex].id
+              || workspace.tabs[tabIndex].filePaneFocused
         else { return }
         mutateWorkspace(workspaceID) { workspace in
             workspace.tabs[tabIndex].activate(pane)
@@ -1020,9 +1042,37 @@ final class WorkspaceManager {
     }
 
     func focusAdjacentPane(_ target: PaneFocusTarget, in workspaceID: WorkspaceID) {
-        guard let tab = workspace(workspaceID)?.selectedTab,
-              let neighbor = tab.layout.neighbor(of: tab.activePaneID, target) else { return }
-        setActivePane(neighbor, in: workspaceID)
+        guard let tab = workspace(workspaceID)?.selectedTab else { return }
+        let panes = tab.layout.paneIDs
+        if tab.filePaneFocused {
+            switch target {
+            case .next:
+                if let first = panes.first { setActivePane(first, in: workspaceID) }
+            case .previous:
+                if let last = panes.last { setActivePane(last, in: workspaceID) }
+            case .direction(.left):
+                setActivePane(tab.rightmostPane, in: workspaceID)
+            case .direction:
+                break
+            }
+            return
+        }
+        if tab.filePane != nil {
+            let entersFilePane: Bool
+            switch target {
+            case .next: entersFilePane = tab.activePaneID == panes.last
+            case .previous: entersFilePane = tab.activePaneID == panes.first
+            case .direction(.right): entersFilePane = tab.layout.neighbor(of: tab.activePaneID, target) == nil
+            case .direction: entersFilePane = false
+            }
+            if entersFilePane {
+                focusFilePane(in: workspaceID)
+                return
+            }
+        }
+        if let neighbor = tab.layout.neighbor(of: tab.activePaneID, target) {
+            setActivePane(neighbor, in: workspaceID)
+        }
     }
 
     func setSplitRatio(_ ratio: Double, at path: SplitTree.Path, tab tabID: TabID, in workspaceID: WorkspaceID) {
@@ -1033,11 +1083,100 @@ final class WorkspaceManager {
         commit([.content(workspaceID)])
     }
 
-    /// 放大作用中的 Pane，或還原完整版面。只有一個 Pane 時不做任何事。
+    /// 放大作用中的窗格，或還原完整版面。
     func toggleZoom(in workspaceID: WorkspaceID) {
         mutateSelectedTab(in: workspaceID) { tab in
-            guard tab.layout.paneIDs.count > 1 else { return }
-            tab.zoomedPaneID = tab.zoomedPaneID == nil ? tab.activePaneID : nil
+            guard tab.canZoomPane else { return }
+            if tab.filePaneFocused {
+                tab.filePane?.isZoomed.toggle()
+            } else {
+                tab.zoomedPaneID = tab.zoomedPaneID == nil ? tab.activePaneID : nil
+            }
+        }
+    }
+
+    // MARK: - 檔案窗格
+
+    func focusFilePane(in workspaceID: WorkspaceID) {
+        mutateSelectedTab(in: workspaceID) { tab in
+            guard tab.filePane != nil else { return }
+            tab.filePaneFocused = true
+            tab.zoomedPaneID = nil
+        }
+    }
+
+    @discardableResult
+    func closeFilePane(in workspaceID: WorkspaceID) -> Bool {
+        guard let tab = workspace(workspaceID)?.selectedTab, tab.filePane != nil else { return false }
+        filePaneContents.removeValue(forKey: tab.id)
+        fileOpenRequests.removeValue(forKey: tab.id)
+        mutateSelectedTab(in: workspaceID) { tab in
+            tab.filePane = nil
+            tab.filePaneFocused = false
+            if tab.layout.paneIDs.count == 1 { tab.zoomedPaneID = nil }
+        }
+        return true
+    }
+
+    func setFilePaneWidth(_ width: Double, in workspaceID: WorkspaceID) {
+        mutateSelectedTab(in: workspaceID) {
+            $0.filePane?.width = min(max(width, SplitTree.minimumRatio), SplitTree.maximumRatio)
+        }
+    }
+
+    func setFilePaneMode(_ mode: FilePaneState.Mode, in workspaceID: WorkspaceID) {
+        mutateSelectedTab(in: workspaceID) { $0.filePane?.mode = mode }
+    }
+
+    func contents(ofFilePaneIn tabID: TabID) -> FilePaneContents {
+        filePaneContents[tabID] ?? FilePaneContents()
+    }
+
+    func saveFilePaneViewport(_ origin: CGPoint, in tabID: TabID, path: String) {
+        guard workspaces.contains(where: { workspace in
+            workspace.tabs.contains { $0.id == tabID && $0.filePane?.path == path }
+        }) else { return }
+        filePaneContents[tabID, default: FilePaneContents()].viewport = origin
+    }
+
+    func updateFilePane(_ snapshot: FilePaneSnapshot, in tabID: TabID, path: String) {
+        guard selectedWorkspace?.selectedTab?.id == tabID,
+              selectedWorkspace?.selectedTab?.filePane?.path == path else { return }
+        filePaneContents[tabID, default: FilePaneContents()].update(with: snapshot)
+    }
+
+    func openFilePaneLink(_ link: TerminalLink, in tabID: TabID, fallback: @escaping (TerminalLink) -> Void) {
+        guard let url = link.filePreviewURL else {
+            fileOpenRequests.removeValue(forKey: tabID)
+            fallback(link)
+            return
+        }
+        let request = UUID()
+        fileOpenRequests[tabID] = request
+        Task { [weak self, filePaneReader] in
+            let result = await filePaneReader.read(url, nil)
+            guard let self, fileOpenRequests[tabID] == request else { return }
+            fileOpenRequests.removeValue(forKey: tabID)
+            guard let workspace = workspaces.first(where: { $0.tabs.contains(where: { $0.id == tabID }) }),
+                  let tabIndex = workspace.tabs.firstIndex(where: { $0.id == tabID }) else { return }
+            guard let result else { return }
+            switch result.content {
+            case .missing, .unsupported:
+                fallback(link)
+            case .text, .tooLarge, .unreadable:
+                filePaneContents[tabID] = FilePaneContents()
+                filePaneContents[tabID]?.update(with: result)
+                mutateWorkspace(workspace.id) { workspace in
+                    var tab = workspace.tabs[tabIndex]
+                    var file = FilePaneState(
+                        path: result.path, width: tab.filePane?.width ?? 0.5, isZoomed: tab.isFilePaneZoomed)
+                    if !file.isMarkdown { file.mode = .source }
+                    tab.filePane = file
+                    tab.zoomedPaneID = nil
+                    workspace.tabs[tabIndex] = tab
+                }
+                commit([.content(workspace.id)])
+            }
         }
     }
 
@@ -1569,6 +1708,13 @@ final class WorkspaceManager {
 
     private func commit(_ changes: [WorkspaceChange]) {
         Self.dropOrphanTabAgents(in: &document)
+        if !filePaneContents.isEmpty || !fileOpenRequests.isEmpty {
+            let tabs = document.workspaces.flatMap(\.tabs)
+            let fileTabs = Set(tabs.filter { $0.filePane != nil }.map(\.id))
+            let tabIDs = Set(tabs.map(\.id))
+            filePaneContents = filePaneContents.filter { fileTabs.contains($0.key) }
+            fileOpenRequests = fileOpenRequests.filter { tabIDs.contains($0.key) }
+        }
         autosaver?.scheduleSave(document)
         var changes = changes
         if reconcileAttention() && !changes.contains(.attention) {
@@ -1580,7 +1726,8 @@ final class WorkspaceManager {
     /// 使用者正在看的終端機：作用中 App 裡，選取的 Workspace 的選取 Tab 的作用中窗格。
     /// 終端機被 Git 歷史或審閱蓋住時使用者看不到它，所以不算「正在看」，提示照常提出、也不會被清掉。
     private var viewedSessionID: SessionID? {
-        guard isAppActive(), !isTerminalCovered(), let tab = selectedWorkspace?.selectedTab else { return nil }
+        guard isAppActive(), !isTerminalCovered(), let tab = selectedWorkspace?.selectedTab,
+              !tab.isFilePaneZoomed else { return nil }
         return tab.paneSessions[tab.activePaneID]
     }
 
@@ -1876,6 +2023,7 @@ extension WorkspaceManager: TerminalSessionDelegate {
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {
         guard let (workspaceID, sessionID) = location(of: session),
               let pane = pane(of: sessionID, in: workspaceID) else { return }
+        if workspace(workspaceID)?.selectedTab?.isFilePaneZoomed == true { return }
         lastVisitedAt[sessionID] = now()
         let cleared = !isTerminalCovered() && pendingAttention.removeSeen(sessionID)
         setActivePane(pane, in: workspaceID)
@@ -1927,8 +2075,9 @@ extension WorkspaceManager: TerminalSessionDelegate {
             setActivePane(pane, in: workspaceID)
             focusAdjacentPane(target, in: workspaceID)
         case .resizeSplit(let direction, let amount):
-            // 終端機 View 的父 View 是終端機區域，以它的大小換算比例；還沒放進畫面時無法調整。
-            guard let bounds = session.view.superview?.bounds, !bounds.isEmpty else { return false }
+            guard let container = session.view.superview else { return false }
+            let bounds = (container as? TerminalSplitBoundsProviding)?.terminalBounds ?? container.bounds
+            guard !bounds.isEmpty else { return false }
             setActivePane(pane, in: workspaceID)
             resizeSplit(direction, by: CGFloat(amount), in: bounds, workspaceID: workspaceID)
         case .equalizeSplits:
@@ -1942,6 +2091,20 @@ extension WorkspaceManager: TerminalSessionDelegate {
                   let tabID = workspace(workspaceID)?.tabs[tabIndex].id else { return false }
             closeTab(tabID, in: workspaceID)
         }
+        return true
+    }
+
+    func terminalSession(
+        _ session: TerminalSession, open link: TerminalLink, fallback: @escaping (TerminalLink) -> Void
+    ) -> Bool {
+        guard link.isFileReference, let (workspaceID, sessionID) = location(of: session),
+              let workspace = workspace(workspaceID), let pane = pane(of: sessionID, in: workspaceID),
+              let index = workspace.tabIndex(containing: pane) else { return false }
+        if link.source == .generated { return false }
+        // 遠端 Shell 印出的路徑可能碰巧與本機相同。
+        guard session.sshCommand == nil, launchedSSH[sessionID] == nil else { return true }
+        let directory = workingDirectory(ofPane: pane, in: workspace) ?? workspace.workingDirectory
+        openFilePaneLink(link.relative(to: directory), in: workspace.tabs[index].id, fallback: fallback)
         return true
     }
 
@@ -1962,6 +2125,15 @@ extension WorkspaceManager: TerminalSessionDelegate {
 // MARK: - Tab 與 Pane 的版面調整（關閉與搬移共用）
 
 private extension WorkspaceModel {
+    func filePaneSource(for transfer: TerminalTransfer) -> TabID? {
+        switch transfer {
+        case .tab(let tab): return tab
+        case .pane(let pane):
+            guard let index = tabIndex(containing: pane), tabs[index].paneSessions.count == 1 else { return nil }
+            return tabs[index].id
+        }
+    }
+
     /// 拿掉一個 Tab；被拿掉的是選取中的 Tab 時改選旁邊的。
     @discardableResult
     mutating func removeTab(at index: Int) -> TerminalTabModel {
@@ -1981,7 +2153,12 @@ private extension WorkspaceModel {
         guard let remainingLayout = tab.layout.removing(pane) else { return false }
         tabs[tabIndex].paneSessions.removeValue(forKey: pane)
         if tab.activePaneID == pane {
-            tabs[tabIndex].activate(tab.layout.neighbor(of: pane, .previous) ?? remainingLayout.paneIDs.first ?? pane)
+            let neighbor = tab.layout.neighbor(of: pane, .previous) ?? remainingLayout.paneIDs.first ?? pane
+            if tab.filePaneFocused {
+                tabs[tabIndex].activePaneID = neighbor
+            } else {
+                tabs[tabIndex].activate(neighbor)
+            }
         }
         if tabs[tabIndex].zoomedPaneID == pane {
             tabs[tabIndex].zoomedPaneID = nil
@@ -2001,11 +2178,15 @@ private extension WorkspaceModel {
             guard let tabIndex = tabIndex(containing: pane), let sessionID = tabs[tabIndex].paneSessions[pane] else {
                 return nil
             }
-            if !removePane(pane, fromTabAt: tabIndex) {
-                removeTab(at: tabIndex)
-            }
-            return TerminalTabModel(
+            var moved = TerminalTabModel(
                 id: TabID(), layout: SplitTree(pane: pane), activePaneID: pane, paneSessions: [pane: sessionID])
+            if !removePane(pane, fromTabAt: tabIndex) {
+                let original = removeTab(at: tabIndex)
+                moved.filePane = original.filePane
+                moved.filePaneFocused = original.filePaneFocused
+                if moved.filePane != nil { moved.zoomedPaneID = original.zoomedPaneID }
+            }
+            return moved
         }
     }
 
@@ -2015,7 +2196,16 @@ private extension WorkspaceModel {
         guard let moved = detachTab(for: transfer), let tabIndex = tabIndex(containing: target) else { return }
         tabs[tabIndex].layout = tabs[tabIndex].layout.inserting(moved.layout, beside: target, at: placement)
         tabs[tabIndex].paneSessions.merge(moved.paneSessions) { _, movedSession in movedSession }
-        tabs[tabIndex].activate(moved.activePaneID)
+        if tabs[tabIndex].isFilePaneZoomed {
+            tabs[tabIndex].activePaneID = moved.activePaneID
+        } else {
+            tabs[tabIndex].activate(moved.activePaneID)
+        }
+        if tabs[tabIndex].filePane == nil {
+            tabs[tabIndex].filePane = moved.filePane
+            tabs[tabIndex].filePaneFocused = moved.filePaneFocused
+            if moved.filePane != nil { tabs[tabIndex].zoomedPaneID = moved.zoomedPaneID }
+        }
         selectedTabID = tabs[tabIndex].id
     }
 

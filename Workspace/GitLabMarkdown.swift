@@ -21,6 +21,43 @@ enum GitLabMarkdown {
     static func render(
         _ markdown: String, projectURL: URL?, baseURL: URL, projectID: Int? = nil, source: IssueSource = .gitLab
     ) -> NSAttributedString {
+        render(prepare(markdown)) {
+            resolve($0, projectURL: projectURL, baseURL: baseURL, projectID: projectID, source: source)
+        }
+    }
+
+    struct Prepared: Sendable {
+        fileprivate let text: String
+        fileprivate let sourceLines: [String]
+        fileprivate let blocks: [Block]?
+    }
+
+    static func changedFinalParagraph(from previous: Prepared, to next: Prepared) -> (old: String, new: String)? {
+        // Markdown 的文件內參照可能改變前段的連結，因此來源和解析結果都要一致。
+        guard let previousBlocks = previous.blocks, let nextBlocks = next.blocks,
+              let old = plainFinalParagraph(previousBlocks.last), let new = plainFinalParagraph(nextBlocks.last),
+              let before = sourceBeforeFinalParagraph(old, in: previous.text),
+              let after = sourceBeforeFinalParagraph(new, in: next.text), before.elementsEqual(after),
+              previousBlocks.dropLast() == nextBlocks.dropLast() else { return nil }
+        return (old, new)
+    }
+
+    private static func plainFinalParagraph(_ block: Block?) -> String? {
+        guard let block, block.components == [.paragraph], block.runs.count == 1, let run = block.runs.first,
+              run.intent.isEmpty, run.link == nil, run.imageReference == nil,
+              run.text.utf16.count <= 4_096 else { return nil }
+        return run.text
+    }
+
+    private static func sourceBeforeFinalParagraph(_ paragraph: String, in text: String) -> String.UTF8View.SubSequence? {
+        let bytes = text.utf8
+        guard let end = bytes.lastIndex(where: { $0 != 0x0A && $0 != 0x0D }) else { return nil }
+        let body = bytes[...end]
+        guard body.suffix(paragraph.utf8.count).elementsEqual(paragraph.utf8) else { return nil }
+        return body.dropLast(paragraph.utf8.count)
+    }
+
+    nonisolated static func prepare(_ markdown: String, trimOnlyBareWebLinks: Bool = false) -> Prepared {
         let text = removingImageAttributes(from: convertingHTMLImages(in: markdown.replacingOccurrences(of: "\r\n", with: "\n")))
         var options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false,
@@ -28,21 +65,29 @@ enum GitLabMarkdown {
             failurePolicy: .returnPartiallyParsedIfPossible
         )
         options.appliesSourcePositionAttributes = true
-        guard let parsed = try? AttributedString(markdown: text, options: options) else {
-            return NSAttributedString(string: text, attributes: [.font: Typography.text])
+        let parsed = try? AttributedString(markdown: text, options: options)
+        let sourceLines = text.components(separatedBy: "\n")
+        let bareLinks = trimOnlyBareWebLinks
+            ? BareWebLinkSource(lines: sourceLines, mayContainExplicitLinks: text.contains("[") || text.contains("<"))
+            : nil
+        let parsedBlocks = parsed.map { blocks(of: $0, bareLinks: bareLinks) }
+        return Prepared(text: text, sourceLines: sourceLines, blocks: parsedBlocks)
+    }
+
+    static func render(
+        _ prepared: Prepared, resolveLink: @escaping (String) -> URL?
+    ) -> NSMutableAttributedString {
+        guard let blocks = prepared.blocks else {
+            return NSMutableAttributedString(string: prepared.text, attributes: [.font: Typography.text])
         }
         let context = RenderContext(
-            sourceLines: text.components(separatedBy: "\n"),
-            projectURL: projectURL,
-            baseURL: baseURL,
-            projectID: projectID,
-            source: source
+            sourceLines: prepared.sourceLines, resolveLink: resolveLink
         )
         let output = NSMutableAttributedString()
         var markedListItems = Set<Int>()
         var endsWithTable = false
         var previousIsListItem = false
-        for block in blocks(of: parsed) {
+        for block in blocks {
             let structure = Structure(components: block.components)
             let isListItem = structure.listDepth > 0 && !structure.isTable
             // 區塊之間留距離（比照 GitLab），同一份清單的項目之間只留一點，標題前面多留，看得出分段。
@@ -82,7 +127,7 @@ enum GitLabMarkdown {
     /// 表格的格子不動，以免撐高格子；標題底線、分隔線、引用這類掛著 `NSTextBlock` 的段落，
     /// 段落間距會畫在框裡面，改設在 block 的外距。
     private static func setBlockSpacing(_ spacing: CGFloat, in text: NSMutableAttributedString, at location: Int, before: Bool) {
-        let paragraph = (text.string as NSString).paragraphRange(for: NSRange(location: location, length: 0))
+        let paragraph = text.mutableString.paragraphRange(for: NSRange(location: location, length: 0))
         text.enumerateAttribute(.paragraphStyle, in: paragraph) { value, range, _ in
             let base = (value as? NSParagraphStyle) ?? .default
             if let block = base.textBlocks.first {
@@ -122,7 +167,7 @@ enum GitLabMarkdown {
 
     /// GitLab 的圖片可以在 `)` 後面接 `{width=900 height=474}`；解析器不認得，會原樣顯示，所以先拿掉。
     /// 只處理 key=value 組成的清單，其他大括號維持原樣。值不含 `=`、組間至少一個空白，避免沒有收尾的 `{` 造成回溯爆炸。
-    private static func removingImageAttributes(from source: String) -> String {
+    nonisolated private static func removingImageAttributes(from source: String) -> String {
         source.replacingOccurrences(
             of: #"(!\[[^\]\n]*\]\([^)\n]*\))\{\s*[A-Za-z_-]+=[^\s}=]+(?:\s+[A-Za-z_-]+=[^\s}=]+)*\s*\}"#,
             with: "$1", options: .regularExpression)
@@ -133,7 +178,7 @@ enum GitLabMarkdown {
     /// GitHub 拖圖進 issue 會寫成 `<img width="900" alt="說明" src="網址" />`，解析器把它當文字原樣顯示。
     /// 先改寫成 Markdown 圖片，跟 `![說明](網址)` 一樣變成「[圖片] 說明」連結。
     /// 程式碼區塊與行內程式碼裡的原樣保留；只處理寫在同一行的標籤，沒有 `src` 的不動。
-    private static func convertingHTMLImages(in source: String) -> String {
+    nonisolated private static func convertingHTMLImages(in source: String) -> String {
         guard source.range(of: "<img", options: .caseInsensitive) != nil else { return source }
         var openFence: CodeFence?
         return source.components(separatedBy: "\n").map { line in
@@ -173,7 +218,7 @@ enum GitLabMarkdown {
     }
 
     /// 行內程式碼是一串反引號到下一串一樣長的反引號為止；找不到收尾的反引號當一般文字。
-    private static func convertingHTMLImagesOutsideCodeSpans(in line: String) -> String {
+    nonisolated private static func convertingHTMLImagesOutsideCodeSpans(in line: String) -> String {
         var output = ""
         var plain = ""
         var index = line.startIndex
@@ -207,11 +252,11 @@ enum GitLabMarkdown {
         return output + replacingHTMLImages(in: plain)
     }
 
-    private static let htmlImageTag = try! NSRegularExpression(pattern: #"<img\b[^<>]*>"#, options: .caseInsensitive)
-    private static let htmlAttribute = try! NSRegularExpression(
+    nonisolated private static let htmlImageTag = try! NSRegularExpression(pattern: #"<img\b[^<>]*>"#, options: .caseInsensitive)
+    nonisolated private static let htmlAttribute = try! NSRegularExpression(
         pattern: #"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"#)
 
-    private static func replacingHTMLImages(in text: String) -> String {
+    nonisolated private static func replacingHTMLImages(in text: String) -> String {
         let source = text as NSString
         let output = NSMutableString(string: text)
         // 從後面往前換，前面標籤的位置才不會跑掉。
@@ -223,7 +268,7 @@ enum GitLabMarkdown {
         return output as String
     }
 
-    private static func htmlAttributes(in tag: String) -> [String: String] {
+    nonisolated private static func htmlAttributes(in tag: String) -> [String: String] {
         let source = tag as NSString
         var attributes: [String: String] = [:]
         for match in htmlAttribute.matches(in: tag, range: NSRange(location: 0, length: source.length)) {
@@ -235,7 +280,7 @@ enum GitLabMarkdown {
     }
 
     /// 說明文字裡的標點加反斜線，避免 `]`、`*` 之類被當成語法；`&`、`#`、`;` 不動，`&amp;` 這類實體交給解析器還原。
-    private static func markdownEscaped(_ text: String) -> String {
+    nonisolated private static func markdownEscaped(_ text: String) -> String {
         var output = ""
         for character in text {
             if character.isASCII, character.isPunctuation || character.isSymbol, !"&#;".contains(character) {
@@ -285,13 +330,10 @@ enum GitLabMarkdown {
 
     private struct RenderContext {
         let sourceLines: [String]
-        let projectURL: URL?
-        let baseURL: URL
-        let projectID: Int?
-        let source: IssueSource
+        let resolveLink: (String) -> URL?
     }
 
-    private struct InlineRun {
+    fileprivate struct InlineRun: Equatable, Sendable {
         let text: String
         let intent: InlinePresentationIntent
         let link: String?
@@ -301,20 +343,20 @@ enum GitLabMarkdown {
     }
 
     /// 儲存格所在的列（以列的 identity 區分，標題列另外標記）與欄。
-    private struct TableCellPosition {
+    fileprivate struct TableCellPosition: Equatable, Sendable {
         let rowIdentity: Int
         let isHeader: Bool
         let column: Int
     }
 
-    private struct Block {
+    fileprivate struct Block: Equatable, Sendable {
         let key: Int
         let components: [PresentationIntent.Kind]
         let listItemIdentities: [Int]
         var runs: [InlineRun] = []
     }
 
-    private static func blocks(of text: AttributedString) -> [Block] {
+    nonisolated private static func blocks(of text: AttributedString, bareLinks: BareWebLinkSource?) -> [Block] {
         var blocks: [Block] = []
         for run in text.runs {
             let components = run.presentationIntent?.components ?? []
@@ -338,7 +380,8 @@ enum GitLabMarkdown {
                 sourcePosition: run.markdownSourcePosition,
                 tableCell: tableCellPosition(in: components)
             )
-            blocks[blocks.count - 1].runs.append(contentsOf: splittingAutolink(whole))
+            blocks[blocks.count - 1].runs.append(
+                contentsOf: splittingAutolink(whole, bareLinks: bareLinks))
         }
         return blocks
     }
@@ -346,11 +389,15 @@ enum GitLabMarkdown {
     /// 中文裡直接貼的網址，解析器會把後面緊接的「。合併等使用者確認。」一起算進連結（GFM 只在空白處斷開）。
     /// 比照 GitLab，自動連結（顯示的字就是網址本身）停在第一個全形標點或中日韓文字之前，後面當一般文字。
     /// 自己寫的 `[文字](網址)` 顯示的字跟網址不同，不受影響。
-    private static func splittingAutolink(_ run: InlineRun) -> [InlineRun] {
+    nonisolated private static func splittingAutolink(_ run: InlineRun, bareLinks: BareWebLinkSource?) -> [InlineRun] {
         guard let link = run.link, run.imageReference == nil,
               (link.removingPercentEncoding ?? link) == run.text,
               let cut = run.text.firstIndex(where: endsAutolink), cut > run.text.startIndex
         else { return [run] }
+        if let bareLinks {
+            let scheme = URL(string: link)?.scheme?.lowercased()
+            guard (scheme == "http" || scheme == "https"), bareLinks.contains(run) else { return [run] }
+        }
         let url = String(run.text[..<cut])
         let rest = String(run.text[cut...])
         return [
@@ -361,8 +408,24 @@ enum GitLabMarkdown {
         ]
     }
 
+    private struct BareWebLinkSource {
+        let lines: [String]
+        let mayContainExplicitLinks: Bool
+
+        nonisolated func contains(_ run: InlineRun) -> Bool {
+            // 表格裡的裸網址和跨行的手寫連結可能沒有來源位置，有歧義時保留完整目標。
+            guard let position = run.sourcePosition else { return !mayContainExplicitLinks }
+            guard lines.indices.contains(position.startLine - 1), position.startColumn > 0 else { return false }
+            let bytes = lines[position.startLine - 1].utf8
+            // GFM 補的裸網址把來源位置標在網址前一個位元組。手寫連結的標記也可能在此。
+            let prefix = bytes.prefix(position.startColumn - 1)
+            return prefix.last != UInt8(ascii: "[") && prefix.last != UInt8(ascii: "<")
+                && bytes.dropFirst(position.startColumn).starts(with: run.text.utf8)
+        }
+    }
+
     /// 全形標點與符號（U+3000–303F、U+FF00–FFEF）、中日韓文字（漢字、假名、諺文）。
-    private static func endsAutolink(_ character: Character) -> Bool {
+    nonisolated private static func endsAutolink(_ character: Character) -> Bool {
         character.unicodeScalars.contains { scalar in
             let value = scalar.value
             return scalar.properties.isIdeographic
@@ -372,7 +435,7 @@ enum GitLabMarkdown {
     }
 
     /// `components` 由內往外排：先遇到儲存格，再遇到它所在的列。
-    private static func tableCellPosition(in components: [PresentationIntent.IntentType]) -> TableCellPosition? {
+    nonisolated private static func tableCellPosition(in components: [PresentationIntent.IntentType]) -> TableCellPosition? {
         var column: Int?
         for component in components {
             switch component.kind {
@@ -489,7 +552,7 @@ enum GitLabMarkdown {
         if structure.isCodeBlock {
             attributes[.backgroundColor] = subtleBackground
         }
-        if let link = run.link, let url = resolve(link, projectURL: context.projectURL, baseURL: context.baseURL, projectID: context.projectID, source: context.source) {
+        if let link = run.link, let url = context.resolveLink(link) {
             attributes[.link] = url
         }
         return NSAttributedString(string: isBreak ? "\n" : run.text, attributes: attributes)
@@ -512,7 +575,7 @@ enum GitLabMarkdown {
         color: NSColor,
         context: RenderContext
     ) -> NSAttributedString {
-        let url = resolve(reference, projectURL: context.projectURL, baseURL: context.baseURL, projectID: context.projectID, source: context.source)
+        let url = context.resolveLink(reference)
         let trimmedAlt = altText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasAlt = !trimmedAlt.isEmpty && trimmedAlt != "\u{FFFC}"
         let name = hasAlt ? trimmedAlt : (url?.lastPathComponent ?? reference)

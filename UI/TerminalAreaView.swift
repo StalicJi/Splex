@@ -17,10 +17,11 @@ enum PaneContent {
 /// 調整 frame，不會把 View 移到別的父 View。這樣 Shell 不受影響，焦點與輸入法狀態也不會遺失。
 /// 不在畫面上的終端機會設定 `isVisible = false`，讓引擎暫停繪製。
 @MainActor
-final class TerminalAreaView: NSView {
+final class TerminalAreaView: NSView, TerminalSplitBoundsProviding {
     var onDividerDrag: ((SplitTree.Path, Double) -> Void)?
     var onRestartPane: ((PaneID) -> Void)?
     var onPaneAction: ((PaneID, PaneHeaderAction) -> Void)?
+    var onFilePaneResize: ((Double) -> Void)?
     /// 把窗格標題列或 Tab 拖到窗格的某一側時，交給它搬移。
     weak var dropHandler: TerminalDropHandling?
 
@@ -33,6 +34,13 @@ final class TerminalAreaView: NSView {
     private var unfocusedOverlays: [PaneID: UnfocusedPaneOverlayView] = [:]
     private var cardBorders: [PaneID: PaneBorderView] = [:]
     private let activePaneHalo = AccentHaloView()
+    private(set) var filePaneView: FilePaneView?
+    private var filePane: FilePaneState?
+    private var filePaneFocused = false
+    private var filePaneDivider: SplitDividerView?
+    private let filePaneBorder = PaneBorderView()
+    private var laidOutTerminalBounds: CGRect?
+    var terminalBounds: CGRect { laidOutTerminalBounds ?? bounds }
     private var contrastOverride: Bool?
     var increasesContrast: Bool {
         get { contrastOverride ?? chromeIncreasesContrast }
@@ -138,13 +146,36 @@ final class TerminalAreaView: NSView {
         layoutSubtreeIfNeeded()
     }
 
+    func setFilePane(
+        _ state: FilePaneState?, tabID: TabID?, focused: Bool, contents: FilePaneContents, observe: Bool,
+        makeView: () -> FilePaneView
+    ) {
+        filePane = state
+        filePaneFocused = focused
+        guard let state, let tabID else {
+            if let filePaneView, !filePaneView.isHidden { filePaneView.leave() }
+            filePaneView?.isHidden = true
+            return
+        }
+        let fileView: FilePaneView
+        if let existing = filePaneView {
+            fileView = existing
+        } else {
+            fileView = makeView()
+            filePaneView = fileView
+            addSubview(fileView)
+        }
+        fileView.configure(state, tabID: tabID, focused: focused, contents: contents, visible: observe)
+        fileView.isHidden = false
+    }
+
     /// 只更新已顯示的標題列內容（狀態變了），不動版面與終端機。
     func refreshHeaders(_ headers: [PaneID: PaneHeader], activePane: PaneID) {
         guard let current = displayed, !current.headers.isEmpty else { return }
         displayed = (current.layout, current.panes, headers, current.activePane)
         for (pane, view) in headerViews {
             guard let header = headers[pane] else { continue }
-            view.update(header, isActive: pane == activePane)
+            view.update(header, isActive: pane == activePane && !filePaneFocused)
         }
     }
 
@@ -158,17 +189,49 @@ final class TerminalAreaView: NSView {
     var activeTerminalFocusView: NSView? { activeSession?.focusView }
 
     private var activeSession: TerminalSession? {
-        guard let displayed, case .live(_, let session)? = displayed.panes[displayed.activePane] else { return nil }
+        guard filePane?.isZoomed != true, let displayed,
+              case .live(_, let session)? = displayed.panes[displayed.activePane] else { return nil }
         return session
     }
 
     override func layout() {
         super.layout()
-        let visibleSessions = layoutDisplayedPanes()
+        let area = showsCards ? bounds.insetBy(dx: PaneCard.gap, dy: PaneCard.gap) : bounds
+        let divider = showsCards ? PaneCard.gap : 1
+        let geometry = layoutFilePane(in: area, dividerWidth: divider)
+        laidOutTerminalBounds = filePane == nil ? nil : geometry.terminal
+        let visibleSessions = layoutDisplayedPanes(in: geometry.terminal, fileFrame: geometry.file, dividerWidth: divider)
         for (sessionID, session) in hostedSessions where !visibleSessions.contains(sessionID) {
             session.view.isHidden = true
             session.isVisible = false
         }
+    }
+
+    private func layoutFilePane(in rect: CGRect, dividerWidth: CGFloat) -> (terminal: CGRect?, file: CGRect?) {
+        guard let filePane, let file = filePaneView else {
+            filePaneDivider?.removeFromSuperview()
+            return (rect, nil)
+        }
+        if filePane.isZoomed {
+            filePaneDivider?.removeFromSuperview()
+            file.frame = rect
+            return (nil, rect)
+        }
+        let usable = max(rect.width - dividerWidth, 0)
+        let terminalWidth = (usable * (1 - filePane.width)).rounded()
+        let terminal = CGRect(x: rect.minX, y: rect.minY, width: terminalWidth, height: rect.height)
+        let separator = CGRect(x: terminal.maxX, y: rect.minY, width: dividerWidth, height: rect.height)
+        file.frame = CGRect(x: separator.maxX, y: rect.minY, width: usable - terminalWidth, height: rect.height)
+        let divider = SplitLayout.Divider(
+            path: [], axis: .horizontal, frame: separator,
+            splitFrame: CGRect(x: rect.minX, y: rect.minY, width: usable, height: rect.height))
+        let view = filePaneDivider ?? SplitDividerView(divider: divider)
+        view.onDrag = { [weak self] _, ratio in self?.onFilePaneResize?(1 - ratio) }
+        view.divider = divider
+        view.drawsLine = !showsCards
+        filePaneDivider = view
+        if view.superview == nil { addSubview(view) }
+        return (terminal, file.frame)
     }
 
     // MARK: - 拖曳終端機放到窗格旁
@@ -197,8 +260,10 @@ final class TerminalAreaView: NSView {
 
     /// 拖曳中的是終端機、游標下有窗格，而且處理端接受放在那裡時，回傳要搬的終端機與放置區。
     private func acceptableDrop(_ info: any NSDraggingInfo) -> (TerminalTransfer, PaneDropZone)? {
+        let location = convert(info.draggingLocation, from: nil)
+        if filePane != nil, filePaneView?.frame.contains(location) == true { return nil }
         guard let transfer = TerminalTransfer(pasteboard: info.draggingPasteboard),
-              let zone = displayedSplitLayout?.dropZone(at: convert(info.draggingLocation, from: nil)),
+              let zone = displayedSplitLayout?.dropZone(at: location),
               dropHandler?.canDrop(transfer, at: zone.destination) == true else { return nil }
         return (transfer, zone)
     }
@@ -220,8 +285,9 @@ final class TerminalAreaView: NSView {
     // MARK: - 私有輔助
 
     /// 擺放目前 Tab 的 Pane 與分隔線，回傳畫面上可見的 Session。
-    private func layoutDisplayedPanes() -> Set<SessionID> {
-        guard let displayed else {
+    private func layoutDisplayedPanes(in area: CGRect?, fileFrame: CGRect?, dividerWidth: CGFloat) -> Set<SessionID> {
+        if displayed != nil { applyBackground() }
+        guard let displayed, let area else {
             displayedSplitLayout = nil
             dividerViews.values.forEach { $0.removeFromSuperview() }
             dividerViews.removeAll()
@@ -229,14 +295,12 @@ final class TerminalAreaView: NSView {
             placeholders.removeAll()
             updateHeaderViews(frames: [:], headers: [:], activePane: nil)
             updateUnfocusedOverlays(frames: [:], panes: [:], hasHeader: [:], activePane: nil)
-            updateCardBorders(frames: [:], activePane: nil)
+            updateCardBorders(frames: [:], activePane: nil, fileFrame: fileFrame)
             return []
         }
 
-        applyBackground()
-        let layout = showsCards
-            ? displayed.layout.layout(in: bounds.insetBy(dx: PaneCard.gap, dy: PaneCard.gap), dividerThickness: PaneCard.gap)
-            : displayed.layout.layout(in: bounds, dividerThickness: 1)
+        let layout = displayed.layout.layout(in: area, dividerThickness: dividerWidth)
+        let activePane = filePaneFocused ? nil : displayed.activePane
         displayedSplitLayout = layout
         var visibleSessions = Set<SessionID>()
         var visiblePlaceholders = Set<PaneID>()
@@ -270,11 +334,11 @@ final class TerminalAreaView: NSView {
             placeholders.removeValue(forKey: pane)
         }
 
-        updateHeaderViews(frames: layout.paneFrames, headers: displayed.headers, activePane: displayed.activePane)
+        updateHeaderViews(frames: layout.paneFrames, headers: displayed.headers, activePane: activePane)
         updateDividerViews(layout.dividers)
         updateUnfocusedOverlays(
-            frames: contentFrames, panes: displayed.panes, hasHeader: hasHeader, activePane: displayed.activePane)
-        updateCardBorders(frames: layout.paneFrames, activePane: displayed.activePane)
+            frames: contentFrames, panes: displayed.panes, hasHeader: hasHeader, activePane: activePane)
+        updateCardBorders(frames: layout.paneFrames, activePane: activePane, fileFrame: fileFrame)
         return visibleSessions
     }
 
@@ -303,6 +367,7 @@ final class TerminalAreaView: NSView {
         for (pane, paneFrame) in frames {
             guard let header = headers[pane] else { continue }
             let view = headerViews[pane] ?? takeHeaderView(for: pane)
+            view.setCompactActions(filePane != nil && paneFrame.width < 184)
             view.update(header, isActive: pane == activePane)
             view.frame = CGRect(
                 x: paneFrame.minX, y: paneFrame.minY,
@@ -424,14 +489,16 @@ final class TerminalAreaView: NSView {
     }
 
     /// 每張卡片都有細外框；有多個 Pane 時，作用中的那張改用強調色標示。Focus Mode 只留作用中窗格的強調外框。
-    private func updateCardBorders(frames: [PaneID: CGRect], activePane: PaneID?) {
-        let highlightsActivePane = frames.count > 1
-        if showsCards, highlightsActivePane, !increasesContrast, let activePane, let card = frames[activePane] {
+    private func updateCardBorders(frames: [PaneID: CGRect], activePane: PaneID?, fileFrame: CGRect?) {
+        let highlightsActivePane = frames.count > 1 || fileFrame != nil
+        let activeFrame = filePaneFocused ? fileFrame : activePane.flatMap { frames[$0] }
+        if showsCards, highlightsActivePane, !increasesContrast, let card = activeFrame {
             // 排好窗格後再把光暈放到底層，遮住所有窗格內側，避免半透明背景透出青色。
             if subviews.first !== activePaneHalo { addSubview(activePaneHalo, positioned: .below, relativeTo: nil) }
             activePaneHalo.apply(card: card, cornerRadius: PaneCard.cornerRadius, in: bounds, style: .pane,
                                  appearance: effectiveAppearance, increasesContrast: increasesContrast)
-            activePaneHalo.maskShadow(in: bounds, excluding: frames.values, cornerRadius: PaneCard.cornerRadius)
+            let cards = Array(frames.values) + (fileFrame.map { [$0] } ?? [])
+            activePaneHalo.maskShadow(in: bounds, excluding: cards, cornerRadius: PaneCard.cornerRadius)
         } else {
             activePaneHalo.removeFromSuperview()
         }
@@ -453,6 +520,18 @@ final class TerminalAreaView: NSView {
             }
             // 外框蓋在終端機與變暗覆蓋層上面，才不會被終端機的圓角裁掉。
             addSubview(border, positioned: .above, relativeTo: nil)
+        }
+        if let fileFrame, let file = filePaneView {
+            file.roundCorners(top: showsCards, bottom: showsCards)
+            filePaneBorder.frame = fileFrame
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                filePaneBorder.apply(highlighted: filePaneFocused, showsCards: showsCards,
+                                     background: file.background, appearance: effectiveAppearance,
+                                     increasesContrast: increasesContrast)
+            }
+            addSubview(filePaneBorder, positioned: .above, relativeTo: nil)
+        } else {
+            filePaneBorder.removeFromSuperview()
         }
     }
 }

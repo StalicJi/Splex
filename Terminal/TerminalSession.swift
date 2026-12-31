@@ -30,6 +30,12 @@ enum TerminalSessionRequest: Equatable {
     case closeTab
 }
 
+/// 終端機容器提供分割版面的實際範圍，供引擎回報的縮放指令換算距離。
+@MainActor
+protocol TerminalSplitBoundsProviding: AnyObject {
+    var terminalBounds: CGRect { get }
+}
+
 /// 終端機要求使用者注意的事件：響鈴（BEL）或程式送出的桌面通知（OSC 9 / OSC 777）。
 enum TerminalAttention: Equatable {
     case bell
@@ -70,6 +76,11 @@ protocol TerminalSessionDelegate: AnyObject {
     /// 回傳 false 表示上層不處理，交回引擎預設行為。
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool
 
+    /// 回傳 true 表示 Workspace 接手辨識文字檔，並負責原有的系統開啟備援。
+    func terminalSession(
+        _ session: TerminalSession, open link: TerminalLink, fallback: @escaping (TerminalLink) -> Void
+    ) -> Bool
+
     /// 終端機響鈴或送出桌面通知。回傳 true 表示已標示為「需要注意」；
     /// 回傳 false 表示使用者正在看這個終端機，引擎改用預設回饋（響鈴時發出系統提示音）。
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool
@@ -88,6 +99,9 @@ extension TerminalSessionDelegate {
     func terminalSessionDidBecomeFocused(_ session: TerminalSession) {}
     func terminalSessionDidReceiveUserInput(_ session: TerminalSession) {}
     func terminalSession(_ session: TerminalSession, didRequest request: TerminalSessionRequest) -> Bool { false }
+    func terminalSession(
+        _ session: TerminalSession, open link: TerminalLink, fallback: @escaping (TerminalLink) -> Void
+    ) -> Bool { false }
     func terminalSession(_ session: TerminalSession, didRequestAttention attention: TerminalAttention) -> Bool { false }
     func terminalSession(_ session: TerminalSession, didFinishCommand result: CommandResult) {}
 }

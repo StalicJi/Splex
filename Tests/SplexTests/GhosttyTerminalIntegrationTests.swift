@@ -174,6 +174,65 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         XCTAssertEqual(opened, [])
     }
 
+    func testDetectedTextLinkRestoresSplitWithoutChangingTerminalFocus() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let docs = home.appendingPathComponent("Docs")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try "# 檔案窗格測試".write(to: docs.appendingPathComponent("a.md"), atomically: true, encoding: .utf8)
+        let sessions = TerminalSessionManager(engine: GhosttyTerminalEngine(configSource: .files([])))
+        defer { sessions.shutdown() }
+        let manager = WorkspaceManager(
+            document: WorkspaceDocument(), sessions: sessions, autosaver: nil, locateConversation: { _ in nil })
+        let issueList = makeIssueListDoubles()
+        let controller = MainWindowController(
+            manager: manager,
+            agentSources: AgentSources(usage: AgentUsageHomeFixture.empty, activity: AgentActivitySource(home: home)),
+            logRoot: TestCheckLogs.root, gitLab: issueList.gitLab, gitHub: issueList.gitHub,
+            scopeResolver: issueList.scopeResolver, frameAutosaveName: "")
+        let window = try XCTUnwrap(controller.window)
+        window.setFrameAutosaveName("")
+        defer { window.close() }
+        let launch = SessionLaunch(command: Self.isolatedShell.command, environment: ["ZDOTDIR": home.path])
+        let workspace = try manager.createWorkspace(
+            name: "檔案窗格", workingDirectory: home.path, linkToProject: false, firstLaunch: launch)
+        let firstPane = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.activePaneID)
+        let secondID = try XCTUnwrap(manager.split(firstPane, placement: .right, in: workspace, launch: launch))
+        let session = try XCTUnwrap(manager.liveSession(secondID) as? GhosttyTerminalSession)
+        manager.toggleZoom(in: workspace)
+        let before = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        XCTAssertNotNil(before.zoomedPaneID)
+        XCTAssertTrue(window.makeFirstResponder(session.focusView))
+        run("echo pane-input-ready; read -r answer; printf 'received:%s\\n' \"$answer\"", in: session)
+        waitForLine(in: session, description: "終端機等待鍵盤輸入") { $0 == "pane-input-ready" }
+        var externalActions: [String] = []
+        session.linkOpener = TerminalLinkOpener(
+            open: { externalActions.append($0.path) }, confirm: { target, _, _ in externalActions.append(target) },
+            block: { _, target in externalActions.append(target) })
+
+        XCTAssertTrue(openLink(Array("Docs/a.md".utf8), kind: GHOSTTY_ACTION_OPEN_URL_KIND_UNKNOWN, in: session))
+        waitUntil("文字檔開啟並還原版面", condition: { manager.selectedWorkspace?.selectedTab?.zoomedPaneID == nil })
+        let after = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        XCTAssertEqual(after.layout, before.layout)
+        XCTAssertEqual(after.paneSessions, before.paneSessions)
+        XCTAssertEqual(after.activePaneID, before.activePaneID)
+        XCTAssertTrue(window.firstResponder === session.focusView)
+        XCTAssertEqual(externalActions, [])
+        let area = try XCTUnwrap(session.view.superview as? TerminalAreaView)
+        let file = try XCTUnwrap(area.filePaneView)
+        XCTAssertFalse(file.isHidden)
+        XCTAssertGreaterThan(file.frame.minX, session.view.frame.maxX)
+        XCTAssertEqual(file.frame.width, area.terminalBounds.width, accuracy: 1)
+        for (characters, keyCode) in [("x", UInt16(7)), ("\r", UInt16(36))] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: keyCode))
+            window.firstResponder?.keyDown(with: event)
+        }
+        waitForLine(in: session, description: "開檔後仍可往終端機輸入") { $0 == "received:x" }
+    }
+
     /// ⌘Z、⇧⌘Z、⌘X 在選單之前攔下後，真的要走一般的按鍵路徑送進終端機。
     func testUndoAndCutKeysReachTheTerminal() throws {
         let session = try startSession(Self.isolatedShell)
@@ -193,13 +252,16 @@ final class GhosttyTerminalIntegrationTests: XCTestCase {
         XCTAssertEqual(inputs, 3)
     }
 
-    private func openLink(_ bytes: [UInt8], in session: GhosttyTerminalSession) -> Bool {
+    private func openLink(
+        _ bytes: [UInt8], kind: ghostty_action_open_url_kind_e = GHOSTTY_ACTION_OPEN_URL_KIND_OSC8,
+        in session: GhosttyTerminalSession
+    ) -> Bool {
         bytes.withUnsafeBufferPointer { buffer in
             buffer.withMemoryRebound(to: CChar.self) { text in
                 var action = ghostty_action_s()
                 action.tag = GHOSTTY_ACTION_OPEN_URL
                 action.action.open_url = ghostty_action_open_url_s(
-                    kind: GHOSTTY_ACTION_OPEN_URL_KIND_OSC8, url: text.baseAddress, len: UInt(text.count))
+                    kind: kind, url: text.baseAddress, len: UInt(text.count))
                 return session.handle(action: action)
             }
         }
