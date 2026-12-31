@@ -3,6 +3,8 @@ import AppKit
 @MainActor
 final class BotSidebarView: NSStackView {
     var onSelect: ((BotID) -> Void)?
+    var onSelectDiscussion: ((BotDiscussionID) -> Void)?
+    var onDiscussionAction: ((BotAction, BotDiscussionID) -> Void)?
     var onSelectGroup: ((BotGroupID) -> Void)?
     var onGroupAction: ((BotAction, BotGroupID) -> Void)?
     var onAction: ((BotAction, BotID) -> Void)?
@@ -11,7 +13,8 @@ final class BotSidebarView: NSStackView {
     lazy var scroll = VerticalScrollView(content: rows)
     private var items: [BotSelection: BotSidebarRow] = [:]
     private var order: [BotSelection] = []
-    var topLevel: [BotSelection] { order.filter { items[$0]?.entry.parent == nil } }
+    var topLevel: [BotSelection] { order.filter { items[$0]?.entry.parentSelection == nil } }
+    var movableTopLevel: [BotSelection] { topLevel.filter { !$0.isDiscussion } }
     var drag: BotSidebarDrag?
     let dropGap = BotSidebarDropGap()
     private var deferredEntries: [BotSidebarEntry]?
@@ -63,15 +66,21 @@ final class BotSidebarView: NSStackView {
         guard let addButton else { return }
         let menu = NSMenu()
         menu.addItem(withTitle: "新增 Bot…", action: #selector(MainWindowController.newBot(_:)), keyEquivalent: "")
-        let group = menu.addItem(withTitle: BotAction.createGroup.groupTitle,
-                                 action: #selector(MainWindowController.groupBotAction(_:)), keyEquivalent: "")
-        group.representedObject = BotAction.createGroup
+        for action in [BotAction.createDiscussion, .createGroup] {
+            let group = menu.addItem(withTitle: action.groupTitle,
+                                     action: #selector(MainWindowController.groupBotAction(_:)), keyEquivalent: "")
+            group.representedObject = action
+        }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: addButton.bounds.minY), in: addButton)
     }
 
-    func show(_ center: BotCenter, work: BotWorkCoordinator?, selection: BotSelection?) {
+    func show(_ center: BotCenter, work: BotWorkCoordinator?, selection: BotSelection?,
+              discussion: BotDiscussionCoordinator? = nil) {
         let groups = work.map { work in work.groups.map { BotSidebarGroup.make($0, center: center, work: work) } } ?? []
-        show(groups: groups, selection: selection, preferred: center.sidebarSelections) { claimed in
+        let discussions = discussion.map { coordinator in
+            coordinator.groups.map { BotSidebarGroup.make($0, center: center, discussion: coordinator) }
+        } ?? []
+        show(groups: groups + discussions, selection: selection, preferred: discussions.map(\.item) + center.sidebarSelections) { claimed in
             center.bots.compactMap { bot in
                 let item = BotSelection.bot(bot.id)
                 guard claimed.insert(item).inserted else { return nil }
@@ -93,11 +102,11 @@ final class BotSidebarView: NSStackView {
                       standaloneEntries: (inout Set<BotSelection>) -> [BotSidebarEntry]) {
         var claimed = Set<BotSelection>()
         let groupEntries = groups.flatMap { group -> [BotSidebarEntry] in
-            guard claimed.insert(.group(group.id)).inserted else { return [] }
+            guard claimed.insert(group.item).inserted else { return [] }
             return group.entries(selection: selection, claiming: &claimed)
         }
         let defaults = groupEntries + standaloneEntries(&claimed)
-        func root(_ entry: BotSidebarEntry) -> BotSelection { entry.parent.map(BotSelection.group) ?? entry.selection }
+        func root(_ entry: BotSidebarEntry) -> BotSelection { entry.parentSelection ?? entry.selection }
         var blocks = Dictionary(grouping: defaults, by: root)
         let entries = (preferred + defaults.map(root)).flatMap { blocks.removeValue(forKey: $0) ?? [] }
         if drag != nil {
@@ -105,6 +114,7 @@ final class BotSidebarView: NSStackView {
             for var entry in entries {
                 guard let item = items[entry.selection] else { continue }
                 entry.parent = item.entry.parent
+                entry.discussionParent = item.entry.discussionParent
                 entry.role = item.entry.role
                 entry.collapsed = item.entry.collapsed
                 item.show(entry)
@@ -132,7 +142,8 @@ final class BotSidebarView: NSStackView {
         for key in order where !visible.contains(key) { items.removeValue(forKey: key)?.removeFromSuperview() }
         for (index, entry) in entries.enumerated() {
             let key = entry.selection
-            if let item = items[key], (item.entry.parent == nil) == (entry.parent == nil) {
+            if let item = items[key], (item.entry.parentSelection == nil) == (entry.parentSelection == nil),
+               (item.entry.discussionParent == nil) == (entry.discussionParent == nil) {
                 item.show(entry)
                 if reordersRows, rows.arrangedSubviews[index] !== item {
                     rows.removeArrangedSubview(item)
@@ -156,7 +167,7 @@ final class BotSidebarView: NSStackView {
         var groupTakingFocus: BotSidebarRow?
         if let focused, let responder {
             let current = items[focused.entry.selection]
-            let parent = focused.entry.parent.flatMap { items[.group($0)] }
+            let parent = focused.entry.parentSelection.flatMap { items[$0] }
             let target = if current === focused { responder }
                 else { current?.button ?? parent?.button }
             if let target, window?.firstResponder !== target { window?.makeFirstResponder(target) }
@@ -195,7 +206,7 @@ final class BotSidebarView: NSStackView {
 
     private func moveDestination(_ item: BotSelection, _ move: BotAction) -> [BotSelection]? {
         guard drag == nil else { return nil }
-        let top = topLevel
+        let top = movableTopLevel
         guard let index = top.firstIndex(of: item) else { return nil }
         switch move {
         case .moveUp where index > 0: return [top[index - 1]]
@@ -206,7 +217,7 @@ final class BotSidebarView: NSStackView {
 
     private func makeRow(_ entry: BotSidebarEntry) -> BotSidebarRow {
         let row = BotSidebarRow(entry)
-        if entry.parent == nil {
+        if entry.parentSelection == nil, !entry.selection.isDiscussion {
             let item = entry.selection
             row.onDrag = { [weak self] event in self?.startDrag(item, event: event) }
             row.onMove = { [weak self] action in self?.move(item, action) == true }
@@ -215,6 +226,9 @@ final class BotSidebarView: NSStackView {
         case .bot(let id):
             row.onSelect = { [weak self] in self?.onSelect?(id) }
             row.onAction = { [weak self] action in self?.onAction?(action, id) }
+        case .discussion(let id):
+            row.onSelect = { [weak self] in self?.onSelectDiscussion?(id) }
+            row.onAction = { [weak self] action in self?.onDiscussionAction?(action, id) }
         case .group(let id):
             row.onSelect = { [weak self] in self?.onSelectGroup?(id) }
             row.onAction = { [weak self] action in self?.onGroupAction?(action, id) }

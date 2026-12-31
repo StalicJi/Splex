@@ -538,6 +538,7 @@ final class BotWorkCoordinator {
         guard let bot = bot(id) else { return "找不到 Bot。" }
         if role == .developer, bot.agent != .codex { return "開發者必須是 Codex。" }
         if groups.contains(where: { $0.leadID == id || $0.developerID == id }) { return "Bot 已是小組成員。" }
+        if let name = center.discussionMembership?(id) { return "已在『\(name)』。" }
         if let other {
             guard let peer = self.bot(other), peer.id != id else { return "請選擇兩個不同的 Bot。" }
             guard peer.projectID == bot.projectID else { return "兩位成員必須在同一個專案。" }

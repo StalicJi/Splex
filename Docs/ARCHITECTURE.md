@@ -169,6 +169,12 @@ Bot 文件以 `VersionedJSONFile` 的格式原子寫入 `bots.json`。重新讀�
 
 `BotWorkCoordinator` 管理雙人小組的派工、開發、檢查與審查。小組對話沿用 `BotCenter` 的回合與等待佇列，工作、每輪檢查輸出尾段、退回與差異摘要保存在 `bots.json`。輸出尾段在寫入前遮蔽憑證。MainWindowController 接上任務移除與檢查異動，放開 worktree 前先等 Bot 停止，再停止檢查。只有 `tasks.json` 與 `bots.json` 都正常讀取才會對帳，將對應任務已不在的工作標為已結束，並清理無對應工作的 `botName`。啟動後，剩下的進行中工作會移到「需要你」。
 
+`BotDiscussionCoordinator` 管理 2～6 人的唯讀討論。成員建立後固定，可用同一種或不同種 AI，專案可各自獨立或沒有 Git。工作小組使用同一個 Git 主工作樹並支援派工。討論提示只帶回答者的記憶，依使用的 AI 送給 Anthropic 或 OpenAI，成員也能讀到前面的對話。本機任何 Codex 都可能讀到存檔。
+
+討論回合共用 `BotTurnRunner` 與 `BotMessage`。送出和重試都先原子寫入再啟動，每則使用者訊息最多 6 次 Bot 回覆，失敗、停止與重試都用掉次數。用開頭的 `@名字` 或「回覆」指定成員。要插話先停止並等程序收尾。存不下回覆時留在記憶體，等待「再存一次」。專案、AI 或解析符號連結後的根目錄與建立時不同就暫停成員，恢復原狀後即可回答。
+
+`BotDiscussionStore` 將討論資料寫到同目錄的 `bot-discussions.json`。較新版本的檔案保留原樣，損毀時備份原檔，磁碟上的回答中回合重開視為中斷。`bots.json` 儲存 Bot 設定、記憶、單獨對話及工作小組，舊版 Splex 降版期間只會接觸這份資料。
+
 `BotChatTimeline` 依訊息順序、工作及成員資料建立聊天列。段首以該段第一則訊息識別，回合則以訊息 ID 識別；延伸工作線時，原有的文字 View 與選取可沿用。決定卡片固定在對話底部，由工作目前的狀態與 `BotWorkCoordinator.actions(for:)` 決定內容和動作。派工原文保留於存檔及段首提示，`BotPrompt` 維持讀取已存的訊息。
 
 `BotWorkTimeline` 將工作與各輪紀錄整理成 Inspector 的時間軸。版本 1 的 `BotWorkRound.developedAt` 在開發完成時一併寫入，讀取時略過缺漏或無效的值。檢查時間來自該輪實際執行的檢查。進行中的秒數取自同一件工作的開發或審查回合，只有右欄可見時更新時間標籤。輸出展開狀態依工作、輪次及步驟保存，動作按鈕依種類恢復焦點。

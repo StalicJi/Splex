@@ -125,6 +125,7 @@ final class BotConfigurationSheet: BotSheet {
     let projectError = BotUI.label("", subdued: true, wraps: true)
     let privacy = BotUI.label("", subdued: true, wraps: true)
     private let lockNote = BotUI.label("", subdued: true, wraps: true)
+    var readGroupLock: (() -> Bool)?
     var readLockedConfiguration: (() -> BotConfiguration?)?
     private var lockedConfiguration: BotConfiguration?
     private var avatarChoices: [[BotAvatarChoice]] = []
@@ -207,10 +208,12 @@ final class BotConfigurationSheet: BotSheet {
 
     func refreshProviderLock() {
         let current = readLockedConfiguration?()
-        guard lockedConfiguration != current else { return }
+        let grouped = readGroupLock?() == true
+        let unlocked = current == nil && !grouped
+        guard lockedConfiguration != current || agent.isEnabled != unlocked else { return }
         lockedConfiguration = current
-        agent.isEnabled = current == nil
-        project.isEnabled = current == nil && !projects.isEmpty
+        agent.isEnabled = unlocked
+        project.isEnabled = unlocked && !projects.isEmpty
         if let current {
             agent.selectItem(at: TaskAgent.allCases.firstIndex(of: current.agent) ?? 0)
             let offset = project.numberOfItems - projects.count
@@ -222,7 +225,10 @@ final class BotConfigurationSheet: BotSheet {
         }
         updatePrivacy()
         updateProject()
-        showError(current == nil ? "" : "有訊息正在處理或等待，暫時不能變更 AI 與專案。", at: lockNote)
+        let note = if grouped { "小組成員不能更換 AI 或專案。" }
+            else if current != nil { "有訊息正在處理或等待，暫時不能變更 AI 與專案。" }
+            else { "" }
+        showError(note, at: lockNote)
     }
 
     @objc func updatePrivacy() {

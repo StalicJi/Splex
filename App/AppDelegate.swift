@@ -11,15 +11,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowController: MainWindowController?
     private var taskManager: TaskManager?
     private var botCenter: BotCenter?
+    private var botDiscussion: BotDiscussionCoordinator?
     /// `splex` 指令的控制通道；作為單元測試 host 時不建立（不碰使用者的 socket）。
     private var controlService: ControlServiceAssembly?
     /// App 不在前景時把需要注意的終端機送成系統通知。
     private var attentionNotifier: AttentionNotifier?
     private var issueCommentReveal: Task<Void, Never>?
 
-    init(terminalEngine: TerminalEngine, botCenter: BotCenter? = nil) {
+    init(terminalEngine: TerminalEngine, botCenter: BotCenter? = nil, discussion: BotDiscussionCoordinator? = nil) {
         self.terminalEngine = terminalEngine
         self.botCenter = botCenter
+        self.botDiscussion = discussion
         super.init()
     }
 
@@ -52,9 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 先建立視窗（會套用使用者選的外觀），再讀取終端機主題，主題才會對應到正確的淺色／深色。
         let cliPath = Bundle.main.bundleURL.appending(path: "Contents/Helpers/splex").path
         let agentSources = AgentSources(home: home, cliPath: cliPath)
-        let (bots, botLoadProblem) = makeBotCenter(workspaces: manager)
-        botCenter = bots
-        let controller = MainWindowController(manager: manager, agentSources: agentSources, tasks: tasks, botCenter: bots)
+        let botLoadProblem = loadBots(workspaces: manager)
+        let controller = MainWindowController(manager: manager, agentSources: agentSources, tasks: tasks,
+                                              botCenter: botCenter, discussion: botDiscussion)
         controller.botWork?.reconcileOnLaunch(tasksLoaded: tasksLoaded)
         controller.applyTerminalTheme(terminalEngine.terminalTheme)
         terminalEngine.onTerminalThemeChange = { [weak controller] theme in
@@ -85,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         Task { await tasks.reconcileOnLaunch() }
 
-        let loadProblems = [workspaceLoadProblem, taskLoadProblem, botLoadProblem].compactMap { $0 }
+        let loadProblems = [workspaceLoadProblem, taskLoadProblem, botLoadProblem, botDiscussion?.loadNotice].compactMap { $0 }
         if !loadProblems.isEmpty, let window = controller.window {
             presentLoadProblem(loadProblems.joined(separator: "\n\n"), on: window)
         }
@@ -111,11 +113,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let hasTerminals = terminalEngine.needsQuitConfirmation
-        let hasBots = hasUnfinishedBotMessages
-        guard hasTerminals || hasBots else { return .terminateNow }
-        let alert = Self.makeQuitConfirmation(hasTerminals: hasTerminals, hasBots: hasBots)
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        confirmTermination { $0.runModal() == .alertFirstButtonReturn }
+    }
+
+    func confirmTermination(_ confirm: (NSAlert) -> Bool) -> NSApplication.TerminateReply {
+        let approved = Self.confirmQuit(
+            hasTerminals: terminalEngine.needsQuitConfirmation, hasBots: hasUnfinishedBotMessages,
+            discussions: { (botDiscussion?.hasRunningTurns == true, botDiscussion?.unsavedMessageIDs ?? []) },
+            confirm: confirm)
+        guard approved else { return .terminateCancel }
+        botCenter?.lockForTermination()
+        botDiscussion?.lockForTermination()
+        return .terminateNow
+    }
+
+    static func confirmQuit(hasTerminals: Bool, hasBots: Bool,
+                            discussions: () -> (running: Bool, unsaved: Set<BotMessageID>),
+                            confirm: (NSAlert) -> Bool) -> Bool {
+        while true {
+            let current = discussions()
+            guard hasTerminals || hasBots || current.running || !current.unsaved.isEmpty else { return true }
+            let alert = makeQuitConfirmation(hasTerminals: hasTerminals, hasBots: hasBots,
+                                             hasDiscussions: current.running, hasUnsavedReplies: !current.unsaved.isEmpty)
+            guard confirm(alert) else { return false }
+            if discussions().unsaved.isSubset(of: current.unsaved) { return true }
+        }
     }
 
     var hasUnfinishedBotMessages: Bool {
@@ -129,7 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 結束前的確認視窗，第一個按鈕是「結束」。標題用 App 名稱，與 App 選單相同。
     static func makeQuitConfirmation(
-        appName: String = ProcessInfo.processInfo.processName, hasTerminals: Bool = true, hasBots: Bool = false
+        appName: String = ProcessInfo.processInfo.processName, hasTerminals: Bool = true, hasBots: Bool = false,
+        hasDiscussions: Bool = false, hasUnsavedReplies: Bool = false
     ) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "要結束 \(appName) 嗎？"
@@ -140,6 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hasBots {
             details.append("Bot 仍有訊息正在處理或等待。結束後會停止這些訊息並儲存對話與記憶。")
         }
+        if hasDiscussions { details.append("討論小組仍有 Bot 回答中或停止中。結束後會中斷這些回合。") }
+        if hasUnsavedReplies { details.append("有討論小組的回覆還沒存好，結束後這些回覆會不見。") }
         alert.informativeText = details.joined(separator: "\n\n")
         alert.addButton(withTitle: "結束")
         alert.addButton(withTitle: "取消")
@@ -152,7 +177,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WorkspaceActions.newWorkspaceAgents.stopTrust()
         issueCommentReveal?.cancel()
         controlService?.stop()
-        botCenter?.prepareForTermination()
+        if let botCenter {
+            botCenter.prepareForTermination { botDiscussion?.requestTerminationStops() ?? [] }
+        } else {
+            let deadline = DispatchTime.now() + BotTurnRunner.terminationWait
+            for cleanup in botDiscussion?.requestTerminationStops() ?? [] { _ = cleanup.wait(timeout: deadline) }
+        }
         windowController?.botWork?.stopAll()
         // 先停檢查：中斷的結果要在 flush 之前寫進任務紀錄。
         windowController?.taskChecks.stopAll()
@@ -269,15 +299,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return (manager, loadProblem, loadedNormally)
     }
 
-    private func makeBotCenter(workspaces: WorkspaceManager) -> (BotCenter?, String?) {
+    private func loadBots(workspaces: WorkspaceManager) -> String? {
         do {
             let file = try BotRepository.defaultFileURL(named: "bots.json")
             let center = BotCenter(repository: BotRepository(fileURL: file)) { [weak workspaces] projectID in
                 workspaces?.project(projectID).map { URL(fileURLWithPath: $0.rootDirectory, isDirectory: true) }
             }
-            return (center, Self.botLoadProblem(center, file: file))
+            botCenter = center
+            let store = BotDiscussionStore(fileURL: file.deletingLastPathComponent().appendingPathComponent("bot-discussions.json"))
+            botDiscussion = BotDiscussionCoordinator(center: center, store: store) { [weak workspaces] in
+                workspaces?.project($0)
+            }
+            return Self.botLoadProblem(center, file: file)
         } catch {
-            return (nil, "無法開啟 Bot 資料。\n\(error.localizedDescription)")
+            return "無法開啟 Bot 資料。\n\(error.localizedDescription)"
         }
     }
 

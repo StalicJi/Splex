@@ -488,7 +488,7 @@ extension BotSidebarTreeTests {
                 }
                 let group = BotSidebarGroup(id: .init(), name: "成員清單", members: members,
                                             summary: .init(text: "小組"), collapsed: false)
-                let (panel, sidebar) = snapshot(group, width: width, appearance: .darkAqua, selection: .group(group.id))
+                let (panel, sidebar) = snapshot(group, width: width, appearance: .darkAqua, selection: group.item)
                 let allRows = rows(in: sidebar)
                 XCTAssertEqual(names(in: sidebar), [group.name] + members.map(\.bot.name))
                 for (index, row) in allRows.dropFirst().enumerated() {

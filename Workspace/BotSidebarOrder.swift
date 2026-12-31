@@ -3,11 +3,15 @@ import Foundation
 enum BotSelection: Hashable {
     case bot(BotID)
     case group(BotGroupID)
+    case discussion(BotDiscussionID)
+
+    var isDiscussion: Bool { if case .discussion = self { true } else { false } }
 
     var uuid: UUID {
         switch self {
         case .bot(let id): id.rawValue
         case .group(let id): id.rawValue
+        case .discussion(let id): id.rawValue
         }
     }
 
