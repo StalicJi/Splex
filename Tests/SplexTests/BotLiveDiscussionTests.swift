@@ -10,14 +10,13 @@ final class BotLiveDiscussionTests: XCTestCase {
             throw XCTSkip("SPLEX_BOT_LIVE 未啟用。")
         }
         let fixture = try BotDiscussionFixture()
-        let home = try BotTemporaryDirectory()
         let groups = OSAllocatedUnfairLock(initialState: Set<pid_t>())
         let signals = ProcessGroupSignals(send: { pid, signal in
             groups.withLock { _ = $0.insert(pid) }
             ProcessGroupSignals.system.send(pid, signal)
         }, hasLiveMembers: ProcessGroupSignals.system.hasLiveMembers)
         let discussion = fixture.makeDiscussion(center: fixture.center, runner: {
-            BotTurnRunner(environment: .init(home: home.url), temporaryRoot: home.url, group: signals)
+            BotTurnRunner(temporaryRoot: fixture.directory.url, group: signals)
         })
         defer { stopAndWait(discussion) }
         let claude = try fixture.bot("甲助理", agent: .claude)
@@ -37,7 +36,19 @@ final class BotLiveDiscussionTests: XCTestCase {
             }
             let last = try XCTUnwrap(discussion.messages(group.id).last)
             guard last.state == .completed, let reply = last.reply else {
-                return XCTFail("第 \(index + 1) 輪未完成，狀態 \(last.state.rawValue)。請在主管的隔離環境確認。")
+                let executionDetails = #"""
+                    (?ix)
+                    (?:
+                        \b(?:env(?:ironment)?|argv|args|arguments|command(?:[ -]line)?|cmd|HOME|PATH|PWD|SHELL|TMPDIR|USER)["']?\h*[:=]
+                        | \b[A-Z_][A-Z0-9_]*\h*=
+                        | (?<![\w-])--?[a-z]
+                    )[\s\S]*
+                    """#
+                let note = WorktreeSetupCredentialRedaction.redact(last.note ?? "沒有留下失敗原因。")
+                    .replacingOccurrences(of: executionDetails, with: "[已遮蔽執行資訊]", options: .regularExpression)
+                    .replacingOccurrences(of: #"(?m)(?<!\w)(?:file://|~?/|\\/).*$"#,
+                                          with: "[已遮蔽路徑]", options: .regularExpression)
+                return XCTFail("第 \(index + 1) 輪未完成，狀態 \(last.state.rawValue)。\n\(note)")
             }
             for text in examples.prefix(index + 1) { XCTAssertTrue(reply.contains(text), text) }
         }
