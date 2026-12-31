@@ -349,6 +349,104 @@ final class FilePaneWindowTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === terminals[1].focusView)
     }
 
+    func testDismissingFindBarRestoresFileFocusForEscapeAndDone() async throws {
+        try makeScene()
+        let body = (1...400).map { "段落 \($0) 的檔案文字\n\n" }.joined()
+        let pane = try await open(try file("find.md", "# 查找\n\n" + body), waitFor: "段落 400")
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        for mode in [FilePaneState.Mode.preview, .source] {
+            manager.setFilePaneMode(mode, in: workspace)
+            try await waitFor("顯示 \(mode)", timeout: 2) {
+                pane.text.string.hasPrefix(mode == .source ? "# 查找" : "查找")
+            }
+            for escape in [true, false] {
+                let step = "\(mode) / \(escape ? "Esc" : "完成")"
+                manager.focusFilePane(in: workspace)
+                content.focusActiveTerminal(force: true)
+                controller.startSearch(nil)
+                let bar = try XCTUnwrap(pane.scroll.findBarView)
+                let search = try XCTUnwrap(descendants(NSSearchField.self, in: bar).first)
+                XCTAssertTrue(window.makeFirstResponder(search), step)
+                XCTAssertTrue(pane.scroll.isFindBarVisible, step)
+
+                if escape {
+                    try sendFilePaneKey(53, "\u{1b}")
+                } else {
+                    try findBarDoneButton(in: bar).performClick(nil)
+                }
+                try await waitFor("關閉搜尋列 \(step)", timeout: 2) { !pane.scroll.isFindBarVisible }
+                let responder = try XCTUnwrap(window.firstResponder)
+                XCTAssertTrue(responder === pane.text, "\(step) 的焦點在 \(type(of: responder))")
+
+                try setViewport(200, in: pane)
+                let start = pane.scroll.contentView.bounds.minY
+                try sendFilePaneKey(121, "\u{F72D}")
+                try await waitFor("PageDown 捲動檔案 \(step)", timeout: 0.5) {
+                    pane.scroll.contentView.bounds.minY > start
+                }
+
+                let selected = "段落 20"
+                pane.text.setSelectedRange((pane.text.string as NSString).range(of: selected))
+                // 從當前焦點尋找 ⌘C 的接收者，將選取寫到測試專用的剪貼簿。
+                var target: NSResponder? = window.firstResponder
+                while let current = target, !current.responds(to: #selector(NSText.copy(_:))) {
+                    target = current.nextResponder
+                }
+                let copyTarget = try XCTUnwrap(target as? NSTextView)
+                if copyTarget !== pane.text, copyTarget.isHiddenOrHasHiddenAncestor {
+                    copyTarget.string = "隱藏的 Git 歷史"
+                    copyTarget.selectAll(nil)
+                }
+                pasteboard.declareTypes([.string], owner: nil)
+                XCTAssertTrue(copyTarget.writeSelection(to: pasteboard, types: [.string]), step)
+                XCTAssertEqual(pasteboard.string(forType: .string), selected, step)
+                if !escape { try screenshot("find-closed-\(mode.rawValue)", pane: pane) }
+            }
+        }
+    }
+
+    func testDismissingFindBarPreservesFocusOutsideFilePane() async throws {
+        try makeScene()
+        let pane = try await open(try file("find.txt", "檔案文字"), waitFor: "檔案文字")
+        let terminal = try XCTUnwrap(engine.createdSessions.first).focusView
+        let split = try XCTUnwrap(window.contentViewController as? NSSplitViewController)
+        let sidebar = try XCTUnwrap(split.splitViewItems.first?.viewController.view)
+        let table = try XCTUnwrap(descendants(NSTableView.self, in: sidebar).first)
+        for target in [terminal, table] {
+            manager.focusFilePane(in: workspace)
+            content.focusActiveTerminal(force: true)
+            controller.startSearch(nil)
+            XCTAssertTrue(pane.scroll.isFindBarVisible)
+            if target === terminal {
+                controller.focusPreviousPane(nil)
+            } else {
+                XCTAssertTrue(window.makeFirstResponder(target))
+            }
+            XCTAssertTrue(window.firstResponder === target)
+
+            try findBarDoneButton(in: XCTUnwrap(pane.scroll.findBarView)).performClick(nil)
+            try await waitFor("關閉搜尋列", timeout: 2) { !pane.scroll.isFindBarVisible }
+            XCTAssertTrue(window.firstResponder === target, "保留 \(type(of: target)) 的焦點")
+            if target === terminal { XCTAssertFalse(content.isFilePaneFocused) }
+        }
+    }
+
+    private func findBarDoneButton(in bar: NSView) throws -> NSButton {
+        try XCTUnwrap(descendants(NSButton.self, in: bar).first { ["完成", "Done"].contains($0.title) })
+    }
+
+    private func sendFilePaneKey(_ code: UInt16, _ characters: String) throws {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+    }
+
     func testOneTerminalCanZoomAndDefaultAppActionChecksExecutableFile() async throws {
         try makeScene()
         let shell = try file("script.sh", "#!/bin/sh\necho hi")
@@ -477,10 +575,12 @@ final class FilePaneWindowTests: XCTestCase {
         try await waitFor("蓋住前正在監看", timeout: 2) { meter.count(for: doc) >= 2 }
         let viewport = pane.scroll.contentView.bounds.origin.y
         let original = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.filePane)
+        XCTAssertTrue(content.isFilePaneFocused)
 
         controller.showBot(bot.id)
         let chat = try XCTUnwrap(controller.botChat)
         XCTAssertTrue(content.isTerminalCovered)
+        XCTAssertFalse(content.isFilePaneFocused)
         XCTAssertTrue(pane.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(window.firstResponder === chat.composer)
         content.reload()

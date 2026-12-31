@@ -228,6 +228,27 @@ final class FilePaneTests: XCTestCase {
         XCTAssertFalse(session.simulateAttention(.bell))
     }
 
+    func testZoomedFileIgnoresFocusFromHiddenTerminal() async throws {
+        let manager = makeManager()
+        let workspace = try newWorkspace(manager)
+        let tab = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        let session = try XCTUnwrap(engine.createdSessions.first)
+        _ = try file("zoom.txt", "檔案文字")
+        open("zoom.txt", in: tab.id, manager: manager)
+        try await eventually { manager.selectedWorkspace?.selectedTab?.filePane != nil }
+        manager.focusFilePane(in: workspace)
+        manager.toggleZoom(in: workspace)
+        XCTAssertTrue(session.simulateAttention(.bell))
+        let zoomed = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+        XCTAssertTrue(zoomed.isFilePaneZoomed)
+        XCTAssertTrue(zoomed.filePaneFocused)
+
+        session.simulateFocus()
+
+        XCTAssertEqual(manager.selectedWorkspace?.selectedTab, zoomed)
+        XCTAssertEqual(manager.attentionCount, 1)
+    }
+
     func testPreviewDestinationsAndSSHFileRequests() async throws {
         let manager = makeManager()
         let workspace = try newWorkspace(manager)

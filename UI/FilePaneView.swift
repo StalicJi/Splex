@@ -4,7 +4,7 @@ import AppKit
 @MainActor
 final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
     let header = FilePaneHeaderView()
-    let scroll = NSScrollView()
+    let scroll: NSScrollView = FilePaneScrollView()
     let text = FilePaneTextView(frame: .zero)
     let gutter = FilePaneGutter()
     private let notice = NSTextField(labelWithString: "")
@@ -568,4 +568,56 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
     @objc private func scrollWillStartLiveScroll() { viewportToRestore = nil }
 
     @objc private func openFileExternally() { openExternally?() }
+}
+
+@MainActor
+private final class FilePaneScrollView: NSScrollView {
+    private var focusObservation: NSKeyValueObservation?
+    private weak var previousFocus: NSView?
+
+    override var isFindBarVisible: Bool {
+        get { super.isFindBarVisible }
+        set {
+            let wasVisible = super.isFindBarVisible
+            if !newValue, wasVisible {
+                let target = focusAfterClosingFindBar
+                focusObservation = nil
+                previousFocus = nil
+                super.isFindBarVisible = false
+                if let target, !target.isHiddenOrHasHiddenAncestor, target.window === window {
+                    window?.makeFirstResponder(target)
+                }
+                return
+            }
+            super.isFindBarVisible = newValue
+            if newValue, !wasVisible {
+                focusObservation = window?.observe(\.firstResponder, options: [.prior]) { [weak self] window, change in
+                    guard change.isPrior else { return }
+                    MainActor.assumeIsolated {
+                        guard let self, let focus = self.focusView(in: window),
+                              !focus.isHiddenOrHasHiddenAncestor, focus.window === window else { return }
+                        self.previousFocus = focus
+                        RunLoop.afterCurrentEvent { [weak self] in self?.previousFocus = nil }
+                    }
+                }
+            }
+        }
+    }
+
+    private var focusAfterClosingFindBar: NSView? {
+        guard let window, let bar = findBarView else { return nil }
+        let focus = focusView(in: window)
+        if focus?.isDescendant(of: bar) == true { return documentView }
+        // AppKit 可能在隱藏搜尋列前就把焦點交給隱藏的 View，這時接回剛才的焦點。
+        guard let focus, focus.isHiddenOrHasHiddenAncestor || focus.window !== window,
+              let previousFocus else { return nil }
+        return previousFocus.isDescendant(of: bar) ? documentView : previousFocus
+    }
+
+    private func focusView(in window: NSWindow) -> NSView? {
+        if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
+            return editor.delegate as? NSView
+        }
+        return window.firstResponder as? NSView
+    }
 }
