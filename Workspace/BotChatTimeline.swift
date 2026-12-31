@@ -139,10 +139,14 @@ struct BotGroupMemberPresentation: Equatable {
     let agent: TaskAgent
 
     init(bot: Bot, roleName: String) {
-        id = bot.id
-        name = bot.name
+        self.init(id: bot.id, name: bot.name, roleName: roleName, avatar: bot.avatar, agent: bot.agent)
+    }
+
+    init(id: BotID, name: String, roleName: String, avatar: BotAvatarStyle, agent: TaskAgent) {
+        self.id = id
+        self.name = name
         self.roleName = roleName
-        avatar = bot.avatar
-        agent = bot.agent
+        self.avatar = avatar
+        self.agent = agent
     }
 }

@@ -18,7 +18,7 @@ final class BotSidebarDrag: NSObject, NSDraggingSource {
     init(sidebar: BotSidebarView, item: BotSelection, blocks: [BotSelection: [BotSidebarRow]], frame: NSRect) {
         self.sidebar = sidebar
         self.item = item
-        topLevel = sidebar.topLevel
+        topLevel = sidebar.movableTopLevel
         self.blocks = blocks
         self.frame = frame
         super.init()
@@ -76,10 +76,10 @@ extension BotSidebarView {
     }
 
     func makeDrag(_ item: BotSelection) -> BotSidebarDrag? {
-        guard drag == nil, topLevel.contains(item) else { return nil }
+        guard drag == nil, movableTopLevel.contains(item) else { return nil }
         (window?.contentView ?? self).layoutSubtreeIfNeeded()
         let blocks = Dictionary(grouping: rows.arrangedSubviews.compactMap { $0 as? BotSidebarRow }) {
-            $0.entry.parent.map(BotSelection.group) ?? $0.entry.selection
+            $0.entry.parentSelection ?? $0.entry.selection
         }
         guard let frame = blockFrame(blocks[item, default: []], in: rows) else { return nil }
         let source = BotSidebarDrag(sidebar: self, item: item, blocks: blocks, frame: frame)
@@ -119,6 +119,9 @@ extension BotSidebarView {
         let clip = scroll.contentView
         guard let document = scroll.documentView, clip.bounds.contains(clip.convert(location, from: nil)) else { return false }
         let point = document.convert(location, from: nil)
+        if drag.blocks.contains(where: { $0.key.isDiscussion && blockFrame($0.value, in: document)?.contains(point) == true }) {
+            return false
+        }
         if dropGap.superview != nil, dropGap.convert(dropGap.bounds, to: document).contains(point) { return true }
 
         // 以可見整組的中線判斷，展開的成員共用同一個落點。

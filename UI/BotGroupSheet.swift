@@ -14,6 +14,7 @@ final class BotGroupSheet: BotSheet, NSTextFieldDelegate {
     private var eligibleDevelopers: [BotID: String] = [:]
     private var candidates: [Bot] = []
     private var groups: [BotGroup]?
+    private var discussionMembership: [String?] = []
     private var validation: Task<Void, Never>?
     private var saving = false
     private(set) var savedGroup: BotGroup?
@@ -24,7 +25,7 @@ final class BotGroupSheet: BotSheet, NSTextFieldDelegate {
         self.work = work
         self.project = project
         self.editChecks = editChecks
-        super.init(title: "新增小組", height: 350)
+        super.init(title: "新增工作小組", height: 350)
         name.delegate = self
         lead.menu?.autoenablesItems = false
         developer.menu?.autoenablesItems = false
@@ -70,7 +71,9 @@ final class BotGroupSheet: BotSheet, NSTextFieldDelegate {
 
     func refreshCandidates() {
         let bots = center.bots
-        guard bots != candidates || groups != work.groups else { return }
+        let memberships = bots.map { center.discussionMembership?($0.id) }
+        guard bots != candidates || groups != work.groups || memberships != discussionMembership else { return }
+        discussionMembership = memberships
         candidates = bots
         groups = work.groups
         validation?.cancel()
@@ -125,7 +128,7 @@ final class BotGroupSheet: BotSheet, NSTextFieldDelegate {
             return lead.projectID == bot.projectID ? nil : "兩位成員必須在同一個專案。"
         }
         let hasPair = selectedLead != nil && selectedDeveloper != nil
-        eligibilityNote.stringValue = "請準備同專案的兩位 Bot，其中一位是可加入小組的 Codex 開發者。"
+        eligibilityNote.stringValue = "請準備同專案的兩位 Bot，其中一位是可加入小組的 Codex 開發者。要跨專案或專案沒有 Git，請用『新增討論小組…』。"
         eligibilityNote.isHidden = hasPair
         showDisclosure()
         updateSave()

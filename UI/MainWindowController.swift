@@ -46,6 +46,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     private let inspector: InspectorViewController
     private let botCenter: BotCenter?
     let botWork: BotWorkCoordinator?
+    private let discussion: BotDiscussionCoordinator?
+    private var discussionMemberMonitor: Timer?
+    private var discussionMembers: [BotDiscussionCoordinator.Member] = []
     private(set) lazy var botChat = botCenter.map { BotChatView(center: $0, work: botWork) }
     private lazy var botWorkPanel = botWork.map { BotWorkPanel(coordinator: $0) }
     private var lastBotSelection: BotSelection?
@@ -127,7 +130,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     /// `issueListDefaults`：「我的單」清單自己的偏好（已關閉收合）；測試傳入隔離的 UserDefaults。
     init(
         manager: WorkspaceManager, agentSources: AgentSources,
-        tasks: TaskManager? = nil, botCenter: BotCenter? = nil, terminalTheme: TerminalTheme = TerminalTheme(),
+        tasks: TaskManager? = nil, botCenter: BotCenter? = nil, discussion: BotDiscussionCoordinator? = nil,
+        terminalTheme: TerminalTheme = TerminalTheme(),
         makeGitRepository: @escaping (String) -> GitRepository = { GitCLIRepository(directory: $0) },
         inspectProcess: @escaping (Int32) -> AgentProcess? = { AgentProcess.inspect(pid: $0) },
         reviewComments: ReviewCommentBook = ReviewCommentBook(),
@@ -150,6 +154,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     ) {
         self.manager = manager
         self.botCenter = botCenter
+        self.discussion = discussion
         usageSource = agentSources.usage
         usageView = AgentUsageStatusView(
             usageSource: agentSources.usage, refreshInterval: usageRefreshInterval, prompt: usagePrompt)
@@ -275,6 +280,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         sidebar.botSidebar?.onSelect = { [weak self] in self?.showBot($0) }
         sidebar.botSidebar?.onAction = { [weak self] action, id in self?.performBotAction(action, on: id) }
+        sidebar.botSidebar?.onSelectDiscussion = { [weak self] in self?.showBotDiscussion($0) }
+        sidebar.botSidebar?.onDiscussionAction = { [weak self] action, id in self?.performDiscussionAction(action, id: id) }
         sidebar.botSidebar?.onSelectGroup = { [weak self] in self?.showBotGroup($0) }
         sidebar.botSidebar?.onGroupAction = { [weak self] action, id in self?.performGroupAction(action, groupID: id) }
         sidebar.botSidebar?.onMove = { [weak self] item, before in
@@ -285,7 +292,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         }
         content.onBotChatCoveredByGitLab = { [weak self] in self?.hideBot() }
         botCenter?.onChange = { [weak self] in self?.botCenterDidChange() }
+        discussion?.onChange = { [weak self] in self?.refreshBots() }
         refreshBots()
+        if discussion != nil {
+            // 資料夾移動與符號連結改指不會觸發 Workspace 的通知。
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                MainActor.assumeIsolated { self.refreshDiscussionMembers() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            discussionMemberMonitor = timer
+        }
         sidebar.onOpenSSH = { [weak self] entryID, workspaceID, mode in self?.openSSH(entryID, in: workspaceID, mode: mode) }
         content.onGitHistoryVisibilityChange = { [weak self] in self?.updateGitHistoryButton() }
         content.onGitLabVisibilityChange = { [weak self] in
@@ -407,6 +424,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch change {
         case .list:
             reloadAll()
+            if discussion != nil { refreshBots() }
         case .content(let id):
             sidebar.reload()
             if id == manager.selectedWorkspace?.id {
@@ -991,6 +1009,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         let name: String
         let projectID: ProjectID
         switch selection {
+        case .discussion: return nil
         case .bot(let id):
             guard let bot = botCenter?.bots.first(where: { $0.id == id }) else { return nil }
             (name, projectID) = (bot.name, bot.projectID)
@@ -1596,6 +1615,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
 
     func windowWillClose(_ notification: Notification) {
         windowIsClosing = true
+        discussionMemberMonitor?.invalidate()
         content.setFilePaneOccluded(true)
         usageView.stopPolling()
     }
@@ -2377,15 +2397,25 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         switch menuItem.action {
         case #selector(toggleBot(_:)):
             menuItem.state = content.isShowingBotChat ? .on : .off
-            return botCenter?.bots.isEmpty == false
+            return botCenter?.bots.isEmpty == false || discussion?.groups.isEmpty == false
         case #selector(groupBotAction(_:)):
             guard let action = menuItem.representedObject as? BotAction else { return false }
+            if let reason = discussionActionRestriction(action) {
+                menuItem.toolTip = reason
+                return false
+            }
+            menuItem.toolTip = nil
             return canPerformGroupAction(action)
         case #selector(newBot(_:)):
             return botCenter != nil
         case #selector(editBot(_:)), #selector(editBotMemory(_:)), #selector(deleteBot(_:)):
             return botChat?.botID != nil
         case #selector(stopBot(_:)):
+            if let id = botChat?.discussionID, let discussion {
+                menuItem.toolTip = discussion.restriction(.stop, in: id)
+                return menuItem.toolTip == nil
+            }
+            menuItem.toolTip = nil
             guard let selection = botChat?.selection, let botCenter else { return false }
             let status = botCenter.status(in: selection.conversation)
             return status.isWorking || status.hasQueuedMessage
@@ -2515,6 +2545,18 @@ extension MainWindowController {
 
     func showBotGroup(_ id: BotGroupID) { showBotSelection(.group(id)) }
 
+    func showBotDiscussion(_ id: BotDiscussionID) { showBotSelection(.discussion(id)) }
+
+    private var selectedDiscussion: BotDiscussion? {
+        botChat?.discussionID.flatMap { discussion?.group($0) }
+    }
+
+    private var discussionForDisclosure: BotDiscussionID? {
+        if let selectedDiscussion { return selectedDiscussion.id }
+        guard let member = botChat?.botID, botCenter?.group(containing: member) == nil else { return nil }
+        return discussion?.groups.first { $0.members.contains { $0.botID == member } }?.id
+    }
+
     private var selectedGroup: BotGroup? {
         botWork?.groups.first { $0.id == botChat?.groupID }
     }
@@ -2536,6 +2578,8 @@ extension MainWindowController {
         }
         if botChat.selection != selection { selectedBotWork = nil }
         switch selection {
+        case .discussion(let id):
+            if let discussion, let group = discussion.group(id) { botChat.show(group, in: discussion) }
         case .bot(let id):
             if let bot = botCenter?.bots.first(where: { $0.id == id }) { botChat.show(bot) }
         case .group(let id):
@@ -2587,12 +2631,16 @@ extension MainWindowController {
         inspector.showBot(nil, editMemory: {})
         content.hideBotChat(restoreFocus: restoreFocus)
         updateGitHistoryButton()
-        if let botCenter { sidebar.botSidebar?.show(botCenter, work: botWork, selection: nil) }
+        if let botCenter { sidebar.botSidebar?.show(botCenter, work: botWork, selection: nil, discussion: discussion) }
     }
 
     private func refreshBots() {
         guard let botCenter else { return }
-        if let bot = selectedBot {
+        discussionMembers = discussion.map { $0.groups.flatMap($0.members) } ?? []
+        if let group = selectedDiscussion, let discussion {
+            botChat?.show(group, in: discussion)
+            inspector.showDiscussion(group, members: discussion.members(group))
+        } else if let bot = selectedBot {
             botChat?.show(bot)
             inspector.showBot(bot, projectName: manager.project(bot.projectID)?.name) { [weak self] in self?.editBotMemory(nil) }
         } else if let group = selectedGroup, let panel = botWorkPanel, let botWork {
@@ -2606,9 +2654,16 @@ extension MainWindowController {
         } else if content.isShowingBotChat {
             hideBot()
         }
-        sidebar.botSidebar?.show(botCenter, work: botWork, selection: botChat?.selection)
+        sidebar.botSidebar?.show(botCenter, work: botWork, selection: botChat?.selection, discussion: discussion)
         (window?.attachedSheet?.windowController as? BotConfigurationSheet)?.refreshProviderLock()
         (window?.attachedSheet?.windowController as? BotGroupSheet)?.refreshCandidates()
+        (window?.attachedSheet?.windowController as? BotDiscussionSheet)?.refreshCandidates()
+    }
+
+    private func refreshDiscussionMembers() {
+        guard let discussion else { return }
+        if discussion.groups.flatMap(discussion.members) != discussionMembers { refreshBots() }
+        (window?.attachedSheet?.windowController as? BotDiscussionSheet)?.refreshCandidates()
     }
 
     private func botCenterDidChange() {
@@ -2665,12 +2720,10 @@ extension MainWindowController {
                 switch lastBotSelection {
                 case .bot(let id) where botCenter.bots.contains(where: { $0.id == id }): showBot(id)
                 case .group(let id) where botWork?.groups.contains(where: { $0.id == id }) == true: showBotGroup(id)
-                default:
-                    if let bot = botCenter.bots.first { showBot(bot.id) }
+                case .discussion(let id) where discussion?.group(id) != nil: showBotDiscussion(id)
+                default: showFirstBotConversation()
                 }
-            } else if let bot = botCenter.bots.first {
-                showBot(bot.id)
-            }
+            } else { showFirstBotConversation() }
         case .create, .edit:
             if action == .edit && bot == nil { return }
             let editing = action == .edit ? bot : nil
@@ -2687,6 +2740,7 @@ extension MainWindowController {
                     guard status.isWorking || status.hasQueuedMessage else { return nil }
                     return botCenter.bots.first { $0.id == editing.id }?.configuration
                 }
+                sheet.readGroupLock = { botCenter.discussionLocks?(editing.id) == true }
                 sheet.refreshProviderLock()
             }
             sheet.readPersistenceWarning = { botCenter.persistenceError }
@@ -2705,7 +2759,9 @@ extension MainWindowController {
             sheet.afterSave = { [weak self] warning in self?.presentBotPersistenceWarning(warning) }
             sheet.present(on: window, focusing: sheet.textView)
         case .stop:
-            if let selection = id.map(BotSelection.bot) ?? botChat?.selection {
+            if id == nil, let discussionID = botChat?.discussionID {
+                performDiscussionAction(.stop, id: discussionID)
+            } else if let selection = id.map(BotSelection.bot) ?? botChat?.selection {
                 botCenter.stop(selection.conversation)
             }
         case .delete:
@@ -2730,13 +2786,68 @@ extension MainWindowController {
         }
     }
 
+    private func showFirstBotConversation() {
+        if let bot = botCenter?.bots.first { showBot(bot.id) }
+        else if let group = discussion?.groups.first { showBotDiscussion(group.id) }
+    }
+
+    private func discussionAction(_ action: BotAction, in id: BotDiscussionID) -> BotDiscussionCoordinator.Action? {
+        switch action {
+        case .toggleGroup: .toggle
+        case .deleteGroup: .delete
+        case .stop: .stop
+        case .retryDiscussion: discussion?.group(id)?.messages.last.map { .retry($0.message.id) }
+        case .saveDiscussion: .saveAgain
+        default: nil
+        }
+    }
+
+    private func discussionActionRestriction(_ action: BotAction) -> String? {
+        guard let discussion else { return nil }
+        if action == .createDiscussion { return discussion.creationProblem }
+        let id = action == .toggleGroup ? discussionForDisclosure : selectedDiscussion?.id
+        guard let id, let operation = discussionAction(action, in: id) else { return nil }
+        return discussion.restriction(operation, in: id)
+    }
+
+    private func performDiscussionAction(_ action: BotAction, id: BotDiscussionID) {
+        guard let discussion, let group = discussion.group(id), let operation = discussionAction(action, in: id),
+              let window, window.attachedSheet == nil else { return }
+        if let reason = discussion.restriction(operation, in: id) {
+            inform(on: window, message: action.groupTitle, detail: reason)
+            return
+        }
+        if action == .deleteGroup {
+            confirmBotDeletion("要刪除「\(group.name)」嗎？", detail: "小組的對話也會刪除。") {
+                try discussion.perform(operation, in: id)
+                self.botChat?.forgetDraft(for: .discussion(id))
+            }
+        } else {
+            do { try discussion.perform(operation, in: id) }
+            catch { WorkspaceActions.presentError(error, window: window) }
+        }
+    }
+
     @objc func groupBotAction(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? BotAction else { return }
         if BotAction.sidebarMoves.contains(action) {
             if let selection = botChat?.selection { sidebar.botSidebar?.move(selection, action) }
             return
         }
-        performGroupAction(action)
+        if action == .createDiscussion {
+            guard let botCenter, let discussion, let window, window.attachedSheet == nil,
+                  discussion.creationProblem == nil else { return }
+            let sheet = BotDiscussionSheet(center: botCenter, discussion: discussion, project: manager.project)
+            sheet.afterSave = { [weak self, weak sheet] _ in
+                if let id = sheet?.savedGroup?.id { self?.showBotDiscussion(id) }
+            }
+            sheet.present(on: window, focusing: sheet.name)
+        } else if let id = action == .toggleGroup ? discussionForDisclosure : selectedDiscussion?.id,
+                  discussionAction(action, in: id) != nil {
+            performDiscussionAction(action, id: id)
+        } else {
+            performGroupAction(action)
+        }
     }
 
     private func availableWorkAction(_ action: BotAction) -> BotWork.Action? {
@@ -2752,9 +2863,12 @@ extension MainWindowController {
             botChat?.selection.map { sidebar.botSidebar?.canMove($0, action) == true } == true
         case .replyLatest: botChat?.latestReplyMember != nil
         case .createGroup: botWork != nil
-        case .toggleGroup: groupForDisclosure != nil
+        case .createDiscussion: discussion != nil
+        case .toggleGroup: groupForDisclosure != nil || discussionForDisclosure != nil
         case .deleteGroup:
-            selectedGroup.map { botWork?.groupDeletionRestriction($0.id) == nil } == true
+            selectedDiscussion != nil || selectedGroup.map { botWork?.groupDeletionRestriction($0.id) == nil } == true
+        case .retryDiscussion, .saveDiscussion:
+            selectedDiscussion.map { discussionAction(action, in: $0.id) != nil } == true
         case .workList: selectedGroup != nil
         case .editChecks: selectedGroup.map { manager.project($0.projectID) != nil } == true
         default: availableWorkAction(action) != nil

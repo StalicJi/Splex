@@ -154,7 +154,9 @@ struct SessionMetadata: Codable {
 - **終端機區域**：所有終端機 View 都是同一個容器的直接子 View（扁平排版）。切換 Workspace / Tab 只切換 `isHidden` 與 frame，不會把 View 移到別的父 View，因此焦點與輸入法狀態不會遺失。不可見的終端機設定 `isVisible = false`（libghostty occlusion），暫停繪製以節省資源。
 - 多個 Pane 時，作用中的 Pane 以強調色外框標示；分隔線可拖曳調整比例。
 
-- **Bot 小組**：同專案兩位 Bot 共用一段小組對話。派工為開發者建立任務 worktree 與 Workspace。Bot 回合在背景執行，開工時保留目前選取的 Workspace。小組 Inspector 以工作清單為入口，透過工作 ID 打開明細；任務移除後小組仍保留工作紀錄。Bot 的任務列顯示小組工作的狀態，使用者在小組畫面處理需要決定的工作。
+- **Bot 工作小組**：同一個 Git 主工作樹的兩位 Bot 共用一段小組對話。派工為開發者建立任務 worktree 與 Workspace。Bot 回合在背景執行，開工時保留目前選取的 Workspace。小組 Inspector 以工作清單為入口，透過工作 ID 打開明細；任務移除後小組仍保留工作紀錄。Bot 的任務列顯示小組工作的狀態，使用者在小組畫面處理需要決定的工作。
+
+- **Bot 討論小組**：2～6 位成員可以跨專案，各自讀取自己的目錄，專案沒有 Git 也可以。成員在建立後固定，設定或目錄變更時暫停，還原原設定或目錄即可恢復。討論對話與次數存在 `bot-discussions.json`，`bots.json` 存 Bot 的設定與記憶、單獨對話與工作小組。Splex 依 AI 將對話資料、該成員的記憶與讀到的檔案內容送給 Anthropic 或 OpenAI。其他成員看得到對話，本機任何 Codex 都可能讀到存檔。使用者可用 `@名字` 或「回覆」選人，想插話先停止再等收尾。一則訊息最多 6 次 Bot 回覆，包含失敗、停止與重試。
 
 ## 7. 快捷鍵
 

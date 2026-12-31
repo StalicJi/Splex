@@ -96,6 +96,13 @@ final class BotChatTurn {
         prompt?.updateMention(mention)
     }
 
+    func showTurnStatus(_ text: String, running: Bool) {
+        status.stringValue = text
+        status.setAccessibilityLabel(text)
+        badge.status = running ? .running : nil
+        badge.isHidden = !running
+    }
+
     func update(_ turn: BotMessage, delegate: NSTextViewDelegate, actions: [NSButton]) {
         if reply != turn.reply {
             reply = turn.reply

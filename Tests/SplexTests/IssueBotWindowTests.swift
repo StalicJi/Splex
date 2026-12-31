@@ -111,6 +111,28 @@ final class IssueBotWindowTests: XCTestCase {
         XCTAssertEqual(empty.items.last?.isEnabled, true)
     }
 
+    func testDiscussionIsOmittedFromIssueHandoffAndTaskChecksStayWithWorkspace() async throws {
+        let f = try await BotWorkFixture(settings: .init(checks: [.init(id: CheckID(), name: "工作區檢查", command: "true")]))
+        let first = try f.makeBot("討論助理甲")
+        let second = try f.makeBot("討論助理乙", agent: .claude)
+        let store = BotDiscussionStore(fileURL: f.directory.url.appendingPathComponent("bot-discussions.json"))
+        let discussion = BotDiscussionCoordinator(center: f.center, store: store, project: f.workspaces.project)
+        let group = try discussion.create(name: "不在交辦選單的討論", members: [first.id, second.id], hostID: first.id)
+        let host = try await issueBotWindow(f, discussion: discussion)
+        let menu = try await host.menu()
+        XCTAssertTrue(menu.items.contains { $0.issueBotName == f.group.name })
+        XCTAssertFalse(menu.items.contains { $0.issueBotName == group.name })
+        let workspace = try f.workspaces.createWorkspace(name: "Git 專案", workingDirectory: f.repository.path, linkToProject: true)
+        f.workspaces.selectWorkspace(workspace)
+        host.controller.showBotDiscussion(group.id)
+        let taskChecks = NSMenuItem(title: "編輯檢查…", action: #selector(MainWindowController.editTaskChecks(_:)), keyEquivalent: "")
+        XCTAssertTrue(host.controller.validateMenuItem(taskChecks))
+        XCTAssertFalse(host.controller.validateMenuItem(try groupAction(.editChecks)))
+        host.controller.editTaskChecks(taskChecks)
+        let sheet = try XCTUnwrap(host.window.attachedSheet)
+        XCTAssertTrue(host.labels(in: try XCTUnwrap(sheet.contentView)).contains { $0.contains("repo 的檢查") })
+    }
+
     func testFailedScopeIsRetriedWhenReopeningMenu() async throws {
         let fixture = try await BotWorkFixture()
         let probe = ControlledIssueOrigin()
@@ -1410,7 +1432,8 @@ extension XCTestCase {
     @MainActor
     func issueBotWindow(_ fixture: BotWorkFixture, probe: any IssueLocationProbing = IssueLocationProbe(),
                         source: IssueSource = .gitHub, invalidURL: Bool = false,
-                        mock: Bool = false, includesIssueOne: Bool = false) async throws -> IssueBotWindow {
+                        mock: Bool = false, includesIssueOne: Bool = false,
+                        discussion: BotDiscussionCoordinator? = nil) async throws -> IssueBotWindow {
         let root = fixture.repository.path
         if probe is IssueLocationProbe, try await fixture.run("remote").isEmpty {
             try await fixture.run("remote", "add", "origin",
@@ -1462,7 +1485,7 @@ extension XCTestCase {
         }
         let resolver = IssueScopeResolver(probe: probe)
         let controller = MainWindowController(manager: fixture.workspaces, agentSources: AgentUsageHomeFixture.emptyAgentSources,
-            tasks: fixture.tasks, botCenter: fixture.center, git: fixture.git, makeCheckRunner: { BotTestCheckRunner() },
+            tasks: fixture.tasks, botCenter: fixture.center, discussion: discussion, git: fixture.git, makeCheckRunner: { BotTestCheckRunner() },
             logRoot: fixture.directory.url.appendingPathComponent("window-logs"), gitLab: gitLab, gitHub: gitHub,
             scopeResolver: resolver, issueListDefaults: doubles.defaults, issueRefresher: IssueAutoRefresher(boards: []))
         let window = try XCTUnwrap(controller.window)

@@ -2,6 +2,7 @@ import AppKit
 
 enum BotAction: CaseIterable {
     case toggle, create, edit, editMemory, stop, delete
+    case createDiscussion, retryDiscussion, saveDiscussion
     case createGroup, deleteGroup, toggleGroup, workList, editChecks
     case openReview, openTerminal, resumeWork, stopWork, startWork, deletePlan
     case moveUp, moveDown, replyLatest
@@ -139,6 +140,17 @@ private final class BotButton: NSButton {
 }
 
 extension BotGroupMemberPresentation {
+    init(_ member: BotDiscussionCoordinator.Member, isHost: Bool) {
+        self.init(id: member.id, name: member.name, roleName: isHost ? "主持人" : "成員",
+                  avatar: member.bot?.avatar ?? .legacyAvatar(for: member.id),
+                  agent: member.bot?.agent ?? member.confirmed.agent)
+    }
+
+    @MainActor
+    static func members(of group: BotDiscussion, in discussion: BotDiscussionCoordinator) -> [Self] {
+        discussion.members(group).map { Self($0, isHost: $0.id == group.hostID) }
+    }
+
     @MainActor
     static func members(of group: BotGroup, in work: BotWorkCoordinator) -> [Self] {
         let members = work.members(of: group)
@@ -203,7 +215,10 @@ extension BotAction {
 
     var groupTitle: String {
         switch self {
-        case .createGroup: "新增小組…"
+        case .createDiscussion: "新增討論小組…"
+        case .retryDiscussion: "再試一次"
+        case .saveDiscussion: "再存一次"
+        case .createGroup: "新增工作小組…"
         case .deleteGroup: "刪除小組…"
         case .toggleGroup: "展開／收合小組"
         case .workList: "工作清單"
@@ -273,6 +288,10 @@ struct BotSidebarEntry: Equatable {
     let avatar: Avatar
     var selected = false
     var parent: BotGroupID?
+    var discussionParent: BotDiscussionID?
+    var parentSelection: BotSelection? { discussionParent.map(BotSelection.discussion) ?? parent.map(BotSelection.group) }
+    var selectable = true
+    var pausedReason: String?
     var role: String?
     var agent: TaskAgent?
     var working = false
@@ -280,6 +299,7 @@ struct BotSidebarEntry: Equatable {
     var decisionCount = 0
     var originalSummary: String?
     var selectedMember: String?
+    var deletionProblem: String?
 
     var stamp: String {
         if decisionCount > 0 { return "需要你 \(decisionCount)" }
@@ -290,7 +310,7 @@ struct BotSidebarEntry: Equatable {
     }
 
     var accessibilityLabel: String {
-        let status = working ? "工作中" : role.map { _ in "未在工作" }
+        let status = pausedReason.map { "暫停 · \($0)" } ?? (working ? "工作中" : role.map { _ in "未在工作" })
         var labels = [name, role, agent?.botDisplayName, status, summary.text, stamp, originalSummary]
         if case .group(let members) = avatar { labels += members.map { "\($0.roleName) \($0.name)" } }
         if let selectedMember { labels.append("含目前的對話：\(selectedMember)") }
@@ -299,7 +319,7 @@ struct BotSidebarEntry: Equatable {
 
     var toolTip: String {
         let time = summary.time?.formatted(date: .abbreviated, time: .shortened)
-        return [name, role, agent?.botDisplayName, summary.text, time, originalSummary]
+        return [name, role, agent?.botDisplayName, pausedReason, summary.text, time, originalSummary]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
@@ -310,14 +330,54 @@ struct BotSidebarGroup {
         let summary: BotSidebarEntry.Summary
         var workingDirectly = false
         var workingInGroup = false
+        var selectable = true
+        var pausedReason: String?
     }
 
-    let id: BotGroupID
+    let item: BotSelection
     let name: String
     let members: [Member]
     let summary: BotSidebarEntry.Summary
     let collapsed: Bool
     var decisionCount = 0
+    private var deletionProblem: String?
+
+    init(id: BotGroupID, name: String, members: [Member], summary: BotSidebarEntry.Summary,
+         collapsed: Bool, decisionCount: Int = 0) {
+        self.init(item: .group(id), name: name, members: members, summary: summary,
+                  collapsed: collapsed, decisionCount: decisionCount)
+    }
+
+    private init(item: BotSelection, name: String, members: [Member], summary: BotSidebarEntry.Summary,
+                 collapsed: Bool, decisionCount: Int = 0, deletionProblem: String? = nil) {
+        self.item = item
+        self.name = name
+        self.members = members
+        self.summary = summary
+        self.collapsed = collapsed
+        self.decisionCount = decisionCount
+        self.deletionProblem = deletionProblem
+    }
+
+    @MainActor
+    static func make(_ group: BotDiscussion, center: BotCenter, discussion: BotDiscussionCoordinator) -> Self {
+        let latest = discussion.messages(group.id).last
+        let state = discussion.state(group.id)
+        let roster = discussion.members(group)
+        let members = roster.map { member in
+            let bot = BotGroupMemberPresentation(member, isHost: member.id == group.hostID)
+            let direct = BotSelection.bot(bot.id).conversation
+            let summary: BotSidebarEntry.Summary = if let problem = member.problem { .init(text: problem) }
+                else { .init(conversation: direct, center: center, fallback: member.projectName) }
+            return Member(bot: bot, summary: summary, workingDirectly: center.status(in: direct).isWorking,
+                          workingInGroup: latest?.botID == bot.id && discussion.startedAt(group.id) != nil,
+                          selectable: member.bot != nil, pausedReason: member.problem)
+        }
+        let status = state.busy ? discussion.statusText(group.id) : latest.map { $0.reply ?? $0.content } ?? "討論小組"
+        return Self(item: .discussion(group.id), name: group.name, members: members,
+                    summary: .init(text: status, time: latest?.time), collapsed: group.collapsed,
+                    deletionProblem: discussion.restriction(.delete, in: group.id))
+    }
 
     @MainActor
     func entries(selection: BotSelection?, claiming claimed: inout Set<BotSelection>) -> [BotSidebarEntry] {
@@ -335,16 +395,21 @@ struct BotSidebarGroup {
             visibleSummary = summary
         }
 
-        let group = BotSidebarEntry(selection: .group(id), name: name, summary: visibleSummary,
-            avatar: .group(members.map(\.bot)), selected: selection == .group(id) || selected != nil,
+        let group = BotSidebarEntry(selection: item, name: name, summary: visibleSummary,
+            avatar: .group(members.map(\.bot)), selected: selection == item || selected != nil,
             collapsed: collapsed, decisionCount: decisionCount,
-            originalSummary: selected != nil || !working.isEmpty ? summary.text : nil, selectedMember: selected?.bot.name)
+            originalSummary: selected != nil || !working.isEmpty ? summary.text : nil, selectedMember: selected?.bot.name,
+            deletionProblem: deletionProblem)
         guard !collapsed else { return [group] }
         return [group] + visibleMembers.map { member in
             let bot = member.bot
-            return BotSidebarEntry(selection: .bot(bot.id), name: bot.name, summary: member.summary,
-                avatar: .bot(bot.avatar), selected: selection == .bot(bot.id), parent: id,
-                role: bot.roleName, agent: bot.agent, working: member.workingDirectly || member.workingInGroup)
+            var entry = BotSidebarEntry(selection: .bot(bot.id), name: bot.name, summary: member.summary,
+                avatar: .bot(bot.avatar), selected: selection == .bot(bot.id), selectable: member.selectable,
+                pausedReason: member.pausedReason, role: bot.roleName, agent: bot.agent,
+                working: member.workingDirectly || member.workingInGroup)
+            if case .group(let id) = item { entry.parent = id }
+            if case .discussion(let id) = item { entry.discussionParent = id }
+            return entry
         }
     }
 

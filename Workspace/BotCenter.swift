@@ -4,6 +4,8 @@ import Foundation
 final class BotCenter {
     var onChange: (() -> Void)?
     var editRestriction: ((Bot) -> String?)?
+    var discussionMembership: ((BotID) -> String?)?
+    var discussionLocks: ((BotID) -> Bool)?
     var deleteRestriction: ((Bot) -> String?)?
     private(set) var persistenceError: String?
     private(set) var loadedWithoutRecovery = false
@@ -180,7 +182,7 @@ final class BotCenter {
         if let reason = editRestriction?(bots[index]) { throw BotActionError.forbidden(reason) }
         var updatedConfiguration = try validated(configuration, ignoring: id)
         let current = bots[index]
-        if isGroupMember(id), current.agent != updatedConfiguration.agent || current.projectID != updatedConfiguration.projectID {
+        if isGroupMember(id) || discussionLocks?(id) == true, current.agent != updatedConfiguration.agent || current.projectID != updatedConfiguration.projectID {
             throw BotActionError.forbidden("小組成員不能更換 AI 或專案。")
         }
         if let avatar = updatedConfiguration.avatar, let peer = avatarCompanion(of: id), peer.avatar == avatar {
@@ -197,7 +199,7 @@ final class BotCenter {
         try ensureOpen()
         let index = try botIndex(id)
         let bot = bots[index]
-        guard !isGroupMember(id) else { throw BotActionError.forbidden("請先刪除小組，再刪除成員。") }
+        guard !isGroupMember(id), discussionLocks?(id) != true else { throw BotActionError.forbidden("請先刪除小組，再刪除成員。") }
         if let reason = deleteRestriction?(bot) { throw BotActionError.forbidden(reason) }
 
         for conversation in document.conversations.keys {
@@ -291,16 +293,19 @@ final class BotCenter {
         publish()
     }
 
-    func prepareForTermination() {
-        terminating = true
+    func lockForTermination() { terminating = true }
+
+    func prepareForTermination(alsoStop: () -> [DispatchGroup] = { [] }) {
+        lockForTermination()
         let changesMessages = !pending.isEmpty || active.values.contains { $0.executionID != nil }
         let deadline = DispatchTime.now() + BotTurnRunner.terminationWait
+        let otherCleanups = alsoStop()
         for conversation in Array(pending.keys) { stopPending(conversation) }
         let cleanups = Array(active.keys).compactMap { conversation in
             settle(conversation, result: .stopped)
             return active[conversation]?.runner.requestForceStop()
         }
-        for cleanup in cleanups { _ = cleanup.wait(timeout: deadline) }
+        for cleanup in cleanups + otherCleanups { _ = cleanup.wait(timeout: deadline) }
         updateActivity()
         // 閒置時可能是另一個 Splex 最後寫入 bots.json，結束時保留磁碟上的內容。
         if changesMessages || hasUnsavedChanges { publish() } else { onChange?() }
@@ -339,7 +344,7 @@ final class BotCenter {
         updateActivity()
         let onTimeout: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in
-                guard let self, self.active[conversation]?.executionID == executionID else { return }
+                guard let self, !self.terminating, self.active[conversation]?.executionID == executionID else { return }
                 self.settle(conversation, result: .failed("CLI 回覆逾時。"), options: turn)
                 self.publish()
             }
@@ -347,14 +352,15 @@ final class BotCenter {
         Task { [weak self] in
             let result = await runner.run(request, onTimeout: onTimeout)
             guard let self, self.active[conversation]?.messageID == message.id else { return }
-            if self.active[conversation]?.executionID == executionID {
+            if !self.terminating, self.active[conversation]?.executionID == executionID {
                 self.settle(conversation, result: result, options: turn)
             }
             // 結果可能已定，等 runner 把程序與輸出收尾才讓排隊的回合啟動。
             self.active[conversation] = nil
             self.startNext(in: conversation)
             self.signalConversationChange(conversation)
-            self.complete(next, in: conversation, result: result)
+            // 工作回呼仍需解除等待。結束期間只回報停止，丟棄 CLI 結果。
+            self.complete(next, in: conversation, result: self.terminating ? .stopped : result)
             self.updateActivity()
             if !self.terminating { self.publish() }
         }
@@ -528,12 +534,6 @@ final class BotCenter {
         }
     }
 
-    private final class IdleSleepActivity {
-        private let token = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "Bot 對話進行中")
-
-        deinit { ProcessInfo.processInfo.endActivity(token) }
-    }
-
     private func backUpPartialRecovery(_ count: Int) {
         do {
             let backup = try repository.backUpPartialRecovery()
@@ -572,4 +572,10 @@ final class BotCenter {
         onChange?()
         return saved
     }
+}
+
+final class IdleSleepActivity {
+    private let token = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: "Bot 對話進行中")
+
+    deinit { ProcessInfo.processInfo.endActivity(token) }
 }

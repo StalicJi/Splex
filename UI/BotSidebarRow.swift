@@ -34,7 +34,7 @@ final class BotSidebarRow: NSView, NSMenuItemValidation {
         conversation.action = #selector(selectConversation)
         BotUI.embed(conversation, in: self)
 
-        let member = entry.parent != nil
+        let member = entry.parentSelection != nil
         let side = member ? BotAvatar.Size.small.rawValue : BotAvatar.Size.profile.rawValue
         avatarSlot.widthAnchor.constraint(equalToConstant: side).isActive = true
         avatarSlot.heightAnchor.constraint(equalTo: avatarSlot.widthAnchor).isActive = true
@@ -58,12 +58,12 @@ final class BotSidebarRow: NSView, NSMenuItemValidation {
         } else {
             summary = detail
         }
-        let text = BotUI.column(member ? [top] : [top, summary], spacing: Spacing.hairline)
+        let text = BotUI.column(member && entry.discussionParent == nil ? [top] : [top, summary], spacing: Spacing.hairline)
         top.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
         tail.trailingAnchor.constraint(equalTo: top.trailingAnchor).isActive = true
-        if !member {
+        if summary.superview != nil {
             summary.widthAnchor.constraint(lessThanOrEqualTo: text.widthAnchor,
-                                          constant: disclosure == nil ? 0 : -Spacing.section).isActive = true
+                                           constant: disclosure == nil ? 0 : -Spacing.section).isActive = true
         }
         let line = NSStackView(views: [avatarSlot, text])
         line.alignment = .centerY
@@ -99,7 +99,7 @@ final class BotSidebarRow: NSView, NSMenuItemValidation {
             menu.addItem(withTitle: "編輯 Bot…", action: #selector(editBot), keyEquivalent: "").target = self
             menu.addItem(withTitle: "刪除 Bot…", action: #selector(deleteBot), keyEquivalent: "").target = self
         }
-        if !member {
+        if !member, !entry.selection.isDiscussion {
             for move in BotAction.sidebarMoves {
                 let item = menu.addItem(withTitle: move.groupTitle, action: #selector(moveRow(_:)), keyEquivalent: "")
                 item.representedObject = move
@@ -124,6 +124,10 @@ final class BotSidebarRow: NSView, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(deleteGroup), entry.selection.isDiscussion {
+            menuItem.toolTip = entry.deletionProblem
+            return entry.deletionProblem == nil
+        }
         guard let move = menuItem.representedObject as? BotAction else { return true }
         return moves.contains(move)
     }
@@ -147,7 +151,7 @@ final class BotSidebarRow: NSView, NSMenuItemValidation {
                 avatar.show(style)
                 return
             }
-            avatar = BotAvatar(style, size: entry.parent == nil ? .profile : .small)
+            avatar = BotAvatar(style, size: entry.parentSelection == nil ? .profile : .small)
         case .group(let members):
             avatar?.removeFromSuperview()
             avatar = BotGroupAvatar(members)
@@ -166,9 +170,11 @@ final class BotSidebarRow: NSView, NSMenuItemValidation {
             statusSuffix.stringValue = suffix
             statusSuffix.isHidden = false
         }
-        stamp.stringValue = entry.role.map { entry.working ? "工作中" : $0 } ?? entry.stamp
+        detail.isHidden = entry.parentSelection != nil && entry.pausedReason == nil
+        stamp.stringValue = entry.pausedReason != nil ? "暫停" : entry.role.map { entry.working ? "工作中" : $0 } ?? entry.stamp
         badge.status = entry.working ? .running : nil
         badge.isHidden = !entry.working
+        conversation.isEnabled = entry.selectable
         conversation.selected = entry.selected
         conversation.toolTip = entry.toolTip
         conversation.setAccessibilityLabel(entry.accessibilityLabel)
