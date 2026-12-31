@@ -186,6 +186,9 @@ final class FilePaneView: NSView, NSTextViewDelegate, NSLayoutManagerDelegate {
         rendered = nil
         renderedPreview = nil
         viewportToRestore = nil
+        if scroll.isFindBarVisible, containsKeyboardFocus {
+            window?.makeFirstResponder(nil)
+        }
         scroll.isFindBarVisible = false
         scroll.contentView.scroll(to: .zero)
         replaceText(NSTextStorage(), lineStarts: [], sparseLayout: false, preservingSelection: false)

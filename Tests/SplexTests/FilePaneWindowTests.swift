@@ -433,6 +433,126 @@ final class FilePaneWindowTests: XCTestCase {
         }
     }
 
+    func testLeavingTabWithFindBarOpenFocusesDestinationTerminal() async throws {
+        for action in TabDeparture.allCases {
+            for searchFieldFocused in [true, false] {
+                try makeScene()
+                let destination = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+                let destinationTerminal = try XCTUnwrap(engine.createdSessions.first).focusView
+                if action == .closeShortcutWithFile {
+                    _ = try await open(try file("destination.md", "# 目的分頁\n\n目的分頁也有檔案窗格。"), waitFor: "也有檔案窗格")
+                    XCTAssertFalse(try XCTUnwrap(manager.selectedWorkspace?.selectedTab).filePaneFocused)
+                }
+                manager.newTab(in: workspace)
+                let source = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+                let sourceTerminal = try XCTUnwrap(engine.createdSessions.last)
+                let pane = try await open(try file("source.md", "# 來源分頁\n\n這裡原本正在搜尋。"), waitFor: "原本正在搜尋")
+                try openFindBar(in: pane, searchFieldFocused: searchFieldFocused)
+                let label = "\(action.rawValue)／\(searchFieldFocused ? "搜尋欄" : "檔案文字")"
+                let takeScreenshots = action == .closeShortcutWithFile && searchFieldFocused
+                if takeScreenshots { try screenshot("leave-tab-before", pane: pane) }
+                let strip = content.tabStripView
+                window.contentView?.layoutSubtreeIfNeeded()
+                let buttons = descendants(NSButton.self, in: strip)
+
+                switch action {
+                case .addButton:
+                    try XCTUnwrap(buttons.first { $0.toolTip == "新增 Tab（⌘T）" }).performClick(nil)
+                case .closeShortcut, .closeShortcutWithFile:
+                    try pressCloseTabShortcut()
+                case .closeButton:
+                    try XCTUnwrap(buttons.first {
+                        $0.identifier?.rawValue == source.description && $0.toolTip == "關閉 Tab（⌥⌘W）"
+                    }).performClick(nil)
+                case .selectTab:
+                    try XCTUnwrap(buttons.first {
+                        $0.identifier?.rawValue == destination.description && $0.accessibilityRole() == .radioButton
+                    }).performClick(nil)
+                case .terminalExit:
+                    sourceTerminal.simulateProcessExit()
+                }
+
+                if action == .closeShortcutWithFile {
+                    try await waitFor("目的分頁的檔案重新顯示", timeout: 2) {
+                        pane.text.string.contains("也有檔案窗格")
+                    }
+                }
+                controller.windowDidUpdate(Notification(name: NSWindow.didUpdateNotification, object: window))
+                let selected = try XCTUnwrap(manager.selectedWorkspace?.selectedTab)
+                let expectedTerminal: NSView
+                if action == .addButton {
+                    XCTAssertEqual(manager.selectedWorkspace?.tabs.count, 3, label)
+                    expectedTerminal = try XCTUnwrap(engine.createdSessions.last).focusView
+                } else {
+                    XCTAssertEqual(selected.id, destination, label)
+                    XCTAssertEqual(manager.selectedWorkspace?.tabs.count, action == .selectTab ? 2 : 1, label)
+                    expectedTerminal = destinationTerminal
+                }
+                XCTAssertNotEqual(selected.id, source, label)
+                XCTAssertFalse(pane.scroll.isFindBarVisible, label)
+                XCTAssertFalse(selected.filePaneFocused, label)
+                let responder = try XCTUnwrap(window.firstResponder)
+                XCTAssertTrue(responder === expectedTerminal, "\(label) 的焦點在 \(type(of: responder))")
+                if takeScreenshots { try screenshot("leave-tab-after", pane: pane) }
+            }
+        }
+    }
+
+    func testReplacingFileInSameTabWithFindBarOpenKeepsVisibleFocus() async throws {
+        for searchFieldFocused in [true, false] {
+            try makeScene()
+            let source = try XCTUnwrap(manager.selectedWorkspace?.selectedTab?.id)
+            let terminal = try XCTUnwrap(engine.createdSessions.first).focusView
+            let pane = try await open(try file("before.md", "# 換檔前"), waitFor: "換檔前")
+            try openFindBar(in: pane, searchFieldFocused: searchFieldFocused)
+
+            let replacement = try await open(try file("after.md", "# 換檔後"), waitFor: "換檔後")
+
+            XCTAssertTrue(replacement === pane)
+            XCTAssertEqual(manager.selectedWorkspace?.selectedTab?.id, source)
+            XCTAssertFalse(pane.scroll.isFindBarVisible)
+            let responder = try XCTUnwrap(window.firstResponder)
+            let label = searchFieldFocused ? "搜尋欄" : "檔案文字"
+            print("同 Tab 換檔（\(label)）的焦點：\(type(of: responder))")
+            XCTAssertTrue(responder === pane.text || responder === terminal, "\(label) 換檔後的焦點在 \(type(of: responder))")
+        }
+    }
+
+    private enum TabDeparture: String, CaseIterable {
+        case addButton = "Tab 列＋"
+        case closeShortcut = "⌥⌘W"
+        case closeButton = "Tab 列×"
+        case selectTab = "切換 Tab"
+        case terminalExit = "終端機結束"
+        case closeShortcutWithFile = "⌥⌘W（目的分頁有檔案）"
+    }
+
+    private func openFindBar(in pane: FilePaneView, searchFieldFocused: Bool) throws {
+        manager.focusFilePane(in: workspace)
+        content.focusActiveTerminal(force: true)
+        controller.startSearch(nil)
+        let bar = try XCTUnwrap(pane.scroll.findBarView)
+        let search = try XCTUnwrap(descendants(NSSearchField.self, in: bar).first)
+        XCTAssertTrue(window.makeFirstResponder(searchFieldFocused ? search : pane.text))
+        XCTAssertTrue(pane.scroll.isFindBarVisible)
+        if searchFieldFocused {
+            XCTAssertTrue(window.firstResponder === search.currentEditor())
+        } else {
+            XCTAssertTrue(window.firstResponder === pane.text)
+        }
+    }
+
+    private func pressCloseTabShortcut() throws {
+        let menu = try XCTUnwrap(MainMenu.make().items.first { $0.submenu?.title == "終端機" }?.submenu)
+        let item = try XCTUnwrap(menu.items.first { $0.action == #selector(MainWindowController.closeTab(_:)) })
+        item.target = controller
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [.command, .option],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "∑", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13))
+        XCTAssertTrue(menu.performKeyEquivalent(with: event))
+    }
+
     private func findBarDoneButton(in bar: NSView) throws -> NSButton {
         try XCTUnwrap(descendants(NSButton.self, in: bar).first { ["完成", "Done"].contains($0.title) })
     }
