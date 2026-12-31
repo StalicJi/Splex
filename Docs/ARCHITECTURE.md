@@ -181,6 +181,8 @@ Bot 文件以 `VersionedJSONFile` 的格式原子寫入 `bots.json`。重新讀�
 
 選單依序為「拷貝、貼上、全選」｜「尋找…、使用所選範圍尋找」｜「開啟連結」（點在 HTTP 或 HTTPS 網址上時）｜「向右分割、向下分割」｜「清除畫面」｜「關閉窗格」。快捷鍵以文字顯示，按鍵由主選單或 libghostty 處理。連結取自所點列的畫面文字，由 `TerminalLinkOpener` 依既有規則處理。清除畫面使用 `clear_screen` binding。
 
+⌘ 點檔名時，`GhosttySurfaceView` 先判斷前景 Shell 或 AI CLI 的本機檔案。命中後在放開時經由 session delegate 開啟同一個 Tab 的檔案窗格。SSH、tmux 等其他前景程式、帶 scheme 的連結，以及找不到檔案或查詢逾時的點擊，都交給 Ghostty。
+
 「貼上」優先用剪貼簿的文字。只有檔案或網址物件時，`GhosttySurfaceView` 會共用 `TerminalDropContent` 的轉換，透過 `ghostty_surface_paste_text` 套用不安全貼上確認。OSC 52 與 Kitty 剪貼簿協定由 `GhosttyClipboard` 讀取文字，程式讀不到由檔案或網址物件轉成的路徑或網址。
 
 ### Control 層與 `splex` 指令
