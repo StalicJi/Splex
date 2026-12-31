@@ -17,7 +17,8 @@ final class BotLiveHandoffTests: XCTestCase {
             ProcessGroupSignals.system.send(pid, signal)
         }, hasLiveMembers: ProcessGroupSignals.system.hasLiveMembers)
         let discussion = f.makeDiscussion(center: f.center, runner: {
-            CappedHandoffRunner(runner: BotTurnRunner(temporaryRoot: f.directory.url, group: signals), starts: starts)
+            CappedLiveDiscussionRunner(runner: BotTurnRunner(temporaryRoot: f.directory.url, group: signals),
+                                       starts: starts, maximumStarts: 3)
         })
         defer { stopLiveDiscussionAndWait(discussion) }
         let host = try f.bot("甲助理", agent: .claude)
@@ -58,20 +59,39 @@ final class BotLiveHandoffTests: XCTestCase {
     }
 }
 
-private struct CappedHandoffRunner: BotTurnRunning {
-    let runner: BotTurnRunner
+struct CappedLiveDiscussionRunner: BotTurnRunning {
+    let runner: any BotTurnRunning
     let starts: OSAllocatedUnfairLock<Int>
+    let maximumStarts: Int
 
     func run(_ request: BotTurnRequest, onTimeout: @escaping @Sendable () -> Void) async -> BotTurnResult {
         let allowed = starts.withLock { count in
-            guard count < 3 else { return false }
+            guard count < maximumStarts else { return false }
             count += 1
             return true
         }
-        guard allowed else { return .failed("真 AI 測試已用完 3 次啟動額度。") }
+        guard allowed else { return .failed("真 AI 測試已用完 \(maximumStarts) 次啟動額度。") }
         return await runner.run(request, onTimeout: onTimeout)
     }
 
     func stop(force: Bool) { runner.stop(force: force) }
     func requestForceStop() -> DispatchGroup? { runner.requestForceStop() }
+}
+
+extension BotDiscussionTests {
+    func testSimulatedLiveCapsRejectAnotherStart() async {
+        struct MustNotStart: BotTurnRunning {
+            func run(_ request: BotTurnRequest, onTimeout: @escaping @Sendable () -> Void) async -> BotTurnResult {
+                XCTFail("超過額度仍啟動 runner。")
+                return .stopped
+            }
+            func stop(force: Bool) {}
+        }
+        let request = BotTurnRequest(agent: .claude, directory: FileManager.default.temporaryDirectory, prompt: "")
+        for maximum in [2, 3] {
+            let runner = CappedLiveDiscussionRunner(runner: MustNotStart(), starts: .init(initialState: maximum), maximumStarts: maximum)
+            let result = await runner.run(request, onTimeout: {})
+            XCTAssertEqual(result, .failed("真 AI 測試已用完 \(maximum) 次啟動額度。"))
+        }
+    }
 }

@@ -381,6 +381,7 @@ final class BotDiscussionFixture {
     let botStore: BotRepository
     let store: BotDiscussionStore
     var failWrite = false
+    var didWrite: ((URL) -> Void)?
     var writes: [BotDiscussionDocument] = []
     var runners: [BotFakeRunner] = []
     var starts: [BotDiscussionDocument] = []
@@ -403,8 +404,10 @@ final class BotDiscussionFixture {
         })
     }
 
-    func makeDiscussion(center: BotCenter, runner: (() -> any BotTurnRunning)? = nil) -> BotDiscussionCoordinator {
-        BotDiscussionCoordinator(center: center, store: store, project: manager.project, makeRunner: runner ?? { [unowned self] in
+    func makeDiscussion(center: BotCenter, store: BotDiscussionStore? = nil,
+                        runner: (() -> any BotTurnRunning)? = nil) -> BotDiscussionCoordinator {
+        let store = store ?? self.store
+        return BotDiscussionCoordinator(center: center, store: store, project: manager.project, makeRunner: runner ?? { [unowned self] in
             let runner = BotFakeRunner { [weak self] in
                 if let self { starts.append(disk) }
             }
@@ -414,6 +417,7 @@ final class BotDiscussionFixture {
             if failWrite { throw CocoaError(.fileWriteNoPermission) }
             try store.save(document)
             writes.append(document)
+            didWrite?(store.file.fileURL)
         })
     }
 

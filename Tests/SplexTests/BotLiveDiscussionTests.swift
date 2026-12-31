@@ -10,13 +10,15 @@ final class BotLiveDiscussionTests: XCTestCase {
             throw XCTSkip("SPLEX_BOT_LIVE 未啟用。")
         }
         let fixture = try BotDiscussionFixture()
+        let starts = OSAllocatedUnfairLock(initialState: 0)
         let groups = OSAllocatedUnfairLock(initialState: Set<pid_t>())
         let signals = ProcessGroupSignals(send: { pid, signal in
             groups.withLock { _ = $0.insert(pid) }
             ProcessGroupSignals.system.send(pid, signal)
         }, hasLiveMembers: ProcessGroupSignals.system.hasLiveMembers)
         let discussion = fixture.makeDiscussion(center: fixture.center, runner: {
-            BotTurnRunner(temporaryRoot: fixture.directory.url, group: signals)
+            CappedLiveDiscussionRunner(runner: BotTurnRunner(temporaryRoot: fixture.directory.url, group: signals),
+                                       starts: starts, maximumStarts: 2)
         })
         defer { stopLiveDiscussionAndWait(discussion) }
         let claude = try fixture.bot("甲助理", agent: .claude)

@@ -8,7 +8,9 @@ struct BotDiscussionReply: Decodable {
         func handoff(from id: BotID, name: String, targets: [String: BotID]) throws -> BotDiscussion.Round.Pending {
             guard to != name else { throw BotActionError.forbidden("不能交接給自己。") }
             guard let target = targets[to] else { throw BotActionError.forbidden("收件者不在本輪可交接名單中。") }
-            guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw BotActionError.emptyMessage }
+            guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw BotActionError.forbidden("交接內容是空白的。")
+            }
             guard message.count <= BotPrompt.messageLimit else { throw BotActionError.longMessage }
             return .init(fromID: id, fromName: name, toID: target, content: message)
         }

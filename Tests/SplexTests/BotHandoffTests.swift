@@ -48,7 +48,7 @@ final class BotHandoffTests: XCTestCase {
         defer { f.runners.forEach { $0.finish(.stopped) } }
         let cases: [(String?, String, String?)] = [
             (nil, "", nil), ("甲", "問自己", "自己"), ("外人", "問外人", "名單"),
-            ("乙", " \n", BotActionError.emptyMessage.localizedDescription),
+            ("乙", " \n", "交接內容是空白的。"),
             ("乙", String(repeating: "長", count: BotPrompt.messageLimit + 1), BotActionError.longMessage.localizedDescription)
         ]
         for (index, example) in cases.enumerated() {
@@ -63,6 +63,7 @@ final class BotHandoffTests: XCTestCase {
             XCTAssertEqual(last?.reply, "這則回覆提到 @乙")
             if let reason = example.2 { XCTAssertTrue(last?.note?.contains(reason) == true) }
             else { XCTAssertNil(last?.note) }
+            XCTAssertEqual(f.disk.discussions[0].messages.last?.message.note, last?.note)
         }
         try f.discussion.send("請檢查格式", in: group.id)
         _ = try await f.request(cases.count)
@@ -163,17 +164,94 @@ final class BotHandoffTests: XCTestCase {
         XCTAssertEqual(f.starts.count, 13)
     }
 
-    func testSimulatedSixthFailureContinuesTheSameTurnAndReopenedRetryPreservesItsSender() async throws {
+    func testSimulatedCrashAfterFirstHandoffWriteRestoresInterruptedTurn() async throws {
         let f = try BotDiscussionFixture()
-        let bots = try [f.bot("甲"), f.bot("乙")]
-        let id = try f.create(bots).id
+        let group = try f.create([f.bot("甲"), f.bot("乙")])
         defer { f.runners.forEach { $0.finish(.stopped) } }
-        try f.discussion.send("開始", in: id)
+        try f.discussion.send("開始", in: group.id)
+        _ = try await f.request(0)
+        let reopened = try await reopenFirstWrite(f) {
+            try f.runners[0].handoff("甲的回答", to: "乙", message: "給乙的交接")
+            _ = try await f.request(1)
+        }
+        let turn = try assertInterrupted(reopened, in: group.id, reply: "甲的回答", used: 2, limit: 6)
+        XCTAssertEqual(turn.botID, group.members[1].botID)
+        XCTAssertEqual(turn.content, "給乙的交接")
+    }
+
+    func testSimulatedCrashAfterFirstContinueWriteRestoresInterruptedTurn() async throws {
+        let f = try BotDiscussionFixture()
+        let group = try f.create([f.bot("甲"), f.bot("乙")])
+        defer { f.runners.forEach { $0.finish(.stopped) } }
+        try await startSixthTurn(f, in: group)
+        try f.runners[5].handoff("乙的回答", to: "甲", message: "給甲的待交接")
+        try await f.wait { f.discussion.state(group.id) == .pending }
+        let reopened = try await reopenFirstWrite(f) {
+            try f.discussion.perform(.continueDiscussion, in: group.id)
+            _ = try await f.request(6)
+        }
+        let turn = try assertInterrupted(reopened, in: group.id, reply: "乙的回答", used: 7, limit: 12)
+        XCTAssertEqual(turn.botID, group.members[0].botID)
+        XCTAssertEqual(turn.content, "給甲的待交接")
+    }
+
+    func testSimulatedPausedHandoffAtLimitLeavesReasonAndNoPendingTurn() async throws {
+        let f = try BotDiscussionFixture()
+        let group = try f.create([f.bot("甲"), f.bot("乙"), f.bot("丙")])
+        defer { f.runners.forEach { $0.finish(.stopped) } }
+        try await startSixthTurn(f, in: group)
+        let root = group.members[0].projectRoot
+        try FileManager.default.moveItem(atPath: root, toPath: root + "-暫停")
+        try f.runners[5].handoff("最後的回答", to: "甲", message: "給甲的交接")
+        try await f.wait { f.discussion.state(group.id) != .answering }
+        let saved = f.disk.discussions[0]
+        XCTAssertEqual(f.discussion.state(group.id), .idle)
+        XCTAssertEqual(f.starts.count, 6)
+        XCTAssertEqual(saved.round?.used, saved.round?.limit)
+        XCTAssertNil(saved.round?.pending)
+        XCTAssertEqual(saved.messages.last?.message.reply, "最後的回答")
+        XCTAssertTrue(saved.messages.last?.message.note?.contains("甲暫停") == true)
+    }
+
+    private func startSixthTurn(_ f: BotDiscussionFixture, in group: BotDiscussion,
+                                handoffMessage: (Int) -> String = { _ in "交接" }) async throws {
+        try f.discussion.send("開始", in: group.id)
         for index in 0..<5 {
             _ = try await f.request(index)
-            try f.runners[index].handoff("回答", to: bots[(index + 1) % 2].name, message: "接著問\(index)")
+            try f.runners[index].handoff("回答", to: group.members[(index + 1) % 2].name, message: handoffMessage(index))
         }
         _ = try await f.request(5)
+    }
+
+    private func reopenFirstWrite(_ f: BotDiscussionFixture, after action: () async throws -> Void) async throws -> BotDiscussionCoordinator {
+        var first: Result<Data, any Error>?
+        f.didWrite = { url in first = first ?? Result { try Data(contentsOf: url) } }
+        defer { f.didWrite = nil }
+        try await action()
+        let snapshot = BotDiscussionStore(fileURL: f.directory.url.appendingPathComponent("first-write.json"))
+        try XCTUnwrap(first).get().write(to: snapshot.file.fileURL)
+        return f.makeDiscussion(center: f.oldCenter(), store: snapshot)
+    }
+
+    private func assertInterrupted(_ discussion: BotDiscussionCoordinator, in id: BotDiscussionID, reply: String, used: Int, limit: Int,
+                                   file: StaticString = #filePath, line: UInt = #line) throws -> BotMessage {
+        XCTAssertEqual(discussion.messages(id).dropLast().last?.reply, reply, file: file, line: line)
+        let turn = try XCTUnwrap(discussion.messages(id).last, file: file, line: line)
+        XCTAssertEqual(discussion.state(id), .retryable, file: file, line: line)
+        XCTAssertEqual(turn.state, .interrupted, file: file, line: line)
+        XCTAssertNil(discussion.restriction(.retry(turn.id), in: id), file: file, line: line)
+        XCTAssertEqual(discussion.group(id)?.round?.used, used, file: file, line: line)
+        XCTAssertEqual(discussion.group(id)?.round?.limit, limit, file: file, line: line)
+        XCTAssertNil(discussion.group(id)?.round?.pending, file: file, line: line)
+        return turn
+    }
+
+    func testSimulatedSixthFailureContinuesTheSameTurnAndReopenedRetryPreservesItsSender() async throws {
+        let f = try BotDiscussionFixture()
+        let group = try f.create([f.bot("甲"), f.bot("乙")])
+        let id = group.id
+        defer { f.runners.forEach { $0.finish(.stopped) } }
+        try await startSixthTurn(f, in: group) { "接著問\($0)" }
         let interrupted = f.makeDiscussion(center: f.oldCenter())
         XCTAssertEqual(interrupted.state(id), .exhausted)
         XCTAssertEqual(interrupted.messages(id).last?.state, .interrupted)
