@@ -2,7 +2,7 @@ import AppKit
 
 enum BotAction: CaseIterable {
     case toggle, create, edit, editMemory, stop, delete
-    case createDiscussion, retryDiscussion, saveDiscussion
+    case createDiscussion, retryDiscussion, continueDiscussion, saveDiscussion
     case createGroup, deleteGroup, toggleGroup, workList, editChecks
     case openReview, openTerminal, resumeWork, stopWork, startWork, deletePlan
     case moveUp, moveDown, replyLatest
@@ -217,6 +217,7 @@ extension BotAction {
         switch self {
         case .createDiscussion: "新增討論小組…"
         case .retryDiscussion: "再試一次"
+        case .continueDiscussion: "繼續討論"
         case .saveDiscussion: "再存一次"
         case .createGroup: "新增工作小組…"
         case .deleteGroup: "刪除小組…"

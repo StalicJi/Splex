@@ -65,7 +65,7 @@ final class BotDiscussionStoreTests: XCTestCase {
         XCTAssertEqual(f.disk.discussions[0].round?.used, 1)
         XCTAssertNil(f.disk.discussions[0].round?.pending)
         _ = try await f.request(0)
-        try f.runners[0].reply("新回答")
+        try f.runners[0].handoff("新回答")
         try await f.wait { discussion.state(group.id) == .idle }
     }
 
@@ -155,7 +155,7 @@ final class BotDiscussionStoreTests: XCTestCase {
         try files.moveItem(at: moved, to: a)
         try f.discussion.perform(.retry(id), in: group.id)
         _ = try await f.request(1)
-        try f.runners[1].reply("恢復")
+        try f.runners[1].handoff("恢復")
         try await f.wait { f.discussion.state(group.id) == .idle }
     }
 }

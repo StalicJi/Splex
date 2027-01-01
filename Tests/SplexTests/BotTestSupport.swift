@@ -35,9 +35,11 @@ final class BotFakeRunner: BotTurnRunning {
     private(set) var request: BotTurnRequest?
     private nonisolated let stopRequests = OSAllocatedUnfairLock(initialState: [Bool]())
     private nonisolated let terminationCleanup: DispatchGroup?
+    private let onStart: () -> Void
 
-    init(terminationCleanup: DispatchGroup? = nil) {
+    init(terminationCleanup: DispatchGroup? = nil, onStart: @escaping () -> Void = {}) {
         self.terminationCleanup = terminationCleanup
+        self.onStart = onStart
     }
 
     var stops: [Bool] { stopRequests.withLock { $0 } }
@@ -51,6 +53,7 @@ final class BotFakeRunner: BotTurnRunning {
             self.completion = $0
             self.request = request
             self.onTimeout = onTimeout
+            onStart()
         }
     }
 

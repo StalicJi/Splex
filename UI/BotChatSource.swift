@@ -6,11 +6,12 @@ enum BotChatSource {
     case discussion(BotDiscussionID, BotDiscussionCoordinator)
 
     enum MessageAction: Equatable {
-        case stop, retry, saveAgain
+        case stop, retry, continueDiscussion, saveAgain
         var title: String {
             switch self {
             case .stop: "停止"
             case .retry: "再試一次"
+            case .continueDiscussion: BotAction.continueDiscussion.groupTitle
             case .saveAgain: "再存一次"
             }
         }
@@ -19,6 +20,7 @@ enum BotChatSource {
             switch self {
             case .stop: .stop
             case .retry: .retry(id)
+            case .continueDiscussion: .continueDiscussion
             case .saveAgain: .saveAgain
             }
         }
@@ -104,9 +106,11 @@ enum BotChatSource {
             return []
         case .discussion(let id, let discussion):
             guard discussion.group(id)?.messages.last?.message.id == turn.id else { return [] }
+            let state = discussion.state(id)
             let action: MessageAction
-            if discussion.state(id) == .unsaved { action = .saveAgain }
+            if state == .unsaved { action = .saveAgain }
             else if turn.state == .working { action = .stop }
+            else if state == .exhausted || state == .pending { action = .continueDiscussion }
             else if turn.state.offersRetry { action = .retry }
             else { return [] }
             return [.init(action: action, reason: discussion.restriction(action.discussionAction(for: turn.id), in: id))]
@@ -123,7 +127,7 @@ enum BotChatSource {
             case .retry:
                 if case .group(let id) = selection { try work?.retry(turn.id, in: id) }
                 else { try center.retry(turn.id, in: selection.conversation) }
-            case .saveAgain: break
+            case .saveAgain, .continueDiscussion: break
             }
         case .discussion(let id, let discussion):
             try discussion.perform(action.discussionAction(for: turn.id), in: id)

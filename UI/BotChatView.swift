@@ -79,6 +79,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
     private var headerIdentity: BotSidebarEntry.Avatar?
     let composer = IssueComposerTextView()
     private let recipient = BotChatColors.secondaryLabel("", wraps: true)
+    private let discussionAllowance = BotChatColors.secondaryLabel("最多 \(BotDiscussionCoordinator.replyAllowance) 次回覆", wraps: true)
     private lazy var editButton = BotUI.button("編輯") { [weak self] in self?.onEdit?() }
     private let discussionStatus = BotChatColors.secondaryLabel("", wraps: true)
     private let feedback = BotChatColors.secondaryLabel("", wraps: true)
@@ -190,7 +191,8 @@ final class BotChatView: NSView, NSTextViewDelegate {
         issueReminder.isHidden = true
         discussionStatus.setAccessibilityLabel("討論狀態")
         discussionStatus.isHidden = true
-        let footer = BotUI.column([input, recipient, discussionStatus, issueReminder, feedback], spacing: Spacing.tight)
+        discussionAllowance.isHidden = true
+        let footer = BotUI.column([input, recipient, discussionAllowance, discussionStatus, issueReminder, feedback], spacing: Spacing.tight)
         let footerArea = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
         footerArea.addSubview(footer)
@@ -205,7 +207,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
             footer.bottomAnchor.constraint(equalTo: footerArea.bottomAnchor, constant: -Spacing.gutter),
             input.widthAnchor.constraint(equalTo: footer.widthAnchor),
         ])
-        for note in [recipient, discussionStatus, issueReminder, feedback] {
+        for note in [recipient, discussionAllowance, discussionStatus, issueReminder, feedback] {
             note.widthAnchor.constraint(lessThanOrEqualTo: input.widthAnchor).isActive = true
         }
 
@@ -510,6 +512,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
         let tooLong = composer.string.count > BotPrompt.messageLimit
         recipient.stringValue = preview?.name.map { "\($0)先回覆" } ?? ""
         recipient.isHidden = recipient.stringValue.isEmpty
+        discussionAllowance.isHidden = discussionID == nil
         discussionStatus.stringValue = source?.discussionStatus ?? ""
         discussionStatus.isHidden = discussionStatus.stringValue.isEmpty
         sendButton.isEnabled = !wrongProject && preview?.reason == nil && !tooLong
@@ -539,7 +542,7 @@ final class BotChatView: NSView, NSTextViewDelegate {
                     avatar: member?.avatar ?? bot?.avatar ?? .legacyAvatar(for: turn.botID), member: member)
                 let mention = member.flatMap { turn.content.range(of: "@\($0.name)", options: .anchored) }
                     .map { NSRange($0, in: turn.content) }
-                let message = previous?.turn ?? BotChatTurn(turn, identity: identity, mention: mention,
+                let message = previous?.turn ?? BotChatTurn(turn, identity: identity, mention: mention, showsHandoff: discussionID != nil,
                     onReply: botID != nil ? nil : { [weak self] in self?.reply(to: $0) })
                 message.updateIdentity(identity, mention: mention)
                 let oldTurn: BotMessage? = if case .turn(let message, _) = previous?.content { message } else { nil }

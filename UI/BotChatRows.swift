@@ -26,7 +26,7 @@ final class BotChatTurn {
     private var reply: String?
     private(set) var parseCount = 0
 
-    init(_ turn: BotMessage, identity: Identity, mention: NSRange?, onReply: ((BotID) -> Void)?) {
+    init(_ turn: BotMessage, identity: Identity, mention: NSRange?, showsHandoff: Bool = false, onReply: ((BotID) -> Void)?) {
         avatar = BotAvatar(identity.avatar, size: .message)
         author.font = Typography.textEmphasized
         role.font = NSFont.systemFont(ofSize: 11)
@@ -57,6 +57,7 @@ final class BotChatTurn {
         }
         details.isHidden = true
         var sections: [NSView] = [header, body, details]
+        var handoffLabels: [NSTextField] = []
         if turn.sender.kind == .user {
             let bubble = BotChatPrompt(turn, mention: mention)
             prompt = bubble
@@ -65,6 +66,16 @@ final class BotChatTurn {
             sections.insert(alignment, at: 0)
         } else {
             prompt = nil
+            if showsHandoff, turn.sender.kind == .bot {
+                let from = turn.sender.name
+                let to = identity.name
+                let heading = BotChatColors.secondaryLabel("\(from) → \(to)", wraps: true)
+                heading.setAccessibilityLabel("\(from)交接給\(to)")
+                let content = BotUI.label(turn.content, wraps: true)
+                content.isSelectable = true
+                handoffLabels = [heading, content]
+                sections.insert(contentsOf: handoffLabels, at: 0)
+            }
         }
         let stack = BotUI.column(sections, spacing: Spacing.small)
         for section in sections {
@@ -75,6 +86,7 @@ final class BotChatTurn {
             guard let self else { return }
             prompt?.measure(width: width)
             replyBody?.measure(width: width)
+            handoffLabels.forEach { $0.preferredMaxLayoutWidth = width }
             notes.forEach { $0.preferredMaxLayoutWidth = width }
         }
         updateIdentity(identity, mention: mention)
